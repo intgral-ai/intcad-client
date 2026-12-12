@@ -961,4 +961,62 @@ mod tests {
             },
         ));
     }
+
+    #[test]
+    fn an_agent_cannot_detach_a_ticket_from_its_goal() {
+        let text = "only a person can detach a ticket from its goal";
+        let linked = item_bytes("ticket", |item| {
+            item.links.push(Link {
+                rel: "parent".into(),
+                id: OTHER_ID.into(),
+                extra: Map::new(),
+            });
+        });
+        let detached = item_bytes("ticket", |_| {});
+        let two_parents = item_bytes("ticket", |item| {
+            for id in [OTHER_ID, THIRD_ID] {
+                item.links.push(Link {
+                    rel: "parent".into(),
+                    id: id.into(),
+                    extra: Map::new(),
+                });
+            }
+        });
+
+        assert_eq!(
+            refused(authorize(
+                &agent(),
+                &Change::Edit {
+                    before: &linked,
+                    after: &detached
+                }
+            )),
+            text
+        );
+        assert_eq!(
+            refused(authorize(
+                &agent(),
+                &Change::Edit {
+                    before: &two_parents,
+                    after: &linked
+                }
+            )),
+            text,
+            "an agent cannot hide a ticket by removing one of its parents"
+        );
+        allowed(authorize(
+            &human(),
+            &Change::Edit {
+                before: &linked,
+                after: &detached,
+            },
+        ));
+        allowed(authorize(
+            &agent(),
+            &Change::Edit {
+                before: &linked,
+                after: &with_title(&linked, "Retitled while still attached"),
+            },
+        ));
+    }
 }

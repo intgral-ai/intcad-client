@@ -115,6 +115,52 @@ impl Project {
             .unwrap();
         (commit, tree)
     }
+
+    /// A task ref whose item.json is a symlink, built without touching the checkout.
+    fn symlink_item(&self, id: &str) {
+        let blob = self
+            .git
+            .output_stdin(&["hash-object", "-w", "--stdin"], b"../../outside")
+            .unwrap();
+        assert!(blob.status.success());
+        let blob = String::from_utf8_lossy(&blob.stdout).trim().to_string();
+        let index = self
+            .root
+            .join(format!(".git/gate-index-{}", format::new_id()));
+        let run = |args: &[&str]| -> String {
+            let output = Command::new("git")
+                .current_dir(&self.root)
+                .env("GIT_INDEX_FILE", &index)
+                .args(args)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env("LC_ALL", "C")
+                .output()
+                .expect("git runs");
+            assert!(
+                output.status.success(),
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8_lossy(&output.stdout).trim_end().to_string()
+        };
+        run(&["read-tree", &self.base]);
+        run(&[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("120000,{blob},{}", Item::path(id)),
+        ]);
+        let tree = run(&["write-tree"]);
+        let commit = self
+            .git
+            .commit_object(&tree, std::slice::from_ref(&self.base), "symlink item\n")
+            .unwrap();
+        self.git
+            .text(&["update-ref", &format!("refs/heads/task/{id}"), &commit])
+            .unwrap();
+        let _ = std::fs::remove_file(index);
+    }
 }
 
 fn message(subject: &str, trailers: &str) -> String {
@@ -985,4 +1031,221 @@ fn a_candidate_not_on_the_goal_branch_is_refused() {
         error.to_string().contains("not on the goal branch"),
         "{error}"
     );
+}
+
+#[test]
+fn an_uncovered_measurement_error_is_waivable_by_a_person() {
+    let project = Project::new("missing-waiver");
+    let requirement = confirmed(
+        REQUIREMENT,
+        kinds::Constraint::Envelope {
+            path: "Missing.sc".into(),
+            max_mm: [20.0, 30.0, 40.0],
+        },
+    );
+    project.task(REQUIREMENT, &project.base, &requirement, human());
+    let goal = goal_with(&[REQUIREMENT]);
+    let goal_tip = project.task(GOAL, &project.base, &goal, human());
+    let (candidate, tree) = project.candidate(&goal_tip, &[item_change(&requirement)]);
+
+    let report = gate::evaluate(&project.git, GOAL, &candidate).unwrap();
+    let (_, verdict, check) = report_for(&report, REQUIREMENT);
+    let gate::RequirementVerdict::Uncovered(text) = verdict else {
+        panic!("expected an uncovered verdict, got {verdict:?}");
+    };
+    assert!(text.contains("does not exist"), "{text}");
+    assert!(check.is_none(), "a measurement error has no check");
+    assert!(!report.satisfied);
+
+    let decision = decision(&[REQUIREMENT], Some(waiver(&tree, &[REQUIREMENT])));
+    project.task(DECISION, &project.base, &decision, human());
+    let waived = gate::evaluate(&project.git, GOAL, &candidate).unwrap();
+    assert_eq!(
+        waived.requirements[0].1,
+        gate::RequirementVerdict::Waived {
+            decision: DECISION.into()
+        }
+    );
+    assert!(waived.satisfied, "{:?}", waived.reasons());
+}
+
+#[test]
+fn a_non_primitive_design_is_waivable_by_a_person() {
+    let project = Project::new("sketch-waiver");
+    let requirement = confirmed(
+        REQUIREMENT,
+        kinds::Constraint::Envelope {
+            path: "Sketch.sc".into(),
+            max_mm: [20.0, 30.0, 40.0],
+        },
+    );
+    project.task(REQUIREMENT, &project.base, &requirement, human());
+    let goal = goal_with(&[REQUIREMENT]);
+    let goal_tip = project.task(GOAL, &project.base, &goal, human());
+    let (candidate, tree) = project.candidate(
+        &goal_tip,
+        &[
+            item_change(&requirement),
+            ("Sketch.sc".into(), Some(sketch_design())),
+        ],
+    );
+
+    let report = gate::evaluate(&project.git, GOAL, &candidate).unwrap();
+    assert!(
+        matches!(
+            report.requirements[0].1,
+            gate::RequirementVerdict::Uncovered(_)
+        ),
+        "{:?}",
+        report.requirements[0].1
+    );
+    assert!(!report.satisfied);
+
+    let decision = decision(&[REQUIREMENT], Some(waiver(&tree, &[REQUIREMENT])));
+    project.task(DECISION, &project.base, &decision, human());
+    let waived = gate::evaluate(&project.git, GOAL, &candidate).unwrap();
+    assert_eq!(
+        waived.requirements[0].1,
+        gate::RequirementVerdict::Waived {
+            decision: DECISION.into()
+        }
+    );
+    assert!(waived.satisfied, "{:?}", waived.reasons());
+}
+
+#[test]
+fn an_older_confirmed_requirement_does_not_count_until_carried_again() {
+    let project = Project::new("older-definition");
+    let older = confirmed(REQUIREMENT, envelope([30.0, 30.0, 40.0]));
+    project.task(REQUIREMENT, &project.base, &older, human());
+    let tightened = confirmed(REQUIREMENT, envelope([20.0, 30.0, 40.0]));
+    project.advance(REQUIREMENT, &[item_change(&tightened)], human());
+    let goal = goal_with(&[REQUIREMENT]);
+    let goal_tip = project.task(GOAL, &project.base, &goal, human());
+
+    let (older_candidate, _) = project.candidate(&goal_tip, &[item_change(&older)]);
+    let refused = gate::evaluate(&project.git, GOAL, &older_candidate).unwrap();
+    assert_eq!(
+        refused.requirements[0].1,
+        gate::RequirementVerdict::Malformed(
+            "the candidate carries an older definition of this requirement; carry it again".into()
+        )
+    );
+    assert!(!refused.satisfied);
+    assert!(refused.requirements[0].2.is_none());
+
+    let (carried, _) = project.candidate(&goal_tip, &[item_change(&tightened)]);
+    let passed = gate::evaluate(&project.git, GOAL, &carried).unwrap();
+    assert_eq!(
+        passed.requirements[0].1,
+        gate::RequirementVerdict::Pass,
+        "the tightened definition is carried"
+    );
+    assert!(passed.satisfied, "{:?}", passed.reasons());
+}
+
+#[test]
+fn a_requirement_definition_never_on_its_branch_is_refused() {
+    let project = Project::new("foreign-definition");
+    let declared = confirmed(REQUIREMENT, envelope([20.0, 30.0, 40.0]));
+    project.task(REQUIREMENT, &project.base, &declared, human());
+    let foreign = confirmed(REQUIREMENT, envelope([25.0, 30.0, 40.0]));
+    let goal = goal_with(&[REQUIREMENT]);
+    let goal_tip = project.task(GOAL, &project.base, &goal, human());
+    let (candidate, _) = project.candidate(&goal_tip, &[item_change(&foreign)]);
+
+    let report = gate::evaluate(&project.git, GOAL, &candidate).unwrap();
+    assert_eq!(
+        report.requirements[0].1,
+        gate::RequirementVerdict::Malformed(
+            "the candidate's definition of this requirement is not from its own branch".into()
+        )
+    );
+    assert!(!report.satisfied);
+}
+
+#[test]
+fn a_deleted_item_definition_blocks() {
+    let project = Project::new("deleted-item");
+    let requirement = confirmed(REQUIREMENT, envelope([20.0, 30.0, 40.0]));
+    project.task(REQUIREMENT, &project.base, &requirement, human());
+    let goal = goal_with(&[REQUIREMENT]);
+    let goal_tip = project.task(GOAL, &project.base, &goal, human());
+    let (candidate, _) = project.candidate(&goal_tip, &[item_change(&requirement)]);
+    let (missing, _) = project.candidate(&project.base, &[]);
+    project
+        .git
+        .text(&["update-ref", "refs/heads/task/corrupt-deleted", &missing])
+        .unwrap();
+
+    let report = gate::evaluate(&project.git, GOAL, &candidate).unwrap();
+    assert_eq!(
+        report.unreadable_items,
+        vec!["corrupt-deleted".to_string()]
+    );
+    assert!(!report.satisfied);
+    assert!(
+        report
+            .reasons()
+            .contains(&"work item corrupt-deleted cannot be read".to_string()),
+        "{:?}",
+        report.reasons()
+    );
+}
+
+#[test]
+fn a_symlinked_item_definition_blocks() {
+    let project = Project::new("symlink-item");
+    let requirement = confirmed(REQUIREMENT, envelope([20.0, 30.0, 40.0]));
+    project.task(REQUIREMENT, &project.base, &requirement, human());
+    let goal = goal_with(&[REQUIREMENT]);
+    let goal_tip = project.task(GOAL, &project.base, &goal, human());
+    let (candidate, _) = project.candidate(&goal_tip, &[item_change(&requirement)]);
+    project.symlink_item("corrupt-symlink");
+
+    let report = gate::evaluate(&project.git, GOAL, &candidate).unwrap();
+    assert_eq!(
+        report.unreadable_items,
+        vec!["corrupt-symlink".to_string()]
+    );
+    assert!(!report.satisfied);
+    assert!(
+        report
+            .reasons()
+            .contains(&"work item corrupt-symlink cannot be read".to_string()),
+        "{:?}",
+        report.reasons()
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_small_goal_evaluation_stays_within_the_command_budget() {
+    let project = Project::new("spawn-budget");
+    let passing = confirmed(REQUIREMENT, envelope([20.0, 30.0, 40.0]));
+    project.task(REQUIREMENT, &project.base, &passing, human());
+    let missing = confirmed(SECOND, envelope([20.0, 30.0, 39.0]));
+    project.task(SECOND, &project.base, &missing, human());
+    let goal = goal_with(&[REQUIREMENT, SECOND]);
+    let goal_tip = project.task(GOAL, &project.base, &goal, human());
+    let first_ticket = project.task(TICKET, &goal_tip, &ticket(GOAL), human());
+    let mut second = ticket(GOAL);
+    second.id = "ticket-2".into();
+    let second_ticket = project.task("ticket-2", &first_ticket, &second, human());
+    let (candidate, tree) = project.candidate(
+        &second_ticket,
+        &[item_change(&passing), item_change(&missing)],
+    );
+    let decision = decision(&[SECOND], Some(waiver(&tree, &[SECOND])));
+    project.task(DECISION, &project.base, &decision, human());
+
+    intcad_project::work_items::git::reset_git_spawn_count();
+    let report = gate::evaluate(&project.git, GOAL, &candidate).unwrap();
+    let spawns = intcad_project::work_items::git::git_spawn_count();
+    println!("gate Git spawns: {spawns}");
+    assert!(
+        spawns < 80,
+        "the gate spawned {spawns} Git commands; the budget is 80"
+    );
+    assert!(report.satisfied, "{:?}", report.reasons());
 }

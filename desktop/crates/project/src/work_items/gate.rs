@@ -590,3 +590,84 @@ fn first_parent_history(git: &Git, tip: &str) -> Result<Vec<String>, CheckError>
 fn mentions(bytes: &[u8], id: &str) -> bool {
     !id.is_empty() && bytes.windows(id.len()).any(|window| window == id.as_bytes())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::work_items::format;
+    use crate::work_items::kinds::{Alternative, Choice, DecisionSpec, Waiver};
+    use crate::work_items::test_support::scratch_repo;
+
+    fn decision(choice: Choice) -> Item {
+        let mut item = Item::new("decision-bound".into(), "decision", "Bound".into());
+        kinds::set_decision(
+            &mut item,
+            &DecisionSpec {
+                alternatives: vec![Alternative {
+                    id: "a1".into(),
+                    title: "A".into(),
+                    candidate: None,
+                    note: String::new(),
+                }],
+                choice: Some(choice),
+            },
+        );
+        item
+    }
+
+    /// The waiver bound is tested with an injected limit of 3: four path-changing commits are
+    /// enough; a 1025-commit real fixture would only repeat the same walk.
+    #[test]
+    fn a_choice_beyond_the_path_history_limit_does_not_count() {
+        let root = scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let tree = git.commit_tree(&base).unwrap();
+        let choice = Choice {
+            alternative: "a1".into(),
+            by: "alice".into(),
+            reason: "it is enough".into(),
+            waiver: Some(Waiver {
+                candidate_tree: tree,
+                requirements: vec![],
+            }),
+        };
+        let item = decision(choice.clone());
+        let path = Item::path(&item.id);
+        let tree = git
+            .tree_from(
+                Some(&base),
+                &[(path.clone(), Some(format::item_bytes(&item).unwrap()))],
+            )
+            .unwrap();
+        let first = git
+            .commit_object(&tree, std::slice::from_ref(&base), "choice\n")
+            .unwrap();
+        let mut tip = first.clone();
+        for edit in 0..3 {
+            let mut changed = item.clone();
+            changed.title = format!("Bound {edit}");
+            let tree = git
+                .tree_from(
+                    Some(&tip),
+                    &[(path.clone(), Some(format::item_bytes(&changed).unwrap()))],
+                )
+                .unwrap();
+            tip = git
+                .commit_object(&tree, std::slice::from_ref(&tip), "edit\n")
+                .unwrap();
+        }
+        assert_eq!(
+            choice_introducer(&git, &tip, &path, "decision-bound", &choice, 3).unwrap(),
+            None,
+            "more path history than the limit must not count"
+        );
+        assert_eq!(
+            choice_introducer(&git, &tip, &path, "decision-bound", &choice, 4)
+                .unwrap()
+                .as_deref(),
+            Some(first.as_str())
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
