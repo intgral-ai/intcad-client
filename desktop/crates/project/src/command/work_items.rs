@@ -1047,6 +1047,7 @@ fn migrate_preview(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 fn migrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     const ID: &str = "work_item.migrate";
     let root = root(s, host, p, ID)?;
+    only(p, ID, &["confirmation", "path"])?;
     let actor = actor_for(host, ID)?;
     let confirmation = str_(p, "confirmation")
         .ok_or_else(|| bad(ID, "review work_item.migrate_preview first and supply its confirmation"))?;
@@ -1065,6 +1066,7 @@ fn migrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 fn integrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     const ID: &str = "work_item.integrate";
     let root = root(s, host, p, ID)?;
+    only(p, ID, &["source", "target", "integrationId", "item", "resolutions", "path"])?;
     let actor = actor_for(host, ID)?;
     let optional_text = |name: &str| p.get(name).map(|value| {
         value.as_str().ok_or_else(|| bad(ID, format!("`{name}` must be text")))
@@ -1155,6 +1157,7 @@ fn integrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 fn integrate_cancel(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     const ID: &str = "work_item.integrate_cancel";
     let root = root(s, host, p, ID)?;
+    only(p, ID, &["integrationId", "path"])?;
     let _actor = actor_for(host, ID)?;
     let id = str_(p, "integrationId").ok_or_else(|| bad(ID, "missing `integrationId`"))?;
     work_items::integrate::Integration::resume(&root, id)
@@ -1165,6 +1168,7 @@ fn integrate_cancel(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 fn integrate_publish(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     const ID: &str = "work_item.integrate_publish";
     let root = root(s, host, p, ID)?;
+    only(p, ID, &["item", "review", "expectedTarget", "path"])?;
     let _actor = actor_for(host, ID)?;
     let required = |name| str_(p, name).ok_or_else(|| bad(ID, format!("missing `{name}`")));
     let result = work_items::integrate::publish_task(
@@ -1251,6 +1255,7 @@ fn history(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 fn revert(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     const ID: &str = "work_item.revert";
     let root = root(s, host, p, ID)?;
+    only(p, ID, &["ref", "commit", "mainline", "path"])?;
     let actor = actor_for(host, ID)?;
     let reference = str_(p, "ref").ok_or_else(|| bad(ID, "missing `ref`"))?;
     let commit = str_(p, "commit").ok_or_else(|| bad(ID, "missing `commit`"))?;
@@ -1266,6 +1271,7 @@ fn revert(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 fn restore(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     const ID: &str = "work_item.restore";
     let root = root(s, host, p, ID)?;
+    only(p, ID, &["ref", "revision", "paths", "message", "path"])?;
     let actor = actor_for(host, ID)?;
     let reference = str_(p, "ref").ok_or_else(|| bad(ID, "missing `ref`"))?;
     let revision =
@@ -1329,6 +1335,7 @@ fn fetch(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 fn publish(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     const ID: &str = "work_item.publish";
     let root = root(s, host, p, ID)?;
+    only(p, ID, &["remote", "refspecs", "dryRun", "path"])?;
     let actor = actor_for(host, ID)?;
     let remote = str_(p, "remote").ok_or_else(|| bad(ID, "missing `remote`"))?;
     let refspecs: Vec<String> = p.get("refspecs").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
