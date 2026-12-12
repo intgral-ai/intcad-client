@@ -140,7 +140,7 @@ fn inspect(s: &Session, host: &Host, p: &Value) -> Result<Value> {
         .load(id)
         .map_err(|error| bad("work_item.inspect", error.to_string()))?;
     let mut events = store
-        .events(id)
+        .events_at(id, &found.tip)
         .map_err(|error| bad("work_item.inspect", error.to_string()))?;
     for event in &mut events {
         work_items::check::label_git_check(event);
