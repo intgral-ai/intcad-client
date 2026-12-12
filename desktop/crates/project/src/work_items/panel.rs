@@ -3283,6 +3283,57 @@ mod tests {
     }
 
     #[test]
+    fn panel_retry_read_never_discards_a_pending_joint_read() {
+        let (root, git, task) = work_items_repo();
+        let _ = contribution_branch(&git, &task, &format::new_id(), Some("Alice"));
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        assert!(panel.open(&context, "t01"));
+        let joint = panel.take_read_job().expect("the joint read");
+        assert!(panel.retry_read(&context).is_err(),
+            "a header retry discarded the pending contribution read");
+        assert!(panel.complete_read(joint.run()));
+        let snapshot = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+        assert_eq!(snapshot["detail"]["contributionsPending"], false,
+            "retained rows were left pending forever: {snapshot}");
+        assert_eq!(snapshot["detail"]["contributions"][0]["label"], "Alice", "{snapshot}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn panel_retry_read_keeps_a_live_comparison_and_refuses_stale_or_overlapping_requests() {
+        let (root, git, task) = work_items_repo();
+        let uuid = format::new_id();
+        let (reference, start) = contribution_branch(&git, &task, &uuid, Some("Alice"));
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        assert!(panel.open(&context, "t01"));
+        panel.test_read_now();
+        let host = Host { enabled: true, account: Some(crate::project::tickets::Person {
+            account: "native-account".into(), name: "Pat".into(),
+        }), ..Default::default() };
+        panel.start_comparison(&host, &context, &reference, &start).unwrap();
+        let comparison = serde_json::to_value(panel.snapshot().unwrap()).unwrap()["comparison"]["id"]
+            .as_str().unwrap().to_string();
+        assert!(panel.retry_read(&context).is_ok());
+        let job = panel.take_read_job().expect("the comparison header retry");
+        assert!(panel.complete_read(job.run()));
+        let snapshot = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+        assert!(snapshot["comparison"].is_object(), "a header retry dropped the live comparison: {snapshot}");
+        // A duplicate while another header retry is pending must not replace its request.
+        assert!(panel.retry_read(&context).is_ok());
+        assert!(panel.retry_read(&context).is_err(),
+            "an overlapping header retry replaced the pending request");
+        panel.test_read_now();
+        panel.cancel_comparison(&context, &comparison).unwrap();
+        assert!(panel.retry_read(&context).is_err(),
+            "a retry from a closed comparison was accepted");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn panel_checkout_names_the_open_copy_for_each_real_worktree_kind() {
         let (root, git, task) = work_items_repo();
         let uuid = format::new_id();

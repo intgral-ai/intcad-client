@@ -334,24 +334,88 @@ fn tickets_a_comparison_keeps_its_review_while_the_header_retries() {
     host.send(json!({"type":"ticket_work_items_compare", "context":context,
         "source":reference, "tip":tip})).unwrap();
     assert!(host.state()["workItems"]["comparison"].is_object());
+    let comparison = host.state()["workItems"]["comparison"]["id"].as_str().unwrap().to_string();
     // A full refresh is refused with a comparison open, so the generic retry fallback cannot work.
-    assert!(host.send(json!({"type":"ticket_work_items_refresh", "context":context}),
-        ).is_err());
+    assert!(host.send(json!({"type":"ticket_work_items_refresh", "context":context})).is_err());
 
     ui::tickets::test_fail_next_contribution_read(&host.canonical_root());
-    host.send(json!({"type":"ticket_work_items_read_retry", "context":context})).unwrap();
+    host.send(json!({"type":"ticket_work_items_read_retry", "context":context,
+        "comparison":comparison})).unwrap();
     host.settle_read();
     let failed = host.state();
     assert!(failed["workItems"]["comparison"].is_object(),
         "the header retry dropped the open comparison: {failed}");
     assert_eq!(failed["workItems"]["checkoutError"]["situation"], "slow", "{failed}");
-    host.send(json!({"type":"ticket_work_items_read_retry", "context":context})).unwrap();
+    host.send(json!({"type":"ticket_work_items_read_retry", "context":context,
+        "comparison":comparison})).unwrap();
     host.settle_read();
     let recovered = host.state();
     assert!(recovered["workItems"]["comparison"].is_object(),
         "the successful retry dropped the open comparison: {recovered}");
     assert_eq!(recovered["workItems"]["checkoutError"], Value::Null, "{recovered}");
     assert!(recovered["workItems"]["checkout"].is_object(), "{recovered}");
+}
+
+#[test]
+fn tickets_a_stale_comparison_retry_does_not_discard_the_joint_refresh() {
+    let mut host = ReadHost::new();
+    let reference = host.add_contribution("Alice");
+    host.refresh();
+    let row = host.rows().into_iter().find(|row| row["reference"] == reference).expect("the row");
+    let tip = row["tip"].as_str().unwrap().to_string();
+    let context = host.context();
+    host.send(json!({"type":"ticket_work_items_compare", "context":context,
+        "source":reference, "tip":tip})).unwrap();
+    let comparison = host.state()["workItems"]["comparison"]["id"].as_str().unwrap().to_string();
+    host.send(json!({"type":"ticket_work_items_compare_cancel", "context":context,
+        "comparison":comparison})).unwrap();
+    assert_eq!(host.state()["workItems"]["comparison"], Value::Null);
+
+    let gate = ui::tickets::test_stall_next_contribution_read(&host.canonical_root());
+    host.post(json!({"type":"ticket_work_items_refresh", "context":context}));
+    assert!(ui::tickets::work_items_read_busy(&host.app));
+    let error = host.send(json!({"type":"ticket_work_items_read_retry", "context":context,
+        "comparison":comparison})).unwrap_err();
+    assert!(error.to_lowercase().contains("comparison"),
+        "a retry from a closed comparison was accepted: {error}");
+    gate.send(()).unwrap();
+    host.settle_read();
+    let state = host.state();
+    assert_eq!(state["workItems"]["detail"]["contributionsPending"], false,
+        "the refused retry discarded the joint refresh: {state}");
+    assert!(state["workItems"]["detail"]["contributions"].as_array().unwrap().iter()
+        .any(|row| row["reference"] == reference), "{state}");
+}
+
+#[test]
+fn tickets_a_duplicate_comparison_retry_waits_for_the_first() {
+    let mut host = ReadHost::new();
+    let reference = host.add_contribution("Alice");
+    host.refresh();
+    let row = host.rows().into_iter().find(|row| row["reference"] == reference).expect("the row");
+    let tip = row["tip"].as_str().unwrap().to_string();
+    let context = host.context();
+    host.send(json!({"type":"ticket_work_items_compare", "context":context,
+        "source":reference, "tip":tip})).unwrap();
+    let comparison = host.state()["workItems"]["comparison"]["id"].as_str().unwrap().to_string();
+    ui::tickets::test_fail_next_contribution_read(&host.canonical_root());
+    host.send(json!({"type":"ticket_work_items_read_retry", "context":context,
+        "comparison":comparison})).unwrap();
+    host.settle_read();
+    assert_eq!(host.state()["workItems"]["checkoutError"]["situation"], "slow");
+
+    let gate = ui::tickets::test_stall_next_contribution_read(&host.canonical_root());
+    host.send(json!({"type":"ticket_work_items_read_retry", "context":context,
+        "comparison":comparison})).unwrap();
+    assert!(ui::tickets::work_items_read_busy(&host.app));
+    let duplicate = host.send(json!({"type":"ticket_work_items_read_retry", "context":context,
+        "comparison":comparison}));
+    assert!(duplicate.is_err(), "a duplicate header retry replaced the running one");
+    gate.send(()).unwrap();
+    host.settle_read();
+    let state = host.state();
+    assert!(state["workItems"]["comparison"].is_object(), "the retry dropped the comparison: {state}");
+    assert_eq!(state["workItems"]["checkoutError"], Value::Null, "{state}");
 }
 
 #[test]
