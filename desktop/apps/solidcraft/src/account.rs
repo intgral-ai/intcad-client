@@ -315,8 +315,7 @@ enum StartupLogout {
 /// Account facts read once before the window exists.
 #[derive(Clone, Debug)]
 pub struct AccountStartup {
-    /// Trusted build configuration exists even when the namespace lock prevented identity setup.
-    build_configured: bool,
+    identity_setup_error: Option<IdentityError>,
     identity_initialized: bool,
     secure_store: bool,
     /// A readable durable sign-out marker, or an unreadable safety state. Either way startup
@@ -942,6 +941,8 @@ fn desktop_budget() -> BudgetTable {
 pub struct AccountRuntime {
     credentials: CredentialSession,
     identity: Option<IdentityLifecycle>,
+    /// A rejected domain and an inaccessible identity journal both leave `identity` absent.
+    identity_setup_error: Option<IdentityError>,
     identity_root: Option<std::path::PathBuf>,
     /// Admission gate for services that have already been handed to the host. Pausing new work
     /// does not revoke the stable scope or retire an operation that still has a valid grant.
@@ -1014,9 +1015,11 @@ impl AccountRuntime {
             }
         };
         let mut runtime = Self::new(credentials, ledger, config);
-        if let Some((config, directory)) = runtime.config.as_ref().zip(keyring_lock.as_ref().and(directory)) {
-            runtime.identity_root = Some(directory.to_owned());
-            runtime.identity = IdentityDomain::new("desktop", config.client.client_id(), config.product.base_url()).and_then(|domain| {
+        if let Some(config) = &runtime.config {
+            let domain = IdentityDomain::new("desktop", config.client.client_id(), config.product.base_url());
+            let identity = domain.ok_or(IdentityError::NotConfigured).and_then(|domain| {
+                let directory = keyring_lock.as_ref().and(directory).ok_or(IdentityError::Storage)?;
+                runtime.identity_root = Some(directory.to_owned());
                 IdentityLifecycle::new(
                     domain,
                     open_store(&crate::keyring_store::account_keyring_service(&config.product)),
@@ -1028,12 +1031,16 @@ impl AccountRuntime {
                     Box::new(SystemIdentityClock::new()),
                     directory.to_owned(),
                 )
-                .ok()
             });
-            if let Some(identity) = runtime.identity.as_mut() {
-                identity.set_refresh_preserves_binding(true);
-            } else {
-                solidcraft_engine::note!("account: the identity lifecycle could not be opened; sign-in and controlled work stay unavailable");
+            match identity {
+                Ok(mut identity) => {
+                    identity.set_refresh_preserves_binding(true);
+                    runtime.identity = Some(identity);
+                }
+                Err(error) => {
+                    runtime.identity_setup_error = Some(error);
+                    solidcraft_engine::note!("account: the identity lifecycle could not be opened; sign-in and controlled work stay unavailable");
+                }
             }
         }
         runtime._keyring_lock = keyring_lock;
@@ -1072,6 +1079,7 @@ impl AccountRuntime {
         Self {
             credentials,
             identity: None,
+            identity_setup_error: None,
             identity_root: None,
             identity_ready: Arc::new(AtomicBool::new(false)),
             ledger,
@@ -1152,7 +1160,7 @@ impl AccountRuntime {
         let restart = (logout == StartupLogout::Clear).then(|| self.restart_binding(secure_store)).flatten();
         let candidate = restart.as_ref().map(|binding| binding.scope.clone());
         AccountStartup {
-            build_configured: self.config.is_some(),
+            identity_setup_error: self.identity_setup_error,
             identity_initialized: self.identity.is_some(),
             secure_store,
             logout,
@@ -2524,11 +2532,11 @@ fn signed_in_view(account: String, email: Option<String>) -> AccountView {
 }
 
 fn current_view(startup: &AccountStartup) -> AccountView {
-    let setup_failed = startup.build_configured && !startup.identity_initialized;
-    if !startup.secure_store || startup.logout == StartupLogout::Unreadable || setup_failed {
-        if startup.build_configured {
-            return AccountView { sign_in_state: SignInState::StorageUnavailable, ..AccountView::unavailable() };
-        }
+    let store_unreadable = !startup.secure_store || startup.logout == StartupLogout::Unreadable;
+    if startup.identity_setup_error == Some(IdentityError::Storage) || (startup.identity_initialized && store_unreadable) {
+        return AccountView { sign_in_state: SignInState::StorageUnavailable, ..AccountView::unavailable() };
+    }
+    if startup.identity_setup_error.is_some() || store_unreadable {
         return AccountView::unavailable();
     }
     if startup.logout == StartupLogout::ReadableTombstone {
@@ -4396,9 +4404,13 @@ mod tests {
 
     fn assert_storage_closed(runtime: AccountRuntime) {
         let startup = runtime.startup();
+        assert_eq!(current_view(&startup).sign_in_state, SignInState::StorageUnavailable);
+        assert_account_closed(runtime, startup);
+    }
+
+    fn assert_account_closed(runtime: AccountRuntime, startup: AccountStartup) {
         assert!(startup.candidate.is_none() && startup.restored.is_none());
         let view = current_view(&startup);
-        assert_eq!(view.sign_in_state, SignInState::StorageUnavailable);
         assert_eq!(poll_repaint_after(&view), None);
         assert!(!view.signed_in && !view.sign_in_visible && !view.product_sign_in_required());
         assert!(!view.sign_out_pending && !view.sign_out_recovery && view.sign_out_error.is_none());
@@ -4415,6 +4427,19 @@ mod tests {
         assert!(!port.startup_waiting());
         assert!(port.take_commit_authority().is_none());
         assert_eq!(port.view(), view);
+    }
+
+    #[test]
+    fn rejected_identity_domain_does_not_suggest_unlocking_a_readable_store() {
+        let root = IdentityScratch::new();
+        let config = DesktopAccountConfig::new("client\u{a0}test", "https://api.example", "https://auth.example").unwrap();
+        let runtime = AccountRuntime::desktop_with_store(Some(config), Some(&root.0), |_| Box::new(TestStore::default()));
+        let startup = runtime.startup();
+        assert!(startup.secure_store);
+        assert_eq!(startup.logout, StartupLogout::Clear);
+        assert!(runtime.identity.is_none());
+        assert_eq!(current_view(&startup), AccountView::unavailable(), "a rejected domain has no account entry or storage advice");
+        assert_account_closed(runtime, startup);
     }
 
     #[test]
