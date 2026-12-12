@@ -446,6 +446,48 @@ pub fn goal_completion_ready(app: &SolveApp) -> bool {
     app.tickets.work_items_goal.completion_ready()
 }
 
+/// Whether an owner-admitted publication still owns the affected design.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_items_publication_busy(app: &SolveApp) -> bool {
+    app.tickets.work_items_goal.publishing()
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn work_items_publication_busy(_app: &SolveApp) -> bool { false }
+
+/// Whether any Tickets review or publication worker occupies the slot, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn goal_busy(app: &SolveApp) -> bool {
+    app.tickets.work_items_goal.busy()
+}
+
+/// Whether an owner-admitted publication worker is running, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn goal_publishing(app: &SolveApp) -> bool {
+    app.tickets.work_items_goal.publishing()
+}
+
+/// Whether the page's Recover action is running on a worker, for the host and tests.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn work_items_recovery_busy(app: &SolveApp) -> bool {
+    app.tickets.work_items_record.recovering.is_some()
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn work_items_recovery_busy(_app: &SolveApp) -> bool { false }
+
+/// Stall the next recovery worker before it runs, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_stall_next_recovery_worker() -> std::sync::mpsc::Sender<()> {
+    work_items_record::test_gate()
+}
+
+/// Stall the next Tickets goal or publication worker before it runs, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_stall_next_tickets_worker() -> std::sync::mpsc::Sender<()> {
+    goal::test_gate()
+}
+
 /// Whether a detached contribution plan or start is ready for the native owner.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn contribution_completion_ready(app: &SolveApp) -> bool {
@@ -1433,7 +1475,7 @@ fn editing_file(app: &SolveApp, root: &std::path::Path) -> Option<String> {
 /// still being applied or queued, or an open design in that checkout has unsaved edits. The
 /// caller turns this into its normal refusal; confirmation routes call it again just before
 /// publishing so an edit that began after the review opened still stops the write.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub(crate) fn session_update_blocker(app: &SolveApp, root: &std::path::Path, target: &str) -> Option<String> {
     session_update_blocker_error(app, root, target).map(|error| error.details().to_string())
 }

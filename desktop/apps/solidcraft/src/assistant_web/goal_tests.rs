@@ -158,6 +158,18 @@ impl Goal {
         self.ready();
         self.web.logic(&mut self.app, &self.ctx);
         self.web.finish_goal_frame(&mut self.app, &self.ctx);
+        self.settle_publication();
+    }
+
+    /// Drive the owner frames until an admitted publication's worker result is reconciled.
+    fn settle_publication(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while ui::tickets::goal_busy(&self.app) {
+            self.web.logic(&mut self.app, &self.ctx);
+            self.web.finish_goal_frame(&mut self.app, &self.ctx);
+            assert!(Instant::now() < deadline, "the admitted publication did not finish");
+            std::thread::yield_now();
+        }
     }
 
     fn prepare_confirmation(&mut self) {
@@ -253,6 +265,7 @@ fn tickets_requirement_host_adds_the_closure_shape_and_a_goal_review_measures_it
     goal.tip = commit;
     goal.prepare_confirmation();
     goal.frame(vec![], false, |_| {});
+    goal.settle_publication();
     let closed = goal.git.resolve(GOAL_REF).unwrap();
     assert_ne!(closed, goal.tip, "the confirmed closure advanced the goal");
     assert_eq!(goal.state()["workItemsGoal"]["publication"]["receipt"]["commit"], closed);
@@ -376,6 +389,7 @@ fn tickets_goal_host_ready_worker_can_publish_in_the_still_visible_frame() {
     goal.frame(vec![], false, move |_| {
         assert_eq!(git.resolve(GOAL_REF).unwrap(), original, "logic must not publish before this frame lays out the rail");
     });
+    goal.settle_publication();
     let tip = goal.git.resolve(GOAL_REF).unwrap();
     assert_ne!(tip, goal.tip);
     assert_eq!(goal.state()["workItemsGoal"]["publication"]["receipt"]["commit"], tip);
@@ -398,7 +412,13 @@ fn tickets_goal_publication_runs_off_the_owner_after_admission_and_survives_clos
     prepare.send(()).unwrap();
     goal.ready();
     let publish = ui::tickets::test_stall_next_tickets_worker();
-    goal.frame(vec![], false, |_| {});
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !ui::tickets::goal_publishing(&goal.app) {
+        goal.web.logic(&mut goal.app, &goal.ctx);
+        goal.web.finish_goal_frame(&mut goal.app, &goal.ctx);
+        assert!(Instant::now() < deadline, "the owner never admitted the prepared publication");
+        std::thread::yield_now();
+    }
     let state = goal.state();
     assert_eq!(state["workItemsGoalBusy"], true, "the owner did not start a publication worker");
     assert_eq!(state["workItemsGoal"]["status"], "pending");
@@ -647,6 +667,7 @@ fn tickets_snapshot_host_late_open_cannot_take_ownership_from_a_ready_review() {
         assert_eq!(fixture.state()["workItemsGoalBusy"], true);
         fixture.ready();
         fixture.frame(vec![], false, |_| {});
+        fixture.settle_publication();
         if delivery {
             assert_eq!(fixture.state()[key]["result"]["status"], "recorded");
         } else {
@@ -846,6 +867,7 @@ fn tickets_delivery_host_rejects_undocumented_goal_delivery_aliases() {
     fixture.post(confirm); // Same ID and review remain usable on the documented route.
     fixture.ready();
     fixture.frame(vec![], false, |_| {});
+    fixture.settle_publication();
     assert_eq!(fixture.state()["workItemsDeliveryChange"]["result"]["status"], "recorded");
 }
 
@@ -986,6 +1008,7 @@ fn recorded_delivery(fixture: &mut Goal, history: &Value) -> String {
     fixture.post(confirm);
     fixture.ready();
     fixture.frame(vec![], false, |_| {});
+    fixture.settle_publication();
     let state = fixture.state();
     let result = state["workItemsDeliveryChange"]["result"].clone();
     assert_eq!(result["status"], "recorded", "{state}");
@@ -2142,6 +2165,7 @@ fn tickets_goal_host_records_closure_with_the_desktop_editor_lock_and_backup_bes
     goal.frame(vec![], false, |_| {});
     goal.prepare_confirmation();
     goal.frame(vec![], false, |_| {});
+    goal.settle_publication();
     let tip = goal.git.resolve(GOAL_REF).unwrap();
     assert_ne!(tip, goal.tip, "the editor's own local files must not block a goal closure");
     let publication = goal.state()["workItemsGoal"]["publication"].clone();
@@ -2186,6 +2210,7 @@ fn tickets_delivery_host_records_only_in_the_visible_post_layout_frame() {
     let (mut fixture, tip, _) = prepare_delivery(|_| {});
     let git = fixture.git.clone();
     fixture.frame(vec![], false, |_| assert_eq!(git.resolve(DELIVERY_REF).unwrap(), tip));
+    fixture.settle_publication();
     let recorded = git.resolve(DELIVERY_REF).unwrap();
     assert_ne!(recorded, tip);
     assert_eq!(fixture.state()["workItemsDeliveryChange"]["result"]["status"], "recorded");
@@ -2229,6 +2254,9 @@ fn tickets_delivery_host_checks_live_git_checkout_before_completing() {
     fixture.frame(vec![], false, |_| {
         git.text(&["switch", "-qc", "other-checkout"]).unwrap();
     });
+    // The owner admission runs after the branch switch; a real publication revalidates the
+    // checkout and reports Stale instead of writing.
+    fixture.settle_publication();
     assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
     assert_eq!(fixture.state()["workItemsDeliveryChange"]["result"]["status"], "stale");
 }

@@ -1510,7 +1510,10 @@ impl SolveApp {
         if solidcraft_engine::panels::commands::is_command(id) {
             return self.run_panel_command(id, &params).map_err(solidcraft_engine::panels::commands::error_text);
         }
-        if self.file_load.busy() || self.file_picker.is_some() || self.saving.is_some() {
+        if self.file_load.busy() || self.file_picker.is_some() || self.saving.is_some()
+            || crate::tickets::work_items_publication_busy(self)
+            || crate::tickets::work_items_recovery_busy(self)
+        {
             return Err("a file operation is in progress".into());
         }
         // The editor's own marker moves come through here, so only Undo, Redo and Play close it.
@@ -3717,7 +3720,10 @@ impl SolveApp {
             // directly, past `SolveApp::run`'s guard, so without the save here it changed the
             // design the save was taken up for (#6003).
             let waits =
-                self.file_load.busy() || self.file_picker.is_some() || self.saving.is_some() || self.control_job.is_some() || self.agent.busy();
+                self.file_load.busy() || self.file_picker.is_some() || self.saving.is_some()
+                || self.control_job.is_some() || self.agent.busy()
+                || crate::tickets::work_items_publication_busy(self)
+                || crate::tickets::work_items_recovery_busy(self);
             // A screenshot waiting for an opened design to be meshed holds what came after it.
             let shot_waits = open_meshing::active(self) && self.control_held.front().is_some_and(|r| r.method == "ui.screenshot");
             // Held requests go first, in order, once nothing makes them wait.

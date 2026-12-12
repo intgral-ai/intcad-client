@@ -51,6 +51,33 @@ pub struct RecoveryNotice {
     pub undone: bool,
 }
 
+/// An interrupted publication recovery running on a worker, so the owner never blocks on Git.
+pub struct RecoveryRun {
+    root: PathBuf,
+    result: std::sync::mpsc::Receiver<RecoveryReply>,
+}
+
+struct RecoveryReply {
+    root: PathBuf,
+    result: Result<Vec<Recovery>, PageError>,
+}
+
+#[cfg(feature = "test-support")]
+static TEST_RECOVERY_GATES: std::sync::Mutex<Vec<std::sync::mpsc::Receiver<()>>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(feature = "test-support")]
+pub(super) fn test_gate() -> std::sync::mpsc::Sender<()> {
+    let (send, receive) = std::sync::mpsc::channel();
+    TEST_RECOVERY_GATES.lock().expect("test recovery gates").push(receive);
+    send
+}
+
+#[cfg(feature = "test-support")]
+fn take_test_gate() -> Option<std::sync::mpsc::Receiver<()>> {
+    TEST_RECOVERY_GATES.lock().expect("test recovery gates").pop()
+}
+
 /// The saved changes banner, read once per project open or panel refresh.
 #[derive(Default)]
 pub struct State {
@@ -78,6 +105,8 @@ pub struct State {
     pub wait: Option<RecoveryWait>,
     /// The signed-in Recover anyway action asked to run despite the writer.
     pub(crate) force_recovery: bool,
+    /// The page's Recover action after an incomplete publication, running on a worker.
+    pub recovering: Option<RecoveryRun>,
     /// Host tests: outcomes the next allowed scan applies instead of reading a journal.
     #[cfg(feature = "test-support")]
     pub test_recovery: Option<Vec<Recovery>>,
@@ -93,6 +122,7 @@ pub fn changed(app: &mut SolveApp) {
 
 /// Scan once for the open checkout; called from the Tickets frame and from `page_state`.
 pub fn tick(app: &mut SolveApp) {
+    poll_recovery(app);
     if app.tickets.work_items.snapshot().is_none() {
         clear(&mut app.tickets.work_items_record);
         return;
@@ -315,6 +345,7 @@ pub fn page(app: &SolveApp) -> Value {
         "lock": state.lock,
         "recovered": state.recovered,
         "recoveryWait": state.wait,
+        "recoveryRunning": state.recovering.is_some(),
         "recoveryArchives": state.archives,
         "restoreConfirm": state.restore_confirm,
         "discardConfirm": state.discard_confirm,
@@ -451,17 +482,76 @@ fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<()
 }
 
 /// The page's Recover action after an incomplete publication: run recovery now and clear the
-/// earlier hold once the journal is gone or archived.
+/// earlier hold once the journal is gone or archived. Recovery runs on a worker; its result is
+/// reconciled on a later frame even if the page is closed.
 fn recovery_now(app: &mut SolveApp) -> Result<(), intcad_project::work_items::PageError> {
     use intcad_project::work_items::PageError;
     let root = crate::tickets::root(app)
         .ok_or_else(|| PageError::refused(intcad_project::work_items::RefusalReason::ProjectUnavailable, "the open design is not in a project"))?;
-    let git = Git::open(&root).map_err(|error| PageError::of_git(&error))?;
-    intcad_project::work_items::recover(&git).map_err(|error| PageError::of_action(&error))?;
-    app.tickets.work_items.clear_recovery_holds(&root);
+    if app.tickets.work_items_record.recovering.is_some() {
+        return Err(PageError::refused(
+            intcad_project::work_items::RefusalReason::WaitForOperation,
+            "recovery is already running",
+        ));
+    }
+    let (send, result) = std::sync::mpsc::channel();
+    #[cfg(feature = "test-support")]
+    let gate = take_test_gate();
+    let spawned = std::thread::Builder::new().name("work-item-recovery".into()).spawn({
+        let root = root.clone();
+        move || {
+            #[cfg(feature = "test-support")]
+            if let Some(gate) = gate { let _ = gate.recv(); }
+            let result = Git::open(&root)
+                .map_err(|error| PageError::of_git(&error))
+                .and_then(|git| intcad_project::work_items::recover(&git).map_err(|error| PageError::of_action(&error)));
+            let _ = send.send(RecoveryReply { root, result });
+        }
+    });
+    match spawned {
+        Ok(_) => {
+            app.tickets.work_items_record.recovering = Some(RecoveryRun { root, result });
+            app.tickets.work_items_record.error = None;
+            changed(app);
+            Ok(())
+        }
+        Err(error) => Err(PageError::unknown(format!("the recovery worker could not start: {error}"))),
+    }
+}
+
+/// Take a finished recovery result on the owner. Holds are cleared for the recovered checkout
+/// even when the page has moved on; banner state is applied only to the current checkout.
+pub(crate) fn poll_recovery(app: &mut SolveApp) {
+    use std::sync::mpsc::TryRecvError;
+    let Some(run) = app.tickets.work_items_record.recovering.as_ref() else { return };
+    let reply = match run.result.try_recv() {
+        Ok(reply) => reply,
+        Err(TryRecvError::Empty) => return,
+        Err(TryRecvError::Disconnected) => RecoveryReply {
+            root: run.root.clone(),
+            result: Err(PageError::incomplete("the recovery worker stopped")),
+        },
+    };
+    app.tickets.work_items_record.recovering = None;
+    app.tickets.work_items.clear_recovery_holds(&reply.root);
+    let current = crate::tickets::root(app);
+    if current.as_deref() != Some(reply.root.as_path()) {
+        changed(app);
+        return;
+    }
+    let state = &mut app.tickets.work_items_record;
+    match reply.result {
+        Ok(outcomes) => {
+            state.error = None;
+            let (notice, reload_paths) = apply_recovery(state, outcomes);
+            state.recovered = notice;
+            if !reload_paths.is_empty() {
+                app.tickets.reload_paths = Some(reload_paths);
+            }
+        }
+        Err(error) => state.error = Some(error),
+    }
     changed(app);
-    tick(app);
-    Ok(())
 }
 
 /// The page's **Recover anyway** action: run recovery despite a writer that has not settled.

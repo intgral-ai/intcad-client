@@ -170,6 +170,15 @@ impl Host {
         }
     }
 
+    fn wait_recovery(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while ui::tickets::work_items_recovery_busy(&self.app) {
+            ui::tickets::tick(&mut self.app);
+            assert!(Instant::now() < deadline, "the recovery worker did not finish");
+            std::thread::yield_now();
+        }
+    }
+
     fn state(&mut self) -> Value {
         ui::tickets::pass_host(&mut self.app);
         serde_json::from_str(&ui::tickets::page_state(&mut self.app)).unwrap()
@@ -209,6 +218,8 @@ fn recovery_runs_off_the_owner_and_reconciles_after_the_view_closes() {
     assert_eq!(state["workItemsUnrecorded"]["recoveryRunning"], true,
         "recovery did not start on a worker: {}", state["workItemsUnrecorded"]);
     assert!(ui::tickets::work_items_recovery_busy(&host.app));
+    let error = host.app.run("solid.box", json!({"length": 1, "width": 1, "height": 1})).unwrap_err();
+    assert!(error.contains("file operation is in progress"), "recovery must gate design edits: {error}");
     host.app.preferences.right_rail_open.clear();
     gate.send(()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -249,6 +260,7 @@ fn tickets_notice_actions_reach_the_native_recovery_and_sign_in_routes() {
     let mut host = Host::new("notice-actions");
     let context = host.context();
     host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+    host.wait_recovery();
     assert!(host.state()["workItemsUnrecorded"].is_object(), "recovery ran and the banner was reread");
     let mut app = ui::SolveApp::new(Session::default(), Default::default());
     app.agent_chat.open = false;
