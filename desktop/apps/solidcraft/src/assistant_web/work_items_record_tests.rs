@@ -941,6 +941,34 @@ fn publication_archive_discard_refuses_bytes_that_are_neither_version() {
 
 
 #[test]
+fn a_pending_edit_blocks_updates_and_prompts_before_the_reload() {
+    let mut host = Host::new("pending-edit");
+    let root = host.root.clone();
+    host.app.deferred_queue.push(("solid.box".into(), json!({})));
+    let blocker = ui::tickets::test_session_update_blocker(&host.app, &root, "refs/heads/main")
+        .expect("a queued edit command is dirty");
+    assert!(blocker.contains("Finish or cancel the edit in"), "{blocker}");
+    assert!(blocker.contains("Box.sc"), "{blocker}");
+    let relative = host.relative();
+    ui::tickets::test_reload_after_delivery(&mut host.app, &[relative]);
+    assert!(ui::tickets::test_reload_modal_open(&host.app), "a pending edit must ask before the reload");
+    host.app.deferred_queue.clear();
+}
+
+#[test]
+fn a_confirmed_delivery_rechecks_the_live_edit() {
+    let mut host = Host::new("confirm-edit");
+    let root = host.root.clone();
+    host.app.deferred_queue.push(("solid.box".into(), json!({})));
+    // The same live guard the confirmation route calls, not only the review route.
+    let blocker = ui::tickets::test_session_update_blocker(&host.app, &root, "refs/heads/main")
+        .expect("the confirmation's live guard refuses");
+    assert!(blocker.contains("Finish or cancel the edit in"), "{blocker}");
+    host.app.deferred_queue.clear();
+    assert!(ui::tickets::test_session_update_blocker(&host.app, &root, "refs/heads/main").is_none());
+}
+
+#[test]
 fn recovery_archive_manual_only_names_the_file_and_reason() {
     let mut host = Host::new("r7-manual-reason");
     let saved = b"not a design";

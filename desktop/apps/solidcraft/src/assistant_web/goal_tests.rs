@@ -306,6 +306,26 @@ fn tickets_requirement_host_refuses_signed_out_stale_extra_fields_and_has_no_oth
 }
 
 #[test]
+fn delivery_confirm_rechecks_a_pending_edit_after_the_review_opened() {
+    let (mut fixture, history) = delivered_history();
+    fixture.git.text(&["checkout", "--quiet", "main"]).unwrap();
+    let preview = delivery_preview(&mut fixture, &history);
+    let tip = preview["tip"].as_str().unwrap().to_owned();
+    fixture.post(preview.clone());
+    fixture.settle();
+    let state = fixture.state();
+    let view = state["workItemsDeliveryChange"]["review"].clone();
+    assert_eq!(view["commit"], tip);
+    fixture.app.deferred_queue.push(("solid.box".into(), json!({})));
+    fixture.post(delivery_confirm(&preview, &view));
+    fixture.settle();
+    let state = fixture.state();
+    let text = state["workItemsDeliveryChange"].to_string();
+    assert!(text.contains("Finish or cancel the edit in"), "{text}");
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip, "the refused confirmation must not publish");
+}
+
+#[test]
 fn tickets_goal_host_ready_worker_cannot_publish_on_the_rail_close_frame() {
     let mut goal = Goal::new();
     goal.frame(vec![], false, |_| {});

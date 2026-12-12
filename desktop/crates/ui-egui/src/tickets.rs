@@ -1469,6 +1469,16 @@ pub fn test_discard_reload_modal(app: &mut SolveApp) {
     app.file_tree.modal = Some(crate::file_tree::Modal::DiscardReload);
 }
 
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_session_update_blocker(app: &SolveApp, root: &std::path::Path, target: &str) -> Option<String> {
+    session_update_blocker(app, root, target)
+}
+
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_reload_modal_open(app: &SolveApp) -> bool {
+    matches!(app.file_tree.modal, Some(crate::file_tree::Modal::DiscardReload))
+}
+
 #[cfg(feature = "test-support")]
 pub fn test_clear_file_tree_modal(app: &mut SolveApp) {
     app.file_tree.modal = None;
