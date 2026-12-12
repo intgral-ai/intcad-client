@@ -6978,6 +6978,102 @@ pub(super) mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
 
+    const DELIVERY_ITEM: &str = ".intcad/work-items/abc/item.json";
+    const DELIVERY_ITEM_BYTES: &[u8] = b"{\n  \"v\": 1,\n  \"id\": \"abc\"\n}\n";
+
+    fn delivery_candidate(git: &Git, with_attributes: bool) -> (String, String) {
+        std::fs::write(git.root().join("Box.sc"), b"PK\x03\x04\x00binary design").unwrap();
+        if with_attributes {
+            std::fs::write(git.root().join(".gitattributes"), b"* text=auto\n").unwrap();
+        }
+        git.text(&["add", "-A"]).unwrap();
+        git.text(&["commit", "-qm", "design"]).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let tree = git.tree_from(Some(&base), &[(DELIVERY_ITEM.into(), Some(DELIVERY_ITEM_BYTES.to_vec()))]).unwrap();
+        let commit = git.commit_object(&tree, &[base.clone()], "delivery\n").unwrap();
+        (base, commit)
+    }
+
+    #[test]
+    fn checked_out_delivery_refuses_a_converted_json_before_any_write() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        std::fs::write(root.join("Box.sc"), b"PK\x03\x04\x00binary design").unwrap();
+        std::fs::write(root.join(".gitattributes"), b"*.json text eol=crlf\n").unwrap();
+        git.text(&["add", "-A"]).unwrap();
+        git.text(&["commit", "-qm", "design"]).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let tree = git.tree_from(Some(&base), &[(DELIVERY_ITEM.into(), Some(DELIVERY_ITEM_BYTES.to_vec()))]).unwrap();
+        let commit = git.commit_object(&tree, &[base.clone()], "delivery\n").unwrap();
+        let index = git.text(&["write-tree"]).unwrap();
+
+        let error = publish_checked_out(&git, &RefUpdate {
+            name: "refs/heads/main".into(), old: base.clone(), new: commit,
+        }, &[]).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "checkout conversion would change `.intcad/work-items/abc/item.json` (text=set, eol=crlf); change `.gitattributes` or `.git/info/attributes` before publishing"
+        );
+        assert_eq!(git.resolve("HEAD").unwrap(), base, "the refused delivery moved the target ref");
+        assert_eq!(git.text(&["write-tree"]).unwrap(), index, "the refused delivery changed the index");
+        assert!(!root.join(DELIVERY_ITEM).exists(), "the refused delivery wrote a converted file");
+        let journal = git.git_dir().join("intcad-work-items").join("journal");
+        assert!(!journal.exists() || std::fs::read_dir(&journal).unwrap().next().is_none(),
+            "the refused delivery left a journal");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn checked_out_delivery_is_byte_identical_under_host_auto_crlf() {
+        for (label, config, attributes) in [
+            ("autocrlf", "[core]\n\tautocrlf = true\n\teol = crlf\n", false),
+            ("eol-crlf-attributes", "[core]\n\tautocrlf = false\n\teol = crlf\n", true),
+        ] {
+            let root = crate::work_items::test_support::scratch_repo();
+            let git = Git::open(&root).unwrap();
+            let (_base, commit) = delivery_candidate(&git, attributes);
+            let config_dir = crate::work_items::test_support::Temp::new(label).keep();
+            std::fs::create_dir_all(&config_dir).unwrap();
+            let config_path = config_dir.join("gitconfig");
+            std::fs::write(&config_path, config).unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "work_items::action::tests::delivery_auto_crlf_child",
+                ])
+                .env("INTCAD_TEST_ACTION_ROOT", &root)
+                .env("INTCAD_TEST_PUBLICATION_REVISION", &commit)
+                .env("INTCAD_TEST_GIT_KEEP_GLOBAL", "1")
+                .env("GIT_CONFIG_GLOBAL", &config_path)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .status()
+                .unwrap();
+            assert_eq!(status.code(), Some(0), "{label}: the child delivery failed");
+            let installed = std::fs::read(root.join(DELIVERY_ITEM)).unwrap();
+            assert_eq!(installed, DELIVERY_ITEM_BYTES, "{label}: the checkout converted the delivered bytes");
+            assert_eq!(git.blob(&commit, DELIVERY_ITEM).unwrap().unwrap(), installed, "{label}: worktree bytes != blob bytes");
+            assert_eq!(git.resolve("HEAD").unwrap(), commit, "{label}: the target ref did not advance");
+            std::fs::remove_dir_all(root).unwrap();
+            std::fs::remove_dir_all(config_dir).unwrap();
+        }
+    }
+
+    #[test]
+    #[ignore = "launched by checked_out_delivery_is_byte_identical_under_host_auto_crlf"]
+    fn delivery_auto_crlf_child() {
+        let root = PathBuf::from(std::env::var_os("INTCAD_TEST_ACTION_ROOT").unwrap());
+        let revision = std::env::var("INTCAD_TEST_PUBLICATION_REVISION").unwrap();
+        let git = Git::open(&root).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        publish_checked_out(&git, &RefUpdate {
+            name: "refs/heads/main".into(), old: base, new: revision.clone(),
+        }, &[]).unwrap();
+        let installed = std::fs::read(root.join(DELIVERY_ITEM)).unwrap();
+        assert_eq!(installed, DELIVERY_ITEM_BYTES);
+        assert_eq!(git.blob(&revision, DELIVERY_ITEM).unwrap().unwrap(), installed);
+    }
+
     #[cfg(unix)]
     #[test]
     #[ignore = "launched by trusted_command_hooks_and_monitor_do_not_refuse_or_run"]
