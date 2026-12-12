@@ -78,6 +78,8 @@ pub enum SignInState {
     Recovering,
     PendingVerification,
     IdentityExpired,
+    /// Configured desktop account storage is inaccessible. Explain it without offering actions.
+    StorageUnavailable,
 }
 
 impl SignInState {
