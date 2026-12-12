@@ -217,6 +217,9 @@ pub fn changed(app: &mut SolveApp) {
     app.tickets.work_items_record.inspect = None;
     app.tickets.work_items_record.restore_confirm = None;
     app.tickets.work_items_record.discard_confirm = None;
+    // The event that triggers this rescan is an admitted write or a project change, not a
+    // read retry. Its scan may resolve a journal or marker that write left behind.
+    app.tickets.work_items_record.admit_recovery = true;
 }
 
 /// Read the banner again for a read retry or panel refresh. This is not a write: pending
