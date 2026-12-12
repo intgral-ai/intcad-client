@@ -2125,14 +2125,15 @@ fn reload_settled_for_root(app: &SolveApp, root: &std::path::Path, entry: &Pendi
         if crate::file_tree::reload_kept(app, path) {
             continue;
         }
-        if crate::file_tree::reload_was_closed(app, path)
-            && !crate::file_tree::reload_was_automatic(app, path)
-        {
-            continue;
-        }
         match open.get(path) {
+            // An admitted session that is still open is only settled by its reload (a new
+            // session) or the person's explicit Keep.
             Some(uid) if uid == admitted_uid => return false,
             Some(_) => {}
+            // A close the person chose can only excuse a tab that is absent. It never excuses
+            // the stale model of a design that is still open.
+            None if crate::file_tree::reload_was_closed(app, path)
+                && !crate::file_tree::reload_was_automatic(app, path) => {}
             // Absence is not success: a reload that closed the tab and failed stays guarded
             // until the person explicitly closes or reopens the design.
             None => return false,
