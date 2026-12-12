@@ -112,14 +112,69 @@ fn every_public_constructor_and_mapping_keeps_dynamic_text_out_of_summary_and_ne
     let (busy_summary, busy_next) = busy_record.localized(false);
     assert_eq!(busy_summary, "Your file is saved. Another program was using the project, so it has not been recorded as a version yet.");
     assert_eq!(busy_next, "Wait a moment, then use Retry to record it.");
-    let conversion = PageError::of_action(&ActionError::UnsupportedCheckout(text.clone()));
+    let conversion = PageError::of_action(&ActionError::UnsupportedCheckout(
+        ".gitattributes converts this file through C:\\x\\Box.sc".to_string(),
+    ));
     assert_eq!(conversion.situation(), Situation::ProjectUnusable);
-    let (summary, _) = conversion.localized(false);
-    assert!(summary.contains(".gitattributes"), "the line-ending refusal names the setting: {summary}");
+    let (summary, next) = conversion.localized(false);
+    assert!(!summary.contains(".gitattributes") && !next.contains(".gitattributes"),
+        "visible words keep the attributes file in details: {summary} / {next}");
+    assert!(conversion.details().contains(".gitattributes"), "the details keep the original text");
 
     for reason in RefusalReason::ALL {
         assert_closed(&PageError::refused(reason, text.clone()), reason.code());
     }
+}
+
+#[test]
+fn every_public_constructor_keeps_the_original_error_in_details() {
+    let text = dynamic();
+    let git = GitError::Failed {
+        command: "add -- Box.sc".to_owned(),
+        status: Some(128),
+        stderr: text.clone(),
+    };
+    let cases = [
+        ("new/unknown", PageError::new(Situation::Unknown, text.clone())),
+        ("refused", PageError::refused(RefusalReason::Unspecified, text.clone())),
+        ("of_git", PageError::of_git(&git)),
+        ("of_store", PageError::of_store(&StoreError::Io(text.clone()))),
+        ("of_action", PageError::of_action(&ActionError::Io(text.clone()))),
+        ("of_record", PageError::of_record(&ActionError::Verification(text.clone()))),
+        ("of_contribution", PageError::of_contribution(&ContributionError::Stale(text.clone()))),
+        ("of_check", PageError::of_check(&CheckError::Missing(text.clone()))),
+    ];
+    for (label, error) in &cases {
+        assert!(error.details().contains("git -c"), "{label}: details lost the original text: {}", error.details());
+        assert!(error.details().contains("fatal:"), "{label}: details lost stderr: {}", error.details());
+    }
+}
+
+#[test]
+fn visible_words_do_not_name_git_internals() {
+    for zh in [false, true] {
+        let (summary, next) = PageError::refused(RefusalReason::SelectMainline, "details").localized(zh);
+        assert!(!summary.to_lowercase().contains("parent"), "{summary}");
+        assert!(!summary.contains("父提交") && !next.contains("父提交"), "{summary} / {next}");
+        let (summary, next) = PageError::refused(RefusalReason::LineEndings, "details").localized(zh);
+        assert!(!summary.contains(".gitattributes") && !next.contains(".gitattributes"), "{summary} / {next}");
+        let (summary, next) = PageError::refused(RefusalReason::CheckoutMoved, "details").localized(zh);
+        assert!(!summary.to_lowercase().contains("checkout") && !next.to_lowercase().contains("checkout"));
+        assert!(!summary.contains("检出") && !next.contains("检出"), "{summary} / {next}");
+    }
+}
+
+#[test]
+fn a_record_status_offers_retry_only_for_a_retryable_save() {
+    let retry = PageError::of_record_status(Situation::NotRecorded, true, false, "the record failed");
+    assert_eq!(retry.action(), Action::Retry);
+    let (summary, next) = retry.localized(false);
+    assert_eq!(summary, "Your file is saved. It has not been recorded as a version yet.");
+    assert_eq!(next, "Use Retry to record it.");
+    let blocked = PageError::of_record_status(Situation::NotRecorded, false, false, "the record cannot be retried");
+    assert_eq!(blocked.action(), Action::None);
+    let identity = PageError::of_record_status(Situation::Identity, false, true, "no Git identity");
+    assert_eq!(identity.action(), Action::Identity);
 }
 
 fn assert_disjoint(summary: &str, next: &str, label: &str) {
@@ -156,9 +211,9 @@ fn every_situation_and_refusal_summary_is_disjoint_from_its_next_step() {
 fn the_closed_sets_are_exhaustive_and_file_names_are_neutralized() {
     fn action_name(action: Action) -> &'static str {
         match action {
-            Action::Recover => "recover", Action::Retry => "retry", Action::Refresh => "refresh",
-            Action::RecordNow => "record_now", Action::SignIn => "sign_in", Action::Identity => "identity",
-            Action::None => "none",
+            Action::Recover => "recover", Action::Retry => "retry", Action::RetryRead => "retry_read",
+            Action::Refresh => "refresh", Action::RecordNow => "record_now", Action::SignIn => "sign_in",
+            Action::Identity => "identity", Action::None => "none",
         }
     }
     for action in Action::ALL {
@@ -398,6 +453,21 @@ fn read_failures_never_offer_a_record_or_recovery_action() {
     };
     assert_eq!(error.action(), read, "a failed snapshot read must not offer write recovery");
     assert_ne!(error.situation(), Situation::Incomplete, "a failed read did not write anything");
+}
+
+#[test]
+fn every_read_surface_retries_its_read_and_never_claims_a_write() {
+    use intcad_project::work_items::integrate::IntegrationError;
+    let read = Action::from_code("retry_read").expect("the page has a read-only retry action");
+    let git = || GitError::Failed { command: "log".into(), status: Some(128), stderr: "fatal: timeout".into() };
+    for error in [
+        PageError::of_check_read(&CheckError::Git(git())),
+        PageError::of_integration_read(&IntegrationError::Git(git())),
+        PageError::of_work_items_read(&WorkItemsError::Git(git())),
+    ] {
+        assert_eq!(error.action(), read, "a failed read retries the read");
+        assert_eq!(error.situation(), Situation::Unknown, "a failed read did not write");
+    }
 }
 
 #[test]

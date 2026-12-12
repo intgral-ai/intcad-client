@@ -218,6 +218,9 @@ fn recovery_runs_off_the_owner_and_reconciles_after_the_view_closes() {
     assert_eq!(state["workItemsUnrecorded"]["recoveryRunning"], true,
         "recovery did not start on a worker: {}", state["workItemsUnrecorded"]);
     assert!(ui::tickets::work_items_recovery_busy(&host.app));
+    let duplicate = host.send(json!({"type":"ticket_work_items_recovery_run","context":context}));
+    assert!(duplicate.is_err(), "a visible running recovery refuses a second submission");
+    assert!(duplicate.unwrap_err().contains("already running"));
     let error = host.app.run("solid.box", json!({"length": 1, "width": 1, "height": 1})).unwrap_err();
     assert!(error.contains("file operation is in progress"), "recovery must gate design edits: {error}");
     host.app.preferences.right_rail_open.clear();
@@ -763,6 +766,12 @@ fn a_record_retry_records_only_the_matching_save_and_open_design() {
     host.app.session.path = Some(host.design.to_string_lossy().into_owned());
     host.app.session.mark_saved();
     std::fs::write(&notes, baseline_notes).unwrap();
+    std::fs::remove_file(&other).unwrap();
+    let stale = host.send(json!({"type":"ticket_work_items_record_retry","context":"stale"}));
+    assert!(stale.is_err(), "a stale page context is rejected before any retry");
+    host.wait_record();
+    assert_eq!(host.count(), base, "a stale context records nothing");
+    assert!(!ui::save_job::record_busy(&host.app));
     host.send(json!({"type":"ticket_work_items_record_retry","context":context})).unwrap();
     host.wait_record();
     assert_eq!(host.count(), base + 1, "the matching failed save is recorded");
@@ -782,7 +791,7 @@ fn a_nonretryable_record_failure_is_not_offered_as_a_retry() {
     let context = host.context();
     let error = host.send(json!({"type":"ticket_work_items_record_retry","context":context})).unwrap_err();
     host.wait_record();
-    assert!(error.contains("identity") || error.contains("retry") || error.contains("cannot"), "{error}");
+    assert!(error.contains("identity") || error.contains("Git name") || error.contains("retry") || error.contains("cannot"), "{error}");
     assert_eq!(host.count(), base, "a nonretryable failure does not start a second record");
     assert!(!ui::save_job::record_busy(&host.app));
 }
