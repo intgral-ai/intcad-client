@@ -593,12 +593,14 @@ export interface WorkItemsUnrecorded {
   recovered?: { completed: boolean; undone: boolean } | null;
   /** A recovery scan waiting for this checkout's save, record job or file load. */
   recoveryWait?: { waiting: boolean; canForce: boolean } | null;
-  /** Adoption archives a person can restore or keep. */
-  recoveryArchives?: { action: string; files: { path: string; sha256: string }[];
+  /** Adoption archives a person can restore or keep, and unfinished deliveries to discard. */
+  recoveryArchives?: { action: string; kind?: 'adoption' | 'publication'; files: { path: string; sha256: string }[];
     manualOnly: boolean; manual?: { path: string; reason: string }[] }[] | null;
   /** A differing current file waiting for explicit replacement confirmation. */
   restoreConfirm?: { action: string; path: string; currentSize: number | null; currentSha256: string | null;
     savedSize: number; savedSha256: string }[] | null;
+  /** An unfinished delivery waiting for explicit discard confirmation. */
+  discardConfirm?: { action: string; paths: string[] } | null;
 }
 
 interface WorkItemLocation { reference: string; tip: string; error: string | null }

@@ -1020,10 +1020,10 @@ mod delivery_tests {
                     assert_eq!(std::fs::read(root.join("Box.sc")).unwrap(), created_design(&root));
                 }
                 "publication-checkout" => {
-                    let [Recovery::PublicationCompleted { paths, .. }] = outcomes.as_slice() else { panic!("{stop}: {outcomes:?}") };
+                    let [Recovery::PublicationRestored { paths, .. }] = outcomes.as_slice() else { panic!("{stop}: {outcomes:?}") };
                     assert!(paths.iter().any(|path| path == "Box.sc"), "{stop}: {paths:?}");
-                    assert_ne!(git.resolve("refs/heads/main").unwrap(), base);
-                    assert_eq!(std::fs::read(root.join("Box.sc")).unwrap(), delivered);
+                    assert_eq!(git.resolve("refs/heads/main").unwrap(), base, "{stop}: an unmoved target is not advanced");
+                    assert_eq!(std::fs::read(root.join("Box.sc")).unwrap(), created_design(&root));
                 }
                 "publication-checkout-guard" => {
                     let [Recovery::PublicationRestored { paths, .. }] = outcomes.as_slice() else { panic!("{stop}: {outcomes:?}") };

@@ -2105,7 +2105,8 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
         "ticket_work_items_record_retry" | "ticket_work_items_record_now"
         | "ticket_work_items_record_inspect" | "ticket_work_items_lock_recover"
         | "ticket_work_items_recovery_force"
-        | "ticket_work_items_recovery_restore" | "ticket_work_items_recovery_keep" => {
+        | "ticket_work_items_recovery_restore" | "ticket_work_items_recovery_keep"
+        | "ticket_work_items_recovery_discard" => {
             work_items_record::receive(app, kind, &action)
         }
         "ticket_work_items_create" | "ticket_work_items_edit" => {
@@ -2700,6 +2701,10 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsRecoveryReplace", "ui.work_items_recovery_replace"),
         ("workItemsRecoveryDiffer", "ui.work_items_recovery_differ"),
         ("workItemsRecoveryManualOnly", "ui.work_items_recovery_manual_only"),
+        ("workItemsRecoveryDiscard", "ui.work_items_recovery_discard"),
+        ("workItemsRecoveryDiscardConfirm", "ui.work_items_recovery_discard_confirm"),
+        ("workItemsRecoveryDiscardAction", "ui.work_items_recovery_discard_action"),
+        ("workItemsRecoveryDiscardCancel", "ui.work_items_recovery_discard_cancel"),
         ("workItemsRecordSignIn", "ui.work_items_record_sign_in"),
         ("workItemsLockNotice", "ui.work_items_lock_notice"),
         ("workItemsLockRecover", "ui.work_items_lock_recover"),

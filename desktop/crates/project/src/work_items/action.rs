@@ -2862,17 +2862,37 @@ fn archive_adoption_journal(
     Ok(directory)
 }
 
-/// A saved design an interrupted adoption kept in a recovery archive. The archive's bytes are
-/// under `saved/<sha256>` and `action.json` maps the original path to its digest.
+/// A saved design an interrupted adoption kept in a recovery archive, or an unfinished delivery
+/// whose checkout recovery preserved. Adoption archives are under `saved/<sha256>` and
+/// `action.json` maps the original path to its digest; publication archives carry the full
+/// journal in `action.json` and can only be inspected or discarded.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecoveryArchive {
     pub action: String,
+    /// `adoption` or `publication`.
+    pub kind: String,
     pub files: Vec<RecoveryArchiveFile>,
     /// At least one entry is not a design this window may restore; the archive is only a manual
     /// artifact.
     pub manual_only: bool,
     pub manual: Vec<RecoveryArchiveManual>,
+}
+
+/// The paths an unfinished delivery would reset, after the person asked once without confirming.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscardConfirmation {
+    pub action: String,
+    pub paths: Vec<String>,
+}
+
+/// What a discard did, or the confirmation it needs first.
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum DiscardOutcome {
+    ConfirmationRequired { action: String, paths: Vec<String> },
+    Discarded { action: String, paths: Vec<String> },
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -2933,6 +2953,30 @@ pub fn recovery_archives(git: &Git) -> Result<Vec<RecoveryArchive>, ActionError>
         };
         let Ok(manifest) = serde_json::from_slice::<ArchiveManifest>(&bytes) else { continue };
         if !matches!(manifest.journal.kind, JournalKind::Adoption) {
+            if manifest.journal.publication.is_none() {
+                continue;
+            }
+            let Some(guard) = manifest.journal.publication.as_ref() else { continue };
+            let files = manifest.journal.paths.iter().map(|entry| RecoveryArchiveFile {
+                path: entry.path.clone(),
+                sha256: entry.new_sha256.clone(),
+                old_sha256: entry.old_sha256.clone(),
+                saved_size: manifest.files.iter()
+                    .filter(|file| file.path == entry.path)
+                    .map(|file| file.sha256.len() as u64)
+                    .max().unwrap_or(0),
+                current_sha256: None,
+                current_size: None,
+                needs_confirmation: false,
+            }).collect();
+            let _ = guard;
+            archives.push(RecoveryArchive {
+                action: manifest.action,
+                kind: "publication".into(),
+                files,
+                manual_only: false,
+                manual: Vec::new(),
+            });
             continue;
         }
         let head = git.resolve("HEAD").ok();
@@ -2990,7 +3034,7 @@ pub fn recovery_archives(git: &Git) -> Result<Vec<RecoveryArchive>, ActionError>
         if files.is_empty() && manual.is_empty() {
             continue;
         }
-        archives.push(RecoveryArchive { action: manifest.action, files, manual_only: !manual.is_empty(), manual });
+        archives.push(RecoveryArchive { action: manifest.action, kind: "adoption".into(), files, manual_only: !manual.is_empty(), manual });
     }
     archives.sort_by(|left, right| left.action.cmp(&right.action));
     Ok(archives)
@@ -3082,6 +3126,208 @@ pub fn keep_recovery_archive(git: &Git, action: &str) -> Result<(), ActionError>
         return Err(ActionError::Refused("this recovery archive is manual only".into()));
     }
     resolve_recovery_archive(git, action)
+}
+
+/// Discard an unfinished delivery whose target ref never advanced. The first call returns the
+/// paths it would reset; only a second, confirmed call writes. Every journal path must still hold
+/// the old version, the new version, or a line-ending conversion of one of them. The target ref
+/// must still equal the journal's `old`, so a delivery that moved is never discarded. Index and
+/// work tree are reset path by path to that exact commit, leaving every other path untouched, and
+/// the archive is moved to `recovery/resolved/<action>`.
+pub fn discard_publication_archive(
+    git: &Git,
+    action: &str,
+    confirm: bool,
+    guard: impl FnOnce() -> Result<(), String>,
+) -> Result<DiscardOutcome, ActionError> {
+    format::safe_id(action)?;
+    let _lock = Lock::acquire(git)?;
+    let (_directory, manifest) = load_archive_manifest(git, action)?;
+    if !matches!(manifest.journal.kind, JournalKind::Install) {
+        return Err(ActionError::Refused("this recovery archive is not an unfinished delivery".into()));
+    }
+    let publication = manifest.journal.publication.clone()
+        .ok_or_else(|| ActionError::Refused("this recovery archive is not an unfinished delivery".into()))?;
+    guard().map_err(ActionError::Refused)?;
+    let journal = &manifest.journal;
+    let Some(commit) = journal.commit.as_deref() else {
+        return Err(ActionError::Refused("the unfinished delivery has no candidate commit".into()));
+    };
+    if git.ref_target(&publication.reference)?.as_deref() != Some(publication.old.as_str()) {
+        return Err(ActionError::Refused(format!(
+            "the delivery target `{}` moved; inspect it before discarding",
+            publication.reference
+        )));
+    }
+    let branch = format!("refs/heads/{}", journal.branch);
+    if git.text(&["symbolic-ref", "--quiet", "HEAD"]).ok().as_deref() != Some(branch.as_str())
+        || git.resolve("HEAD").ok().as_deref() != Some(publication.old.as_str())
+    {
+        return Err(ActionError::Refused(
+            "the checkout is not at the unfinished delivery's starting commit".into(),
+        ));
+    }
+    let paths: Vec<String> = journal.paths.iter().map(|entry| entry.path.clone()).collect();
+    for entry in &journal.paths {
+        safe_path(&entry.path)?;
+        if entry.old_symlink || entry.new_symlink {
+            return Err(ActionError::Refused(format!(
+                "`{}` is a symbolic link; this window cannot discard it here",
+                entry.path
+            )));
+        }
+        let current = read_recovery_file(git, &entry.path)?;
+        if !publication_path_matches(git, commit, &publication.old, entry, current.as_deref())? {
+            return Err(ActionError::Refused(format!(
+                "`{}` holds bytes that are neither the unfinished delivery's old nor new version",
+                entry.path
+            )));
+        }
+    }
+    let journal_paths: std::collections::BTreeSet<&str> = paths.iter().map(String::as_str).collect();
+    if let Some(entry) = git.blocking_status_at(Some(&publication.old))?
+        .iter().find(|entry| !journal_paths.contains(entry.path.as_str()))
+    {
+        return Err(ActionError::Refused(format!(
+            "the project has changes outside the unfinished delivery: `{}`",
+            entry.path
+        )));
+    }
+    if !confirm {
+        return Ok(DiscardOutcome::ConfirmationRequired { action: action.into(), paths });
+    }
+    let mut restore = Vec::new();
+    let mut remove = Vec::new();
+    for entry in &journal.paths {
+        match git.tree_entry(&publication.old, &entry.path)? {
+            Some((mode, object)) if matches!(mode.as_str(), "100644" | "100755") => {
+                let bytes = git.blob(&publication.old, &entry.path)?.ok_or_else(|| {
+                    ActionError::Verification(format!("the starting commit has no bytes for `{}`", entry.path))
+                })?;
+                restore.push((entry.path.clone(), bytes));
+                remove.push((entry.path.clone(), Some((mode, object))));
+            }
+            Some(_) => {
+                return Err(ActionError::Refused(format!(
+                    "`{}` is not a regular file in the starting commit",
+                    entry.path
+                )));
+            }
+            None => remove.push((entry.path.clone(), None)),
+        }
+    }
+    if !restore.is_empty() {
+        write_restored_files(git, &restore)?;
+    }
+    for (path, entry) in &remove {
+        match entry {
+            Some((mode, object)) => {
+                git.text_without_hooks(&[
+                    "update-index", "--add", "--cacheinfo", mode, object, path,
+                ])?;
+            }
+            None => {
+                git.text_without_hooks(&["update-index", "--force-remove", "--", path])?;
+                let at = git.toplevel().join(path);
+                match std::fs::remove_file(&at) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(ActionError::Io(format!("could not remove `{}`: {error}", at.display()))),
+                }
+            }
+        }
+    }
+    let start_tree = git.commit_tree(&publication.old)?;
+    if git.text_without_hooks(&["write-tree"])? != start_tree
+        || !git.blocking_status_at(Some(&publication.old))?.is_empty()
+    {
+        return Err(ActionError::Verification(
+            "the discard did not restore the checkout; the archive is kept".into(),
+        ));
+    }
+    for entry in &journal.paths {
+        let expected = entry.old_sha256.as_deref();
+        let current = checkout_file_digest(git.root(), &entry.path, entry.old_symlink)?;
+        if current.as_deref() != expected {
+            return Err(ActionError::Verification(format!(
+                "the discard did not restore `{}`; the archive is kept",
+                entry.path
+            )));
+        }
+    }
+    resolve_recovery_archive(git, action)?;
+    Ok(DiscardOutcome::Discarded { action: action.into(), paths })
+}
+
+/// Whether a work-tree path holds exactly one version's bytes, or Git's own line-ending/filter
+/// conversion of them. `None` means absent. Both the journal's new version and the target's old
+/// version are accepted.
+fn publication_path_matches(
+    git: &Git,
+    new_commit: &str,
+    old_commit: &str,
+    entry: &JournalPath,
+    current: Option<&[u8]>,
+) -> Result<bool, ActionError> {
+    if publication_version_matches(
+        git,
+        new_commit,
+        &entry.path,
+        current,
+        &entry.new_sha256,
+        !entry.new_sha256.is_empty(),
+    )? {
+        return Ok(true);
+    }
+    publication_version_matches(
+        git,
+        old_commit,
+        &entry.path,
+        current,
+        entry.old_sha256.as_deref().unwrap_or_default(),
+        entry.old_exists,
+    )
+}
+
+/// Compare one version's digest with the current bytes, accepting the filtered checkout form.
+fn publication_version_matches(
+    git: &Git,
+    commit: &str,
+    path: &str,
+    current: Option<&[u8]>,
+    digest: &str,
+    exists: bool,
+) -> Result<bool, ActionError> {
+    match (exists.then_some(digest).filter(|digest| !digest.is_empty()), current) {
+        (None, None) => Ok(true),
+        (Some(digest), Some(bytes)) if sha256(bytes) == digest => Ok(true),
+        (Some(_), Some(bytes)) => {
+            if let Some(blob) = git.blob(commit, path)? && line_endings_equal(bytes, &blob) {
+                return Ok(true);
+            }
+            let filtered = git.output(&["cat-file", "--filters", &format!("{commit}:{path}")])?;
+            Ok(filtered.status.success() && filtered.stdout == bytes)
+        }
+        _ => Ok(false),
+    }
+}
+
+/// Whether two byte strings differ only by CRLF vs LF line endings.
+fn line_endings_equal(left: &[u8], right: &[u8]) -> bool {
+    fn plain(bytes: &[u8]) -> Vec<u8> {
+        let mut plain = Vec::with_capacity(bytes.len());
+        let mut index = 0;
+        while let Some(&byte) = bytes.get(index) {
+            if byte == b'\r' && bytes.get(index + 1) == Some(&b'\n') {
+                index += 1;
+                continue;
+            }
+            plain.push(byte);
+            index += 1;
+        }
+        plain
+    }
+    left == right || plain(left) == plain(right)
 }
 
 fn current_worktree_bytes(git: &Git, path: &str) -> Result<Option<Vec<u8>>, ActionError> {
@@ -3197,13 +3443,21 @@ fn is_sha256(text: &str) -> bool {
 }
 
 fn load_recovery_archive(git: &Git, action: &str) -> Result<(PathBuf, ArchiveManifest), ActionError> {
+    let (directory, manifest) = load_archive_manifest(git, action)?;
+    if !matches!(manifest.journal.kind, JournalKind::Adoption) {
+        return Err(ActionError::Verification(format!("`{action}` is not an adoption recovery archive")));
+    }
+    Ok((directory, manifest))
+}
+
+fn load_archive_manifest(git: &Git, action: &str) -> Result<(PathBuf, ArchiveManifest), ActionError> {
     let directory = git.private(&format!("recovery/{action}"))?;
     let path = directory.join("action.json");
     let bytes = read_private_regular(git, &path, Some(solidcraft_io::limits::Kind::Design.limit()))?;
     let manifest = serde_json::from_slice::<ArchiveManifest>(&bytes)
         .map_err(|error| ActionError::Verification(format!("could not parse recovery archive `{action}`: {error}")))?;
-    if manifest.action != action || !matches!(manifest.journal.kind, JournalKind::Adoption) {
-        return Err(ActionError::Verification(format!("`{action}` is not an adoption recovery archive")));
+    if manifest.action != action {
+        return Err(ActionError::Verification(format!("`{action}` is not a recovery archive")));
     }
     Ok((directory, manifest))
 }
@@ -3223,6 +3477,95 @@ fn resolve_recovery_archive(git: &Git, action: &str) -> Result<(), ActionError> 
 /// index/work tree already hold the new payload. The guard list is rechecked before finishing;
 /// a moved source/candidate restores the old set instead. Only an externally edited or otherwise
 /// ambiguous checkout falls through to `Manual`.
+/// Rewrite the journal's paths to the exact blob bytes when the work tree holds only Git's
+/// filtered (for example CRLF) form of the new version. Returns `false`, without touching a file,
+/// when any path holds anything else. This is the upgrade path for a delivery interrupted by the
+/// old host line-ending configuration.
+fn normalize_new_checkout(git: &Git, journal: &Journal, commit: &str) -> Result<bool, ActionError> {
+    let mut plans = Vec::new();
+    for entry in &journal.paths {
+        safe_path(&entry.path)?;
+        if entry.new_symlink {
+            continue;
+        }
+        let current = read_recovery_file(git, &entry.path)?;
+        let expected = (!entry.new_sha256.is_empty()).then_some(entry.new_sha256.as_str());
+        match (expected, current) {
+            (None, None) => {}
+            (Some(expected), Some(bytes)) if sha256(&bytes) == expected => {}
+            (Some(_), Some(bytes)) => {
+                let blob = git.blob(commit, &entry.path)?.ok_or_else(|| {
+                    ActionError::Verification(format!("the candidate commit has no bytes for `{}`", entry.path))
+                })?;
+                if line_endings_equal(&bytes, &blob) {
+                    plans.push((entry.path.clone(), blob));
+                    continue;
+                }
+                let filtered = git.output(&["cat-file", "--filters", &format!("{commit}:{}", entry.path)])?;
+                if !filtered.status.success() || filtered.stdout != bytes {
+                    return Ok(false);
+                }
+                plans.push((entry.path.clone(), blob));
+            }
+            _ => return Ok(false),
+        }
+    }
+    if plans.is_empty() {
+        return Ok(true);
+    }
+    write_restored_files(git, &plans)?;
+    let mut refresh: Vec<String> = vec!["update-index".into(), "--refresh".into(), "--".into()];
+    refresh.extend(plans.iter().map(|(path, _)| path.clone()));
+    git.text_without_hooks(&refresh)?;
+    for (path, bytes) in plans {
+        if read_recovery_file(git, &path)?.as_deref() != Some(bytes.as_slice()) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether `read-tree` would write exactly the journal's blob bytes for the target version. A
+/// repository attribute that converts them makes recovery manual instead of silently installing
+/// bytes the journal does not name.
+fn versions_are_checkoutable(git: &Git, journal: &Journal, commit: &str, new: bool) -> Result<bool, ActionError> {
+    for entry in &journal.paths {
+        if (new && entry.new_symlink) || (!new && entry.old_symlink) {
+            continue;
+        }
+        let expected = if new {
+            (!entry.new_sha256.is_empty()).then_some(entry.new_sha256.as_str())
+        } else {
+            entry.old_sha256.as_deref()
+        };
+        let Some(expected) = expected else { continue };
+        let filtered = git.output(&["cat-file", "--filters", &format!("{commit}:{}", entry.path)])?;
+        if !filtered.status.success() || sha256(&filtered.stdout) != expected {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn checkout_matches_old(git: &Git, journal: &Journal, commit: &str) -> Result<bool, ActionError> {
+    for entry in &journal.paths {
+        safe_path(&entry.path)?;
+        let expected = entry.old_sha256.as_deref();
+        let installed = match checkout_file_digest(git.root(), &entry.path, entry.old_symlink) {
+            Ok(digest) => digest,
+            Err(ActionError::Path(_)) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        if git.blob(commit, &entry.path)?.as_deref().map(sha256).as_deref() != expected
+            || installed.as_deref() != expected
+            || entry.old_exists != expected.is_some()
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn recover_publication_checkout(
     git: &Git,
     journal: &Journal,
@@ -3233,46 +3576,44 @@ fn recover_publication_checkout(
 ) -> Result<Option<Recovery>, ActionError> {
     let Some(commit) = journal.commit.as_deref() else { return Ok(None) };
     let branch = format!("refs/heads/{}", journal.branch);
-    if git.ref_target(&guard.reference)?.as_deref() != Some(guard.old.as_str())
-        || git.text(&["symbolic-ref", "--quiet", "HEAD"]).ok().as_deref() != Some(branch.as_str())
-        || git.resolve("HEAD").ok().as_deref() != Some(guard.old.as_str())
+    if git.text(&["symbolic-ref", "--quiet", "HEAD"]).ok().as_deref() != Some(branch.as_str())
         || git.text_without_hooks(&["write-tree"]).ok().as_deref() != journal.tree.as_deref()
         || checkout_status_is_safe(git)?.is_some()
-        || git.blocking_status_at(Some(&guard.old))?.iter()
-            .any(|entry| entry.code.as_bytes().get(1) != Some(&b' '))
-        || !checkout_matches_payload(git, journal, commit)?
     {
         return Ok(None);
     }
-    let guards_hold = git.ref_target(&guard.reference)?.as_deref() == Some(guard.old.as_str())
-        && guard.verify.iter().all(|(name, value)| {
-            git.ref_target(name).ok().flatten().as_deref() == Some(value.as_str())
-        });
-    if guards_hold {
-        let update = RefUpdate {
-            name: guard.reference.clone(),
-            new: guard.new.clone(),
-            old: guard.old.clone(),
-        };
-        let verify: Vec<(&str, &str)> = guard.verify.iter()
-            .map(|(name, value)| (name.as_str(), value.as_str()))
-            .collect();
-        if git.update_refs_guarded(&[update], &verify).is_ok()
-            && published_checkout_matches(git, journal)?
+    let head = git.resolve("HEAD").ok();
+    let target = git.ref_target(&guard.reference)?;
+    if target.as_deref() == Some(guard.new.as_str()) && head.as_deref() == Some(guard.new.as_str()) {
+        if !normalize_new_checkout(git, journal, commit)?
+            || git.text_without_hooks(&["write-tree"]).ok().as_deref() != journal.tree.as_deref()
         {
+            return Ok(None);
+        }
+        if published_checkout_matches(git, journal)? {
             let paths = checkout_write_set(git, &guard.old, &guard.new)?;
             retire_published(git, journal, journal_path, backups, staging)?;
             return Ok(Some(Recovery::PublicationCompleted { action: journal.action.clone(), paths }));
         }
-        if git.ref_target(&guard.reference)?.as_deref() != Some(guard.old.as_str()) {
-            return Ok(None);
-        }
+        return Ok(None);
     }
-    // No guard holds (or the guarded update did not land): restore the old tree. Two-tree
-    // checkout refuses to overwrite an external worktree edit instead of forcing it.
+    // A target ref that still equals the journal's old is never advanced by recovery: roll the
+    // checkout back so the person can review and deliver again.
+    if target.as_deref() != Some(guard.old.as_str()) || head.as_deref() != Some(guard.old.as_str()) {
+        return Ok(None);
+    }
+    if !normalize_new_checkout(git, journal, commit)?
+        || git.text_without_hooks(&["write-tree"]).ok().as_deref() != journal.tree.as_deref()
+        || git.blocking_status_at(Some(&guard.old))?.iter()
+            .any(|entry| entry.code.as_bytes().get(1) != Some(&b' '))
+        || !checkout_matches_payload(git, journal, commit)?
+        || !versions_are_checkoutable(git, journal, &guard.old, false)?
+    {
+        return Ok(None);
+    }
     let paths = checkout_write_set(git, &guard.new, &guard.old)?;
     git.text_without_hooks(&["read-tree", "-m", "-u", &guard.new, &guard.old])?;
-    if !original_is_intact(git, journal, backups)? {
+    if !checkout_matches_old(git, journal, &guard.old)? {
         return Ok(None);
     }
     let pending = git.private(&format!("pending/{}", journal.action))?;
@@ -3285,7 +3626,10 @@ fn recover_journals(git: &Git) -> Result<Vec<Recovery>, ActionError> {
     let mut outcomes = Vec::new();
     let entries = match std::fs::read_dir(&journal_dir) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(outcomes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            recover_archived_publications(git, &mut outcomes)?;
+            return Ok(outcomes);
+        }
         Err(error) => return Err(ActionError::Io(error.to_string())),
     };
     for entry in entries {
@@ -3342,7 +3686,90 @@ fn recover_journals(git: &Git) -> Result<Vec<Recovery>, ActionError> {
             directory: recovery,
         });
     }
+    recover_archived_publications(git, &mut outcomes)?;
     Ok(outcomes)
+}
+
+/// Retry every preserved publication archive with the same line-ending-aware checks as an active
+/// journal. A target ref still at the journal's old is rolled back; a target at the new commit is
+/// completed. Archives whose checkout cannot be proven are left for Discard.
+fn recover_archived_publications(git: &Git, outcomes: &mut Vec<Recovery>) -> Result<(), ActionError> {
+    let directory = git.private("recovery")?;
+    let Ok(entries) = std::fs::read_dir(&directory) else { return Ok(()) };
+    let mut archives = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| ActionError::Io(error.to_string()))?;
+        if entry.file_name() == "resolved" || !entry.file_type().map_err(|error| ActionError::Io(error.to_string()))?.is_dir() {
+            continue;
+        }
+        let manifest_path = entry.path().join("action.json");
+        let Ok(bytes) = read_private_regular(git, &manifest_path, Some(solidcraft_io::limits::Kind::Design.limit())) else {
+            continue;
+        };
+        let Ok(manifest) = serde_json::from_slice::<ArchiveManifest>(&bytes) else { continue };
+        if !matches!(manifest.journal.kind, JournalKind::Install)
+            || manifest.journal.publication.is_none()
+        {
+            continue;
+        }
+        format::safe_id(&manifest.journal.action)?;
+        archives.push(manifest);
+    }
+    archives.sort_by(|left, right| left.journal.action.cmp(&right.journal.action));
+    for manifest in archives {
+        if let Some(outcome) = resolve_archived_publication(git, &manifest)? {
+            outcomes.push(outcome);
+        }
+    }
+    Ok(())
+}
+
+fn resolve_archived_publication(git: &Git, manifest: &ArchiveManifest) -> Result<Option<Recovery>, ActionError> {
+    let journal = &manifest.journal;
+    let Some(guard) = journal.publication.as_ref() else { return Ok(None) };
+    let Some(commit) = journal.commit.as_deref() else { return Ok(None) };
+    let branch = format!("refs/heads/{}", journal.branch);
+    if git.text(&["symbolic-ref", "--quiet", "HEAD"]).ok().as_deref() != Some(branch.as_str())
+        || git.text_without_hooks(&["write-tree"]).ok().as_deref() != journal.tree.as_deref()
+        || checkout_status_is_safe(git)?.is_some()
+    {
+        return Ok(None);
+    }
+    let head = git.resolve("HEAD").ok();
+    if git.ref_target(&guard.reference)?.as_deref() == Some(guard.new.as_str())
+        && head.as_deref() == Some(guard.new.as_str())
+    {
+        if !normalize_new_checkout(git, journal, commit)?
+            || git.text_without_hooks(&["write-tree"]).ok().as_deref() != journal.tree.as_deref()
+            || !published_checkout_matches(git, journal)?
+        {
+            return Ok(None);
+        }
+        let paths = checkout_write_set(git, &guard.old, &guard.new)?;
+        resolve_recovery_archive(git, &journal.action)?;
+        return Ok(Some(Recovery::PublicationCompleted { action: journal.action.clone(), paths }));
+    }
+    if git.ref_target(&guard.reference)?.as_deref() != Some(guard.old.as_str())
+        || head.as_deref() != Some(guard.old.as_str())
+        || !normalize_new_checkout(git, journal, commit)?
+        || git.text_without_hooks(&["write-tree"]).ok().as_deref() != journal.tree.as_deref()
+        || !checkout_matches_payload(git, journal, commit)?
+        || !versions_are_checkoutable(git, journal, &guard.old, false)?
+    {
+        return Ok(None);
+    }
+    let paths = checkout_write_set(git, &guard.new, &guard.old)?;
+    git.text_without_hooks(&["read-tree", "-m", "-u", &guard.new, &guard.old])?;
+    if git.text_without_hooks(&["write-tree"]).ok().as_deref()
+            != Some(git.commit_tree(&guard.old)?.as_str())
+        || !checkout_matches_old(git, journal, &guard.old)?
+        || git.blocking_status_at(Some(&guard.old))?.iter()
+            .any(|entry| entry.code.as_bytes().get(1) != Some(&b' '))
+    {
+        return Ok(None);
+    }
+    resolve_recovery_archive(git, &journal.action)?;
+    Ok(Some(Recovery::PublicationRestored { action: journal.action.clone(), paths }))
 }
 
 fn rollback_unpublished_import(git: &Git, journal: &Journal, backups: &Path) -> Result<bool, ActionError> {
@@ -5108,7 +5535,7 @@ pub(super) mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    fn archived_publication_fixture(label: &str, move_ref: bool) -> (PathBuf, Git, String, Vec<u8>, Vec<u8>) {
+    fn archived_publication_fixture(_label: &str, move_ref: bool) -> (PathBuf, Git, String, Vec<u8>, Vec<u8>) {
         let root = crate::work_items::test_support::scratch_repo();
         let git = Git::open(&root).unwrap();
         let old_bytes = b"old design bytes\n".to_vec();

@@ -155,9 +155,9 @@ struct HistoryBudget {
 const HISTORY_COMMAND_BYTES: usize = 1024 * 1024;
 const HISTORY_COMMAND_TIME: Duration = Duration::from_secs(1);
 
-/// Unit tests count budgeted Git spawns and can charge a simulated spawn cost, matching the
-/// measured 40–60 ms of a Windows `git.exe` start. Thread-local so parallel tests do not see
-/// each other's fake clock.
+// Unit tests count budgeted Git spawns and can charge a simulated spawn cost, matching the
+// measured 40–60 ms of a Windows `git.exe` start. Thread-local so parallel tests do not see
+// each other's fake clock.
 #[cfg(test)]
 thread_local! {
     static TEST_HISTORY_COMMANDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };

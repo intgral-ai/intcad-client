@@ -109,6 +109,7 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
   // The open copy, not the page's selection: it stays the same while history or
   // a comparison is open. Text and a labelled region, never color alone.
   const banner = !!unrecorded && (unrecorded.paths.length > 0 || unrecorded.manual.length > 0
+    || (unrecorded.recoveryArchives?.length ?? 0) > 0
     || !!unrecorded.error || !!unrecorded.lock || !!unrecorded.recovered || !!unrecorded.recoveryWait?.waiting);
   const retry = () => post({ type: 'ticket_work_items_record_retry', context });
   const recordNow = () => post({ type: 'ticket_work_items_record_now', context });
@@ -116,6 +117,15 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
   const recoverAnyway = () => post({ type: 'ticket_work_items_recovery_force', context });
   const restoreArchive = (action: string) => post({ type: 'ticket_work_items_recovery_restore', context, action });
   const keepArchive = (action: string) => post({ type: 'ticket_work_items_recovery_keep', context, action });
+  const [discardPending, setDiscardPending] = useState<string | null>(null);
+  const discardArchive = (action: string) => {
+    setDiscardPending(action);
+    post({ type: 'ticket_work_items_recovery_discard', context, action });
+  };
+  const confirmDiscard = (action: string) => {
+    setDiscardPending(null);
+    post({ type: 'ticket_work_items_recovery_discard', context, action, confirm: true });
+  };
   const replaceArchive = (action: string, pins: Record<string, string | null>) =>
     post({ type: 'ticket_work_items_recovery_restore', context, action, confirm: true, currentSha256: pins });
   const inspect = () => {
@@ -375,7 +385,22 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
               <ul className="space-y-1">
                 {archive.files.map(file => <li key={file.path} className="break-all font-mono text-xs"><bdi>{file.path}</bdi></li>)}
               </ul>
-              {archive.manualOnly
+              {archive.kind === 'publication'
+                ? <div className="space-y-1" data-work-items-recovery-discard>
+                  {discardPending === archive.action && unrecorded.discardConfirm?.action === archive.action
+                    ? <>
+                      <p className="text-xs">{words.workItemsRecoveryDiscardConfirm}</p>
+                      <ul className="space-y-1">{unrecorded.discardConfirm.paths.map(path => <li key={path} className="break-all font-mono text-xs">
+                        <bdi>{path}</bdi>
+                      </li>)}</ul>
+                      <div className="flex flex-wrap gap-2">
+                        <Button size="sm" variant="primary" disabled={!canComment} onClick={() => confirmDiscard(archive.action)}>{words.workItemsRecoveryDiscardAction}</Button>
+                        <Button size="sm" disabled={!canComment} onClick={() => setDiscardPending(null)}>{words.workItemsRecoveryDiscardCancel}</Button>
+                      </div>
+                    </>
+                    : <Button size="sm" disabled={!canComment} onClick={() => discardArchive(archive.action)}>{words.workItemsRecoveryDiscard}</Button>}
+                </div>
+                : archive.manualOnly
                 ? <div role="status" className="space-y-1">
                   <p className="text-xs">{words.workItemsRecoveryManualOnly}</p>
                   <ul className="space-y-1">{archive.manual?.map(file => <li key={file.path} className="break-all font-mono text-xs">

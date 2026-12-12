@@ -37,10 +37,11 @@ pub(crate) mod test_support;
 #[cfg(feature = "test-support")]
 pub use action::{set_test_publication_failure, set_test_replace_failure};
 pub use action::{
-    ActionError, ActionResult, RecordOutcome, Recovery, RecoveryArchive, RecoveryArchiveFile,
-    RestoreConflict, RestoreOutcome, SavedSnapshot, Writer, keep_recovery_archive, record_current,
-    record_saved, recover, recovery_archives, restore_recovery_archive, snapshot_saved,
-    unfinished_action, unrecorded_changes,
+    ActionError, ActionResult, DiscardConfirmation, DiscardOutcome, RecordOutcome, Recovery,
+    RecoveryArchive, RecoveryArchiveFile, RestoreConflict, RestoreOutcome, SavedSnapshot, Writer,
+    discard_publication_archive, keep_recovery_archive, record_current, record_saved, recover,
+    recovery_archives, restore_recovery_archive, snapshot_saved, unfinished_action,
+    unrecorded_changes,
 };
 pub use check::{Check, CheckResult, Inputs, Mass, MassOutcome};
 pub use contribution::{

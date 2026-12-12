@@ -12,7 +12,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use intcad_project::work_items::{
-    Git, Lock, Presence, Recovery, RecoveryArchive, RestoreConflict, RestoreOutcome, WorkItems,
+    DiscardConfirmation, DiscardOutcome, Git, Lock, Presence, Recovery, RecoveryArchive,
+    RestoreConflict, RestoreOutcome, WorkItems, discard_publication_archive,
     keep_recovery_archive, recovery_archives, restore_recovery_archive, snapshot_saved,
     unrecorded_changes,
 };
@@ -61,6 +62,8 @@ pub struct State {
     pub archives: Vec<RecoveryArchive>,
     /// A differing current file waiting for the person's explicit replacement confirmation.
     pub restore_confirm: Option<Vec<RestoreConflict>>,
+    /// An unfinished delivery waiting for the person's explicit discard confirmation.
+    pub discard_confirm: Option<DiscardConfirmation>,
     pub inspect: Option<Vec<InspectEntry>>,
     pub error: Option<String>,
     /// A live or interrupted writer lock the page must show with its **Recover** action.
@@ -85,6 +88,7 @@ pub fn changed(app: &mut SolveApp) {
     app.tickets.work_items_record.scanned = None;
     app.tickets.work_items_record.inspect = None;
     app.tickets.work_items_record.restore_confirm = None;
+    app.tickets.work_items_record.discard_confirm = None;
 }
 
 /// Scan once for the open checkout; called from the Tickets frame and from `page_state`.
@@ -268,6 +272,7 @@ fn clear(state: &mut State) {
     state.manual.clear();
     state.archives.clear();
     state.restore_confirm = None;
+    state.discard_confirm = None;
     state.inspect = None;
     state.error = None;
     state.lock = None;
@@ -301,6 +306,7 @@ pub fn page(app: &SolveApp) -> Value {
         "recoveryWait": state.wait,
         "recoveryArchives": state.archives,
         "restoreConfirm": state.restore_confirm,
+        "discardConfirm": state.discard_confirm,
     })
 }
 
@@ -324,9 +330,9 @@ pub fn receive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<(), Str
     }
     let result = match kind {
         "ticket_work_items_recovery_force" => force_recovery(app),
-        "ticket_work_items_recovery_restore" | "ticket_work_items_recovery_keep" => {
-            recovery_archive(app, kind, &action)
-        }
+        "ticket_work_items_recovery_restore"
+        | "ticket_work_items_recovery_keep"
+        | "ticket_work_items_recovery_discard" => recovery_archive(app, kind, &action),
         "ticket_work_items_record_retry" => crate::save_job::retry_record(app),
         "ticket_work_items_record_now" => crate::save_job::record_now(app),
         "ticket_work_items_record_inspect" => inspect(app),
@@ -341,12 +347,40 @@ pub fn receive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<(), Str
     result
 }
 
-/// Restore a saved adoption archive, or keep the work-tree bytes and retire it. A design open
-/// with unsaved edits refuses Restore through the same window guard as delivery.
+/// Restore a saved adoption archive, keep the work-tree bytes, or discard an unfinished delivery.
+/// A design open with unsaved edits refuses every write through the same window guard as delivery.
 fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<(), String> {
     let root = crate::tickets::root(app).ok_or("the open design is not in a project")?;
     let id = action.get("action").and_then(Value::as_str).ok_or("no recovery archive")?;
     let git = Git::open(&root).map_err(|error| error.to_string())?;
+    let live_guard = || -> Result<(), String> {
+        if crate::save_job::save_in_progress_within(app, &root)
+            || app.save_record.busy()
+            || app.file_load.busy_paths().any(|path| {
+                intcad_project::path::relative_within(std::path::Path::new(path), &root).is_some()
+            })
+        {
+            return Err(crate::i18n::format_reading("ui.work_items_session_busy", &[]));
+        }
+        let archives = recovery_archives(&git).map_err(|error| error.to_string())?;
+        let Some(archive) = archives.iter().find(|archive| archive.action == id) else {
+            return Err("the recovery archive is no longer current".into());
+        };
+        for file in &archive.files {
+            let path = root.join(&file.path);
+            if crate::documents::open_sessions(app).iter().any(|session| {
+                session.path.as_deref().is_some_and(|open| crate::documents::same_path(open, &path.to_string_lossy()))
+                    && session.is_dirty()
+            }) {
+                let relative = intcad_project::path::relative_within(&path, &root).unwrap_or(path);
+                return Err(crate::i18n::format_reading(
+                    "ui.work_items_session_dirty",
+                    &[("path", &format!("\u{2068}{}\u{2069}", relative.display()))],
+                ));
+            }
+        }
+        Ok(())
+    };
     if kind == "ticket_work_items_recovery_restore" {
         let confirm = action.get("confirm").and_then(Value::as_bool) == Some(true);
         let expected = action.get("currentSha256").and_then(Value::as_object).map(|pins| {
@@ -354,34 +388,8 @@ fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<()
                 Some((path.clone(), value.as_str().map(str::to_string)))
             }).collect::<std::collections::BTreeMap<_, _>>()
         });
-        let outcome = restore_recovery_archive(&git, id, confirm, expected.as_ref(), || {
-            if crate::save_job::save_in_progress_within(app, &root)
-                || app.save_record.busy()
-                || app.file_load.busy_paths().any(|path| {
-                    intcad_project::path::relative_within(std::path::Path::new(path), &root).is_some()
-                })
-            {
-                return Err(crate::i18n::format_reading("ui.work_items_session_busy", &[]));
-            }
-            let archives = recovery_archives(&git).map_err(|error| error.to_string())?;
-            let Some(archive) = archives.iter().find(|archive| archive.action == id) else {
-                return Err("the recovery archive is no longer current".into());
-            };
-            for file in &archive.files {
-                let path = root.join(&file.path);
-                if crate::documents::open_sessions(app).iter().any(|session| {
-                    session.path.as_deref().is_some_and(|open| crate::documents::same_path(open, &path.to_string_lossy()))
-                        && session.is_dirty()
-                }) {
-                    let relative = intcad_project::path::relative_within(&path, &root).unwrap_or(path);
-                    return Err(crate::i18n::format_reading(
-                        "ui.work_items_session_dirty",
-                        &[("path", &format!("\u{2068}{}\u{2069}", relative.display()))],
-                    ));
-                }
-            }
-            Ok(())
-        }).map_err(|error| error.to_string())?;
+        let outcome = restore_recovery_archive(&git, id, confirm, expected.as_ref(), || live_guard())
+            .map_err(|error| error.to_string())?;
         match outcome {
             RestoreOutcome::ConfirmationRequired { files } => {
                 app.tickets.work_items_record.restore_confirm = Some(files);
@@ -397,6 +405,19 @@ fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<()
                         crate::save_job::after_save(app, Some(Ok(snapshot)));
                     }
                 }
+            }
+        }
+    } else if kind == "ticket_work_items_recovery_discard" {
+        let confirm = action.get("confirm").and_then(Value::as_bool) == Some(true);
+        let outcome = discard_publication_archive(&git, id, confirm, || live_guard())
+            .map_err(|error| error.to_string())?;
+        match outcome {
+            DiscardOutcome::ConfirmationRequired { action, paths } => {
+                app.tickets.work_items_record.discard_confirm = Some(DiscardConfirmation { action, paths });
+                return Ok(());
+            }
+            DiscardOutcome::Discarded { .. } => {
+                app.tickets.work_items_record.discard_confirm = None;
             }
         }
     } else {
