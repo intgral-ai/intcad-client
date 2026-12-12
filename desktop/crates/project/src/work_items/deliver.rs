@@ -153,6 +153,12 @@ pub fn deliver(
     actor: &str,
     decision: &str,
 ) -> Result<Delivery, DeliveryError> {
+    if decision != "approved" {
+        return Err(DeliveryError::Invalid(
+            "delivery records only an approved decision; an agent delivers a goal with evidence"
+                .into(),
+        ));
+    }
     deliver_with_review(root, confirm, actor, decision, None, None)
 }
 

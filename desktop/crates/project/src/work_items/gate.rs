@@ -90,6 +90,25 @@ pub fn evaluate(git: &Git, goal: &str, candidate: &str) -> Result<GateReport, Ch
     evaluate_at(git, goal, candidate, None)
 }
 
+/// Evaluate one goal at a frozen review's merged candidate.
+///
+/// The review is read with the bounded frozen-review reader; its reviewed source is the ancestry
+/// anchor, exactly as closure and delivery use it. This is the read the gate command exposes for
+/// `review`, so an agent can inspect the same candidate a person is asked to close.
+pub(crate) fn evaluate_review(
+    git: &Git,
+    goal: &str,
+    review: &str,
+) -> Result<GateReport, CheckError> {
+    format::safe_id(goal).map_err(|error| CheckError::Format(error.to_string()))?;
+    let frozen = super::deliver::read_frozen_review(git, goal, review)
+        .map_err(|error| CheckError::Format(error.to_string()))?;
+    if frozen.source_ref != store::WorkItems::task_ref_for(goal) {
+        return Err(CheckError::Format("the review is not for this goal".into()));
+    }
+    evaluate_at(git, goal, &frozen.commit, Some(&frozen.source))
+}
+
 /// Evaluate one goal at one exact candidate commit whose reviewed source may have advanced by
 /// event-only commits (a goal closure) since the candidate was frozen.
 ///

@@ -1450,10 +1450,12 @@ impl WorkItems {
         let reason = reason.trim();
         if reason.is_empty()
             || reason.len() > MAX_CHOICE_REASON_BYTES
-            || reason.lines().any(|line| line.trim().is_empty())
+            || reason
+                .chars()
+                .any(|character| character.is_control() && character != '\n')
         {
             return Err(StoreError::Refused(
-                "a reason is one or more non-empty lines of at most 2000 bytes".into(),
+                "a reason must be non-blank, at most 2000 bytes, and have no control characters other than newlines".into(),
             ));
         }
         let Some(chosen) = spec

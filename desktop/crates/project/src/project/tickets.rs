@@ -262,6 +262,8 @@ pub struct Limit {
 pub struct Host {
     pub enabled: bool,
     pub account: Option<Person>,
+    /// The agent acting through this host, when an agent, rather than the person, records Work Items.
+    pub agent: Option<String>,
     pub limit: Limit,
 }
 

@@ -95,10 +95,16 @@ pub fn authorize(actor: &Actor, change: &Change<'_>) -> Result<(), Refusal> {
         Change::Edit { before, after } => authorize_edit(actor, before, after),
         Change::ConfirmRequirement { .. } => require_person(actor),
         Change::ChooseDecision { before } => authorize_choose(actor, before),
-        Change::SetDeliveryTarget
-        | Change::UndoDelivery
-        | Change::RestoreFile
-        | Change::ResolveRecovery => require_person(actor),
+        Change::SetDeliveryTarget => {
+            if actor.is_agent() {
+                Err(refusal(SET_DELIVERY_TARGET))
+            } else {
+                Ok(())
+            }
+        }
+        Change::UndoDelivery | Change::RestoreFile | Change::ResolveRecovery => {
+            require_person(actor)
+        }
         Change::CloseGoal { gate } | Change::Deliver { gate } => authorize_gate(actor, gate),
     }
 }
