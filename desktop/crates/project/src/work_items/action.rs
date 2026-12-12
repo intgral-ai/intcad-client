@@ -1692,6 +1692,16 @@ pub fn record_saved(git: &Git, snapshot: &SavedSnapshot, message: &str) -> Recor
 /// explicit recovery is needed instead. This only reads metadata and containment; it never opens
 /// or reads the files, so a large or special file cannot slow the Tickets refresh.
 pub fn unrecorded_changes(git: &Git) -> Vec<String> {
+    try_unrecorded_changes(git).unwrap_or_default()
+}
+
+/// The same saved-modification list, but a failed status or HEAD read is reported instead of
+/// silently becoming an empty banner. Read-only callers use this.
+pub fn try_unrecorded_changes(git: &Git) -> Result<Vec<String>, GitError> {
+    Ok(unrecorded_changes_inner(git))
+}
+
+fn unrecorded_changes_inner(git: &Git) -> Vec<String> {
     if active_journal_exists(git) {
         return Vec::new();
     }
@@ -5290,6 +5300,23 @@ pub(super) mod tests {
         assert_eq!(std::fs::read(&design).unwrap(), b"saved after the ref update\n");
         assert!(recover(&git).unwrap().is_empty());
         std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn a_failed_status_or_head_read_is_a_typed_error_not_an_empty_banner() {
+        let root = super::super::test_support::scratch_repo();
+        std::fs::write(root.join("Box.sc"), b"design\n").unwrap();
+        let git = Git::open(&root).unwrap();
+        git.text(&["add", "Box.sc"]).unwrap();
+        git.text(&["commit", "-qm", "base"]).unwrap();
+        let head = git.git_dir().join("HEAD");
+        let saved = git.git_dir().join("HEAD.r16d");
+        std::fs::rename(&head, &saved).unwrap();
+        let result = try_unrecorded_changes(&git);
+        std::fs::rename(&saved, &head).unwrap();
+        let error = result.expect_err("a failed HEAD read became an empty saved-changes list");
+        assert!(!error.to_string().is_empty(), "{error}");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

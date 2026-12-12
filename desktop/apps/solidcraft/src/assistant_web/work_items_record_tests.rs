@@ -252,6 +252,117 @@ fn a_hidden_tickets_view_still_completes_a_recovery_on_the_always_run_logic_path
     assert!(!ui::tickets::work_items_recovery_busy(&host.app));
 }
 
+/// Open a second real project with `Box.sc` and make it the active tab.
+fn open_second_project(app: &mut SolveApp) -> (PathBuf, u64) {
+    let root = std::env::temp_dir().join(format!(
+        "intcad-record-second-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    std::fs::create_dir(&root).unwrap();
+    let out = std::process::Command::new("git").current_dir(&root).args(["init", "-qb", "main"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git").current_dir(&root).args(args).output().unwrap();
+        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    };
+    git(&["config", "user.name", "Second Project"]);
+    git(&["config", "user.email", "second@example.invalid"]);
+    let path = root.join("Box.sc");
+    let mut session = Session::default();
+    session.execute("solid.box", &json!({"length": 2, "width": 3, "height": 4})).unwrap();
+    std::fs::write(&path, solidcraft_engine::io::write_design(&session.doc)).unwrap();
+    intcad_project::project::attach(&path).unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "second"]);
+    session.path = Some(path.to_string_lossy().into_owned());
+    session.mark_saved();
+    let uid = session.uid;
+    ui::documents::open_tab(app, session).unwrap();
+    let index = ui::documents::open_sessions(app).len() - 1;
+    ui::documents::switch(app, index);
+    (root, uid)
+}
+
+#[test]
+fn a_late_inspect_does_not_clobber_another_projects_banner() {
+    let mut host = Host::new("inspect-stale");
+    host.change_design();
+    std::fs::write(&host.design, solidcraft_engine::io::write_design(&host.app.session.doc)).unwrap();
+    ui::tickets::tick(&mut host.app);
+    let context = host.context();
+    let gate = ui::tickets::test_stall_next_inspect_worker();
+    host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap();
+    assert!(ui::tickets::work_items_inspect_busy(&host.app));
+    let (root_b, _) = open_second_project(&mut host.app);
+    ui::tickets::tick(&mut host.app);
+    ui::tickets::test_set_record_error(&mut host.app,
+        intcad_project::work_items::PageError::refused(
+            intcad_project::work_items::RefusalReason::TryAgain, "B banner error marker"));
+    gate.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::work_items_inspect_busy(&host.app) {
+        ui::tickets::poll_background(&mut host.app, &host.ctx);
+        assert!(Instant::now() < deadline, "the late inspect did not finish");
+        std::thread::yield_now();
+    }
+    let state = host.state();
+    assert_eq!(state["workItemsUnrecorded"]["error"]["details"], "B banner error marker", "{state}");
+    assert!(state["workItemsUnrecorded"]["paths"].as_array().unwrap().is_empty(),
+        "A's inspected rows clobbered B's banner: {state}");
+    assert!(state["workItemsUnrecorded"]["inspect"].is_null(), "{state}");
+    std::fs::remove_dir_all(root_b).unwrap();
+}
+
+#[test]
+fn an_inspect_worker_past_its_deadline_is_released_with_a_typed_error() {
+    let mut host = Host::new("inspect-deadline");
+    host.change_design();
+    std::fs::write(&host.design, solidcraft_engine::io::write_design(&host.app.session.doc)).unwrap();
+    ui::tickets::tick(&mut host.app);
+    let context = host.context();
+    let gate = ui::tickets::test_stall_next_inspect_worker();
+    host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap();
+    assert!(ui::tickets::work_items_inspect_busy(&host.app));
+    ui::tickets::test_age_inspect_worker(&mut host.app);
+    ui::tickets::poll_background(&mut host.app, &host.ctx);
+    assert!(!ui::tickets::work_items_inspect_busy(&host.app),
+        "a hung Inspect kept owner_operation_busy forever");
+    let state = host.state();
+    let details = state["workItemsUnrecorded"]["error"]["details"].as_str().unwrap_or_default();
+    assert!(details.contains("Inspect") || details.contains("inspect") || details.contains("too long"),
+        "the released Inspect did not leave a typed error: {details}");
+    drop(gate);
+}
+
+#[test]
+fn a_late_recovery_queues_its_reload_for_its_admitted_root_only() {
+    let mut host = Host::new("recovery-late-root");
+    let root_a = host.root.clone();
+    ui::tickets::test_set_recovery_worker_outcomes(&root_a, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted {
+            action: "late-a".into(), paths: vec!["Box.sc".into()],
+        },
+    ]);
+    let gate = ui::tickets::test_stall_next_recovery_worker();
+    ui::tickets::test_start_recovery_worker(&mut host.app, &host.ctx).unwrap();
+    let (root_b, _) = open_second_project(&mut host.app);
+    ui::tickets::tick(&mut host.app);
+    gate.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::work_items_recovery_busy(&host.app) {
+        ui::tickets::poll_background(&mut host.app, &host.ctx);
+        assert!(Instant::now() < deadline, "the late recovery did not finish");
+        std::thread::yield_now();
+    }
+    assert!(ui::tickets::test_pending_reload_roots(&host.app).contains(&root_a),
+        "A's recovery reload was discarded when B was current");
+    assert!(!ui::tickets::test_pending_reload_roots(&host.app).contains(&root_b));
+    let state = host.state();
+    assert!(state["workItemsUnrecorded"]["error"].is_null(), "{state}");
+    std::fs::remove_dir_all(root_b).unwrap();
+}
+
 #[test]
 fn inspect_reads_the_reported_blobs_on_a_worker() {
     let mut host = Host::new("inspect-worker");

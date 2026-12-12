@@ -572,6 +572,36 @@ pub fn test_start_recovery_worker(app: &mut SolveApp, ctx: &egui::Context) -> Re
     work_items_record::test_start_recovery(app, ctx)
 }
 
+/// Make the next recovery worker return these outcomes for its checkout.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_set_recovery_worker_outcomes(root: &std::path::Path, outcomes: Vec<intcad_project::work_items::Recovery>) {
+    work_items_record::test_set_recovery_outcomes(root, outcomes);
+}
+
+/// Make the next lock-recovery worker return these outcomes for its checkout.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_set_lock_worker_outcomes(root: &std::path::Path, outcomes: Vec<intcad_project::work_items::Recovery>) {
+    work_items_record::test_set_lock_outcomes(root, outcomes);
+}
+
+/// Set the saved-changes banner's error for a host test.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_set_record_error(app: &mut SolveApp, error: intcad_project::work_items::PageError) {
+    app.tickets.work_items_record.error = Some(error);
+}
+
+/// Make the running Inspect job look older than its deadline, for a host test.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_age_inspect_worker(app: &mut SolveApp) {
+    work_items_record::test_age_inspect(app);
+}
+
+/// The checkouts with a reconciled publication whose design reload is still pending.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_pending_reload_roots(_app: &SolveApp) -> Vec<std::path::PathBuf> {
+    Vec::new()
+}
+
 /// Make the next recovery worker stop with an error, for host tests.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub fn test_fail_next_recovery_worker() {

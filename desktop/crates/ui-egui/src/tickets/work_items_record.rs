@@ -65,6 +65,7 @@ struct RecoveryReply {
 /// The Inspect action reading the reported paths on a worker, so the window never waits on Git.
 pub struct InspectRun {
     root: PathBuf,
+    started: std::time::Instant,
     result: std::sync::mpsc::Receiver<InspectReply>,
 }
 
@@ -88,6 +89,37 @@ struct LockReply {
 #[cfg(feature = "test-support")]
 static TEST_RECOVERY_GATES: std::sync::Mutex<Vec<std::sync::mpsc::Receiver<()>>> =
     std::sync::Mutex::new(Vec::new());
+
+/// Host tests: outcomes a recovery worker returns for a checkout instead of reading a journal.
+#[cfg(feature = "test-support")]
+static TEST_RECOVERY_OUTCOMES: std::sync::Mutex<std::collections::BTreeMap<PathBuf, Vec<Recovery>>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+#[cfg(feature = "test-support")]
+pub(super) fn test_set_recovery_outcomes(root: &std::path::Path, outcomes: Vec<Recovery>) {
+    TEST_RECOVERY_OUTCOMES.lock().expect("test recovery outcomes").insert(root.to_owned(), outcomes);
+}
+
+#[cfg(feature = "test-support")]
+fn take_test_recovery_outcomes(root: &std::path::Path) -> Option<Vec<Recovery>> {
+    TEST_RECOVERY_OUTCOMES.lock().expect("test recovery outcomes").remove(root)
+}
+
+/// Host tests: outcomes a lock-recovery worker returns for a checkout.
+#[cfg(feature = "test-support")]
+static TEST_LOCK_OUTCOMES: std::sync::Mutex<std::collections::BTreeMap<PathBuf, Vec<Recovery>>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+#[cfg(feature = "test-support")]
+pub(super) fn test_set_lock_outcomes(root: &std::path::Path, outcomes: Vec<Recovery>) {
+    TEST_LOCK_OUTCOMES.lock().expect("test lock outcomes").insert(root.to_owned(), outcomes);
+}
+
+#[cfg(feature = "test-support")]
+#[allow(dead_code)]
+fn take_test_lock_outcomes(root: &std::path::Path) -> Option<Vec<Recovery>> {
+    TEST_LOCK_OUTCOMES.lock().expect("test lock outcomes").remove(root)
+}
 
 #[cfg(feature = "test-support")]
 static TEST_INSPECT_GATES: std::sync::Mutex<Vec<std::sync::mpsc::Receiver<()>>> =
@@ -591,6 +623,8 @@ fn recovery_now(app: &mut SolveApp, ctx: &egui::Context) -> Result<(), intcad_pr
             let result = Git::open(&root)
                 .map_err(|error| PageError::of_git(&error))
                 .and_then(|git| intcad_project::work_items::recover(&git).map_err(|error| PageError::of_action(&error)));
+            #[cfg(feature = "test-support")]
+            let result = take_test_recovery_outcomes(&root).map(Ok).unwrap_or(result);
             let _ = send.send(RecoveryReply { root, result });
             repaint.request_repaint();
         }
@@ -651,6 +685,14 @@ pub(crate) fn poll_recovery(app: &mut SolveApp) {
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub(crate) fn test_start_recovery(app: &mut SolveApp, ctx: &egui::Context) -> Result<(), String> {
     recovery_now(app, ctx).map_err(|error| error.details().to_string())
+}
+
+/// Host test: age the running Inspect job past its deadline.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub(crate) fn test_age_inspect(app: &mut SolveApp) {
+    if let Some(run) = app.tickets.work_items_record.inspecting.as_mut() {
+        run.started = std::time::Instant::now() - std::time::Duration::from_secs(61);
+    }
 }
 
 /// The page's **Recover anyway** action: run recovery despite a writer that has not settled.
@@ -762,7 +804,7 @@ fn inspect(app: &mut SolveApp, ctx: &egui::Context) -> Result<(), PageError> {
     });
     match spawned {
         Ok(_) => {
-            app.tickets.work_items_record.inspecting = Some(InspectRun { root, result });
+            app.tickets.work_items_record.inspecting = Some(InspectRun { root, started: std::time::Instant::now(), result });
             app.tickets.work_items_record.error = None;
             Ok(())
         }

@@ -548,6 +548,94 @@ fn the_always_run_path_never_admits_a_hidden_preparation() {
 }
 
 #[test]
+fn a_checked_out_publication_reloads_only_its_own_root_after_a_switch() {
+    let (mut fixture, history) = delivered_history();
+    fixture.git.text(&["checkout", "--quiet", "main"]).unwrap();
+    let preview = delivery_preview(&mut fixture, &history);
+    fixture.post(preview.clone());
+    fixture.settle();
+    let view = fixture.state()["workItemsDeliveryChange"]["review"].clone();
+    let confirm = delivery_confirm(&preview, &view);
+    let publish = ui::tickets::test_stall_next_tickets_worker();
+    fixture.post(confirm);
+    fixture.ready();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !ui::tickets::goal_publishing(&fixture.app) {
+        fixture.web.logic(&mut fixture.app, &fixture.ctx);
+        fixture.web.finish_goal_frame(&mut fixture.app, &fixture.ctx);
+        assert!(Instant::now() < deadline, "the checked-out publication was not admitted");
+        std::thread::yield_now();
+    }
+    let root_a = fixture.root.clone();
+    let (root_b, uid_b) = open_second_project(&mut fixture.app);
+    ui::tickets::tick(&mut fixture.app);
+    publish.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::goal_busy(&fixture.app) {
+        ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+        assert!(Instant::now() < deadline, "the publication did not reconcile");
+        std::thread::yield_now();
+    }
+    let published = std::fs::read(root_a.join("Box.sc")).unwrap();
+    assert!(ui::tickets::test_pending_reload_roots(&fixture.app).contains(&root_a),
+        "A's reconciled publication did not keep a reload for its own checkout");
+    assert!(!ui::tickets::test_pending_reload_roots(&fixture.app).contains(&root_b),
+        "B inherited A's pending reload");
+    let uid_b_after = fixture.app.session.uid;
+    assert_eq!(uid_b_after, uid_b, "the completed publication reloaded B's tab");
+    assert!(!ui::save_job::start(&mut fixture.app, "file.save_as",
+        json!({"path": root_a.join("Box.sc").to_string_lossy(), "overwrite": true})),
+        "Save As wrote into A while its reload was pending and B was active");
+    assert_eq!(std::fs::read(root_a.join("Box.sc")).unwrap(), published);
+    // Return to A: the queued reload must now run, guarded by the pending-reload save gate.
+    ui::documents::switch(&mut fixture.app, 0);
+    assert_eq!(fixture.app.session.path.as_deref(), Some(root_a.join("Box.sc").to_string_lossy().as_ref()));
+    ui::tickets::tick(&mut fixture.app);
+    assert!(!ui::save_job::start(&mut fixture.app, "file.save", json!({})),
+        "a save ran onto A's stale model during its queued reload");
+    assert_eq!(std::fs::read(root_a.join("Box.sc")).unwrap(), published);
+    let until = Instant::now() + Duration::from_secs(20);
+    while !fixture.app.file_load.idle() || ui::tickets::test_pending_reload_roots(&fixture.app).contains(&root_a) {
+        fixture.app.logic(&fixture.ctx);
+        assert!(Instant::now() < until, "A's queued reload did not finish and settle");
+        std::thread::yield_now();
+    }
+    assert_eq!(solidcraft_engine::io::write_design(&fixture.app.session.doc), published,
+        "A's open model was not reloaded from the published bytes");
+    assert!(!ui::tickets::test_pending_reload_roots(&fixture.app).contains(&root_a));
+    assert!(ui::save_job::start(&mut fixture.app, "file.save", json!({})),
+        "a save after A's reload was still refused");
+    ui::save_job::tick(&mut fixture.app, true);
+    std::fs::remove_dir_all(root_b).unwrap();
+}
+
+#[test]
+fn a_pending_reload_in_one_project_is_not_masked_by_an_owner_in_another() {
+    let mut goal = Goal::with_branches(&[]);
+    let root_a = goal.root.clone();
+    let path_a = root_a.join("Box.sc").to_string_lossy().into_owned();
+    ui::tickets::test_apply_recovery(&mut goal.app, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted { action: "reload-a".into(), paths: vec![path_a.clone()] },
+    ]);
+    let (root_b, _) = open_second_project(&mut goal.app);
+    let gate = ui::tickets::test_stall_next_recovery_worker();
+    ui::tickets::test_start_recovery_worker(&mut goal.app, &goal.ctx).unwrap();
+    assert!(ui::tickets::work_items_recovery_busy(&goal.app));
+    assert!(!ui::save_job::start(&mut goal.app, "file.save_as",
+        json!({"path": path_a, "overwrite": true})),
+        "an owner in B masked A's pending reload and let Save As overwrite A");
+    assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&root_a));
+    gate.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::work_items_recovery_busy(&goal.app) {
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < deadline, "the recovery worker did not finish");
+        std::thread::yield_now();
+    }
+    std::fs::remove_dir_all(root_b).unwrap();
+}
+
+#[test]
 fn a_real_file_save_handler_waits_for_a_publication() {
     let mut goal = Goal::new();
     goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
@@ -923,6 +1011,31 @@ fn delivery_confirm(preview: &Value, view: &Value) -> Value {
         "item":"goal","tip":preview["tip"],"request":"delivery-confirm","review":view["id"],"exclusive":true});
     if view["parents"].as_array().unwrap().len() == 2 { confirm["mainline"] = 1.into(); }
     confirm
+}
+
+/// Open a second real project with `Box.sc` and make it the active tab.
+fn open_second_project(app: &mut SolveApp) -> (PathBuf, u64) {
+    let root = std::env::temp_dir().join(format!("intcad-goal-second-{}", format::new_id()));
+    std::fs::create_dir(&root).unwrap();
+    let out = std::process::Command::new("git").current_dir(&root).args(["init", "-qb", "main"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let git = Git::open(&root).unwrap();
+    git.text(&["config", "user.name", "Second Project"]).unwrap();
+    git.text(&["config", "user.email", "second@example.invalid"]).unwrap();
+    let path = root.join("Box.sc");
+    let mut session = Session::default();
+    session.execute("solid.box", &json!({"length": 2, "width": 3, "height": 4})).unwrap();
+    std::fs::write(&path, solidcraft_engine::io::write_design(&session.doc)).unwrap();
+    intcad_project::project::attach(&path).unwrap();
+    git.text(&["add", "-A"]).unwrap();
+    git.text(&["commit", "-qm", "second"]).unwrap();
+    session.path = Some(path.to_string_lossy().into_owned());
+    session.mark_saved();
+    let uid = session.uid;
+    ui::documents::open_tab(app, session).unwrap();
+    let index = ui::documents::open_sessions(app).len() - 1;
+    ui::documents::switch(app, index);
+    (root, uid)
 }
 
 fn snapshot_open(fixture: &mut Goal, history: &Value, request: &str) -> Value {
