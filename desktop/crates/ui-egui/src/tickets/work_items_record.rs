@@ -339,15 +339,15 @@ pub fn receive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<(), Str
         };
         let error = PageError::refused(RefusalReason::SignIn, error);
         app.tickets.work_items_record.error = Some(error.clone());
-        return Err(error.details);
+        return Err(error.details().to_string());
     }
     let result = match kind {
         "ticket_work_items_recovery_force" => force_recovery(app),
         "ticket_work_items_recovery_restore"
         | "ticket_work_items_recovery_keep"
         | "ticket_work_items_recovery_discard" => recovery_archive(app, kind, &action),
-        "ticket_work_items_record_retry" => crate::save_job::retry_record(app).map_err(|message| PageError::refused(RefusalReason::Unspecified, message)),
-        "ticket_work_items_record_now" => crate::save_job::record_now(app).map_err(|message| PageError::refused(RefusalReason::Unspecified, message)),
+        "ticket_work_items_record_retry" => crate::save_job::retry_record(app).map_err(|message| PageError::refused(RefusalReason::TryAgain, message)),
+        "ticket_work_items_record_now" => crate::save_job::record_now(app).map_err(|message| PageError::refused(RefusalReason::TryAgain, message)),
         "ticket_work_items_record_inspect" => inspect(app),
         "ticket_work_items_recovery_run" => recovery_now(app),
         "ticket_work_items_lock_recover" => recover_lock(app),
@@ -359,7 +359,7 @@ pub fn receive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<(), Str
             // The page has no request/response channel for these routes; the banner's error line
             // is the one place a native refusal can be read.
             app.tickets.work_items_record.error = Some(error.clone());
-            Err(error.details)
+            Err(error.details().to_string())
         }
     }
 }
@@ -370,20 +370,21 @@ fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<()
     let root = crate::tickets::root(app)
         .ok_or_else(|| PageError::refused(RefusalReason::ProjectUnavailable, "the open design is not in a project"))?;
     let id = action.get("action").and_then(Value::as_str)
-        .ok_or_else(|| PageError::refused(RefusalReason::Unspecified, "no recovery archive"))?;
+        .ok_or_else(|| PageError::refused(RefusalReason::NothingToRecover, "no recovery archive"))?;
     let git = Git::open(&root).map_err(|error| PageError::of_git(&error))?;
-    let live_guard = || -> Result<(), String> {
+    let live_guard = || -> Result<(), (RefusalReason, String)> {
         if crate::save_job::save_in_progress_within(app, &root)
             || app.save_record.busy()
             || app.file_load.busy_paths().any(|path| {
                 intcad_project::path::relative_within(std::path::Path::new(path), &root).is_some()
             })
         {
-            return Err(crate::i18n::format_reading("ui.work_items_session_busy", &[]));
+            return Err((RefusalReason::WaitForSave, crate::i18n::format_reading("ui.work_items_session_busy", &[])));
         }
-        let archives = recovery_archives(&git).map_err(|error| error.to_string())?;
+        let archives = recovery_archives(&git)
+            .map_err(|error| (RefusalReason::TryAgain, error.to_string()))?;
         let Some(archive) = archives.iter().find(|archive| archive.action == id) else {
-            return Err("the recovery archive is no longer current".into());
+            return Err((RefusalReason::ItemNoLongerListed, "the recovery archive is no longer current".into()));
         };
         for file in &archive.files {
             let path = root.join(&file.path);
@@ -392,10 +393,10 @@ fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<()
                     && session.is_dirty()
             }) {
                 let relative = intcad_project::path::relative_within(&path, &root).unwrap_or(path);
-                return Err(crate::i18n::format_reading(
+                return Err((RefusalReason::SaveOrDiscardChanges, crate::i18n::format_reading(
                     "ui.work_items_session_dirty",
                     &[("path", &format!("\u{2068}{}\u{2069}", relative.display()))],
-                ));
+                )));
             }
         }
         Ok(())
@@ -413,7 +414,7 @@ fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<()
             RestoreOutcome::ConfirmationRequired { files } => {
                 app.tickets.work_items_record.restore_confirm = Some(files);
                 let error = PageError::refused(
-                    RefusalReason::Unspecified,
+                    RefusalReason::ConfirmReplacement,
                     "The current file differs from the archive's base. Confirm replacing it with the saved version.",
                 );
                 app.tickets.work_items_record.error = Some(error.clone());

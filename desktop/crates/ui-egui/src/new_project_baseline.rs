@@ -155,7 +155,7 @@ impl Baseline {
         };
         if !self.identity_valid() && self.needs_identity {
             return Err(intcad_project::work_items::PageError::refused(
-                intcad_project::work_items::RefusalReason::Unspecified,
+                intcad_project::work_items::RefusalReason::InvalidInput,
                 "a Git name and email must not contain control characters or line breaks",
             ));
         }
@@ -289,7 +289,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                 crate::tickets::work_items_setup_changed(app, None);
             }
             Err(error) => {
-                baseline.confirm_error = Some(error.details.clone());
+                baseline.confirm_error = Some(error.details().to_string());
                 baseline.scroll_to_confirm_error = true;
                 // An identity-only failure wrote nothing into the repository or its baseline,
                 // so the panel state stays as it was. Any other attempt may have made a

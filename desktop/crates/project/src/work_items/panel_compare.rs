@@ -518,15 +518,15 @@ impl Comparison {
     pub(super) fn confirm_delivery(&mut self, root: &Path, expected: &str, tree: &str, actor: &str) -> Result<(), super::panel::ComparisonFailure> {
         let candidate = self.candidate.as_ref().filter(|candidate| self.formal_delivery
             && candidate.models.is_some() && candidate.tree == tree && self.target_tip == expected)
-            .ok_or_else(|| super::panel::ComparisonFailure::message("confirm only a validated frozen delivery and the target version shown in this comparison"))?;
+            .ok_or_else(|| super::panel::ComparisonFailure::message(super::RefusalReason::NotReady, "confirm only a validated frozen delivery and the target version shown in this comparison"))?;
         if candidate.reviewer != actor {
-            return Err(super::panel::ComparisonFailure::message("sign in with the account that prepared this delivery review"));
+            return Err(super::panel::ComparisonFailure::message(super::RefusalReason::SignIn, "sign in with the account that prepared this delivery review"));
         }
         if self.delivery.is_some() {
             return Ok(()); // A replay must not write another receipt.
         }
         if self.delivery_blocked {
-            return Err(super::panel::ComparisonFailure::message("this delivery review is no longer eligible; close it and review again"));
+            return Err(super::panel::ComparisonFailure::message(super::RefusalReason::ItemNoLongerListed, "this delivery review is no longer eligible; close it and review again"));
         }
         let shown = self.review(candidate);
         let confirm = Confirm { review: candidate.review.clone(), item: self.item.clone(),

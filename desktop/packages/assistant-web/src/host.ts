@@ -501,7 +501,7 @@ export type TicketStringKey =
   | 'workItemsRecoveryWaiting' | 'workItemsRecoveryForce' | 'workItemsRecoveryForceWarning'
   | 'workItemsRecoveryRestore' | 'workItemsRecoveryKeep'
   | 'workItemsRecoveryReplace' | 'workItemsRecoveryDiffer' | 'workItemsRecoveryManualOnly'
-  | 'workItemsLockNotice' | 'workItemsLockRecover' | 'workItemsTechnicalDetails' | 'workItemsTechnicalCopy' | 'workItemsErrorIncomplete' | 'workItemsErrorIncompleteNext'
+  | 'workItemsLockNotice' | 'workItemsLockRecover' | 'workItemsTechnicalDetails' | 'workItemsTechnicalCopy' | 'workItemsErrorIncomplete' | 'workItemsErrorIncompleteNext' | 'workItemsErrorLegacyWrite' | 'workItemsErrorLegacyWriteNext' | 'workItemsErrorLegacyRead' | 'workItemsErrorLegacyReadNext'
   | 'workItemsNew' | 'workItemsEdit' | 'workItemsCreate' | 'workItemsSave' | 'workItemsDescription'
   | 'workItemsKind' | 'workItemsKindGoal' | 'workItemsKindTicket' | 'workItemsKindRequirement' | 'workItemsKindDecision'
   | 'workItemsBase' | 'workItemsEditTarget' | 'workItemsUpdatedPin' | 'workItemsUseUpdated'
@@ -579,6 +579,7 @@ export type WorkItemsThirdEditor = 'running' | 'ready' | 'failed';
 export interface WorkItemsError {
   situation: 'busy' | 'foreign_changes' | 'git_missing' | 'not_recorded' | 'changed' | 'project_unusable'
     | 'identity' | 'slow' | 'interrupted' | 'incomplete' | 'refused' | 'unknown';
+  action: 'recover' | 'retry' | 'refresh' | 'record_now' | 'sign_in' | 'identity' | 'none';
   summary: string;
   next: string;
   details: string;

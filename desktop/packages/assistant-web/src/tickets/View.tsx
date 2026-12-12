@@ -55,7 +55,7 @@ function NewTicket({ state, parent, tickets, onClose }: { state: TicketsState; p
         </DialogHeader>
         <DialogBody className="flex flex-col gap-3">
           {refused && state.error && (
-            <LegacyErrorNotice text={refusalText(state)} words={words} />
+            <LegacyErrorNotice text={refusalText(state)} words={words} context={state.workItemsContext ?? undefined} />
           )}
           <Field className="gap-1">
             <FieldLabel>{words.fieldTitle}</FieldLabel>

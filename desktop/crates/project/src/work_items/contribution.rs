@@ -222,7 +222,7 @@ pub fn plan_contribution(
     label: &str,
     directory: Option<&Path>,
 ) -> Result<ContributionPlan, ContributionError> {
-    format::safe_id(item_id).map_err(|error| refused(super::RefusalReason::Unspecified, error.to_string()))?;
+    format::safe_id(item_id).map_err(|error| refused(super::RefusalReason::ItemUnavailable, error.to_string()))?;
     let label = clean_label(label)?;
     let task_ref = WorkItems::task_ref_for(item_id);
     let task_tip = git
@@ -243,7 +243,7 @@ pub fn plan_contribution(
         reference = format!("refs/heads/work/{item_id}/{uuid}");
     }
     if !free {
-        return Err(refused(super::RefusalReason::Unspecified, "could not find a free contribution branch name; try again"));
+        return Err(refused(super::RefusalReason::TryAgain, "could not find a free contribution branch name; try again"));
     }
     let (directory, _) = match directory {
         Some(directory) => validate_directory(git, directory)?,
@@ -279,7 +279,7 @@ fn start_contribution_with(
     plan: &ContributionPlan,
     add_worktree: impl FnOnce(&Git, &Path, &str) -> Result<(), GitError>,
 ) -> Result<ContributionStarted, ContributionError> {
-    format::safe_id(&plan.item).map_err(|error| refused(super::RefusalReason::Unspecified, error.to_string()))?;
+    format::safe_id(&plan.item).map_err(|error| refused(super::RefusalReason::ItemUnavailable, error.to_string()))?;
     let label = clean_label(&plan.label)?;
     let canonical_task = WorkItems::task_ref_for(&plan.item);
     if plan.task_ref != canonical_task {
@@ -290,7 +290,7 @@ fn start_contribution_with(
         || plan.reference[prefix.len()..].is_empty()
         || plan.reference[prefix.len()..].contains('/')
     {
-        return Err(refused(super::RefusalReason::Unspecified, "the contribution branch name is not one Work Item contribution"));
+        return Err(refused(super::RefusalReason::TryAgain, "the contribution branch name is not one Work Item contribution"));
     }
     git.text(&["check-ref-format", &plan.reference])?;
     // A cheap first look, so an obviously bad folder is refused before taking the writer lock.
@@ -473,7 +473,7 @@ fn rollback_contribution(
 /// One trimmed line of at most 64 characters; no control characters.
 fn clean_label(raw: &str) -> Result<String, ContributionError> {
     super::panel_compare::sanitize_label(raw).ok_or_else(|| {
-        refused(super::RefusalReason::Unspecified, "a contribution label must be 1–64 characters with no line breaks, control or bidi format characters")
+        refused(super::RefusalReason::ContributionLabel, "a contribution label must be 1–64 characters with no line breaks, control or bidi format characters")
     })
 }
 
@@ -548,7 +548,7 @@ fn validate_directory(git: &Git, directory: &Path) -> Result<(PathBuf, bool), Co
             format!("the contribution folder's parent `{}` does not exist", parent.display()),
         )
     })?;
-    let parent = crate::path::plain_path(&parent).map_err(|error| refused(super::RefusalReason::Unspecified, error.to_string()))?;
+    let parent = crate::path::plain_path(&parent).map_err(|error| refused(super::RefusalReason::ItemUnavailable, error.to_string()))?;
     let metadata = std::fs::metadata(&parent)
         .map_err(|error| refused(super::RefusalReason::Folder, format!("could not inspect `{}`: {error}", parent.display())))?;
     if !metadata.is_dir() {

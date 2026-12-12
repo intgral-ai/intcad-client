@@ -152,7 +152,7 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
           {pending && <p>{attempt?.operation === 'delivery_confirm' ? words.workItemsChangePreparing : words.workItemsChangeReading}</p>}
           {ready && <p>{words.workItemsChangeReady}</p>}
           {result && <DeliveryResult result={result} words={words} context={context} />}
-          {failed !== null && <><p>{words.workItemsChangeRefused}</p>{failed && <ErrorNotice error={failed} words={words} />}</>}
+          {failed !== null && <><p>{words.workItemsChangeRefused}</p>{failed && <ErrorNotice error={failed} words={words} context={context} />}</>}
         </div>
       </div>
       {recordedCommit && <div className="space-y-1">
@@ -164,7 +164,7 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
         {inspectionRetired?.kind === 'request_limit' && <p role="status" className="text-sm">{words.workItemsResultRequestLimit}</p>}
         {inspectionRetired?.kind === 'refused' && <>
           <p role="status" className="text-sm">{words.workItemsResultRefused}</p>
-          {inspectionRetired.error && <ErrorNotice error={inspectionRetired.error} words={words} role="status" />}
+          {inspectionRetired.error && <ErrorNotice error={inspectionRetired.error} words={words} role="status" context={context} />}
         </>}
       </div>}
       <dl className="space-y-2 text-xs">
@@ -268,10 +268,7 @@ export function DeliveryResult({ result, words, context }: { result: WorkItemsDe
     </dl>}
     {result.status === 'conflict' && <ul>{result.paths.map(path => <li className="break-all whitespace-pre-wrap font-mono" key={path}>{path}</li>)}</ul>}
     {(result.status === 'uncertain' || result.status === 'refused' || result.status === 'recorded_needs_recovery')
-      && <ErrorNotice error={result.error} words={words} />}
-    {result.status === 'recorded_needs_recovery' && <Button size="sm" onClick={() => post({ type: 'ticket_work_items_recovery_run' })}>
-      {words.workItemsRecordInspect}
-    </Button>}
+      && <ErrorNotice error={result.error} words={words} context={context} />}
     {result.status === 'refused' && result.identity && <GitIdentity context={context} words={words} />}
   </>;
 }

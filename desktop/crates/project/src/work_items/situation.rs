@@ -247,6 +247,34 @@ pub enum RefusalReason {
     CheckoutMoved,
     /// A saved file was not recorded because another program held the repository.
     SavedNotRecordedBusy,
+    /// The contribution name is empty, too long, or contains forbidden characters.
+    ContributionLabel,
+    /// The requested name is already used.
+    NameTaken,
+    /// A conflicting file has no choice yet.
+    ChooseEachFile,
+    /// There is nothing to record.
+    NothingToRecord,
+    /// There is nothing to recover.
+    NothingToRecover,
+    /// The selected item is no longer in the displayed list.
+    ItemNoLongerListed,
+    /// The comparison was closed.
+    ComparisonClosed,
+    /// No version was selected.
+    SelectVersion,
+    /// The selected version cannot be undone this way.
+    CannotUndo,
+    /// The preview or review is not ready yet.
+    NotReady,
+    /// Starting the operation failed; retry is safe.
+    TryAgain,
+    /// The saved version needs an explicit replacement confirmation.
+    ConfirmReplacement,
+    /// A merge parent must be chosen.
+    SelectMainline,
+    /// Entered information is missing or invalid.
+    InvalidInput,
     /// A specific reason was not recorded.
     #[default]
     Unspecified,
@@ -275,6 +303,20 @@ impl RefusalReason {
             Self::DeliveryMoved => "delivery_moved",
             Self::CheckoutMoved => "checkout_moved",
             Self::SavedNotRecordedBusy => "saved_not_recorded_busy",
+            Self::ContributionLabel => "contribution_label",
+            Self::NameTaken => "name_taken",
+            Self::ChooseEachFile => "choose_each_file",
+            Self::NothingToRecord => "nothing_to_record",
+            Self::NothingToRecover => "nothing_to_recover",
+            Self::ItemNoLongerListed => "item_no_longer_listed",
+            Self::ComparisonClosed => "comparison_closed",
+            Self::SelectVersion => "select_version",
+            Self::CannotUndo => "cannot_undo",
+            Self::NotReady => "not_ready",
+            Self::TryAgain => "try_again",
+            Self::ConfirmReplacement => "confirm_replacement",
+            Self::SelectMainline => "select_mainline",
+            Self::InvalidInput => "invalid_input",
             Self::Unspecified => "unspecified",
         }
     }
@@ -301,6 +343,20 @@ impl RefusalReason {
             "delivery_moved" => Self::DeliveryMoved,
             "checkout_moved" => Self::CheckoutMoved,
             "saved_not_recorded_busy" => Self::SavedNotRecordedBusy,
+            "contribution_label" => Self::ContributionLabel,
+            "name_taken" => Self::NameTaken,
+            "choose_each_file" => Self::ChooseEachFile,
+            "nothing_to_record" => Self::NothingToRecord,
+            "nothing_to_recover" => Self::NothingToRecover,
+            "item_no_longer_listed" => Self::ItemNoLongerListed,
+            "comparison_closed" => Self::ComparisonClosed,
+            "select_version" => Self::SelectVersion,
+            "cannot_undo" => Self::CannotUndo,
+            "not_ready" => Self::NotReady,
+            "try_again" => Self::TryAgain,
+            "confirm_replacement" => Self::ConfirmReplacement,
+            "select_mainline" => Self::SelectMainline,
+            "invalid_input" => Self::InvalidInput,
             "unspecified" => Self::Unspecified,
             _ => return None,
         })
@@ -389,9 +445,65 @@ impl RefusalReason {
                 "Your file is saved. Another program was using the project, so it has not been recorded as a version yet.",
                 "文件已保存。另一个程序当时正在使用此项目，因此尚未记录为版本。",
             ),
+            Self::ContributionLabel => (
+                "The name is not allowed.",
+                "此名称不可用。",
+            ),
+            Self::NameTaken => (
+                "That name is already used.",
+                "该名称已被使用。",
+            ),
+            Self::ChooseEachFile => (
+                "A file still needs a choice.",
+                "还有文件尚未选择。",
+            ),
+            Self::NothingToRecord => (
+                "There is nothing to record.",
+                "没有需要记录的内容。",
+            ),
+            Self::NothingToRecover => (
+                "There is nothing to recover.",
+                "没有需要恢复的内容。",
+            ),
+            Self::ItemNoLongerListed => (
+                "That item is no longer listed.",
+                "该项目已不在列表中。",
+            ),
+            Self::ComparisonClosed => (
+                "The comparison was closed.",
+                "对比已关闭。",
+            ),
+            Self::SelectVersion => (
+                "No version is selected.",
+                "尚未选择版本。",
+            ),
+            Self::CannotUndo => (
+                "The selected version cannot be undone this way.",
+                "无法用这种方式撤销所选版本。",
+            ),
+            Self::NotReady => (
+                "The preview is not ready yet.",
+                "预览尚未准备好。",
+            ),
+            Self::TryAgain => (
+                "This could not be started.",
+                "此操作无法开始。",
+            ),
+            Self::ConfirmReplacement => (
+                "The saved version needs confirmation before it replaces the current file.",
+                "保存的版本需要确认后才能替换当前文件。",
+            ),
+            Self::SelectMainline => (
+                "No merge parent is selected.",
+                "尚未选择合并父提交。",
+            ),
+            Self::InvalidInput => (
+                "Some information is missing or not valid.",
+                "部分信息缺失或无效。",
+            ),
             Self::Unspecified => (
-                "This cannot be done right now.",
-                "现在无法执行此操作。",
+                "This could not be done.",
+                "此操作未能完成。",
             ),
         }
     }
@@ -474,26 +586,227 @@ impl RefusalReason {
                 "Wait a moment, then use Retry to record it.",
                 "请稍等片刻，然后重试记录。",
             ),
+            Self::ContributionLabel => (
+                "Use 1–64 characters without line breaks or control characters.",
+                "请使用 1–64 个字符，且不要包含换行或控制字符。",
+            ),
+            Self::NameTaken => (
+                "Choose another name.",
+                "请选择另一个名称。",
+            ),
+            Self::ChooseEachFile => (
+                "Choose current or incoming for every file.",
+                "请为每个文件选择“当前”或“传入”。",
+            ),
+            Self::NothingToRecord => (
+                "Refresh to check for changes.",
+                "请刷新以检查更改。",
+            ),
+            Self::NothingToRecover => (
+                "Refresh to check again.",
+                "请刷新后重试。",
+            ),
+            Self::ItemNoLongerListed => (
+                "Refresh and choose it again.",
+                "请刷新后重新选择。",
+            ),
+            Self::ComparisonClosed => (
+                "Refresh and open a new comparison.",
+                "请刷新后重新打开对比。",
+            ),
+            Self::SelectVersion => (
+                "Choose one of the listed versions.",
+                "请选择一个列出的版本。",
+            ),
+            Self::CannotUndo => (
+                "Choose another version or restore one file.",
+                "请选择其他版本或恢复单个文件。",
+            ),
+            Self::NotReady => (
+                "Wait for it, then try again.",
+                "请稍等，然后重试。",
+            ),
+            Self::TryAgain => (
+                "Try again. If it keeps happening, refresh.",
+                "请重试。如果问题持续出现，请刷新。",
+            ),
+            Self::ConfirmReplacement => (
+                "Confirm the replacement or keep the current file.",
+                "请确认替换或保留当前文件。",
+            ),
+            Self::SelectMainline => (
+                "Choose parent 1 to keep the target side.",
+                "请选择父提交 1 以保留目标侧。",
+            ),
+            Self::InvalidInput => (
+                "Check what you entered, then try again.",
+                "请检查输入内容，然后重试。",
+            ),
             Self::Unspecified => (
-                "Open Technical details for the original message.",
-                "请打开“技术详情”查看原始信息。",
+                "Refresh and try again.",
+                "请刷新后重试。",
             ),
         }
     }
 }
 
-/// One page error: a typed situation, an optional closed-set refusal, and the exact original
-/// text behind it.
+impl Situation {
+    pub const ALL: [Self; 12] = [
+        Self::Busy, Self::ForeignChanges, Self::GitMissing, Self::NotRecorded, Self::Changed,
+        Self::ProjectUnusable, Self::Identity, Self::Slow, Self::Interrupted, Self::Incomplete,
+        Self::Refused, Self::Unknown,
+    ];
+
+    pub fn action(self) -> Action {
+        match self {
+            Self::Busy => Action::Retry,
+            Self::ForeignChanges => Action::Recover,
+            Self::GitMissing => Action::None,
+            Self::NotRecorded => Action::RecordNow,
+            Self::Changed => Action::Refresh,
+            Self::ProjectUnusable => Action::Refresh,
+            Self::Identity => Action::Identity,
+            Self::Slow => Action::Retry,
+            Self::Interrupted => Action::Recover,
+            Self::Incomplete => Action::Recover,
+            Self::Refused => Action::Refresh,
+            Self::Unknown => Action::Retry,
+        }
+    }
+}
+
+impl RefusalReason {
+    pub const ALL: [Self; 35] = [
+        Self::SaveOrDiscardChanges, Self::FinishEditing, Self::WaitForSave, Self::SignIn,
+        Self::AlreadyDone, Self::Folder, Self::FileChanged, Self::LineEndings, Self::PersonOnly,
+        Self::CloseComparison, Self::SelectItem, Self::ProjectUnavailable, Self::CheckoutChanged,
+        Self::WaitForOperation, Self::ItemUnavailable, Self::RecoveryManual, Self::RecoveryNotDelivery,
+        Self::DeliveryMoved, Self::CheckoutMoved, Self::SavedNotRecordedBusy, Self::ContributionLabel,
+        Self::NameTaken, Self::ChooseEachFile, Self::NothingToRecord, Self::NothingToRecover,
+        Self::ItemNoLongerListed, Self::ComparisonClosed, Self::SelectVersion, Self::CannotUndo,
+        Self::NotReady, Self::TryAgain, Self::ConfirmReplacement, Self::SelectMainline,
+        Self::InvalidInput, Self::Unspecified,
+    ];
+
+    pub fn action(self) -> Action {
+        match self {
+            Self::SaveOrDiscardChanges | Self::FinishEditing | Self::Folder
+            | Self::LineEndings | Self::PersonOnly | Self::CloseComparison | Self::SelectItem
+            | Self::ProjectUnavailable | Self::RecoveryManual | Self::RecoveryNotDelivery
+            | Self::ChooseEachFile | Self::SelectVersion | Self::CannotUndo
+            | Self::ConfirmReplacement | Self::SelectMainline | Self::InvalidInput
+            | Self::ContributionLabel | Self::NameTaken => Action::None,
+            Self::WaitForSave | Self::WaitForOperation | Self::NotReady | Self::TryAgain
+            | Self::SavedNotRecordedBusy => Action::Retry,
+            Self::SignIn => Action::SignIn,
+            Self::AlreadyDone | Self::FileChanged | Self::CheckoutChanged | Self::ItemUnavailable
+            | Self::DeliveryMoved | Self::CheckoutMoved | Self::NothingToRecord
+            | Self::NothingToRecover | Self::ItemNoLongerListed | Self::ComparisonClosed
+            | Self::Unspecified => Action::Refresh,
+        }
+    }
+}
+
+/// The one button a notice may offer. Each code maps to an existing native page route.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    /// Run Work Items recovery.
+    Recover,
+    /// Retry the record that failed.
+    Retry,
+    /// Refresh the Work Items page.
+    Refresh,
+    /// Record the saved file now.
+    RecordNow,
+    /// Open the account sign-in.
+    SignIn,
+    /// Open the Git identity form.
+    Identity,
+    /// No button; the next step is outside the notice.
+    #[default]
+    None,
+}
+
+impl Action {
+    pub const ALL: [Self; 7] = [
+        Self::Recover, Self::Retry, Self::Refresh, Self::RecordNow, Self::SignIn, Self::Identity, Self::None,
+    ];
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Recover => "recover",
+            Self::Retry => "retry",
+            Self::Refresh => "refresh",
+            Self::RecordNow => "record_now",
+            Self::SignIn => "sign_in",
+            Self::Identity => "identity",
+            Self::None => "none",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        Some(match code {
+            "recover" => Self::Recover,
+            "retry" => Self::Retry,
+            "refresh" => Self::Refresh,
+            "record_now" => Self::RecordNow,
+            "sign_in" => Self::SignIn,
+            "identity" => Self::Identity,
+            "none" => Self::None,
+            _ => return None,
+        })
+    }
+}
+
+/// One safe display name. Construction keeps the final component and removes path separators,
+/// control characters and bidi format/isolate characters, so no full path or override can enter a
+/// summary.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct FileName(String);
+
+impl FileName {
+    pub fn new(path: &str) -> Option<Self> {
+        let file = path.rsplit(['/', '\\']).next().unwrap_or(path).trim();
+        let file: String = file.chars()
+            .filter(|character| {
+                !character.is_control()
+                    && !matches!(*character,
+                        '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+            })
+            .take(128)
+            .collect();
+        let file = file.trim();
+        (!file.is_empty() && file != "." && file != "..").then(|| Self(file.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// One page error: a typed situation, an optional closed-set refusal, the one action it offers,
+/// and the exact original text behind it. Fields are private: summaries and next steps cannot be
+/// supplied at runtime.
+///
+/// A summary cannot be written from outside:
+/// ```compile_fail
+/// let mut error = intcad_project::work_items::PageError::new(
+///     intcad_project::work_items::Situation::Unknown,
+///     "details",
+/// );
+/// error.details = "raw".to_string();
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PageError {
-    pub situation: Situation,
-    /// Set only for a rule refusal; its summary comes from [`RefusalReason`].
+    situation: Situation,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub refusal: Option<RefusalReason>,
-    /// One display name the summary may use (a design's file name, never a full path).
+    refusal: Option<RefusalReason>,
+    action: Action,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub file: Option<String>,
-    pub details: String,
+    file: Option<FileName>,
+    details: String,
 }
 
 impl std::fmt::Display for PageError {
@@ -503,50 +816,64 @@ impl std::fmt::Display for PageError {
 }
 
 impl PageError {
+    pub fn situation(&self) -> Situation { self.situation }
+    pub fn refusal(&self) -> Option<RefusalReason> { self.refusal }
+    pub fn action(&self) -> Action { self.action }
+    pub fn file(&self) -> Option<&str> { self.file.as_ref().map(FileName::as_str) }
+    pub fn details(&self) -> &str { &self.details }
+
     /// Whether the original technical text contains `needle` (tests and diagnostics).
     pub fn contains(&self, needle: &str) -> bool {
         self.details.contains(needle)
     }
 
-    /// A non-refusal situation; its summary and next step come from [`Situation`].
+    /// A non-refusal situation; its summary, next step and action come from [`Situation`].
     pub fn new(situation: Situation, details: impl Into<String>) -> Self {
-        Self { situation, refusal: None, file: None, details: details.into() }
+        Self { situation, refusal: None, action: situation.action(), file: None, details: details.into() }
     }
 
-    /// A rule refusal with a closed-set summary.
+    /// A rule refusal with a closed-set summary and action.
     pub fn refused(reason: RefusalReason, details: impl Into<String>) -> Self {
-        Self { situation: Situation::Refused, refusal: Some(reason), file: None, details: details.into() }
-    }
-
-    /// A rule refusal that names one display name (a basename, never a full path).
-    pub fn refused_file(reason: RefusalReason, file: &str, details: impl Into<String>) -> Self {
         Self {
             situation: Situation::Refused,
             refusal: Some(reason),
-            file: display_file_name(file),
+            action: reason.action(),
+            file: None,
             details: details.into(),
         }
     }
 
-    /// A write may have been only partly done.
+    /// A rule refusal that names one safe display name.
+    pub fn refused_file(reason: RefusalReason, file: &str, details: impl Into<String>) -> Self {
+        Self {
+            situation: Situation::Refused,
+            refusal: Some(reason),
+            action: reason.action(),
+            file: FileName::new(file),
+            details: details.into(),
+        }
+    }
+
+    /// A write may have been only partly done; the notice offers Recover.
     pub fn incomplete(details: impl Into<String>) -> Self {
         Self::new(Situation::Incomplete, details)
     }
 
-    /// A provably read-only operation failed.
+    /// A provably read-only operation failed; the notice offers Retry.
     pub fn unknown(details: impl Into<String>) -> Self {
         Self::new(Situation::Unknown, details)
     }
 
-    /// The last write did not finish; the page offers Recover.
+    /// The last write did not finish; the notice offers Recover.
     pub fn interrupted(details: impl Into<String>) -> Self {
         Self::new(Situation::Interrupted, details)
     }
 
-    /// A non-refusal situation with a refusal-style closed summary (for example unsupported
-    /// checkout attributes under `project_unusable`).
-    pub fn with_refusal(mut self, reason: RefusalReason) -> Self {
+    /// A closed summary on another situation (for example unsupported checkout attributes under
+    /// `project_unusable`).
+    pub(crate) fn with_refusal(mut self, reason: RefusalReason) -> Self {
         self.refusal = Some(reason);
+        self.action = reason.action();
         self
     }
 
@@ -560,9 +887,9 @@ impl PageError {
         };
         let summary = if zh { summary.1 } else { summary.0 }.replace(
             "{file}",
-            &self.file.as_deref().map_or_else(
+            &self.file.as_ref().map_or_else(
                 || if zh { "此文件" } else { "this file" }.to_string(),
-                |file| format!("\u{2068}{file}\u{2069}"),
+                |file| format!("\u{2068}{}\u{2069}", file.as_str()),
             ),
         );
         (summary, if zh { next.1 } else { next.0 }.to_string())
@@ -573,7 +900,8 @@ impl PageError {
     pub fn of_record(error: &ActionError) -> Self {
         let situation = match error {
             ActionError::Git(GitError::Busy { .. }) => Situation::Busy,
-            ActionError::Lock(LockError::Busy { .. }) | ActionError::Lock(LockError::Io { .. }) => Situation::Busy,
+            ActionError::Lock(LockError::Busy { .. }) => Situation::Busy,
+            ActionError::Lock(LockError::Io { .. }) => Situation::Incomplete,
             ActionError::Identity(_) | ActionError::Git(GitError::Identity(_)) => Situation::Identity,
             ActionError::Dirty(_) => Situation::ForeignChanges,
             ActionError::UnsafeConfiguration(_) | ActionError::Format(_) => Situation::ProjectUnusable,
@@ -585,9 +913,7 @@ impl PageError {
             ActionError::UnsupportedCheckout(message) => {
                 Self::new(Situation::ProjectUnusable, message).with_refusal(RefusalReason::LineEndings)
             }
-            ActionError::Git(GitError::Busy { .. })
-            | ActionError::Lock(LockError::Busy { .. })
-            | ActionError::Lock(LockError::Io { .. }) => {
+            ActionError::Git(GitError::Busy { .. }) | ActionError::Lock(LockError::Busy { .. }) => {
                 Self::new(Situation::Busy, error.to_string()).with_refusal(RefusalReason::SavedNotRecordedBusy)
             }
             _ => Self::new(situation, error.to_string()),
@@ -636,13 +962,6 @@ impl PageError {
     }
 }
 
-/// One safe display name: the last component, no separators or control characters.
-fn display_file_name(file: &str) -> Option<String> {
-    let file = file.rsplit(['/', '\\']).next().unwrap_or(file).trim();
-    let file: String = file.chars().filter(|character| !character.is_control()).take(128).collect();
-    (!file.is_empty()).then_some(file)
-}
-
 impl Situation {
     pub(crate) fn of_git(error: &GitError) -> Self {
         match error {
@@ -678,8 +997,10 @@ impl Situation {
             ActionError::UnsupportedCheckout(_) => Self::ProjectUnusable,
             ActionError::Dirty(_) => Self::ForeignChanges,
             ActionError::Identity(_) => Self::Identity,
+            // Path validation happens before a write.
+            ActionError::Path(_) => Self::Unknown,
             // These can follow a partial write.
-            ActionError::Path(_) | ActionError::Io(_) | ActionError::Verification(_) => Self::Incomplete,
+            ActionError::Io(_) | ActionError::Verification(_) => Self::Incomplete,
             ActionError::Refused { .. } => Self::Refused,
             ActionError::UnsafeFile(_) => Self::ProjectUnusable,
             ActionError::Format(_) => Self::ProjectUnusable,
@@ -703,14 +1024,15 @@ impl Situation {
         }
     }
 
-    fn of_integration(error: &IntegrationError) -> Self {
+    pub(crate) fn of_integration(error: &IntegrationError) -> Self {
         match error {
             IntegrationError::Git(error) => Self::of_git(error),
             IntegrationError::Lock(error) => Self::of_lock(error),
             IntegrationError::Missing(_) => Self::Changed,
             IntegrationError::Unrelated { .. } => Self::ProjectUnusable,
             IntegrationError::Unresolved(_) => Self::ForeignChanges,
-            IntegrationError::Invalid(_) | IntegrationError::Io(_) => Self::Incomplete,
+            IntegrationError::Invalid(_) => Self::Unknown,
+            IntegrationError::Io(_) => Self::Incomplete,
         }
     }
 
@@ -766,7 +1088,8 @@ impl From<&IntegrationError> for Situation {
             IntegrationError::Missing(_) => Situation::Changed,
             IntegrationError::Unrelated { .. } => Situation::ProjectUnusable,
             IntegrationError::Unresolved(_) => Situation::ForeignChanges,
-            IntegrationError::Invalid(_) | IntegrationError::Io(_) => Situation::Incomplete,
+            IntegrationError::Invalid(_) => Situation::Unknown,
+            IntegrationError::Io(_) => Situation::Incomplete,
         }
     }
 }
@@ -777,7 +1100,8 @@ impl From<&DeliveryError> for Situation {
         match error {
             DeliveryError::Git(error) => Situation::of_git(error),
             DeliveryError::Lock(error) => Situation::of_lock(error),
-            DeliveryError::Invalid(_) | DeliveryError::Io(_) => Situation::Incomplete,
+            DeliveryError::Invalid(_) => Situation::Unknown,
+            DeliveryError::Io(_) => Situation::Incomplete,
             DeliveryError::Stale { .. } | DeliveryError::MissingCandidate(_) => Situation::Changed,
             DeliveryError::Unresolved(_) => Situation::ForeignChanges,
         }

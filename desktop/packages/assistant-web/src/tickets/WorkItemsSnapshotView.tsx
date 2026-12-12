@@ -148,7 +148,7 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
       </div>}
       <div role="status" className="space-y-1 text-sm">
         <p>{status}</p>
-        {diagnosis && <ErrorNotice error={diagnosis} words={words} role="status" />}
+        {diagnosis && <ErrorNotice error={diagnosis} words={words} role="status" context={attempt.context} />}
       </div>
       {view && selected && <>
         <dl className="space-y-2">

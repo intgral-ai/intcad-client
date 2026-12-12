@@ -55,9 +55,9 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
       </header>
       <div className="px-4 pt-3"><CheckoutNote checkout={checkout} words={words} /></div>
       <main className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
-        {error && <ErrorNotice error={error} words={words} />}
+        {error && <ErrorNotice error={error} words={words} context={context} />}
         {error && identity && <GitIdentity context={context} words={words} />}
-        {view.previewError && <ErrorNotice error={view.previewError} words={words} />}
+        {view.previewError && <ErrorNotice error={view.previewError} words={words} context={context} />}
         {view.previewPending && <p role="status" className="text-sm">{words.workItemsPreviewPending}</p>}
         {thirdRetained && <p role="status" className="break-all text-xs">{words.workItemsThirdRetained} <code>{thirdRetained}</code></p>}
         {thirdEditor && <div className="space-y-2 rounded-lg border border-border bg-card p-3">

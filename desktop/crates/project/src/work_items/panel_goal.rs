@@ -147,7 +147,10 @@ impl GoalConfirmJob {
     pub fn unavailable(self) -> GoalConfirmCompletion {
         GoalConfirmCompletion {
             request: self.request,
-            prepared: Err(refused(super::RefusalReason::Unspecified, "the goal confirmation worker is unavailable")),
+            prepared: Err(GoalPublication::Refused {
+                error: super::PageError::unknown("the goal confirmation worker is unavailable"),
+                identity: false,
+            }),
         }
     }
 }
@@ -1137,8 +1140,8 @@ mod tests {
             "{cached} commands at 200 ms each exceed the goal review's budget");
         super::super::git::set_test_spawn_cost(Duration::from_secs(2));
         let error = review(&git.bounded_history(false), &request).err().unwrap();
-        assert_eq!(error.situation, crate::work_items::Situation::Slow);
-        assert_eq!(error.details, "reading the project history took too long; try again");
+        assert_eq!(error.situation(), crate::work_items::Situation::Slow);
+        assert_eq!(error.details(), "reading the project history took too long; try again");
         super::super::git::set_test_spawn_cost(Duration::ZERO);
         std::fs::remove_dir_all(root).unwrap();
     }

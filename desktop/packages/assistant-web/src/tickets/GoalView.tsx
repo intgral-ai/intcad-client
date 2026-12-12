@@ -214,7 +214,7 @@ function Content({ view, narrow }: { view: View; narrow: boolean }) {
   return (
     <>
       {state.error && (
-        <div className="mb-4"><LegacyErrorNotice text={refusalText(state)} words={words} /></div>
+        <div className="mb-4"><LegacyErrorNotice text={refusalText(state)} words={words} context={state.workItemsContext ?? undefined} /></div>
       )}
       <div className="mb-4 flex size-10 items-center justify-center rounded-lg bg-fill text-muted-foreground">
         <GoalIcon className="size-5" aria-hidden />

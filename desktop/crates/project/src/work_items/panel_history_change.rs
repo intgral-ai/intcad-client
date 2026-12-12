@@ -139,7 +139,7 @@ fn invalid(message: impl Into<String>) -> GitError {
 fn typed_slow(outcome: DeliveryChangeOutcome) -> DeliveryChangeOutcome {
     match outcome {
         DeliveryChangeOutcome::Refused { error, .. }
-            if error.situation == super::Situation::Slow => DeliveryChangeOutcome::Limited,
+            if error.situation() == super::Situation::Slow => DeliveryChangeOutcome::Limited,
         other => other,
     }
 }
@@ -192,7 +192,10 @@ impl DeliveryChangePreviewJob {
     pub fn unavailable(self) -> DeliveryChangePreviewCompletion {
         DeliveryChangePreviewCompletion {
             request: self.request,
-            result: Err(refused(super::RefusalReason::Unspecified, "the delivery preview worker is unavailable")),
+            result: Err(DeliveryChangeOutcome::Refused {
+                error: super::PageError::unknown("the delivery preview worker is unavailable"),
+                identity: false,
+            }),
             _flight: self.flight,
         }
     }
@@ -237,7 +240,10 @@ impl DeliveryChangeConfirmJob {
     pub fn unavailable(self) -> DeliveryChangeConfirmCompletion {
         DeliveryChangeConfirmCompletion {
             request: self.review.view.request,
-            result: Err(refused(super::RefusalReason::Unspecified, "the delivery confirmation worker is unavailable")),
+            result: Err(DeliveryChangeOutcome::Refused {
+                error: super::PageError::unknown("the delivery confirmation worker is unavailable"),
+                identity: false,
+            }),
             _flight: self.flight,
         }
     }
@@ -306,7 +312,7 @@ fn preview(git: &Git, request: &Request) -> Result<Review, DeliveryChangeOutcome
     let revisions = read.parents(&request.commit)?;
     let ([parent] | [parent, _]) = revisions.as_slice() else {
         return Err(refused(
-            super::RefusalReason::Unspecified,
+            super::RefusalReason::CannotUndo,
             "the verified delivery does not have a supported parent list",
         ));
     };
@@ -607,7 +613,7 @@ fn prepare(
         &message,
     ])?;
     if read.parents(&commit)? != [request.tip.clone()] || read.commit_tree(&commit)? != tree {
-        return Err(refused(super::RefusalReason::Unspecified, "could not verify the prepared delivery change"));
+        return Err(refused(super::RefusalReason::TryAgain, "could not verify the prepared delivery change"));
     }
     match &request.operation {
         DeliveryChange::Restore { .. } if delta(&read, &request.tip, &commit)? == view.paths => {}
@@ -623,7 +629,7 @@ fn prepare(
             )? => {}
         _ => {
             return Err(refused(
-                super::RefusalReason::Unspecified,
+                super::RefusalReason::TryAgain,
                 "the prepared commit did not exactly match the reviewed change",
             ));
         }
@@ -797,7 +803,7 @@ impl PrivateGit {
         }
         Ok(if paths.is_empty() {
             refused(
-                super::RefusalReason::Unspecified,
+                super::RefusalReason::CannotUndo,
                 format!(
                     "Git could not prepare a clean undo: {}",
                     String::from_utf8_lossy(&output.stderr).trim()

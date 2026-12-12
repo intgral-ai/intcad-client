@@ -48,12 +48,12 @@ pub struct ComparisonFailure {
 }
 
 impl ComparisonFailure {
-    pub fn message(error: impl Into<String>) -> Self {
-        Self { error: PageError::refused(super::RefusalReason::Unspecified, error), identity: false }
+    pub fn message(reason: super::RefusalReason, error: impl Into<String>) -> Self {
+        Self { error: PageError::refused(reason, error), identity: false }
     }
 
-    fn from_string(error: String) -> Self {
-        Self { error: PageError::refused(super::RefusalReason::Unspecified, error), identity: false }
+    fn from_string(reason: super::RefusalReason, error: String) -> Self {
+        Self { error: PageError::refused(reason, error), identity: false }
     }
 
     pub fn from_integration(error: IntegrationError) -> Self {
@@ -661,7 +661,7 @@ impl Panel {
         match (&review.view.request.operation, review.view.parents.len(), mainline) {
             (DeliveryChange::Undo, 2, Some(1)) | (DeliveryChange::Undo, 1, None) | (DeliveryChange::Restore { .. }, _, None) => {}
             (DeliveryChange::Undo, 2, _) => return Err(refused(super::RefusalReason::SelectItem, "explicitly choose parent 1, the delivery target parent")),
-            _ => return Err(refused(super::RefusalReason::Unspecified, "this operation does not accept a merge mainline")),
+            _ => return Err(refused(super::RefusalReason::SelectMainline, "this operation does not accept a merge mainline")),
         }
         if self.delivery_change_flight.upgrade().is_some() {
             return Err(refused(super::RefusalReason::WaitForOperation, "a delivery change preview or confirmation is already running"));
@@ -847,7 +847,7 @@ impl Panel {
             _ => return Err(refused(super::RefusalReason::SignIn, "the signed-in account changed; start a new goal review")),
         }
         if !review.view.can_confirm {
-            return Err(refused(super::RefusalReason::Unspecified, "the reviewed goal does not have a supported passing check"));
+            return Err(refused(super::RefusalReason::NotReady, "the reviewed goal does not have a supported passing check"));
         }
         let store = self.store.as_ref().ok_or_else(|| refused(super::RefusalReason::ProjectUnavailable, "the local project is unavailable"))?;
         let request = panel_goal::Request {
@@ -928,23 +928,23 @@ impl Panel {
         label: &str,
         directory: Option<&str>,
         request: &str,
-    ) -> Result<ContributionPlanJob, String> {
-        contribution_actor(host)?;
-        contribution_request_id(request)?;
-        format::safe_id(item).map_err(|error| error.to_string())?;
-        let detail = self.contribution_detail(context, item)?;
+    ) -> Result<ContributionPlanJob, PageError> {
+        contribution_actor(host).map_err(|message| PageError::refused(super::RefusalReason::SignIn, message))?;
+        contribution_request_id(request).map_err(|message| PageError::refused(super::RefusalReason::InvalidInput, message))?;
+        format::safe_id(item).map_err(|error| PageError::refused(super::RefusalReason::ItemUnavailable, error.to_string()))?;
+        let detail = self.contribution_detail(context, item).map_err(|message| PageError::refused(super::RefusalReason::ItemNoLongerListed, message))?;
         let reference = WorkItems::task_ref_for(item);
         if !detail.locations.iter().any(|location| {
             location.reference == reference && location.error.is_none()
         }) {
-            return Err("choose an item with a readable local task branch".into());
+            return Err(PageError::refused(super::RefusalReason::ItemUnavailable, "choose an item with a readable local task branch"));
         }
         if self.pending_contribution_plan.is_some() || self.pending_contribution_start.is_some() {
-            return Err("a contribution is already being planned or started".into());
+            return Err(PageError::refused(super::RefusalReason::WaitForOperation, "a contribution is already being planned or started"));
         }
-        let label = contribution_default_label(host, label)?;
+        let label = contribution_default_label(host, label).map_err(|message| PageError::refused(super::RefusalReason::SignIn, message))?;
         let directory = directory.map(str::trim).filter(|path| !path.is_empty()).map(PathBuf::from);
-        let git = self.store.as_ref().ok_or("the local project is unavailable")?.git().operation().exact_local_objects();
+        let git = self.store.as_ref().ok_or_else(|| PageError::refused(super::RefusalReason::ProjectUnavailable, "the local project is unavailable"))?.git().operation().exact_local_objects();
         let request = ContributionPlanRequest {
             request: request.into(),
             context: context.into(),
@@ -990,27 +990,27 @@ impl Panel {
         directory: &str,
         task_tip: &str,
         request: &str,
-    ) -> Result<ContributionStartJob, String> {
-        contribution_actor(host)?;
-        contribution_request_id(request)?;
-        format::safe_id(item).map_err(|error| error.to_string())?;
-        let detail = self.contribution_detail(context, item)?;
+    ) -> Result<ContributionStartJob, PageError> {
+        contribution_actor(host).map_err(|message| PageError::refused(super::RefusalReason::SignIn, message))?;
+        contribution_request_id(request).map_err(|message| PageError::refused(super::RefusalReason::InvalidInput, message))?;
+        format::safe_id(item).map_err(|error| PageError::refused(super::RefusalReason::ItemUnavailable, error.to_string()))?;
+        let detail = self.contribution_detail(context, item).map_err(|message| PageError::refused(super::RefusalReason::ItemNoLongerListed, message))?;
         let reference = WorkItems::task_ref_for(item);
         if !detail.locations.iter().any(|location| {
             location.reference == reference
                 && location.tip == task_tip
                 && location.error.is_none()
         }) {
-            return Err("the Work Item task branch changed; refresh Tickets before starting a contribution".into());
+            return Err(PageError::refused(super::RefusalReason::CheckoutChanged, "the Work Item task branch changed; refresh Tickets before starting a contribution"));
         }
         if directory.is_empty() {
-            return Err("choose a folder for the contribution".into());
+            return Err(PageError::refused(super::RefusalReason::Folder, "choose a folder for the contribution"));
         }
         if self.pending_contribution_plan.is_some() || self.pending_contribution_start.is_some() {
-            return Err("a contribution is already being planned or started".into());
+            return Err(PageError::refused(super::RefusalReason::WaitForOperation, "a contribution is already being planned or started"));
         }
-        let label = contribution_default_label(host, label)?;
-        let git = self.store.as_ref().ok_or("the local project is unavailable")?.git().operation();
+        let label = contribution_default_label(host, label).map_err(|message| PageError::refused(super::RefusalReason::SignIn, message))?;
+        let git = self.store.as_ref().ok_or_else(|| PageError::refused(super::RefusalReason::ProjectUnavailable, "the local project is unavailable"))?.git().operation();
         let request = ContributionStartRequest {
             request: request.into(),
             context: context.into(),
@@ -1325,55 +1325,63 @@ impl Panel {
         Ok(())
     }
 
-    pub fn choose_comparison(&mut self, host: &Host, context: &str, id: &str, path: &str, choice: &str) -> Result<(), String> {
-        comparison_authorized(host)?;
-        self.active_comparison(context, id)?.choose(path, choice).map_err(|error| error.to_string())
+    pub fn choose_comparison(&mut self, host: &Host, context: &str, id: &str, path: &str, choice: &str) -> Result<(), PageError> {
+        comparison_authorized(host).map_err(|message| PageError::refused(super::RefusalReason::SignIn, message))?;
+        self.active_comparison(context, id)
+            .map_err(|message| PageError::refused(super::RefusalReason::ComparisonClosed, message))?
+            .choose(path, choice)
+            .map_err(|error| PageError::new(Situation::of_integration(&error), error.to_string()))
     }
 
     pub fn prepare_comparison(&mut self, host: &Host, context: &str, id: &str) -> Result<(), String> {
-        self.prepare_comparison_failure(host, context, id).map_err(|failure| failure.error.details)
+        self.prepare_comparison_failure(host, context, id).map_err(|failure| failure.error.details().to_string())
     }
 
     /// The typed form the native page uses: a missing identity is marked, never parsed from text.
     pub fn prepare_comparison_failure(&mut self, host: &Host, context: &str, id: &str) -> Result<(), ComparisonFailure> {
-        let actor = comparison_account(host).map_err(ComparisonFailure::message)?;
-        let root = self.root.clone().ok_or_else(|| ComparisonFailure::message("the project closed"))?;
-        self.active_comparison(context, id).map_err(ComparisonFailure::from_string)?
+        let actor = comparison_account(host).map_err(|message| ComparisonFailure::message(super::RefusalReason::SignIn, message))?;
+        let root = self.root.clone().ok_or_else(|| ComparisonFailure::message(super::RefusalReason::ProjectUnavailable, "the project closed"))?;
+        self.active_comparison(context, id).map_err(|message| ComparisonFailure::from_string(super::RefusalReason::ComparisonClosed, message))?
             .prepare(&root, actor).map_err(ComparisonFailure::from_integration)
     }
 
     /// Explicit approval from the signed-in native Tickets surface.
     pub fn confirm_delivery(&mut self, host: &Host, context: &str, id: &str, target_tip: &str, tree: &str) -> Result<(), String> {
-        self.confirm_delivery_failure(host, context, id, target_tip, tree).map_err(|failure| failure.error.details)
+        self.confirm_delivery_failure(host, context, id, target_tip, tree).map_err(|failure| failure.error.details().to_string())
     }
 
     pub fn confirm_delivery_failure(&mut self, host: &Host, context: &str, id: &str, target_tip: &str, tree: &str) -> Result<(), ComparisonFailure> {
-        let actor = comparison_account(host).map_err(ComparisonFailure::message)?;
-        let root = self.root.clone().ok_or_else(|| ComparisonFailure::message("the project closed"))?;
-        self.active_comparison(context, id).map_err(ComparisonFailure::from_string)?
+        let actor = comparison_account(host).map_err(|message| ComparisonFailure::message(super::RefusalReason::SignIn, message))?;
+        let root = self.root.clone().ok_or_else(|| ComparisonFailure::message(super::RefusalReason::ProjectUnavailable, "the project closed"))?;
+        self.active_comparison(context, id).map_err(|message| ComparisonFailure::from_string(super::RefusalReason::ComparisonClosed, message))?
             .confirm_delivery(&root, target_tip, tree, actor)
     }
 
     /// Explicit native Tickets action: advance only the unchecked-out local task.
     pub fn publish_comparison(&mut self, host: &Host, context: &str, id: &str, shown_commit: &str) -> Result<(), String> {
-        self.publish_comparison_failure(host, context, id, shown_commit).map_err(|failure| failure.error.details)
+        self.publish_comparison_failure(host, context, id, shown_commit).map_err(|failure| failure.error.details().to_string())
     }
 
     pub fn publish_comparison_failure(&mut self, host: &Host, context: &str, id: &str, shown_commit: &str) -> Result<(), ComparisonFailure> {
-        comparison_authorized(host).map_err(ComparisonFailure::message)?;
-        let root = self.root.clone().ok_or_else(|| ComparisonFailure::message("the project closed"))?;
-        self.active_comparison(context, id).map_err(ComparisonFailure::from_string)?
+        comparison_authorized(host).map_err(|message| ComparisonFailure::message(super::RefusalReason::SignIn, message))?;
+        let root = self.root.clone().ok_or_else(|| ComparisonFailure::message(super::RefusalReason::ProjectUnavailable, "the project closed"))?;
+        self.active_comparison(context, id).map_err(|message| ComparisonFailure::from_string(super::RefusalReason::ComparisonClosed, message))?
             .publish(&root, shown_commit).map_err(ComparisonFailure::from_integration)
     }
 
-    pub fn cancel_comparison(&mut self, context: &str, id: &str) -> Result<(), String> {
-        let root = self.root.clone().ok_or("the project closed")?;
-        let comparison = self.active_comparison(context, id)?;
+    pub fn cancel_comparison(&mut self, context: &str, id: &str) -> Result<(), PageError> {
+        let root = self.root.clone().ok_or_else(|| PageError::refused(super::RefusalReason::ProjectUnavailable, "the project closed"))?;
+        let comparison = self.active_comparison(context, id)
+            .map_err(|message| PageError::refused(super::RefusalReason::ComparisonClosed, message))?;
         if comparison.has_third_editor() {
-            return Err("close or cancel the third-result editor before closing the comparison".into());
+            return Err(PageError::refused(
+                super::RefusalReason::WaitForOperation,
+                "close or cancel the third-result editor before closing the comparison",
+            ));
         }
         let refresh = comparison.was_published();
-        let result = comparison.cancel(&root).map_err(|error| error.to_string());
+        let result = comparison.cancel(&root)
+            .map_err(|error| PageError::new(Situation::of_integration(&error), error.to_string()));
         // A stale or edited scratch is preserved for recovery rather than
         // being removed blindly. Closing the view still never moves a ref.
         if let Some(view) = self.snapshot.as_mut() {
@@ -1928,7 +1936,7 @@ fn finish_comment_publication(
             BranchEvidence::Unknown if git.ref_published(&publication.update.name, &publication.update.new).unwrap_or(false) => {
                 CommentResult::Recorded { commit, needs_recovery: true }
             }
-            BranchEvidence::Unknown => CommentResult::Uncertain { error: PageError::interrupted(original_error.details.clone()), publication },
+            BranchEvidence::Unknown => CommentResult::Uncertain { error: PageError::interrupted(original_error.details().to_string()), publication },
         };
     }
     CommentResult::Recorded { commit, needs_recovery: false }
@@ -2462,7 +2470,7 @@ mod tests {
         let replay = GoalConfirmCompletion { request: still_pending, prepared: Err(GoalPublication::Stale) };
         assert!(matches!(panel.complete_goal_confirmation_with(&host, replay, |_, _| panic!("must not publish twice")), GoalPublication::Refused { .. }));
         assert!(panel.refresh(&context));
-        assert!(panel.begin_goal_review(&host, &context, "goal", &receipt.commit).err().unwrap().details.contains("may have been recorded"));
+        assert!(panel.begin_goal_review(&host, &context, "goal", &receipt.commit).err().unwrap().details().contains("may have been recorded"));
         let history = read_goal_history(&root, "goal", &receipt.commit).unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].actor_provenance, "reported_unverified");

@@ -2,20 +2,41 @@ import { useId, useState } from 'react';
 import { post } from '../host';
 import type { TicketsState, WorkItemsError } from '../host';
 
-/** One Work Items failure, as a person reads it: the plain sentence and next step first, the
- * original technical text behind a collapsed disclosure they can open and copy. */
-export function ErrorNotice({ error, words, role = 'alert' }: {
+const actionButton = (action: WorkItemsError['action'], words: TicketsState['strings'], context?: string) => {
+  switch (action) {
+    case 'recover': return { label: words.workItemsRecordInspect, message: { type: 'ticket_work_items_recovery_run', context } };
+    case 'retry': return { label: words.workItemsRecordRetry, message: { type: 'ticket_work_items_record_retry', context } };
+    case 'refresh': return { label: words.workItemsRefresh, message: { type: 'ticket_work_items_refresh', context } };
+    case 'record_now': return { label: words.workItemsRecordNow, message: { type: 'ticket_work_items_record_now', context } };
+    case 'sign_in': return { label: words.workItemsRecordSignIn, message: { type: 'ticket_work_items_sign_in' } };
+    case 'identity': return { label: words.workItemsRecordIdentity, message: { type: 'ticket_work_items_identity', context } };
+    case 'none': return null;
+  }
+};
+
+/** One Work Items failure, as a person reads it: the plain sentence, one action that matches its
+ * next step, and the original technical text behind a collapsed disclosure. */
+export function ErrorNotice({ error, words, role = 'alert', context }: {
   error: WorkItemsError;
   words: TicketsState['strings'];
   role?: 'alert' | 'status';
+  context?: string;
 }) {
   const [open, setOpen] = useState(false);
   const details = useId();
+  const action = actionButton(error.action, words, context);
   return (
     <div className="w-full break-words text-xs">
       <div role={role}>
         <p>{error.summary}</p>
         {error.next && <p className="mt-0.5 text-muted-foreground">{error.next}</p>}
+        {action && <button
+          type="button"
+          onClick={() => post(action.message)}
+          className="mt-1 inline-flex items-center rounded border border-border px-2 py-0.5 text-start"
+        >
+          {action.label}
+        </button>}
       </div>
       <button
         type="button"
@@ -42,14 +63,20 @@ export function ErrorNotice({ error, words, role = 'alert' }: {
   );
 }
 
-/** A legacy Tickets surface error, which carries a host sentence but no typed situation. It is
- * treated as possibly following a write, so the person is asked to Recover rather than told
- * that nothing changed. The sentence stays behind Technical details. */
-export function LegacyErrorNotice({ text, words }: { text: string; words: TicketsState['strings'] }) {
-  return <ErrorNotice words={words} error={{
-    situation: 'incomplete',
-    summary: words.workItemsErrorIncomplete,
-    next: words.workItemsErrorIncompleteNext,
+/** A legacy Tickets surface error. These are action results, not Work Items writes, so the notice
+ * says the action was not completed and offers Refresh; reads use the read-only wording. */
+export function LegacyErrorNotice({ text, words, context, kind = 'write' }: {
+  text: string;
+  words: TicketsState['strings'];
+  context?: string;
+  kind?: 'read' | 'write';
+}) {
+  const read = kind === 'read';
+  return <ErrorNotice words={words} context={context} error={{
+    situation: read ? 'unknown' : 'incomplete',
+    action: read ? 'retry' : 'refresh',
+    summary: read ? words.workItemsErrorLegacyRead : words.workItemsErrorLegacyWrite,
+    next: read ? words.workItemsErrorLegacyReadNext : words.workItemsErrorLegacyWriteNext,
     details: text,
   }} />;
 }

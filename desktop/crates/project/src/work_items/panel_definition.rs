@@ -384,7 +384,7 @@ impl AddVolumeRequirement {
 }
 
 fn refused(error: impl Into<String>) -> WorkItemsError {
-    ActionError::refused(super::RefusalReason::Unspecified, error).into()
+    ActionError::refused(super::RefusalReason::InvalidInput, error).into()
 }
 
 fn symbolic_target(git: &Git, name: &str) -> Result<Option<String>, GitError> {

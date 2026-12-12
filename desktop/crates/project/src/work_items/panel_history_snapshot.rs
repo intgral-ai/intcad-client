@@ -926,7 +926,7 @@ mod tests {
             Err(error) => error,
         };
         assert!(matches!(error, DeliverySnapshotError::Incomplete { error }
-            if error.details.contains("single-parent")));
+            if error.details().contains("single-parent")));
         std::fs::remove_dir_all(root).unwrap();
     }
 

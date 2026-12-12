@@ -156,9 +156,9 @@ export function WorkItemDefinitionForm({ editor, view, words, canWrite, onClose 
       </section>}
       {waiting && <p role="status" className="text-sm">{words.workItemsDefRecording}</p>}
       {missingReceipt && <DefinitionNotice words={words} summary="workItemsDefMissingReceipt" />}
-      {reply?.status === 'uncertain' && <DefinitionNotice words={words} summary="workItemsDefUncertain" detail={reply.error} />}
+      {reply?.status === 'uncertain' && <DefinitionNotice words={words} context={view.context} summary="workItemsDefUncertain" detail={reply.error} />}
       {reply?.status === 'refused' && <div className="space-y-2">
-        <DefinitionNotice words={words} summary="workItemsDefRefused" detail={reply.error} />
+        <DefinitionNotice words={words} context={view.context} summary="workItemsDefRefused" detail={reply.error} />
         {reply.identity && <GitIdentity context={view.context} words={words} />}
       </div>}
       {operation === 'create' && <div className="space-y-1">

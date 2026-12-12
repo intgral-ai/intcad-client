@@ -319,11 +319,11 @@ fn spawn(
             match request.kind {
                 Kind::Plan => state.work_items_contribution.plan = Some(PlanReply::Refused {
                     request: request.request, item: request.item,
-                    error: PageError::incomplete("the contribution worker could not start"), identity: false,
+                    error: PageError::unknown("the contribution worker could not start"), identity: false,
                 }),
                 Kind::Start => state.work_items_contribution.started = Some(StartReply::Refused {
                     request: request.request, item: request.item,
-                    error: PageError::incomplete("the contribution worker could not start"), identity: false,
+                    error: PageError::unknown("the contribution worker could not start"), identity: false,
                 }),
             }
         }
@@ -397,7 +397,7 @@ pub(super) fn receive(
         }
         if app.tickets.work_items_contribution.accepted.len() == MAX_REQUESTS_PER_GENERATION {
             let error = "Tickets contribution request limit reached; close and reopen Tickets".to_string();
-            refuse_reply(&mut app.tickets.work_items_contribution, operation, request, item, RefusalReason::Unspecified, &error);
+            refuse_reply(&mut app.tickets.work_items_contribution, operation, request, item, RefusalReason::TryAgain, &error);
             return Err(error);
         }
         app.tickets.work_items_contribution.accepted.insert(request.to_string());
@@ -412,10 +412,11 @@ pub(super) fn receive(
             ) {
                 Ok(job) => job,
                 Err(error) => {
+                    let message = error.details().to_string();
                     app.tickets.work_items_contribution.plan = Some(PlanReply::Refused {
-                        request: request.into(), item: item.into(), error: PageError::refused(RefusalReason::Unspecified, error.clone()), identity: false,
+                        request: request.into(), item: item.into(), error, identity: false,
                     });
-                    return Err(error);
+                    return Err(message);
                 }
             };
             app.tickets.work_items_contribution.plan = Some(PlanReply::Pending {
@@ -435,10 +436,11 @@ pub(super) fn receive(
             ) {
                 Ok(job) => job,
                 Err(error) => {
+                    let message = error.details().to_string();
                     app.tickets.work_items_contribution.started = Some(StartReply::Refused {
-                        request: request.into(), item: item.into(), error: PageError::refused(RefusalReason::Unspecified, error.clone()), identity: false,
+                        request: request.into(), item: item.into(), error, identity: false,
                     });
-                    return Err(error);
+                    return Err(message);
                 }
             };
             app.tickets.work_items_contribution.started = Some(StartReply::Pending {

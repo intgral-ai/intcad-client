@@ -386,7 +386,7 @@ function Content({ view, narrow, onAddSub }: { view: View; narrow: boolean; onAd
   return (
     <>
       {state.error && (
-        <div className="mb-4"><LegacyErrorNotice text={refusalText(state)} words={words} /></div>
+        <div className="mb-4"><LegacyErrorNotice text={refusalText(state)} words={words} context={state.workItemsContext ?? undefined} /></div>
       )}
       <InPlace value={ticket.title} label={words.fieldTitle} onSave={(title, then) => saveField(ticket.id, { title }, then)}>
         <h1 className="text-xl leading-tight font-semibold break-words whitespace-pre-wrap sm:text-2xl">{ticket.title}</h1>

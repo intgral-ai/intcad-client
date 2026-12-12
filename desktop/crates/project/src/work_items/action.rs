@@ -1851,7 +1851,7 @@ fn not_recorded_flag(reason: impl Into<String>, retryable: bool, identity: bool)
 fn not_recorded_error(error: &ActionError, retryable: bool) -> RecordOutcome {
     RecordOutcome::NotRecorded {
         reason: error.to_string(),
-        situation: super::PageError::of_record(error).situation,
+        situation: super::PageError::of_record(error).situation(),
         retryable,
         identity: error.is_identity(),
     }
@@ -1971,7 +1971,7 @@ fn record_adoption(
     if let Err(error) = git.require_identity() {
         return RecordOutcome::NotRecorded {
             reason: error.to_string(),
-            situation: super::PageError::of_record(&super::ActionError::Git(error)).situation,
+            situation: super::PageError::of_record(&super::ActionError::Git(error)).situation(),
             retryable: false,
             identity: true,
         };
@@ -3169,11 +3169,11 @@ pub fn restore_recovery_archive(
     action: &str,
     confirm: bool,
     expected_current: Option<&std::collections::BTreeMap<String, Option<String>>>,
-    guard: impl FnOnce() -> Result<(), String>,
+    guard: impl FnOnce() -> Result<(), (super::RefusalReason, String)>,
 ) -> Result<RestoreOutcome, ActionError> {
     format::safe_id(action)?;
     let _lock = Lock::acquire(git)?;
-    guard().map_err(|message| ActionError::refused(super::RefusalReason::Unspecified, message))?;
+    guard().map_err(|(reason, message)| ActionError::refused(reason, message))?;
     let (directory, manifest) = load_recovery_archive(git, action)?;
     let head = git.resolve("HEAD")?;
     let limit = solidcraft_io::limits::Kind::Design.limit();
@@ -3260,7 +3260,7 @@ pub fn discard_publication_archive(
     git: &Git,
     action: &str,
     confirm: bool,
-    guard: impl FnOnce() -> Result<(), String>,
+    guard: impl FnOnce() -> Result<(), (super::RefusalReason, String)>,
 ) -> Result<DiscardOutcome, ActionError> {
     format::safe_id(action)?;
     let _lock = Lock::acquire(git)?;
@@ -3270,7 +3270,7 @@ pub fn discard_publication_archive(
     }
     let publication = manifest.journal.publication.clone()
         .ok_or_else(|| ActionError::refused(super::RefusalReason::RecoveryNotDelivery, "this recovery archive is not an unfinished delivery"))?;
-    guard().map_err(|message| ActionError::refused(super::RefusalReason::Unspecified, message))?;
+    guard().map_err(|(reason, message)| ActionError::refused(reason, message))?;
     let journal = &manifest.journal;
     let Some(commit) = journal.commit.as_deref() else {
         return Err(ActionError::refused(super::RefusalReason::RecoveryNotDelivery, "the unfinished delivery has no candidate commit"));

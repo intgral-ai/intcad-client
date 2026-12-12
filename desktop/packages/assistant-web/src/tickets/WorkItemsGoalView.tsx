@@ -103,7 +103,7 @@ export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, b
       <Button ref={historyButton} size="sm" variant="ghost" disabled={!pin || blocked || busy}
         onClick={() => start('history')}>{words.workItemsGoalHistory}</Button>
     </div>
-    {uncertain && <Uncertain value={uncertain} words={words} />}
+    {uncertain && <Uncertain value={uncertain} words={words} context={context} />}
   </div>;
 
   const title = history ? words.workItemsGoalHistoryHeading : words.workItemsGoalHeading;
@@ -117,12 +117,12 @@ export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, b
         <p>{history ? words.workItemsGoalHistoryStale : words.workItemsGoalStale}</p>
         {pin && pin.tip !== sheet.tip && <Facts entries={[[words.workItemsGoalCurrentTip, pin.tip]]} />}
       </div>}
-      {reply?.status === 'failed' && <Diagnostic words={words} error={reply.error} history={history} />}
+      {reply?.status === 'failed' && <Diagnostic words={words} context={context} error={reply.error} history={history} />}
       {publication?.status === 'refused' && <div className="space-y-2">
-        <Diagnostic words={words} error={publication.error} />
+        <Diagnostic words={words} context={context} error={publication.error} />
         {publication.identity && <GitIdentity context={context} words={words} />}
       </div>}
-      {!history && uncertain && <Uncertain value={uncertain} words={words} />}
+      {!history && uncertain && <Uncertain value={uncertain} words={words} context={context} />}
       {publication?.status === 'recorded' && <div role="status">
         <p>{words.workItemsGoalRecorded}</p>
         <Receipt value={publication.receipt} words={words} />
@@ -175,18 +175,18 @@ function Receipt({ value, words }: { value: WorkItemsGoalReceipt; words: Words }
     [words.workItemsGoalCheckPath, value.checkPath], [words.workItemsGoalClosurePath, value.closurePath]]} />;
 }
 
-function Diagnostic({ words, error, history }: { words: Words; error: WorkItemsError; history?: boolean }) {
+function Diagnostic({ words, context, error, history }: { words: Words; context: string; error: WorkItemsError; history?: boolean }) {
   return <div role="alert">
     <p>{history ? words.workItemsGoalHistoryFailed : words.workItemsGoalRefused}</p>
-    <ErrorNotice error={error} words={words} />
+    <ErrorNotice error={error} words={words} context={context} />
   </div>;
 }
 
-function Uncertain({ value, words }: { value: WorkItemsGoalUncertain; words: Words }) {
+function Uncertain({ value, words, context }: { value: WorkItemsGoalUncertain; words: Words; context: string }) {
   return <div role="alert" className="space-y-1 text-sm">
     <p>{words.workItemsGoalUncertain}</p>
     <Receipt value={value.receipt} words={words} />
-    <ErrorNotice error={value.error} words={words} />
+    <ErrorNotice error={value.error} words={words} context={context} />
   </div>;
 }
 

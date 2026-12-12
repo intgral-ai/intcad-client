@@ -79,9 +79,9 @@ export function WorkItemRequirementForm({ view, pin, words, canWrite, onClose }:
       {waiting && <p role="status" className="text-sm">{words.workItemsRequirementRecording}</p>}
       {reply?.status === 'recorded' && <p role="status" className="text-sm">{words.workItemsRequirementRecorded}</p>}
       {reply?.status === 'stale' && <p role="alert" className="text-sm">{words.workItemsRequirementStale}</p>}
-      {reply?.status === 'uncertain' && <div className="space-y-1"><p className="text-sm">{words.workItemsRequirementUncertain}</p><ErrorNotice error={reply.error} words={words} /></div>}
+      {reply?.status === 'uncertain' && <div className="space-y-1"><p className="text-sm">{words.workItemsRequirementUncertain}</p><ErrorNotice error={reply.error} words={words} context={view.context} /></div>}
       {missingReceipt && <Notice variant="destructive"><Notice.Message>{words.workItemsRequirementUncertain}</Notice.Message></Notice>}
-      {reply?.status === 'refused' && <div className="space-y-1"><p className="text-sm">{words.workItemsRequirementRefused}</p><ErrorNotice error={reply.error} words={words} /></div>}
+      {reply?.status === 'refused' && <div className="space-y-1"><p className="text-sm">{words.workItemsRequirementRefused}</p><ErrorNotice error={reply.error} words={words} context={view.context} /></div>}
       {reply?.status === 'refused' && reply.identity && (
         <GitIdentity context={context} words={words} />
       )}

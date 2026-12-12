@@ -374,7 +374,7 @@ fn spawn_record(app: &mut SolveApp, task: RecordTask) {
                     path: None,
                     view: RecordStateView::NotRecorded {
                         reason: format!("could not start the record job: {error}"),
-                        situation: intcad_project::work_items::Situation::Incomplete,
+                        situation: intcad_project::work_items::Situation::Unknown,
                         retryable: true,
                         identity: false,
                     },
@@ -461,7 +461,7 @@ fn run_record_task(task: RecordTask, generation: u64) -> RecordReply {
             },
             Err(error) => RecordOutcome::NotRecorded {
                 reason: error.to_string(),
-                situation: intcad_project::work_items::PageError::of_action(&error).situation,
+                situation: intcad_project::work_items::PageError::of_action(&error).situation(),
                 retryable: true,
                 identity: error.is_identity(),
             },
@@ -481,7 +481,7 @@ fn run_record_task(task: RecordTask, generation: u64) -> RecordReply {
             }
             Err(error) => RecordOutcome::NotRecorded {
                 reason: error.to_string(),
-                situation: intcad_project::work_items::PageError::of_git(&error).situation,
+                situation: intcad_project::work_items::PageError::of_git(&error).situation(),
                 retryable: true,
                 identity: false,
             },
@@ -523,7 +523,7 @@ fn run_snapshot(snapshot: &intcad_project::work_items::SavedSnapshot) -> intcad_
         Ok(None) => outcome,
         Err(error) => RecordOutcome::NotRecorded {
             reason: error.to_string(),
-            situation: intcad_project::work_items::PageError::of_action(&error).situation,
+            situation: intcad_project::work_items::PageError::of_action(&error).situation(),
             retryable: true,
             identity: error.is_identity(),
         },

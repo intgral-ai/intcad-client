@@ -199,7 +199,7 @@ function SetAside({ state, tickets, onBack }: { state: TicketsState; tickets: Fu
         </Breadcrumb>
       </header>
       {state.error && (
-        <div className="mx-4 mt-3"><LegacyErrorNotice text={refusalText(state)} words={words} /></div>
+        <div className="mx-4 mt-3"><LegacyErrorNotice text={refusalText(state)} words={words} context={state.workItemsContext ?? undefined} /></div>
       )}
       <div className="min-h-0 flex-1 overflow-y-auto">
         {empty && <EmptyState iconSlot={null} titleSlot={words.noSetAside} className="py-16" />}
@@ -326,7 +326,7 @@ export function Board({ state, tickets, onNew }: { state: TicketsState; tickets:
         </div>
       )}
       {state.error && (
-        <div className="mx-4 mt-3"><LegacyErrorNotice text={refusalText(state)} words={words} /></div>
+        <div className="mx-4 mt-3"><LegacyErrorNotice text={refusalText(state)} words={words} context={state.workItemsContext ?? undefined} /></div>
       )}
       <div className="min-h-0 flex-1 overflow-y-auto">
         {!goals.length && !groups.length ? (

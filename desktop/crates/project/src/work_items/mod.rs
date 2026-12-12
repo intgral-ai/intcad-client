@@ -56,7 +56,7 @@ pub use integrate::{Candidate, Choice, Integration, IntegrationError};
 pub use lock::{Lock, LockError, Presence};
 pub use migrate::ImportReport;
 pub use panel_definition::MAX_VOLUME_MM3;
-pub use situation::{PageError, RefusalReason, Situation};
+pub use situation::{Action, FileName, PageError, RefusalReason, Situation};
 pub use store::{CreateDraft, Created, Discovery, Found, StoreError, WorkItems};
 pub use transport::{Publish, PublishReport};
 

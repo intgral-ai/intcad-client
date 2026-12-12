@@ -408,7 +408,7 @@ fn spawn(
         Err(_) => {
             dismiss(state);
             state.work_items_goal.reply = Some(Reply { request, outcome: Outcome::Failed {
-                error: PageError::incomplete("the Tickets worker could not start"),
+                error: PageError::unknown("the Tickets worker could not start"),
             } });
         }
     }
@@ -472,7 +472,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
         return Ok(());
     }
     if let Some(blocker) = blocked {
-        let message = blocker.details.clone();
+        let message = blocker.details().to_string();
         state.work_items_goal.reply = Some(Reply { request, outcome: Outcome::Failed { error: blocker } });
         return Err(message);
     }
@@ -595,7 +595,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
         _ if held => Outcome::Failed {
             error: PageError::interrupted("a goal confirmation may have been recorded; do not submit it again"),
         },
-        _ => Outcome::Failed { error: PageError::refused(RefusalReason::Unspecified, "this goal action is not available") },
+        _ => Outcome::Failed { error: PageError::refused(RefusalReason::ItemNoLongerListed, "this goal action is not available") },
     };
     state.work_items_goal.reply = Some(Reply { request, outcome });
     Ok(())
