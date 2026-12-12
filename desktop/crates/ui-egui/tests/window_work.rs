@@ -312,3 +312,17 @@ fn window_work_second_window_is_independent() {
     window_work::end(&mut second.app, &second_binding).unwrap();
     assert!(window_work::admit(&mut first.app, &first_binding).is_ok());
 }
+
+#[test]
+fn window_work_cached_context_cannot_admit_an_old_binding() {
+    let mut window = Window::new("cached");
+    let binding = bind(&mut window, "g01");
+    let stale = window_work::context(&mut window.app);
+    let copy = linked_copy(&window, "cached");
+    let new_copy = ActiveCopy::confirmed(copy.directory.clone(), Some(copy.branch.clone()));
+    let _rebound = window_work::rebind_to_copy(&mut window.app, &binding, new_copy).unwrap();
+    assert!(
+        window_work::admit_with(&window.app, &binding, &stale).is_err(),
+        "a cached old context must not re-admit the old binding after a rebind"
+    );
+}
