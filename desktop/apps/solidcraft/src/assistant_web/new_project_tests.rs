@@ -186,6 +186,17 @@ fn settle_dialog(host: &mut Host, language: &str, size: egui::Vec2) -> egui::Ful
     host.dialog_frame(language, size, Vec::new())
 }
 
+fn edit_identity_field(host: &mut Host, language: &str, size: egui::Vec2, label: &str, text: &str) {
+    settle_dialog(host, language, size);
+    click_dialog(host, language, size, &format!("dialog:{label}"));
+    host.dialog_frame(language, size, vec![key_event(egui::Key::A, egui::Modifiers::COMMAND)]);
+    host.dialog_frame(language, size, vec![key_event(egui::Key::Backspace, egui::Modifiers::NONE)]);
+    if !text.is_empty() {
+        host.dialog_frame(language, size, vec![egui::Event::Text(text.to_owned())]);
+    }
+    settle_dialog(host, language, size);
+}
+
 fn assert_dialog_step(
     host: &mut Host,
     language: &str,
@@ -214,6 +225,26 @@ fn assert_dialog_step(
         check_handles.iter().filter(|key| ui::scenario::handle_at(key).is_some()).count() <= 1,
         "{language}: the two read actions share the same button label"
     );
+    let details_handles = [
+        "dialog:details:baseline_error",
+        "dialog:details:baseline_confirm_error",
+        "dialog:details:baseline_applied",
+        "dialog:details:baseline_plan",
+    ];
+    assert!(
+        details_handles.iter().filter(|key| ui::scenario::handle_at(key).is_some()).count() <= 1,
+        "{language}: more than one Technical details button"
+    );
+    let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+    let mut labels = BTreeSet::new();
+    for (_, node) in &tree.nodes {
+        if node.role() == egui::accesskit::Role::Button
+            && let Some(label) = node.label().filter(|label| !matches!(*label, "Close" | "关闭"))
+        {
+            assert!(labels.insert(label), "{language}: redundant button {label:?}");
+        }
+    }
+    // The title-bar close control and the footer Close button perform the same action.
     let raw: Vec<_> = host.app.new_project_baseline.as_ref().unwrap().error.iter()
         .chain(host.app.new_project_baseline.as_ref().unwrap().confirm_error.iter())
         .map(|error| error.details().to_owned())
@@ -224,18 +255,18 @@ fn assert_dialog_step(
             let lowercase = text.to_ascii_lowercase();
             assert!(
                 [".git/", ".git\\", "refs/heads/", "symbolic-ref", "rev-parse", "detached head",
-                    "injected ", "could not run `git`", "could not lock config file", "filter.layout.smudge"]
+                    "injected ", "could not run `git`", "could not lock config file", "filter.layout.smudge", "git config"]
                     .iter().all(|marker| !lowercase.contains(marker))
+                    && !text.split(|c: char| !c.is_ascii_hexdigit()).any(|token| matches!(token.len(), 40 | 64))
                     && raw.iter().all(|details| !text.contains(details)),
                 "{language}: raw diagnostic escaped the disclosure: {text:?}"
             );
         }
     };
     no_diagnostics(&output);
-    for handle in [
-        "dialog:ok", "dialog:cancel", "dialog:check_again", "dialog:refresh_preview",
-        "dialog:details:baseline_error", "dialog:details:baseline_confirm_error",
-    ] {
+    for handle in ["dialog:ok", "dialog:cancel", "dialog:close"]
+        .into_iter().chain(check_handles).chain(details_handles)
+    {
         if let Some(at) = ui::scenario::handle_at(handle).filter(|at| {
             egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains(*at)
         }) {
@@ -244,13 +275,23 @@ fn assert_dialog_step(
             no_diagnostics(&host.dialog_frame(language, size, Vec::new()));
         }
     }
+    let mut named_action = None;
     for label in sentence.split('“').skip(1).filter_map(|tail| tail.split_once('”').map(|(label, _)| label)) {
         if !matches!(label, "Name" | "Email" | "姓名" | "邮箱") {
             assert_eq!(button_enabled(&output, label), Some(true), "{language}: {label:?} must be enabled");
+            let handle = match label {
+                "Close" | "关闭" => "dialog:cancel",
+                "Check again" | "检查" => check_handles.into_iter()
+                    .find(|key| ui::scenario::handle_at(key).is_some()).expect("Check again is laid out"),
+                "Create repository and baseline" | "创建仓库和基线" | "Save name and email" | "保存姓名和邮箱" => "dialog:ok",
+                _ => panic!("{language}: no action specified for {label:?}"),
+            };
+            assert!(named_action.replace(handle).is_none(), "{language}: one next action is expected");
         } else {
             assert!(ui::scenario::rect_of(&format!("dialog:widget:{label}")).is_some(), "{language}: field {label:?} is missing");
         }
     }
+    assert_eq!(action, named_action, "{language}: exercise the action named by the step");
     action.map(|handle| {
         click_dialog(host, language, size, handle);
         settle_dialog(host, language, size)
@@ -840,7 +881,10 @@ fn new_project_identity_write_failure_child() {
     if std::env::var_os("INTCAD_IDENTITY_WRITE_CHILD").is_none() {
         return;
     }
-    for language in ["en", "zh"] {
+    for (language, explicit_form, edit_during_failure) in [
+        ("en", false, false), ("zh", false, false), ("en", true, true), ("zh", true, true),
+        ("en", false, true), ("zh", false, true), ("en", true, false), ("zh", true, false),
+    ] {
         let (summary, next, check, not_saved, save, create, name_label, email_label, invalid_note) = if language == "zh" {
             (
                 "此操作可能只完成了一部分。",
@@ -851,7 +895,7 @@ fn new_project_identity_write_failure_child() {
                 "创建仓库和基线",
                 "姓名",
                 "邮箱",
-                "请修正“姓名”和“邮箱”字段，然后选择“创建仓库和基线”。",
+                "请修正“姓名”和“邮箱”字段。",
             )
         } else {
             (
@@ -863,7 +907,7 @@ fn new_project_identity_write_failure_child() {
                 "Create repository and baseline",
                 "Name",
                 "Email",
-                "Correct the “Name” and “Email” fields, then choose “Create repository and baseline”.",
+                "Correct the “Name” and “Email” fields.",
             )
         };
         let mut host = Host::new();
@@ -875,15 +919,18 @@ fn new_project_identity_write_failure_child() {
             git(&root, &["-c", "user.name=Temp", "-c", "user.email=temp@example.invalid", "commit", "-qm", "baseline"]).status.success()
         );
         let head = git_text(&root, &["rev-parse", "HEAD"]);
-        let mut baseline = ui::new_project_baseline::Baseline::new(&root);
+        if explicit_form {
+            ui::new_project_baseline::open_identity(&mut host.app, &root);
+        } else {
+            ui::new_project_baseline::open(&mut host.app, &root);
+        }
+        let baseline = host.app.new_project_baseline.as_mut().unwrap();
         assert!(baseline.needs_identity, "{language}: the empty global configuration leaves no identity");
         assert!(!baseline.has_work(), "{language}: the baseline already exists");
         baseline.name = "Local Person".into();
         baseline.email = "local@example.invalid".into();
         assert!(baseline.ready());
         std::fs::write(root.join(".git").join("config.lock"), b"blocked\n").unwrap();
-        host.app.new_project_baseline = Some(baseline);
-
         let size = egui::vec2(1400.0, 1000.0);
         settle_dialog(&mut host, language, size);
         click_dialog(&mut host, language, size, "dialog:ok");
@@ -905,16 +952,25 @@ fn new_project_identity_write_failure_child() {
         let raw = check_folded_details(&mut host, language, "baseline_confirm_error", "could not lock config file");
         assert!(raw.contains("could not lock config file"), "{language}: the folded details keep Git's own text: {raw}");
 
-        host.app.new_project_baseline.as_mut().unwrap().name.clear();
-        assert_dialog_step(&mut host, language, size, next, None);
-        assert_eq!(button_enabled(&settle_dialog(&mut host, language, size), save), Some(false));
-        host.app.new_project_baseline.as_mut().unwrap().name = "Local Person".into();
+        if edit_during_failure {
+            edit_identity_field(&mut host, language, size, name_label, "");
+            assert_eq!(host.app.new_project_baseline.as_ref().unwrap().name, "");
+            assert_eq!(button_enabled(&settle_dialog(&mut host, language, size), save), Some(false));
+        }
 
         // Checking again reads the current identity: it was not saved, so the form stays and Save
         // becomes usable. Checking writes nothing.
         std::fs::remove_file(root.join(".git").join("config.lock")).unwrap();
         assert!(!git(&root, &["config", "--local", "user.name"]).status.success(), "{language}: no identity before the check");
-        let checked = assert_dialog_step(&mut host, language, size, next, Some("dialog:check_again")).unwrap();
+        let mut checked = assert_dialog_step(&mut host, language, size, next, Some("dialog:check_again")).unwrap();
+        if edit_during_failure {
+            let not_saved_summary = if language == "zh" { "姓名和邮箱未保存。" } else { "Your name and email were not saved." };
+            assert!(says(&checked, not_saved_summary));
+            assert_eq!(button_enabled(&checked, save), Some(false));
+            assert_dialog_step(&mut host, language, size, invalid_note, None);
+            edit_identity_field(&mut host, language, size, name_label, "Local Person");
+            checked = settle_dialog(&mut host, language, size);
+        }
         assert!(says(&checked, not_saved), "{language}: checking again says the identity was not saved: {:?}", accessible_texts(&checked));
         no_recover(&checked);
         assert!(host.app.new_project_baseline.is_some(), "{language}: the form stays for another try");
@@ -930,31 +986,66 @@ fn new_project_identity_write_failure_child() {
         assert_eq!(git_text(&root, &["config", "--local", "user.email"]), "local@example.invalid", "{language}");
         assert_eq!(git_text(&root, &["rev-parse", "HEAD"]), head, "{language}: no duplicate baseline");
 
-        // Invalid name and email before any confirmation: the fields and the primary action are
-        // the next step. Correcting them enables the named primary, which then applies.
+        if explicit_form || edit_during_failure {
+            continue;
+        }
+        // An incomplete pair before confirmation points to the fields only. Correcting them
+        // enables the primary, which then applies.
         let invalid_root = host.project(&format!("InvalidIdentity{}", if language == "zh" { "Zh" } else { "En" }));
         let mut invalid = ui::new_project_baseline::Baseline::new(&invalid_root);
         assert!(invalid.needs_identity, "{language}: the empty global configuration leaves no identity");
-        invalid.name = "Bad\nName".into();
         invalid.email = "bad@example.invalid".into();
         host.app.new_project_baseline = Some(invalid);
-        let invalid_note = invalid_note.split(if language == "zh" { "，然后" } else { ", then" }).next().unwrap();
-        let invalid_note = format!("{invalid_note}{}", if language == "zh" { "。" } else { "." });
         let output = settle_dialog(&mut host, language, size);
-        assert_dialog_step(&mut host, language, size, &invalid_note, None);
+        assert_dialog_step(&mut host, language, size, invalid_note, None);
         assert!(ui::scenario::rect_of(&format!("dialog:widget:{name_label}")).is_some(), "{language}: the named Name field exists");
         assert!(ui::scenario::rect_of(&format!("dialog:widget:{email_label}")).is_some(), "{language}: the named Email field exists");
         assert_eq!(button_enabled(&output, create), Some(false), "{language}: Create is disabled until the fields are valid");
         no_recover(&output);
 
-        host.app.new_project_baseline.as_mut().unwrap().name = "Local Person".into();
+        edit_identity_field(&mut host, language, size, name_label, "Local Person");
         let corrected = settle_dialog(&mut host, language, size);
-        assert!(!says(&corrected, &invalid_note), "{language}: the note goes away once the fields are valid");
+        assert!(!says(&corrected, invalid_note), "{language}: the note goes away once the fields are valid");
         assert_eq!(button_enabled(&corrected, create), Some(true), "{language}: correcting enables the named primary");
         click_dialog(&mut host, language, size, "dialog:ok");
         settle_dialog(&mut host, language, size);
         assert!(host.app.new_project_baseline.as_ref().and_then(|baseline| baseline.applied.as_ref()).is_some(),
             "{language}: the corrected form applies");
+        assert_close_step(&mut host, language, size);
+
+        let branch_root = host.project("DetachedAndInvalid");
+        init_repository(&branch_root);
+        for key in ["user.name", "user.email"] {
+            assert!(git(&branch_root, &["config", "--local", "--unset", key]).status.success());
+        }
+        let head = git_text(&branch_root, &["rev-parse", "HEAD"]);
+        assert!(git(&branch_root, &["checkout", "--detach"]).status.success());
+        ui::new_project_baseline::open(&mut host.app, &branch_root);
+        edit_identity_field(&mut host, language, size, email_label, "local@example.invalid");
+        let checkout = if language == "zh" {
+            "请在项目中打开一个分支，然后选择“检查”重新读取。"
+        } else {
+            "Open a branch in the project, then choose “Check again” to re-read it."
+        };
+        assert!(git(&branch_root, &["checkout", "main"]).status.success());
+        assert_dialog_step(&mut host, language, size, checkout, Some("dialog:refresh_preview"));
+        assert_eq!(git_text(&branch_root, &["rev-parse", "HEAD"]), head);
+        assert_dialog_step(&mut host, language, size, invalid_note, None);
+        edit_identity_field(&mut host, language, size, name_label, "Local Person");
+        click_dialog(&mut host, language, size, "dialog:ok");
+        assert_eq!(git_text(&branch_root, &["rev-list", "--count", "HEAD"]), "2");
+        assert_close_step(&mut host, language, size);
+
+        let no_history = host.project("IdentityWithoutHistory");
+        ui::new_project_baseline::open_identity(&mut host.app, &no_history);
+        let next = if language == "zh" {
+            "请选择“关闭”，然后为此项目设置版本历史。"
+        } else {
+            "Choose “Close”, then set up version history for this project."
+        };
+        assert_dialog_step(&mut host, language, size, next, Some("dialog:cancel"));
+        assert!(host.app.new_project_baseline.is_none());
+        assert!(!no_history.join(".git").exists());
     }
 }
 
@@ -1252,7 +1343,8 @@ fn new_project_identity_check_found_child() {
         std::fs::write(&marker, b"fail\n").unwrap();
 
         let size = egui::vec2(1400.0, 1000.0);
-        host.app.new_project_baseline.as_mut().unwrap().name.clear();
+        let name_label = if language == "zh" { "姓名" } else { "Name" };
+        edit_identity_field(&mut host, language, size, name_label, "");
         let fields = if language == "zh" {
             "请修正“姓名”和“邮箱”字段。"
         } else {
@@ -1260,7 +1352,7 @@ fn new_project_identity_check_found_child() {
         };
         assert_dialog_step(&mut host, language, size, fields, None);
         assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(0.0));
-        host.app.new_project_baseline.as_mut().unwrap().name = "Local Person".into();
+        edit_identity_field(&mut host, language, size, name_label, "Local Person");
         settle_dialog(&mut host, language, size);
         click_dialog(&mut host, language, size, "dialog:ok");
         let failed = settle_dialog(&mut host, language, size);
@@ -1518,6 +1610,7 @@ fn new_project_check_again_git_missing_child() {
         assert!(says(&checked, create), "{language}: the result names the Create control");
         assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(1.0), "{language}: Create is usable once");
         assert_eq!(host.state()["workItemsSetupError"], Value::Null, "{language}: the page's setup failure is cleared");
+        std::fs::remove_file(root.join(".git").join("intcad-work-items")).unwrap();
         assert_dialog_step(&mut host, language, size, not_found, Some("dialog:ok"));
         assert_eq!(git_text(&root, &["rev-list", "--count", "HEAD"]), "1");
         assert_close_step(&mut host, language, size);
@@ -1785,6 +1878,7 @@ fn assert_check_again_unreadable(language: &str) {
     assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(1.0), "{language}: Create is usable once");
     assert_eq!(host.state()["workItemsSetupError"], Value::Null, "{language}: the page's setup failure is cleared");
     assert_eq!(git(&root, &["status", "--porcelain", "--untracked-files=all"]).stdout, status_before, "{language}: checking again changed no files");
+    std::fs::remove_file(root.join(".git").join("intcad-work-items")).unwrap();
     assert_dialog_step(&mut host, language, size, not_found, Some("dialog:ok"));
     assert_eq!(git_text(&root, &["rev-list", "--count", "HEAD"]), "1");
     assert_close_step(&mut host, language, size);
