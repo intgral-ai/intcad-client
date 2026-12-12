@@ -1069,24 +1069,28 @@ mod tests {
             tip, actor: "alice".into(),
         };
 
-        super::super::git::set_test_history_command_cost(Duration::from_millis(50));
-        super::super::git::reset_test_history_commands();
-        let result = review(&git.bounded_history(false), &request);
-        let commands = super::super::git::test_history_commands();
-        assert!(result.is_ok(), "50 ms per command: {:?}", result.err());
-        assert!(commands > 0, "no Git command was counted");
+        super::super::git::set_test_facts_disabled(true);
+        super::super::git::set_test_spawn_cost(Duration::ZERO);
+        super::super::git::reset_test_spawn_count();
+        assert!(review(&git.bounded_history(false), &request).is_ok());
+        let uncached = super::super::git::test_spawn_count();
+        super::super::git::set_test_facts_disabled(false);
+        super::super::git::reset_test_spawn_count();
+        assert!(review(&git.bounded_history(false), &request).is_ok());
+        let cached = super::super::git::test_spawn_count();
+        eprintln!("goal review spawns: uncached={uncached} cached={cached}");
+        assert!(cached > 0 && cached <= uncached, "caching must not add probes");
+        assert!(cached * 5 <= uncached * 6, "the goal review must not grow by more than 20%");
+        assert!(cached <= 52, "the goal review spawn count grew beyond its pinned budget: {cached}");
 
-        // The measured Windows spawn rate rises under antivirus scanning; the old 5 s window
-        // was already too short for a review of this size.
-        super::super::git::set_test_history_command_cost(Duration::from_millis(150));
+        super::super::git::set_test_spawn_cost(Duration::from_millis(200));
         assert!(review(&git.bounded_history(false), &request).is_ok(),
-            "{commands} commands at 150 ms each exceed the goal review's budget");
-
-        super::super::git::set_test_history_command_cost(Duration::from_secs(2));
+            "{cached} commands at 200 ms each exceed the goal review's budget");
+        super::super::git::set_test_spawn_cost(Duration::from_secs(2));
         let error = review(&git.bounded_history(false), &request).err().unwrap();
         assert_eq!(error.situation, crate::work_items::Situation::Slow);
         assert_eq!(error.details, "reading the project history took too long; try again");
-        super::super::git::set_test_history_command_cost(Duration::ZERO);
+        super::super::git::set_test_spawn_cost(Duration::ZERO);
         std::fs::remove_dir_all(root).unwrap();
     }
 

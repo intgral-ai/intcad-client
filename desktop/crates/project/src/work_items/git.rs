@@ -195,6 +195,58 @@ fn test_history_command_cost() -> Duration {
 /// Configuration that makes a repository untrusted for Work Items writes. It can run a program
 /// or rewrite content, and any scope the repository controls (`local`, `worktree`, or a scope we
 /// do not recognize) is refused.
+// Tests count every Git spawn and can charge a simulated spawn cost, matching the measured
+// 95–207 ms of a Windows `git.exe` start. Thread-local so parallel tests do not see each
+// other's fake clock.
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static TEST_SPAWNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static TEST_SPAWN_COST_MS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn note_spawn() {
+    TEST_SPAWNS.with(|count| count.set(count.get() + 1));
+}
+#[cfg(not(any(test, feature = "test-support")))]
+fn note_spawn() {}
+
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn reset_test_spawn_count() {
+    TEST_SPAWNS.with(|count| count.set(0));
+}
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn test_spawn_count() -> usize {
+    TEST_SPAWNS.with(std::cell::Cell::get)
+}
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn set_test_spawn_cost(cost: Duration) {
+    TEST_SPAWN_COST_MS.with(|ms| ms.set(cost.as_millis() as u64));
+}
+#[cfg(any(test, feature = "test-support"))]
+fn test_spawn_cost() -> Duration {
+    Duration::from_millis(TEST_SPAWN_COST_MS.with(std::cell::Cell::get))
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static TEST_FACTS_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn set_test_facts_disabled(disabled: bool) {
+    TEST_FACTS_DISABLED.with(|value| value.set(disabled));
+}
+#[cfg(any(test, feature = "test-support"))]
+fn test_facts_disabled() -> bool {
+    TEST_FACTS_DISABLED.with(std::cell::Cell::get)
+}
+#[cfg(not(any(test, feature = "test-support")))]
+fn test_facts_disabled() -> bool { false }
+
 pub(super) const UNSAFE_WRITE_CONFIG: &str = r"^(filter\..*|merge\..*|core\.hooksPath)$";
 
 /// Configuration that can run a program while Work Items inspects or writes a checkout.
@@ -1464,6 +1516,7 @@ fn temporary_index_file(directory: &Path) -> Result<PathBuf, GitError> {
 /// (`HKLM\SYSTEM\CurrentControlSet\Control\FileSystem\LongPathsEnabled`); this layer never adds
 /// the verbatim prefix back itself.
 fn git_command(directory: &Path, index: Option<&Path>, exact_local_objects: bool) -> Result<Command, GitError> {
+    note_spawn();
     let mut command = crate::path::git_command_in(directory)
         .map_err(|error| GitError::Repository(error.to_string()))?;
     command.args(["-c", "core.quotepath=false", "--no-pager"]);
