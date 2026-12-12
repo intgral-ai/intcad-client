@@ -1330,10 +1330,14 @@ preference_settings! {
     /// A thin bar along the window's bottom edge: what is being edited, the open sketch's state
     /// and the design's units (#7243). Off by default.
     status_bar: bool = false, PAGE_LAYOUT;
-    /// Show the project's Tickets item in the right rail (Preferences › Layout). Off by default;
-    /// the third-result editor always forces it off. Turning it off also clears a stored
-    /// `right_rail_open` of `tickets`, so turning it back on does not silently reopen the panel.
-    part_tickets: bool = false, PAGE_LAYOUT;
+    /// Show the project's Tickets item in the right rail (Preferences › Layout). On by default,
+    /// so a fresh install or a preferences file without this key shows it; a stored value is kept,
+    /// including the `false` earlier builds saved with every preferences file. It neither opens
+    /// the panel nor shows a hidden rail. It is also the ticket and Work Items commands' switch;
+    /// their own write rules still apply. The third-result editor always forces it off. Turning it
+    /// off also clears a stored `right_rail_open` of `tickets`, so turning it back on does not
+    /// silently reopen the panel.
+    part_tickets: bool = true, PAGE_LAYOUT;
     /// A rail along the window's right edge with the Assistant's button, Files, then Review,
     /// Simulation and Autocomplete; an item opens its panel beside the rail. Off: no rail and
     /// the Assistant's button in the application bar, as before the rail was added.
@@ -6236,7 +6240,7 @@ mod tests {
             ("view_confirm_corner", json!(true), PAGE_LAYOUT),
             ("status_bar", json!(true), PAGE_LAYOUT),
             ("right_rail", json!(false), PAGE_LAYOUT),
-            ("part_tickets", json!(true), PAGE_LAYOUT),
+            ("part_tickets", json!(false), PAGE_LAYOUT),
             ("browser_eye_left", json!(true), PAGE_LAYOUT),
             ("browser_components_open", json!(true), PAGE_LAYOUT),
             ("browser_rows_start_closed", json!(true), PAGE_LAYOUT),
