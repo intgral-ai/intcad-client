@@ -846,11 +846,8 @@ fn publish_checkout(
         };
         let (old_symlink, old) = checkout_blob(update.old.as_str())?;
         let (new_symlink, new) = checkout_blob(update.new.as_str())?;
-        if import.is_some() && !new_symlink && let Some(bytes) = &new {
-            let filtered = git.output(&["cat-file", "--filters", &format!("{}:{path}", update.new)])?;
-            if !filtered.status.success() || filtered.stdout != *bytes {
-                return Err(ActionError::Verification(format!("checkout conversion would change `{path}`; adjust Git attributes before importing")));
-            }
+        if !new_symlink && let Some(bytes) = &new {
+            refuse_checkout_conversion(git, &update.new, path, bytes)?;
         }
         let old_sha256 = old.as_deref().map(sha256);
         if checkout_file_digest(git.root(), path, old_symlink)? != old_sha256 {
@@ -947,8 +944,64 @@ fn publish_checkout(
     Ok(names)
 }
 
-pub(super) fn require_publication_base(git: &Git, reference: &str, commit: &str) -> Result<(), ActionError> {
-    if let Some(reason) = checkout_status_is_safe(git)? {
+/// Refuse a delivery whose checked-out bytes Git would convert. The central Git command builder
+/// pins `core.autocrlf=false` and `core.eol=lf`, but a repository's own `.gitattributes` or
+/// `.git/info/attributes` outranks `-c`. Git's own checkout filter is the ground truth: if the
+/// filtered blob is not byte-identical to the blob, the person gets this refusal before the
+/// journal, staging copy, index or work tree is touched. The attribute values that explain the
+/// conversion are named so the person can find the offending rule.
+fn refuse_checkout_conversion(
+    git: &Git,
+    commit: &str,
+    path: &str,
+    bytes: &[u8],
+) -> Result<(), ActionError> {
+    let spec = format!("{commit}:{path}");
+    let filtered = git.output(&["cat-file", "--filters", &spec])?;
+    if !filtered.status.success() {
+        return Err(ActionError::Verification(format!(
+            "could not inspect the checkout conversion for `{path}`"
+        )));
+    }
+    if filtered.stdout == bytes {
+        return Ok(());
+    }
+    let mut attributes = Vec::new();
+    let checked = git.output(&[
+        "check-attr",
+        "-z",
+        "filter",
+        "working-tree-encoding",
+        "ident",
+        "text",
+        "eol",
+        "--",
+        path,
+    ])?;
+    if checked.status.success() {
+        for entry in checked.stdout.split(|byte| *byte == 0).collect::<Vec<_>>().chunks(3) {
+            let [_, name, value] = entry else { continue };
+            if *value == b"unspecified" || *value == b"unset" || value.is_empty() {
+                continue;
+            }
+            attributes.push(format!(
+                "{}={}",
+                String::from_utf8_lossy(name),
+                String::from_utf8_lossy(value)
+            ));
+        }
+    }
+    let attribute = if attributes.is_empty() {
+        "Git's checkout conversion".to_string()
+    } else {
+        attributes.join(", ")
+    };
+    Err(ActionError::Verification(format!(
+        "checkout conversion would change `{path}` ({attribute}); change `.gitattributes` or `.git/info/attributes` before publishing"
+    )))
+}
+
+pub(super) fn require_publication_base(git: &Git, reference: &str, commit: &str) -> Result<(), ActionError> {    if let Some(reason) = checkout_status_is_safe(git)? {
         return Err(ActionError::Verification(reason));
     }
     let dirty: Vec<_> = git.blocking_status()?;
