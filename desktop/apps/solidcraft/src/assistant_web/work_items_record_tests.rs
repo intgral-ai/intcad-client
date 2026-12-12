@@ -217,7 +217,7 @@ impl AccountPort for WindowAccount {
     fn refresh_status(&mut self) -> Result<AccountView, Refusal> { Ok(self.view()) }
     fn delete_account_guide(&self) -> DeleteAccountGuide { DeleteAccountGuide { help_url: "", steps: &[] } }
     fn own_model_view(&self) -> Option<OwnModelView> { None }
-    fn begin_device_code(&mut self) -> Result<DeviceCode, Refusal> { unreachable!() }
+    fn begin_device_code(&self) -> Result<DeviceCode, Refusal> { unreachable!() }
     fn sign_in(&mut self) -> Result<(), Refusal> { unreachable!() }
     fn sign_out(&mut self) -> Result<(), Refusal> { unreachable!() }
     fn switch_account(&mut self) -> Result<(), Refusal> { unreachable!() }
