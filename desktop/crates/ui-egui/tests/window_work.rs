@@ -288,7 +288,9 @@ fn window_work_rebind_refuses_a_stale_account_change() {
     let mut window = Window::new("stale-account");
     let binding = bind(&mut window, "g01");
     window.sign_in(Some("bob"));
+    let _ = window_work::context(&mut window.app);
     window.sign_in(Some("alice"));
+    let _ = window_work::context(&mut window.app);
     let copy = linked_copy(&window, "stale-account");
     assert_eq!(
         window_work::rebind_to_copy(&mut window.app, &binding, &contribution_started(&copy)).unwrap_err(),

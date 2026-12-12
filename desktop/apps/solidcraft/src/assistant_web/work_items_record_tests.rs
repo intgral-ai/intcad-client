@@ -1593,7 +1593,7 @@ fn window_work_changed_before_approval() {
     assert!(ui::work_items_session::admit(&mut host.app, &next).is_ok());
     let old_admission = ui::work_items_session::admit(&mut host.app, &binding);
     assert!(old_admission.is_err(), "an ended goal does not admit its old binding");
-    assert!(matches!(old_admission.unwrap_err(), ui::work_items_session::BindError::UnknownSession));
+    assert!(matches!(old_admission.unwrap_err(), ui::work_items_session::BindError::StaleBinding));
 
     // A second window is independent, and a restart is a different window.
     let mut second = Host::new("window-second");
