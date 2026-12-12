@@ -2654,3 +2654,7 @@ mod msaa_tests {
 #[cfg(test)]
 #[path = "prefs_tickets_tests.rs"]
 mod prefs_tickets_tests;
+
+#[cfg(test)]
+#[path = "assistant_ticket_writes_tests.rs"]
+mod assistant_ticket_writes_tests;
