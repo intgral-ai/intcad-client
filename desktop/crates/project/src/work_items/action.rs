@@ -5315,17 +5315,24 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_exhausted_manifest_read_is_a_typed_error_not_a_complete_list() {
-        let (parent, root, design) = scratch_project("manifest-budget");
+    fn a_manifest_lookup_budget_exhaustion_is_a_typed_error_on_a_clean_project() {
+        let (parent, root, _) = scratch_project("manifest-lookup-budget");
         let git = Git::open(&root).unwrap();
-        let mut bytes = std::fs::read(&design).unwrap();
-        bytes.extend_from_slice(b"\n");
-        std::fs::write(&design, &bytes).unwrap();
-        // status, HEAD, manifest tree entry, then the manifest blob: three commands stop before
-        // the blob read, which must not silently become “no JSON designs”.
+        // No dirty design exists; status (1) and HEAD (2) fit, the manifest tree lookup (3)
+        // does not. Nothing later can mask this as an empty complete list.
+        let read = git.bounded_reads(std::time::Instant::now() + std::time::Duration::from_secs(60), 2);
+        let error = try_unrecorded_changes(&read).expect_err("an exhausted manifest lookup looked complete");
+        assert!(matches!(error, GitError::ReadLimited), "{error:?}");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn a_manifest_blob_budget_exhaustion_is_a_typed_error_on_a_clean_project() {
+        let (parent, root, _) = scratch_project("manifest-blob-budget");
+        let git = Git::open(&root).unwrap();
+        // status (1), HEAD (2) and the manifest lookup (3) fit; its blob (4) does not.
         let read = git.bounded_reads(std::time::Instant::now() + std::time::Duration::from_secs(60), 3);
-        let result = try_unrecorded_changes(&read);
-        let error = result.expect_err("an exhausted manifest read looked complete");
+        let error = try_unrecorded_changes(&read).expect_err("an exhausted manifest blob read looked complete");
         assert!(matches!(error, GitError::ReadLimited), "{error:?}");
         std::fs::remove_dir_all(parent).unwrap();
     }
