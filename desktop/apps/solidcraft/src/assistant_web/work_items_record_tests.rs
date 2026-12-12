@@ -302,7 +302,7 @@ fn a_late_inspect_does_not_clobber_another_projects_banner() {
     gate.send(()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
     while ui::tickets::work_items_inspect_busy(&host.app) {
-        ui::tickets::poll_background(&mut host.app, &host.ctx);
+        host.app.logic(&host.ctx);
         assert!(Instant::now() < deadline, "the late inspect did not finish");
         std::thread::yield_now();
     }
@@ -325,7 +325,7 @@ fn an_inspect_worker_past_its_deadline_is_released_with_a_typed_error() {
     host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap();
     assert!(ui::tickets::work_items_inspect_busy(&host.app));
     ui::tickets::test_age_inspect_worker(&mut host.app);
-    ui::tickets::poll_background(&mut host.app, &host.ctx);
+    host.app.logic(&host.ctx);
     assert!(!ui::tickets::work_items_inspect_busy(&host.app),
         "a hung Inspect kept owner_operation_busy forever");
     let state = host.state();
@@ -351,7 +351,7 @@ fn a_late_recovery_queues_its_reload_for_its_admitted_root_only() {
     gate.send(()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
     while ui::tickets::work_items_recovery_busy(&host.app) {
-        ui::tickets::poll_background(&mut host.app, &host.ctx);
+        host.app.logic(&host.ctx);
         assert!(Instant::now() < deadline, "the late recovery did not finish");
         std::thread::yield_now();
     }

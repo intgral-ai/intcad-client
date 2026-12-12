@@ -556,9 +556,9 @@ fn a_checked_out_publication_reloads_only_its_own_root_after_a_switch() {
     fixture.settle();
     let view = fixture.state()["workItemsDeliveryChange"]["review"].clone();
     let confirm = delivery_confirm(&preview, &view);
-    let publish = ui::tickets::test_stall_next_tickets_worker();
     fixture.post(confirm);
     fixture.ready();
+    let publish = ui::tickets::test_stall_next_tickets_worker();
     let deadline = Instant::now() + Duration::from_secs(15);
     while !ui::tickets::goal_publishing(&fixture.app) {
         fixture.web.logic(&mut fixture.app, &fixture.ctx);
