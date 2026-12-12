@@ -6219,6 +6219,7 @@ fn window_contract_provenance_bounds_history_and_spawns() {
         }),
     );
     let spawns = git_spawn_count();
+    eprintln!("window_contract waiver provenance used {spawns} Git spawns near the bound");
     assert!(
         spawns < 250,
         "one waiver used {spawns} Git spawns, over the normal-operation budget"
