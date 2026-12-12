@@ -2816,6 +2816,52 @@ mod tests {
     }
 
     #[test]
+    fn an_admitted_goal_publication_owns_its_review_and_reconciles_after_its_worker() {
+        let root = scratch_repo();
+        let design_path = root.join("Bracket.sc");
+        let mut engine = solidcraft_engine::Session::default();
+        engine.execute("solid.box", &serde_json::json!({"length":2, "width":3, "height":4})).unwrap();
+        let design = solidcraft_io::write_design(&engine.doc);
+        std::fs::write(&design_path, &design).unwrap();
+        crate::project::attach(&design_path).unwrap();
+        let git = Git::open(&root).unwrap();
+        git.text(&["add", "-A"]).unwrap();
+        git.text(&["commit", "-qm", "clean project fixture"]).unwrap();
+        let head = git.resolve("HEAD").unwrap();
+        let mut goal = Item::new("goal".into(), "goal", "Close bracket work".into());
+        goal.links.push(super::super::Link { rel: "requires".into(), id: "limit".into(), extra: Default::default() });
+        let mut limit = Item::new("limit".into(), "requirement", "Volume bound".into());
+        limit.extra.insert("volume_limit".into(), serde_json::json!({"path":"Bracket.sc","max_mm3":24}));
+        let tree = git.tree_from(Some(&head), &[
+            (Item::path("goal"), Some(format::item_bytes(&goal).unwrap())),
+            (Item::path("limit"), Some(format::item_bytes(&limit).unwrap())),
+        ]).unwrap();
+        let reference = "refs/heads/task/goal";
+        let expected = git.commit_object(&tree, std::slice::from_ref(&head), "eligible goal").unwrap();
+        git.text(&["update-ref", reference, &expected]).unwrap();
+        let host = Host { enabled: true, account: Some(crate::project::tickets::Person {
+            account: "native-account".into(), name: "Display Name".into(),
+        }), ..Default::default() };
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        assert!(panel.open(&context, "goal"));
+        let job = panel.begin_goal_review(&host, &context, "goal", &expected).unwrap();
+        let shown = panel.complete_goal_review(&host, job.run()).unwrap();
+        let job = panel.begin_goal_confirmation(&host, &context, &shown.id, "goal", &shown.tip, &shown.tree).unwrap();
+        let completion = job.run();
+        assert_eq!(git.resolve(reference).unwrap(), expected, "preparation must not publish");
+        let publication = panel.begin_goal_publication(&host, completion).unwrap();
+        assert_eq!(git.resolve(reference).unwrap(), expected, "admission must not publish on the owner");
+        assert!(panel.begin_goal_review(&host, &context, "goal", &expected).is_err(),
+            "a second review must not compete with the admitted publication");
+        let result = panel.complete_goal_publication(publication.run());
+        assert!(matches!(result, GoalPublication::Recorded { .. }), "{result:?}");
+        assert_ne!(git.resolve(reference).unwrap(), expected);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn contribution_scan_reads_every_git_command_through_one_bounded_handle() {
         use super::super::git::{reset_test_budgeted_spawn_count, reset_test_spawn_count, test_budgeted_spawn_count, test_spawn_count};
         use super::super::panel_compare::contributions;

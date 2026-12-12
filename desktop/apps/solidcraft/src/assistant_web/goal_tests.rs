@@ -382,6 +382,45 @@ fn tickets_goal_host_ready_worker_can_publish_in_the_still_visible_frame() {
 }
 
 #[test]
+fn tickets_goal_publication_runs_off_the_owner_after_admission_and_survives_closing_the_view() {
+    let mut goal = Goal::new();
+    let review = goal.request("review", "review");
+    goal.post(review);
+    goal.settle();
+    let ready = goal.state()["workItemsGoal"]["review"].clone();
+    let mut confirm = goal.request("confirm", "confirm");
+    confirm["review"] = ready["id"].clone();
+    confirm["tree"] = ready["tree"].clone();
+    let prepare = ui::tickets::test_stall_next_tickets_worker();
+    goal.post(confirm);
+    assert_eq!(goal.state()["workItemsGoalBusy"], true, "the preparation worker was not admitted");
+    assert_eq!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip, "the worker must not publish while preparing");
+    prepare.send(()).unwrap();
+    goal.ready();
+    let publish = ui::tickets::test_stall_next_tickets_worker();
+    goal.frame(vec![], false, |_| {});
+    let state = goal.state();
+    assert_eq!(state["workItemsGoalBusy"], true, "the owner did not start a publication worker");
+    assert_eq!(state["workItemsGoal"]["status"], "pending");
+    let words = state["strings"]["workItemsGoalConfirming"].as_str().unwrap();
+    assert!(words.contains("Recording"), "the page must say it is recording: {words}");
+    assert_eq!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip, "the owner published on its thread");
+    let error = goal.app.run("solid.box", json!({"length": 1, "width": 1, "height": 1})).unwrap_err();
+    assert!(error.contains("file operation is in progress"), "an admitted publication must gate design edits: {error}");
+    goal.app.preferences.right_rail_open.clear();
+    goal.frame(vec![], false, |_| {});
+    assert_eq!(ui::tickets::goal_busy(&goal.app), true, "leaving the view lost the admitted publication");
+    publish.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while ui::tickets::goal_busy(&goal.app) {
+        ui::tickets::poll_goal(&mut goal.app, &goal.ctx);
+        assert!(Instant::now() < deadline, "the admitted publication did not reconcile after the view closed");
+        std::thread::yield_now();
+    }
+    assert_ne!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip, "the admitted publication was lost");
+}
+
+#[test]
 fn tickets_goal_host_request_capacity_cannot_evict_an_accepted_id() {
     let mut goal = Goal::new();
     let first = goal.request("history", "first");

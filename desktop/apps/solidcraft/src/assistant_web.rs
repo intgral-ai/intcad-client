@@ -1294,28 +1294,19 @@ mod work_items_contribution_tests;
 mod tests {
     use super::*;
 
-    /// Both web views (the Assistant's and the Tickets panel's) start GTK; the process may start it
-    /// only once. A second start called `gtk::disable_setlocale` after `gtk::init` and panicked
-    /// (#128). Without a display GTK cannot start, and the count shows the second call did not try
-    /// again; under a display (`xvfb-run`) GTK starts for real. This is the only test that starts
-    /// GTK: it does so on its own test thread, which GTK then takes as its main thread.
+    /// Core device events are selected through GDK's API before GTK starts; the process
+    /// environment is not a switch and is never mutated. GDK then exposes only core pointer and
+    /// keyboard devices: XI2 touch and pen devices are not separate GDK devices (the documented
+    /// tradeoff for wheel buttons from XI2-emulating remote desktops).
     #[cfg(target_os = "linux")]
-    #[allow(unsafe_code)]
     #[test]
-    fn gdk_core_device_events_opt_out_is_real() {
+    fn core_device_events_are_selected_through_the_gtk_api_without_environment_mutation() {
         let previous = std::env::var_os("GDK_CORE_DEVICE_EVENTS");
-        // GDK treats any set value as "use core events", so the opt-out must remove it before
-        // GTK reads it, not merely skip the API call.
-        unsafe { std::env::set_var("GDK_CORE_DEVICE_EVENTS", "0") };
-        assert!(!super::prepare_core_device_events(std::env::var_os("GDK_CORE_DEVICE_EVENTS")));
-        assert!(std::env::var_os("GDK_CORE_DEVICE_EVENTS").is_none(), "0 must remove the variable");
-        unsafe { std::env::set_var("GDK_CORE_DEVICE_EVENTS", "1") };
-        assert!(super::prepare_core_device_events(std::env::var_os("GDK_CORE_DEVICE_EVENTS")));
-        assert_eq!(std::env::var_os("GDK_CORE_DEVICE_EVENTS").as_deref(), Some(std::ffi::OsStr::new("1")));
-        match previous {
-            Some(value) => unsafe { std::env::set_var("GDK_CORE_DEVICE_EVENTS", value) },
-            None => unsafe { std::env::remove_var("GDK_CORE_DEVICE_EVENTS") },
-        }
+        let _ = super::start_gtk();
+        assert!(super::CORE_DEVICE_EVENTS_SELECTED.load(std::sync::atomic::Ordering::SeqCst),
+            "GTK started without selecting core device events");
+        assert_eq!(std::env::var_os("GDK_CORE_DEVICE_EVENTS"), previous,
+            "GTK start mutated the process environment");
     }
 
     #[cfg(target_os = "linux")]

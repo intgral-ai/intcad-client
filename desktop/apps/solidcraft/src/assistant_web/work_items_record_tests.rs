@@ -200,6 +200,29 @@ impl Host {
 }
 
 #[test]
+fn recovery_runs_off_the_owner_and_reconciles_after_the_view_closes() {
+    let mut host = Host::new("recovery-worker");
+    let context = host.context();
+    let gate = ui::tickets::test_stall_next_recovery_worker();
+    host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+    let state = host.state();
+    assert_eq!(state["workItemsUnrecorded"]["recoveryRunning"], true,
+        "recovery did not start on a worker: {}", state["workItemsUnrecorded"]);
+    assert!(ui::tickets::work_items_recovery_busy(&host.app));
+    host.app.preferences.right_rail_open.clear();
+    gate.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while ui::tickets::work_items_recovery_busy(&host.app) {
+        ui::tickets::tick(&mut host.app);
+        assert!(Instant::now() < deadline, "recovery did not reconcile after the view closed");
+        std::thread::yield_now();
+    }
+    let state = host.state();
+    assert_eq!(state["workItemsUnrecorded"]["recoveryRunning"], false);
+    assert!(state["workItemsUnrecorded"]["error"].is_null(), "{}", state["workItemsUnrecorded"]);
+}
+
+#[test]
 fn a_forged_page_summary_action_and_file_are_overwritten_from_typed_codes() {
     let mut state = json!({
         "error": {
