@@ -236,30 +236,7 @@ fn exact_ref(git: &Git, reference: &str, tip: &str) -> Result<bool, GitError> {
 }
 
 fn complete_local(git: &Git) -> Result<(), GitError> {
-    if git.is_partial_clone()? || git.text(&["rev-parse", "--is-shallow-repository"])? != "false" {
-        return Err(invalid("goal evidence requires complete local Git history"));
-    }
-    // Like delivery history, don't let a removed promisor remote setting make
-    // a graph with omitted objects appear complete.
-    let packs = git.root().join(git.text(&["rev-parse", "--git-path", "objects/pack"])?);
-    match std::fs::read_dir(packs) {
-        Ok(entries) => {
-            for (index, entry) in entries.enumerate() {
-                if index == 4096 {
-                    return Err(GitError::ReadLimited);
-                }
-                let entry = entry.map_err(|_| invalid("could not inspect local Git packs"))?;
-                if Path::new(&entry.file_name())
-                    .extension()
-                    .is_some_and(|extension| extension == "promisor")
-                {
-                    return Err(invalid("goal evidence requires complete local Git history"));
-                }
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return Err(invalid("could not inspect local Git packs")),
-    }
+    git.require_complete_local_objects()?;
     Ok(())
 }
 
@@ -999,58 +976,56 @@ pub fn close_goal(
     let git = Git::open(root)?.exact_local_objects();
     complete_local(&git)?;
     let reference = WorkItems::task_ref_for(goal);
-    let (report, goal_tip) = {
-        let _lock = Lock::acquire(&git)?;
-        let frozen = super::deliver::read_frozen_review(&git, goal, review)
-            .map_err(work_item_delivery_error)?;
-        if frozen.source_ref != reference {
-            return Err(work_item_refused("the review is not for this goal"));
-        }
-        let Some(goal_tip) = git.ref_target(&reference)? else {
-            return Err(work_item_refused("the goal has no task branch"));
-        };
-        // A second closure is refused before the source advance is called a moved goal.
-        if has_goal_closure(&git, goal, &goal_tip, &frozen.tree).map_err(work_item_check_error)? {
-            return Err(work_item_refused(
-                "this goal is already closed for this candidate",
-            ));
-        }
-        let (item, bytes) = check::read_definition_at(&git, &goal_tip, goal)
-            .map_err(work_item_check_error)?;
-        if item.kind != "goal" {
-            return Err(work_item_refused("this Work Item is not a goal"));
-        }
-        let target = kinds::goal(&bytes)
-            .map_err(|error| work_item_refused(error.to_string()))?
-            .delivery_target
-            .ok_or_else(|| work_item_refused("this goal has no delivery target; a person sets it"))?;
-        if frozen.target_ref != target {
-            return Err(work_item_refused("this review is for another target"));
-        }
-        if goal_tip != frozen.source {
-            return Err(work_item_refused(
-                "the goal or its target changed; review it again",
-            ));
-        }
-        let Some(target_tip) = git.ref_target(&frozen.target_ref)? else {
-            return Err(work_item_refused(
-                "the goal or its target changed; review it again",
-            ));
-        };
-        if target_tip != frozen.target {
-            return Err(work_item_refused(
-                "the goal or its target changed; review it again",
-            ));
-        }
-        let report = gate::evaluate_at(&git, goal, &frozen.commit, Some(&frozen.source))
-            .map_err(work_item_check_error)?;
-        policy::authorize(actor, &Change::CloseGoal { gate: &report.summary() }).map_err(
-            |refusal| {
-                work_item_refused(format!("{}: {}", refusal, report.reasons().join("; ")))
-            },
-        )?;
-        (report, goal_tip)
+    let lock = Lock::acquire(&git)?;
+    let task_refs_before = git.refs(&["refs/heads/task"])?;
+    let frozen = super::deliver::read_frozen_review(&git, goal, review)
+        .map_err(work_item_delivery_error)?;
+    if frozen.source_ref != reference {
+        return Err(work_item_refused("the review is not for this goal"));
+    }
+    let Some(goal_tip) = git.ref_target(&reference)? else {
+        return Err(work_item_refused("the goal has no task branch"));
     };
+    // A second closure is refused before the source advance is called a moved goal.
+    if has_goal_closure(&git, goal, &goal_tip, &frozen.tree).map_err(work_item_check_error)? {
+        return Err(work_item_refused(
+            "this goal is already closed for this candidate",
+        ));
+    }
+    let (item, bytes) = check::read_definition_at(&git, &goal_tip, goal)
+        .map_err(work_item_check_error)?;
+    if item.kind != "goal" {
+        return Err(work_item_refused("this Work Item is not a goal"));
+    }
+    let target = kinds::goal(&bytes)
+        .map_err(|error| work_item_refused(error.to_string()))?
+        .delivery_target
+        .ok_or_else(|| work_item_refused("this goal has no delivery target; a person sets it"))?;
+    if frozen.target_ref != target {
+        return Err(work_item_refused("this review is for another target"));
+    }
+    if goal_tip != frozen.source {
+        return Err(work_item_refused(
+            "the goal or its target changed; review it again",
+        ));
+    }
+    let Some(target_tip) = git.ref_target(&frozen.target_ref)? else {
+        return Err(work_item_refused(
+            "the goal or its target changed; review it again",
+        ));
+    };
+    if target_tip != frozen.target {
+        return Err(work_item_refused(
+            "the goal or its target changed; review it again",
+        ));
+    }
+    let report = gate::evaluate_at(&git, goal, &frozen.commit, Some(&frozen.source))
+        .map_err(work_item_check_error)?;
+    policy::authorize(actor, &Change::CloseGoal { gate: &report.summary() }).map_err(
+        |refusal| {
+            work_item_refused(format!("{}: {}", refusal, report.reasons().join("; ")))
+        },
+    )?;
 
     let mut changes = Vec::with_capacity(report.requirements.len() + 1);
     for (_, _, check) in &report.requirements {
@@ -1089,7 +1064,23 @@ pub fn close_goal(
     let message = format!("Work Items: close goal\n\n{}", actor.trailers());
     #[cfg(any(test, feature = "test-support"))]
     store::test_hooks::before_closure_commit();
-    let commit = store::commit_reviewed(&git, &reference, &goal_tip, &changes, &message)?;
+    // The exact review, goal, target and local task refs that produced the report must still
+    // hold under this same writer lock. A change after the gate ran would invalidate it, so
+    // nothing is recorded and the caller reviews again.
+    let frozen_now = super::deliver::read_frozen_review(&git, goal, review)
+        .map_err(work_item_delivery_error)?;
+    if frozen_now != frozen
+        || git.ref_target(&reference)?.as_deref() != Some(goal_tip.as_str())
+        || git.ref_target(&frozen.target_ref)?.as_deref() != Some(frozen.target.as_str())
+        || git.refs(&["refs/heads/task"])? != task_refs_before
+    {
+        return Err(work_item_refused(
+            "the Work Items evidence changed during closure; try again",
+        ));
+    }
+    let commit = store::commit_reviewed_locked(
+        &git, &lock, &reference, &goal_tip, &changes, &message,
+    )?;
     Ok(GoalClosed {
         commit: commit.commit,
         report,

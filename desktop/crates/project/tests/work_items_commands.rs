@@ -3774,9 +3774,13 @@ fn panel_publication_moves_only_the_exact_unchecked_out_task() {
     git.worktree_remove(&linked).unwrap();
     assert_eq!(git.text(&["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes"]).unwrap(), shared_refs);
     let agent = Host { agent: Some("claude".into()), ..host.clone() };
-    panel
+    let refused = panel
         .publish_comparison(&agent, &context, comparison, candidate)
-        .unwrap();
+        .unwrap_err();
+    assert!(
+        refused.contains("an agent can only publish a review it froze"),
+        "{refused}"
+    );
     publish(&mut panel).unwrap();
     assert_eq!(git.resolve(&task).unwrap(), candidate);
     assert_eq!(git.text(&["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes"]).unwrap(),

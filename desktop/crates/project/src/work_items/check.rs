@@ -328,9 +328,8 @@ pub(super) fn exact_commit(git: &Git, candidate: &str) -> Result<String, CheckEr
 
 pub(super) fn open_local_evidence(root: &Path) -> Result<Git, CheckError> {
     let git = Git::open(root)?.exact_local_objects();
-    if git.is_partial_clone()? {
-        return Err(CheckError::Format("local measurements require a complete repository, not a partial clone".into()));
-    }
+    git.require_complete_local_objects()
+        .map_err(|error| CheckError::Format(error.to_string()))?;
     Ok(git)
 }
 

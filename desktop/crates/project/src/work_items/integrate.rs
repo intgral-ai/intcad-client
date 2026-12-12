@@ -140,7 +140,7 @@ pub struct Candidate {
 }
 
 /// Local record of the refs and object IDs presented for review.
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct FrozenReview {
     pub item: Option<String>,
     pub source_ref: String,
@@ -253,6 +253,12 @@ fn publish_task_with_review(
         require_agent_task_topology(&git, &review.source_ref, &review.target_ref, &review.source, &review.target)?;
         let target_tree = git.commit_tree(&review.target)?;
         require_agent_work_record_provenance(&git, &review.tree, &target_tree)?;
+        let review_message = git.text(&["log", "-1", "--format=%B", &review.commit])?;
+        if super::actor::actor_of_commit(&review_message).as_ref() != Some(actor) {
+            return Err(IntegrationError::Invalid(
+                "an agent can only publish a review it froze".into(),
+            ));
+        }
     }
     let publish = if shown.is_some() { super::action::publish_unchecked_out_target } else { publish_target };
     publish(

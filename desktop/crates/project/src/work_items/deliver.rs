@@ -181,17 +181,35 @@ fn deliver_with_review(
     shown: Option<&FrozenReview>,
     source_tip: Option<&str>,
 ) -> Result<Delivery, DeliveryError> {
+    let git = Git::open(root)?.exact_local_objects();
+    require_delivery_evidence(&git)?;
+    let lock = Lock::acquire(&git)?;
+    deliver_with_review_held(&git, &lock, confirm, actor, decision, shown, source_tip)
+}
+
+fn require_delivery_evidence(git: &Git) -> Result<(), DeliveryError> {
+    git.require_complete_local_objects().map_err(|error| {
+        DeliveryError::Invalid(format!(
+            "delivery needs complete local Git evidence: {error}"
+        ))
+    })
+}
+
+fn deliver_with_review_held(
+    git: &Git,
+    _lock: &Lock,
+    confirm: &Confirm,
+    actor: &Actor,
+    decision: &str,
+    shown: Option<&FrozenReview>,
+    source_tip: Option<&str>,
+) -> Result<Delivery, DeliveryError> {
     format::safe_id(&confirm.item).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
     if !matches!(decision, "approved" | "evidence") {
         return Err(DeliveryError::Invalid(
             "delivery requires an affirmative `approved` or `evidence` decision".into(),
         ));
     }
-    let git = Git::open(root)?.exact_local_objects();
-    if git.is_partial_clone()? {
-        return Err(DeliveryError::Invalid("delivery needs a complete local repository".into()));
-    }
-    let _lock = Lock::acquire(&git)?;
     let unsafe_configuration = git.unsafe_configuration()?;
     if !unsafe_configuration.is_empty() {
         return Err(DeliveryError::Invalid(format!(
@@ -338,11 +356,10 @@ pub fn deliver_goal(
 ) -> Result<Delivery, DeliveryError> {
     format::safe_id(goal).map_err(|error| invalid(error.to_string()))?;
     let git = Git::open(root)?.exact_local_objects();
-    if git.is_partial_clone()? {
-        return Err(invalid("delivery needs a complete local repository"));
-    }
+    require_delivery_evidence(&git)?;
+    let lock = Lock::acquire(&git)?;
+    let task_refs_before = git.refs(&["refs/heads/task"])?;
     let (confirm, decision, source_tip) = {
-        let _lock = Lock::acquire(&git)?;
         let frozen = read_frozen_review(&git, goal, review)?;
         let goal_ref = format!("refs/heads/task/{goal}");
         if frozen.source_ref != goal_ref {
@@ -412,14 +429,12 @@ pub fn deliver_goal(
             source_tip,
         )
     };
-    deliver_with_review(
-        root,
-        &confirm,
-        actor,
-        decision,
-        None,
-        Some(&source_tip),
-    )
+    if git.refs(&["refs/heads/task"])? != task_refs_before {
+        return Err(invalid(
+            "the Work Items evidence changed during review; review the goal again",
+        ));
+    }
+    deliver_with_review_held(&git, &lock, &confirm, actor, decision, None, Some(&source_tip))
 }
 
 /// A delivery or undo target checked out by another worktree is refused with the folder that

@@ -383,6 +383,49 @@ impl Git {
         Ok(extension.status.success() || String::from_utf8_lossy(&remotes.stdout).lines().any(|line| line.ends_with(" true")))
     }
 
+    /// Refuse a repository whose local objects cannot prove complete evidence: a partial clone,
+    /// a shallow repository, or a promisor pack (even if its remote setting was removed).
+    pub(super) fn require_complete_local_objects(&self) -> Result<(), GitError> {
+        if self.is_partial_clone()? {
+            return Err(GitError::Repository(
+                "a partial clone has incomplete local objects; complete local Git evidence is required".into(),
+            ));
+        }
+        if self.text(&["rev-parse", "--is-shallow-repository"])? != "false" {
+            return Err(GitError::Repository(
+                "a shallow repository has incomplete local history; complete local Git evidence is required".into(),
+            ));
+        }
+        let packs = self.root().join(self.text(&["rev-parse", "--git-path", "objects/pack"])?);
+        match std::fs::read_dir(packs) {
+            Ok(entries) => {
+                for (index, entry) in entries.enumerate() {
+                    if index == 4096 {
+                        return Err(GitError::ReadLimited);
+                    }
+                    let entry = entry.map_err(|_| {
+                        GitError::Repository("could not inspect local Git packs".into())
+                    })?;
+                    if Path::new(&entry.file_name())
+                        .extension()
+                        .is_some_and(|extension| extension == "promisor")
+                    {
+                        return Err(GitError::Repository(
+                            "a promisor pack has incomplete local objects; complete local Git evidence is required".into(),
+                        ));
+                    }
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {
+                return Err(GitError::Repository(
+                    "could not inspect local Git packs".into(),
+                ))
+            }
+        }
+        Ok(())
+    }
+
     /// The status entries of the work tree and index.
     pub fn status(&self) -> Result<Vec<StatusEntry>, GitError> {
         let output = self.output(&[

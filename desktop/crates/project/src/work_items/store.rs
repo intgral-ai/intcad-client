@@ -1948,8 +1948,22 @@ pub(super) fn commit_reviewed(
     changes: &[(String, Option<Vec<u8>>)],
     message: &str,
 ) -> Result<Commit, StoreError> {
-    let result = match action::commit_on_ref_expecting(
+    let lock = super::lock::Lock::acquire(git)?;
+    commit_reviewed_locked(git, &lock, ref_name, reviewed_tip, changes, message)
+}
+
+/// The same reviewed-tip commit while the caller already holds the project writer lock.
+pub(super) fn commit_reviewed_locked(
+    git: &Git,
+    lock: &super::lock::Lock,
+    ref_name: &str,
+    reviewed_tip: &str,
+    changes: &[(String, Option<Vec<u8>>)],
+    message: &str,
+) -> Result<Commit, StoreError> {
+    let result = match action::commit_on_ref_expecting_held(
         git,
+        lock,
         ref_name,
         None,
         Some(reviewed_tip),

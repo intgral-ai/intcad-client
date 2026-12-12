@@ -1159,10 +1159,34 @@ pub fn commit_on_ref_expecting(
     message: &str,
     expect_absent: bool,
 ) -> Result<ActionResult, ActionError> {
+    let lock = Lock::acquire(git)?;
+    commit_on_ref_expecting_held(
+        git,
+        &lock,
+        ref_name,
+        base_for_new,
+        expected,
+        changes,
+        message,
+        expect_absent,
+    )
+}
+
+/// The same compare-and-swap commit while the caller already holds the project writer lock.
+/// Nested acquisition would deadlock; the caller proves it holds this repository's lock.
+pub(super) fn commit_on_ref_expecting_held(
+    git: &Git,
+    _lock: &Lock,
+    ref_name: &str,
+    base_for_new: Option<&str>,
+    expected: Option<&str>,
+    changes: &[(String, Option<Vec<u8>>)],
+    message: &str,
+    expect_absent: bool,
+) -> Result<ActionResult, ActionError> {
     for (path, _) in changes {
         safe_path(path)?;
     }
-    let _lock = Lock::acquire(git)?;
     require_no_unfinished_action(git)?;
     let unsafe_configuration = git.unsafe_configuration()?;
     if !unsafe_configuration.is_empty() {
