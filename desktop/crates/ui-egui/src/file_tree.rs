@@ -1678,8 +1678,7 @@ pub(crate) fn tick(app: &mut SolveApp, ctx: &egui::Context, now: f64) {
 pub(crate) fn open_path(app: &mut SolveApp, path: &Path) {
     let text = path.to_string_lossy();
     // Reopening a design is the person's own reconciliation after a failed reload.
-    app.file_tree.reload_closed.retain(|closed| !crate::documents::same_path(closed, &text));
-    app.file_tree.reload_automatic.retain(|automatic| !crate::documents::same_path(automatic, &text));
+    reload_opened(app, &text);
     if solidcraft_engine::io::is_design_path(&text) {
         match crate::documents::reuse_path(app, &text) {
             Ok(true) => {}
@@ -1869,6 +1868,14 @@ pub(crate) fn forget_reload(app: &mut SolveApp, path: &str) {
 /// Whether the person explicitly closed this design rather than losing it to a failed reload.
 pub(crate) fn reload_was_closed(app: &SolveApp, path: &str) -> bool {
     app.file_tree.reload_closed.iter().any(|closed| crate::documents::same_path(closed, path))
+}
+
+/// A design is open again, by any route: the close or failed-reload bookkeeping about its
+/// earlier absence belonged to that one pending reload, not to the path for the rest of the
+/// session.
+pub(crate) fn reload_opened(app: &mut SolveApp, path: &str) {
+    app.file_tree.reload_closed.retain(|closed| !crate::documents::same_path(closed, path));
+    app.file_tree.reload_automatic.retain(|automatic| !crate::documents::same_path(automatic, path));
 }
 
 /// Whether this absence came from a reload that closed the tab itself, not the person.

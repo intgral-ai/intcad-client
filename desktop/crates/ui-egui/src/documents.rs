@@ -545,7 +545,11 @@ pub fn open_tab(app: &mut SolveApp, session: Session) -> Result<(), String> {
         return Err(format!("at most {MAX_OPEN} designs can be open"));
     }
     let at = app.docs.active + 1;
+    let opened = session.path.clone();
     app.docs.slots.insert(at, Some(DocSlot::new(session)));
+    if let Some(path) = &opened {
+        crate::file_tree::reload_opened(app, path);
+    }
     crate::agent_chat::follow_new_tab(app, |app| switch(app, at));
     app.fit_view();
     Ok(())
@@ -570,6 +574,9 @@ pub fn adopt(app: &mut SolveApp, session: Session) {
         crate::design_properties::close_object(app);
         crate::sketch_attachment_ui::clear(app);
         app.session.replace_design(session);
+        if let Some(path) = app.session.path.clone() {
+            crate::file_tree::reload_opened(app, &path);
+        }
         reset_chat(app);
         // The blank design's record of its links goes with it; the new one's start now.
         app.docs.link_stamps.clear();
