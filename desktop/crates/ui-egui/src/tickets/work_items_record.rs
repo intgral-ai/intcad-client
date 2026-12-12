@@ -867,6 +867,7 @@ pub(crate) fn recovery_owner_root(app: &SolveApp) -> Option<PathBuf> {
 }
 
 /// Whether the page's Inspect action is running on a worker.
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn inspect_busy(app: &SolveApp) -> bool {
     app.tickets.work_items_record.inspecting.is_some()
 }
