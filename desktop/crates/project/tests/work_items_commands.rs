@@ -5453,6 +5453,125 @@ fn window_contract_provenance_protects_project_metadata_and_keeps_valid_tasks() 
 }
 
 #[test]
+fn window_contract_waiver_requires_review_for_agent_proposals() {
+    let (path, mut session) = project();
+    let human = signed_in("alice");
+    let agent = agent_host("alice", "claude");
+    let call = |session: &mut Session, host: &Host, name: &str, params: serde_json::Value| {
+        command::execute(session, host, name, &params).unwrap().unwrap()
+    };
+    let requirement = call(
+        &mut session,
+        &human,
+        "work_item.create",
+        json!({
+            "kind": "requirement", "title": "Keep it light",
+            "requirement": {"constraint": {"volume_limit": {"path": "Bracket.sc", "max_mm3": 24000.0}}}
+        }),
+    );
+    let requirement_id = requirement["item"]["id"].as_str().unwrap().to_string();
+    let ticket = call(
+        &mut session,
+        &human,
+        "work_item.create",
+        json!({"kind": "ticket", "title": "Raw candidate"}),
+    );
+    let ticket_tip = ticket["commit"].as_str().unwrap().to_string();
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let candidate_tree = git.commit_tree(&ticket_tip).unwrap();
+
+    // An agent may propose a raw candidate alternative for reading, but a
+    // person cannot turn it into a waiver; the waiver needs the app's review.
+    let agent_decision = call(
+        &mut session,
+        &agent,
+        "work_item.open_decision",
+        json!({
+            "title": "Agent proposal",
+            "resolves": [requirement_id],
+            "alternatives": [{
+                "id": "a1", "title": "Raw candidate", "candidate": ticket_tip,
+                "note": "not a frozen review"
+            }]
+        }),
+    );
+    let agent_decision_id = agent_decision["item"]["id"].as_str().unwrap().to_string();
+    let agent_decision_tip = agent_decision["commit"].as_str().unwrap().to_string();
+    let refused = command::execute(
+        &mut session,
+        &human,
+        "work_item.choose_decision",
+        &json!({
+            "id": agent_decision_id, "seen": agent_decision_tip,
+            "alternative": "a1", "reason": "accept the raw candidate",
+            "waive": {"candidate_tree": candidate_tree, "requirements": [requirement_id]}
+        }),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        refused.to_string().contains("reviewed alternative"),
+        "{refused}"
+    );
+    let inspected = call(
+        &mut session,
+        &signed_out(),
+        "work_item.inspect",
+        json!({"id": agent_decision_id}),
+    );
+    assert!(inspected["typed"]["choice"].is_null(), "{inspected}");
+
+    // A person-proposed raw alternative stays readable and may still be
+    // waived by a person, preserving the historical flow.
+    let person_decision = call(
+        &mut session,
+        &human,
+        "work_item.open_decision",
+        json!({
+            "title": "Person proposal",
+            "resolves": [requirement_id],
+            "alternatives": [{
+                "id": "a1", "title": "Raw candidate", "candidate": ticket_tip,
+                "note": "a person named this candidate"
+            }]
+        }),
+    );
+    let person_decision_id = person_decision["item"]["id"].as_str().unwrap().to_string();
+    let person_decision_tip = person_decision["commit"].as_str().unwrap().to_string();
+    call(
+        &mut session,
+        &human,
+        "work_item.choose_decision",
+        json!({
+            "id": person_decision_id, "seen": person_decision_tip,
+            "alternative": "a1", "reason": "accept this raw candidate",
+            "waive": {"candidate_tree": candidate_tree, "requirements": [requirement_id]}
+        }),
+    );
+    let inspected = call(
+        &mut session,
+        &signed_out(),
+        "work_item.inspect",
+        json!({"id": person_decision_id}),
+    );
+    assert_eq!(
+        inspected["typed"]["alternatives"][0]["candidate"], ticket_tip,
+        "{inspected}"
+    );
+    assert!(
+        inspected["typed"]["alternatives"][0].get("review").is_none(),
+        "{inspected}"
+    );
+    assert_eq!(
+        inspected["typed"]["choice"]["waiver"]["requirements"],
+        json!([requirement_id]),
+        "{inspected}"
+    );
+
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn inspect_shows_the_typed_members_and_a_malformed_reason() {
     let (path, mut session) = project();
     let created = command::execute(
