@@ -4,7 +4,7 @@
 use intcad_project::work_items::check::CheckError;
 use intcad_project::work_items::panel::DeliverySnapshotError;
 use intcad_project::work_items::{Action, FileName,
-    ActionError, ContributionError, GitError, PageError, RefusalReason, Situation,
+    ActionError, ContributionError, GitError, LockError, PageError, RefusalReason, Situation,
     StoreError, WorkItemsError,
 };
 use std::process::{ExitStatus, Output};
@@ -378,4 +378,33 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
         match error { WorkItemsError::Store(_) | WorkItemsError::Git(_) | WorkItemsError::Lock(_) | WorkItemsError::Format(_) | WorkItemsError::Action(_) | WorkItemsError::Integration(_) => {} }
     }
     for error in &work_items_all { work_items_exhaustive(error); }
+}
+
+#[test]
+fn read_failures_never_offer_a_record_or_recovery_action() {
+    let read = Action::from_code("retry_read").expect("the page has a read-only retry action");
+    for situation in [Situation::Busy, Situation::Slow, Situation::Unknown] {
+        let error = PageError::new(situation, "the history read timed out");
+        assert_eq!(error.action(), read, "{} is a read situation, not a record to retry", situation.code());
+    }
+    let snapshot = DeliverySnapshotError::from(GitError::Failed {
+        command: "log".into(),
+        status: Some(128),
+        stderr: "fatal: timeout".into(),
+    });
+    let DeliverySnapshotError::Incomplete { error } = snapshot else {
+        panic!("a failed snapshot read is incomplete");
+    };
+    assert_eq!(error.action(), read, "a failed snapshot read must not offer write recovery");
+    assert_ne!(error.situation(), Situation::Incomplete, "a failed read did not write anything");
+}
+
+#[test]
+fn a_lock_before_the_record_is_not_a_partial_write() {
+    let error = PageError::of_record(&ActionError::Lock(LockError::Io {
+        path: "/tmp/x/.git/intcad-work-items/writer".into(),
+        message: "the lock could not be created".into(),
+    }));
+    assert_eq!(error.situation(), Situation::NotRecorded, "nothing was written before the lock");
+    assert_ne!(error.action(), Action::Recover, "there is nothing to recover");
 }

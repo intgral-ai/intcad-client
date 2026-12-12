@@ -710,6 +710,94 @@ fn record_third_result_editor_save_never_records() {
 }
 
 #[test]
+fn a_retry_without_the_matching_failed_save_never_records() {
+    let mut host = Host::new("unmatched-retry");
+    let base = host.count();
+    let head = host.head();
+    let branch = host.git_text(&["symbolic-ref", "--short", "HEAD"]);
+    // An unrecorded edit to the open design, with no save or record failure to retry.
+    let mut changed = host.app.session.scratch();
+    changed.execute("solid.sphere", &json!({"diameter": 5})).unwrap();
+    std::fs::write(&host.design, solidcraft_engine::io::write_design(&changed.doc)).unwrap();
+    let context = host.context();
+    let error = host.send(json!({"type":"ticket_work_items_record_retry","context":context})).unwrap_err();
+    host.wait_record();
+    assert!(error.contains("failed save") || error.contains("retry") || error.contains("changed"), "{error}");
+    assert_eq!(host.count(), base, "a page retry without a failed save records nothing");
+    assert_eq!(host.head(), head, "the branch did not move");
+    assert_eq!(host.git_text(&["symbolic-ref", "--short", "HEAD"]), branch, "the checkout did not change");
+    assert_eq!(host.app.session.path.as_deref(), Some(host.design.to_string_lossy().as_ref()), "the open design did not change");
+    assert!(!ui::save_job::record_busy(&host.app));
+    // The read retry a read-only notice now uses is a real read and never a write.
+    host.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
+    host.wait_record();
+    assert_eq!(host.count(), base, "a read retry records nothing");
+    assert_eq!(host.head(), head);
+}
+
+#[test]
+fn a_record_retry_records_only_the_matching_save_and_open_design() {
+    let mut host = Host::new("matching-retry");
+    let base = host.count();
+    let notes = host.root.join("notes.txt");
+    let baseline_notes = std::fs::read(&notes).unwrap();
+    std::fs::write(&notes, b"unrelated change\n").unwrap();
+    host.change_design();
+    host.save("file.save", json!({}));
+    let state = host.state();
+    assert_eq!(state["workItemsRecord"]["status"], "notRecorded", "{state}");
+    assert_eq!(state["workItemsRecord"]["retryable"], true, "{state}");
+    assert_eq!(host.count(), base, "nothing was recorded while another tracked file was modified");
+
+    // The failure belongs to Box.sc. Opening another design must not retry it there.
+    let other = host.root.join("Other.sc");
+    std::fs::write(&other, std::fs::read(&host.design).unwrap()).unwrap();
+    host.app.session.path = Some(other.to_string_lossy().into_owned());
+    host.app.session.mark_saved();
+    let context = host.context();
+    let error = host.send(json!({"type":"ticket_work_items_record_retry","context":context})).unwrap_err();
+    host.wait_record();
+    assert!(error.contains("changed") || error.contains("open design") || error.contains("belongs"), "{error}");
+    assert_eq!(host.count(), base, "a stale design does not record another file");
+
+    host.app.session.path = Some(host.design.to_string_lossy().into_owned());
+    host.app.session.mark_saved();
+    std::fs::write(&notes, baseline_notes).unwrap();
+    host.send(json!({"type":"ticket_work_items_record_retry","context":context})).unwrap();
+    host.wait_record();
+    assert_eq!(host.count(), base + 1, "the matching failed save is recorded");
+    assert_eq!(host.commit_paths("HEAD"), vec![host.relative()]);
+}
+
+#[test]
+fn a_nonretryable_record_failure_is_not_offered_as_a_retry() {
+    let mut host = Host::with_identity("nonretryable-retry", false, true);
+    let base = host.count();
+    host.change_design();
+    host.save("file.save", json!({}));
+    let state = host.state();
+    assert_eq!(state["workItemsRecord"]["status"], "notRecorded", "{state}");
+    assert_eq!(state["workItemsRecord"]["retryable"], false, "{state}");
+    assert_eq!(state["workItemsRecord"]["identity"], true, "{state}");
+    let context = host.context();
+    let error = host.send(json!({"type":"ticket_work_items_record_retry","context":context})).unwrap_err();
+    host.wait_record();
+    assert!(error.contains("identity") || error.contains("retry") || error.contains("cannot"), "{error}");
+    assert_eq!(host.count(), base, "a nonretryable failure does not start a second record");
+    assert!(!ui::save_job::record_busy(&host.app));
+}
+
+#[test]
+fn a_read_refresh_without_a_work_items_snapshot_is_a_real_read() {
+    let mut app = ui::SolveApp::new(Session::default(), Default::default());
+    let ctx = egui::Context::default();
+    ui::tickets::receive(&mut app, &ctx, r#"{"type":"ticket_work_items_refresh","context":"1"}"#)
+        .expect("a read refresh in a view without a Work Items snapshot is answered");
+    let state: Value = serde_json::from_str(&ui::tickets::page_state(&mut app)).unwrap();
+    assert!(state.get("workItems").is_none(), "the view still has no Work Items snapshot: {state}");
+}
+
+#[test]
 fn record_page_ipc_requires_a_signed_in_host_and_record_now_records() {
     let mut signed_out = Host::signed_out("ipc-out");
     let mut changed = signed_out.app.session.scratch();
