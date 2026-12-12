@@ -133,6 +133,7 @@ impl Baseline {
         self.error = None;
         self.git_missing = false;
         self.needs_identity = false;
+        self.preview_details_open = false;
         match WorkItems::plan_init(&self.root) {
             Ok(plan) => {
                 // Offer the identity form whenever Git has no author, even when the repository
@@ -147,7 +148,6 @@ impl Baseline {
                 // A failed preview is a read that wrote nothing; its typed situation never claims
                 // recovery, and the original text waits behind Technical details.
                 self.error = Some(PageError::of_store_read(&error));
-                self.preview_details_open = false;
             }
         }
     }
@@ -615,12 +615,14 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
 /// The preview body: what would be created, the exact files and exclusions, and the identity
 /// fields when Git has none.
 fn draw(baseline: &mut Baseline, ui: &mut egui::Ui, step: &DialogStep) -> Option<ReadAction> {
-    let intro = if baseline.identity_mode {
-        crate::i18n::tr("ui.work_items_baseline_identity_intro")
-    } else {
-        crate::i18n::tr("ui.work_items_baseline_intro")
-    };
-    ui_kit::text(ui, intro, ui_kit::Text::Note("baseline_intro"));
+    if step.next.is_none() {
+        let intro = if baseline.identity_mode {
+            tr("ui.work_items_baseline_identity_intro")
+        } else {
+            tr("ui.work_items_baseline_intro")
+        };
+        ui_kit::text(ui, intro, ui_kit::Text::Note("baseline_intro"));
+    }
     if let Some((key, summary)) = &step.summary {
         let response = ui_kit::text(ui, summary, ui_kit::Text::Report(key, baseline.applied.is_none()));
         if baseline.scroll_to_confirm_error {
@@ -631,10 +633,10 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui, step: &DialogStep) -> Option
     if let Some((key, sentence)) = &step.next {
         failure_note(ui, sentence, key);
     }
-    let read = step.read.filter(|read| {
+    let read = step.read.and_then(|read| {
         let button = ui_kit::button(ui, read.label(), ui_kit::Button::Normal);
         crate::scenario::publish_handle(read.handle(), button.rect.center());
-        button.clicked()
+        button.clicked().then_some(read)
     });
     if let Some(error) = &baseline.confirm_error {
         let raw = match &baseline.error {
