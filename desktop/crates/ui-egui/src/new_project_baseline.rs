@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use intcad_project::work_items::{PageError, RefusalReason, WorkItems, store::InitPlan};
+use intcad_project::work_items::{PageError, WorkItems, store::InitPlan};
 
 use crate::{SolveApp, ui_kit};
 
@@ -18,8 +18,6 @@ pub enum ConfirmState {
     /// No failed attempt is waiting to be checked.
     #[default]
     None,
-    /// The attempt was refused before any write; the preview is still current.
-    BeforeWrite,
     /// A write may have happened or been partly done; the preview may be stale.
     MayHaveWritten,
     /// The write is known to have landed, but its branch or commit could not be read back.
@@ -83,6 +81,9 @@ pub struct Baseline {
     /// A check found the write landed; the page's setup failure must be cleared through
     /// `work_items_setup_changed(app, None)` once this frame is laid out.
     pub setup_success_pending: bool,
+    /// A check found a saved identity; the page's identity refusal and record state must be
+    /// notified through the same hand-off a direct identity save uses.
+    pub identity_saved_pending: bool,
     /// A confirm just failed: scroll its error into view once the body is laid out.
     pub scroll_to_confirm_error: bool,
     /// This form was opened as "Set Git name and email" and may never create a repository or
@@ -108,6 +109,7 @@ impl Baseline {
             confirm_state: ConfirmState::None,
             check_outcome: CheckOutcome::NotRun,
             setup_success_pending: false,
+            identity_saved_pending: false,
             scroll_to_confirm_error: false,
             identity_mode: false,
         };
@@ -209,7 +211,6 @@ impl Baseline {
                 "the last attempt may have written; check again before another write",
             ));
         }
-        self.confirm_state = ConfirmState::BeforeWrite;
         self.check_outcome = CheckOutcome::NotRun;
         let Some(plan) = self.plan.clone() else {
             return Err(self.error.clone().unwrap_or_else(|| {
@@ -328,6 +329,7 @@ impl Baseline {
             } else {
                 self.check_outcome = CheckOutcome::Found;
                 self.applied = Some(Applied { branch: String::new(), commit: String::new(), identity_saved: true });
+                self.identity_saved_pending = true;
             }
             self.setup_success_pending = true;
             return;
@@ -414,6 +416,12 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
         baseline.setup_success_pending = false;
         crate::tickets::work_items_setup_changed(app, None);
     }
+    if baseline.identity_saved_pending {
+        baseline.identity_saved_pending = false;
+        crate::tickets::work_items_identity_saved(app, &baseline.root);
+        crate::save_job::after_identity(app);
+        crate::tickets::work_items_record_changed(app);
+    }
     if closed || action == ui_kit::Action::Cancel {
         return;
     }
@@ -467,7 +475,7 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui, action_label: &str, cancel_l
     };
     ui_kit::text(ui, intro, ui_kit::Text::Note("baseline_intro"));
     draw_preview_failure(baseline, ui, cancel_label);
-    draw_confirm_failure(baseline, ui, action_label, cancel_label);
+    draw_confirm_failure(baseline, ui, action_label);
     if baseline.identity_mode
         && baseline.plan.as_ref().is_some_and(|plan| plan.create_repository)
     {
@@ -475,8 +483,14 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui, action_label: &str, cancel_l
         ui_kit::text(ui, note, ui_kit::Text::Report("identity_needs_history", true));
     }
     if baseline.branch_required() {
-        let note = crate::i18n::tr("ui.work_items_baseline_checkout_branch");
-        ui_kit::text(ui, note, ui_kit::Text::Report("baseline_checkout_branch", true));
+        let check = crate::i18n::tr("ui.work_items_baseline_check_again");
+        let note = crate::i18n::format("ui.work_items_baseline_checkout_branch", &[("check", check)]);
+        failure_note(ui, &note, "baseline_checkout_branch_next");
+        let reread = ui_kit::button(ui, check, ui_kit::Button::Normal);
+        crate::scenario::publish_handle("dialog:refresh_preview", reread.rect.center());
+        if reread.clicked() {
+            baseline.reload();
+        }
     }
     // The identity fields come before the plan's file list: they are what Confirm needs, and a
     // window at 1024x720 must show them without scrolling past every baseline file.
@@ -490,6 +504,16 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui, action_label: &str, cancel_l
         ui_kit::row(ui, email_label, |ui| {
             let _ = ui_kit::text_field(ui, &mut baseline.email, "");
         });
+        // Once something is typed but the pair is not valid, the fields and the primary action
+        // are the next step. The sentence takes both field labels and the action label from the
+        // same place their controls take them.
+        if (!baseline.name.is_empty() || !baseline.email.is_empty()) && !baseline.identity_valid() {
+            let note = crate::i18n::format(
+                "ui.work_items_baseline_identity_fields_next",
+                &[("name", name_label), ("email", email_label), ("action", action_label)],
+            );
+            failure_note(ui, &note, "baseline_identity_fields_next");
+        }
     }
     if !baseline.identity_mode
         && let Some(plan) = &baseline.plan
@@ -566,7 +590,14 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui, action_label: &str, cancel_l
 /// A confirmation failure owns the next step, so this only shows the preview summary then.
 fn draw_preview_failure(baseline: &mut Baseline, ui: &mut egui::Ui, cancel_label: &str) {
     let Some(error) = baseline.error.clone() else { return };
-    let (summary, _) = error.localized(language_is_zh());
+    let (typed_summary, _) = error.localized(language_is_zh());
+    // A missing Git executable is a known cause: do not show the generic read-failure summary
+    // that `of_store_read` gives this store error.
+    let summary = if baseline.git_missing {
+        crate::i18n::tr("ui.work_items_baseline_git_missing_summary").to_owned()
+    } else {
+        typed_summary
+    };
     ui_kit::text(ui, &summary, ui_kit::Text::Report("baseline_error", true));
     if baseline.confirm_error.is_some() {
         // One next-step sentence at a time: the confirmation failure below owns it.
@@ -586,11 +617,18 @@ fn draw_preview_failure(baseline: &mut Baseline, ui: &mut egui::Ui, cancel_label
 /// The confirmation failure: what is known and what to do next. Every next step is formatted
 /// with the labels of the controls this state actually shows: Check again, the primary action,
 /// or the cancel action. The original text stays folded.
-fn draw_confirm_failure(baseline: &mut Baseline, ui: &mut egui::Ui, action_label: &str, cancel_label: &str) {
+fn draw_confirm_failure(baseline: &mut Baseline, ui: &mut egui::Ui, action_label: &str) {
     let check_label = crate::i18n::tr("ui.work_items_baseline_check_again");
     if let Some(error) = baseline.confirm_error.clone() {
+        // `show` calls `confirm()` only when `ready()` is true, so a stored confirmation error
+        // can only be a write-uncertain attempt. Pre-write refusals never reach this function.
+        let state = match baseline.confirm_state {
+            ConfirmState::MayHaveWritten => ConfirmState::MayHaveWritten,
+            ConfirmState::AppliedUnread => ConfirmState::AppliedUnread,
+            ConfirmState::None => return,
+        };
         let (typed_summary, _) = error.localized(language_is_zh());
-        let summary = match baseline.confirm_state {
+        let summary = match state {
             ConfirmState::AppliedUnread => crate::i18n::tr("ui.work_items_baseline_applied_unread_summary").to_owned(),
             _ => typed_summary,
         };
@@ -603,32 +641,26 @@ fn draw_confirm_failure(baseline: &mut Baseline, ui: &mut egui::Ui, action_label
             baseline.scroll_to_confirm_error = false;
         }
         let next = if baseline.check_outcome == CheckOutcome::Unreadable {
-            crate::i18n::format("ui.work_items_baseline_still_unreadable", &[("check", check_label)])
+            if baseline.git_missing {
+                crate::i18n::format("ui.work_items_baseline_still_unreadable_git", &[("check", check_label)])
+            } else {
+                crate::i18n::format("ui.work_items_baseline_still_unreadable", &[("check", check_label)])
+            }
         } else {
-            match baseline.confirm_state {
+            match state {
                 ConfirmState::AppliedUnread => {
                     crate::i18n::format("ui.work_items_baseline_applied_unread_next", &[("check", check_label)])
                 }
-                ConfirmState::MayHaveWritten => {
-                    crate::i18n::format("ui.work_items_baseline_maybe_written_next", &[("check", check_label)])
-                }
-                ConfirmState::BeforeWrite | ConfirmState::None
-                    if error.refusal() == Some(RefusalReason::InvalidInput) =>
-                {
-                    crate::i18n::format("ui.work_items_baseline_invalid_identity_next", &[("action", action_label)])
-                }
-                _ => crate::i18n::format("ui.work_items_baseline_before_write_next", &[("cancel", cancel_label)]),
+                _ => crate::i18n::format("ui.work_items_baseline_maybe_written_next", &[("check", check_label)]),
             }
         };
         failure_note(ui, &next, "baseline_confirm_error_next");
-        if matches!(baseline.confirm_state, ConfirmState::MayHaveWritten | ConfirmState::AppliedUnread) {
-            // A write may have happened. This reads the project again and moves to a distinct
-            // outcome when it can; it never writes.
-            let retry = ui_kit::button(ui, check_label, ui_kit::Button::Normal);
-            crate::scenario::publish_handle("dialog:check_again", retry.rect.center());
-            if retry.clicked() {
-                baseline.check_again();
-            }
+        // A write may have happened. This reads the project again and moves to a distinct
+        // outcome when it can; it never writes.
+        let retry = ui_kit::button(ui, check_label, ui_kit::Button::Normal);
+        crate::scenario::publish_handle("dialog:check_again", retry.rect.center());
+        if retry.clicked() {
+            baseline.check_again();
         }
         draw_details(ui, &error, "baseline_confirm_error", &mut baseline.confirm_details_open);
     } else if !action_label.is_empty() {
