@@ -2349,6 +2349,24 @@ mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
 
+    #[test]
+    fn acquiring_the_writer_lock_drops_cached_repository_facts() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        assert!(git.unsafe_configuration().unwrap().is_empty());
+        // Bypass Git::text, which invalidates its own config cache, to model a fact changed by
+        // something other than this handle.
+        let status = std::process::Command::new("git")
+            .current_dir(&root)
+            .args(["config", "filter.fixture.smudge", "cat"])
+            .status().unwrap();
+        assert!(status.success());
+        let _lock = crate::work_items::Lock::acquire(&git).unwrap();
+        assert!(git.unsafe_configuration().unwrap().iter().any(|entry| entry.contains("filter.fixture.smudge")),
+            "the writer lock must start with fresh repository facts");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     #[ignore = "launched by git_open_refuses_a_git_older_than_2_26"]

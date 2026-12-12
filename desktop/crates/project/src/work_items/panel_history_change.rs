@@ -909,6 +909,66 @@ fn publish_with_ack(
 mod tests {
     use super::*;
 
+    fn publication_child_revision(root: &std::path::Path) -> (String, String, String) {
+        let git = Git::open(root).unwrap();
+        std::fs::write(root.join("model.txt"), b"old\n").unwrap();
+        git.text(&["add", "model.txt"]).unwrap();
+        git.text(&["commit", "-qm", "old model"]).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let tree = git.tree_from(Some(&base), &[("model.txt".into(), Some(b"new\n".to_vec()))]).unwrap();
+        let incoming = git.commit_object(&tree, &[base.clone()], "incoming\n").unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "work_items::action::tests::interrupt_publication_child"])
+            .env("INTCAD_TEST_ACTION_ROOT", root)
+            .env("INTCAD_TEST_ACTION_STOP", "publication-ref")
+            .env("INTCAD_TEST_PUBLICATION_REVISION", &incoming)
+            .status().unwrap();
+        assert_eq!(status.code(), Some(77), "the publication was not interrupted after its ref moved");
+        (base, incoming, "model.txt".into())
+    }
+
+    #[test]
+    fn a_publication_with_a_left_journal_recovers_before_reporting_recorded() {
+        let root = super::super::test_support::scratch_repo();
+        let (_base, incoming, path) = publication_child_revision(&root);
+        let git = Git::open(&root).unwrap();
+        let old = git.resolve("HEAD^").unwrap_or_else(|_| git.resolve("HEAD").unwrap());
+        // The journal names the old and new commits; recover must retire it.
+        let journal_dir = git.private_read_path("journal");
+        let journal_path = std::fs::read_dir(&journal_dir).unwrap().next().unwrap().unwrap().path();
+        let journal: serde_json::Value = serde_json::from_slice(&std::fs::read(&journal_path).unwrap()).unwrap();
+        let old = journal["publication"]["old"].as_str().unwrap().to_owned();
+        let new = journal["publication"]["new"].as_str().unwrap().to_owned();
+        assert_eq!(git.resolve("HEAD").unwrap(), new);
+        let completion = finish_checked_out_publication(&git, "refs/heads/main", &old, &new).unwrap();
+        assert!(matches!(completion, PublicationCompletion::Complete { .. }), "{completion:?}");
+        assert!(!journal_path.exists(), "the recovered journal was left in place");
+        assert_eq!(std::fs::read(root.join(&path)).unwrap(), b"new\n");
+    }
+
+    #[test]
+    fn a_publication_with_a_mismatched_checkout_needs_recovery_and_recovery_fixes_it() {
+        let root = super::super::test_support::scratch_repo();
+        let (_base, incoming, path) = publication_child_revision(&root);
+        let git = Git::open(&root).unwrap();
+        let journal_dir = git.private_read_path("journal");
+        let journal_path = std::fs::read_dir(&journal_dir).unwrap().next().unwrap().unwrap().path();
+        let journal: serde_json::Value = serde_json::from_slice(&std::fs::read(&journal_path).unwrap()).unwrap();
+        let old = journal["publication"]["old"].as_str().unwrap().to_owned();
+        let new = journal["publication"]["new"].as_str().unwrap().to_owned();
+        std::fs::write(root.join(&path), b"mismatch\n").unwrap();
+        assert!(matches!(
+            finish_checked_out_publication(&git, "refs/heads/main", &old, &new).unwrap(),
+            PublicationCompletion::NeedsRecovery
+        ));
+        std::fs::write(root.join(&path), b"new\n").unwrap();
+        assert!(matches!(
+            finish_checked_out_publication(&git, "refs/heads/main", &old, &new).unwrap(),
+            PublicationCompletion::Complete { .. }
+        ));
+        let _ = incoming;
+    }
+
     #[test]
     fn panel_delivery_change_lost_ack_is_recorded_after_a_fresh_ref_check() {
         let root = super::super::test_support::scratch_repo();
@@ -1001,17 +1061,8 @@ mod tests {
             "undo prepare must finish at 200 ms per Git spawn");
         let timeout_review = preview(&git, &request).unwrap();
         super::super::git::set_test_spawn_cost(Duration::from_secs(2));
-        match prepare(&git, timeout_review, None) {
-            Err(DeliveryChangeOutcome::Limited) => {}
-            Err(DeliveryChangeOutcome::Refused { error, .. })
-                if error.details.contains("reading the project history took too long") => {}
-            other => panic!("a budget that cannot finish must say so: {}", match other {
-                Ok(_) => "ok".into(),
-                Err(DeliveryChangeOutcome::Stale) => "stale".into(),
-                Err(DeliveryChangeOutcome::Refused { error, .. }) => error.details,
-                Err(_) => "other".into(),
-            }),
-        }
+        assert!(matches!(prepare(&git, timeout_review, None), Err(DeliveryChangeOutcome::Limited)),
+            "an exhausted budget must be the typed slow outcome");
         super::super::git::set_test_spawn_cost(Duration::ZERO);
         super::super::git::reset_test_spawn_count();
         let outcome = publish(&git, prepared);

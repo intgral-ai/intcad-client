@@ -970,6 +970,15 @@ fn a_pending_edit_blocks_updates_and_prompts_before_the_reload() {
 }
 
 #[test]
+fn a_chat_context_dialog_is_not_an_edit_of_the_active_design() {
+    let mut host = Host::new("chat-dialog");
+    let root = host.root.clone();
+    host.app.dialog = Some(ui::dialogs::Dialog::chat_context(&[]));
+    assert!(ui::tickets::test_session_update_blocker(&host.app, &root, "refs/heads/main").is_none(),
+        "a picker that only selects chat context cannot change the design");
+}
+
+#[test]
 fn a_confirmed_delivery_rechecks_the_live_edit() {
     let mut host = Host::new("confirm-edit");
     let root = host.root.clone();

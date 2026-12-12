@@ -1045,6 +1045,55 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn goal_review_finishes_on_a_twelve_item_project_at_two_hundred_ms_per_spawn() {
+        let root = super::super::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let head = git.resolve("HEAD").unwrap();
+        let mut engine = solidcraft_engine::Session::default();
+        engine.execute("solid.box", &json!({"length":2,"width":2,"height":2})).unwrap();
+        let mut requirement = Item::new("volume".into(), "requirement", "Volume limit".into());
+        requirement.extra.insert("volume_limit".into(), json!({"path":"Bracket.sc","max_mm3":25}));
+        let mut goal = Item::new("goal".into(), "goal", "Close bracket work".into());
+        goal.links.push(super::super::Link {
+            rel: "requires".into(), id: "volume".into(), extra: Default::default(),
+        });
+        let mut changes: Vec<(String, Option<Vec<u8>>)> = vec![
+            ("Bracket.sc".into(), Some(solidcraft_io::write_design(&engine.doc))),
+            (Item::path("goal"), Some(format::item_bytes(&goal).unwrap())),
+            (Item::path("volume"), Some(format::item_bytes(&requirement).unwrap())),
+        ];
+        for index in 0..10 {
+            let peer = Item::new(format!("peer{index}"), "ticket", format!("Peer {index}"));
+            changes.push((Item::path(&peer.id), Some(format::item_bytes(&peer).unwrap())));
+        }
+        let mut tip = git.commit_object(&git.tree_from(Some(&head), &changes).unwrap(), &[head], "twelve items").unwrap();
+        for index in 0..10 {
+            let path = Item::event_path("goal", &format!("event{index}"));
+            for round in 0..2 {
+                let event = Event::new("comment", "alice".into(), Some(format!("round {round}")));
+                let bytes = format::event_bytes(&event).unwrap();
+                let tree = git.tree_from(Some(&tip), &[(path.clone(), Some(bytes))]).unwrap();
+                tip = git.commit_object(&tree, &[tip], "event").unwrap();
+            }
+        }
+        git.text(&["update-ref", "refs/heads/task/goal", &tip]).unwrap();
+        let request = Request {
+            id: "review".into(), context: "ctx".into(), item: "goal".into(),
+            tip, actor: "alice".into(),
+        };
+        super::super::git::set_test_spawn_cost(Duration::from_millis(200));
+        super::super::git::reset_test_spawn_count();
+        let result = review(&git.bounded_history(false), &request);
+        let commands = super::super::git::test_spawn_count();
+        super::super::git::set_test_spawn_cost(Duration::ZERO);
+        eprintln!("twelve-item goal review spawns: {commands}");
+        assert!(result.is_ok(), "at 200 ms per spawn: {:?}", result.err());
+        assert!(commands * 200 < 60_000, "the review exceeded its 60 s budget: {commands} commands");
+        assert!(commands <= 250, "the review's spawn count grew beyond 250: {commands}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn goal_review_budget_covers_windows_command_startup_and_reports_history() {
         let root = super::super::test_support::scratch_repo();
         let git = Git::open(&root).unwrap();
