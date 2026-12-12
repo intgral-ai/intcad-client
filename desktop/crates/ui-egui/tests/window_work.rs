@@ -9,12 +9,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use intcad_entitlement::Refusal;
+use intcad_project::work_items::contribution::ContributionStarted;
 use serde_json::json;
 use solidcraft_engine::Session;
 use solidcraft_ui_egui::{
     self as ui,
     account::{AccountPort, AccountView, DeleteAccountGuide, DeviceCode, OwnModelView},
-    work_items_session::{self as window_work, ActiveCopy, BindError},
+    work_items_session::{self as window_work, BindError},
 };
 
 struct Port(Arc<Mutex<AccountView>>);
@@ -138,6 +139,16 @@ impl Drop for Worktree {
     }
 }
 
+
+fn contribution_started(copy: &Worktree) -> ContributionStarted {
+    ContributionStarted {
+        reference: format!("refs/heads/{}", copy.branch),
+        start_commit: git_in(&copy.directory, &["rev-parse", "HEAD"]),
+        directory: copy.directory.clone(),
+        design: copy.directory.join("Box.sc"),
+    }
+}
+
 fn linked_copy(window: &Window, label: &str) -> Worktree {
     let directory = window.root.parent().unwrap().join(format!(
         "intcad-window-work-it-copy-{label}-{}-{}",
@@ -176,7 +187,7 @@ fn window_work_one_session_and_its_lease() {
 
     let next = bind(&mut window, "g02");
     assert_eq!(next.session(), 2);
-    assert_eq!(window_work::admit(&mut window.app, &binding).unwrap_err(), BindError::UnknownSession);
+    assert_eq!(window_work::admit(&mut window.app, &binding).unwrap_err(), BindError::StaleBinding);
     assert!(window_work::admit(&mut window.app, &next).is_ok());
 }
 
@@ -216,8 +227,7 @@ fn window_work_rebinds_a_linked_contribution_copy() {
     let binding = bind(&mut window, "g01");
     let lease = window_work::admit(&mut window.app, &binding).unwrap();
     let copy = linked_copy(&window, "linked");
-    let new_copy = ActiveCopy::confirmed(copy.directory.clone(), Some(copy.branch.clone()));
-    let rebound = window_work::rebind_to_copy(&mut window.app, &binding, new_copy).unwrap();
+    let rebound = window_work::rebind_to_copy(&mut window.app, &binding, &contribution_started(&copy)).unwrap();
     assert_eq!(rebound.goal(), binding.goal());
     assert_eq!(rebound.session(), binding.session());
     assert_eq!(rebound.project(), binding.project(), "rebind changes only the copy");
@@ -235,9 +245,8 @@ fn window_work_rebind_refuses_an_unrelated_project() {
     let _binding = bind(&mut window, "g01");
     let other = Window::new("unrelated-other");
     let copy = linked_copy(&other, "unrelated");
-    let new_copy = ActiveCopy::confirmed(copy.directory.clone(), Some(copy.branch.clone()));
     assert_eq!(
-        window_work::rebind_to_copy(&mut window.app, &_binding, new_copy).unwrap_err(),
+        window_work::rebind_to_copy(&mut window.app, &_binding, &contribution_started(&copy)).unwrap_err(),
         BindError::InvalidCopy,
         "a checkout from another project may not replace this session's project"
     );
@@ -248,9 +257,10 @@ fn window_work_rebind_refuses_a_branch_mismatch() {
     let mut window = Window::new("branch-mismatch");
     let binding = bind(&mut window, "g01");
     let copy = linked_copy(&window, "branch-mismatch");
-    let new_copy = ActiveCopy::confirmed(copy.directory.clone(), Some("refs/heads/work/g01/not-the-head".into()));
+    let mut started = contribution_started(&copy);
+    started.reference = "refs/heads/work/g01/not-the-head".into();
     assert_eq!(
-        window_work::rebind_to_copy(&mut window.app, &binding, new_copy).unwrap_err(),
+        window_work::rebind_to_copy(&mut window.app, &binding, &started).unwrap_err(),
         BindError::InvalidCopy,
         "the supplied branch must be the copy's actual HEAD"
     );
@@ -260,9 +270,14 @@ fn window_work_rebind_refuses_a_branch_mismatch() {
 fn window_work_rebind_refuses_an_ordinary_checkout() {
     let mut window = Window::new("ordinary");
     let binding = bind(&mut window, "g01");
-    let new_copy = ActiveCopy::confirmed(window.root.clone(), Some("main".into()));
+    let started = ContributionStarted {
+        reference: "refs/heads/main".into(),
+        start_commit: window.git(&["rev-parse", "HEAD"]),
+        directory: window.root.clone(),
+        design: window.design.clone(),
+    };
     assert_eq!(
-        window_work::rebind_to_copy(&mut window.app, &binding, new_copy).unwrap_err(),
+        window_work::rebind_to_copy(&mut window.app, &binding, &started).unwrap_err(),
         BindError::InvalidCopy,
         "an ordinary checkout is not a linked contribution copy"
     );
@@ -275,9 +290,8 @@ fn window_work_rebind_refuses_a_stale_account_change() {
     window.sign_in(Some("bob"));
     window.sign_in(Some("alice"));
     let copy = linked_copy(&window, "stale-account");
-    let new_copy = ActiveCopy::confirmed(copy.directory.clone(), Some(copy.branch.clone()));
     assert_eq!(
-        window_work::rebind_to_copy(&mut window.app, &binding, new_copy).unwrap_err(),
+        window_work::rebind_to_copy(&mut window.app, &binding, &contribution_started(&copy)).unwrap_err(),
         BindError::ContextChanged,
         "a change and return is not a live unchanged context"
     );
@@ -288,11 +302,10 @@ fn window_work_old_binding_cannot_end_after_rebind() {
     let mut window = Window::new("old-end");
     let binding = bind(&mut window, "g01");
     let copy = linked_copy(&window, "old-end");
-    let new_copy = ActiveCopy::confirmed(copy.directory.clone(), Some(copy.branch.clone()));
-    let rebound = window_work::rebind_to_copy(&mut window.app, &binding, new_copy).unwrap();
+    let rebound = window_work::rebind_to_copy(&mut window.app, &binding, &contribution_started(&copy)).unwrap();
     assert_eq!(
         window_work::end(&mut window.app, &binding).unwrap_err(),
-        BindError::UnknownSession,
+        BindError::StaleBinding,
         "an old binding cannot end the rebound session"
     );
     window_work::end(&mut window.app, &rebound).unwrap();
@@ -319,10 +332,10 @@ fn window_work_cached_context_cannot_admit_an_old_binding() {
     let binding = bind(&mut window, "g01");
     let stale = window_work::context(&mut window.app);
     let copy = linked_copy(&window, "cached");
-    let new_copy = ActiveCopy::confirmed(copy.directory.clone(), Some(copy.branch.clone()));
-    let _rebound = window_work::rebind_to_copy(&mut window.app, &binding, new_copy).unwrap();
-    assert!(
-        window_work::admit_with(&window.app, &binding, &stale).is_err(),
+    let _rebound = window_work::rebind_to_copy(&mut window.app, &binding, &contribution_started(&copy)).unwrap();
+    assert_eq!(
+        window_work::admit_with(&window.app, &binding, &stale).unwrap_err(),
+        BindError::StaleBinding,
         "a cached old context must not re-admit the old binding after a rebind"
     );
 }
