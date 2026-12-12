@@ -2,7 +2,7 @@
   "en": {
     "ui.work_items_baseline_title": "Version history",
     "ui.work_items_baseline_intro": "Review what version history will create in this project. Nothing is written until you confirm.",
-    "ui.work_items_baseline_install": "Git is not installed. Install Git, then reopen this step to create version history.",
+    "ui.work_items_baseline_install": "Git is not installed. Install Git, then choose Close and reopen this step to create version history.",
     "ui.work_items_baseline_repository": "Repository",
     "ui.work_items_baseline_repository_create": "Create a new repository at {root}",
     "ui.work_items_baseline_repository_existing": "This project is already a Git repository",
@@ -46,7 +46,7 @@
   "zh": {
     "ui.work_items_baseline_title": "版本历史",
     "ui.work_items_baseline_intro": "请确认要在此项目中创建的版本历史。确认之前不会写入任何内容。",
-    "ui.work_items_baseline_install": "未安装 Git。请先安装 Git，再重新打开此步骤以创建版本历史。",
+    "ui.work_items_baseline_install": "未安装 Git。请先安装 Git，然后选择“关闭”并重新打开此步骤以创建版本历史。",
     "ui.work_items_baseline_repository": "仓库",
     "ui.work_items_baseline_repository_create": "在 {root} 创建新仓库",
     "ui.work_items_baseline_repository_existing": "此项目已经是 Git 仓库",
