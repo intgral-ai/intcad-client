@@ -147,7 +147,7 @@ impl GoalConfirmJob {
     pub fn unavailable(self) -> GoalConfirmCompletion {
         GoalConfirmCompletion {
             request: self.request,
-            prepared: Err(refused("the goal confirmation worker is unavailable")),
+            prepared: Err(refused(super::RefusalReason::Unspecified, "the goal confirmation worker is unavailable")),
         }
     }
 }
@@ -622,8 +622,8 @@ fn blocking_activity(git: &Git, tip: &str, id: &str) -> Result<Option<String>, C
     Ok(prior.then(|| "the goal has a prior closure claim; inspect its history".into()))
 }
 
-pub(super) fn refused(error: impl Into<String>) -> GoalPublication {
-    GoalPublication::Refused { error: super::PageError::refused(error), identity: false }
+pub(super) fn refused(reason: super::RefusalReason, error: impl Into<String>) -> GoalPublication {
+    GoalPublication::Refused { error: super::PageError::refused(reason, error), identity: false }
 }
 
 fn refused_error(error: &CheckError, identity: bool) -> GoalPublication {

@@ -1798,7 +1798,8 @@ fn git_failed(command: impl Into<String>, output: &Output) -> GitError {
     let command = command.into();
     let status = output.status.code();
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    if stderr.contains("index.lock") || stderr.contains("HEAD.lock") {
+    // Git's own lock refusal, not any stderr that merely names a .lock path.
+    if stderr.contains("Unable to create") && stderr.contains(".lock") && stderr.contains("File exists") {
         GitError::Busy { command, status, stderr }
     } else {
         GitError::Failed { command, status, stderr }
@@ -1815,6 +1816,22 @@ fn display_command<S: AsRef<OsStr>>(args: &[S]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_gits_own_lock_refusal_is_busy() {
+        let mut output = std::process::Command::new("git")
+            .args(["rev-parse", "--verify", "refs/heads/definitely-missing"])
+            .output()
+            .expect("git runs");
+        assert!(!output.status.success());
+        output.stderr = b"error: could not read refs/heads/x/index.lock\n".to_vec();
+        assert!(matches!(git_failed("rev-parse", &output), GitError::Failed { .. }),
+            "a mere .lock mention is not Git's lock refusal");
+        output.stderr = b"fatal: Unable to create '/home/x/.git/index.lock': File exists.\n".to_vec();
+        assert!(matches!(git_failed("add", &output), GitError::Busy { .. }),
+            "Git's own lock refusal is busy");
+    }
+
 
     #[test]
     fn worktree_paths_with_newlines_are_read_literally() {

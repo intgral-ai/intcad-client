@@ -501,7 +501,7 @@ export type TicketStringKey =
   | 'workItemsRecoveryWaiting' | 'workItemsRecoveryForce' | 'workItemsRecoveryForceWarning'
   | 'workItemsRecoveryRestore' | 'workItemsRecoveryKeep'
   | 'workItemsRecoveryReplace' | 'workItemsRecoveryDiffer' | 'workItemsRecoveryManualOnly'
-  | 'workItemsLockNotice' | 'workItemsLockRecover' | 'workItemsTechnicalDetails' | 'workItemsTechnicalCopy'
+  | 'workItemsLockNotice' | 'workItemsLockRecover' | 'workItemsTechnicalDetails' | 'workItemsTechnicalCopy' | 'workItemsErrorIncomplete' | 'workItemsErrorIncompleteNext'
   | 'workItemsNew' | 'workItemsEdit' | 'workItemsCreate' | 'workItemsSave' | 'workItemsDescription'
   | 'workItemsKind' | 'workItemsKindGoal' | 'workItemsKindTicket' | 'workItemsKindRequirement' | 'workItemsKindDecision'
   | 'workItemsBase' | 'workItemsEditTarget' | 'workItemsUpdatedPin' | 'workItemsUseUpdated'
@@ -578,7 +578,7 @@ export type WorkItemsThirdEditor = 'running' | 'ready' | 'failed';
  * original technical text behind the disclosure. */
 export interface WorkItemsError {
   situation: 'busy' | 'foreign_changes' | 'git_missing' | 'not_recorded' | 'changed' | 'project_unusable'
-    | 'identity' | 'slow' | 'interrupted' | 'refused' | 'unknown';
+    | 'identity' | 'slow' | 'interrupted' | 'incomplete' | 'refused' | 'unknown';
   summary: string;
   next: string;
   details: string;

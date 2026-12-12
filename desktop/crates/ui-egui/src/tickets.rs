@@ -1764,9 +1764,24 @@ fn localize_page_errors(value: &mut serde_json::Value, language: &str) {
                 && let Some(situation) = intcad_project::work_items::Situation::from_code(code)
             {
                 let zh = language.starts_with("zh");
-                let (summary_en, summary_zh) = situation.summary();
-                map.entry("summary").or_insert_with(|| serde_json::Value::from(if zh { summary_zh } else { summary_en }));
-                let (next_en, next_zh) = situation.next();
+                let refusal = map.get("refusal").and_then(serde_json::Value::as_str)
+                    .and_then(intcad_project::work_items::RefusalReason::from_code);
+                let file = map.get("file").and_then(serde_json::Value::as_str);
+                let (summary_en, summary_zh, next_en, next_zh) = if let Some(reason) = refusal {
+                    let (summary_en, summary_zh) = reason.summary();
+                    let (next_en, next_zh) = reason.next();
+                    (summary_en, summary_zh, next_en, next_zh)
+                } else {
+                    let (summary_en, summary_zh) = situation.summary();
+                    let (next_en, next_zh) = situation.next();
+                    (summary_en, summary_zh, next_en, next_zh)
+                };
+                let summary = if zh { summary_zh } else { summary_en };
+                let summary = summary.replace("{file}", &file.map_or_else(
+                    || if zh { "此文件" } else { "this file" }.to_string(),
+                    |file| format!("\u{2068}{file}\u{2069}"),
+                ));
+                map.entry("summary").or_insert_with(|| serde_json::Value::from(summary));
                 map.insert("next".into(), serde_json::Value::from(if zh { next_zh } else { next_en }));
             }
             for child in map.values_mut() {
@@ -1983,6 +1998,8 @@ const MAX_SENT_LINES: usize = 64;
 /// The most a message from the tickets view may hold.
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+/// The Work Items technical details the page may put on the clipboard in one message.
+const MAX_COPY_CHARS: usize = 64 * 1024;
 
 /// One message from the tickets view's own web view, as JSON. Only the tickets view's requests are
 /// taken here ([`act`]); the Assistant's view has no way to them (its `web::act` refuses them).
@@ -2001,6 +2018,13 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
     let action: serde_json::Value = serde_json::from_str(message).map_err(|error| format!("not JSON: {error}"))?;
     let ask = action.get("ask").and_then(serde_json::Value::as_u64);
     let kind = action.get("type").and_then(serde_json::Value::as_str).ok_or("no type")?;
+    // The Tickets page's Copy control uses the same egui clipboard command as the Assistant.
+    if kind == "copy" {
+        let body = action.get("text").and_then(serde_json::Value::as_str).ok_or("copy: no text")?;
+        let body: String = body.chars().take(MAX_COPY_CHARS).collect();
+        ctx.copy_text(body);
+        return Ok(());
+    }
     let review = goal::Operation::from_wire(kind);
     if review.is_none() && (kind.starts_with("ticket_work_items_goal_") || kind.starts_with("ticket_work_items_delivery_change_")) {
         return Err("unknown Tickets review action".into());
@@ -2100,7 +2124,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                 if failure.is_some() {
                     app.tickets.work_items.comparison_refused(context, failure);
                 } else {
-                    app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned().map(intcad_project::work_items::PageError::refused));
+                    app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned().map(|message| intcad_project::work_items::PageError::refused(intcad_project::work_items::RefusalReason::Unspecified, message)));
                 }
             }
             if !opening && result.is_err() {
@@ -2128,7 +2152,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                 finish_third_editor(app, context, id, kind == "ticket_work_items_third_import")
             };
             if app.tickets.work_items.comparison_matches(context, Some(id)) {
-                app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned().map(intcad_project::work_items::PageError::refused));
+                app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned().map(|message| intcad_project::work_items::PageError::refused(intcad_project::work_items::RefusalReason::Unspecified, message)));
             }
             result
         }
@@ -2142,7 +2166,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             if let Err(error) = &result
                 && app.tickets.work_items.comparison_matches(context, Some(id))
             {
-                app.tickets.work_items.comparison_error(context, Some(intcad_project::work_items::PageError::refused(error.clone())));
+                app.tickets.work_items.comparison_error(context, Some(intcad_project::work_items::PageError::refused(intcad_project::work_items::RefusalReason::Unspecified, error.clone())));
             }
             result
         }
@@ -2202,7 +2226,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                 if failure.is_some() {
                     app.tickets.work_items.comparison_refused(context, failure);
                 } else {
-                    app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned().map(intcad_project::work_items::PageError::refused));
+                    app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned().map(|message| intcad_project::work_items::PageError::refused(intcad_project::work_items::RefusalReason::Unspecified, message)));
                 }
             }
             result
@@ -2816,6 +2840,8 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsSessionEditing", "ui.work_items_session_editing"),
         ("workItemsTechnicalDetails", "ui.work_items_technical_details"),
         ("workItemsTechnicalCopy", "ui.work_items_technical_copy"),
+        ("workItemsErrorIncomplete", "ui.work_items_error_incomplete"),
+        ("workItemsErrorIncompleteNext", "ui.work_items_error_incomplete_next"),
         ("workItemsNew", "ui.work_items_new"),
         ("workItemsEdit", "ui.work_items_edit"),
         ("workItemsCreate", "ui.work_items_create"),

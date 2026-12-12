@@ -29,7 +29,7 @@ pub enum ContributionError {
     /// The task branch moved since the person saw it.
     Stale(String),
     /// The request is not valid for this checkout.
-    Refused(String),
+    Refused { reason: super::RefusalReason, message: String },
 }
 
 impl fmt::Display for ContributionError {
@@ -38,7 +38,8 @@ impl fmt::Display for ContributionError {
             Self::Store(error) => write!(f, "{error}"),
             Self::Git(error) => write!(f, "{error}"),
             Self::Action(error) => write!(f, "{error}"),
-            Self::Stale(message) | Self::Refused(message) => write!(f, "{message}"),
+            Self::Stale(message) => write!(f, "{message}"),
+            Self::Refused { message, .. } => write!(f, "{message}"),
         }
     }
 }
@@ -52,7 +53,7 @@ impl ContributionError {
             Self::Store(error) => error.is_identity(),
             Self::Git(error) => error.is_identity(),
             Self::Action(error) => error.is_identity(),
-            Self::Stale(_) | Self::Refused(_) => false,
+            Self::Stale(_) | Self::Refused { .. } => false,
         }
     }
 }
@@ -78,8 +79,8 @@ impl From<LockError> for ContributionError {
     }
 }
 
-fn refused(message: impl Into<String>) -> ContributionError {
-    ContributionError::Refused(message.into())
+fn refused(reason: super::RefusalReason, message: impl Into<String>) -> ContributionError {
+    ContributionError::Refused { reason, message: message.into() }
 }
 
 fn stale(message: impl Into<String>) -> ContributionError {
@@ -221,12 +222,12 @@ pub fn plan_contribution(
     label: &str,
     directory: Option<&Path>,
 ) -> Result<ContributionPlan, ContributionError> {
-    format::safe_id(item_id).map_err(|error| refused(error.to_string()))?;
+    format::safe_id(item_id).map_err(|error| refused(super::RefusalReason::Unspecified, error.to_string()))?;
     let label = clean_label(label)?;
     let task_ref = WorkItems::task_ref_for(item_id);
     let task_tip = git
         .ref_target(&task_ref)?
-        .ok_or_else(|| refused("the Work Item has no local task branch to contribute to"))?;
+        .ok_or_else(|| refused(super::RefusalReason::ItemUnavailable, "the Work Item has no local task branch to contribute to"))?;
     let store = WorkItems::open(git.root())?;
     let item = store.load_at(item_id, &task_tip)?;
     let _design = primary_design(git, &task_tip)?;
@@ -242,7 +243,7 @@ pub fn plan_contribution(
         reference = format!("refs/heads/work/{item_id}/{uuid}");
     }
     if !free {
-        return Err(refused("could not find a free contribution branch name; try again"));
+        return Err(refused(super::RefusalReason::Unspecified, "could not find a free contribution branch name; try again"));
     }
     let (directory, _) = match directory {
         Some(directory) => validate_directory(git, directory)?,
@@ -278,18 +279,18 @@ fn start_contribution_with(
     plan: &ContributionPlan,
     add_worktree: impl FnOnce(&Git, &Path, &str) -> Result<(), GitError>,
 ) -> Result<ContributionStarted, ContributionError> {
-    format::safe_id(&plan.item).map_err(|error| refused(error.to_string()))?;
+    format::safe_id(&plan.item).map_err(|error| refused(super::RefusalReason::Unspecified, error.to_string()))?;
     let label = clean_label(&plan.label)?;
     let canonical_task = WorkItems::task_ref_for(&plan.item);
     if plan.task_ref != canonical_task {
-        return Err(refused("the plan names a different Work Item task branch"));
+        return Err(refused(super::RefusalReason::CheckoutChanged, "the plan names a different Work Item task branch"));
     }
     let prefix = format!("refs/heads/work/{}/", plan.item);
     if !plan.reference.starts_with(&prefix)
         || plan.reference[prefix.len()..].is_empty()
         || plan.reference[prefix.len()..].contains('/')
     {
-        return Err(refused("the contribution branch name is not one Work Item contribution"));
+        return Err(refused(super::RefusalReason::Unspecified, "the contribution branch name is not one Work Item contribution"));
     }
     git.text(&["check-ref-format", &plan.reference])?;
     // A cheap first look, so an obviously bad folder is refused before taking the writer lock.
@@ -302,7 +303,7 @@ fn start_contribution_with(
     let (directory, existed) = validate_directory(git, &plan.directory)?;
     action::require_no_unfinished_action(git)?;
     if git.is_partial_clone()? {
-        return Err(refused("starting a contribution requires a complete local repository"));
+        return Err(refused(super::RefusalReason::ProjectUnavailable, "starting a contribution requires a complete local repository"));
     }
     let configuration = git.unsafe_configuration()?;
     if !configuration.is_empty() {
@@ -317,7 +318,7 @@ fn start_contribution_with(
                 "the task branch moved since the copy was shown; refresh Tickets before starting a contribution",
             ));
         }
-        None => return Err(refused("the Work Item has no local task branch to contribute to")),
+        None => return Err(refused(super::RefusalReason::ItemUnavailable, "the Work Item has no local task branch to contribute to")),
     }
     let store = WorkItems::open(git.root())?;
     let item = store.load_at(&plan.item, &plan.task_tip)?;
@@ -328,10 +329,10 @@ fn start_contribution_with(
     }
     let design = primary_design(git, &plan.task_tip)?;
     if git.ref_target(&plan.reference)?.is_some() {
-        return Err(refused(format!(
-            "the contribution branch `{}` already exists; plan again",
-            plan.reference
-        )));
+        return Err(refused(
+            super::RefusalReason::AlreadyDone,
+            format!("the contribution branch `{}` already exists; plan again", plan.reference),
+        ));
     }
     let tree = git.commit_tree(&plan.task_tip)?;
     let message = format!(
@@ -357,7 +358,7 @@ fn start_contribution_with(
     let branch = plan
         .reference
         .strip_prefix("refs/heads/")
-        .ok_or_else(|| refused("the contribution branch is not a local branch"))?;
+        .ok_or_else(|| refused(super::RefusalReason::ItemUnavailable, "the contribution branch is not a local branch"))?;
     let design_path = directory.join(&design);
     let checkout_check = || -> Result<(), String> {
         let root = std::fs::symlink_metadata(&directory).map_err(|error| {
@@ -472,7 +473,7 @@ fn rollback_contribution(
 /// One trimmed line of at most 64 characters; no control characters.
 fn clean_label(raw: &str) -> Result<String, ContributionError> {
     super::panel_compare::sanitize_label(raw).ok_or_else(|| {
-        refused("a contribution label must be 1–64 characters with no line breaks, control or bidi format characters")
+        refused(super::RefusalReason::Unspecified, "a contribution label must be 1–64 characters with no line breaks, control or bidi format characters")
     })
 }
 
@@ -501,10 +502,10 @@ fn default_directory(
 ) -> Result<PathBuf, ContributionError> {
     let parent = root
         .parent()
-        .ok_or_else(|| refused("the project folder has no parent for a sibling copy"))?;
+        .ok_or_else(|| refused(super::RefusalReason::Folder, "the project folder has no parent for a sibling copy"))?;
     let project = root
         .file_name()
-        .ok_or_else(|| refused("the project folder has no name for a sibling copy"))?
+        .ok_or_else(|| refused(super::RefusalReason::Folder, "the project folder has no name for a sibling copy"))?
         .to_string_lossy();
     let suffix = label_slug(label).unwrap_or_else(|| short_uuid(uuid));
     let base = format!("{project}-{suffix}");
@@ -515,64 +516,65 @@ fn default_directory(
             return Ok(candidate);
         }
     }
-    Err(refused("could not find a free sibling folder for the contribution"))
+    Err(refused(super::RefusalReason::Folder, "could not find a free sibling folder for the contribution"))
 }
 
 /// Validate one directory and return its canonical path, plus whether it already existed.
 fn validate_directory(git: &Git, directory: &Path) -> Result<(PathBuf, bool), ContributionError> {
     if !directory.is_absolute() {
-        return Err(refused("the contribution folder must be an absolute path"));
+        return Err(refused(super::RefusalReason::Folder, "the contribution folder must be an absolute path"));
     }
     let name = directory
         .file_name()
         .filter(|name| !name.is_empty())
-        .ok_or_else(|| refused("the contribution folder must name a new or empty folder"))?;
+        .ok_or_else(|| refused(super::RefusalReason::Folder, "the contribution folder must name a new or empty folder"))?;
     #[cfg(windows)]
     {
         // A contribution folder is local and never enters the repository, so its name follows
         // the Windows rule only where the folder is made.
         let name = name
             .to_str()
-            .ok_or_else(|| refused("the contribution folder name is not valid Unicode"))?;
+            .ok_or_else(|| refused(super::RefusalReason::Folder, "the contribution folder name is not valid Unicode"))?;
         if let Some(problem) = crate::path::component_problem(name) {
-            return Err(refused(problem.refusal(name)));
+            return Err(refused(super::RefusalReason::Folder, problem.refusal(name)));
         }
     }
     let parent = directory
         .parent()
-        .ok_or_else(|| refused("the contribution folder needs a parent folder"))?;
+        .ok_or_else(|| refused(super::RefusalReason::Folder, "the contribution folder needs a parent folder"))?;
     let parent = std::fs::canonicalize(parent).map_err(|_| {
-        refused(format!(
-            "the contribution folder's parent `{}` does not exist",
-            parent.display()
-        ))
+        refused(
+            super::RefusalReason::Folder,
+            format!("the contribution folder's parent `{}` does not exist", parent.display()),
+        )
     })?;
-    let parent = crate::path::plain_path(&parent).map_err(|error| refused(error.to_string()))?;
+    let parent = crate::path::plain_path(&parent).map_err(|error| refused(super::RefusalReason::Unspecified, error.to_string()))?;
     let metadata = std::fs::metadata(&parent)
-        .map_err(|error| refused(format!("could not inspect `{}`: {error}", parent.display())))?;
+        .map_err(|error| refused(super::RefusalReason::Folder, format!("could not inspect `{}`: {error}", parent.display())))?;
     if !metadata.is_dir() {
-        return Err(refused(format!("`{}` is not a folder", parent.display())));
+        return Err(refused(super::RefusalReason::Folder, format!("`{}` is not a folder", parent.display())));
     }
     if !parent_is_writable(&metadata) {
-        return Err(refused(format!(
-            "the contribution folder's parent `{}` is not writable",
-            parent.display()
-        )));
+        return Err(refused(
+            super::RefusalReason::Folder,
+            format!("the contribution folder's parent `{}` is not writable", parent.display()),
+        ));
     }
     let candidate = parent.join(name);
     let existed = match std::fs::symlink_metadata(&candidate) {
         Ok(metadata) => {
             if metadata.file_type().is_symlink() {
-                return Err(refused("the contribution folder must not be a symbolic link"));
+                return Err(refused(super::RefusalReason::Folder, "the contribution folder must not be a symbolic link"));
             }
             if !metadata.is_dir() {
-                return Err(refused("the contribution folder must be a new or empty folder"));
+                return Err(refused(super::RefusalReason::Folder, "the contribution folder must be a new or empty folder"));
             }
             let mut entries = std::fs::read_dir(&candidate).map_err(|error| {
-                refused(format!("could not read `{}`: {error}", candidate.display()))
+                refused(super::RefusalReason::Folder, format!("could not read `{}`: {error}", candidate.display()))
             })?;
             if entries.next().is_some() {
                 return Err(refused(
+                    super::RefusalReason::Folder,
                     "the contribution folder exists and is not empty; choose a new or empty folder",
                 ));
             }
@@ -580,26 +582,29 @@ fn validate_directory(git: &Git, directory: &Path) -> Result<(PathBuf, bool), Co
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         Err(error) => {
-            return Err(refused(format!(
-                "could not inspect `{}`: {error}",
-                candidate.display()
-            )));
+            return Err(refused(
+                super::RefusalReason::Folder,
+                format!("could not inspect `{}`: {error}", candidate.display()),
+            ));
         }
     };
     for entry in git.worktrees()? {
         if same_path(&entry.path, &candidate) {
-            return Err(refused(format!(
-                "the contribution folder `{}` is already a registered Git worktree",
-                candidate.display()
-            )));
+            return Err(refused(
+                super::RefusalReason::Folder,
+                format!("the contribution folder `{}` is already a registered Git worktree", candidate.display()),
+            ));
         }
     }
     for root in worktree_roots(git)? {
         if path_within(&candidate, &root) {
-            return Err(refused(format!(
-                "the contribution folder may not be inside the project repository or a Git worktree (`{}`)",
-                root.display()
-            )));
+            return Err(refused(
+                super::RefusalReason::Folder,
+                format!(
+                    "the contribution folder may not be inside the project repository or a Git worktree (`{}`)",
+                    root.display()
+                ),
+            ));
         }
     }
     Ok((candidate, existed))
@@ -690,30 +695,32 @@ fn worktree_roots(git: &Git) -> Result<Vec<PathBuf>, ContributionError> {
 pub(super) fn primary_design(git: &Git, tip: &str) -> Result<String, ContributionError> {
     let bytes = git
         .blob(tip, ".intcad/project.toml")?
-        .ok_or_else(|| refused("the task version has no project manifest"))?;
+        .ok_or_else(|| refused(super::RefusalReason::ItemUnavailable, "the task version has no project manifest"))?;
     let manifest: crate::project::ProjectManifest = toml::from_str(
         std::str::from_utf8(&bytes)
-            .map_err(|_| refused("the task version's project manifest is not UTF-8"))?,
+            .map_err(|_| refused(super::RefusalReason::ItemUnavailable, "the task version's project manifest is not UTF-8"))?,
     )
-    .map_err(|error| refused(format!("the task version's project manifest is invalid: {error}")))?;
+    .map_err(|error| refused(super::RefusalReason::ItemUnavailable, format!("the task version's project manifest is invalid: {error}")))?;
     let design = manifest
         .designs
         .first()
         .cloned()
         .filter(|design| !design.is_empty())
-        .ok_or_else(|| refused("the project has no primary design to open in the contribution"))?;
+        .ok_or_else(|| refused(super::RefusalReason::ItemUnavailable, "the project has no primary design to open in the contribution"))?;
     if Path::new(&design).is_absolute() || Path::new(&design).components().any(|component| {
         !matches!(component, std::path::Component::Normal(_))
     }) {
-        return Err(refused(format!(
-            "the project's primary design `{design}` is not a project-relative file"
-        )));
+        return Err(refused(
+            super::RefusalReason::ItemUnavailable,
+            format!("the project's primary design `{design}` is not a project-relative file"),
+        ));
     }
     match git.tree_entry(tip, &design)? {
         Some((mode, _)) if mode == "100644" || mode == "100755" => Ok(design),
-        _ => Err(refused(format!(
-            "the project's primary design `{design}` is not in this task version"
-        ))),
+        _ => Err(refused(
+            super::RefusalReason::ItemUnavailable,
+            format!("the project's primary design `{design}` is not in this task version"),
+        )),
     }
 }
 

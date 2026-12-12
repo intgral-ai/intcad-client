@@ -49,11 +49,11 @@ pub struct ComparisonFailure {
 
 impl ComparisonFailure {
     pub fn message(error: impl Into<String>) -> Self {
-        Self { error: PageError::refused(error), identity: false }
+        Self { error: PageError::refused(super::RefusalReason::Unspecified, error), identity: false }
     }
 
     fn from_string(error: String) -> Self {
-        Self { error: PageError::refused(error), identity: false }
+        Self { error: PageError::refused(super::RefusalReason::Unspecified, error), identity: false }
     }
 
     pub fn from_integration(error: IntegrationError) -> Self {
@@ -426,7 +426,7 @@ impl Panel {
     ) -> Result<DeliverySnapshotJob, DeliverySnapshotError> {
         let history = self.delivery_history(context, generation).ok_or(DeliverySnapshotError::Stale)?;
         let receipt = history_receipt(history, commit, receipt_path)
-            .ok_or_else(|| DeliverySnapshotError::refused("choose a verified receipt in the displayed local history"))?;
+            .ok_or_else(|| DeliverySnapshotError::refused(super::RefusalReason::SelectItem, "choose a verified receipt in the displayed local history"))?;
         if self.delivery_inspection_busy() {
             return Err(DeliverySnapshotError::Busy);
         }
@@ -466,7 +466,7 @@ impl Panel {
             .filter(|(pin, _)| pin.context == context && pin.id == snapshot_id && self.delivery_snapshot_live(pin))
             .ok_or(DeliverySnapshotError::Stale)?;
         let model = models.iter().find(|model| model.path == path)
-            .ok_or_else(|| DeliverySnapshotError::refused("choose a model path from the pinned delivery inventory"))?;
+            .ok_or_else(|| DeliverySnapshotError::refused(super::RefusalReason::SelectItem, "choose a model path from the pinned delivery inventory"))?;
         if self.delivery_inspection_busy() {
             return Err(DeliverySnapshotError::Busy);
         }
@@ -513,7 +513,7 @@ impl Panel {
             pin.context == context && pin.generation == generation
                 && pin.item == item && pin.target == target && pin.commit == commit && pin.tip == tip
         }).cloned().ok_or_else(|| {
-            DeliverySnapshotError::refused("choose the recorded result of a delivery change confirmed in this displayed history")
+            DeliverySnapshotError::refused(super::RefusalReason::SelectItem, "choose the recorded result of a delivery change confirmed in this displayed history")
         })?;
         if self.delivery_inspection_busy() {
             return Err(DeliverySnapshotError::Busy);
@@ -557,7 +557,7 @@ impl Panel {
             .filter(|(result, _)| result.context == context && result.id == result_id && self.delivery_result_live(result))
             .ok_or(DeliverySnapshotError::Stale)?;
         let model = models.iter().find(|model| model.path == path)
-            .ok_or_else(|| DeliverySnapshotError::refused("choose a model path from the pinned result inventory"))?;
+            .ok_or_else(|| DeliverySnapshotError::refused(super::RefusalReason::SelectItem, "choose a model path from the pinned result inventory"))?;
         if self.delivery_inspection_busy() {
             return Err(DeliverySnapshotError::Busy);
         }
@@ -604,16 +604,16 @@ impl Panel {
         operation: DeliveryChange,
     ) -> Result<DeliveryChangePreviewJob, DeliveryChangeOutcome> {
         use delivery_change::refused;
-        let actor = panel_definition::actor(host).map_err(|_| refused("sign in to review or confirm a delivery change"))?;
+        let actor = panel_definition::actor(host).map_err(|_| refused(super::RefusalReason::SignIn, "sign in to review or confirm a delivery change"))?;
         let history = self.delivery_history(context, generation).ok_or(DeliveryChangeOutcome::Stale)?;
         let receipt = history_receipt(history, commit, receipt_path)
-            .ok_or_else(|| refused("choose a verified receipt in the displayed local history"))?;
-        let git = self.store.as_ref().ok_or_else(|| refused("the local project is unavailable"))?.git().operation();
+            .ok_or_else(|| refused(super::RefusalReason::SelectItem, "choose a verified receipt in the displayed local history"))?;
+        let git = self.store.as_ref().ok_or_else(|| refused(super::RefusalReason::ProjectUnavailable, "the local project is unavailable"))?.git().operation();
         if self.uncertain_delivery_targets.contains(&(git.root().to_owned(), history.request.target.clone())) {
-            return Err(refused("a delivery change may have been recorded; inspect the local branch before trying again in a new session"));
+            return Err(refused(super::RefusalReason::CheckoutChanged, "a delivery change may have been recorded; inspect the local branch before trying again in a new session"));
         }
         if self.delivery_change_flight.upgrade().is_some() {
-            return Err(refused("a delivery change preview or confirmation is already running"));
+            return Err(refused(super::RefusalReason::WaitForOperation, "a delivery change preview or confirmation is already running"));
         }
         let request = delivery_change::Request {
             id: format::new_id(), context: context.into(), generation: generation.into(), actor: actor.into(),
@@ -656,17 +656,17 @@ impl Panel {
             return Err(error);
         }
         if !exclusive_access {
-            return Err(refused("confirm exclusive editing access to the local repository"));
+            return Err(refused(super::RefusalReason::PersonOnly, "confirm exclusive editing access to the local repository"));
         }
         match (&review.view.request.operation, review.view.parents.len(), mainline) {
             (DeliveryChange::Undo, 2, Some(1)) | (DeliveryChange::Undo, 1, None) | (DeliveryChange::Restore { .. }, _, None) => {}
-            (DeliveryChange::Undo, 2, _) => return Err(refused("explicitly choose parent 1, the delivery target parent")),
-            _ => return Err(refused("this operation does not accept a merge mainline")),
+            (DeliveryChange::Undo, 2, _) => return Err(refused(super::RefusalReason::SelectItem, "explicitly choose parent 1, the delivery target parent")),
+            _ => return Err(refused(super::RefusalReason::Unspecified, "this operation does not accept a merge mainline")),
         }
         if self.delivery_change_flight.upgrade().is_some() {
-            return Err(refused("a delivery change preview or confirmation is already running"));
+            return Err(refused(super::RefusalReason::WaitForOperation, "a delivery change preview or confirmation is already running"));
         }
-        let git = self.store.as_ref().ok_or_else(|| refused("the local project is unavailable"))?.git().operation();
+        let git = self.store.as_ref().ok_or_else(|| refused(super::RefusalReason::ProjectUnavailable, "the local project is unavailable"))?.git().operation();
         let review = self.delivery_change_review.take().expect("matched native delivery review");
         let flight = Arc::new(());
         self.delivery_change_flight = Arc::downgrade(&flight);
@@ -687,7 +687,7 @@ impl Panel {
         if let Err(outcome) = self.delivery_change_live(host, &request) {
             return outcome;
         }
-        let Some(store) = &self.store else { return delivery_change::refused("the local project is unavailable") };
+        let Some(store) = &self.store else { return delivery_change::refused(super::RefusalReason::ProjectUnavailable, "the local project is unavailable") };
         let root = store.git().root().to_owned();
         let result = match completion.result {
             Ok(prepared) => delivery_change::publish(store.git(), prepared),
@@ -757,7 +757,7 @@ impl Panel {
 
     fn delivery_change_live(&self, host: &Host, request: &delivery_change::Request) -> Result<(), DeliveryChangeOutcome> {
         if !panel_definition::actor(host).is_ok_and(|actor| actor == request.actor) {
-            return Err(delivery_change::refused("the signed-in account changed; start a new delivery review"));
+            return Err(delivery_change::refused(super::RefusalReason::SignIn, "the signed-in account changed; start a new delivery review"));
         }
         if !self.delivery_history(&request.context, &request.generation).is_some_and(|history| {
             history.request.item == request.item && history.request.target == request.target && history.request.tip == request.tip
@@ -773,20 +773,20 @@ impl Panel {
     /// Native signed-in Tickets only. Admit the selected goal's exact local tip
     /// from this checkout's snapshot. The detached job cannot publish.
     pub fn begin_goal_review(&mut self, host: &Host, context: &str, item: &str, tip: &str) -> Result<GoalReviewJob, PageError> {
-        let actor = goal_actor(host).map_err(PageError::refused)?;
-        let detail = self.goal_detail(context, item).map_err(PageError::refused)?;
+        let actor = goal_actor(host).map_err(|message| PageError::refused(super::RefusalReason::SignIn, message))?;
+        let detail = self.goal_detail(context, item).map_err(|message| PageError::refused(super::RefusalReason::ItemUnavailable, message))?;
         format::safe_id(item).map_err(|error| PageError::new(Situation::ProjectUnusable, error.to_string()))?;
         let reference = WorkItems::task_ref_for(item);
         if !detail.locations.iter().any(|entry| entry.reference == reference && entry.tip == tip && entry.error.is_none()) {
-            return Err(PageError::refused("choose the displayed canonical local goal revision"));
+            return Err(PageError::refused(super::RefusalReason::CheckoutChanged, "choose the displayed canonical local goal revision"));
         }
         if self.uncertain_goals.contains(item) {
-            return Err(PageError::refused("a goal confirmation may have been recorded; inspect local history before starting a new review"));
+            return Err(PageError::interrupted("a goal confirmation may have been recorded; inspect local history before starting a new review"));
         }
         if self.pending_goal.is_some() || self.pending_goal_confirmation.is_some() {
-            return Err(PageError::refused("a goal review or confirmation is already running"));
+            return Err(PageError::refused(super::RefusalReason::WaitForOperation, "a goal review or confirmation is already running"));
         }
-        let git = self.store.as_ref().ok_or_else(|| PageError::refused("the local project is unavailable"))?.git();
+        let git = self.store.as_ref().ok_or_else(|| PageError::refused(super::RefusalReason::ProjectUnavailable, "the local project is unavailable"))?.git();
         let request = panel_goal::Request {
             id: format::new_id(), context: context.into(), item: item.into(), tip: tip.into(), actor: actor.into(),
         };
@@ -800,15 +800,15 @@ impl Panel {
     /// captured account. Only a displayed native review can later be confirmed.
     pub fn complete_goal_review(&mut self, host: &Host, completion: GoalReviewCompletion) -> Result<GoalReviewView, PageError> {
         if self.pending_goal.as_ref() != Some(&completion.request) {
-            return Err(PageError::refused("the goal review is no longer pending"));
+            return Err(PageError::refused(super::RefusalReason::CheckoutChanged, "the goal review is no longer pending"));
         }
         let request = self.pending_goal.take().expect("matched pending goal review");
-        let detail = self.goal_detail(&request.context, &request.item).map_err(PageError::refused)?;
+        let detail = self.goal_detail(&request.context, &request.item).map_err(|message| PageError::refused(super::RefusalReason::ItemUnavailable, message))?;
         let reference = WorkItems::task_ref_for(&request.item);
-        if goal_actor(host).map_err(PageError::refused)? != request.actor
+        if goal_actor(host).map_err(|message| PageError::refused(super::RefusalReason::SignIn, message))? != request.actor
             || !detail.locations.iter().any(|entry| entry.reference == reference && entry.tip == request.tip)
         {
-            return Err(PageError::refused("the signed-in account or displayed goal changed; start a new review"));
+            return Err(PageError::refused(super::RefusalReason::CheckoutChanged, "the signed-in account or displayed goal changed; start a new review"));
         }
         let review = completion.result?;
         let view = review.view.clone();
@@ -821,12 +821,12 @@ impl Panel {
     #[allow(clippy::result_large_err)]
     pub fn begin_goal_confirmation(&mut self, host: &Host, context: &str, review_id: &str, item: &str, tip: &str, tree: &str) -> Result<GoalConfirmJob, GoalPublication> {
         use panel_goal::refused;
-        self.goal_detail(context, item).map_err(refused)?;
+        self.goal_detail(context, item).map_err(|message| refused(super::RefusalReason::ItemUnavailable, message))?;
         if !self.goal_review.as_ref().is_some_and(|review| {
             let shown = &review.view;
             shown.id == review_id && shown.context == context && shown.item == item
         }) {
-            return Err(refused("no matching native goal review is open"));
+            return Err(refused(super::RefusalReason::CheckoutChanged, "no matching native goal review is open"));
         }
         let review = self.goal_review.take().expect("matched goal review");
         if review.view.tip != tip || review.view.tree != tree {
@@ -834,12 +834,12 @@ impl Panel {
         }
         match goal_actor(host) {
             Ok(actor) if actor == review.view.actor => {}
-            _ => return Err(refused("the signed-in account changed; start a new goal review")),
+            _ => return Err(refused(super::RefusalReason::SignIn, "the signed-in account changed; start a new goal review")),
         }
         if !review.view.can_confirm {
-            return Err(refused("the reviewed goal does not have a supported passing check"));
+            return Err(refused(super::RefusalReason::Unspecified, "the reviewed goal does not have a supported passing check"));
         }
-        let store = self.store.as_ref().ok_or_else(|| refused("the local project is unavailable"))?;
+        let store = self.store.as_ref().ok_or_else(|| refused(super::RefusalReason::ProjectUnavailable, "the local project is unavailable"))?;
         let request = panel_goal::Request {
             id: review.view.id.clone(), context: context.into(), item: item.into(),
             tip: tip.into(), actor: review.view.actor.clone(),
@@ -862,21 +862,21 @@ impl Panel {
     ) -> GoalPublication {
         use panel_goal::refused;
         if self.pending_goal_confirmation.as_ref() != Some(&completion.request) {
-            return refused("the goal confirmation is no longer pending");
+            return refused(super::RefusalReason::CheckoutChanged, "the goal confirmation is no longer pending");
         }
         let request = self.pending_goal_confirmation.take().expect("matched pending goal confirmation");
         let detail = match self.goal_detail(&request.context, &request.item) {
             Ok(detail) => detail,
-            Err(error) => return refused(error),
+            Err(error) => return refused(super::RefusalReason::ItemUnavailable, error),
         };
         let reference = WorkItems::task_ref_for(&request.item);
         if !detail.locations.iter().any(|location| location.reference == reference && location.tip == request.tip) {
             return GoalPublication::Stale;
         }
         if !goal_actor(host).is_ok_and(|actor| request.actor == actor) {
-            return refused("the signed-in account changed; start a new goal review");
+            return refused(super::RefusalReason::SignIn, "the signed-in account changed; start a new goal review");
         }
-        let Some(store) = &self.store else { return refused("the local project is unavailable") };
+        let Some(store) = &self.store else { return refused(super::RefusalReason::ProjectUnavailable, "the local project is unavailable") };
         let result = match completion.prepared {
             Ok(prepared) => publish(store.git(), prepared),
             Err(result) => result,
@@ -1266,18 +1266,18 @@ impl Panel {
     }
 
     pub fn start_comparison(&mut self, host: &Host, context: &str, source: &str, tip: &str) -> Result<(), PageError> {
-        comparison_authorized(host).map_err(PageError::refused)?;
-        let store = self.store.as_ref().ok_or_else(|| PageError::refused("the local project is unavailable"))?;
-        let view = self.snapshot.as_mut().filter(|view| view.context == context).ok_or_else(|| PageError::refused("the checkout changed"))?;
+        comparison_authorized(host).map_err(|message| PageError::refused(super::RefusalReason::SignIn, message))?;
+        let store = self.store.as_ref().ok_or_else(|| PageError::refused(super::RefusalReason::ProjectUnavailable, "the local project is unavailable"))?;
+        let view = self.snapshot.as_mut().filter(|view| view.context == context).ok_or_else(|| PageError::refused(super::RefusalReason::CheckoutChanged, "the checkout changed"))?;
         if view.comparison.is_some() {
-            return Err(PageError::refused("close the open comparison first"));
+            return Err(PageError::refused(super::RefusalReason::CloseComparison, "close the open comparison first"));
         }
-        let detail = view.detail.as_ref().filter(|detail| detail.definition.is_some()).ok_or_else(|| PageError::refused("open a local Work Item first"))?;
+        let detail = view.detail.as_ref().filter(|detail| detail.definition.is_some()).ok_or_else(|| PageError::refused(super::RefusalReason::SelectItem, "open a local Work Item first"))?;
         let branch = detail.contributions.iter().find(|branch| branch.reference == source && branch.tip == tip)
-            .ok_or_else(|| PageError::refused("choose a listed local contribution"))?;
+            .ok_or_else(|| PageError::refused(super::RefusalReason::SelectItem, "choose a listed local contribution"))?;
         let branch = Branch { reference: branch.reference.clone(), tip: branch.tip.clone() };
         let task = format!("refs/heads/task/{}", detail.id);
-        let target = detail.locations.iter().find(|loc| loc.reference == task).ok_or_else(|| PageError::refused("the item has no local branch"))?;
+        let target = detail.locations.iter().find(|loc| loc.reference == task).ok_or_else(|| PageError::refused(super::RefusalReason::ItemUnavailable, "the item has no local branch"))?;
         let comparison = Comparison::start(store, &detail.id, &branch, (&task, &target.tip), false)
             .map_err(|error| PageError::new(Situation::from(&error), error.to_string()))?;
         view.comparison_error = None;
@@ -1291,18 +1291,18 @@ impl Panel {
 
     /// Start a distinct review from the owning task into a listed local destination.
     pub fn start_delivery(&mut self, host: &Host, context: &str, target: &str, expected: &str) -> Result<(), PageError> {
-        comparison_authorized(host).map_err(PageError::refused)?;
-        let store = self.store.as_ref().ok_or_else(|| PageError::refused("the local project is unavailable"))?;
-        let view = self.snapshot.as_mut().filter(|view| view.context == context).ok_or_else(|| PageError::refused("the checkout changed"))?;
+        comparison_authorized(host).map_err(|message| PageError::refused(super::RefusalReason::SignIn, message))?;
+        let store = self.store.as_ref().ok_or_else(|| PageError::refused(super::RefusalReason::ProjectUnavailable, "the local project is unavailable"))?;
+        let view = self.snapshot.as_mut().filter(|view| view.context == context).ok_or_else(|| PageError::refused(super::RefusalReason::CheckoutChanged, "the checkout changed"))?;
         if view.comparison.is_some() {
-            return Err(PageError::refused("close the open comparison first"));
+            return Err(PageError::refused(super::RefusalReason::CloseComparison, "close the open comparison first"));
         }
-        let detail = view.detail.as_ref().filter(|detail| detail.definition.is_some()).ok_or_else(|| PageError::refused("open a local Work Item first"))?;
+        let detail = view.detail.as_ref().filter(|detail| detail.definition.is_some()).ok_or_else(|| PageError::refused(super::RefusalReason::SelectItem, "open a local Work Item first"))?;
         let destination = detail.delivery_targets.iter().find(|branch| branch.reference == target && branch.tip == expected)
-            .ok_or_else(|| PageError::refused("choose a listed local delivery branch"))?;
+            .ok_or_else(|| PageError::refused(super::RefusalReason::SelectItem, "choose a listed local delivery branch"))?;
         let task = format!("refs/heads/task/{}", detail.id);
         let source = detail.locations.iter().find(|location| location.reference == task)
-            .ok_or_else(|| PageError::refused("the item has no local task branch"))?;
+            .ok_or_else(|| PageError::refused(super::RefusalReason::ItemUnavailable, "the item has no local task branch"))?;
         let branch = Branch { reference: task, tip: source.tip.clone() };
         let comparison = Comparison::start(store, &detail.id, &branch, (&destination.reference, &destination.tip), true)
             .map_err(|error| PageError::new(Situation::from(&error), error.to_string()))?;
@@ -1469,16 +1469,16 @@ impl Panel {
         let identity = panel_definition::actor(host).map_err(str::to_owned)
             .and_then(|actor| draft.fingerprint(actor).map(|digest| (actor, digest)));
         match identity {
-            Err(error) => receipt.result = DefinitionResult::refused(error),
+            Err(error) => receipt.result = DefinitionResult::refused(super::RefusalReason::SignIn, error),
             Ok((actor, fingerprint)) => {
                 if let Some((original, cached)) = self.definition_receipts.get(request) {
                     if original == &fingerprint {
                         receipt = cached.clone();
                     } else {
-                        receipt.result = DefinitionResult::refused("this definition request ID is already in use");
+                        receipt.result = DefinitionResult::refused(super::RefusalReason::AlreadyDone, "this definition request ID is already in use");
                     }
                 } else if self.definition_receipts.len() == MAX_DEFINITION_REQUESTS {
-                    receipt.result = DefinitionResult::refused("reopen the project before recording more definitions");
+                    receipt.result = DefinitionResult::refused(super::RefusalReason::ProjectUnavailable, "reopen the project before recording more definitions");
                 } else {
                     let displayed = match &draft {
                         DefinitionRequest::Create(_) => view.create_base.as_ref(),
@@ -1486,11 +1486,11 @@ impl Panel {
                             .and_then(|detail| detail.edit_target.as_ref()),
                     };
                     receipt.result = match (&self.store, displayed) {
-                        _ if view.comparison.is_some() => DefinitionResult::refused("close the open comparison before recording a definition"),
+                        _ if view.comparison.is_some() => DefinitionResult::refused(super::RefusalReason::CloseComparison, "close the open comparison before recording a definition"),
                         (Some(store), Some(pin)) if pin == draft.pin() => panel_definition::record(store, actor, &draft)
                             .unwrap_or_else(|error| DefinitionResult::refused_error(&error)),
                         (Some(_), Some(_)) => DefinitionResult::Stale,
-                        _ => DefinitionResult::refused("choose a writable local base or Work Item in this checkout"),
+                        _ => DefinitionResult::refused(super::RefusalReason::SelectItem, "choose a writable local base or Work Item in this checkout"),
                     };
                     self.definition_receipts.insert(request.into(), (fingerprint, receipt.clone()));
                     if let DefinitionResult::Recorded { item, .. } = &receipt.result {
@@ -1515,25 +1515,25 @@ impl Panel {
         let identity = panel_definition::actor(host).map_err(str::to_owned)
             .and_then(|actor| draft.fingerprint(actor).map(|digest| (actor, digest)));
         match identity {
-            Err(error) => receipt.result = RequirementResult::refused(error),
+            Err(error) => receipt.result = RequirementResult::refused(super::RefusalReason::SignIn, error),
             Ok((actor, fingerprint)) => {
                 if let Some((original, cached)) = self.requirement_receipts.get(request) {
                     if original == &fingerprint {
                         receipt = cached.clone();
                     } else {
-                        receipt.result = RequirementResult::refused("this requirement request ID is already in use");
+                        receipt.result = RequirementResult::refused(super::RefusalReason::AlreadyDone, "this requirement request ID is already in use");
                     }
                 } else if self.requirement_receipts.len() == MAX_DEFINITION_REQUESTS {
-                    receipt.result = RequirementResult::refused("reopen the project before recording more requirements");
+                    receipt.result = RequirementResult::refused(super::RefusalReason::ProjectUnavailable, "reopen the project before recording more requirements");
                 } else {
                     let displayed = view.detail.as_ref().filter(|detail| detail.id == draft.item)
                         .and_then(|detail| detail.edit_target.as_ref());
                     receipt.result = match (&self.store, displayed) {
-                        _ if view.comparison.is_some() => RequirementResult::refused("close the open comparison before recording a requirement"),
+                        _ if view.comparison.is_some() => RequirementResult::refused(super::RefusalReason::CloseComparison, "close the open comparison before recording a requirement"),
                         (Some(store), Some(pin)) if pin == &draft.target => panel_definition::record_requirement(store, actor, &draft)
                             .unwrap_or_else(|error| RequirementResult::refused_error(&error)),
                         (Some(_), Some(_)) => RequirementResult::Stale,
-                        _ => RequirementResult::refused("choose a writable local goal in this checkout"),
+                        _ => RequirementResult::refused(super::RefusalReason::SelectItem, "choose a writable local goal in this checkout"),
                     };
                     self.requirement_receipts.insert(request.into(), (fingerprint, receipt.clone()));
                     if let RequirementResult::Recorded { item, .. } = &receipt.result {
@@ -1564,7 +1564,7 @@ impl Panel {
             }
             return;
         }
-        let refuse = |error: &str| CommentResult::Refused { error: PageError::refused(error), identity: false };
+        let refuse = |reason, error: &str| CommentResult::Refused { error: PageError::refused(reason, error), identity: false };
         let result = if let Some(pending) = self.uncertain_items.get(id) {
             pending.result.clone()
         } else if let Some(person) = host.account.as_ref().filter(|person| host.enabled && !person.account.trim().is_empty()) {
@@ -1573,16 +1573,16 @@ impl Panel {
             let tip = selected.and_then(|detail| detail.locations.iter().find(|location| location.reference == reference));
             match (&self.store, tip) {
                 // A comment queued behind a delayed comparison still needs a reply.
-                _ if comparing => refuse("close the open comparison before submitting a comment"),
+                _ if comparing => refuse(super::RefusalReason::CloseComparison, "close the open comparison before submitting a comment"),
                 (Some(store), Some(tip)) if tip.tip == seen => {
                     let actor = if person.name.trim().is_empty() { person.account.trim() } else { person.name.trim() };
                     record_comment(store, id, &reference, seen, actor, text)
                 }
                 (Some(_), Some(_)) => CommentResult::Stale,
-                _ => refuse("select a local Work Item without conflicting versions before submitting"),
+                _ => refuse(super::RefusalReason::SelectItem, "select a local Work Item without conflicting versions before submitting"),
             }
         } else {
-            refuse("sign in to submit a Work Items comment")
+            refuse(super::RefusalReason::SignIn, "sign in to submit a Work Items comment")
         };
         let reply = CommentReply { request: request.into(), item: id.into(), result };
         if matches!(reply.result, CommentResult::Uncertain { .. }) {
@@ -1702,6 +1702,7 @@ impl Panel {
                     BranchEvidence::Recorded => Some(CommentResult::Recorded { commit: publication.update.new.clone(), needs_recovery: true }),
                     BranchEvidence::Absent { .. } => Some(CommentResult::Refused {
                         error: PageError::refused(
+                            super::RefusalReason::FileChanged,
                             "the comment was not found on the local branch; submit the retained draft if you still want to record it",
                         ),
                         identity: false,
@@ -2134,7 +2135,7 @@ mod tests {
             context: "current".into(), items: Vec::new(), detail: None, error: None,
             baseline_missing: false, create_base: None, definition_admission_error: None,
             definition_receipt: None, requirement_receipt: None, comment: None,
-            comparison: None, comparison_error: Some(PageError::refused("identity")), comparison_identity: true,
+            comparison: None, comparison_error: Some(PageError::refused(crate::work_items::RefusalReason::SignIn, "identity")), comparison_identity: true,
             history: None, checkout: None,
         });
         panel.clear_comparison_identity(&root.with_file_name("other-project"), "current");
@@ -2278,7 +2279,7 @@ mod tests {
             DeliveryChangeOutcome::Stale,
             DeliveryChangeOutcome::Limited,
             DeliveryChangeOutcome::Conflict { paths: vec!["a".into()] },
-            DeliveryChangeOutcome::Refused { error: PageError::refused("no"), identity: false },
+            DeliveryChangeOutcome::Refused { error: PageError::refused(crate::work_items::RefusalReason::Unspecified, "no"), identity: false },
             DeliveryChangeOutcome::Uncertain {
                 target: "refs/heads/main".into(), commit: "c".into(), error: PageError::interrupted("lost ack"),
             },

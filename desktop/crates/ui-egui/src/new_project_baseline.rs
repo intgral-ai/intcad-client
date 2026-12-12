@@ -149,17 +149,20 @@ impl Baseline {
         }
         let Some(plan) = self.plan.clone() else {
             return Err(intcad_project::work_items::PageError::refused(
+                intcad_project::work_items::RefusalReason::ProjectUnavailable,
                 self.error.clone().unwrap_or_else(|| "the baseline preview is unavailable".into()),
             ));
         };
         if !self.identity_valid() && self.needs_identity {
             return Err(intcad_project::work_items::PageError::refused(
+                intcad_project::work_items::RefusalReason::Unspecified,
                 "a Git name and email must not contain control characters or line breaks",
             ));
         }
         if self.identity_only() {
             if plan.create_repository {
                 return Err(intcad_project::work_items::PageError::refused(
+                    intcad_project::work_items::RefusalReason::ProjectUnavailable,
                     "this project has no Git repository yet; set up version history first",
                 ));
             }
@@ -183,16 +186,19 @@ impl Baseline {
         }
         if self.identity_mode {
             return Err(intcad_project::work_items::PageError::refused(
+                intcad_project::work_items::RefusalReason::PersonOnly,
                 "this action only sets a Git name and email; it never creates a project-files commit",
             ));
         }
         if self.branch_required() {
             return Err(intcad_project::work_items::PageError::refused(
+                intcad_project::work_items::RefusalReason::CheckoutChanged,
                 "check out a branch before committing the project files; a detached HEAD has no branch to advance",
             ));
         }
         if !plan.create_repository && !plan.create_baseline && !self.needs_identity {
             return Err(intcad_project::work_items::PageError::refused(
+                intcad_project::work_items::RefusalReason::AlreadyDone,
                 "this project already has version history",
             ));
         }

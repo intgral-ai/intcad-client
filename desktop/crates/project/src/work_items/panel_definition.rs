@@ -121,8 +121,8 @@ pub enum RequirementResult {
 }
 
 impl RequirementResult {
-    pub(super) fn refused(error: impl Into<String>) -> Self {
-        Self::Refused { error: super::PageError::refused(error), identity: false }
+    pub(super) fn refused(reason: super::RefusalReason, message: impl Into<String>) -> Self {
+        Self::Refused { error: super::PageError::refused(reason, message), identity: false }
     }
 
     pub(super) fn refused_error(error: &WorkItemsError) -> Self {
@@ -212,8 +212,8 @@ pub enum DefinitionResult {
 }
 
 impl DefinitionResult {
-    pub(super) fn refused(error: impl Into<String>) -> Self {
-        Self::Refused { error: super::PageError::refused(error), identity: false }
+    pub(super) fn refused(reason: super::RefusalReason, message: impl Into<String>) -> Self {
+        Self::Refused { error: super::PageError::refused(reason, message), identity: false }
     }
 
     pub(super) fn refused_error(error: &WorkItemsError) -> Self {
@@ -384,7 +384,7 @@ impl AddVolumeRequirement {
 }
 
 fn refused(error: impl Into<String>) -> WorkItemsError {
-    ActionError::Verification(error.into()).into()
+    ActionError::refused(super::RefusalReason::Unspecified, error).into()
 }
 
 fn symbolic_target(git: &Git, name: &str) -> Result<Option<String>, GitError> {

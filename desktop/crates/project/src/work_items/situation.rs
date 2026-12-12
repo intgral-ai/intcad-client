@@ -3,6 +3,11 @@
 //! Every page error is classified by the typed error variant that reached the boundary, never by
 //! looking for words in a message. The page shows the summary and the next step; the original
 //! text, with commands, refs and paths, is kept in `details` for reporting.
+//!
+//! Summaries and next steps come only from this file's closed sets. A refusal may add one
+//! explicit display name (a design's file name, never a full path), which the page isolates for
+//! bidirectional text. Nothing taken from an error value, Git output, path, ref, id or hash can
+//! become a summary.
 
 use serde::{Deserialize, Serialize};
 
@@ -39,11 +44,13 @@ pub enum Situation {
     Identity,
     /// Reading the project history took too long.
     Slow,
-    /// An earlier write did not finish.
+    /// An earlier write did not finish; the outcome must be checked before retrying.
     Interrupted,
-    /// A rule refused the action with a sentence already written for people.
+    /// A write may have been only partly done; the page offers Recover.
+    Incomplete,
+    /// A rule refused the action.
     Refused,
-    /// Anything else.
+    /// A provably read-only operation failed. Nothing was written.
     #[default]
     Unknown,
 }
@@ -61,6 +68,7 @@ impl Situation {
             Self::Identity => "identity",
             Self::Slow => "slow",
             Self::Interrupted => "interrupted",
+            Self::Incomplete => "incomplete",
             Self::Refused => "refused",
             Self::Unknown => "unknown",
         }
@@ -78,6 +86,7 @@ impl Situation {
             "identity" => Self::Identity,
             "slow" => Self::Slow,
             "interrupted" => Self::Interrupted,
+            "incomplete" => Self::Incomplete,
             "refused" => Self::Refused,
             "unknown" => Self::Unknown,
             _ => return None,
@@ -123,9 +132,13 @@ impl Situation {
                 "The last operation did not finish.",
                 "上一次操作未完成。",
             ),
+            Self::Incomplete => (
+                "This may have been only partly done. Use Recover to check before trying again.",
+                "此操作可能只完成了一部分。请先使用“恢复”检查，再重试。",
+            ),
             Self::Refused => (
-                "The action was refused.",
-                "此操作被拒绝。",
+                "This cannot be done right now.",
+                "现在无法执行此操作。",
             ),
             Self::Unknown => (
                 "Something went wrong and this was not completed. Nothing was changed.",
@@ -173,9 +186,13 @@ impl Situation {
                 "Use Recover to finish it.",
                 "请使用“恢复”来完成它。",
             ),
+            Self::Incomplete => (
+                "Use Recover, then review the result.",
+                "请使用“恢复”，然后检查结果。",
+            ),
             Self::Refused => (
-                "Resolve the issue described above, then try again.",
-                "请解决上述问题，然后重试。",
+                "Open Technical details for the original message.",
+                "请打开“技术详情”查看原始信息。",
             ),
             Self::Unknown => (
                 "Try again. If it keeps happening, copy the technical details for support.",
@@ -185,27 +202,282 @@ impl Situation {
     }
 }
 
-/// One page error: a typed situation and the exact original text behind it.
+/// The closed set of person-facing refusal summaries. Each is produced where the refusal is
+/// created, never derived from its message text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RefusalReason {
+    /// Save or discard the open design's changes.
+    SaveOrDiscardChanges,
+    /// Finish or cancel an edit inside the page.
+    FinishEditing,
+    /// Wait until the save or file load stops.
+    WaitForSave,
+    /// The action needs a signed-in person.
+    SignIn,
+    /// The same action already ran.
+    AlreadyDone,
+    /// A folder is not new or empty, or cannot be a sibling of the project.
+    Folder,
+    /// The file changed after the person looked.
+    FileChanged,
+    /// The repository's attributes would convert the file's bytes.
+    LineEndings,
+    /// Only a person may take this step.
+    PersonOnly,
+    /// A comparison is open and must be closed first.
+    CloseComparison,
+    /// A local Work Item must be chosen first.
+    SelectItem,
+    /// The local project is not open.
+    ProjectUnavailable,
+    /// The checkout or displayed selection changed.
+    CheckoutChanged,
+    /// Another Tickets operation is running.
+    WaitForOperation,
+    /// This Work Item has no local branch or definition.
+    ItemUnavailable,
+    /// This recovery archive needs manual handling.
+    RecoveryManual,
+    /// This recovery archive is not an unfinished delivery.
+    RecoveryNotDelivery,
+    /// The delivery target moved after the page looked.
+    DeliveryMoved,
+    /// The checkout is not at the unfinished delivery's starting commit.
+    CheckoutMoved,
+    /// A specific reason was not recorded.
+    #[default]
+    Unspecified,
+}
+
+impl RefusalReason {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::SaveOrDiscardChanges => "save_or_discard_changes",
+            Self::FinishEditing => "finish_editing",
+            Self::WaitForSave => "wait_for_save",
+            Self::SignIn => "sign_in",
+            Self::AlreadyDone => "already_done",
+            Self::Folder => "folder",
+            Self::FileChanged => "file_changed",
+            Self::LineEndings => "line_endings",
+            Self::PersonOnly => "person_only",
+            Self::CloseComparison => "close_comparison",
+            Self::SelectItem => "select_item",
+            Self::ProjectUnavailable => "project_unavailable",
+            Self::CheckoutChanged => "checkout_changed",
+            Self::WaitForOperation => "wait_for_operation",
+            Self::ItemUnavailable => "item_unavailable",
+            Self::RecoveryManual => "recovery_manual",
+            Self::RecoveryNotDelivery => "recovery_not_delivery",
+            Self::DeliveryMoved => "delivery_moved",
+            Self::CheckoutMoved => "checkout_moved",
+            Self::Unspecified => "unspecified",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        Some(match code {
+            "save_or_discard_changes" => Self::SaveOrDiscardChanges,
+            "finish_editing" => Self::FinishEditing,
+            "wait_for_save" => Self::WaitForSave,
+            "sign_in" => Self::SignIn,
+            "already_done" => Self::AlreadyDone,
+            "folder" => Self::Folder,
+            "file_changed" => Self::FileChanged,
+            "line_endings" => Self::LineEndings,
+            "person_only" => Self::PersonOnly,
+            "close_comparison" => Self::CloseComparison,
+            "select_item" => Self::SelectItem,
+            "project_unavailable" => Self::ProjectUnavailable,
+            "checkout_changed" => Self::CheckoutChanged,
+            "wait_for_operation" => Self::WaitForOperation,
+            "item_unavailable" => Self::ItemUnavailable,
+            "recovery_manual" => Self::RecoveryManual,
+            "recovery_not_delivery" => Self::RecoveryNotDelivery,
+            "delivery_moved" => Self::DeliveryMoved,
+            "checkout_moved" => Self::CheckoutMoved,
+            "unspecified" => Self::Unspecified,
+            _ => return None,
+        })
+    }
+
+    /// `{file}` is replaced by the one explicit display name, isolated by the page.
+    pub fn summary(self) -> (&'static str, &'static str) {
+        match self {
+            Self::SaveOrDiscardChanges => (
+                "Save or discard your changes to {file} first.",
+                "请先保存或放弃对 {file} 的更改。",
+            ),
+            Self::FinishEditing => (
+                "Finish or cancel the edit in {file} first.",
+                "请先完成或取消对 {file} 的编辑。",
+            ),
+            Self::WaitForSave => (
+                "Wait for the current save to finish.",
+                "请等待当前保存完成。",
+            ),
+            Self::SignIn => (
+                "Sign in to record this.",
+                "请登录后记录此操作。",
+            ),
+            Self::AlreadyDone => (
+                "This was already done.",
+                "此操作已经完成。",
+            ),
+            Self::Folder => (
+                "This folder cannot be used; choose a new or empty folder outside the project.",
+                "无法使用此文件夹；请选择项目外的一个新文件夹或空文件夹。",
+            ),
+            Self::FileChanged => (
+                "The file changed since you looked; review it again.",
+                "自你上次查看后文件已变化；请重新检查。",
+            ),
+            Self::LineEndings => (
+                "The project's `.gitattributes` settings would change this file; ask whoever set up the project.",
+                "项目的 `.gitattributes` 设置会更改此文件；请询问项目的设置者。",
+            ),
+            Self::PersonOnly => (
+                "Only a person can do this.",
+                "只有本人可以执行此操作。",
+            ),
+            Self::CloseComparison => (
+                "Close the open comparison first.",
+                "请先关闭已打开的对比。",
+            ),
+            Self::SelectItem => (
+                "Select a local Work Item first.",
+                "请先选择一个本地工作项。",
+            ),
+            Self::ProjectUnavailable => (
+                "The local project is not open.",
+                "本地项目未打开。",
+            ),
+            Self::CheckoutChanged => (
+                "The project changed since you looked; refresh and try again.",
+                "自你上次查看后项目已变化；请刷新后重试。",
+            ),
+            Self::WaitForOperation => (
+                "Wait for the current Tickets operation to finish.",
+                "请等待当前工作项操作完成。",
+            ),
+            Self::ItemUnavailable => (
+                "This Work Item is not available locally.",
+                "此工作项在本地不可用。",
+            ),
+            Self::RecoveryManual => (
+                "This recovery archive must be handled by hand.",
+                "此恢复归档需要手动处理。",
+            ),
+            Self::RecoveryNotDelivery => (
+                "This recovery archive is not an unfinished delivery.",
+                "此恢复归档不是未完成的交付。",
+            ),
+            Self::DeliveryMoved => (
+                "The delivery target moved; inspect it before trying again.",
+                "交付目标已变化；请先检查，再重试。",
+            ),
+            Self::CheckoutMoved => (
+                "The checkout is not at the starting version; review it.",
+                "当前检出不在起始版本；请检查。",
+            ),
+            Self::Unspecified => (
+                "This cannot be done right now.",
+                "现在无法执行此操作。",
+            ),
+        }
+    }
+
+    pub fn next(self) -> (&'static str, &'static str) {
+        match self {
+            Self::SaveOrDiscardChanges | Self::FinishEditing => (
+                "Do that, then try again.",
+                "完成后再重试。",
+            ),
+            Self::WaitForSave | Self::WaitForOperation => (
+                "Wait for it to finish, then try again.",
+                "请等待其完成，然后重试。",
+            ),
+            Self::SignIn => (
+                "Sign in, then try again.",
+                "请登录后重试。",
+            ),
+            Self::AlreadyDone => (
+                "Refresh to see the current state.",
+                "请刷新以查看当前状态。",
+            ),
+            Self::Folder => (
+                "Choose another folder, then try again.",
+                "请选择其他文件夹，然后重试。",
+            ),
+            Self::FileChanged => (
+                "Review the file, then try again.",
+                "请检查文件，然后重试。",
+            ),
+            Self::LineEndings => (
+                "Ask them to update `.gitattributes` or `.git/info/attributes`.",
+                "请让他们更新 `.gitattributes` 或 `.git/info/attributes`。",
+            ),
+            Self::PersonOnly => (
+                "Ask a person to take this step.",
+                "请让本人执行此步骤。",
+            ),
+            Self::CloseComparison => (
+                "Close it, then try again.",
+                "请关闭后再重试。",
+            ),
+            Self::SelectItem => (
+                "Choose one, then try again.",
+                "请选择一个，然后重试。",
+            ),
+            Self::ProjectUnavailable => (
+                "Reopen the project, then try again.",
+                "请重新打开项目，然后重试。",
+            ),
+            Self::CheckoutChanged => (
+                "Refresh, then try again.",
+                "请刷新后重试。",
+            ),
+            Self::ItemUnavailable => (
+                "Refresh, then choose an available Work Item.",
+                "请刷新后选择可用的工作项。",
+            ),
+            Self::RecoveryManual => (
+                "Open the recovery folder and handle it by hand.",
+                "请打开恢复文件夹并手动处理。",
+            ),
+            Self::RecoveryNotDelivery => (
+                "Close it and choose an unfinished delivery.",
+                "请关闭它并选择未完成的交付。",
+            ),
+            Self::DeliveryMoved => (
+                "Refresh and inspect the delivery before trying again.",
+                "请刷新并检查交付后再重试。",
+            ),
+            Self::CheckoutMoved => (
+                "Return to the starting version, then try again.",
+                "请回到起始版本，然后重试。",
+            ),
+            Self::Unspecified => (
+                "Open Technical details for the original message.",
+                "请打开“技术详情”查看原始信息。",
+            ),
+        }
+    }
+}
+
+/// One page error: a typed situation, an optional closed-set refusal, and the exact original
+/// text behind it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PageError {
     pub situation: Situation,
-    /// Set only when the existing text is already a sentence for people (the `refused`
-    /// situation). The page then shows it as the summary.
+    /// Set only for a rule refusal; its summary comes from [`RefusalReason`].
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub summary: Option<String>,
+    pub refusal: Option<RefusalReason>,
+    /// One display name the summary may use (a design's file name, never a full path).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
     pub details: String,
-}
-
-impl From<&str> for PageError {
-    fn from(message: &str) -> Self {
-        Self::refused(message)
-    }
-}
-
-impl From<String> for PageError {
-    fn from(message: String) -> Self {
-        Self::refused(message)
-    }
 }
 
 impl std::fmt::Display for PageError {
@@ -220,19 +492,64 @@ impl PageError {
         self.details.contains(needle)
     }
 
+    /// A non-refusal situation; its summary and next step come from [`Situation`].
     pub fn new(situation: Situation, details: impl Into<String>) -> Self {
-        Self { situation, summary: None, details: details.into() }
+        Self { situation, refusal: None, file: None, details: details.into() }
     }
 
-    /// A refusal whose existing text is already a plain sentence.
-    pub fn refused(message: impl Into<String>) -> Self {
-        let message = message.into();
-        Self { situation: Situation::Refused, summary: Some(message.clone()), details: message }
+    /// A rule refusal with a closed-set summary.
+    pub fn refused(reason: RefusalReason, details: impl Into<String>) -> Self {
+        Self { situation: Situation::Refused, refusal: Some(reason), file: None, details: details.into() }
+    }
+
+    /// A rule refusal that names one display name (a basename, never a full path).
+    pub fn refused_file(reason: RefusalReason, file: &str, details: impl Into<String>) -> Self {
+        Self {
+            situation: Situation::Refused,
+            refusal: Some(reason),
+            file: display_file_name(file),
+            details: details.into(),
+        }
+    }
+
+    /// A write may have been only partly done.
+    pub fn incomplete(details: impl Into<String>) -> Self {
+        Self::new(Situation::Incomplete, details)
+    }
+
+    /// A provably read-only operation failed.
+    pub fn unknown(details: impl Into<String>) -> Self {
+        Self::new(Situation::Unknown, details)
     }
 
     /// The last write did not finish; the page offers Recover.
     pub fn interrupted(details: impl Into<String>) -> Self {
         Self::new(Situation::Interrupted, details)
+    }
+
+    /// A non-refusal situation with a refusal-style closed summary (for example unsupported
+    /// checkout attributes under `project_unusable`).
+    pub fn with_refusal(mut self, reason: RefusalReason) -> Self {
+        self.refusal = Some(reason);
+        self
+    }
+
+    /// The localized summary and next step. Only closed-set words and one isolated display name
+    /// can appear here; `details` never does.
+    pub fn localized(&self, zh: bool) -> (String, String) {
+        let (summary, next) = if let Some(reason) = self.refusal {
+            (reason.summary(), reason.next())
+        } else {
+            (self.situation.summary(), self.situation.next())
+        };
+        let summary = if zh { summary.1 } else { summary.0 }.replace(
+            "{file}",
+            &self.file.as_deref().map_or_else(
+                || if zh { "此文件" } else { "this file" }.to_string(),
+                |file| format!("\u{2068}{file}\u{2069}"),
+            ),
+        );
+        (summary, if zh { next.1 } else { next.0 }.to_string())
     }
 
     /// A record attempt that failed. The save itself is safe, so every failure that is not a
@@ -243,12 +560,17 @@ impl PageError {
             ActionError::Lock(LockError::Busy { .. }) | ActionError::Lock(LockError::Io { .. }) => Situation::Busy,
             ActionError::Identity(_) | ActionError::Git(GitError::Identity(_)) => Situation::Identity,
             ActionError::Dirty(_) => Situation::ForeignChanges,
-            ActionError::UnsafeConfiguration(_) | ActionError::UnsupportedCheckout(_) | ActionError::Format(_) => {
-                Situation::ProjectUnusable
-            }
+            ActionError::UnsafeConfiguration(_) | ActionError::Format(_) => Situation::ProjectUnusable,
+            ActionError::Refused { .. } => Situation::Refused,
             _ => Situation::NotRecorded,
         };
-        Self::new(situation, error.to_string())
+        match error {
+            ActionError::Refused { reason, message } => Self::refused(*reason, message),
+            ActionError::UnsupportedCheckout(message) => {
+                Self::new(Situation::ProjectUnusable, message).with_refusal(RefusalReason::LineEndings)
+            }
+            _ => Self::new(situation, error.to_string()),
+        }
     }
 
     pub fn of_git(error: &GitError) -> Self {
@@ -260,15 +582,28 @@ impl PageError {
     }
 
     pub fn of_action(error: &ActionError) -> Self {
-        Self::new(Situation::of_action(error), error.to_string())
+        match error {
+            ActionError::Refused { reason, message } => Self::refused(*reason, message),
+            ActionError::UnsupportedCheckout(message) => {
+                Self::new(Situation::ProjectUnusable, message).with_refusal(RefusalReason::LineEndings)
+            }
+            _ => Self::new(Situation::of_action(error), error.to_string()),
+        }
     }
 
     pub fn of_work_items(error: &WorkItemsError) -> Self {
-        Self::new(Situation::of_work_items(error), error.to_string())
+        match error {
+            WorkItemsError::Action(error) => Self::of_action(error),
+            _ => Self::new(Situation::of_work_items(error), error.to_string()),
+        }
     }
 
     pub fn of_contribution(error: &ContributionError) -> Self {
-        Self::new(Situation::of_contribution(error), error.to_string())
+        match error {
+            ContributionError::Refused { reason, message } => Self::refused(*reason, message),
+            ContributionError::Action(error) => Self::of_action(error),
+            _ => Self::new(Situation::of_contribution(error), error.to_string()),
+        }
     }
 
     pub fn of_check(error: &CheckError) -> Self {
@@ -280,12 +615,20 @@ impl PageError {
     }
 }
 
+/// One safe display name: the last component, no separators or control characters.
+fn display_file_name(file: &str) -> Option<String> {
+    let file = file.rsplit(['/', '\\']).next().unwrap_or(file).trim();
+    let file: String = file.chars().filter(|character| !character.is_control()).take(128).collect();
+    (!file.is_empty()).then_some(file)
+}
+
 impl Situation {
     pub(crate) fn of_git(error: &GitError) -> Self {
         match error {
             GitError::Unavailable(_) => Self::GitMissing,
             GitError::Busy { .. } => Self::Busy,
-            GitError::Failed { .. } => Self::Unknown,
+            // A failed Git command may follow a write whose position is unknown.
+            GitError::Failed { .. } => Self::Incomplete,
             GitError::Identity(_) => Self::Identity,
             GitError::Repository(_) | GitError::OutsideRepository(_) => Self::ProjectUnusable,
             GitError::ReadLimited => Self::Slow,
@@ -300,7 +643,8 @@ impl Situation {
             StoreError::Ambiguous { .. } | StoreError::Missing(_) | StoreError::Conflict { .. } => Self::Changed,
             StoreError::Action(error) => Self::of_action(error),
             StoreError::Lock(error) => Self::of_lock(error),
-            StoreError::Io(_) => Self::Unknown,
+            // A store I/O failure may follow a write whose position is unknown.
+            StoreError::Io(_) => Self::Incomplete,
             StoreError::GitMissing(_) => Self::GitMissing,
         }
     }
@@ -309,11 +653,13 @@ impl Situation {
         match error {
             ActionError::Git(error) => Self::of_git(error),
             ActionError::Lock(error) => Self::of_lock(error),
-            ActionError::UnsafeConfiguration(_) | ActionError::UnsupportedCheckout(_) => Self::ProjectUnusable,
+            ActionError::UnsafeConfiguration(_) => Self::ProjectUnusable,
+            ActionError::UnsupportedCheckout(_) => Self::ProjectUnusable,
             ActionError::Dirty(_) => Self::ForeignChanges,
             ActionError::Identity(_) => Self::Identity,
-            ActionError::Path(_) | ActionError::Io(_) | ActionError::Verification(_) => Self::Unknown,
-            ActionError::Refused(_) => Self::Refused,
+            // These can follow a partial write.
+            ActionError::Path(_) | ActionError::Io(_) | ActionError::Verification(_) => Self::Incomplete,
+            ActionError::Refused { .. } => Self::Refused,
             ActionError::UnsafeFile(_) => Self::ProjectUnusable,
             ActionError::Format(_) => Self::ProjectUnusable,
         }
@@ -343,7 +689,7 @@ impl Situation {
             IntegrationError::Missing(_) => Self::Changed,
             IntegrationError::Unrelated { .. } => Self::ProjectUnusable,
             IntegrationError::Unresolved(_) => Self::ForeignChanges,
-            IntegrationError::Invalid(_) | IntegrationError::Io(_) => Self::Unknown,
+            IntegrationError::Invalid(_) | IntegrationError::Io(_) => Self::Incomplete,
         }
     }
 
@@ -353,7 +699,7 @@ impl Situation {
             ContributionError::Git(error) => Self::of_git(error),
             ContributionError::Action(error) => Self::of_action(error),
             ContributionError::Stale(_) => Self::Changed,
-            ContributionError::Refused(_) => Self::Refused,
+            ContributionError::Refused { .. } => Self::Refused,
         }
     }
 
@@ -370,6 +716,7 @@ impl Situation {
         match error {
             DeliverySnapshotError::Stale | DeliverySnapshotError::Refused { .. } => Self::Changed,
             DeliverySnapshotError::Busy => Self::Busy,
+            // These are bounded reads of an already-recorded snapshot.
             DeliverySnapshotError::Limited { .. } | DeliverySnapshotError::Incomplete { .. } => Self::Slow,
             DeliverySnapshotError::Unsupported { .. } => Self::ProjectUnusable,
         }
@@ -398,7 +745,7 @@ impl From<&IntegrationError> for Situation {
             IntegrationError::Missing(_) => Situation::Changed,
             IntegrationError::Unrelated { .. } => Situation::ProjectUnusable,
             IntegrationError::Unresolved(_) => Situation::ForeignChanges,
-            IntegrationError::Invalid(_) | IntegrationError::Io(_) => Situation::Unknown,
+            IntegrationError::Invalid(_) | IntegrationError::Io(_) => Situation::Incomplete,
         }
     }
 }
@@ -409,7 +756,7 @@ impl From<&DeliveryError> for Situation {
         match error {
             DeliveryError::Git(error) => Situation::of_git(error),
             DeliveryError::Lock(error) => Situation::of_lock(error),
-            DeliveryError::Invalid(_) | DeliveryError::Io(_) => Situation::Unknown,
+            DeliveryError::Invalid(_) | DeliveryError::Io(_) => Situation::Incomplete,
             DeliveryError::Stale { .. } | DeliveryError::MissingCandidate(_) => Situation::Changed,
             DeliveryError::Unresolved(_) => Situation::ForeignChanges,
         }
@@ -438,6 +785,7 @@ mod tests {
             Situation::Identity,
             Situation::Slow,
             Situation::Interrupted,
+            Situation::Incomplete,
             Situation::Refused,
             Situation::Unknown,
         ];
@@ -473,15 +821,21 @@ mod tests {
         assert_eq!(Situation::of_git(&GitError::Identity("no name".into())), Situation::Identity);
         assert_eq!(Situation::of_git(&GitError::ReadLimited), Situation::Slow);
         assert_eq!(PageError::interrupted("lost ack").situation, Situation::Interrupted);
-        assert_eq!(PageError::refused("Save or discard your changes first").situation, Situation::Refused);
-        assert_eq!(Situation::of_git(&failed("fatal: something else")), Situation::Unknown);
+        assert_eq!(PageError::refused(RefusalReason::Unspecified, "no").situation, Situation::Refused);
+        assert_eq!(Situation::of_git(&failed("fatal: something else")), Situation::Incomplete);
     }
 
     #[test]
-    fn a_refused_page_error_keeps_the_person_sentence_as_its_summary() {
-        let error = PageError::refused("Save or discard your changes to Box.sc first; this operation updates this window's files");
-        assert_eq!(error.summary.as_deref(), Some("Save or discard your changes to Box.sc first; this operation updates this window's files"));
-        assert_eq!(error.details, "Save or discard your changes to Box.sc first; this operation updates this window's files");
+    fn a_refusal_summary_uses_only_the_closed_set_and_isolates_one_file_name() {
+        let error = PageError::refused_file(
+            RefusalReason::SaveOrDiscardChanges,
+            "C:\\work\\Box.sc",
+            "Save or discard your changes to C:\\work\\Box.sc first; this operation updates this window's files",
+        );
+        let (summary, next) = error.localized(false);
+        assert_eq!(summary, "Save or discard your changes to \u{2068}Box.sc\u{2069} first.");
+        assert_eq!(next, "Do that, then try again.");
+        assert!(error.details.contains("C:\\work\\Box.sc"));
     }
 
     #[test]

@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use intcad_project::work_items::{
+use intcad_project::work_items::{RefusalReason,
     DiscardConfirmation, DiscardOutcome, Git, Lock, PageError, Presence, Recovery, RecoveryArchive,
     RestoreConflict, RestoreOutcome, Situation, WorkItems, discard_publication_archive,
     keep_recovery_archive, recovery_archives, restore_recovery_archive, snapshot_saved,
@@ -330,11 +330,11 @@ pub fn receive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<(), Str
     app.tickets.work_items_record.error = None;
     if !crate::save_job::panel_write_allowed(app) {
         let error = if kind == "ticket_work_items_lock_recover" {
-            "sign in to recover Work Items writes".to_string()
+            "sign in to recover Work Items writes"
         } else {
-            "sign in to record saved Work Items changes".to_string()
+            "sign in to record saved Work Items changes"
         };
-        let error = PageError::refused(error);
+        let error = PageError::refused(RefusalReason::SignIn, error);
         app.tickets.work_items_record.error = Some(error.clone());
         return Err(error.details);
     }
@@ -343,11 +343,11 @@ pub fn receive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<(), Str
         "ticket_work_items_recovery_restore"
         | "ticket_work_items_recovery_keep"
         | "ticket_work_items_recovery_discard" => recovery_archive(app, kind, &action),
-        "ticket_work_items_record_retry" => crate::save_job::retry_record(app).map_err(PageError::refused),
-        "ticket_work_items_record_now" => crate::save_job::record_now(app).map_err(PageError::refused),
+        "ticket_work_items_record_retry" => crate::save_job::retry_record(app).map_err(|message| PageError::refused(RefusalReason::Unspecified, message)),
+        "ticket_work_items_record_now" => crate::save_job::record_now(app).map_err(|message| PageError::refused(RefusalReason::Unspecified, message)),
         "ticket_work_items_record_inspect" => inspect(app),
         "ticket_work_items_lock_recover" => recover_lock(app),
-        _ => Err(PageError::refused(format!("unknown Work Items record action {kind}"))),
+        _ => Err(PageError::refused(RefusalReason::Unspecified, format!("unknown Work Items record action {kind}"))),
     };
     match result {
         Ok(()) => Ok(()),
@@ -364,9 +364,9 @@ pub fn receive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<(), Str
 /// A design open with unsaved edits refuses every write through the same window guard as delivery.
 fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<(), PageError> {
     let root = crate::tickets::root(app)
-        .ok_or_else(|| PageError::refused("the open design is not in a project"))?;
+        .ok_or_else(|| PageError::refused(RefusalReason::ProjectUnavailable, "the open design is not in a project"))?;
     let id = action.get("action").and_then(Value::as_str)
-        .ok_or_else(|| PageError::refused("no recovery archive"))?;
+        .ok_or_else(|| PageError::refused(RefusalReason::Unspecified, "no recovery archive"))?;
     let git = Git::open(&root).map_err(|error| PageError::of_git(&error))?;
     let live_guard = || -> Result<(), String> {
         if crate::save_job::save_in_progress_within(app, &root)
@@ -409,6 +409,7 @@ fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<()
             RestoreOutcome::ConfirmationRequired { files } => {
                 app.tickets.work_items_record.restore_confirm = Some(files);
                 let error = PageError::refused(
+                    RefusalReason::Unspecified,
                     "The current file differs from the archive's base. Confirm replacing it with the saved version.",
                 );
                 app.tickets.work_items_record.error = Some(error.clone());
@@ -447,11 +448,11 @@ fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<()
 /// The page's **Recover anyway** action: run recovery despite a writer that has not settled.
 fn force_recovery(app: &mut SolveApp) -> Result<(), PageError> {
     let root = crate::tickets::root(app)
-        .ok_or_else(|| PageError::refused("the open design is not in a project"))?;
+        .ok_or_else(|| PageError::refused(RefusalReason::ProjectUnavailable, "the open design is not in a project"))?;
     let waited = app.tickets.work_items_record.deferred_since
         .is_some_and(|since| since.elapsed() >= std::time::Duration::from_secs(30));
     if !waited {
-        return Err(PageError::refused("Recovery has not waited 30 seconds for the save or file load"));
+        return Err(PageError::refused(RefusalReason::WaitForSave, "Recovery has not waited 30 seconds for the save or file load"));
     }
     if crate::save_job::save_in_progress_within(app, &root)
         || app.save_record.busy()
@@ -470,7 +471,7 @@ fn force_recovery(app: &mut SolveApp) -> Result<(), PageError> {
 /// the marker stale under it; a live writer's lock is refused, never retired.
 fn recover_lock(app: &mut SolveApp) -> Result<(), PageError> {
     let root = crate::tickets::root(app)
-        .ok_or_else(|| PageError::refused("the open design is not in a project"))?;
+        .ok_or_else(|| PageError::refused(RefusalReason::ProjectUnavailable, "the open design is not in a project"))?;
     let store = WorkItems::open(&root).map_err(|error| PageError::of_store(&error))?;
     if let Err(error) = store.recover() {
         let error = PageError::of_store(&error);
@@ -489,7 +490,7 @@ fn recover_lock(app: &mut SolveApp) -> Result<(), PageError> {
 /// current bytes are hashed without `-w`.
 fn inspect(app: &mut SolveApp) -> Result<(), PageError> {
     let root = crate::tickets::root(app)
-        .ok_or_else(|| PageError::refused("the open design is not in a project"))?;
+        .ok_or_else(|| PageError::refused(RefusalReason::ProjectUnavailable, "the open design is not in a project"))?;
     let store = WorkItems::open(&root).map_err(|error| PageError::of_store(&error))?;
     let git = store.git();
     // Recovery may turn an unfinished journal into "saved changes not recorded"; the rescan must

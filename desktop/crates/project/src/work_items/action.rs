@@ -65,7 +65,7 @@ pub enum ActionError {
     /// The commit did not contain the staged bytes.
     Verification(String),
     /// The owner's live guards refused the action before anything was written.
-    Refused(String),
+    Refused { reason: super::RefusalReason, message: String },
     /// A definition could not be serialized.
     Format(FormatError),
 }
@@ -100,7 +100,7 @@ impl fmt::Display for ActionError {
             Self::UnsupportedCheckout(message) => write!(f, "{message}"),
             Self::Io(message) => write!(f, "{message}"),
             Self::Verification(message) => write!(f, "{message}"),
-            Self::Refused(message) => write!(f, "{message}"),
+            Self::Refused { message, .. } => write!(f, "{message}"),
             Self::Format(error) => write!(f, "{error}"),
         }
     }
@@ -109,6 +109,11 @@ impl fmt::Display for ActionError {
 impl std::error::Error for ActionError {}
 
 impl ActionError {
+    /// A refusal with its closed-set person-facing summary.
+    pub(crate) fn refused(reason: super::RefusalReason, message: impl Into<String>) -> Self {
+        Self::Refused { reason, message: message.into() }
+    }
+
     /// Whether the refusal comes from Git having no author identity, through either origin.
     pub fn is_identity(&self) -> bool {
         match self {
@@ -3078,7 +3083,7 @@ pub fn restore_recovery_archive(
 ) -> Result<RestoreOutcome, ActionError> {
     format::safe_id(action)?;
     let _lock = Lock::acquire(git)?;
-    guard().map_err(ActionError::Refused)?;
+    guard().map_err(|message| ActionError::refused(super::RefusalReason::Unspecified, message))?;
     let (directory, manifest) = load_recovery_archive(git, action)?;
     let head = git.resolve("HEAD")?;
     let limit = solidcraft_io::limits::Kind::Design.limit();
@@ -3132,7 +3137,7 @@ pub fn restore_recovery_archive(
                 && conflicts.iter().all(|file| pins.get(&file.path) == Some(&file.current_sha256))
         });
         if !pins_match {
-            return Err(ActionError::Refused("the file changed since you looked; review it again".into()));
+            return Err(ActionError::refused(super::RefusalReason::FileChanged, "the file changed since you looked; review it again"));
         }
     }
     if plans.is_empty() {
@@ -3150,7 +3155,7 @@ pub fn keep_recovery_archive(git: &Git, action: &str) -> Result<(), ActionError>
     let _lock = Lock::acquire(git)?;
     load_recovery_archive(git, action)?;
     if recovery_archives(git)?.iter().any(|archive| archive.action == action && archive.manual_only) {
-        return Err(ActionError::Refused("this recovery archive is manual only".into()));
+        return Err(ActionError::refused(super::RefusalReason::RecoveryManual, "this recovery archive is manual only"));
     }
     resolve_recovery_archive(git, action)
 }
@@ -3171,44 +3176,45 @@ pub fn discard_publication_archive(
     let _lock = Lock::acquire(git)?;
     let (_directory, manifest) = load_archive_manifest(git, action)?;
     if !matches!(manifest.journal.kind, JournalKind::Install) {
-        return Err(ActionError::Refused("this recovery archive is not an unfinished delivery".into()));
+        return Err(ActionError::refused(super::RefusalReason::RecoveryNotDelivery, "this recovery archive is not an unfinished delivery"));
     }
     let publication = manifest.journal.publication.clone()
-        .ok_or_else(|| ActionError::Refused("this recovery archive is not an unfinished delivery".into()))?;
-    guard().map_err(ActionError::Refused)?;
+        .ok_or_else(|| ActionError::refused(super::RefusalReason::RecoveryNotDelivery, "this recovery archive is not an unfinished delivery"))?;
+    guard().map_err(|message| ActionError::refused(super::RefusalReason::Unspecified, message))?;
     let journal = &manifest.journal;
     let Some(commit) = journal.commit.as_deref() else {
-        return Err(ActionError::Refused("the unfinished delivery has no candidate commit".into()));
+        return Err(ActionError::refused(super::RefusalReason::RecoveryNotDelivery, "the unfinished delivery has no candidate commit"));
     };
     if git.ref_target(&publication.reference)?.as_deref() != Some(publication.old.as_str()) {
-        return Err(ActionError::Refused(format!(
-            "the delivery target `{}` moved; inspect it before discarding",
-            publication.reference
-        )));
+        return Err(ActionError::refused(
+            super::RefusalReason::DeliveryMoved,
+            format!("the delivery target `{}` moved; inspect it before discarding", publication.reference),
+        ));
     }
     let branch = format!("refs/heads/{}", journal.branch);
     if git.text(&["symbolic-ref", "--quiet", "HEAD"]).ok().as_deref() != Some(branch.as_str())
         || git.resolve("HEAD").ok().as_deref() != Some(publication.old.as_str())
     {
-        return Err(ActionError::Refused(
-            "the checkout is not at the unfinished delivery's starting commit".into(),
+        return Err(ActionError::refused(
+            super::RefusalReason::CheckoutMoved,
+            "the checkout is not at the unfinished delivery's starting commit",
         ));
     }
     let paths: Vec<String> = journal.paths.iter().map(|entry| entry.path.clone()).collect();
     for entry in &journal.paths {
         safe_path(&entry.path)?;
         if entry.old_symlink || entry.new_symlink {
-            return Err(ActionError::Refused(format!(
-                "`{}` is a symbolic link; this window cannot discard it here",
-                entry.path
-            )));
+            return Err(ActionError::refused(
+                super::RefusalReason::RecoveryManual,
+                format!("`{}` is a symbolic link; this window cannot discard it here", entry.path),
+            ));
         }
         let current = read_recovery_file(git, &entry.path)?;
         if !publication_path_matches(git, commit, &publication.old, entry, current.as_deref())? {
-            return Err(ActionError::Refused(format!(
-                "`{}` holds bytes that are neither the unfinished delivery's old nor new version",
-                entry.path
-            )));
+            return Err(ActionError::refused(
+                super::RefusalReason::FileChanged,
+                format!("`{}` holds bytes that are neither the unfinished delivery's old nor new version", entry.path),
+            ));
         }
         // The work-tree bytes are not the whole state: a staged edit at this path would be
         // replaced by `update-index` below even though the file on disk still matches. Accept
@@ -3224,20 +3230,20 @@ pub fn discard_publication_archive(
             Err(error) => return Err(error),
         };
         if !index_matches {
-            return Err(ActionError::Refused(format!(
-                "`{}` holds bytes that are neither the unfinished delivery's old nor new version",
-                entry.path
-            )));
+            return Err(ActionError::refused(
+                super::RefusalReason::FileChanged,
+                format!("`{}` holds bytes that are neither the unfinished delivery's old nor new version", entry.path),
+            ));
         }
     }
     let journal_paths: std::collections::BTreeSet<&str> = paths.iter().map(String::as_str).collect();
     if let Some(entry) = git.blocking_status_at(Some(&publication.old))?
         .iter().find(|entry| !journal_paths.contains(entry.path.as_str()))
     {
-        return Err(ActionError::Refused(format!(
-            "the project has changes outside the unfinished delivery: `{}`",
-            entry.path
-        )));
+        return Err(ActionError::refused(
+            super::RefusalReason::FileChanged,
+            format!("the project has changes outside the unfinished delivery: `{}`", entry.path),
+        ));
     }
     if !confirm {
         return Ok(DiscardOutcome::ConfirmationRequired { action: action.into(), paths });
@@ -3254,10 +3260,10 @@ pub fn discard_publication_archive(
                 remove.push((entry.path.clone(), Some((mode, object))));
             }
             Some(_) => {
-                return Err(ActionError::Refused(format!(
-                    "`{}` is not a regular file in the starting commit",
-                    entry.path
-                )));
+                return Err(ActionError::refused(
+                    super::RefusalReason::RecoveryManual,
+                    format!("`{}` is not a regular file in the starting commit", entry.path),
+                ));
             }
             None => remove.push((entry.path.clone(), None)),
         }

@@ -60,8 +60,8 @@ impl DeliverySnapshotError {
     fn unsupported(error: impl Into<String>) -> Self {
         Self::Unsupported { error: super::PageError::new(super::Situation::ProjectUnusable, error) }
     }
-    pub(super) fn refused(error: impl Into<String>) -> Self {
-        Self::Refused { error: super::PageError::new(super::Situation::Changed, error) }
+    pub(super) fn refused(reason: super::RefusalReason, error: impl Into<String>) -> Self {
+        Self::Refused { error: super::PageError::refused(reason, error) }
     }
 }
 

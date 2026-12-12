@@ -116,9 +116,9 @@ pub enum DeliveryChangeOutcome {
     },
 }
 
-pub(super) fn refused(error: impl Into<String>) -> DeliveryChangeOutcome {
+pub(super) fn refused(reason: super::RefusalReason, error: impl Into<String>) -> DeliveryChangeOutcome {
     DeliveryChangeOutcome::Refused {
-        error: super::PageError::refused(error),
+        error: super::PageError::refused(reason, error),
         identity: false,
     }
 }
@@ -175,7 +175,7 @@ impl DeliveryChangePreviewJob {
     pub fn unavailable(self) -> DeliveryChangePreviewCompletion {
         DeliveryChangePreviewCompletion {
             request: self.request,
-            result: Err(refused("the delivery preview worker is unavailable")),
+            result: Err(refused(super::RefusalReason::Unspecified, "the delivery preview worker is unavailable")),
             _flight: self.flight,
         }
     }
@@ -220,7 +220,7 @@ impl DeliveryChangeConfirmJob {
     pub fn unavailable(self) -> DeliveryChangeConfirmCompletion {
         DeliveryChangeConfirmCompletion {
             request: self.review.view.request,
-            result: Err(refused("the delivery confirmation worker is unavailable")),
+            result: Err(refused(super::RefusalReason::Unspecified, "the delivery confirmation worker is unavailable")),
             _flight: self.flight,
         }
     }
@@ -289,6 +289,7 @@ fn preview(git: &Git, request: &Request) -> Result<Review, DeliveryChangeOutcome
     let revisions = read.parents(&request.commit)?;
     let ([parent] | [parent, _]) = revisions.as_slice() else {
         return Err(refused(
+            super::RefusalReason::Unspecified,
             "the verified delivery does not have a supported parent list",
         ));
     };
@@ -307,14 +308,14 @@ fn preview(git: &Git, request: &Request) -> Result<Review, DeliveryChangeOutcome
         DeliveryChange::Restore { version, path } => {
             safe_path(path)?;
             if !inverse.iter().any(|entry| &entry.path == path) {
-                return Err(refused("choose a file changed by this delivery"));
+                return Err(refused(super::RefusalReason::SelectItem, "choose a file changed by this delivery"));
             }
             let source = match version {
                 DeliveryVersion::Delivery => &request.commit,
                 DeliveryVersion::TargetParent => parent,
             };
             let after = regular_file(&read, source, path)?
-                .ok_or_else(|| refused("the chosen version does not contain this regular file"))?;
+                .ok_or_else(|| refused(super::RefusalReason::ItemUnavailable, "the chosen version does not contain this regular file"))?;
             let before = regular_file(&read, &request.tip, path)?;
             (
                 vec![DeliveryPathChange {
@@ -589,7 +590,7 @@ fn prepare(
         &message,
     ])?;
     if read.parents(&commit)? != [request.tip.clone()] || read.commit_tree(&commit)? != tree {
-        return Err(refused("could not verify the prepared delivery change"));
+        return Err(refused(super::RefusalReason::Unspecified, "could not verify the prepared delivery change"));
     }
     match &request.operation {
         DeliveryChange::Restore { .. } if delta(&read, &request.tip, &commit)? == view.paths => {}
@@ -605,6 +606,7 @@ fn prepare(
             )? => {}
         _ => {
             return Err(refused(
+                super::RefusalReason::Unspecified,
                 "the prepared commit did not exactly match the reviewed change",
             ));
         }
@@ -777,10 +779,13 @@ impl PrivateGit {
             paths.insert(path.to_owned());
         }
         Ok(if paths.is_empty() {
-            refused(format!(
-                "Git could not prepare a clean undo: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            ))
+            refused(
+                super::RefusalReason::Unspecified,
+                format!(
+                    "Git could not prepare a clean undo: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ),
+            )
         } else {
             DeliveryChangeOutcome::Conflict {
                 paths: paths.into_iter().collect(),

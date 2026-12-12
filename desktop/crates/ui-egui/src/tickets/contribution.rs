@@ -16,7 +16,7 @@ use intcad_project::work_items::contribution::{
     ContributionStarted,
 };
 use intcad_project::work_items::panel::{ContributionPlanOutcome, ContributionStartOutcome};
-use intcad_project::work_items::{PageError, Situation};
+use intcad_project::work_items::{PageError, RefusalReason, Situation};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -264,12 +264,12 @@ fn complete(state: &mut super::State, worker: Worker) {
             Kind::Plan => state.work_items_contribution.plan = Some(PlanReply::Refused {
                 request: worker.request.request,
                 item: worker.request.item,
-                error: PageError::new(Situation::Unknown, "the contribution worker stopped"), identity: false,
+                error: PageError::incomplete("the contribution worker stopped"), identity: false,
             }),
             Kind::Start => state.work_items_contribution.started = Some(StartReply::Refused {
                 request: worker.request.request,
                 item: worker.request.item,
-                error: PageError::new(Situation::Unknown, "the contribution worker stopped"), identity: false,
+                error: PageError::incomplete("the contribution worker stopped"), identity: false,
             }),
         }
         return;
@@ -319,11 +319,11 @@ fn spawn(
             match request.kind {
                 Kind::Plan => state.work_items_contribution.plan = Some(PlanReply::Refused {
                     request: request.request, item: request.item,
-                    error: PageError::new(Situation::Unknown, "the contribution worker could not start"), identity: false,
+                    error: PageError::incomplete("the contribution worker could not start"), identity: false,
                 }),
                 Kind::Start => state.work_items_contribution.started = Some(StartReply::Refused {
                     request: request.request, item: request.item,
-                    error: PageError::new(Situation::Unknown, "the contribution worker could not start"), identity: false,
+                    error: PageError::incomplete("the contribution worker could not start"), identity: false,
                 }),
             }
         }
@@ -392,12 +392,12 @@ pub(super) fn receive(
             || app.tickets.work_items.has_open_comparison() || app.tickets.work_items_history.is_some();
         if busy {
             let error = "another Tickets operation is running".to_string();
-            refuse_reply(&mut app.tickets.work_items_contribution, operation, request, item, &error);
+            refuse_reply(&mut app.tickets.work_items_contribution, operation, request, item, RefusalReason::WaitForOperation, &error);
             return Err(error);
         }
         if app.tickets.work_items_contribution.accepted.len() == MAX_REQUESTS_PER_GENERATION {
             let error = "Tickets contribution request limit reached; close and reopen Tickets".to_string();
-            refuse_reply(&mut app.tickets.work_items_contribution, operation, request, item, &error);
+            refuse_reply(&mut app.tickets.work_items_contribution, operation, request, item, RefusalReason::Unspecified, &error);
             return Err(error);
         }
         app.tickets.work_items_contribution.accepted.insert(request.to_string());
@@ -413,7 +413,7 @@ pub(super) fn receive(
                 Ok(job) => job,
                 Err(error) => {
                     app.tickets.work_items_contribution.plan = Some(PlanReply::Refused {
-                        request: request.into(), item: item.into(), error: PageError::refused(error.clone()), identity: false,
+                        request: request.into(), item: item.into(), error: PageError::refused(RefusalReason::Unspecified, error.clone()), identity: false,
                     });
                     return Err(error);
                 }
@@ -436,7 +436,7 @@ pub(super) fn receive(
                 Ok(job) => job,
                 Err(error) => {
                     app.tickets.work_items_contribution.started = Some(StartReply::Refused {
-                        request: request.into(), item: item.into(), error: PageError::refused(error.clone()), identity: false,
+                        request: request.into(), item: item.into(), error: PageError::refused(RefusalReason::Unspecified, error.clone()), identity: false,
                     });
                     return Err(error);
                 }
@@ -470,7 +470,7 @@ pub(super) fn receive(
                 }
             })();
             if let Err(error) = &result {
-                app.tickets.work_items_contribution.open_error = Some(PageError::refused(error.clone()));
+                app.tickets.work_items_contribution.open_error = Some(PageError::unknown(error.clone()));
             }
             result
         }
@@ -478,13 +478,13 @@ pub(super) fn receive(
 }
 
 /// A busy or over-limit request still gets a page reply, so the form cannot wait forever.
-fn refuse_reply(state: &mut State, operation: Operation, request: &str, item: &str, error: &str) {
+fn refuse_reply(state: &mut State, operation: Operation, request: &str, item: &str, reason: RefusalReason, error: &str) {
     match operation {
         Operation::Plan => state.plan = Some(PlanReply::Refused {
-            request: request.into(), item: item.into(), error: PageError::refused(error), identity: false,
+            request: request.into(), item: item.into(), error: PageError::refused(reason, error), identity: false,
         }),
         Operation::Start => state.started = Some(StartReply::Refused {
-            request: request.into(), item: item.into(), error: PageError::refused(error), identity: false,
+            request: request.into(), item: item.into(), error: PageError::refused(reason, error), identity: false,
         }),
         Operation::Open => {}
     }

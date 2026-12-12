@@ -12,12 +12,12 @@ import { StateMark } from './icons';
 import { full, lines, MAX_TEXT, MAX_TITLE, refusalText } from './shared';
 import type { Full } from './shared';
 import { TicketView } from './TicketView';
+import { LegacyErrorNotice } from './ErrorNotice';
 import { WorkItemsUnavailable, WorkItemsView } from './WorkItemsView';
 import { Button } from '@/ds/components/Button';
 import { Dialog, DialogAction, DialogBody, DialogCancel, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/ds/components/Dialog';
 import { Field, FieldLabel } from '@/ds/components/Field';
 import { Input } from '@/ds/components/Input';
-import { Notice } from '@/ds/components/Notice';
 import { Textarea } from '@/ds/components/Textarea';
 import { Toaster } from '@/ds/components/Toaster';
 
@@ -55,9 +55,7 @@ function NewTicket({ state, parent, tickets, onClose }: { state: TicketsState; p
         </DialogHeader>
         <DialogBody className="flex flex-col gap-3">
           {refused && state.error && (
-            <Notice variant="destructive">
-              <Notice.Message>{refusalText(state)}</Notice.Message>
-            </Notice>
+            <LegacyErrorNotice text={refusalText(state)} words={words} />
           )}
           <Field className="gap-1">
             <FieldLabel>{words.fieldTitle}</FieldLabel>
