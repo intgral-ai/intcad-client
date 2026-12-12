@@ -491,6 +491,15 @@ impl ControlRequest {
         self.trusted.as_ref()
     }
 
+    /// The same request tied to the agent chat turn whose validity is `active`, as the chat's tool
+    /// endpoint and its bridge tie theirs (host tests). A turn only adds the chat's checks; the
+    /// host sets it, request parameters never do.
+    #[doc(hidden)]
+    pub fn in_chat_turn(mut self, active: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.chat_turn = Some(active);
+        self
+    }
+
     pub(crate) fn refuse_cancelled_chat(&self) -> bool {
         if chat_turn_cancelled(self.chat_turn.as_deref()) {
             let _ = self.reply.send(cancelled_request_response(&self.method, &self.params, self.guarded.is_some()));
