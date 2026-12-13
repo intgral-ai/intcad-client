@@ -1264,7 +1264,7 @@ fn opaque(colour: egui::Color32) -> wry::RGBA {
 }
 
 #[cfg(test)]
-#[path = "assistant_web/test_support.rs"]
+#[path = "../../../crates/project/tests/common/mod.rs"]
 mod test_support;
 
 #[cfg(test)]
