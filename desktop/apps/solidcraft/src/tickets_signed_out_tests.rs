@@ -245,7 +245,7 @@ fn assert_closure_save_after_sign_out(legacy: bool) {
     let branch = git_text(&project.root, &["symbolic-ref", "HEAD"]);
     let head_before = git_text(&project.root, &["rev-parse", "HEAD"]);
     let tip_before = git_text(&project.root, &["rev-parse", branch.trim()]);
-    let objects = || git_text(&project.root, &["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"]);
+    let objects = || git_text(&project.root, &["cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)"]);
     let objects_before = objects();
     install(&mut h.app, Who::SignedOut);
     resume.send(()).unwrap();
@@ -256,11 +256,16 @@ fn assert_closure_save_after_sign_out(legacy: bool) {
     assert_ne!(std::fs::read(&project.design).unwrap(), original);
     assert_eq!(std::fs::read(project.root.join(&backup)).unwrap(), original);
     let status = ui::save_job::record_status(&h.app);
-    assert_eq!(git_text(&project.root, &["rev-parse", "HEAD"]), head_before,
-        "the closure save committed after sign-out; record status: {status:?}");
-    assert_eq!(git_text(&project.root, &["rev-parse", branch.trim()]), tip_before);
-    assert_eq!(objects(), objects_before, "the closure save wrote Git objects after sign-out");
-    assert_eq!(unrelated_evidence(), before, "the save changed more than the design and its own backup");
+    let head_unchanged = git_text(&project.root, &["rev-parse", "HEAD"]) == head_before;
+    let branch_unchanged = git_text(&project.root, &["rev-parse", branch.trim()]) == tip_before;
+    let evidence_unchanged = unrelated_evidence() == before;
+    let objects_after = objects();
+    let added_objects: Vec<_> = objects_after.lines().filter(|entry| !objects_before.lines().any(|old| old == *entry)).collect();
+    let saved_blob = git_text(&project.root, &["hash-object", "--no-filters", project.design.to_str().unwrap()]);
+    assert!(head_unchanged && branch_unchanged && evidence_unchanged && objects_after == objects_before,
+        "closure save changed repository state after sign-out: HEAD unchanged={head_unchanged}; \
+        branch unchanged={branch_unchanged}; project snapshot unchanged={evidence_unchanged}; \
+        added objects={added_objects:?}; saved design blob={}; record status={status:?}", saved_blob.trim());
     if legacy || status.is_none() {
         assert!(status.is_none(), "{status:?}");
         assert!(h.app.status.as_ref().is_some_and(|(text, _, error)| {
