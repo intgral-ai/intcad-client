@@ -331,6 +331,7 @@ pub enum RefusalReason {
     /// A saved file was not recorded and retrying it cannot succeed.
     SavedNotRecordedNoRetry,
     SavedDesignName,
+    PublishOpenTask,
     /// An explicit Record now did not record the project changes and cannot be retried as a
     /// saved design.
     RecordNowNoRetry,
@@ -398,6 +399,7 @@ impl RefusalReason {
             Self::SavedNotRecordedBusy => "saved_not_recorded_busy",
             Self::SavedNotRecordedNoRetry => "saved_not_recorded_no_retry",
             Self::SavedDesignName => "saved_design_name",
+            Self::PublishOpenTask => "publish_open_task",
             Self::RecordNowNoRetry => "record_now_no_retry",
             Self::RecordUnverified => "record_unverified",
             Self::RecordFilesIncomplete => "record_files_incomplete",
@@ -447,6 +449,7 @@ impl RefusalReason {
             "saved_not_recorded_busy" => Self::SavedNotRecordedBusy,
             "saved_not_recorded_no_retry" => Self::SavedNotRecordedNoRetry,
             "saved_design_name" => Self::SavedDesignName,
+            "publish_open_task" => Self::PublishOpenTask,
             "record_now_no_retry" => Self::RecordNowNoRetry,
             "record_unverified" => Self::RecordUnverified,
             "record_files_incomplete" => Self::RecordFilesIncomplete,
@@ -566,6 +569,7 @@ impl RefusalReason {
                 "Your change was saved but could not be recorded.",
                 "更改已保存，但无法记录。",
             ),
+            Self::PublishOpenTask => Self::CheckoutMoved.summary(),
             Self::RecordUnverified => (
                 "The app could not check whether your change was recorded.",
                 "应用无法确认你的更改是否已记录。",
@@ -739,7 +743,7 @@ impl RefusalReason {
                 "Save the design again, then try recording it.",
                 "请重新保存设计，然后再次尝试记录。",
             ),
-            Self::SavedDesignName => ("", ""),
+            Self::SavedDesignName | Self::PublishOpenTask => ("", ""),
             Self::RecordUnverified | Self::RecordFilesIncomplete => (
                 "Use Recover to check before trying again.",
                 "请先使用“恢复”检查，再重试。",
@@ -845,13 +849,13 @@ impl Situation {
 }
 
 impl RefusalReason {
-    pub const ALL: [Self; 44] = [
+    pub const ALL: [Self; 45] = [
         Self::SaveOrDiscardChanges, Self::FinishEditing, Self::WaitForSave, Self::SignIn,
         Self::AlreadyDone, Self::Folder, Self::FileChanged, Self::LineEndings, Self::PersonOnly,
         Self::CloseComparison, Self::SelectItem, Self::ProjectUnavailable, Self::CheckoutChanged,
         Self::WaitForOperation, Self::ItemUnavailable, Self::RecoveryManual, Self::RecoveryNotDelivery,
         Self::DeliveryMoved, Self::CheckoutMoved, Self::SavedNotRecorded, Self::SavedNotRecordedForeignChanges,
-        Self::SavedNotRecordedBusy, Self::SavedNotRecordedNoRetry, Self::SavedDesignName, Self::RecordNowNoRetry, Self::ContributionLabel,
+        Self::SavedNotRecordedBusy, Self::SavedNotRecordedNoRetry, Self::SavedDesignName, Self::PublishOpenTask, Self::RecordNowNoRetry, Self::ContributionLabel,
         Self::RecordUnverified, Self::RecordFilesIncomplete, Self::RecordOpenDesign, Self::RecordUnfinishedProject,
         Self::NameTaken, Self::ChooseEachFile, Self::NothingToRecord, Self::NothingToRecover,
         Self::ItemNoLongerListed, Self::ComparisonClosed, Self::SelectVersion, Self::CannotUndo,
@@ -867,7 +871,7 @@ impl RefusalReason {
             | Self::ChooseEachFile | Self::SelectVersion | Self::CannotUndo
             | Self::ConfirmReplacement | Self::SelectMainline | Self::InvalidInput
             | Self::ContributionLabel | Self::NameTaken
-            | Self::SavedNotRecordedNoRetry | Self::SavedDesignName | Self::RecordNowNoRetry | Self::RecordOpenDesign
+            | Self::SavedNotRecordedNoRetry | Self::SavedDesignName | Self::PublishOpenTask | Self::RecordNowNoRetry | Self::RecordOpenDesign
             | Self::RecordUnfinishedProject => Action::None,
             Self::RecordUnverified | Self::RecordFilesIncomplete => Action::Recover,
             Self::WaitForSave | Self::WaitForOperation | Self::NotReady | Self::TryAgain => Action::RetryRead,
@@ -1398,6 +1402,7 @@ impl Situation {
             IntegrationError::Unrelated { .. } => Self::ProjectUnusable,
             IntegrationError::Unresolved(_) => Self::ForeignChanges,
             IntegrationError::Invalid(_) => Self::Unknown,
+            IntegrationError::Refused { .. } => Self::Refused,
             IntegrationError::DeliveryUndone { .. } => Self::DeliveryUndone,
             IntegrationError::Io(_) => Self::Incomplete,
         }
@@ -1456,6 +1461,7 @@ impl From<&IntegrationError> for Situation {
             IntegrationError::Unrelated { .. } => Situation::ProjectUnusable,
             IntegrationError::Unresolved(_) => Situation::ForeignChanges,
             IntegrationError::Invalid(_) => Situation::Unknown,
+            IntegrationError::Refused { .. } => Situation::Refused,
             IntegrationError::DeliveryUndone { .. } => Situation::DeliveryUndone,
             IntegrationError::Io(_) => Situation::Incomplete,
         }

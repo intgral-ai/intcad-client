@@ -39,11 +39,8 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
     post({ type: 'ticket_work_items_compare_cancel', context, comparison });
     post({ type: 'ticket_work_items_refresh', context });
   } };
-  // A comparison has no saved-change journal of its own, so Recover cannot resolve its failures;
-  // a full refresh is refused while one is open, so its check closes the comparison and reads again.
-  // Signed out, the host's action is left to the notice's own sign-in route.
+  // A full refresh closes the comparison before reading again.
   const noticeError = (value: WorkItemsError): WorkItemsError => {
-    if (value.action === 'recover') return canChoose ? { ...value, action: 'none', next: '' } : value;
     if (value.action === 'refresh') return { ...value, action: 'retry_read' };
     return value;
   };
@@ -87,7 +84,9 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
       </header>
       <div className="px-4 pt-3"><CheckoutNote checkout={checkout} words={words} pending={checkoutPending} error={checkoutError} context={context} retry={retryHeader} /></div>
       <main className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
-        {error && <ErrorNotice error={noticeError(error)} words={words} context={context} retry={reload} />}
+        {error && !(targetOpen && error.refusal === 'publish_open_task') &&
+          <ErrorNotice error={publishUnverified ? { ...error, action: 'none', next: '' } : noticeError(error)}
+            words={words} context={context} retry={reload} />}
         {error && identity && <GitIdentity context={context} words={words} />}
         {view.previewError && <ErrorNotice error={noticeError(view.previewError)} words={words} context={context} retry={retryPreview} />}
         {view.previewPending && <p role="status" className="text-sm">{words.workItemsPreviewPending}</p>}
@@ -164,6 +163,7 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
             ? <Button size="sm" variant="primary" disabled={!!thirdEditor} onClick={reload.run}>{reload.label}</Button>
             : <>
               <p className="text-xs text-muted-foreground">{words.workItemsPublishScope}</p>
+              {targetOpen && <p role="status" className="text-xs">{words.workItemsPublishOpenTask}</p>}
               <Button size="sm" variant="primary" disabled={!canChoose || !!thirdEditor || targetOpen}
                 onClick={() => post({ type: 'ticket_work_items_compare_publish', context, comparison, candidate: candidate.commit })}>
                 {words.workItemsPublishTask}

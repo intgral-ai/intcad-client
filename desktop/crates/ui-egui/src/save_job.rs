@@ -1079,6 +1079,7 @@ pub fn record_page(app: &SolveApp) -> Option<serde_json::Value> {
 fn localized_record_error(app: &SolveApp, error: &intcad_project::work_items::PageError) -> serde_json::Value {
     let _language = crate::i18n::scope(&app.preferences.language);
     let (summary, next) = error.localized(crate::i18n::language() == "zh");
+    let summary = error.refusal().and_then(crate::tickets::page_error_summary).unwrap_or(summary);
     let mut value = serde_json::to_value(error).expect("serializable record notice");
     value["summary"] = summary.into();
     value["next"] = next.into();

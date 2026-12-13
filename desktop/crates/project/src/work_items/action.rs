@@ -872,7 +872,8 @@ pub(super) fn publish_unchecked_out_target(git: &Git, update: RefUpdate, expecte
     require_no_publication_hooks(git)?;
     ensure_target_checkout(git, &update.name)?;
     if current_ref(git, &update.name) {
-        return Err(ActionError::Verification("switch off the task branch before publishing from Tickets".into()));
+        return Err(ActionError::refused(super::RefusalReason::PublishOpenTask,
+            "switch off the task branch before publishing from Tickets"));
     }
     git.update_refs_guarded(&[update], expected).map_err(Into::into)
 }

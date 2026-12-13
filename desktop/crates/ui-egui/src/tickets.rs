@@ -2789,6 +2789,7 @@ pub(crate) fn page_error_summary(reason: intcad_project::work_items::RefusalReas
     use intcad_project::work_items::RefusalReason;
     match reason {
         RefusalReason::SavedDesignName => Some(crate::i18n::format_reading("ui.work_items_saved_design_name", &[])),
+        RefusalReason::PublishOpenTask => Some(crate::i18n::format_reading("ui.work_items_publish_open_task", &[])),
         _ => None,
     }
 }
@@ -4151,6 +4152,7 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsRecoveryRestore", "ui.work_items_recovery_restore"),
         ("workItemsRecoveryKeep", "ui.work_items_recovery_keep"),
         ("workItemsRecoveryKept", "ui.work_items_recovery_kept"),
+        ("workItemsPublishOpenTask", "ui.work_items_publish_open_task"),
         ("workItemsRecoveryReplace", "ui.work_items_recovery_replace"),
         ("workItemsRecoveryDiffer", "ui.work_items_recovery_differ"),
         ("workItemsRecoveryManualOnly", "ui.work_items_recovery_manual_only"),

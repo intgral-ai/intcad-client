@@ -91,6 +91,9 @@ impl ComparisonFailure {
     }
 
     pub fn from_integration(error: IntegrationError) -> Self {
+        if let IntegrationError::Refused { reason, message } = error {
+            return Self::message(reason, message);
+        }
         Self { identity: error.is_identity(),
             ..Self::from_page(PageError::new(Situation::from(&error), error.to_string())) }
     }

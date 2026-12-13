@@ -12,6 +12,7 @@
     "ui.work_items_recovery_differ": "The current file differs from the archive's base:",
     "ui.work_items_recovery_manual_only": "Manual only — this archive contains a file the window cannot restore.",
     "ui.work_items_recovery_kept": "The set-aside version is still on this computer at:",
+    "ui.work_items_publish_open_task": "This task is open in this window. Open a different copy of the design here before publishing.",
     "ui.work_items_recovery_undone": "An interrupted delivery was undone.",
     "ui.work_items_session_editing": "Finish or cancel the edit in {path} first; this operation updates this window's files"
   },
@@ -28,6 +29,7 @@
     "ui.work_items_recovery_differ": "当前文件与归档基线不同：",
     "ui.work_items_recovery_manual_only": "仅手动处理 — 此归档包含窗口无法恢复的文件。",
     "ui.work_items_recovery_kept": "留存的版本仍在这台电脑上，位置为：",
+    "ui.work_items_publish_open_task": "此任务已在此窗口中打开。请先在此窗口中打开设计的其他副本，再发布。",
     "ui.work_items_recovery_undone": "已撤销一个中断的交付。",
     "ui.work_items_session_editing": "请先完成或取消对 {path} 的编辑；此操作会更新此窗口中的文件"
   }

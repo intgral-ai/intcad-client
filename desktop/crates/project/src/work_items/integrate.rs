@@ -27,6 +27,7 @@ pub enum IntegrationError {
     Unresolved(Vec<String>),
     /// The choice or path is not valid for this integration.
     Invalid(String),
+    Refused { reason: super::RefusalReason, message: String },
     /// This exact task was delivered to the target and that delivery is still undone.
     DeliveryUndone { source: String, target: String },
     /// Files could not be read or written.
@@ -49,6 +50,7 @@ impl fmt::Display for IntegrationError {
                 paths.join(", ")
             ),
             Self::Invalid(message) => write!(f, "{message}"),
+            Self::Refused { message, .. } => write!(f, "{message}"),
             Self::DeliveryUndone { source, target } => write!(
                 f,
                 "this task's delivery was undone for {source} to {target}; change the task and review it again, or restore the delivered files from its history"
@@ -97,6 +99,7 @@ impl From<ActionError> for IntegrationError {
             ActionError::Git(error) => Self::Git(error),
             ActionError::Lock(error) => Self::Lock(error),
             ActionError::Path(path) => Self::Invalid(format!("`{path}` is not a safe path")),
+            ActionError::Refused { reason, message } => Self::Refused { reason, message },
             other => Self::Io(other.to_string()),
         }
     }
