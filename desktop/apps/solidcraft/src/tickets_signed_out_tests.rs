@@ -286,6 +286,115 @@ fn queued_legacy_bookkeeping_does_not_transfer_to_a_new_writer() {
     assert!(h.app.session.is_dirty());
 }
 
+fn accepted(h: &mut Harness, mut action: Value) -> Value {
+    action["ask"] = json!(42);
+    receive(h, action.clone()).unwrap_or_else(|error| panic!("{action}: {error}"));
+    let state = page(h);
+    assert_eq!(state["answered"].as_array().unwrap().last().unwrap()["ok"], true, "{action}: {}", state["error"]);
+    state
+}
+
+#[test]
+fn signed_in_legacy_write_routes_accept_valid_page_payloads() {
+    use ui::agent_chat::backend::{ChatBackend, Event, PromptPart};
+    struct Connected;
+    impl ChatBackend for Connected {
+        fn poll(&mut self) -> Vec<Event> { Vec::new() }
+        fn prompt(&mut self, _: &[PromptPart]) {}
+        fn cancel(&mut self) {}
+        fn new_session(&mut self) {}
+        fn answer_permission(&mut self, _: u64, _: Option<&str>) {}
+        fn authenticate(&mut self, _: &str) {}
+        fn shutdown(&mut self, _: bool) {}
+    }
+
+    let (project, mut h) = setup(true);
+    install(&mut h.app, Who::SignedIn);
+    ui::agent_chat::install_test_backend(&mut h.app, Box::new(Connected));
+    let root = &project.root;
+    let person = tickets::Person { account: "synthetic-account".into(), name: "Fixture".into() };
+    let agent = tickets::Who::of(tickets::Actor::Agent, Some(&person));
+    let draft = |title: &str| tickets::draft(root, tickets::Draft {
+        title: title.into(), ..Default::default()
+    }, &agent, &tickets::Limit::default()).unwrap().id;
+    let assistant = draft("Hand to assistant");
+    let declined = draft("Decline this draft");
+
+    let body = h.app.run("solid.sphere", json!({"diameter": 4})).unwrap();
+    assert!(body.is_object());
+    h.app.session.selection = vec![solidcraft_engine::Sel::Body { name: "Sphere".into() }];
+    accepted(&mut h, json!({"type":"ticket_create","title":"Person's ticket"}));
+    let person_ticket = tickets::list(root).unwrap().into_iter().find(|ticket| ticket.title == "Person's ticket").unwrap().id;
+    for (kind, id, fields) in [
+        ("ticket_confirm", assistant.as_str(), json!({"with_subs":false})),
+        ("ticket_decline", declined.as_str(), json!({})),
+        ("ticket_start", assistant.as_str(), json!({})),
+        ("ticket_work_myself", person_ticket.as_str(), json!({})),
+        ("ticket_set_state", person_ticket.as_str(), json!({"to":"blocked","reason":"Waiting for dimensions"})),
+        ("ticket_done", "T-1", json!({})),
+        ("ticket_edit", person_ticket.as_str(), json!({"title":"Revised title"})),
+        ("ticket_waits", person_ticket.as_str(), json!({"waits":["T-1"]})),
+        ("ticket_assign_parts", person_ticket.as_str(), json!({})),
+        ("ticket_comment", person_ticket.as_str(), json!({"text":"A signed-in comment"})),
+        ("ticket_void", person_ticket.as_str(), json!({"reason":"No longer needed"})),
+        ("ticket_restore", person_ticket.as_str(), json!({})),
+        ("ticket_delete", person_ticket.as_str(), json!({})),
+        ("ticket_purge", person_ticket.as_str(), json!({})),
+    ] {
+        let before = project_evidence(root);
+        let mut action = fields;
+        action["type"] = json!(kind);
+        action["id"] = json!(id);
+        action["revision"] = json!(tickets::load(root, id).unwrap().revision);
+        accepted(&mut h, action);
+        assert_ne!(project_evidence(root), before, "{kind}");
+    }
+    assert!(tickets::load(root, &person_ticket).is_err());
+    assert_eq!(tickets::load(root, &assistant).unwrap().state, tickets::State::InProgress);
+    assert!(tickets::load(root, &declined).unwrap().deleted);
+    accepted(&mut h, json!({"type":"ticket_goal_void","id":"G-1","reason":"No longer needed"}));
+    assert_eq!(tickets::load_goal(root, "G-1").unwrap().state, tickets::GoalState::Void);
+    accepted(&mut h, json!({"type":"ticket_goal_restore","id":"G-1"}));
+    assert_eq!(tickets::load_goal(root, "G-1").unwrap().state, tickets::GoalState::Open);
+
+    for kind in ["ticket_attach", "ticket_comment_attach"] {
+        let path = project.base.join(format!("{kind}.txt"));
+        std::fs::write(&path, kind).unwrap();
+        let path = path.to_string_lossy().into_owned();
+        h.app.services.pick_file = Some(Box::new(move |_, _| Box::pin(std::future::ready(Some(path.clone())))));
+        accepted(&mut h, json!({"type":kind,"id":"T-1"}));
+        assert!(h.app.file_picker_busy(), "{kind}");
+        h.app.logic(&h.ctx);
+        assert!(std::fs::read_dir(root.join("attachments")).unwrap().any(|entry| {
+            std::fs::read_to_string(entry.unwrap().path()).is_ok_and(|text| text == kind)
+        }), "{kind}");
+    }
+}
+
+#[test]
+fn signed_in_definition_routes_accept_valid_page_payloads() {
+    let (project, mut h) = setup(false);
+    install(&mut h.app, Who::SignedIn);
+    let state = page(&mut h);
+    let context = &state["workItemsContext"];
+    let base = &state["workItems"]["createBase"];
+    assert!(base.is_object(), "{state}");
+    let state = accepted(&mut h, json!({
+        "type":"ticket_work_items_create", "context":context, "request":"valid-create",
+        "draft":{"base":base,"kind":"ticket","title":"Created from Tickets","description":"Original"},
+    }));
+    let receipt = &state["workItems"]["definitionReceipt"];
+    assert_eq!(receipt["status"], "recorded", "{receipt}");
+    let item = &project.item.item.id;
+    let reference = format!("refs/heads/task/{item}");
+    let tip = git_text(&project.root, &["rev-parse", &reference]);
+    let state = accepted(&mut h, json!({
+        "type":"ticket_work_items_edit", "context":context, "request":"valid-edit",
+        "draft":{"item":item,"target":{"reference":reference,"tip":tip.trim()},"title":"Edited from Tickets","description":"Revised"},
+    }));
+    assert_eq!(state["workItems"]["definitionReceipt"]["status"], "recorded", "{state}");
+}
+
 #[test]
 fn page_handler_and_message_classification_stay_in_sync() {
     let source = include_str!("../../../crates/ui-egui/src/tickets.rs");
