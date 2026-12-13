@@ -2456,8 +2456,7 @@ fn record_adoption(
         return not_recorded(error.to_string(), true);
     }
 
-    // Set only after `update_ref` returned success. No later read may turn a published commit
-    // into an index rollback: the branch already holds the bytes, and `recover` must decide.
+    // May have published: keep the index and journal unless the ref is proved unchanged.
     let mut published = false;
     let outcome = (|| -> Result<RecordOutcome, ActionError> {
         #[cfg(test)]
@@ -2514,11 +2513,24 @@ fn record_adoption(
                     .into(),
             ));
         }
-        git.update_ref(&RefUpdate {
+        if git.resolve(&branch_ref)? != base {
+            return Err(ActionError::Verification("the branch changed before publication".into()));
+        }
+        let update = RefUpdate {
             name: branch_ref.clone(),
             new: commit.clone(),
             old: base.clone(),
-        })?;
+        };
+        if let Err(error) = git.update_ref(&update) {
+            match git.ref_target(&branch_ref) {
+                Ok(Some(found)) if found == commit => {}
+                Ok(Some(found)) if found == base => return Err(error.into()),
+                _ => {
+                    published = true;
+                    return Err(error.into());
+                }
+            }
+        }
         published = true;
         #[cfg(test)]
         tests::interrupt_at("adoption-ref");
@@ -2582,7 +2594,7 @@ fn record_adoption(
         }
         Err(error) => {
             // Only roll the index back when the ref update definitely did not happen. A read
-            // failure after a successful update is not proof: keep the index and the journal so
+            // failure after an attempted update is not proof: keep the index and the journal so
             // `recover` can identify the landed commit and clean up without a second commit.
             if !published {
                 if let Err(restore) = restore_adoption_index_to_head(git, &plans) {
@@ -2634,7 +2646,7 @@ fn record_adoption(
                 // A fresh snapshot (for example after an expected-old ref race) can retry.
                 return not_recorded(error.to_string(), true);
             }
-            // Once the ref advanced, only `recover` can resolve the journal; a fresh retry
+            // Once the ref may have advanced, only `recover` can resolve the journal; a fresh retry
             // would just hit the unfinished-action refusal.
             let mut outcome = not_recorded_error(&error, false);
             if let RecordOutcome::NotRecorded { published, .. } = &mut outcome {
