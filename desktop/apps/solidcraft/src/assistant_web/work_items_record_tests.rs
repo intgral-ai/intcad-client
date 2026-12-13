@@ -4027,6 +4027,43 @@ fn tickets_identity_child() {
 }
 
 #[test]
+fn window_work_save_unbound_agent_cannot_write_through_generic_commands() {
+    use std::sync::{Arc, atomic::AtomicBool};
+    use ui::control::{ControlRequest, Outcome};
+    let mut host = Host::new("window-save-unbound");
+    host.change_design();
+    let bytes = std::fs::read(&host.design).unwrap();
+    let head = host.head();
+    let alternate = host.root.join("Other.sc");
+    let save = json!({"command":"file.save","params":{}});
+    for (method, payload) in [
+        ("engine.execute", save.clone()),
+        ("engine.batch", json!({"commands":[save.clone()]})),
+        ("engine.script", json!({"commands":[save]})),
+        ("engine.execute", json!({"command":"file.save_as","params":{"path":alternate}})),
+    ] {
+        let (req, _) = ControlRequest::trusted_gui(method, payload);
+        let mut req = req.in_chat_turn(Arc::new(AtomicBool::new(true)));
+        let Outcome::Done(reply) = ui::control::handle(&mut host.app, &host.ctx, &mut req) else {
+            panic!("expected a save refusal")
+        };
+        assert_eq!(reply["ok"], false, "{method} bypassed Work Items recording: {reply}");
+        assert_eq!(std::fs::read(&host.design).unwrap(), bytes);
+        assert_eq!(host.head(), head);
+        assert!(!alternate.exists());
+    }
+}
+
+#[test]
+fn window_work_save_protects_project_metadata_in_the_common_save_path() {
+    let mut host = Host::new("window-save-metadata");
+    let path = host.root.join(".intcad/Protected.sc");
+    let result = host.app.run("file.save_as", json!({"path":path,"overwrite":true}));
+    assert!(result.is_err(), "the common file-write path saved into project metadata");
+    assert!(!path.exists());
+}
+
+#[test]
 fn window_work_one_session() {
     let mut host = Host::new("window-one-session");
     let binding = ui::work_items_session::bind(&mut host.app, "g01")
