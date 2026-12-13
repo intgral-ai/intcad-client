@@ -20,7 +20,7 @@ use crate::identity_journal::{
 };
 use crate::identity_store::{CredentialIdentityStore, IdentityStore, IdentityStoreError, StoredIdentity};
 use crate::identity_transport::{IdentityTransport, RefreshResponse, RefreshTransportError, UreqIdentityTransport, UreqRefreshHttp};
-use crate::token_expiry::access_token_expiry_unix;
+use crate::token_expiry::{MAX_LIFETIME_SECONDS, access_token_lifetime};
 
 const REFRESH_LEAD_MAX: Duration = Duration::from_secs(60);
 const REFRESH_LEAD_DIVISOR: u64 = 3;
@@ -840,12 +840,12 @@ impl IdentityLifecycle {
 
     fn refresh(&self, old: Snapshot, trigger: IdentityTrigger, wait: &LockWait) -> Result<IdentityLease, IdentityError> {
         wait.require_request()?;
-        let ((attempt, batch_start), issued_at_unix) = {
+        let (attempt, batch_start) = {
             let _barrier = self.barrier_lock(wait)?;
             let current = self.snapshot(self.store()?.as_ref())?;
             Self::check_unchanged(&old, &current)?;
             let now = self.clock.now_unix_seconds();
-            (self.mark_send(current, trigger, now)?, now)
+            self.mark_send(current, trigger, now)?
         };
         self.check_local_barrier()?;
         let refresh_token = Secret::new(old.record.refresh_token.clone());
@@ -857,7 +857,7 @@ impl IdentityLifecycle {
         let response = self
             .transport
             .refresh(self.domain.client_id(), &refresh_token)
-            .map(|response| Self::rotated_record(old.record.clone(), response, issued_at_unix));
+            .map(|response| Self::rotated_record(old.record.clone(), response, self.clock.now_unix_seconds()));
         self.check_local_barrier()?;
         // Cleanup can hold the barrier lock after the peer publishes revocation.
         // Check before waiting; the snapshot under the lock still gates all writes.
@@ -1005,14 +1005,11 @@ impl IdentityLifecycle {
         if !valid_text(access, MAX_TOKEN_BYTES) || !valid_text(refresh, MAX_TOKEN_BYTES) {
             return Err(IdentityError::Protocol);
         }
-        // Do not discard a replacement refresh token just because the valid access
-        // lifetime elapsed in transit. Pending verification checks freshness separately.
-        let expires_at_unix = match response.expires_in {
-            Some(lifetime) => issued_at_unix.checked_add(lifetime.as_secs()),
-            None => access_token_expiry_unix(access),
-        }
-        .filter(|&expiry| expiry > issued_at_unix)
-        .ok_or(IdentityError::Protocol)?;
+        let expires_at_unix = response.expires_in.map(|lifetime| lifetime.as_secs())
+            .or_else(|| access_token_lifetime(access, issued_at_unix))
+            .filter(|&seconds| seconds > 0)
+            .and_then(|seconds| issued_at_unix.checked_add(seconds))
+            .ok_or(IdentityError::Protocol)?;
         old.token_generation = old.token_generation.checked_add(1).ok_or(IdentityError::Storage)?;
         old.access_token = access.to_owned();
         old.refresh_token = refresh.to_owned();
@@ -1237,15 +1234,24 @@ impl IdentityLifecycle {
     }
 
     fn fresh(&self, record: &StoredIdentity) -> bool {
-        let now = self.clock.now_unix_seconds();
-        let ttl = record.expires_at_unix.saturating_sub(record.issued_at_unix);
+        Self::fresh_at(record, self.clock.now_unix_seconds())
+    }
+
+    // Legacy records may mix a local issuance time with an absolute server expiry.
+    fn effective_expiry(record: &StoredIdentity) -> u64 {
+        record.expires_at_unix.min(record.issued_at_unix.saturating_add(MAX_LIFETIME_SECONDS))
+    }
+
+    fn fresh_at(record: &StoredIdentity, now: u64) -> bool {
+        let expiry = Self::effective_expiry(record);
+        let ttl = expiry.saturating_sub(record.issued_at_unix);
         let lead = (ttl / REFRESH_LEAD_DIVISOR).min(REFRESH_LEAD_MAX.as_secs());
-        let remaining = record.expires_at_unix.saturating_sub(now);
+        let remaining = expiry.saturating_sub(now);
         now >= record.issued_at_unix && remaining > lead && remaining >= REQUEST_TIMEOUT.as_secs()
     }
 
     fn unexpired(&self, record: &StoredIdentity) -> bool {
-        (record.issued_at_unix..record.expires_at_unix).contains(&self.clock.now_unix_seconds())
+        (record.issued_at_unix..Self::effective_expiry(record)).contains(&self.clock.now_unix_seconds())
     }
 
     fn lease(&self, record: StoredIdentity) -> Result<IdentityLease, IdentityError> {
@@ -1571,6 +1577,27 @@ mod tests {
             expires_in: Some(Duration::from_secs(600)),
             email: email.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn rotated_token_uses_the_server_lifetime_even_with_six_hours_of_skew() {
+        let mut reply = response(None);
+        // Server issued at 22600, expires at 22900. Local time is 1000.
+        reply.access_token = Secret::new("h.eyJleHAiOjIyOTAwLCJpYXQiOjIyNjAwfQ.s");
+        reply.expires_in = None;
+        let rotated = IdentityLifecycle::rotated_record(record(None), reply, 1000).unwrap();
+        assert_eq!(rotated.expires_at_unix, 1300);
+        assert!(IdentityLifecycle::fresh_at(&rotated, 1239));
+        assert!(!IdentityLifecycle::fresh_at(&rotated, 1240));
+    }
+
+    #[test]
+    fn legacy_skewed_record_cannot_stay_fresh_for_hours() {
+        let mut legacy = record(None);
+        legacy.expires_at_unix = legacy.issued_at_unix + 21_600 + 300;
+        assert_eq!(IdentityLifecycle::effective_expiry(&legacy), 3700);
+        assert!(IdentityLifecycle::fresh_at(&legacy, 3639));
+        assert!(!IdentityLifecycle::fresh_at(&legacy, 3640));
     }
 
     #[test]
