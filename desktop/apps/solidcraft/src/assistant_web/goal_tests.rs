@@ -345,6 +345,7 @@ fn window_work_stops_for_decision() {
     assert_eq!(gate["satisfied"], false, "{gate}");
     let refused = run(&mut fixture.app, &fixture.ctx, "work_item.close_goal", json!({}));
     assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["errorDetails"]["code"], "DECISION_REQUIRED", "{refused}");
     let decision = run(&mut fixture.app, &fixture.ctx, "work_item.open_decision", json!({
         "title":"Review the measured volume", "resolves":["goal","limit"],
         "alternatives":[{"id":"accept","title":"Accept this version","review":review["review"],"note":"The measured volume is above the limit."},
@@ -354,6 +355,8 @@ fn window_work_stops_for_decision() {
     let id = decision["item"]["id"].as_str().expect("a real recorded Decision");
     let refused = run(&mut fixture.app, &fixture.ctx, "work_item.deliver_goal", json!({}));
     assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["errorDetails"]["code"], "WAIT_FOR_DECISION", "{refused}");
+    assert_eq!(refused["requests"], json!([id]));
     assert_eq!(fixture.git.resolve("HEAD").unwrap(), original);
     let recorded = intcad_project::work_items::WorkItems::open(&fixture.root).unwrap()
         .load_at(id, &format!("refs/heads/task/{id}")).unwrap();
@@ -382,6 +385,110 @@ fn window_work_phase_goal_inherits_the_enclosing_goals_destination() {
     assert!(child.links.iter().any(|link| link.rel == "parent" && link.id == "goal"));
     assert_eq!(kinds::goal(&format::item_bytes(&child).unwrap()).unwrap().delivery_target.as_deref(), Some(target));
     assert_eq!(fixture.git.parents(&task).unwrap(), [fixture.git.resolve(target).unwrap()]);
+}
+
+#[test]
+fn window_work_pending_phase_refuses_the_redirected_destination() {
+    use intcad_project::work_items::{Actor, WorkItems};
+    let mut fixture = Goal::with_branches(&["release"]);
+    bind_window_goal(&mut fixture);
+    fixture.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::Ask;
+    let reply = ui::agent_chat::test_pump_work_command(
+        &mut fixture.app, "work_item.create", json!({"kind":"goal","title":"An approved phase"}),
+    );
+    assert!(matches!(reply.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+    let store = WorkItems::open(&fixture.root).unwrap();
+    store.set_delivery_target(&Actor::human("alice").unwrap(), "goal", &fixture.tip, "refs/heads/release").unwrap();
+    let refs = fixture.git.text(&["show-ref"]).unwrap();
+    ui::agent_chat::approve(&mut fixture.app, 1, true);
+    let result = settle_work_reply(&mut fixture, reply);
+    assert_eq!(result["errorDetails"]["code"], "WORK_CHANGED", "{result}");
+    assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), refs);
+}
+
+#[test]
+fn window_work_decision_edit_cannot_remove_the_gate_blocker() {
+    let mut fixture = Goal::new();
+    bind_window_goal(&mut fixture);
+    let run = ui::agent_chat::test_run_work_command;
+    let review = run(&mut fixture.app, &fixture.ctx, "work_item.integrate", json!({}));
+    assert_eq!(review["ok"], true, "{review}");
+    let passing = run(&mut fixture.app, &fixture.ctx, "work_item.gate", json!({}));
+    assert_eq!(passing["satisfied"], true, "{passing}");
+    let decision = run(&mut fixture.app, &fixture.ctx, "work_item.open_decision", json!({
+        "title":"A person decides", "resolves":["goal"],
+        "alternatives":[{"id":"accept","title":"Accept","review":review["review"],"note":"The current design"}]
+    }));
+    let id = decision["item"]["id"].as_str().expect("a recorded Decision");
+    let version = decision["version"].as_str().unwrap();
+    let refs = fixture.git.text(&["show-ref"]).unwrap();
+    let files = fixture.git.text(&["ls-tree", "-r", version, "--", ".intcad"]).unwrap();
+    let status = fixture.git.status().unwrap();
+    let edited = run(&mut fixture.app, &fixture.ctx, "work_item.edit", json!({"id":id,"seen":version,"links":[]}));
+    assert_eq!(edited["errorDetails"]["code"], "PERSON_MUST_DECIDE", "{edited}");
+    assert!(edited["error"].as_str().unwrap().contains("Tickets"));
+    assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), refs);
+    let branch = format!("refs/heads/task/{id}");
+    assert_eq!(fixture.git.text(&["ls-tree", "-r", &branch, "--", ".intcad"]).unwrap(), files);
+    assert_eq!(fixture.git.status().unwrap(), status);
+    let gate = run(&mut fixture.app, &fixture.ctx, "work_item.gate", json!({}));
+    assert_eq!(gate["satisfied"], false, "{gate}");
+    assert_eq!(gate["openDecisions"], json!([id]));
+}
+
+#[test]
+fn window_work_gate_keeps_the_unintegrated_ticket_and_explains_it() {
+    use intcad_project::work_items::{Actor, CreateDraft, WorkItems};
+    let mut fixture = Goal::new();
+    bind_window_goal(&mut fixture);
+    let ticket = WorkItems::open(&fixture.root).unwrap().create_as(&Actor::human("alice").unwrap(), CreateDraft {
+        kind: "ticket".into(), title: "A ticket to integrate".into(),
+        links: vec![Link { rel: "parent".into(), id: "goal".into(), extra: Default::default() }],
+        ..Default::default()
+    }).unwrap().item.id;
+    let run = ui::agent_chat::test_run_work_command;
+    let review = run(&mut fixture.app, &fixture.ctx, "work_item.integrate", json!({}));
+    assert_eq!(review["ok"], true, "{review}");
+    let gate = run(&mut fixture.app, &fixture.ctx, "work_item.gate", json!({}));
+    assert_eq!(gate["unintegratedTickets"], json!([ticket]), "{gate}");
+    let refused = run(&mut fixture.app, &fixture.ctx, "work_item.close_goal", json!({}));
+    assert_eq!(refused["errorDetails"]["code"], "INTEGRATION_REQUIRED", "{refused}");
+    assert!(refused["error"].as_str().unwrap().contains("Integrate"));
+}
+
+#[test]
+fn window_work_tab_switch_keeps_the_cancelled_approval_in_its_original_design() {
+    let mut fixture = Goal::new();
+    bind_window_goal(&mut fixture);
+    fixture.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::Ask;
+    let refs = fixture.git.text(&["show-ref"]).unwrap();
+    let reply = ui::agent_chat::test_pump_work_command(&mut fixture.app, "work_item.deliver_goal", json!({}));
+    assert!(matches!(reply.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+    let other_path = fixture.root.join("Other.sc");
+    std::fs::copy(fixture.root.join("Box.sc"), &other_path).unwrap();
+    let mut other = Session::default();
+    other.path = Some(other_path.to_string_lossy().into_owned());
+    other.mark_saved();
+    ui::documents::open_tab(&mut fixture.app, other).unwrap();
+    assert_eq!(reply.try_recv().unwrap()["ok"], false);
+    assert!(!shows_cancelled_restore(&mut fixture), "B displayed A's cancellation");
+    ui::documents::switch(&mut fixture.app, 0);
+    assert!(shows_cancelled_restore(&mut fixture), "A did not display its cancellation");
+    fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
+    assert!(!shows_cancelled_restore(&mut fixture), "Bob saw Alice's cancellation");
+    assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), refs);
+}
+
+fn settle_work_reply(fixture: &mut Goal, reply: std::sync::mpsc::Receiver<Value>) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        fixture.app.logic(&fixture.ctx);
+        if let Ok(value) = reply.try_recv() {
+            return value;
+        }
+        assert!(Instant::now() < deadline, "the project action never replied");
+        std::thread::yield_now();
+    }
 }
 
 fn bind_window_goal(fixture: &mut Goal) {

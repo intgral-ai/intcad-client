@@ -278,6 +278,33 @@ fn window_work_contribution_rebind() {
 }
 
 #[test]
+fn window_work_contribution_exists_when_its_design_cannot_open() {
+    let mut host = Contribution::new(true);
+    let store = WorkItems::open(&host.root).unwrap();
+    let goal = store.create_as(
+        &intcad_project::work_items::Actor::human("test").unwrap(),
+        CreateDraft { kind: "goal".into(), title: "Unreadable design".into(), ..Default::default() },
+    ).unwrap();
+    let tree = host.git.tree_from(Some(&goal.commit), &[("Box.sc".into(), Some(b"not a design".to_vec()))]).unwrap();
+    let broken = host.git.commit_object(&tree, &[goal.commit], "Unreadable design fixture").unwrap();
+    host.git.text(&["update-ref", &goal.branch, &broken]).unwrap();
+    ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
+    let original = ui::work_items_session::bind(&mut host.app, &goal.item.id).unwrap();
+    let result = ui::agent_chat::test_run_work_command(
+        &mut host.app, &host.ctx, "work_item.start_contribution", json!({"item":goal.item.id}),
+    );
+    let branch = format!("refs/heads/work/{}/", goal.item.id);
+    let directory = host.git.text(&["for-each-ref", "--format=%(worktreepath)", &branch]).unwrap();
+    assert_eq!(directory.lines().count(), 1, "{directory}");
+    host.worktrees.push(PathBuf::from(&directory));
+    assert_eq!(std::fs::read(PathBuf::from(&directory).join("Box.sc")).unwrap(), b"not a design");
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["status"], "created_not_opened", "{result}");
+    assert!(result["message"].as_str().unwrap().contains("Tickets"));
+    assert!(ui::work_items_session::admit(&mut host.app, &original).is_ok());
+}
+
+#[test]
 fn contribution_plan_start_open_use_the_exact_page_payloads() {
     let mut host = Contribution::new(true);
     let (context, page, tip) = host.plan("Alice Smith", "plan-1");
