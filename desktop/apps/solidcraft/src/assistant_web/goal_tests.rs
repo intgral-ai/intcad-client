@@ -475,7 +475,28 @@ fn window_work_tab_switch_keeps_the_cancelled_approval_in_its_original_design() 
     assert!(!shows_cancelled_restore(&mut fixture), "An unapproved comment was described as confirmed");
     fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
     assert!(!shows_design_notice(&mut fixture, notice), "Bob saw Alice's cancellation");
+    fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("alice")));
+    assert!(!shows_design_notice(&mut fixture, notice), "Alice got an outdated cancellation back");
     assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), refs);
+}
+
+#[test]
+fn window_work_successful_retry_clears_the_unapproved_notice() {
+    let mut fixture = Goal::new();
+    bind_window_goal(&mut fixture);
+    fixture.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::Ask;
+    let params = json!({"id":"goal","text":"Retry this comment"});
+    let reply = ui::agent_chat::test_pump_work_command(&mut fixture.app, "work_item.comment", params.clone());
+    open_other_work_design(&mut fixture);
+    assert_eq!(reply.try_recv().unwrap()["ok"], false);
+    ui::documents::switch(&mut fixture.app, 0);
+    let notice = "The assistant's request was not carried out because you switched designs.";
+    assert!(shows_design_notice(&mut fixture, notice));
+    ui::work_items_session::bind(&mut fixture.app, "goal").unwrap();
+    fixture.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
+    let result = ui::agent_chat::test_run_work_command(&mut fixture.app, &fixture.ctx, "work_item.comment", params);
+    assert_eq!(result["ok"], true, "{result}");
+    assert!(!shows_design_notice(&mut fixture, notice), "the completed retry left its old cancellation");
 }
 
 #[test]

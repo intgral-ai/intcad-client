@@ -4715,6 +4715,52 @@ fn settle_matrix_tool(host: &mut Host, reply: std::sync::mpsc::Receiver<Value>, 
 }
 
 #[test]
+fn window_work_refuses_malformed_tool_arguments_before_billing() {
+    let mut host = Host::new("malformed-work-tool");
+    let goal = inbox_goal(&host, "Malformed request");
+    ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
+    ui::work_items_session::bind(&mut host.app, &goal).unwrap();
+    let (billing, scope) = SaveBridgeAccount::install(&mut host);
+    let before = host.git_text(&["show-ref"]);
+    let reply = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope, true, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"work_item.comment","arguments":{"id":goal,"text":"Invalid action","action":9}}
+    }));
+    let reply = settle_matrix_tool(&mut host, reply, Some(true));
+    assert_eq!(reply["result"]["structuredContent"]["errorDetails"]["code"], "INVALID_REQUEST", "{reply}");
+    assert!(billing.begun.lock().unwrap().is_empty());
+    assert_eq!(host.git_text(&["show-ref"]), before);
+}
+
+#[test]
+fn window_work_names_the_action_and_approval_is_once_only() {
+    let mut host = Host::new("work-tool-approval");
+    let goal = inbox_goal(&host, "Approval");
+    ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
+    ui::work_items_session::bind(&mut host.app, &goal).unwrap();
+    let (_, scope) = SaveBridgeAccount::install(&mut host);
+    for n in 1..=2 {
+        let reply = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope.clone(), true, json!({
+            "jsonrpc":"2.0","id":n,"method":"tools/call",
+            "params":{"name":"work_item.comment","arguments":{"id":goal,"text":format!("Comment {n}")}}
+        }));
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let approval = loop {
+            if let Some(id) = ui::agent_chat::test_pump_in_app_tools(&mut host.app) { break id; }
+            assert!(matches!(reply.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        };
+        let state: Value = serde_json::from_str(&ui::agent_chat::web::state(&mut host.app)).unwrap();
+        let card = state["items"].as_array().unwrap().iter().find(|item| item["kind"] == "approval" && item["id"] == approval).unwrap();
+        assert_eq!(card["allowAlways"], false, "{card}");
+        assert!(card["title"].as_str().unwrap().to_lowercase().contains("comment"), "{card}");
+        ui::agent_chat::approve_always(&mut host.app, approval);
+        assert_eq!(settle_matrix_tool(&mut host, reply, None)["result"]["structuredContent"]["ok"], true);
+    }
+}
+
+#[test]
 fn window_work_inbox_shared_revision() {
     let mut host = Host::new("shared-inbox");
     let (goal, requirements, decision) = inbox_records(&host);
