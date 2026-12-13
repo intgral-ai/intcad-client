@@ -281,7 +281,7 @@ fn a_record_status_offers_retry_only_for_a_retryable_save() {
 }
 
 fn assert_disjoint(summary: &str, next: &str, label: &str) {
-    assert!(!summary.contains(next), "{label}: summary contains the whole next step: {summary}");
+    assert!(next.is_empty() || !summary.contains(next), "{label}: summary contains the whole next step: {summary}");
     assert!(!next.contains(summary), "{label}: next repeats the whole summary: {next}");
     let sentences = |text: &str| text.split(['.', '。'])
         .map(str::trim).filter(|sentence| sentence.chars().count() > 3)
@@ -305,6 +305,9 @@ fn every_situation_and_refusal_summary_is_disjoint_from_its_next_step() {
     for reason in RefusalReason::ALL {
         for zh in [false, true] {
             let (summary, next) = PageError::refused_file(reason, "Box.sc", "details").localized(zh);
+            if next.is_empty() {
+                assert_eq!(reason.action(), Action::None, "an actionable refusal needs instructions");
+            }
             assert_disjoint(&summary, &next, &format!("{}/{}", reason.code(), if zh { "zh" } else { "en" }));
         }
     }

@@ -117,6 +117,7 @@ impl ComparisonFailure {
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     context: String,
+    read_version: u64,
     items: Vec<Row>,
     detail: Option<Detail>,
     error: Option<PageError>,
@@ -548,7 +549,6 @@ pub struct Panel {
     root: Option<PathBuf>,
     context: u64,
     history_generation: u64,
-    read_version: u64,
     snapshot: Option<Snapshot>,
     discovered: Vec<Discovery>,
     store: Option<WorkItems>,
@@ -2387,11 +2387,6 @@ impl Panel {
         true
     }
 
-    /// Advances when the Work Items list and its selected definition have been read again.
-    pub fn read_version(&self) -> u64 {
-        self.read_version
-    }
-
     fn read(&mut self, id: Option<&str>) {
         self.next_read();
         self.delivery_snapshot.clear();
@@ -2410,6 +2405,7 @@ impl Panel {
         };
         let mut view = Snapshot {
             context: self.context.to_string(), items: Vec::new(), detail: None, error: None,
+            read_version: self.snapshot.as_ref().map_or(0, |view| view.read_version),
             baseline_missing: false, comment: None,
             create_base: None, definition_admission_error: None,
             definition_receipt: self.snapshot.as_ref().and_then(|view| view.definition_receipt.clone()),
@@ -2448,7 +2444,7 @@ impl Panel {
                             view.detail = Some(detail);
                         }
                         if view.detail.as_ref().is_none_or(|detail| detail.error.is_none() && detail.probe_error.is_none()) {
-                            self.read_version = self.read_version.checked_add(1).expect("Work Items read versions exhausted");
+                            view.read_version = view.read_version.checked_add(1).expect("Work Items read versions exhausted");
                         }
                         // Only a discovered Work Item may claim the header, and one off-thread
                         // scan reads its label and the selected item's rows under one budget.
@@ -2848,7 +2844,7 @@ mod tests {
         let mut panel = Panel::default();
         panel.root = Some(root.to_path_buf());
         panel.snapshot = Some(Snapshot {
-            context: "current".into(), items: Vec::new(), detail: None, error: None,
+            context: "current".into(), read_version: 0, items: Vec::new(), detail: None, error: None,
             baseline_missing: false, create_base: None, definition_admission_error: None,
             definition_receipt: None, requirement_receipt: None, comment: None,
             comparison: None, comparison_error: Some(PageError::refused(crate::work_items::RefusalReason::SignIn, "identity")), comparison_identity: true,
@@ -2926,7 +2922,7 @@ mod tests {
     #[test]
     fn work_items_snapshot_serializes_exactly_the_keys_the_host_page_declares() {
         let snapshot = Snapshot {
-            context: "1".into(), items: Vec::new(), detail: None, error: None, baseline_missing: false, create_base: None,
+            context: "1".into(), read_version: 0, items: Vec::new(), detail: None, error: None, baseline_missing: false, create_base: None,
             definition_admission_error: None, definition_receipt: None, requirement_receipt: None, comment: None,
             comparison: None, comparison_error: None, comparison_identity: false, history: None, checkout: None,
             checkout_pending: false, checkout_error: None,
@@ -3030,7 +3026,7 @@ mod tests {
         assert!(panel.delivery_results.is_empty(), "read/refresh must drop retained pins");
         panel.record_delivery_outcome(&request, &recorded);
         panel.snapshot = Some(Snapshot {
-            context: "1".into(), items: Vec::new(), detail: None, error: None, baseline_missing: false, create_base: None,
+            context: "1".into(), read_version: 0, items: Vec::new(), detail: None, error: None, baseline_missing: false, create_base: None,
             definition_admission_error: None, definition_receipt: None, requirement_receipt: None, comment: None,
             comparison: None, comparison_error: None, comparison_identity: false, history: None, checkout: None,
             checkout_pending: false, checkout_error: None,

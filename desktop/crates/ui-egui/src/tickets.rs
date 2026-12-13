@@ -2649,7 +2649,6 @@ pub fn page_state(app: &mut SolveApp) -> String {
         .map(|editor| editor.status().unwrap_or(intcad_project::work_items::panel::ThirdEditorStatus::Running));
     if let Some(work_items) = app.tickets.work_items.snapshot() {
         let mut work_items = serde_json::to_value(work_items).expect("serializable Work Items snapshot");
-        work_items["readVersion"] = serde_json::json!(app.tickets.work_items.read_version());
         let context = app.tickets.work_items.context();
         app.tickets.write_refusals.retain(|refusal| {
             refusal["context"] == context
