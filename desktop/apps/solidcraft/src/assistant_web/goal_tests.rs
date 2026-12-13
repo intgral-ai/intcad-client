@@ -219,6 +219,18 @@ impl Goal {
         publish
     }
 
+    fn park_after_publication_writer_check(&mut self) -> std::sync::mpsc::Sender<()> {
+        let (release, parked) = std::sync::mpsc::channel();
+        let (entered, checked) = std::sync::mpsc::channel();
+        ui::tickets::test_after_publication_writer_check(&mut self.app, move || {
+            let _ = entered.send(());
+            let _ = parked.recv();
+        });
+        self.admit_publication();
+        checked.recv_timeout(Duration::from_secs(15)).expect("publication did not check the writer");
+        release
+    }
+
     fn admit_publication(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(15);
         while !ui::tickets::goal_publishing(&self.app) {
@@ -4466,13 +4478,7 @@ fn a_late_restore_notice_uses_its_own_projects_item_title_and_actor() {
     let history = open_goal_history(&mut fixture, &delivery);
     let preview = restore_preview(&mut fixture, &history);
     prepare_notice_change(&mut fixture, preview);
-    let release = ui::tickets::test_stall_next_tickets_worker(&mut fixture.app);
-    let until = Instant::now() + Duration::from_secs(15);
-    while !ui::tickets::goal_publishing(&fixture.app) {
-        fixture.web.logic(&mut fixture.app, &fixture.ctx);
-        fixture.web.finish_goal_frame(&mut fixture.app, &fixture.ctx);
-        assert!(Instant::now() < until, "restore did not reach publication");
-    }
+    let release = fixture.park_after_publication_writer_check();
     let (root_b, _, _owner_b) = open_second_project(&mut fixture.app);
     let b = Git::open(&root_b).unwrap();
     let head = b.resolve("HEAD").unwrap();
@@ -4515,13 +4521,7 @@ fn an_old_account_warning_for_the_same_target_still_shows_overflow() {
     let history = open_goal_history(&mut fixture, &delivery);
     let preview = restore_preview(&mut fixture, &history);
     prepare_notice_change(&mut fixture, preview);
-    let release = ui::tickets::test_stall_next_tickets_worker(&mut fixture.app);
-    let until = Instant::now() + Duration::from_secs(15);
-    while !ui::tickets::goal_publishing(&fixture.app) {
-        fixture.web.logic(&mut fixture.app, &fixture.ctx);
-        fixture.web.finish_goal_frame(&mut fixture.app, &fixture.ctx);
-        assert!(Instant::now() < until, "restore did not reach publication");
-    }
+    let release = fixture.park_after_publication_writer_check();
     ui::tickets::test_force_next_delivery_change_uncertain(&fixture.root);
     ui::tickets::test_account_changed(&mut fixture.app);
     fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
@@ -5226,7 +5226,8 @@ fn assert_revoked_publication(goal: &mut Goal, gate: std::sync::mpsc::Sender<()>
 #[test]
 fn an_old_account_completion_without_a_notice_cannot_replace_the_new_accounts_result() {
     let mut goal = Goal::new();
-    let gate = goal.start_publication();
+    goal.prepare_confirmation();
+    let gate = goal.park_after_publication_writer_check();
     ui::tickets::test_account_changed(&mut goal.app);
     goal.app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
     ui::tickets::test_write_notice(&mut goal.app, "deliver", "recorded");
@@ -5599,7 +5600,8 @@ fn an_in_flight_publication_does_not_admit_under_the_new_account() {
         ("switch", ui::account::State::with_port(Box::new(Account::signed_in("bob")))),
     ] {
         let mut goal = Goal::new();
-        let gate = goal.start_publication();
+        goal.prepare_confirmation();
+        let gate = goal.park_after_publication_writer_check();
         goal_pending_decisions(&mut goal, &format!("inflight{label}"));
         goal_adoption_journal(&mut goal, &format!("inflightjournal{label}"), b"journal design\n");
         let journal = goal.root.join(format!(".git/intcad-work-items/journal/inflightjournal{label}.json"));

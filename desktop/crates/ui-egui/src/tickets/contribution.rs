@@ -64,6 +64,7 @@ struct Request {
 enum Completion {
     Plan(ContributionPlanCompletion),
     Start(ContributionStartCompletion),
+    WriterRevoked,
 }
 
 struct Worker {
@@ -252,12 +253,30 @@ pub(super) fn poll_hidden(app: &mut SolveApp) {
 
 fn complete(app: &mut SolveApp, worker: Worker) {
     let result = worker.result.try_recv();
+    if matches!(result, Ok(Completion::WriterRevoked)) {
+        let same_checkout = worker.write.as_ref().is_some_and(|(root, _)| {
+            super::work_items_record::readable_checkout(app) == Some(root)
+        });
+        let state = &mut app.tickets;
+        state.work_items.cancel_contribution(&worker.request.context);
+        let contribution = &mut state.work_items_contribution;
+        if contribution.ready && same_checkout && state.work_items.context() == worker.request.context
+            && (worker.epoch == contribution.epoch || app.account.record_writer_account().is_none())
+        {
+            contribution.started = Some(StartReply::Refused {
+                request: worker.request.request, item: worker.request.item,
+                error: PageError::refused(RefusalReason::SignIn, "sign in to start a Work Item contribution"),
+                identity: false,
+            });
+        }
+        return;
+    }
     if let Some((root, account)) = worker.write {
         use super::work_items_record::{WriteReport, write_finished};
         let reply = match &result {
             Ok(Completion::Start(completion)) => Ok(completion),
             Err(error) => Err(*error),
-            Ok(Completion::Plan(_)) => unreachable!("start worker returned a plan"),
+            Ok(_) => unreachable!("start worker returned an unexpected completion"),
         };
         write_finished(app, WriteReport::contribution(root, reply, account));
     }
@@ -285,6 +304,7 @@ fn complete(app: &mut SolveApp, worker: Worker) {
         return;
     };
     match completion {
+        Completion::WriterRevoked => unreachable!("writer refusal was handled before write reporting"),
         Completion::Plan(completion) => {
             let request = worker.request.request;
             let item = worker.request.item;
@@ -463,12 +483,29 @@ pub(super) fn receive(
             let checkout = super::work_items_record::readable_checkout(app).cloned()
                 .ok_or("the project checkout could not be verified")?;
             let write = (checkout.clone(), super::work_items_record::account_epoch(app));
+            let writer = app.account.record_writer();
             #[cfg(feature = "test-support")]
             let gate = app.tickets.work_items_contribution.test_start_gate.take();
             spawn(&mut app.tickets, request, ctx, move || {
+                let admitted = std::cell::Cell::new(None);
                 #[cfg(feature = "test-support")]
-                if let Some(gate) = gate { let _ = gate.recv(); }
-                Completion::Start(job.run_verified(|path| checkout.verifies_opened(path)))
+                let gate = std::cell::Cell::new(gate);
+                let result = job.run_verified(|path| {
+                    if !checkout.verifies_opened(path) {
+                        return false;
+                    }
+                    // The first verification is just before the writer lock. The
+                    // second keeps checking checkout identity without revoking admission.
+                    if let Some(admitted) = admitted.get() {
+                        return admitted;
+                    }
+                    #[cfg(feature = "test-support")]
+                    if let Some(gate) = gate.take() { let _ = gate.recv(); }
+                    let allowed = writer.as_ref().is_some_and(|writer| writer.may_start());
+                    admitted.set(Some(allowed));
+                    allowed
+                });
+                if admitted.get() == Some(false) { Completion::WriterRevoked } else { Completion::Start(result) }
             }, Some(write));
             Ok(())
         }
