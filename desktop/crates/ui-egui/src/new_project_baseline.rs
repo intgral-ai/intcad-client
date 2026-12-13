@@ -911,3 +911,31 @@ impl egui::TextBuffer for ReadOnlyText {
         std::any::TypeId::of::<Self>()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_store_shapes_of_old_git_select_the_install_step() {
+        let _language = crate::i18n::scope("en");
+        let found = Version(2, 25, 9);
+        let required = WORK_ITEMS_GIT;
+        let typed = || GitError::TooOld { found, required };
+        let canonical = StoreError::from(typed());
+        assert!(matches!(&canonical, StoreError::GitTooOld { found: installed, required: floor }
+            if (*installed, *floor) == (found, required)));
+
+        let mut baseline = Baseline::new(Path::new(""));
+        for error in [canonical, StoreError::Git(typed())] {
+            let notice = baseline.set_preview_error(&error);
+            let step = dialog_step(&baseline, true);
+            assert_eq!(notice.situation(), Situation::GitTooOld);
+            assert_eq!(step.next.as_ref().map(|(key, _)| *key), Some("baseline_install"), "{error:?}");
+            assert!(step.summary.unwrap().1.contains("2.25.9"));
+            assert!(!step.primary_enabled);
+            assert!(step.primary.is_empty() && step.read.is_none());
+            assert!(git_version_block(&error), "{error:?}");
+        }
+    }
+}
