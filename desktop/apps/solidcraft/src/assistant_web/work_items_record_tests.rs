@@ -1373,6 +1373,31 @@ fn record_save_destinations_refuse_project_owned_work_items_data() {
 }
 
 #[test]
+#[cfg(unix)]
+fn record_a_saved_design_with_a_nonportable_name_offers_rename_in_en_and_zh() {
+    let mut host = Host::new("record-name");
+    let path = host.root.join("a:b.sc");
+    let base = host.head();
+    host.change_design();
+    host.save("file.save_as", json!({"path": path, "overwrite": true}));
+    assert!(path.is_file(), "the design was not saved");
+    assert_eq!(host.head(), base);
+    for (language, summary) in [
+        ("en", "The design was saved, but its name cannot be kept in version history because it would not open on every computer; save it under another name."),
+        ("zh", "设计已保存，但这个名称无法在所有电脑上打开，因此不能记入版本历史；请换个名称保存。"),
+    ] {
+        host.app.preferences.language = language.into();
+        let state = host.state();
+        let record = &state["workItemsRecord"];
+        assert_eq!(record["status"], "notRecorded", "{record}");
+        assert_eq!(record["reason"]["summary"], summary);
+        assert_eq!(record["reason"]["action"], "none");
+        assert_eq!(record["retryable"], false);
+        assert!(!state["workItemsUnrecorded"]["paths"].as_array().unwrap().iter().any(|path| path == "a:b.sc"));
+    }
+}
+
+#[test]
 fn record_two_quick_saves_never_lose_the_last_save() {
     let mut host = Host::new("two-saves");
     let base = host.count();
