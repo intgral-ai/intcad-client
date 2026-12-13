@@ -210,6 +210,89 @@ fn edit_identity_field(host: &mut Host, language: &str, size: egui::Vec2, label:
     settle_dialog(host, language, size);
 }
 
+/// Git words a plain New Project window never shows outside its folded Technical details.
+fn forbidden_visible_word(text: &str) -> Option<&'static str> {
+    let lowercase = text.to_ascii_lowercase();
+    for word in ["repository", "branch", "checkout", "head"] {
+        if lowercase.split(|c: char| !c.is_ascii_alphanumeric()).any(|part| part == word) {
+            return Some(word);
+        }
+    }
+    for word in ["仓库", "分支", "检出"] {
+        if text.contains(word) {
+            return Some(word);
+        }
+    }
+    text.contains("HEAD").then_some("HEAD")
+}
+
+/// The plan rows that are on screen state their visible summary: what happens to the folder and
+/// what the first version holds. The helper runs for every step, so a reworded row cannot pass
+/// unnoticed because one test only asserted the step under it.
+fn assert_plan_rows(host: &Host, language: &str, output: &egui::FullOutput) {
+    let Some(baseline) = host.app.new_project_baseline.as_ref() else { return };
+    let Some(plan) = baseline.plan.as_ref() else { return };
+    if baseline.identity_mode
+        || baseline.confirm_state != ui::new_project_baseline::ConfirmState::None
+        || baseline.applied.is_some()
+    {
+        return;
+    }
+    let root = plan.root.display().to_string();
+    let (history_label, history, first) = match (language, plan.create_repository, plan.project_files_commit(), plan.create_baseline) {
+        ("zh", true, _, _) => (
+            "版本历史",
+            format!("将在 {root} 为此项目开始版本历史"),
+            "将下列文件保存为初始版本".to_owned(),
+        ),
+        ("zh", false, true, _) => (
+            "版本历史",
+            "此项目的版本历史已存在".to_owned(),
+            "将下列项目文件保存为新版本".to_owned(),
+        ),
+        ("zh", false, false, true) => (
+            "版本历史",
+            "此项目的版本历史已存在".to_owned(),
+            "将下列文件保存为初始版本".to_owned(),
+        ),
+        ("zh", false, false, false) => (
+            "版本历史",
+            "此项目的版本历史已存在".to_owned(),
+            "项目已有初始版本".to_owned(),
+        ),
+        (_, true, _, _) => (
+            "Version history",
+            format!("Version history will be started for this project in {root}"),
+            "Save the files below as the first version".to_owned(),
+        ),
+        (_, false, true, _) => (
+            "Version history",
+            "This project's version history is already set up".to_owned(),
+            "Save the project files below as a new version".to_owned(),
+        ),
+        (_, false, false, true) => (
+            "Version history",
+            "This project's version history is already set up".to_owned(),
+            "Save the files below as the first version".to_owned(),
+        ),
+        _ => (
+            "Version history",
+            "This project's version history is already set up".to_owned(),
+            "The project already has a first version".to_owned(),
+        ),
+    };
+    assert!(
+        ui::scenario::rect_of(&format!("dialog:row:{history_label}")).is_some(),
+        "{language}: the version-history row is laid out"
+    );
+    assert!(says(output, &history), "{language}: the version-history row shows {history:?}: {:?}", accessible_texts(output));
+    assert!(
+        ui::scenario::rect_of(&format!("dialog:row:{}", if language == "zh" { "初始基线" } else { "First baseline" })).is_some(),
+        "{language}: the first-version row is laid out"
+    );
+    assert!(says(output, &first), "{language}: the first-version row shows {first:?}: {:?}", accessible_texts(output));
+}
+
 fn assert_dialog_step(
     host: &mut Host,
     language: &str,
@@ -232,6 +315,7 @@ fn assert_dialog_step(
     }
     assert_eq!(steps, 1, "{language}: expected one next step: {:?}", accessible_texts(&output));
     assert!(says(&output, sentence), "{language}: expected {sentence:?}: {:?}", accessible_texts(&output));
+    assert_plan_rows(host, language, &output);
 
     let check_handles = ["dialog:check_again", "dialog:refresh_preview"];
     assert!(
@@ -267,12 +351,13 @@ fn assert_dialog_step(
         for text in accessible_texts(output) {
             let lowercase = text.to_ascii_lowercase();
             assert!(
-                [".git/", ".git\\", "refs/heads/", "symbolic-ref", "rev-parse", "detached head",
+                [".git/", ".git\\", "refs/heads/", "symbolic-ref", "rev-parse",
                     "injected ", "could not run `git`", "could not lock config file", "filter.layout.smudge", "git config"]
                     .iter().all(|marker| !lowercase.contains(marker))
                     && !text.split(|c: char| !c.is_ascii_hexdigit()).any(|token| matches!(token.len(), 40 | 64))
-                    && raw.iter().all(|details| !text.contains(details)),
-                "{language}: raw diagnostic escaped the disclosure: {text:?}"
+                    && raw.iter().all(|details| !text.contains(details))
+                    && forbidden_visible_word(&text).is_none(),
+                "{language}: raw diagnostic or Git word escaped the disclosure: {text:?}"
             );
         }
     };
@@ -296,7 +381,7 @@ fn assert_dialog_step(
                 "Close" | "关闭" => "dialog:cancel",
                 "Check again" | "检查" => check_handles.into_iter()
                     .find(|key| ui::scenario::handle_at(key).is_some()).expect("Check again is laid out"),
-                "Create repository and baseline" | "创建仓库和基线" | "Save name and email" | "保存姓名和邮箱" => "dialog:ok",
+                "Start version history" | "开始版本历史" | "Save name and email" | "保存姓名和邮箱" => "dialog:ok",
                 _ => panic!("{language}: no action specified for {label:?}"),
             };
             assert!(named_action.replace(handle).is_none(), "{language}: one next action is expected");
@@ -905,7 +990,7 @@ fn new_project_identity_write_failure_child() {
                 "检查",
                 "姓名和邮箱未保存。请检查表单，然后选择“保存姓名和邮箱”。",
                 "保存姓名和邮箱",
-                "创建仓库和基线",
+                "开始版本历史",
                 "姓名",
                 "邮箱",
                 "请修正“姓名”和“邮箱”字段。",
@@ -917,7 +1002,7 @@ fn new_project_identity_write_failure_child() {
                 "Check again",
                 "Your name and email were not saved. Review the form, then choose “Save name and email”.",
                 "Save name and email",
-                "Create repository and baseline",
+                "Start version history",
                 "Name",
                 "Email",
                 "Correct the “Name” and “Email” fields.",
@@ -1036,9 +1121,9 @@ fn new_project_identity_write_failure_child() {
         ui::new_project_baseline::open(&mut host.app, &branch_root);
         edit_identity_field(&mut host, language, size, email_label, "local@example.invalid");
         let checkout = if language == "zh" {
-            "请在项目中打开一个分支，然后选择“检查”重新读取。"
+            "此文件夹当前显示的是较早保存的版本，而不是最新版本。无法在此开始版本历史。请让设置此文件夹版本历史的人将其恢复到最新版本，然后选择“检查”再次检查。"
         } else {
-            "Open a branch in the project, then choose “Check again” to re-read it."
+            "This folder is showing an earlier saved version, not the latest version. Version history cannot be started here. Ask whoever set up this folder's version history to return it to the latest version, then choose “Check again” to check again."
         };
         assert!(git(&branch_root, &["checkout", "main"]).status.success());
         assert_dialog_step(&mut host, language, size, checkout, Some("dialog:refresh_preview"));
@@ -1067,16 +1152,16 @@ fn new_project_detached_checkout_shows_a_plain_branch_step_and_rereads() {
     for language in ["en", "zh"] {
         let (note, check, create, later) = if language == "zh" {
             (
-                "请在项目中打开一个分支，然后选择“检查”重新读取。",
+                "此文件夹当前显示的是较早保存的版本，而不是最新版本。无法在此开始版本历史。请让设置此文件夹版本历史的人将其恢复到最新版本，然后选择“检查”再次检查。",
                 "检查",
-                "创建仓库和基线",
+                "开始版本历史",
                 "暂不创建",
             )
         } else {
             (
-                "Open a branch in the project, then choose “Check again” to re-read it.",
+                "This folder is showing an earlier saved version, not the latest version. Version history cannot be started here. Ask whoever set up this folder's version history to return it to the latest version, then choose “Check again” to check again.",
                 "Check again",
-                "Create repository and baseline",
+                "Start version history",
                 "Not now",
             )
         };
@@ -1126,9 +1211,9 @@ fn new_project_detached_checkout_shows_a_plain_branch_step_and_rereads() {
         assert_dialog_step(&mut host, language, size, uncertain, Some("dialog:check_again"));
         assert_eq!(git_text(&root, &["rev-parse", "HEAD"]), original_head);
         let retry = if language == "zh" {
-            "项目文件未保存到版本历史。请查看当前预览，然后选择“创建仓库和基线”。"
+            "项目文件未保存到版本历史。请查看当前预览，然后选择“开始版本历史”。"
         } else {
-            "The project files were not saved to version history. Review the current preview, then choose “Create repository and baseline”."
+            "The project files were not saved to version history. Review the current preview, then choose “Start version history”."
         };
         assert_dialog_step(&mut host, language, size, retry, Some("dialog:ok"));
         settle_dialog(&mut host, language, size);
@@ -2152,16 +2237,16 @@ fn assert_failed_init_is_plain_and_retries(language: &str) {
             "另一个程序正在使用此项目。没有丢失任何内容。",
             "请选择“检查”查看已写入的内容，然后再重试。",
             "检查",
-            "尚未创建版本历史。请查看当前预览，然后选择“创建仓库和基线”。",
-            "创建仓库和基线",
+            "尚未创建版本历史。请查看当前预览，然后选择“开始版本历史”。",
+            "开始版本历史",
         )
     } else {
         (
             "Another program is using this project. Nothing was lost.",
             "Choose “Check again” to see what was written before trying again.",
             "Check again",
-            "No version history was created. Review the current preview, then choose “Create repository and baseline”.",
-            "Create repository and baseline",
+            "No version history was created. Review the current preview, then choose “Start version history”.",
+            "Start version history",
         )
     };
     let mut host = Host::new();
@@ -2236,16 +2321,16 @@ fn assert_check_again_unreadable(language: &str) {
     let (still, not_found, check, action) = if language == "zh" {
         (
             "仍然无法检查。请解决问题后再次选择“检查”。",
-            "尚未创建版本历史。请查看当前预览，然后选择“创建仓库和基线”。",
+            "尚未创建版本历史。请查看当前预览，然后选择“开始版本历史”。",
             "检查",
-            "创建仓库和基线",
+            "开始版本历史",
         )
     } else {
         (
             "It still could not be checked. Choose “Check again” after fixing the cause.",
-            "No version history was created. Review the current preview, then choose “Create repository and baseline”.",
+            "No version history was created. Review the current preview, then choose “Start version history”.",
             "Check again",
-            "Create repository and baseline",
+            "Start version history",
         )
     };
     let mut host = Host::new();
@@ -2336,7 +2421,7 @@ fn new_project_failure_controls_work_from_the_keyboard_only() {
     activate(&mut host, language, size);
     let checked = settle_dialog(&mut host, language, size);
     assert!(
-        says(&checked, "No version history was created. Review the current preview, then choose “Create repository and baseline”."),
+        says(&checked, "No version history was created. Review the current preview, then choose “Start version history”."),
         "Enter on Check again reports the readback: {:?}",
         accessible_texts(&checked)
     );
@@ -2645,7 +2730,7 @@ fn new_project_identity_mode_child() {
     let mut baseline = host.app.new_project_baseline.take().expect("the identity form opens");
     assert!(baseline.needs_identity);
     assert!(!baseline.ready(), "the form cannot confirm without a repository");
-    baseline.name = "No Repository".into();
+    baseline.name = "No History".into();
     baseline.email = "no-repo@example.invalid".into();
     let error = baseline.confirm().unwrap_err();
     assert!(error.contains("no Git repository") || error.contains("version history"), "{error}");
