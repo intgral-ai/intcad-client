@@ -2248,8 +2248,12 @@ fn inspect_is_a_read_even_when_unsigned_or_stale() {
     let error = unsigned.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap_err();
     assert!(error.contains("sign in"), "{error}");
     assert!(journal.exists(), "an unsigned Inspect recovered a journal");
-    // Signed in later, an Inspect with a stale message is still a read.
+    // Settle the retained project-open admission before testing a stale Inspect. Only
+    // the first journal can be resolved by that admission; the later one must survive.
     unsigned.app.account = ui::account::State::with_port(Box::new(Account));
+    unsigned.state();
+    assert!(!journal.exists(), "the signed-in scan did not use the open admission");
+    let journal = adoption_journal(&unsigned, "staleinspect", &design_bytes(6.0));
     let error = unsigned.send(json!({"type":"ticket_work_items_record_inspect","context":"outdated"})).unwrap_err();
     assert!(error.contains("no longer current") || error.contains("selection"), "{error}");
     for _ in 0..2 { unsigned.app.logic(&unsigned.ctx); }
