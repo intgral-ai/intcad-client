@@ -3246,7 +3246,7 @@ mod tests {
         assert_eq!(git.resolve(reference).unwrap(), commit);
     }
 
-    fn work_items_repo() -> (PathBuf, Git, String, crate::work_items::test_support::Temp) {
+    fn work_items_repo() -> (crate::work_items::test_support::Temp, PathBuf, Git, String) {
         let owner = scratch_repo();
         let root = owner.to_path_buf();
         std::fs::write(root.join("Bracket.sc"), b"").unwrap();
@@ -3260,7 +3260,7 @@ mod tests {
         let tree = git.tree_from(Some(&base), &[(Item::path("t01"), Some(format::item_bytes(&item).unwrap()))]).unwrap();
         let task = git.commit_object(&tree, &[base], "task item\n").unwrap();
         git.text(&["update-ref", "refs/heads/task/t01", &task]).unwrap();
-        (root, git, task, owner)
+        (owner, root, git, task)
     }
 
     fn contribution_branch(git: &Git, task: &str, uuid: &str, label: Option<&str>) -> (String, String) {
@@ -3277,8 +3277,8 @@ mod tests {
 
     #[test]
     fn panel_contribution_read_of_another_project_cannot_apply_here() {
-        let (first_root, first_git, first_task, _owner) = work_items_repo();
-        let (second_root, second_git, second_task, _owner) = work_items_repo();
+        let (_owner, first_root, first_git, first_task) = work_items_repo();
+        let (_owner, second_root, second_git, second_task) = work_items_repo();
         let _ = contribution_branch(&first_git, &first_task, &format::new_id(), Some("Alice"));
         let _ = contribution_branch(&second_git, &second_task, &format::new_id(), Some("Bob"));
         let mut panel = Panel::default();
@@ -3298,7 +3298,7 @@ mod tests {
 
     #[test]
     fn panel_contribution_reads_report_a_limit_as_a_typed_notice_and_recover() {
-        let (root, git, task, _owner) = work_items_repo();
+        let (_owner, root, git, task) = work_items_repo();
         let _ = contribution_branch(&git, &task, &format::new_id(), Some("Alice"));
         let mut panel = Panel::default();
         panel.root = Some(root.clone());
@@ -3340,7 +3340,7 @@ mod tests {
 
     #[test]
     fn a_failed_definition_read_is_a_read_error_without_recovery() {
-        let (root, git, _task, _owner) = work_items_repo();
+        let (_owner, root, git, _task) = work_items_repo();
         let head = git.resolve("HEAD").unwrap();
         let tracked = git.text(&["status", "--porcelain", "--untracked-files=no"]).unwrap();
         let design = std::fs::read(root.join("Bracket.sc")).unwrap();
@@ -3363,7 +3363,7 @@ mod tests {
 
     #[test]
     fn a_failed_partial_clone_probe_is_a_read_error_without_recovery() {
-        let (root, git, _task, _owner) = work_items_repo();
+        let (_owner, root, git, _task) = work_items_repo();
         let head = git.resolve("HEAD").unwrap();
         let design = std::fs::read(root.join("Bracket.sc")).unwrap();
         crate::work_items::git::set_test_facts_disabled(true);
@@ -3383,7 +3383,7 @@ mod tests {
 
     #[test]
     fn a_failed_destination_probe_is_shown_instead_of_an_empty_list() {
-        let (root, _git, _task, _owner) = work_items_repo();
+        let (_owner, root, _git, _task) = work_items_repo();
         let store = WorkItems::open(&root).unwrap();
         let discovery = store.discover().unwrap().into_iter().find(|item| item.id == "t01").unwrap();
         crate::work_items::git::set_test_fail_command_after("for-each-ref", 0);
@@ -3446,7 +3446,7 @@ mod tests {
 
     #[test]
     fn a_failed_edit_target_probe_is_shown_instead_of_silent_absence() {
-        let (root, _git, _task, _owner) = work_items_repo();
+        let (_owner, root, _git, _task) = work_items_repo();
         let store = WorkItems::open(&root).unwrap();
         let discovery = store.discover().unwrap().into_iter().find(|item| item.id == "t01").unwrap();
         crate::work_items::git::set_test_fail_command_after("symbolic-ref", 0);
@@ -3457,7 +3457,7 @@ mod tests {
         assert_eq!(view.probe_error.as_ref().map(PageError::action), Some(Action::RetryRead));
     }
 
-    fn linked_worktree(git: &Git, revision: &str, detached: bool, tag: &str) -> (PathBuf, crate::work_items::test_support::Temp) {
+    fn linked_worktree(git: &Git, revision: &str, detached: bool, tag: &str) -> (crate::work_items::test_support::Temp, PathBuf) {
         let owner = crate::work_items::test_support::Temp::new(&format!("panel-worktree-{tag}"));
         let path = owner.join("checkout");
         let path = path.to_string_lossy().into_owned();
@@ -3468,7 +3468,7 @@ mod tests {
         args.push(&path);
         args.push(revision);
         git.text(&args).unwrap();
-        (PathBuf::from(path), owner)
+        (owner, PathBuf::from(path))
     }
 
     fn remove_worktree(git: &Git, path: &Path) {
@@ -3484,10 +3484,10 @@ mod tests {
 
     #[test]
     fn panel_refresh_store_failure_never_presents_the_last_header_as_current() {
-        let (_root, git, task, _owner) = work_items_repo();
+        let (_owner, _root, git, task) = work_items_repo();
         let uuid = format::new_id();
         let (reference, _) = contribution_branch(&git, &task, &uuid, Some("Alice"));
-        let (path, _owner_path) = linked_worktree(&git, reference.strip_prefix("refs/heads/").unwrap(), false, "store-error");
+        let (_owner_path, path) = linked_worktree(&git, reference.strip_prefix("refs/heads/").unwrap(), false, "store-error");
         let mut panel = Panel::default();
         panel.observe(Some(&path));
         panel.test_read_now();
@@ -3513,10 +3513,10 @@ mod tests {
 
     #[test]
     fn panel_close_during_a_header_refresh_keeps_reading_instead_of_promoting_it() {
-        let (_root, git, task, _owner) = work_items_repo();
+        let (_owner, _root, git, task) = work_items_repo();
         let uuid = format::new_id();
         let (reference, _) = contribution_branch(&git, &task, &uuid, Some("Alice"));
-        let (path, _owner_path) = linked_worktree(&git, reference.strip_prefix("refs/heads/").unwrap(), false, "close-pending");
+        let (_owner_path, path) = linked_worktree(&git, reference.strip_prefix("refs/heads/").unwrap(), false, "close-pending");
         let mut panel = Panel::default();
         panel.observe(Some(&path));
         panel.test_read_now();
@@ -3544,10 +3544,10 @@ mod tests {
 
     #[test]
     fn panel_retained_contribution_actions_refuse_while_the_list_is_pending() {
-        let (root, git, task, _owner) = work_items_repo();
+        let (_owner, root, git, task) = work_items_repo();
         let uuid = format::new_id();
         let (reference, _) = contribution_branch(&git, &task, &uuid, Some("Alice"));
-        let (path, _owner_path) = linked_worktree(&git, reference.strip_prefix("refs/heads/").unwrap(), false, "pending-row");
+        let (_owner_path, path) = linked_worktree(&git, reference.strip_prefix("refs/heads/").unwrap(), false, "pending-row");
         let mut panel = Panel::default();
         panel.observe(Some(&root));
         let context = panel.context();
@@ -3575,7 +3575,7 @@ mod tests {
 
     #[test]
     fn panel_retry_read_never_discards_a_pending_joint_read() {
-        let (root, git, task, _owner) = work_items_repo();
+        let (_owner, root, git, task) = work_items_repo();
         let _ = contribution_branch(&git, &task, &format::new_id(), Some("Alice"));
         let mut panel = Panel::default();
         panel.observe(Some(&root));
@@ -3593,7 +3593,7 @@ mod tests {
 
     #[test]
     fn panel_retry_read_keeps_a_live_comparison_and_refuses_stale_or_overlapping_requests() {
-        let (root, git, task, _owner) = work_items_repo();
+        let (_owner, root, git, task) = work_items_repo();
         let uuid = format::new_id();
         let (reference, start) = contribution_branch(&git, &task, &uuid, Some("Alice"));
         let mut panel = Panel::default();
@@ -3624,7 +3624,7 @@ mod tests {
 
     #[test]
     fn panel_checkout_names_the_open_copy_for_each_real_worktree_kind() {
-        let (root, git, task, _owner) = work_items_repo();
+        let (_owner, root, git, task) = work_items_repo();
         let uuid = format::new_id();
         let (reference, start) = contribution_branch(&git, &task, &uuid, Some("Alice"));
         let tree = git.commit_tree(&task).unwrap();
@@ -3635,9 +3635,9 @@ mod tests {
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let tip = String::from_utf8_lossy(&output.stdout).trim().to_string();
         git.text(&["update-ref", &reference, &tip, &start]).unwrap();
-        let (contribution_path, _owner_contribution_path) = linked_worktree(&git, &reference["refs/heads/".len()..], false, "contribution");
-        let (task_path, _owner_task_path) = linked_worktree(&git, "task/t01", false, "task");
-        let (detached_path, _owner_detached_path) = linked_worktree(&git, &task, true, "detached");
+        let (_owner_contribution_path, contribution_path) = linked_worktree(&git, &reference["refs/heads/".len()..], false, "contribution");
+        let (_owner_task_path, task_path) = linked_worktree(&git, "task/t01", false, "task");
+        let (_owner_detached_path, detached_path) = linked_worktree(&git, &task, true, "detached");
 
         let mut panel = Panel::default();
         panel.observe(Some(&root));
@@ -3710,7 +3710,7 @@ mod tests {
 
     #[test]
     fn panel_contribution_labels_require_one_clean_trailer_line() {
-            let (root, git, task, _owner) = work_items_repo();
+            let (_owner, root, git, task) = work_items_repo();
         let long = "x".repeat(65);
         let limit = "y".repeat(64);
         let cases = [
@@ -3741,7 +3741,7 @@ mod tests {
 
     #[test]
     fn panel_contribution_author_text_rejects_format_characters_and_is_capped() {
-            let (root, git, task, _owner) = work_items_repo();
+            let (_owner, root, git, task) = work_items_repo();
         let long = "x".repeat(80);
         let capped = "x".repeat(64);
         let cases = [
@@ -3879,7 +3879,7 @@ mod tests {
     #[test]
     fn contribution_scan_reads_every_git_command_through_one_bounded_handle() {
         use super::super::git::{reset_test_budgeted_spawn_count, reset_test_spawn_count, test_budgeted_spawn_count, test_spawn_count};
-            let (root, git, task, _owner) = work_items_repo();
+            let (_owner, root, git, task) = work_items_repo();
         for _ in 0..3 {
             contribution_branch(&git, &task, &format::new_id(), Some("Alice"));
         }
@@ -3898,7 +3898,7 @@ mod tests {
 
     #[test]
     fn panel_contribution_label_survives_publish_close_and_refresh() {
-        let (root, git, task, _owner) = work_items_repo();
+        let (_owner, root, git, task) = work_items_repo();
         let uuid = format::new_id();
         let (reference, start) = contribution_branch(&git, &task, &uuid, Some("Alice"));
         let mut panel = Panel::default();
@@ -3933,10 +3933,10 @@ mod tests {
 
     #[test]
     fn panel_contribution_rows_open_only_a_registered_copy_with_its_design() {
-        let (root, git, task, _owner) = work_items_repo();
+        let (_owner, root, git, task) = work_items_repo();
         let uuid = format::new_id();
         let (reference, _) = contribution_branch(&git, &task, &uuid, Some("Alice"));
-        let (path, _owner_path) = linked_worktree(&git, reference.strip_prefix("refs/heads/").unwrap(), false, "open-row");
+        let (_owner_path, path) = linked_worktree(&git, reference.strip_prefix("refs/heads/").unwrap(), false, "open-row");
         let mut panel = Panel::default();
         panel.observe(Some(&root));
         let context = panel.context();
@@ -3967,7 +3967,7 @@ mod tests {
 
     #[test]
     fn panel_does_not_open_the_contribution_the_main_worktree_has_checked_out() {
-        let (root, git, task, _owner) = work_items_repo();
+        let (_owner, root, git, task) = work_items_repo();
         let uuid = format::new_id();
         let (reference, _) = contribution_branch(&git, &task, &uuid, Some("Alice"));
         git.text(&["checkout", "-q", reference.strip_prefix("refs/heads/").unwrap()]).unwrap();
@@ -3989,7 +3989,7 @@ mod tests {
 
     #[test]
     fn panel_checkout_does_not_claim_a_work_item_for_foreign_refs() {
-        let (root, git, task, _owner) = work_items_repo();
+        let (_owner, root, git, task) = work_items_repo();
         let check = |git: &Git, branch: &str| {
             git.text(&["checkout", "-q", branch]).unwrap();
             let mut panel = Panel::default();
@@ -4024,7 +4024,7 @@ mod tests {
 
     #[test]
     fn identity_refusals_are_typed_on_definition_and_comment_receipts() {
-        let (root, git, task, _owner) = work_items_repo();
+        let (_owner, root, git, task) = work_items_repo();
         let mut panel = Panel::default();
         panel.observe(Some(&root));
         let context = panel.context();
@@ -4053,7 +4053,7 @@ mod tests {
 
     #[test]
     fn panel_checkout_is_the_checkout_not_the_open_history_or_comparison() {
-        let (root, git, task, _owner) = work_items_repo();
+        let (_owner, root, git, task) = work_items_repo();
         let uuid = format::new_id();
         let (reference, start) = contribution_branch(&git, &task, &uuid, Some("Alice"));
         let mut panel = Panel::default();

@@ -67,7 +67,7 @@ impl ThirdEdit {
     }
 
     #[cfg(test)]
-    pub(super) fn test_repo(label: &str) -> (PathBuf, PathBuf, Git, crate::work_items::test_support::Temp) {
+    pub(super) fn test_repo(label: &str) -> (crate::work_items::test_support::Temp, PathBuf, PathBuf, Git) {
         let owner = crate::work_items::test_support::Temp::new(label);
         let parent = owner.to_path_buf();
         let created = crate::project::create(&parent, "project", "Box").unwrap();
@@ -94,7 +94,7 @@ impl ThirdEdit {
         let git = Git::open(&root).unwrap();
         git.text(&["add", "--all"]).unwrap();
         git.text(&["commit", "-qm", "baseline"]).unwrap();
-        (parent, root, git, owner)
+        (owner, parent, root, git)
     }
 
     #[cfg(test)]
@@ -164,7 +164,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn third_result_start_refuses_a_symlinked_private_root() {
-        let (_parent, _root, git, _owner) = ThirdEdit::test_repo("third-symlink-root");
+        let (_owner, _parent, _root, git) = ThirdEdit::test_repo("third-symlink-root");
         let private = git.git_dir().join("intcad-work-items");
         let outside = crate::work_items::test_support::Temp::new("third-outside");
         std::fs::create_dir_all(&outside).unwrap();
@@ -180,7 +180,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn third_edit_storage_refuses_a_symlinked_editor_state_after_start() {
-        let (_parent, _root, git, _owner) = ThirdEdit::test_repo("third-storage-symlink");
+        let (_owner, _parent, _root, git) = ThirdEdit::test_repo("third-storage-symlink");
         let edit = ThirdEdit::start(ThirdEdit::test_pin(&git), "alice").unwrap();
         let private = git.git_dir().join("intcad-work-items");
         let outside = crate::work_items::test_support::Temp::new("third-storage-outside");
@@ -195,7 +195,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn third_result_saved_bytes_refuses_a_fifo_result_file_without_blocking() {
-        let (_parent, _root, git, _owner) = ThirdEdit::test_repo("third-saved-fifo");
+        let (_owner, _parent, _root, git) = ThirdEdit::test_repo("third-saved-fifo");
         let edit = ThirdEdit::start(ThirdEdit::test_pin(&git), "alice").unwrap();
         let result = edit.file();
         std::fs::remove_file(&result).unwrap();
@@ -215,7 +215,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn third_result_saved_bytes_refuses_a_symlinked_result_file() {
-        let (_parent, _root, git, _owner) = ThirdEdit::test_repo("third-saved-symlink");
+        let (_owner, _parent, _root, git) = ThirdEdit::test_repo("third-saved-symlink");
         let edit = ThirdEdit::start(ThirdEdit::test_pin(&git), "alice").unwrap();
         let outside = crate::work_items::test_support::Temp::new("third-saved-outside");
         std::fs::create_dir_all(&outside).unwrap();
