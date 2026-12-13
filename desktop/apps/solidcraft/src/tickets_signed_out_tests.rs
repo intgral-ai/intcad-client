@@ -1,5 +1,6 @@
 use super::*;
 use intcad_project::project::{self, tickets};
+use std::collections::BTreeSet;
 
 const SIGN_IN: &str = "Sign in to make changes";
 
@@ -284,7 +285,7 @@ fn assert_work_items_save_records_once(start_save: impl FnOnce(&mut Harness)) {
     let branch = git(&["symbolic-ref", "HEAD"]);
     let head_before = git(&["rev-parse", "HEAD"]);
     assert_eq!(git(&["rev-parse", &branch]), head_before);
-    let objects = || -> std::collections::BTreeSet<String> {
+    let objects = || -> BTreeSet<String> {
         git(&["cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)"])
             .lines().map(str::to_owned).collect()
     };
@@ -305,19 +306,20 @@ fn assert_work_items_save_records_once(start_save: impl FnOnce(&mut Harness)) {
     assert_eq!(git(&["show", "-s", "--format=%P", &head]), head_before, "expected exactly one new commit");
     assert_eq!(git(&["diff-tree", "--no-commit-id", "--name-only", "-r", &head]), design);
     assert_eq!(git(&["show", "-s", "--format=%an <%ae>", &head]), "Local Save Author <local-save@example.invalid>");
-    assert!(git(&["--no-optional-locks", "status", "--porcelain"]).is_empty(), "the record must leave a clean index and checkout");
+    assert_eq!(git(&["diff", "--cached", "--name-only"]), "", "the index must match HEAD");
+    assert_eq!(git(&["diff", "--name-only"]), "", "the tracked files must match the index");
     let tree = git(&["rev-parse", "HEAD^{tree}"]);
     let blob = git(&["rev-parse", &format!("HEAD:{design}")]);
     assert_eq!(git(&["hash-object", "--no-filters", "--", &design]), blob);
     let objects_after = objects();
     assert!(objects_before.is_subset(&objects_after));
-    assert_eq!(objects_after.difference(&objects_before).cloned().collect::<std::collections::BTreeSet<_>>(),
+    assert_eq!(objects_after.difference(&objects_before).cloned().collect::<BTreeSet<_>>(),
         [format!("{head} commit"), format!("{tree} tree"), format!("{blob} blob")].into());
 
     let mut after = evidence_except_saved_design(&project, &design);
     before.head = head.clone();
     before.refs = before.refs.replace(&format!("{branch} {head_before}\n"), &format!("{branch} {head}\n"));
-    // Recording updates the index to the new HEAD; the clean status above checks its entries.
+    // Recording updates the index to the new HEAD; the cached diff above checks its entries.
     before.private_hashes.remove("index");
     after.private_hashes.remove("index");
     assert_eq!(after.files, before.files, "only the saved design and its backup may change");
