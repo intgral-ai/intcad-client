@@ -14,7 +14,7 @@
 //!
 //! Experiment (branch `experiment/part-tickets`, 2026-11-26): the demo of the part-ticket loop.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
@@ -161,6 +161,8 @@ pub struct State {
     #[cfg(not(target_arch = "wasm32"))]
     write_refusals: Vec<serde_json::Value>,
     #[cfg(not(target_arch = "wasm32"))]
+    legacy_writer: Option<crate::account::RecordWriter>,
+    #[cfg(not(target_arch = "wasm32"))]
     work_items: intcad_project::work_items::panel::Panel,
     #[cfg(not(target_arch = "wasm32"))]
     work_items_picture: Option<WorkItemsPicture>,
@@ -227,7 +229,7 @@ pub struct State {
     /// The tickets whose 3D picture the app has tried to take, so a failed try is not repeated
     /// every frame.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    viewed: Vec<String>,
+    viewed: BTreeSet<String>,
     /// The model's selection as parts when the view was last told it: a change sets `filter`.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     picked: Vec<tickets::Part>,
@@ -240,7 +242,7 @@ pub struct State {
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     views: Vec<(String, String)>,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    views_tried: Vec<(String, String)>,
+    views_tried: BTreeSet<(String, String)>,
     /// The picture attachments of the tickets, by path: the key they are served by and their bytes.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pictures: BTreeMap<String, (String, Arc<Vec<u8>>)>,
@@ -268,7 +270,7 @@ pub struct State {
     turn_bodies: Option<Arc<solidcraft_engine::doc::ModelState>>,
     /// The goals whose round picture the app has tried to take.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    round_pictures_tried: Vec<String>,
+    round_pictures_tried: BTreeSet<String>,
     /// The recent designs and the open project the user's projects were last found from, and those
     /// projects ([`pass_host`]).
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -1926,7 +1928,7 @@ pub(crate) fn changed_parts(
 /// gets the parts its work changed and the design file recorded ([`tickets::record_parts`]); and a
 /// ticket that reached done has the design saved when it has a file.
 #[cfg(not(target_arch = "wasm32"))]
-fn follow_moves(app: &mut SolveApp, root: &std::path::Path) {
+fn follow_moves(app: &mut SolveApp, root: &std::path::Path, writer: &crate::account::RecordWriter) {
     let now: Vec<(String, TicketState, bool)> =
         app.tickets.tickets.iter().filter(|t| !t.deleted).map(|t| (t.id.clone(), t.state, t.worker == Some(tickets::Worker::Assistant))).collect();
     let Some(before) = app.tickets.last_states.replace(now.clone()) else { return };
@@ -1944,7 +1946,9 @@ fn follow_moves(app: &mut SolveApp, root: &std::path::Path) {
             if let Some(base) = base {
                 let parts = changed_parts(&base, &app.session.model.state(), &app.session.doc);
                 let design = app.session.path.as_deref().and_then(|path| tickets::relative_design(root, std::path::Path::new(path)));
-                if let Err(error) = tickets::record_parts(root, id, &parts, design.as_deref()) {
+                if !writer.may_start() {
+                    page_sign_in_refusal(app);
+                } else if let Err(error) = tickets::record_parts(root, id, &parts, design.as_deref()) {
                     log::warn!("the parts {id} changed were not recorded: {error}");
                 }
             }
@@ -1952,23 +1956,23 @@ fn follow_moves(app: &mut SolveApp, root: &std::path::Path) {
         closed |= *state == TicketState::Done && earlier.is_some_and(|(was, _)| was != TicketState::Done);
     }
     if closed {
-        save_on_close(app);
+        save_on_close(app, writer.clone());
     }
 }
 
 /// A ticket reached done: the design is saved when it has a file and unsaved changes, unless it is
 /// read-only or changed on disk since it was opened (then the person decides, as for any save).
 #[cfg(not(target_arch = "wasm32"))]
-fn save_on_close(app: &mut SolveApp) {
+fn save_on_close(app: &mut SolveApp, writer: crate::account::RecordWriter) {
     if app.session.path.is_none() || !app.session.is_dirty() || app.session.read_only || app.session.disk_changed() {
         return;
     }
-    crate::save_job::start_for_ticket_closure(app);
+    crate::save_job::start_for_ticket_closure(app, writer);
 }
 
 /// A goal's round closed with no picture: the app takes one of the whole design, once per round.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn attach_round_pictures(app: &mut SolveApp, picture: impl Fn(&SolveApp) -> Result<Vec<u8>, String>) {
+fn attach_round_pictures(app: &mut SolveApp, writer: &crate::account::RecordWriter, picture: impl Fn(&SolveApp) -> Result<Vec<u8>, String>) {
     let Some(root) = root(app) else { return };
     refresh(app);
     let wanted: Vec<String> = app.tickets.rounds_wanted.iter().filter(|goal| !app.tickets.round_pictures_tried.contains(goal)).cloned().collect();
@@ -1976,8 +1980,11 @@ pub(crate) fn attach_round_pictures(app: &mut SolveApp, picture: impl Fn(&SolveA
         if app.tickets.round_pictures_tried.contains(&goal) {
             continue;
         }
-        app.tickets.round_pictures_tried.push(goal.clone());
-        match picture(app).and_then(|png| tickets::attach_round_picture(&root, &goal, &png).map_err(|error| error.to_string())) {
+        app.tickets.round_pictures_tried.insert(goal.clone());
+        match picture(app).and_then(|png| {
+            check_attachment_writer(app, writer)?;
+            tickets::attach_round_picture(&root, &goal, &png).map_err(|error| error.to_string())
+        }) {
             Ok(_) => refresh(app),
             Err(error) => log::warn!("the picture of {goal}'s round was not taken: {error}"),
         }
@@ -2487,17 +2494,30 @@ pub fn tick(app: &mut SolveApp) {
     }
     let Some(root) = root(app) else { return };
     refresh(app);
-    if !crate::save_job::signed_in_writer(app) {
-        return;
+    let writer = crate::save_job::signed_in_writer(app).then(|| app.account.record_writer()).flatten();
+    let state = &mut app.tickets;
+    let replaced = state.legacy_writer.as_ref().is_some_and(|previous| !previous.may_start());
+    state.legacy_writer.clone_from(&writer);
+    if writer.is_none() || replaced {
+        // Old automatic work must not be picked up by a subsequent writer. Keep the
+        // current store as the baseline for moves and mark these picture requests seen.
+        state.last_states = None;
+        state.followed = None;
+        state.started_bodies.clear();
+        state.turn_bodies = None;
+        state.viewed.extend(state.tickets.iter().filter(|ticket| ticket.wants_view).map(|ticket| ticket.id.clone()));
+        state.views_tried.extend(state.views.iter().cloned());
+        state.round_pictures_tried.extend(state.rounds_wanted.iter().cloned());
     }
+    let Some(writer) = writer else { return };
     // Moves are looked for only when the store was read again.
     if app.tickets.followed != Some(app.tickets.reads) {
         app.tickets.followed = Some(app.tickets.reads);
-        follow_moves(app, &root);
+        follow_moves(app, &root, &writer);
     }
-    attach_wanted_view(app, |app| crate::control::view_png(app, VIEW_PICTURE.0, VIEW_PICTURE.1));
-    attach_comment_views(app, |app| crate::control::view_png(app, VIEW_PICTURE.0, VIEW_PICTURE.1));
-    attach_round_pictures(app, |app| crate::control::whole_design_png(app, VIEW_PICTURE.0, VIEW_PICTURE.1));
+    attach_wanted_view(app, &writer, |app| crate::control::view_png(app, VIEW_PICTURE.0, VIEW_PICTURE.1));
+    attach_comment_views(app, &writer, |app| crate::control::view_png(app, VIEW_PICTURE.0, VIEW_PICTURE.1));
+    attach_round_pictures(app, &writer, |app| crate::control::whole_design_png(app, VIEW_PICTURE.0, VIEW_PICTURE.1));
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -2517,14 +2537,15 @@ pub fn work_items_record_read_again(_app: &mut SolveApp) {}
 /// is now, once per ticket (a picture that cannot be taken is not tried again every frame), and the
 /// store attaches it under the project's `attachments/`.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn attach_wanted_view(app: &mut SolveApp, picture: impl FnOnce(&SolveApp) -> Result<Vec<u8>, String>) {
+fn attach_wanted_view(app: &mut SolveApp, writer: &crate::account::RecordWriter, picture: impl FnOnce(&SolveApp) -> Result<Vec<u8>, String>) {
     let wanted = app.tickets.tickets.iter().find(|t| t.wants_view && !t.deleted && !app.tickets.viewed.contains(&t.id)).map(|t| t.id.clone());
     let Some(id) = wanted else { return };
-    app.tickets.viewed.push(id.clone());
+    app.tickets.viewed.insert(id.clone());
     match picture(app) {
-        Ok(png) => {
+        Ok(png) if check_attachment_writer(app, writer).is_ok() => {
             apply(app, |root| tickets::attach_view(root, &id, &png));
         }
+        Ok(_) => {}
         Err(error) => log::warn!("the 3D view's picture for {id} was not taken: {error}"),
     }
 }
@@ -3023,7 +3044,8 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
     let action: serde_json::Value = serde_json::from_str(message).map_err(|error| format!("not JSON: {error}"))?;
     let ask = action.get("ask").and_then(serde_json::Value::as_u64);
     let kind = action.get("type").and_then(serde_json::Value::as_str).ok_or("no type")?;
-    if page_message_access(kind) != Some(PageMessageAccess::Read) && !crate::save_job::signed_in_writer(app) {
+    let access = page_message_access(kind);
+    if access != Some(PageMessageAccess::Read) && !crate::save_job::signed_in_writer(app) {
         if matches!(kind, "ticket_work_items_create" | "ticket_work_items_edit" | "ticket_work_items_requirement_add")
             && let (Some(request), Some(context)) = (action["request"].as_str(), action["context"].as_str())
             && context == app.tickets.work_items.context()
@@ -3040,6 +3062,11 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
         answer(app, (n, ask, false));
         ctx.request_repaint();
         return Err(page_sign_in_refusal(app));
+    }
+    if access.is_none() {
+        answer(app, (n, ask, false));
+        ctx.request_repaint();
+        return Err(format!("unknown action {kind}"));
     }
     let needs_activation = (kind.starts_with("ticket_") && !kind.starts_with("ticket_work_items_"))
         || matches!(kind, "ticket_work_items_setup" | "ticket_work_items_identity");
@@ -3829,26 +3856,39 @@ pub(crate) fn comment_view_now(app: &mut SolveApp, id: &str, picture: impl FnOnc
         page_sign_in_refusal(app);
         return;
     }
+    let Some(writer) = app.account.record_writer() else { return };
     let Some(root) = root(app) else { return };
-    let stored = picture(app).and_then(|png| tickets::store_view(&root, id, &png).map_err(|error| error.to_string()));
+    let stored = picture(app).and_then(|png| {
+        check_attachment_writer(app, &writer)?;
+        tickets::store_view(&root, id, &png).map_err(|error| error.to_string())
+    });
     match stored {
         Ok(path) => take_for_comment(app, &root, path),
-        Err(error) => app.tickets.error = Some(error),
+        Err(error) if writer.may_start() => app.tickets.error = Some(error),
+        Err(_) => {}
     }
 }
 
 /// The agent asked, with a comment or with "finished", for a picture of the 3D view: `picture`
 /// takes it as the view is now, once per line, and the store adds it to that line.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn attach_comment_views(app: &mut SolveApp, picture: impl FnOnce(&SolveApp) -> Result<Vec<u8>, String>) {
+fn attach_comment_views(app: &mut SolveApp, writer: &crate::account::RecordWriter, picture: impl FnOnce(&SolveApp) -> Result<Vec<u8>, String>) {
     let Some(wanted) = app.tickets.views.iter().find(|line| !app.tickets.views_tried.contains(line)).cloned() else { return };
-    app.tickets.views_tried.push(wanted.clone());
+    app.tickets.views_tried.insert(wanted.clone());
     let Some(root) = root(app) else { return };
     let (id, at) = wanted;
-    match picture(app).and_then(|png| tickets::comment_view(&root, &id, &at, &png).map_err(|error| error.to_string())) {
+    match picture(app).and_then(|png| {
+        check_attachment_writer(app, writer)?;
+        tickets::comment_view(&root, &id, &at, &png).map_err(|error| error.to_string())
+    }) {
         Ok(_) => refresh(app),
         Err(error) => log::warn!("the 3D view's picture for a line of {id} was not added: {error}"),
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn check_attachment_writer(app: &mut SolveApp, writer: &crate::account::RecordWriter) -> Result<(), String> {
+    writer.may_start().then_some(()).ok_or_else(|| page_sign_in_refusal(app))
 }
 
 /// Open an attachment the view names: only a path one of the live tickets carries. A picture opens
