@@ -223,19 +223,20 @@ fn take_test_lock_outcomes(root: &RootKey) -> Option<Vec<Recovery>> {
 }
 
 #[cfg(feature = "test-support")]
-static TEST_INSPECT_GATES: std::sync::Mutex<Vec<std::sync::mpsc::Receiver<()>>> =
-    std::sync::Mutex::new(Vec::new());
+thread_local! {
+    static TEST_INSPECT_GATE: std::cell::Cell<Option<std::sync::mpsc::Receiver<()>>> = const { std::cell::Cell::new(None) };
+}
 
 #[cfg(feature = "test-support")]
 pub(super) fn test_inspect_gate() -> std::sync::mpsc::Sender<()> {
     let (send, receive) = std::sync::mpsc::channel();
-    TEST_INSPECT_GATES.lock().expect("test inspect gates").push(receive);
+    TEST_INSPECT_GATE.set(Some(receive));
     send
 }
 
 #[cfg(feature = "test-support")]
 fn take_inspect_gate() -> Option<std::sync::mpsc::Receiver<()>> {
-    TEST_INSPECT_GATES.lock().expect("test inspect gates").pop()
+    TEST_INSPECT_GATE.take()
 }
 
 /// Host tests: make the next recovery worker stop with an error instead of reading a journal.
