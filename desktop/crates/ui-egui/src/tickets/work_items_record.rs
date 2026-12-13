@@ -623,6 +623,7 @@ pub fn account_changed(app: &mut SolveApp) {
     let state = &mut app.tickets.work_items_record;
     state.account_epoch = AccountEpoch(state.account_epoch.0.wrapping_add(1));
     state.pending_recovery.clear();
+    state.waiting_for_writer.retain(|root| state.project_open.contains(root));
 }
 
 #[cfg(feature = "test-support")]
@@ -933,6 +934,7 @@ fn retire_checkout(app: &mut SolveApp, old: &RootKey, new: &RootKey) {
     rebind_open_checkout(state, old, new);
     state.project_open.remove(old);
     state.pending_recovery.remove(old);
+    state.waiting_for_writer.remove(old);
     state.restore_confirm.remove(old);
     state.discard_confirm.remove(old);
     state.notices.remove(old);
@@ -1177,6 +1179,9 @@ pub fn tick(app: &mut SolveApp) {
     app.tickets.work_items_record.lock = None;
     let state = &mut app.tickets.work_items_record;
     state.journal_recovery_blocked = false;
+    if writer {
+        state.waiting_for_writer.remove(&root);
+    }
     let store = match WorkItems::open(&root) {
         Ok(store) => store,
         Err(error) => {
@@ -1211,7 +1216,7 @@ pub fn tick(app: &mut SolveApp) {
     let interrupted = journals || journal_error.is_some() || matches!(&presence, Ok(Presence::Stale { .. }));
     if !writer && interrupted && (state.project_open.contains(&root) || pending_recovery) {
         state.waiting_for_writer.insert(root.clone());
-    } else {
+    } else if !writer {
         state.waiting_for_writer.remove(&root);
     }
     let mut lock = match presence {
