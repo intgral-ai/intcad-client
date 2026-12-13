@@ -1047,6 +1047,17 @@ fn a_moved_target_invalidates_the_review() {
 }
 
 #[test]
+fn non_route_delivery_reports_missing_closure_before_gate_blockers() {
+    let project = Project::new("blocked-no-closure");
+    project.task(GOAL, &project.base, &goal(&[], Some("refs/heads/main")), human());
+    let candidate = project.freeze(GOAL, "refs/heads/main");
+    let error = deliver_goal(&project.root, &agent_actor(), GOAL, &candidate.review, &project.base)
+        .unwrap_err();
+    assert_eq!(error.to_string(), "close the goal for this candidate before delivering");
+    assert_eq!(project.git.resolve("refs/heads/main").unwrap(), project.base);
+}
+
+#[test]
 fn an_agent_delivery_without_a_closure_is_refused() {
     let project = Project::new("no-closure");
     let (_, candidate) = build_passing(&project, "refs/heads/main", false);
