@@ -1099,6 +1099,40 @@ mod delivery_tests {
     }
 
     #[test]
+    fn a_frozen_review_confirmed_after_an_undo_takes_the_direct_refusal() {
+        let (root, git, confirm, parent) = fixture();
+        let delivery = deliver(&root, &confirm, "reported-actor", "approved").unwrap();
+        let undo = revert(&root, "refs/heads/main", &delivery.commit, Some(1)).unwrap();
+        let review = format::new_id();
+        let candidate = confirm.candidate.clone();
+        let redo = git.commit_object(&candidate, &[undo.clone()], "re-delivery candidate\n").unwrap();
+        git.text(&["update-ref", &format!("refs/intcad/candidates/{review}"), &redo]).unwrap();
+        let frozen = integrate::FrozenReview {
+            item: Some(confirm.item.clone()),
+            source_ref: WorkItems::task_ref_for(&confirm.item),
+            source: confirm.source.clone(),
+            target_ref: "refs/heads/main".into(),
+            target: undo.clone(),
+            commit: redo,
+            tree: candidate.clone(),
+            parents: vec![undo.clone()],
+        };
+        let reviews = git.private("reviews").unwrap();
+        std::fs::write(reviews.join(format!("{review}.json")), serde_json::to_vec(&frozen).unwrap()).unwrap();
+        let error = deliver(&root, &Confirm {
+            review,
+            item: confirm.item,
+            source: confirm.source,
+            target_ref: "refs/heads/main".into(),
+            target: undo.clone(),
+            candidate,
+        }, "reported-actor", "approved").unwrap_err();
+        assert!(matches!(error, DeliveryError::Undone { .. }), "the direct path lost its typed refusal: {error:?}");
+        assert_eq!(git.resolve("refs/heads/main").unwrap(), undo, "the refused confirmation moved the target");
+        let _ = std::fs::remove_dir_all(parent);
+    }
+
+    #[test]
     fn a_checked_out_delivery_refuses_saved_changes_without_publishing() {
         let (root, git, confirm, parent) = fixture();
         let base = git.resolve("refs/heads/main").unwrap();

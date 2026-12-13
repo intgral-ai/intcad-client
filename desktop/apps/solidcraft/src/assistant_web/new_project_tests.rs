@@ -1108,9 +1108,9 @@ fn new_project_identity_write_failure_child() {
         ui::new_project_baseline::open(&mut host.app, &branch_root);
         edit_identity_field(&mut host, language, size, email_label, "local@example.invalid");
         let checkout = if language == "zh" {
-            "此文件夹当前显示的是较早保存的版本，而不是最新版本。无法在此开始版本历史。请让设置此文件夹版本历史的人将其放回最新版本，然后选择“检查”再次检查。"
+            "此文件夹不在项目的正常工作线上，因此无法在此开始或继续版本历史。请让设置此文件夹的人将其放回该工作线，然后选择“检查”再次检查。"
         } else {
-            "This folder is showing an earlier saved version, not the latest version. Version history cannot be started here. Ask whoever set up this folder's version history to return it to the latest version, then choose “Check again” to check again."
+            "This folder is not on the project's normal line of work, so version history cannot be started or continued here. Ask whoever set up this folder to put it back on that line, then choose “Check again” to check again."
         };
         assert!(git(&branch_root, &["checkout", "main"]).status.success());
         assert_dialog_step(&mut host, language, size, checkout, Some("dialog:refresh_preview"));
@@ -1139,14 +1139,14 @@ fn new_project_detached_checkout_shows_a_plain_branch_step_and_rereads() {
     for language in ["en", "zh"] {
         let (note, check, create, later) = if language == "zh" {
             (
-                "此文件夹当前显示的是较早保存的版本，而不是最新版本。无法在此开始版本历史。请让设置此文件夹版本历史的人将其放回最新版本，然后选择“检查”再次检查。",
+                "此文件夹不在项目的正常工作线上，因此无法在此开始或继续版本历史。请让设置此文件夹的人将其放回该工作线，然后选择“检查”再次检查。",
                 "检查",
                 "开始版本历史",
                 "暂不创建",
             )
         } else {
             (
-                "This folder is showing an earlier saved version, not the latest version. Version history cannot be started here. Ask whoever set up this folder's version history to return it to the latest version, then choose “Check again” to check again.",
+                "This folder is not on the project's normal line of work, so version history cannot be started or continued here. Ask whoever set up this folder to put it back on that line, then choose “Check again” to check again.",
                 "Check again",
                 "Start version history",
                 "Not now",

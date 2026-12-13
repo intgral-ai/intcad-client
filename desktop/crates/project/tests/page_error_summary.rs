@@ -161,6 +161,9 @@ fn visible_words_do_not_name_git_internals() {
         let (summary, next) = PageError::refused(RefusalReason::CheckoutMoved, "details").localized(zh);
         assert!(!summary.to_lowercase().contains("checkout") && !next.to_lowercase().contains("checkout"));
         assert!(!summary.contains("检出") && !next.contains("检出"), "{summary} / {next}");
+        let (summary, next) = PageError::refused(RefusalReason::SavedNotRecordedForeignChanges, "details").localized(zh);
+        assert!(!summary.to_lowercase().contains("commit") && !next.to_lowercase().contains("commit"), "{summary} / {next}");
+        assert!(!summary.contains("提交") && !next.contains("提交"), "{summary} / {next}");
     }
 }
 
