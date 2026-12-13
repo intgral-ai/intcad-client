@@ -8,10 +8,15 @@
 
 use std::path::{Path, PathBuf};
 
-use intcad_project::work_items::{PageError, StoreError, WorkItems, store::InitPlan};
+use intcad_project::work_items::{
+    MIN_TRANSACTION_GIT, PageError, StoreError, WorkItems,
+    git::{Version, WORK_ITEMS_GIT}, store::InitPlan,
+};
 
 use crate::{SolveApp, ui_kit};
 use crate::i18n::{format as localize, tr};
+
+const GIT_FOR_WINDOWS_URL: &str = "https://gitforwindows.org/";
 
 /// How far a confirmation attempt got before it failed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -63,6 +68,8 @@ pub struct Baseline {
     pub preview_details_open: bool,
     /// Git could not be run, so the step offers installation guidance instead of a confirm.
     pub git_missing: bool,
+    /// The installed Git did not meet the version-history floor.
+    git_too_old: Option<Version>,
     /// Git has no author identity here: the step asks for a name and email.
     pub needs_identity: bool,
     pub name: String,
@@ -103,6 +110,7 @@ impl Baseline {
             error: None,
             preview_details_open: false,
             git_missing: false,
+            git_too_old: None,
             needs_identity: false,
             name: String::new(),
             email: String::new(),
@@ -132,6 +140,7 @@ impl Baseline {
         self.plan = None;
         self.error = None;
         self.git_missing = false;
+        self.git_too_old = None;
         self.needs_identity = false;
         self.preview_details_open = false;
         match WorkItems::plan_init(&self.root) {
@@ -144,18 +153,19 @@ impl Baseline {
                 self.error = None;
             }
             Err(error) => {
-                self.git_missing = matches!(error, StoreError::GitMissing(_));
-                // A failed preview is a read that wrote nothing; its typed situation never claims
-                // recovery, and the original text waits behind Technical details.
-                self.error = Some(PageError::of_store_read(&error));
+                self.set_preview_error(&error);
             }
         }
     }
 
-    fn git_missing_before_write(&mut self, error: &StoreError) -> PageError {
+    fn set_preview_error(&mut self, error: &StoreError) -> PageError {
         self.plan = None;
         self.needs_identity = false;
-        self.git_missing = true;
+        self.git_missing = matches!(error, StoreError::GitMissing(_));
+        self.git_too_old = match error {
+            StoreError::GitTooOld { found, .. } => Some(*found),
+            _ => None,
+        };
         self.preview_details_open = false;
         let error = PageError::of_store_read(error);
         self.error = Some(error.clone());
@@ -248,14 +258,20 @@ impl Baseline {
                     "this project has no Git repository yet; set up version history first",
                 ));
             }
-            if let Err(error @ StoreError::GitMissing(_)) = WorkItems::identity_available(&self.root) {
-                return Err(self.git_missing_before_write(&error));
+            if let Err(error @ (StoreError::GitMissing(_) | StoreError::GitTooOld { .. })) =
+                WorkItems::identity_available(&self.root)
+            {
+                return Err(self.set_preview_error(&error));
             }
             // An identity save never reads HEAD or the current branch, so it works on a detached
             // HEAD. The normal and identity-only forms share this path.
             let name = self.name.trim().to_string();
             let email = self.email.trim().to_string();
             WorkItems::set_local_identity(&self.root, &name, &email).map_err(|error| {
+                // The store checks Git in open, before it can acquire the lock or set identity.
+                if matches!(error, StoreError::GitTooOld { .. }) {
+                    return self.set_preview_error(&error);
+                }
                 self.confirm_state = ConfirmState::MayHaveWritten;
                 self.reload();
                 intcad_project::work_items::PageError::of_store(&error)
@@ -303,9 +319,9 @@ impl Baseline {
             identity.as_ref().map(|(name, email)| (name.as_str(), email.as_str())),
         )
         .map_err(|error| {
-            // This variant is produced by apply's initial plan revalidation, before any writes.
-            if matches!(error, StoreError::GitMissing(_)) {
-                return self.git_missing_before_write(&error);
+            // These variants are produced by the version check/revalidation, before a write.
+            if matches!(error, StoreError::GitMissing(_) | StoreError::GitTooOld { .. }) {
+                return self.set_preview_error(&error);
             }
             // The repository may now exist with no baseline; show its current state so a retry
             // works instead of repeating the stale preview.
@@ -438,13 +454,15 @@ struct DialogStep {
     read: Option<ReadAction>,
     summary: Option<(&'static str, String)>,
     next: Option<(&'static str, String)>,
+    git_versions: Option<String>,
+    git_website: Option<&'static str>,
     name: &'static str,
     email: &'static str,
 }
 
 /// Select the one instruction and all its controls from the same snapshot. An unresolved
-/// write owns the step, then missing Git, then the preview/branch, then field validation.
-fn dialog_step(baseline: &Baseline) -> DialogStep {
+/// write owns the step, then missing Git, then too-old Git, then the preview/branch and fields.
+fn dialog_step(baseline: &Baseline, windows: bool) -> DialogStep {
     let unresolved = baseline.confirm_state != ConfirmState::None;
     let identity_without_history = baseline.identity_mode
         && baseline.plan.as_ref().is_some_and(|plan| plan.create_repository);
@@ -455,6 +473,8 @@ fn dialog_step(baseline: &Baseline) -> DialogStep {
         read: None,
         summary: None,
         next: None,
+        git_versions: None,
+        git_website: None,
         name: tr("ui.work_items_baseline_name"),
         email: tr("ui.work_items_baseline_email"),
     };
@@ -476,22 +496,43 @@ fn dialog_step(baseline: &Baseline) -> DialogStep {
         } else {
             error.localized(language_is_zh()).0
         };
-        let key = if baseline.git_missing {
-            "ui.work_items_baseline_still_unreadable_git"
-        } else if baseline.check_outcome == CheckOutcome::Unreadable {
-            "ui.work_items_baseline_still_unreadable"
-        } else if baseline.confirm_state == ConfirmState::AppliedUnread {
-            "ui.work_items_baseline_applied_unread_next"
-        } else {
-            "ui.work_items_baseline_maybe_written_next"
-        };
         let read = ReadAction::CheckWrite;
+        let check = read.label();
+        let next = if baseline.git_missing {
+            localize("ui.work_items_baseline_still_unreadable_git", &[("check", check)])
+        } else if let Some(found) = baseline.git_too_old {
+            localize("ui.work_items_baseline_still_unreadable_git_version", &[("check", check), ("version", &found.to_string())])
+        } else if baseline.check_outcome == CheckOutcome::Unreadable {
+            localize("ui.work_items_baseline_still_unreadable", &[("check", check)])
+        } else if baseline.confirm_state == ConfirmState::AppliedUnread {
+            localize("ui.work_items_baseline_applied_unread_next", &[("check", check)])
+        } else {
+            localize("ui.work_items_baseline_maybe_written_next", &[("check", check)])
+        };
         step.summary = Some(("baseline_confirm_error", summary));
-        step.next = Some(("baseline_confirm_error_next", localize(key, &[("check", read.label())])));
+        step.next = Some(("baseline_confirm_error_next", next));
         step.read = Some(read);
-    } else if baseline.git_missing {
-        step.summary = Some(("baseline_error", tr("ui.work_items_baseline_git_missing_summary").to_owned()));
-        step.next = Some(("baseline_install", localize("ui.work_items_baseline_install", &[("cancel", step.cancel)])));
+    } else if baseline.git_missing || baseline.git_too_old.is_some() {
+        let summary = match (baseline.git_missing, baseline.git_too_old) {
+            (false, Some(found)) => localize("ui.work_items_baseline_git_upgrade_summary", &[("version", &found.to_string())]),
+            _ => tr("ui.work_items_baseline_git_missing_summary").to_owned(),
+        };
+        let key = if windows {
+            "ui.work_items_baseline_git_install_windows"
+        } else {
+            "ui.work_items_baseline_git_install_system"
+        };
+        let floor = |version: Version| {
+            let text = version.to_string();
+            text.strip_suffix(".0").unwrap_or(&text).to_owned()
+        };
+        step.summary = Some(("baseline_error", summary));
+        step.next = Some(("baseline_install", tr(key).to_owned()));
+        step.git_versions = Some(localize("ui.work_items_baseline_git_versions", &[
+            ("history", &floor(WORK_ITEMS_GIT)),
+            ("recording", &floor(MIN_TRANSACTION_GIT)),
+        ]));
+        step.git_website = windows.then(|| tr("ui.work_items_baseline_install_link"));
     } else if let Some(error) = &baseline.error {
         step.summary = Some(("baseline_error", error.localized(language_is_zh()).0));
         step.next = Some(("baseline_error_next", localize("ui.work_items_baseline_preview_next", &[("cancel", step.cancel)])));
@@ -538,7 +579,7 @@ fn dialog_step(baseline: &Baseline) -> DialogStep {
 /// Draw the step when it is open. Called once per frame.
 pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     let Some(mut baseline) = app.new_project_baseline.take() else { return };
-    let step = dialog_step(&baseline);
+    let step = dialog_step(&baseline, ctx.os() == egui::os::OperatingSystem::Windows);
     let title = if baseline.identity_mode {
         crate::i18n::tr("ui.work_items_baseline_identity_title")
     } else {
@@ -635,6 +676,13 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui, step: &DialogStep) -> Option
     }
     if let Some((key, sentence)) = &step.next {
         failure_note(ui, sentence, key);
+    }
+    if let Some(label) = step.git_website {
+        let link = ui.hyperlink_to(label, GIT_FOR_WINDOWS_URL);
+        crate::scenario::publish_target("dialog:baseline:git_for_windows", link.rect);
+    }
+    if let Some(versions) = &step.git_versions {
+        ui_kit::text(ui, versions, ui_kit::Text::Note("baseline_git_versions"));
     }
     let read = step.read.and_then(|read| {
         let button = ui_kit::button(ui, read.label(), ui_kit::Button::Normal);
