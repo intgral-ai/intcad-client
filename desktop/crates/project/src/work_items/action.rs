@@ -1214,13 +1214,11 @@ pub fn safe_path(path: &str) -> Result<(), ActionError> {
         {
             return Err(refuse());
         }
-        if component.ends_with('.') || component.ends_with(' ') {
-            return Err(refuse());
-        }
         // Windows strips trailing dots and spaces when resolving a name, so compare the trimmed
         // spelling with the names that would escape or address Git metadata.
-        let trimmed = component.trim_end_matches(['.', ' ']);
-        if trimmed.is_empty()
+        let trimmed = trim_component_end(component);
+        if trimmed != component
+            || trimmed.is_empty()
             || trimmed == "."
             || trimmed == ".."
             || trimmed.eq_ignore_ascii_case(".git")
@@ -1247,6 +1245,24 @@ pub fn safe_path(path: &str) -> Result<(), ActionError> {
         return Err(refuse());
     }
     Ok(())
+}
+
+fn trim_component_end(component: &str) -> &str {
+    component.trim_end_matches(['.', ' '])
+}
+
+/// Whether a project-relative path names a tree reserved for the project's work records.
+/// Use the same spelling rules on every platform so a shared project cannot gain aliases.
+pub fn is_work_items_data_path(path: &Path) -> bool {
+    use crate::project::{FOLDER, tickets};
+
+    let mut parts = path.iter().map(|part| part.to_str().map(trim_component_end));
+    let (Some(Some(folder)), Some(Some(tree))) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    folder.eq_ignore_ascii_case(FOLDER)
+        && [super::format::ROOT, tickets::DIR, tickets::ROUNDS]
+            .iter().any(|name| tree.eq_ignore_ascii_case(name))
 }
 
 /// Commit a tree change on a named ref without touching the work tree or its index. Used for
@@ -1440,7 +1456,7 @@ pub fn snapshot_saved(design_path: &Path) -> Result<Option<SavedSnapshot>, Actio
     #[cfg(not(windows))]
     let path = path.to_string();
     safe_path(&path)?;
-    if git.runtime_only(&path) || !solidcraft_io::is_design_path(&path) {
+    if git.runtime_only(&path) || is_work_items_data_path(Path::new(&path)) || !solidcraft_io::is_design_path(&path) {
         return Ok(None);
     }
     let path = normalize_index_path(git, &path)?;
@@ -1775,6 +1791,12 @@ pub fn record_saved(git: &Git, snapshot: &SavedSnapshot, message: &str) -> Recor
     }
     // A snapshot is serializable and may be replayed by a caller; re-check here that it still
     // names a design file, not any other project path.
+    if is_work_items_data_path(Path::new(&snapshot.path)) {
+        return not_recorded(
+            format!("`{}` is part of the project's own records, not a design to record", snapshot.path),
+            false,
+        );
+    }
     if !solidcraft_io::is_design_path(&snapshot.path) {
         return not_recorded(
             format!("`{}` is not a design file", snapshot.path),
@@ -1824,7 +1846,9 @@ fn unrecorded_changes_inner(git: &Git) -> Result<Vec<String>, GitError> {
     let limit = solidcraft_io::limits::Kind::Design.limit();
     let mut paths = std::collections::BTreeSet::new();
     for entry in entries {
-        if entry.code != " M" || git.runtime_only(&entry.path) || safe_path(&entry.path).is_err() {
+        if entry.code != " M" || git.runtime_only(&entry.path) || is_work_items_data_path(Path::new(&entry.path))
+            || safe_path(&entry.path).is_err()
+        {
             continue;
         }
         let is_json_design = entry
