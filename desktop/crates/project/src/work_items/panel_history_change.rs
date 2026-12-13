@@ -266,11 +266,15 @@ impl DeliveryChangePublicationJob {
         Self { git, request, prepared: Some(prepared), flight, root }
     }
 
-    pub fn run(mut self) -> DeliveryChangePublicationCompletion {
+    pub fn run(self) -> DeliveryChangePublicationCompletion {
+        self.run_checked(|| Ok(()))
+    }
+
+    pub fn run_checked(mut self, admit: impl FnOnce() -> Result<(), action::ActionError>) -> DeliveryChangePublicationCompletion {
         let prepared = self.prepared.take().expect("one admitted delivery publication");
         DeliveryChangePublicationCompletion {
             request: self.request,
-            result: publish(&self.git, prepared),
+            result: publish_checked(&self.git, prepared, admit),
             root: self.root,
             _flight: self.flight,
         }
@@ -342,8 +346,12 @@ pub(super) struct Prepared {
 
 impl DeliveryChangeConfirmJob {
     pub fn run(self) -> DeliveryChangeConfirmCompletion {
+        self.run_checked(|| Ok(()))
+    }
+
+    pub fn run_checked(self, admit: impl FnOnce() -> Result<(), action::ActionError>) -> DeliveryChangeConfirmCompletion {
         let request = self.review.view.request.clone();
-        let result = prepare(&self.git, self.review, self.mainline);
+        let result = prepare_checked(&self.git, self.review, self.mainline, admit);
         DeliveryChangeConfirmCompletion {
             request,
             result,
@@ -620,10 +628,16 @@ fn write_admission(git: &Git, target: &str, until: Instant) -> Result<(), GitErr
     Ok(())
 }
 
-fn prepare(
+#[cfg(test)]
+fn prepare(git: &Git, review: Review, mainline: Option<u32>) -> Result<Prepared, DeliveryChangeOutcome> {
+    prepare_checked(git, review, mainline, || Ok(()))
+}
+
+fn prepare_checked(
     git: &Git,
     review: Review,
     mainline: Option<u32>,
+    admit: impl FnOnce() -> Result<(), action::ActionError>,
 ) -> Result<Prepared, DeliveryChangeOutcome> {
     use DeliveryChangeOutcome::Stale;
     let view = &review.view;
@@ -648,6 +662,7 @@ fn prepare(
             commit: None,
         });
     }
+    admit().map_err(|error| DeliveryChangeOutcome::Refused { error: super::PageError::of_action(&error), identity: false })?;
     let scratch = PrivateGit::create(&read, until)?;
     let message = match &request.operation {
         DeliveryChange::Undo => {
@@ -928,7 +943,11 @@ fn scratch_io(error: std::io::Error) -> GitError {
 }
 
 pub(super) fn publish(git: &Git, prepared: Prepared) -> DeliveryChangeOutcome {
-    let outcome = publish_with_ack(git, prepared, |result| result).unwrap_or_else(Into::into);
+    publish_checked(git, prepared, || Ok(()))
+}
+
+fn publish_checked(git: &Git, prepared: Prepared, admit: impl FnOnce() -> Result<(), action::ActionError>) -> DeliveryChangeOutcome {
+    let outcome = publish_checked_with_ack(git, prepared, |result| result, admit).unwrap_or_else(Into::into);
     forced_outcome(git.root(), outcome)
 }
 
@@ -956,10 +975,20 @@ fn forced_outcome(root: &Path, outcome: DeliveryChangeOutcome) -> DeliveryChange
     outcome
 }
 
+#[cfg(test)]
 fn publish_with_ack(
     git: &Git,
     prepared: Prepared,
     receive: impl FnOnce(Result<(), DefinitionRefError>) -> Result<(), DefinitionRefError>,
+) -> Result<DeliveryChangeOutcome, GitError> {
+    publish_checked_with_ack(git, prepared, receive, || Ok(()))
+}
+
+fn publish_checked_with_ack(
+    git: &Git,
+    prepared: Prepared,
+    receive: impl FnOnce(Result<(), DefinitionRefError>) -> Result<(), DefinitionRefError>,
+    admit: impl FnOnce() -> Result<(), action::ActionError>,
 ) -> Result<DeliveryChangeOutcome, GitError> {
     use DeliveryChangeOutcome::{Recorded, Stale, Uncertain};
     let Prepared { review, commit } = prepared;
@@ -993,6 +1022,9 @@ fn publish_with_ack(
     // checkout was already refused by `write_admission`. Other Git clients do not honor the
     // Work Items lock, so confirmation requires exclusive repository editing access.
     let checked_out = action::current_ref(&read, &request.target);
+    if let Err(error) = admit() {
+        return Ok(DeliveryChangeOutcome::Refused { error: super::PageError::of_action(&error), identity: false });
+    }
     let (ack, paths) = if checked_out {
         let mut may_have_written = false;
         match action::publish_target_tracked(git, update.clone(), &[], || may_have_written = true) {

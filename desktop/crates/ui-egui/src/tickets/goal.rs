@@ -8,6 +8,7 @@ use intcad_project::work_items::panel::{
     GoalPublicationJob, GoalReceipt, GoalReviewCompletion, GoalReviewView, read_goal_history,
 };
 use intcad_project::work_items::{PageError, RefusalReason};
+use intcad_project::work_items::action::ActionError;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -454,6 +455,11 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context, frame_settled: bool)
 }
 
 fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
+    let completion = worker.result.try_recv();
+    if let Ok(Completion::PublicationRefused(error)) = completion {
+        show_write_refusal(app, worker.root.as_ref(), worker.request, error);
+        return;
+    }
     {
         let goal = &app.tickets.work_items_goal;
         if !goal.ready || goal.epoch != worker.epoch
@@ -462,7 +468,7 @@ fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
             return;
         }
     }
-    let Ok(completion) = worker.result.try_recv() else {
+    let Ok(completion) = completion else {
         dismiss(&mut app.tickets);
         app.tickets.work_items_goal.reply = Some(Reply { request: worker.request, outcome: Outcome::Failed {
             error: PageError::incomplete("the Tickets worker stopped"),
@@ -569,7 +575,7 @@ fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
                 return;
             };
             let unavailable = Completion::Publish(job.unavailable());
-            spawn_publication(app, ctx, worker.request, root, move || Completion::Publish(job.run()), unavailable, None);
+            spawn_publication(app, ctx, worker.request, root, move |check| Completion::Publish(job.run_checked(check)), unavailable, None);
         }
         Admitted::Delivery(job) => {
             let Some(root) = super::work_items_record::readable_checkout(app).cloned() else {
@@ -578,7 +584,7 @@ fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
             };
             let unavailable = Completion::DeliveryPublish(job.unavailable());
             let notice = publication_notice(&app.tickets, job.write());
-            spawn_publication(app, ctx, worker.request, root, move || Completion::DeliveryPublish(job.run()), unavailable, Some(notice));
+            spawn_publication(app, ctx, worker.request, root, move |check| Completion::DeliveryPublish(job.run_checked(check)), unavailable, Some(notice));
         }
     }
 }
@@ -587,26 +593,15 @@ fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
 /// request; reconciliation does not depend on the view still showing it.
 fn apply_publication(app: &mut SolveApp, result: CompletedPublication) {
     let CompletedPublication { checkout: root, request, completion, notice: publication_notice, account, stamp } = result;
-    let writer_refused = matches!(&completion, Completion::PublicationRefused(error)
-        if error.refusal() == Some(RefusalReason::SignIn));
-    if writer_refused {
-        observe(app);
+    if let Completion::PublicationRefused(error) = completion {
+        show_write_refusal(app, Some(&root), request, error);
+        return;
     }
     pass_host(app);
     let state = &mut app.tickets;
     let mut reload = None;
     let (outcome, report) = match completion {
-        Completion::PublicationRefused(error) => {
-            let signed_out_here = writer_refused && app.account.record_writer_account().is_none()
-                && state.work_items_goal.visible && state.work_items_goal.ready
-                && state.work_items_goal.checkout.as_ref() == Some(&root)
-                && state.work_items.context() == request.context
-                && state.work_items_goal.reply.is_none();
-            if signed_out_here || state.work_items_goal.reply.as_ref().is_some_and(|reply| reply.request == request) {
-                state.work_items_goal.reply = Some(Reply { request, outcome: Outcome::Failed { error } });
-            }
-            return;
-        }
+        Completion::PublicationRefused(_) => unreachable!("pre-write refusal already handled"),
         Completion::Publish(result) => {
             let publication = state.work_items.complete_goal_publication(result);
             record_goal_publication(state, &request.item, &publication, &root);
@@ -636,6 +631,42 @@ fn apply_publication(app: &mut SolveApp, result: CompletedPublication) {
     }
     // A revoked page reply loses only its text; the hold and reload above remain recorded.
     apply_write_report(app, report, stamp);
+}
+
+fn show_write_refusal(app: &mut SolveApp, root: Option<&RootKey>, request: Request, error: PageError) {
+    let writer_refused = error.refusal() == Some(RefusalReason::SignIn);
+    if writer_refused {
+        observe(app);
+    }
+    let state = &mut app.tickets;
+    let goal = &mut state.work_items_goal;
+    let signed_out_here = writer_refused && app.account.record_writer_account().is_none()
+        && goal.visible && goal.ready && root.is_some() && goal.checkout.as_ref() == root
+        && state.work_items.context() == request.context && goal.reply.is_none();
+    if signed_out_here || goal.reply.as_ref().is_some_and(|reply| reply.request == request) {
+        goal.reply = Some(Reply { request, outcome: Outcome::Failed { error } });
+    }
+}
+
+type WriterCheck<'a> = &'a mut dyn FnMut() -> Result<(), ActionError>;
+
+fn checked_write(
+    writer: Option<crate::account::RecordWriter>,
+    after_check: impl FnOnce(),
+    run: impl FnOnce(WriterCheck<'_>) -> Completion,
+) -> Completion {
+    let mut refused = None;
+    let mut after_check = Some(after_check);
+    let completion = run(&mut || {
+        if !writer.as_ref().is_some_and(|writer| writer.may_start()) {
+            let message = "sign in to publish Work Items changes";
+            refused = Some(PageError::refused(RefusalReason::SignIn, message));
+            return Err(ActionError::Refused { reason: RefusalReason::SignIn, message: message.into() });
+        }
+        after_check.take().expect("each project job checks its writer once")();
+        Ok(())
+    });
+    refused.map_or(completion, Completion::PublicationRefused)
 }
 
 fn publication_did_not_start(app: &mut SolveApp, request: Request) {
@@ -723,7 +754,8 @@ fn spawn(
     state.work_items_goal.reply = Some(Reply { request: request.clone(), outcome: Outcome::Pending });
     match thread {
         Ok(thread) => state.work_items_goal.worker = Some(Worker {
-            thread, result, epoch, account: super::work_items_record::AccountEpoch::default(), request, protected: false, root: None, unavailable: None, notice: None,
+            thread, result, epoch, account: super::work_items_record::AccountEpoch::default(), request, protected: false,
+            root: state.work_items_goal.checkout.clone(), unavailable: None, notice: None,
         }),
         Err(_) => {
             dismiss(state);
@@ -738,7 +770,7 @@ fn spawn(
 /// page is hidden; a thread that cannot start is reported through the same reconciliation.
 fn spawn_publication(
     app: &mut SolveApp, ctx: &egui::Context, request: Request, root: RootKey,
-    run: impl FnOnce() -> Completion + Send + 'static, unavailable: Completion,
+    run: impl FnOnce(WriterCheck<'_>) -> Completion + Send + 'static, unavailable: Completion,
     notice: Option<PublicationNotice>,
 ) {
     #[cfg(feature = "test-support")]
@@ -767,12 +799,11 @@ fn spawn_publication(
         }
         let completion = if !checkout.verifies_opened(checkout.as_path()) {
             Completion::PublicationRefused(super::work_items_record::changed_checkout())
-        } else if !writer.is_some_and(|writer| writer.may_start()) {
-            Completion::PublicationRefused(PageError::refused(RefusalReason::SignIn, "sign in to publish Work Items changes"))
         } else {
-            #[cfg(feature = "test-support")]
-            if let Some(after_writer_check) = after_writer_check { after_writer_check(); }
-            run()
+            checked_write(writer, || {
+                #[cfg(feature = "test-support")]
+                if let Some(after_writer_check) = after_writer_check { after_writer_check(); }
+            }, run)
         };
         let _ = send.send(completion);
         repaint.request_repaint();
@@ -835,6 +866,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
     } else {
         None
     };
+    let writer = if matches!(operation, Confirm | DeliveryConfirm) { app.account.record_writer() } else { None };
     let state = &mut app.tickets;
     let request = Request {
         context: field("context").into(), item: field("item").into(), tip: field("tip").into(), request: field("request").into(), operation,
@@ -922,7 +954,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
                 &host, &request.context, field("review"), mainline, action["exclusive"].as_bool() == Some(true),
             ) {
                 Ok(job) => {
-                    spawn(state, request, ctx, || Completion::DeliveryConfirm(job.run()));
+                    spawn(state, request, ctx, || checked_write(writer, || {}, |check| Completion::DeliveryConfirm(job.run_checked(check))));
                     return Ok(());
                 }
                 Err(result) => {
@@ -958,7 +990,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
             } else {
                 match state.work_items.begin_goal_confirmation(&host, &request.context, field("review"), &request.item, &request.tip, field("tree")) {
                     Ok(job) => {
-                        spawn(state, request, ctx, || Completion::Confirm(job.run()));
+                        spawn(state, request, ctx, || checked_write(writer, || {}, |check| Completion::Confirm(job.run_checked(check))));
                         return Ok(());
                     }
                     Err(publication) => Outcome::Publication { publication },

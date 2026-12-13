@@ -158,9 +158,13 @@ impl GoalConfirmJob {
     }
 
     pub fn run(self) -> GoalConfirmCompletion {
+        self.run_checked(|| Ok(()))
+    }
+
+    pub fn run_checked(self, admit: impl FnOnce() -> Result<(), action::ActionError>) -> GoalConfirmCompletion {
         GoalConfirmCompletion {
             request: self.request,
-            prepared: prepare(&self.git, self.review),
+            prepared: prepare(&self.git, self.review, admit),
         }
     }
 
@@ -186,11 +190,15 @@ impl GoalPublicationJob {
         Self { git, request, prepared: Some(prepared), flight, root }
     }
 
-    pub fn run(mut self) -> GoalPublicationCompletion {
+    pub fn run(self) -> GoalPublicationCompletion {
+        self.run_checked(|| Ok(()))
+    }
+
+    pub fn run_checked(mut self, admit: impl FnOnce() -> Result<(), action::ActionError>) -> GoalPublicationCompletion {
         let prepared = self.prepared.take().expect("one admitted goal publication");
         GoalPublicationCompletion {
             request: self.request,
-            result: publish(&self.git, prepared),
+            result: publish_checked(&self.git, prepared, admit),
             root: self.root,
             _flight: self.flight,
         }
@@ -704,8 +712,8 @@ fn refused_git(error: &GitError, identity: bool) -> GoalPublication {
 }
 
 #[allow(clippy::result_large_err)]
-fn prepare(git: &Git, review: Review) -> Result<PreparedClosure, GoalPublication> {
-    prepare_inner(git, review)
+fn prepare(git: &Git, review: Review, admit: impl FnOnce() -> Result<(), action::ActionError>) -> Result<PreparedClosure, GoalPublication> {
+    prepare_inner(git, review, admit)
         .map_err(|error| refused_error(&error, error.is_identity()))?
         .ok_or(GoalPublication::Stale)
 }
@@ -714,7 +722,7 @@ fn unchanged(git: &Git, checkout: &Checkout, reference: &str, tip: &str) -> Resu
     Ok(exact_ref(git, reference, tip)? && Checkout::read(git)? == *checkout)
 }
 
-fn prepare_inner(git: &Git, review: Review) -> Result<Option<PreparedClosure>, CheckError> {
+fn prepare_inner(git: &Git, review: Review, admit: impl FnOnce() -> Result<(), action::ActionError>) -> Result<Option<PreparedClosure>, CheckError> {
     let git = git.clone().exact_local_objects();
     let read = git.bounded_history(false);
     let view = review.view;
@@ -776,6 +784,7 @@ fn prepare_inner(git: &Git, review: Review) -> Result<Option<PreparedClosure>, C
     );
     let bytes = |event| format::event_bytes(event).map_err(|error| invalid(error.to_string()));
     let (check_bytes, closure_bytes) = (bytes(&measurement)?, bytes(&decision)?);
+    admit()?;
     let tree = git.record_tree(tip, &[(&check_path, &check_bytes), (&closure_path, &closure_bytes)])?;
     let commit = git.definition_commit(&tree, tip, "Work Items: record human goal closure\n")?;
     if !exact_additions(&git, tip, &commit, [&check_path, &closure_path])?
@@ -799,7 +808,11 @@ fn prepare_inner(git: &Git, review: Review) -> Result<Option<PreparedClosure>, C
 }
 
 pub(super) fn publish(git: &Git, prepared: PreparedClosure) -> GoalPublication {
-    let result = publish_with_ack(git, prepared, |ack| ack);
+    publish_checked(git, prepared, || Ok(()))
+}
+
+fn publish_checked(git: &Git, prepared: PreparedClosure, admit: impl FnOnce() -> Result<(), action::ActionError>) -> GoalPublication {
+    let result = publish_inner(git, prepared, |ack| ack, admit).unwrap_or_else(|error| refused_git(&error, error.is_identity()));
     #[cfg(any(test, feature = "test-support"))]
     let forced = {
         let mut slots = TEST_FORCE_UNCERTAIN.lock().expect("test force-uncertain roots");
@@ -829,18 +842,20 @@ pub(super) fn test_force_next_uncertain(root: &Path) {
 }
 
 // This boundary also permits testing a lost acknowledgement after real Git has committed.
+#[cfg(test)]
 pub(super) fn publish_with_ack(
     git: &Git,
     prepared: PreparedClosure,
     receive: impl FnOnce(Result<(), DefinitionRefError>) -> Result<(), DefinitionRefError>,
 ) -> GoalPublication {
-    publish_inner(git, prepared, receive).unwrap_or_else(|error| refused_git(&error, error.is_identity()))
+    publish_inner(git, prepared, receive, || Ok(())).unwrap_or_else(|error| refused_git(&error, error.is_identity()))
 }
 
 fn publish_inner(
     git: &Git,
     prepared: PreparedClosure,
     receive: impl FnOnce(Result<(), DefinitionRefError>) -> Result<(), DefinitionRefError>,
+    admit: impl FnOnce() -> Result<(), action::ActionError>,
 ) -> Result<GoalPublication, GitError> {
     let PreparedClosure {
         receipt,
@@ -882,6 +897,9 @@ fn publish_inner(
         new: receipt.commit.clone(),
         old: tip.clone(),
     };
+    if let Err(error) = admit() {
+        return Ok(GoalPublication::Refused { error: super::PageError::of_action(&error), identity: false });
+    }
     // Requires exclusive editing access, as definition publication does.
     // With HEAD and the goal ref locked, recheck ownership, workspace and the
     // compact ref inventory. Immutable Git objects need no second scan here.
