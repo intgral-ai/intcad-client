@@ -846,7 +846,8 @@ pub(crate) fn settle_recovered_record(
         let Ok(entries) = git.blocking_status() else { return };
         let commit = if let Some(path) = path.as_deref() {
             if entries.iter().any(|entry| entry.path == path)
-                || !matches!(git.tree_entry(&head, path), Ok(Some((mode, _))) if mode == "100644" || mode == "100755")
+                || !std::fs::symlink_metadata(git.root().join(path)).is_ok_and(|metadata| metadata.is_file())
+                || !git.text(&["cat-file", "-t", &format!("{head}:{path}")]).is_ok_and(|kind| kind == "blob")
             {
                 return;
             }
