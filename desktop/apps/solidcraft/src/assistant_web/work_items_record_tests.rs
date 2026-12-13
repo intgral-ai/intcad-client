@@ -312,6 +312,53 @@ fn record_recovery_checks_saved_bytes_even_after_the_journal_is_gone() {
 }
 
 #[test]
+fn record_now_recovery_checks_the_checkout_again_after_a_failed_readback() {
+    for saved_changes_left in [false, true] {
+        let mut host = Host::new("record-now-recovery");
+        let context = host.context();
+        let journal = adoption_journal(&host, "recordnow", &design_bytes(5.0));
+        host.git_text(&["add", "--", &host.relative()]);
+        host.git_text(&["commit", "-qm", "Record saved designs"]);
+        let landed = host.head();
+        let mut saved: Value = serde_json::from_slice(&std::fs::read(&journal).unwrap()).unwrap();
+        saved["commit"] = json!(landed);
+        saved["tree"] = json!(host.git_text(&["rev-parse", "HEAD^{tree}"]));
+        std::fs::write(&journal, serde_json::to_vec(&saved).unwrap()).unwrap();
+        ui::save_job::test_set_record_status(&mut host.app, host.root.clone(), None,
+            ui::save_job::RecordStateView::Unverified { reason: "lost Record now reply".into() });
+
+        host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+        // The recovery worker can read and clear the landed journal. Only the owner's status
+        // read fails, leaving the next Check with no journal from which to recover an outcome.
+        intcad_project::work_items::git::set_test_fail_command_after("status", 0);
+        host.wait_recovery();
+        assert!(!journal.exists());
+        let unavailable = host.state()["workItemsRecord"].clone();
+        assert_eq!(unavailable["status"], "unverified", "{unavailable}");
+        assert_eq!(unavailable["reason"]["action"], "recover");
+
+        if saved_changes_left {
+            std::fs::write(&host.design, design_bytes(7.0)).unwrap();
+        }
+        host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+        host.wait_recovery();
+        let state = host.state();
+        let checked = &state["workItemsRecord"];
+        if saved_changes_left {
+            assert_eq!(checked["status"], "notRecorded", "{checked}");
+            assert_eq!(checked["reason"]["action"], "none", "Record now has no single-design Retry");
+            assert_eq!(state["workItemsUnrecorded"]["canRecord"], true, "{state}");
+            assert_eq!(state["workItemsUnrecorded"]["paths"], json!([host.relative()]));
+        } else {
+            assert_eq!(checked["status"], "recorded", "{checked}");
+            assert_eq!(checked["commit"], landed);
+        }
+        assert!(unavailable["reason"]["details"].as_str().unwrap().contains("injected read failure"), "{unavailable}");
+        assert_eq!(host.head(), landed, "checking must not record another version");
+    }
+}
+
+#[test]
 fn recovery_settlement_keeps_holds_while_a_manual_archive_is_unresolved() {
     let mut host = Host::new("manual-recovery-holds");
     let context = host.context();
