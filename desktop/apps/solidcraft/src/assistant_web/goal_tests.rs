@@ -4867,6 +4867,103 @@ fn an_old_account_warning_for_the_same_target_still_shows_overflow() {
 }
 
 #[test]
+fn tickets_goal_closure_preparation_blocks_ctrl_s_until_the_result() {
+    let mut goal = Goal::new();
+    let preparation = park_goal_closure(&mut goal);
+    goal.frame(vec![], false, |_| {});
+    let modifiers = egui::Modifiers { command: true, ctrl: true, ..Default::default() };
+    let key = |pressed| egui::Event::Key {
+        key: egui::Key::S, physical_key: None, pressed, repeat: false, modifiers,
+    };
+    goal.app.status = None;
+    let mut output = goal.ctx.run_ui(egui::RawInput {
+        events: vec![key(true), key(false)],
+        ..Default::default()
+    }, |panel| goal.app.logic(panel.ctx()));
+    output.textures_delta.clear();
+    assert!(!goal.app.file_picker_busy(), "Ctrl+S started a save during goal preparation");
+    assert_eq!(goal.app.status.as_ref().map(|(text, _, error)| (text.as_str(), *error)),
+        Some(("Wait for the recording to finish before saving this design.", true)));
+    preparation.send(()).unwrap();
+    goal.settle();
+    assert_ne!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip);
+    assert!(!ui::tickets::test_save_blocked(&goal.app, "file.save", &json!({})));
+}
+
+#[test]
+fn tickets_goal_closure_preparation_keeps_quit_pending_until_publication() {
+    let mut goal = Goal::new();
+    let preparation = park_goal_closure(&mut goal);
+    let ctx = goal.ctx.clone();
+    goal.frame(vec![], false, |app| ui::titlebar::window_action(app, &ctx, "close").unwrap());
+    assert!(!goal.app.quit_requested, "Quit discarded the confirmed goal closure");
+    goal.assert_not_published();
+    preparation.send(()).unwrap();
+    let until = Instant::now() + Duration::from_secs(20);
+    while !goal.app.quit_requested {
+        goal.app.logic(&goal.ctx);
+        goal.frame(vec![], false, |_| {});
+        assert!(Instant::now() < until, "Quit did not resume after goal closure");
+        std::thread::yield_now();
+    }
+    assert_ne!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip);
+}
+
+#[test]
+fn tickets_goal_closure_hold_releases_on_refusal_tab_switch_and_account_change() {
+    for interrupt in ["refusal", "tab switch", "account change"] {
+        let mut goal = Goal::new();
+        let path = goal.root.join("Box.sc");
+        let (_root_b, uid_b, _owner_b) = open_second_project(&mut goal.app);
+        close_and_reopen_by_dialog(&mut goal, &path);
+        open_goal_page(&mut goal);
+        let preparation = park_goal_closure(&mut goal);
+        let held = |goal: &Goal| ui::tickets::test_save_blocked(&goal.app, "file.save", &json!({"path": path}));
+        assert!(held(&goal), "no confirmed hold before {interrupt}");
+        match interrupt {
+            "refusal" => {
+                let uid = goal.app.session.uid;
+                ui::save_job::begin_test_save(&mut goal.app, uid);
+                preparation.send(()).unwrap();
+                goal.settle();
+                assert_eq!(goal.state()["workItemsGoal"]["status"], "failed");
+            }
+            "tab switch" => {
+                let b = ui::documents::open_sessions(&goal.app).iter()
+                    .position(|session| session.uid == uid_b).unwrap();
+                ui::documents::switch(&mut goal.app, b);
+                goal.web.logic(&mut goal.app, &goal.ctx);
+                assert!(!held(&goal), "the abandoned checkout retained the hold");
+                preparation.send(()).unwrap();
+                goal.settle();
+            }
+            "account change" => {
+                goal.app.account = ui::account::State::with_port(Box::new(Account::lifecycle(
+                    "bob", ui::account::LifecycleEvent::AccountSwitched,
+                )));
+                goal.app.drain_account_lifecycle();
+                assert!(!held(&goal), "the old account retained the hold");
+                preparation.send(()).unwrap();
+                goal.settle();
+            }
+            _ => unreachable!(),
+        }
+        assert!(!held(&goal), "{interrupt} left the write hold active");
+        goal.assert_not_published();
+    }
+}
+
+fn park_goal_closure(goal: &mut Goal) -> std::sync::mpsc::Sender<()> {
+    goal.post(goal.request("review", "closure-review"));
+    goal.settle();
+    let preparation = ui::tickets::test_stall_next_tickets_worker(&mut goal.app);
+    goal.submit_confirmation("closure-confirm");
+    assert_eq!(goal.state()["workItemsGoal"]["status"], "pending");
+    assert!(!ui::tickets::goal_publishing(&goal.app));
+    preparation
+}
+
+#[test]
 fn tickets_confirmed_undo_preparation_blocks_ctrl_s() {
     check_shortcut_during_undo_preparation(false);
 }
