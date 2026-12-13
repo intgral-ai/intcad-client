@@ -127,6 +127,31 @@ fn visible_handle(name: &str, screen: egui::Rect) -> egui::Pos2 {
     at
 }
 
+/// The catalog words a check expects in `language`. `Locale::text` falls back to English, so a
+/// Chinese check that compares against the same lookup would pass on English text. In Chinese,
+/// every lookup here first proves the id has Chinese text of its own.
+struct Words<'a>(&'a str);
+
+impl Words<'_> {
+    fn translated(&self, id: &str, text: &str, english: &str) {
+        if self.0 == "zh" {
+            assert_ne!(text, english, "zh: `{id}` has no Chinese text; the window would show English");
+        }
+    }
+
+    fn text(&self, id: &'static str) -> &'static str {
+        let text = ui::i18n::Locale::for_language(self.0).text(id);
+        self.translated(id, text, ui::i18n::Locale::for_language("en").text(id));
+        text
+    }
+
+    fn format(&self, id: &'static str, args: &[(&str, &str)]) -> String {
+        let text = ui::i18n::Locale::for_language(self.0).format(id, args);
+        self.translated(id, &text, &ui::i18n::Locale::for_language("en").format(id, args));
+        text
+    }
+}
+
 /// A directory this test made and owns. It is removed when the last user drops it, including
 /// while a failed assertion unwinds; nothing scans the shared temporary directory for it.
 struct OwnedDir(PathBuf);
@@ -358,6 +383,226 @@ fn new_project_nested_repository_is_refused_without_writing() {
     assert_eq!(std::fs::read(&design).unwrap(), b"existing design\n");
 }
 
+/// Click the New Project window's Create and return what the window keeps afterwards.
+fn create_in_window(host: &mut Host, screen: egui::Rect) {
+    host.settle_at(screen.size());
+    host.click_at(screen.size(), visible_handle("dialog:ok", screen));
+    host.settle_at(screen.size());
+}
+
+/// The New Project window's refusal, in English and Chinese: a short explanation with the next
+/// action, the raw project error only behind Technical details, Copy exact, and the typed name
+/// and folder kept. `explanation` is the expected text for a language.
+fn check_new_project_refusal(host: &mut Host, screen: egui::Rect, raw: &str, name: &str, folder: &str, explanation: impl Fn(&str) -> String) {
+    for language in ["en", "zh"] {
+        host.app.preferences.language = language.into();
+        let painted = painted_text(&host.settle_at(screen.size()));
+        let expected = explanation(language);
+        assert!(painted.contains(&expected), "{language}: the short explanation `{expected}`:\n{painted}");
+        assert!(!painted.contains(raw), "{language}: the raw error stays behind Technical details:\n{painted}");
+        let rect = ui::scenario::rect_of("dialog:report:error").expect("the explanation is laid out");
+        assert!(screen.contains_rect(rect), "{language}: the explanation must be visible at 1024x720: {rect:?}");
+        assert!(ui::scenario::rect_of("dialog:new_project:details_text").is_none(), "{language}: Technical details starts collapsed");
+        host.click_at(screen.size(), visible_handle("dialog:new_project:details", screen));
+        let painted = painted_text(&host.settle_at(screen.size()));
+        assert!(painted.contains(raw), "{language}: the raw error shows once expanded:\n{painted}");
+        let details = ui::scenario::rect_of("dialog:new_project:details_text").expect("the raw error is laid out");
+        assert!(screen.contains_rect(details), "{language}: {details:?}");
+        let commands = host.click_at(screen.size(), visible_handle("dialog:new_project:copy_details", screen));
+        assert_eq!(copied_text(&commands), vec![raw.to_string()], "{language}: Copy puts exactly the raw error on the clipboard");
+        host.click_at(screen.size(), visible_handle("dialog:new_project:details", screen));
+        let dialog = host.app.new_project.as_ref().expect("the refused window stays open");
+        assert_eq!((dialog.name.as_str(), dialog.folder.as_str()), (name, folder), "{language}: the typed name and folder are kept");
+        assert_eq!(dialog.error.as_deref(), Some(raw), "{language}: the raw error is kept for Technical details");
+    }
+    host.app.preferences.language = "en".into();
+}
+
+#[test]
+fn new_project_window_refusals_explain_the_folder_and_keep_the_inputs() {
+    let mut host = Host::new();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
+
+    // Inside another IntCAD project.
+    let outer = host.project("Outer");
+    let folder = outer.to_string_lossy().into_owned();
+    let raw = intcad_project::project::create(&outer, "Inner", "Inner").unwrap_err().to_string();
+    let project = intcad_project::project::Project::locate(&outer).expect("the outer project is found").display().to_string();
+    ui::new_project::open(&mut host.app);
+    {
+        let dialog = host.app.new_project.as_mut().expect("the window is open");
+        dialog.name = "Inner".into();
+        dialog.folder = folder.clone();
+    }
+    host.app.preferences.language = "en".into();
+    create_in_window(&mut host, screen);
+    let dialog = host.app.new_project.as_ref().expect("the refused window stays open");
+    assert_eq!(dialog.refusal, Some(ui::new_project::Refusal::NestedProject(PathBuf::from(&project))), "{:?}", dialog.error);
+    assert!(!outer.join("Inner").exists(), "nothing was made");
+    check_new_project_refusal(&mut host, screen, &raw, "Inner", &folder, |language| {
+        Words(language).format("ui.work_items_new_project_nested_project", &[("project", &project)])
+    });
+
+    // Inside another Git repository.
+    let plain = host.root.join("in-repository");
+    std::fs::create_dir_all(&plain).unwrap();
+    assert!(git(&plain, &["init", "-q", "-b", "main"]).status.success());
+    let folder = plain.to_string_lossy().into_owned();
+    let raw = intcad_project::project::create(&plain, "InRepository", "InRepository").unwrap_err().to_string();
+    {
+        let dialog = host.app.new_project.as_mut().expect("the window is open");
+        dialog.name = "InRepository".into();
+        dialog.folder = folder.clone();
+    }
+    create_in_window(&mut host, screen);
+    let dialog = host.app.new_project.as_ref().expect("the refused window stays open");
+    assert_eq!(dialog.refusal, Some(ui::new_project::Refusal::NestedRepository), "{:?}", dialog.error);
+    assert!(!plain.join("InRepository").exists(), "nothing was made");
+    check_new_project_refusal(&mut host, screen, &raw, "InRepository", &folder, |language| {
+        Words(language).text("ui.work_items_new_project_nested_repository").to_string()
+    });
+
+    // A folder of that name already exists.
+    std::fs::create_dir_all(host.root.join("taken").join("Taken")).unwrap();
+    let folder = host.root.join("taken").to_string_lossy().into_owned();
+    {
+        let dialog = host.app.new_project.as_mut().expect("the window is open");
+        dialog.name = "Taken".into();
+        dialog.folder = folder.clone();
+    }
+    create_in_window(&mut host, screen);
+    let dialog = host.app.new_project.as_ref().expect("the refused window stays open");
+    assert_eq!(dialog.refusal, Some(ui::new_project::Refusal::Exists), "{:?}", dialog.error);
+    let painted = painted_text(&host.settle_at(screen.size()));
+    let expected = ui::i18n::Locale::for_language("en").text("ui.work_items_new_project_exists").to_string();
+    assert!(painted.contains(&expected), "{painted}");
+    host.app.new_project = None;
+}
+
+#[test]
+fn new_project_beside_refusals_explain_the_design_folder() {
+    let mut host = Host::new();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
+    host.app.preferences.language = "en".into();
+
+    // A design in a subfolder of a larger repository.
+    let outer = host.root.join("outer");
+    let sub = outer.join("designs");
+    std::fs::create_dir_all(&sub).unwrap();
+    assert!(git(&outer, &["init", "-q", "-b", "main"]).status.success());
+    let design = sub.join("Beside.sc");
+    std::fs::write(&design, b"existing design\n").unwrap();
+    let raw = intcad_project::project::attach(&design).unwrap_err().to_string();
+    ui::new_project::open_beside(&mut host.app, &design.to_string_lossy());
+    let (name, folder) = {
+        let dialog = host.app.new_project.as_ref().unwrap();
+        (dialog.name.clone(), dialog.folder.clone())
+    };
+    create_in_window(&mut host, screen);
+    let dialog = host.app.new_project.as_ref().expect("the refused window stays open");
+    assert_eq!(dialog.refusal, Some(ui::new_project::Refusal::NestedRepository), "{:?}", dialog.error);
+    assert!(!sub.join(".intcad").exists());
+    check_new_project_refusal(&mut host, screen, &raw, &name, &folder, |language| {
+        Words(language).text("ui.work_items_new_project_nested_repository_beside").to_string()
+    });
+
+    // A design already inside a project.
+    let project_root = host.project("Holder");
+    let design = project_root.join("Holder.sc");
+    let raw = intcad_project::project::attach(&design).unwrap_err().to_string();
+    let project = intcad_project::project::Project::locate(&project_root).unwrap().display().to_string();
+    ui::new_project::open_beside(&mut host.app, &design.to_string_lossy());
+    create_in_window(&mut host, screen);
+    let dialog = host.app.new_project.as_ref().expect("the refused window stays open");
+    assert_eq!(dialog.refusal, Some(ui::new_project::Refusal::NestedProject(PathBuf::from(&project))), "{:?}", dialog.error);
+    assert_eq!(dialog.error.as_deref(), Some(raw.as_str()));
+    let painted = painted_text(&host.settle_at(screen.size()));
+    let expected = ui::i18n::Locale::for_language("en").format("ui.work_items_new_project_nested_project_beside", &[("project", &project)]);
+    assert!(painted.contains(&expected), "{painted}");
+    assert!(!painted.contains(&raw), "{painted}");
+    host.app.new_project = None;
+}
+
+/// After Create, the step shows its result first: ready, the branch and the commit, visible
+/// without scrolling at 1024x720 in both languages, and no plan in the future tense.
+#[test]
+fn an_applied_baseline_shows_its_result_first_at_1024x720() {
+    let mut host = Host::new();
+    let root = host.project("Applied");
+    let mut baseline = ui::new_project_baseline::Baseline::new(&root);
+    enter_identity(&mut baseline);
+    let plan_root = baseline.plan.as_ref().expect("the preview is available").root.display().to_string();
+    host.app.new_project_baseline = Some(baseline);
+    host.app.preferences.language = "en".into();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
+    host.settle_at(screen.size());
+    host.click_at(screen.size(), visible_handle("dialog:ok", screen));
+    let applied = host.app.new_project_baseline.as_ref().expect("the step shows its result").applied.clone().expect("the baseline was made");
+    assert_eq!(applied.commit.len(), 40);
+
+    for language in ["en", "zh"] {
+        host.app.preferences.language = language.into();
+        let locale = Words(language);
+        let painted = painted_text(&host.settle_at(screen.size()));
+        assert!(painted.contains(locale.text("ui.work_items_baseline_applied")), "{language}: ready:\n{painted}");
+        assert!(painted.contains(&applied.branch) && painted.contains(&applied.commit), "{language}: branch and commit:\n{painted}");
+        for future in [
+            locale.format("ui.work_items_baseline_repository_create", &[("root", &plan_root)]),
+            locale.text("ui.work_items_baseline_create").to_string(),
+            locale.text("ui.work_items_baseline_intro").to_string(),
+        ] {
+            assert!(!painted.contains(&future), "{language}: no plan in the future tense once applied (`{future}`):\n{painted}");
+        }
+        let footer = ui::scenario::rect_of("dialog:footer").expect("the footer is laid out");
+        for name in ["dialog:report:baseline_applied", "dialog:note:baseline_branch", "dialog:note:baseline_commit_id"] {
+            let rect = ui::scenario::rect_of(name).unwrap_or_else(|| panic!("{language}: {name} has no rect"));
+            assert!(
+                screen.contains_rect(rect) && rect.bottom() <= footer.top() + 0.5,
+                "{language}: {name} must be visible above the footer at 1024x720 without scrolling: {rect:?}, footer {footer:?}"
+            );
+        }
+    }
+}
+
+/// A newly opened version-history step starts at the top, even after an earlier step in the
+/// same window was scrolled down.
+#[test]
+fn a_newly_opened_version_history_step_starts_at_the_top() {
+    let mut host = Host::new();
+    let root = host.project("Scrolled");
+    host.app.preferences.language = "en".into();
+    // A short window, so the baseline list scrolls.
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 420.0));
+    ui::new_project_baseline::open(&mut host.app, &root);
+    host.settle_at(screen.size());
+    let top = ui::scenario::rect_of("dialog:note:baseline_intro").expect("the intro is laid out").top();
+    let window = ui::scenario::rect_of("dialog:window").expect("the window is laid out");
+    host.frame_at(screen.size(), vec![egui::Event::PointerMoved(window.center())]);
+    for _ in 0..3 {
+        host.frame_at(screen.size(), vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -400.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Default::default(),
+        }]);
+    }
+    // Let egui's smoothed wheel input run out (about 0.1 s per 90%), so none of it is left for
+    // the next window to absorb, then take the pointer away.
+    for _ in 0..60 {
+        host.frame_at(screen.size(), Vec::new());
+    }
+    host.frame_at(screen.size(), vec![egui::Event::PointerGone]);
+    let scrolled = ui::scenario::rect_of("dialog:note:baseline_intro").expect("the intro is laid out").top();
+    assert!(scrolled < top - 20.0, "the first step was scrolled down: {top} -> {scrolled}");
+
+    host.app.new_project_baseline = None;
+    host.settle_at(screen.size());
+    ui::new_project_baseline::open(&mut host.app, &root);
+    host.settle_at(screen.size());
+    let reopened = ui::scenario::rect_of("dialog:note:baseline_intro").expect("the intro is laid out").top();
+    assert!((reopened - top).abs() < 1.0, "a new step starts at the top: {top} vs {reopened}");
+}
+
 #[test]
 fn new_project_existing_repository_commits_exactly_the_pending_project_files() {
     let mut host = Host::new();
@@ -475,7 +720,7 @@ fn baseline_dialog_at_1024x720_keeps_identity_ok_and_error_visible() {
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
     for language in ["en", "zh"] {
         host.app.preferences.language = language.into();
-        let locale = ui::i18n::Locale::for_language(language);
+        let locale = Words(language);
         let painted = painted_text(&host.settle_at(screen.size()));
 
         let window = ui::scenario::rect_of("dialog:window").expect("the baseline window is laid out");
@@ -673,7 +918,7 @@ fn a_readback_that_finds_the_work_done_says_it_finished() {
     assert_eq!(host.state()["workItemsSetupError"], Value::Null, "a finished setup keeps no failure reason on the page");
     for language in ["en", "zh"] {
         host.app.preferences.language = language.into();
-        let locale = ui::i18n::Locale::for_language(language);
+        let locale = Words(language);
         let painted = painted_text(&host.settle_at(screen.size()));
         assert!(painted.contains(locale.text("ui.work_items_baseline_confirm_finished")), "{language}: it says it finished:\n{painted}");
         assert!(!painted.contains(locale.text("ui.work_items_baseline_confirm_read_back")), "{language}: no request to try again:\n{painted}");
@@ -704,7 +949,7 @@ fn a_refused_preview_explains_the_next_action_and_checks_again() {
     for language in ["en", "zh"] {
         host.app.preferences.language = language.into();
         let painted = painted_text(&host.settle_at(screen.size()));
-        let locale = ui::i18n::Locale::for_language(language);
+        let locale = Words(language);
         assert!(painted.contains(locale.text("ui.work_items_baseline_preview_failed")), "{language}: the short explanation:\n{painted}");
         assert!(!painted.contains(&raw), "{language}: the raw error stays behind Technical details:\n{painted}");
         assert!(ui::scenario::rect_of("dialog:baseline:details_text").is_none(), "{language}: collapsed");
@@ -917,7 +1162,7 @@ fn new_project_missing_git_child() {
     // The guidance in both languages: Git for Windows from its official site, PATH, a restart,
     // and the 2.26 floor kept apart from the 2.34 operations. No version is claimed as tested.
     for language in ["en", "zh"] {
-        let locale = ui::i18n::Locale::for_language(language);
+        let locale = Words(language);
         let windows = locale.text("ui.work_items_baseline_install_windows");
         assert!(windows.contains("Git for Windows") && windows.contains("PATH") && windows.contains("Intcad"), "{language}: {windows}");
         let versions = locale.text("ui.work_items_baseline_git_versions");
@@ -934,7 +1179,7 @@ fn new_project_missing_git_child() {
     host.ctx.set_os(egui::os::OperatingSystem::Windows);
     for language in ["en", "zh"] {
         host.app.preferences.language = language.into();
-        let locale = ui::i18n::Locale::for_language(language);
+        let locale = Words(language);
         let mut commands = host.frame_at(screen.size(), Vec::new()).platform_output.commands;
         let output = host.frame_at(screen.size(), Vec::new());
         commands.extend(output.platform_output.commands.iter().cloned());
@@ -1051,7 +1296,7 @@ fn new_project_outdated_git_child() {
     host.ctx.set_os(egui::os::OperatingSystem::Windows);
     for language in ["en", "zh"] {
         host.app.preferences.language = language.into();
-        let locale = ui::i18n::Locale::for_language(language);
+        let locale = Words(language);
         let guidance = locale.format("ui.work_items_baseline_git_outdated_windows", &[("version", "2.25.9")]);
         assert!(guidance.contains("2.25.9") && guidance.contains("Git for Windows") && guidance.contains("PATH") && guidance.contains("Intcad"), "{language}: {guidance}");
         let other = locale.format("ui.work_items_baseline_git_outdated", &[("version", "2.25.9")]);
