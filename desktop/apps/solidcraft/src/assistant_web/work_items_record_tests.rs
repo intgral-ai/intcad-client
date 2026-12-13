@@ -1604,6 +1604,7 @@ fn record_third_result_editor_save_never_records() {
     host.app.session.mark_saved();
     host.app.bind_work_item_editor(scratch.to_string_lossy().into_owned());
     host.save("file.save", json!({}));
+    assert!(!host.app.session.is_dirty(), "the scratch-file save itself succeeded");
     assert_eq!(host.count(), base, "the third-result editor's scratch model never records");
     assert!(ui::save_job::record_status(&host.app).is_none());
 }
@@ -1643,6 +1644,7 @@ fn a_record_retry_records_only_the_matching_save_and_open_design() {
     std::fs::write(&notes, b"unrelated change\n").unwrap();
     host.change_design();
     host.save("file.save", json!({}));
+    assert!(!host.app.session.is_dirty(), "the save that the record refused itself succeeded");
     let state = host.state();
     assert_eq!(state["workItemsRecord"]["status"], "notRecorded", "{state}");
     assert_eq!(state["workItemsRecord"]["retryable"], true, "{state}");
