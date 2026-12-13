@@ -4582,6 +4582,76 @@ fn inbox_records(host: &Host) -> (String, Vec<String>, String) {
 }
 
 #[test]
+fn window_work_inbox_native_responses() {
+    use ui::tickets::work_items_inbox::{HumanAction, HumanResponse, ResponseError, apply_human};
+
+    fn snapshot(host: &mut Host, ready: impl Fn(&Value) -> bool) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            host.app.logic(&host.ctx);
+            let sidebar: Value = serde_json::from_str(&ui::tickets::page_state(&mut host.app)).unwrap();
+            let inbox = &sidebar["workItemsInbox"];
+            if inbox["loaded"] == true && ready(inbox) {
+                let chat: Value = serde_json::from_str(&ui::agent_chat::web::state(&mut host.app)).unwrap();
+                assert_eq!(chat["workItemsInbox"], *inbox);
+                return inbox.clone();
+            }
+            assert!(Instant::now() < deadline, "the inbox did not settle: {inbox}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn response(inbox: &Value, id: &str, action: HumanAction) -> HumanResponse {
+        let request = inbox["requests"].as_array().unwrap().iter()
+            .find(|request| request["item"] == id).unwrap();
+        HumanResponse {
+            generation: inbox["generation"].as_u64().unwrap(),
+            item: id.into(),
+            seen: request["seen"].as_str().unwrap().into(),
+            goal: request["goal"].as_str().unwrap().into(),
+            action,
+        }
+    }
+
+    let mut host = Host::new("native-inbox");
+    let (goal, requirements, decision) = inbox_records(&host);
+    host.git_text(&["branch", "next"]);
+    let first = snapshot(&mut host, |inbox| inbox["requests"].as_array().is_some_and(|items| items.len() == 4));
+    apply_human(&mut host.app, response(&first, &requirements[0], HumanAction::Confirm)).unwrap();
+    assert!(apply_human(&mut host.app, response(&first, &requirements[0], HumanAction::Confirm)).is_err());
+    let confirmed = snapshot(&mut host, |inbox| inbox["requests"].as_array().is_some_and(|items| items.len() == 3));
+    assert_eq!(confirmed["lastResponse"]["error"], Value::Null);
+    assert!(confirmed["requests"].as_array().unwrap().iter().any(|row| row["item"] == requirements[1]));
+    assert_eq!(apply_human(&mut host.app, response(&first, &requirements[0], HumanAction::Confirm)), Err(ResponseError::Changed));
+
+    let set_target = || HumanAction::SetTarget { name: "next".into() };
+    host.git_text(&["branch", "-f", "next", &format!("task/{goal}")]);
+    let before = host.git_text(&["for-each-ref", "refs/heads"]);
+    apply_human(&mut host.app, response(&confirmed, &goal, set_target())).unwrap();
+    let moved = snapshot(&mut host, |inbox| inbox["lastResponse"]["error"] == "changed");
+    assert_eq!(host.git_text(&["for-each-ref", "refs/heads"]), before);
+    apply_human(&mut host.app, response(&moved, &goal, set_target())).unwrap();
+    let targeted = snapshot(&mut host, |inbox| inbox["goals"][0]["target"]["name"] == "next");
+
+    let choose = || HumanAction::Choose { alternative: "one".into(), reason: "Reviewed by a person".into(), waive: None };
+    host.set_account(Some("another"));
+    assert_eq!(apply_human(&mut host.app, response(&targeted, &decision, choose())), Err(ResponseError::Changed));
+    let another = snapshot(&mut host, |inbox| inbox["generation"] != targeted["generation"]);
+    host.set_account(None);
+    assert_eq!(apply_human(&mut host.app, response(&another, &decision, choose())), Err(ResponseError::SignIn));
+    let signed_out = snapshot(&mut host, |inbox| inbox["readOnly"] == true);
+    assert!(signed_out["requests"].as_array().unwrap().iter().any(|row| row["item"] == decision));
+
+    host.set_account(Some("reviewer"));
+    let signed_in = snapshot(&mut host, |inbox| inbox["readOnly"] == false);
+    apply_human(&mut host.app, response(&signed_in, &decision, choose())).unwrap();
+    let chosen = snapshot(&mut host, |inbox| inbox["requests"].as_array().is_some_and(|items| items.len() == 1));
+    assert_eq!(chosen["requests"][0]["item"], requirements[1]);
+    assert_eq!(chosen["lastResponse"]["error"], Value::Null);
+    assert_eq!(apply_human(&mut host.app, response(&signed_in, &decision, choose())), Err(ResponseError::Changed));
+}
+
+#[test]
 fn window_work_one_session() {
     let mut host = Host::new("window-one-session");
     let binding = ui::work_items_session::bind(&mut host.app, "g01")
