@@ -607,21 +607,20 @@ impl IdentityLifecycle {
             }
             snapshot
         };
-        if snapshot.attempt.is_none()
+        let check_active = snapshot.attempt.is_none()
             && !snapshot.record.pending
             && self.unexpired(&snapshot.record)
-            && (trigger == IdentityTrigger::Resume || self.fresh(&snapshot.record) || !self.clock_is_safe(&snapshot.record))
-            && let Some(lease) = self.verify_active(&snapshot, &wait)?
-        {
+            && (trigger == IdentityTrigger::Resume || self.fresh(&snapshot.record) || !self.clock_is_safe(&snapshot.record));
+        if check_active && let Some(lease) = self.verify_active(&snapshot, &wait, trigger)? {
             return Ok(lease);
         }
         if snapshot.record.pending && self.unexpired(&snapshot.record) && snapshot.attempt.is_none() {
-            return self.verify_pending(&snapshot, &wait);
+            return self.verify_pending(&snapshot, &wait, trigger);
         }
-        self.refresh(snapshot, trigger, &wait)
+        self.refresh(snapshot, trigger, &wait, check_active)
     }
 
-    /// An explicit status read bypasses cached readiness but obeys the background retry budget.
+    /// A user press may send one status read even during the automatic status cooldown.
     pub fn recheck_status(&self, wait: Duration) -> Result<IdentityLease, IdentityError> {
         self.invalidate_readiness()?;
         self.ensure(IdentityTrigger::UserRetry, wait)
@@ -838,7 +837,7 @@ impl IdentityLifecycle {
         }
     }
 
-    fn refresh(&self, old: Snapshot, trigger: IdentityTrigger, wait: &LockWait) -> Result<IdentityLease, IdentityError> {
+    fn refresh(&self, old: Snapshot, trigger: IdentityTrigger, wait: &LockWait, checked_active: bool) -> Result<IdentityLease, IdentityError> {
         wait.require_request()?;
         let (attempt, batch_start) = {
             let _barrier = self.barrier_lock(wait)?;
@@ -897,7 +896,12 @@ impl IdentityLifecycle {
                 }
             }
         };
-        self.verify_pending(&pending, wait)
+        if trigger == IdentityTrigger::UserRetry && checked_active {
+            // This press already sent a status read. Retain the replacement but do not
+            // grant a lease or spend another read until the next check.
+            return Err(IdentityError::VerificationPending);
+        }
+        self.verify_pending(&pending, wait, trigger)
     }
 
     // Runs under the barrier lock while the caller also holds the refresh locks.
@@ -1019,9 +1023,9 @@ impl IdentityLifecycle {
         Ok(old)
     }
 
-    fn verify_active(&self, snapshot: &Snapshot, wait: &LockWait) -> Result<Option<IdentityLease>, IdentityError> {
+    fn verify_active(&self, snapshot: &Snapshot, wait: &LockWait, trigger: IdentityTrigger) -> Result<Option<IdentityLease>, IdentityError> {
         let epoch = self.invalidate_readiness()?;
-        let verification = self.verify_status(snapshot, wait)?;
+        let verification = self.verify_status(snapshot, wait, trigger)?;
         let _barrier = self.barrier_lock(wait)?;
         let current = self.snapshot(self.store()?.as_ref())?;
         Self::check_unchanged(snapshot, &current)?;
@@ -1045,13 +1049,13 @@ impl IdentityLifecycle {
         if self.fresh(&current.record) { self.lease(current.record).map(Some) } else { Ok(None) }
     }
 
-    fn verify_pending(&self, snapshot: &Snapshot, wait: &LockWait) -> Result<IdentityLease, IdentityError> {
+    fn verify_pending(&self, snapshot: &Snapshot, wait: &LockWait, trigger: IdentityTrigger) -> Result<IdentityLease, IdentityError> {
         if !self.unexpired(&snapshot.record) {
             return Err(IdentityError::Transient);
         }
         self.check_local_barrier()?;
         let epoch = self.readiness_epoch()?;
-        let verified = self.verify_status(snapshot, wait)?;
+        let verified = self.verify_status(snapshot, wait, trigger)?;
         let _barrier = self.barrier_lock(wait)?;
         let mut store = self.store()?;
         let current = self.snapshot(store.as_ref())?;
@@ -1109,9 +1113,11 @@ impl IdentityLifecycle {
 
     /// Independent domain-wide read-only budget, persisted before transport so
     /// restarting (or changing triggers) cannot reset an in-progress batch.
-    fn verify_status(&self, snapshot: &Snapshot, wait: &LockWait) -> Result<Result<VerifiedSession, VerifyError>, IdentityError> {
+    fn verify_status(
+        &self, snapshot: &Snapshot, wait: &LockWait, trigger: IdentityTrigger,
+    ) -> Result<Result<VerifiedSession, VerifyError>, IdentityError> {
         wait.require_request()?;
-        let (mut attempt, remaining, reserved_at) = {
+        let (mut attempt, remaining, reserved_at, previous_next) = {
             let _barrier = self.barrier_lock(wait)?;
             let current = self.snapshot(self.store()?.as_ref())?;
             Self::check_unchanged(snapshot, &current)?;
@@ -1126,11 +1132,17 @@ impl IdentityLifecycle {
             if attempt.domain != self.domain.storage_key() {
                 return Err(IdentityError::Storage);
             }
-            if now < attempt.next {
-                return Err(IdentityError::Transient);
-            }
+            let previous_next = attempt.next;
             let elapsed = now.saturating_sub(attempt.started);
-            if attempt.sends >= MAX_SENDS || elapsed.saturating_add(REQUEST_TIMEOUT.as_secs()) > BATCH_BUDGET.as_secs() {
+            if now < attempt.next {
+                if trigger != IdentityTrigger::UserRetry {
+                    return Err(IdentityError::Transient);
+                }
+                // A manual exception reserves only the last slot. It must not reopen
+                // the automatic batch or shorten an existing Retry-After.
+                attempt.started = now;
+                attempt.sends = MAX_SENDS - 1;
+            } else if attempt.sends >= MAX_SENDS || elapsed.saturating_add(REQUEST_TIMEOUT.as_secs()) > BATCH_BUDGET.as_secs() {
                 attempt.started = now;
                 attempt.sends = 0;
             }
@@ -1138,12 +1150,12 @@ impl IdentityLifecycle {
             if attempt.sends >= MAX_SENDS {
                 // If this process dies in transport, the next batch must still cool
                 // down. Reserve through the request timeout; completion replaces it.
-                attempt.next = now.saturating_add(REQUEST_TIMEOUT.as_secs()).saturating_add(batch_cooldown(attempt.cooldown_step));
+                attempt.next = previous_next.max(now.saturating_add(REQUEST_TIMEOUT.as_secs()).saturating_add(batch_cooldown(attempt.cooldown_step)));
             }
             let remaining = BATCH_BUDGET.saturating_sub(Duration::from_secs(now.saturating_sub(attempt.started)));
             let reserved_at = self.clock.monotonic_now();
             self.journal.write_status_attempt(&attempt)?;
-            (attempt, remaining, reserved_at)
+            (attempt, remaining, reserved_at, previous_next)
         };
         wait.require_request()?;
         self.check_local_barrier()?;
@@ -1177,7 +1189,7 @@ impl IdentityLifecycle {
             } else {
                 retry
             };
-            attempt.next = now.saturating_add(delay);
+            attempt.next = previous_next.max(now.saturating_add(delay));
             let _barrier = self.barrier_lock(wait)?;
             let current = self.snapshot(self.store()?.as_ref())?;
             Self::check_unchanged(snapshot, &current)?;

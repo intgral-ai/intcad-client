@@ -61,6 +61,17 @@ const PRODUCT_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const RESTART_STATUS_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const IDENTITY_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
+// Three five-second status requests and two five-second polling gaps, plus five
+// seconds for local work. The monotonic deadline also covers a stalled worker.
+const RESTORE_BUDGET: Duration = Duration::from_secs(30);
+const RESTORE_MAX_FAILURES: u8 = 3;
+
+struct RestoreWindow {
+    started: Instant,
+    failures: u8,
+    manual: bool,
+}
+
 #[derive(Default)]
 struct RestartShared {
     /// The complete binding of an online-verified original pair. Presentation uses only its
@@ -1714,6 +1725,7 @@ struct DesktopAccountPort {
     /// verified result installs the account service for that exact scope; any explicit sign-in,
     /// sign-out, switch or shutdown retires it.
     restart: Option<RestartJob>,
+    restore: Option<RestoreWindow>,
     /// The stable binding to maintain after restart or explicit login.
     identity_binding: Option<RestartBinding>,
     next_identity_poll: Instant,
@@ -1792,6 +1804,7 @@ impl DesktopAccountPort {
             generation: 0,
             cleanup: Arc::new(Mutex::new(CleanupStatus::default())),
             restart: None,
+            restore: None,
             identity_binding: startup.restart.clone(),
             next_identity_poll: Instant::now(),
             authority_handed_off: None,
@@ -1823,8 +1836,10 @@ impl DesktopAccountPort {
     /// Start the one bounded restart check on its own native worker and return at once. The
     /// window's thread never performs this HTTP read.
     fn start_identity_check(&mut self, binding: RestartBinding, trigger: IdentityTrigger, recheck: bool) {
+        self.restore.get_or_insert_with(|| RestoreWindow { started: Instant::now(), failures: 0, manual: false });
         let Some(verifier) = self.runtime.restart_verifier() else {
             solidcraft_engine::note!("account: a restart candidate has no complete service configuration; signed-in view stays closed");
+            self.fail_restore();
             return;
         };
         let shared = Arc::new(Mutex::new(RestartShared::default()));
@@ -1856,17 +1871,25 @@ impl DesktopAccountPort {
             if worker_cancel.is_cancelled() {
                 return;
             }
+            let scope = match verified {
+                Ok((scope, generation)) if matches!(&status, IdentityStatus::Active { account_id, login_generation, .. }
+                    if *login_generation == generation && account_id == scope.account().as_str()) => Some(scope),
+                Ok(_) => {
+                    solidcraft_engine::note!("account: saved sign-in no longer active after verification");
+                    None
+                }
+                Err(error) => {
+                    solidcraft_engine::note!("account: saved sign-in check failed ({error})");
+                    None
+                }
+            };
             let Ok(mut shared) = worker_shared.lock() else { return };
             if worker_cancel.is_cancelled() {
                 return;
             }
             shared.done = true;
             shared.version_unsupported = version_unsupported;
-            shared.scope = verified.ok().and_then(|(scope, generation)| {
-                matches!(&status, IdentityStatus::Active { account_id, login_generation, .. }
-                    if *login_generation == generation && account_id == scope.account().as_str()
-                ).then_some(scope)
-            });
+            shared.scope = scope;
             shared.status = Some(status);
         });
         match worker {
@@ -1874,15 +1897,30 @@ impl DesktopAccountPort {
                 self.workers.push(handle);
                 self.restart = Some(RestartJob { cancel, shared });
             }
-            Err(_) => solidcraft_engine::note!("account: the bounded restart check could not start; signed-in view stays closed"),
+            Err(_) => {
+                solidcraft_engine::note!("account: the bounded restart check could not start; signed-in view stays closed");
+                self.fail_restore();
+            }
         }
     }
 
     /// Retire the restart check without waiting on its network request or shared result.
     fn cancel_restart(&mut self) {
+        self.restore = None;
         if let Some(job) = self.restart.take() {
             job.cancel.cancel();
         }
+    }
+
+    fn fail_restore(&mut self) {
+        self.cancel_restart();
+        self.runtime.identity_ready.store(false, Ordering::Release);
+        self.view = AccountView {
+            sign_in_state: SignInState::RecoveryFailed,
+            account_label: self.view.account_label.clone(),
+            ..AccountView::unavailable()
+        };
+        solidcraft_engine::note!("account: saved sign-in could not be confirmed; automatic checks stopped");
     }
 
     #[cfg(test)]
@@ -2434,11 +2472,13 @@ impl DesktopAccountPort {
                     });
                     self.runtime.identity_ready.store(proved.is_some(), Ordering::Release);
                     if let Some(key) = proved {
+                        self.restore = None;
                         let same_account = self.view.same_account_returned;
                         self.view = signed_in_view(account_id, None);
                         self.view.same_account_returned = same_account;
                         self.observe_active_login(key, email);
                     } else {
+                        solidcraft_engine::note!("account: saved sign-in proof no longer matches the current login");
                         self.view = recovering_view(Some(account_id), false);
                     }
                 }
@@ -2463,9 +2503,22 @@ impl DesktopAccountPort {
                     self.view = recovering_view(self.view.account_label.clone(), false);
                 }
             }
+            if self.view.sign_in_state.recovering() && let Some(window) = &mut self.restore {
+                window.failures += 1;
+                if window.manual || window.failures >= RESTORE_MAX_FAILURES || window.started.elapsed() >= RESTORE_BUDGET {
+                    self.fail_restore();
+                }
+            }
             if version_unsupported {
                 self.view.tool_blocked = Some(RefusalCode::VersionUnsupported);
             }
+            return Some(self.view.clone());
+        }
+        if self.view.sign_in_state == SignInState::RecoveryFailed {
+            return None;
+        }
+        if self.restore.as_ref().is_some_and(|window| window.started.elapsed() >= RESTORE_BUDGET) {
+            self.fail_restore();
             return Some(self.view.clone());
         }
         if !self.startup_waiting()
@@ -2663,9 +2716,14 @@ impl AccountPort for DesktopAccountPort {
 
     fn refresh_status(&mut self) -> Result<AccountView, Refusal> {
         self.cleanup_confirmed()?;
-        if !self.restart_waiting()
+        if !self.startup_waiting()
             && let Some(binding) = self.identity_binding.clone()
         {
+            let manual = !self.view.signed_in;
+            self.restore = Some(RestoreWindow { started: Instant::now(), failures: 0, manual });
+            if manual {
+                self.view = recovering_view(self.view.account_label.clone(), false);
+            }
             self.start_identity_check(binding, IdentityTrigger::Background, true);
         }
         Ok(self.view())
@@ -3171,6 +3229,17 @@ mod tests {
         product: ScriptedProduct,
         transport: Box<dyn solidcraft_account_native::IdentityTransport>,
     ) -> IdentityLifecycle {
+        identity_fixture_with_clock(config, store, root, product, transport, Box::new(SystemIdentityClock::new()))
+    }
+
+    fn identity_fixture_with_clock(
+        config: &DesktopAccountConfig,
+        store: &TestStore,
+        root: &Path,
+        product: ScriptedProduct,
+        transport: Box<dyn solidcraft_account_native::IdentityTransport>,
+        clock: Box<dyn solidcraft_account_native::IdentityClock>,
+    ) -> IdentityLifecycle {
         let domain = fixture_domain(config);
         let mut lifecycle = IdentityLifecycle::new_with_transport(
             domain,
@@ -3178,7 +3247,7 @@ mod tests {
             config.product.clone(),
             transport,
             Box::new(StatusSessionVerifier::new(product, config.product.clone())),
-            Box::new(SystemIdentityClock::new()),
+            clock,
             root.to_owned(),
         )
         .unwrap();
@@ -5707,6 +5776,27 @@ mod tests {
     }
 
     #[test]
+    fn manual_restore_does_not_spend_two_status_reads_on_a_rejected_token() {
+        let product = ScriptedProduct::scripted(vec![Err(TransportFailure::Timeout), Ok(WireResponse::new(401, "")), ok_status("acct_desktop_0001")]);
+        let (mut port, calls) = restart_with_refresh(product.clone(), false);
+        wait_for_restart(&port);
+        assert!(port.poll().unwrap().sign_in_state.recovering());
+        port.refresh_status().unwrap();
+        wait_for_restart(&port);
+        assert_eq!(port.poll().unwrap().sign_in_state, SignInState::RecoveryFailed);
+        assert_eq!(product.requests().len(), 2, "one automatic and one manual status");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(port.take_commit_authority().is_none());
+        port.refresh_status().unwrap();
+        wait_for_restart(&port);
+        assert!(port.poll().unwrap().signed_in);
+        assert_eq!(product.requests().len(), 3);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(port.take_commit_authority().is_some());
+        port.shutdown();
+    }
+
+    #[test]
     fn restart_rejected_token_with_invalid_grant_expires_identity() {
         let product = ScriptedProduct::scripted(vec![Ok(WireResponse::new(401, r#"{"error":{"code":"AUTH_REQUIRED"}}"#))]);
         let (mut port, calls) = restart_with_refresh(product.clone(), true);
@@ -5718,6 +5808,78 @@ mod tests {
         assert!(port.take_commit_authority().is_none());
         assert_eq!(product.requests().len(), 1);
         port.shutdown();
+    }
+
+    #[test]
+    fn repeated_restore_failures_stop_and_manual_retry_gets_one_status_during_cooldown() {
+        struct Clock(Arc<std::sync::atomic::AtomicU64>);
+        impl solidcraft_account_native::IdentityClock for Clock {
+            fn now_unix_seconds(&self) -> u64 {
+                self.0.load(Ordering::SeqCst)
+            }
+            fn monotonic_now(&self) -> Duration {
+                Duration::from_secs(self.now_unix_seconds())
+            }
+        }
+
+        for timeout in [true, false] {
+            let failure = || if timeout { Err(TransportFailure::Timeout) } else { Ok(WireResponse::new(503, "")) };
+            let product = ScriptedProduct::scripted(vec![failure(), failure(), failure(), failure(), ok_status("acct_desktop_0001")]);
+            let store = TestStore::default();
+            let mut runtime = restart_runtime(active_session(), product.clone(), &RecordingOpener::default());
+            let config = runtime.config.as_ref().unwrap();
+            let root = runtime.identity_root.as_ref().unwrap();
+            let now = Arc::new(std::sync::atomic::AtomicU64::new(unix_seconds() + 1));
+            let identity = identity_fixture_with_clock(
+                config, &store, root, product.clone(), Box::new(FixtureRefresh), Box::new(Clock(now.clone())),
+            );
+            seed_identity(&identity, &runtime.authenticated_scope().unwrap(), WireCredentials::product_session(&runtime.credentials).unwrap());
+            runtime.identity = Some(identity);
+            runtime.restart_transport = Some(Arc::new(|| Box::new(ScriptedProduct::default())));
+            let startup = runtime.startup();
+            let mut port = DesktopAccountPort::new(runtime, &startup);
+            for count in 1..=3 {
+                if count > 1 {
+                    now.fetch_add(5, Ordering::SeqCst);
+                    port.next_identity_poll = Instant::now();
+                    let _ = port.poll();
+                }
+                wait_for_restart(&port);
+                let view = port.poll().unwrap();
+                assert_eq!(product.requests().len(), count);
+                assert_eq!(view.sign_in_state.recovering(), count < 3, "restore must stop after a failed status batch");
+                if count == 3 {
+                    assert_eq!(view.sign_in_state, SignInState::RecoveryFailed);
+                }
+                assert!(!view.signed_in && !view.sign_in_visible);
+                assert!(port.take_commit_authority().is_none());
+            }
+            assert!(!port.runtime.identity_ready.load(Ordering::Acquire));
+            assert!(port.identity_binding.is_some());
+            assert!(port.runtime.startup().candidate.is_some(), "the saved login must survive");
+            assert!(store.get(&identity_refresh_key(port.runtime.config.as_ref().unwrap())).unwrap().is_some());
+            assert_eq!(poll_repaint_after(&port.view()), None);
+            port.next_identity_poll = Instant::now();
+            let _ = port.poll();
+            assert!(!port.startup_waiting());
+            assert_eq!(product.requests().len(), 3);
+
+            // No clock advance: the last automatic request exhausted the batch.
+            assert!(port.refresh_status().unwrap().sign_in_state.recovering());
+            wait_for_restart(&port);
+            assert_eq!(port.poll().unwrap().sign_in_state, SignInState::RecoveryFailed);
+            assert_eq!(product.requests().len(), 4);
+            assert!(port.take_commit_authority().is_none());
+            port.next_identity_poll = Instant::now();
+            let _ = port.poll();
+            assert!(!port.startup_waiting());
+            port.refresh_status().unwrap();
+            wait_for_restart(&port);
+            assert!(port.poll().unwrap().signed_in);
+            assert_eq!(product.requests().len(), 5);
+            assert!(port.take_commit_authority().is_some());
+            port.shutdown();
+        }
     }
 
     #[test]
@@ -5880,6 +6042,15 @@ mod tests {
 
     #[test]
     fn a_retired_restart_reply_after_switch_is_discarded_without_replay() {
+        assert_late_restore_is_discarded(false);
+    }
+
+    #[test]
+    fn a_stalled_restore_times_out_without_erasing_identity_or_replacing_an_explicit_login() {
+        assert_late_restore_is_discarded(true);
+    }
+
+    fn assert_late_restore_is_discarded(time_out: bool) {
         let (gate_tx, gate_rx) = channel();
         let gate = Arc::new(Mutex::new(gate_rx));
         let entered = Arc::new(AtomicUsize::new(0));
@@ -5901,8 +6072,17 @@ mod tests {
 
         wait_for_counter(&entered, 1);
         assert!(!port.view().signed_in);
-        port.switch_account().unwrap();
-        wait_for_cleanup(&port);
+        if time_out {
+            port.restore.as_mut().unwrap().started = Instant::now() - Duration::from_secs(30);
+            assert_eq!(port.poll().unwrap().sign_in_state, SignInState::RecoveryFailed);
+            assert!(!port.startup_waiting());
+            assert!(port.take_commit_authority().is_none());
+            assert_eq!(port.runtime.authenticated_scope(), startup.candidate);
+            port.sign_in().unwrap();
+        } else {
+            port.switch_account().unwrap();
+            wait_for_cleanup(&port);
+        }
         wait_for_login(&mut port, true);
         let next = port.runtime.authenticated_scope().unwrap();
         assert_ne!(Some(&next), startup.candidate.as_ref());

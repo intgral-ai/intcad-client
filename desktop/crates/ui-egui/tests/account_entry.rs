@@ -46,6 +46,7 @@ impl AccountPort for ScriptPort {
     }
 
     fn refresh_status(&mut self) -> Result<AccountView, Refusal> {
+        self.record("refresh_status");
         match self.refresh_refusal {
             Some(code) => Err(Refusal::new(code, "scripted status refusal")),
             None => Ok(self.view()),
@@ -1689,6 +1690,32 @@ fn hebrew_waiting_rows_mirror() {
             browser.right() >= cancel.right() - 1.0 && browser.left() <= cancel.left(),
             "the wrapped compare row still starts at the right: {browser:?} {cancel:?}"
         );
+    }
+}
+
+#[test]
+fn recovery_failed_keeps_an_attention_entry_and_offers_only_retry_and_sign_out() {
+    for width in [700.0, 800.0, 1100.0, 1600.0] {
+        // A version notice from the last status check must not hide the saved-login controls.
+        let view = AccountView {
+            sign_in_state: SignInState::RecoveryFailed,
+            tool_blocked: (width == 1600.0).then_some(RefusalCode::VersionUnsupported),
+            ..AccountView::unavailable()
+        };
+        let (mut h, _, calls) = harness(view, width);
+        tick(&mut h, 3);
+        assert!(h.widget("Account: Needs attention").is_some(), "{width}: no attention entry");
+        let entry = scenario::rect_of("titlebar:account").unwrap();
+        assert!(entry.right() <= width - titlebar::WIDTH);
+        open_panel(&mut h);
+        assert!(painted(&h, "We couldn’t confirm your saved sign-in."));
+        assert_eq!(scenario::handles("account:").len(), 2);
+        assert!(scenario::handle_at("account:identity_retry").is_some());
+        assert!(scenario::handle_at("account:sign_out").is_some());
+        let (handle, action) = if width < 1000.0 { ("account:identity_retry", "refresh_status") } else { ("account:sign_out", "sign_out") };
+        click(&mut h, handle);
+        tick(&mut h, 2);
+        assert_eq!(calls.lock().unwrap().as_slice(), ["panel_opened", action]);
     }
 }
 
