@@ -852,7 +852,9 @@ pub fn request_quit(app: &mut SolveApp) {
 /// Ask about the next design with unsaved changes, or quit when none is left.
 pub(crate) fn quit_step(app: &mut SolveApp) {
     let Some(skip) = app.docs.quitting.clone() else { return };
-    if app.docs.closing.is_some() || app.file_picker_busy() || crate::save_job::record_busy(app) {
+    if app.docs.closing.is_some() || app.file_picker_busy() || crate::save_job::record_busy(app)
+        || crate::tickets::publication_worker_pending(app)
+    {
         return;
     }
     match (0..app.docs.count()).find(|i| !skip.contains(i) && dirty(app, *i)) {
@@ -867,6 +869,9 @@ pub(crate) fn quit_step(app: &mut SolveApp) {
                 app.session.mark_saved();
             }
             app.docs.quitting = None;
+            if crate::tickets::work_items_publication_busy(app) {
+                log::warn!("The window closed before the publication result could be verified. Check project history and recovery when the checkout is readable.");
+            }
             app.quit_requested = true;
             // The next launch reopens the designs saved to a file (#5542).
             let sessions: Vec<&solidcraft_engine::Session> = match app.docs.slots.is_empty() {

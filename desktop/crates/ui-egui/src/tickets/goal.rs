@@ -76,7 +76,12 @@ pub(super) struct State {
     // same desktop session. History is read-only and never lifts the hold.
     uncertain: BTreeMap<(RootKey, String), Uncertain>,
     delivery_holds: BTreeMap<(RootKey, String), DeliveryChangeOutcome>,
-    cancelled_delivery: BTreeMap<RootKey, PageError>,
+    cancelled_delivery: BTreeMap<RootKey, CancelledDelivery>,
+}
+
+struct CancelledDelivery {
+    design: String,
+    switched_design: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -151,8 +156,8 @@ impl State {
         self.deferred_publications.retain(|result| &result.checkout != checkout);
     }
 
-    pub(super) fn cancelled_delivery(&self, checkout: &RootKey) -> Option<&PageError> {
-        self.cancelled_delivery.get(checkout)
+    pub(super) fn publication_worker_pending(&self) -> bool {
+        self.worker.as_ref().is_some_and(|worker| worker.protected)
     }
 
     pub(super) fn deferred_checkouts(&self) -> impl Iterator<Item = &RootKey> {
@@ -253,22 +258,50 @@ fn dismiss(state: &mut super::State) {
 }
 
 pub(super) fn invalidate(state: &mut super::State) {
+    invalidate_from_design(state, None);
+}
+
+fn invalidate_from_design(state: &mut super::State, current: Option<&str>) {
     let goal = &mut state.work_items_goal;
     // The page may go away between confirmation and admission. Revoke the
-    // decision as before, but keep the no-write result with its own checkout.
+    // decision as before, but keep the result with the design that was shown.
     if let Some(worker) = goal.worker.as_ref()
         && !worker.protected
         && worker.request.operation == Operation::DeliveryConfirm
         && goal.reply.as_ref().is_some_and(|reply|
             reply.request == worker.request && matches!(reply.outcome, Outcome::Pending))
         && let Some(root) = worker.root.clone()
+        && let Some(design) = goal.live.as_ref().and_then(|live| live.design.clone())
     {
-        goal.cancelled_delivery.insert(root, PageError::unknown("The delivery confirmation lost its view before publication."));
+        let switched_design = current.is_some_and(|path| path != design);
+        goal.cancelled_delivery.insert(root, CancelledDelivery { design, switched_design });
     }
     dismiss(state);
     snapshot::invalidate(state);
     state.work_items_goal.epoch = state.work_items_goal.epoch.checked_add(1).expect("Tickets page generations exhausted");
     state.work_items_goal.accepted.clear();
+}
+
+pub(super) fn poll_cancelled_delivery(app: &mut SolveApp) {
+    if app.home.open || !app.tickets.work_items_goal.cancelled_delivery.values()
+        .any(|result| Some(result.design.as_str()) == app.session.path.as_deref())
+    {
+        return;
+    }
+    root(app);
+    let Some(checkout) = super::work_items_record::readable_checkout(app).cloned() else { return };
+    let results = &mut app.tickets.work_items_goal.cancelled_delivery;
+    if let Some(result) = results.get(&checkout)
+        && Some(result.design.as_str()) == app.session.path.as_deref()
+    {
+        let message = if result.switched_design {
+            "ui.work_items_confirmed_change_tab_switched"
+        } else {
+            "ui.work_items_confirmed_change_review_closed"
+        };
+        results.remove(&checkout);
+        app.set_status(crate::i18n::format(message, &[]), true);
+    }
 }
 
 pub(super) fn reset(state: &mut super::State, ready: bool) {
@@ -359,7 +392,7 @@ pub(super) fn observe(app: &mut SolveApp) {
         if account_only {
             account_transition(&mut app.tickets);
         } else {
-            invalidate(&mut app.tickets);
+            invalidate_from_design(&mut app.tickets, live.design.as_deref());
         }
         app.tickets.work_items_goal.live = Some(live);
         app.tickets.work_items_goal.checkout = super::work_items_record::readable_checkout(app).cloned();
@@ -397,7 +430,7 @@ fn pin_is_selected(state: &super::State, request: &Request) -> bool {
 pub(super) fn visibility(app: &mut SolveApp, shown: bool) {
     let was_visible = std::mem::replace(&mut app.tickets.work_items_goal.visible, shown);
     if was_visible && !visible(app) {
-        invalidate(&mut app.tickets);
+        invalidate_from_design(&mut app.tickets, app.session.path.as_deref());
     }
 }
 
@@ -441,7 +474,7 @@ pub(super) fn poll_protected(app: &mut SolveApp, ctx: &egui::Context) {
 pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context, frame_settled: bool) {
     let shown = visible(app) && !closing(app, ctx);
     if !shown && app.tickets.work_items_goal.reply.is_some() {
-        invalidate(&mut app.tickets);
+        invalidate_from_design(&mut app.tickets, app.session.path.as_deref());
     }
     if shown || app.tickets.work_items_goal.busy() || app.tickets.work_items_snapshot.busy() {
         observe(app);

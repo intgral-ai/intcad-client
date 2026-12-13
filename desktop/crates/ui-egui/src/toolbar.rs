@@ -960,9 +960,7 @@ fn save_as_with_extension(app: &mut SolveApp, extension: &str) {
 }
 
 fn save_as_named(app: &mut SolveApp, name: &str, extension: &str) {
-    // Before a destination is chosen, Save As is subject to the same hold
-    // as Save on the current design. The returned path is checked by start.
-    if let Some(reason) = crate::tickets::work_items_save_block_reason(app, "file.save", &json!({})) {
+    if let Some(reason) = crate::tickets::save_as_picker_block_reason(app) {
         app.set_status(crate::i18n::format(reason, &[]), true);
         crate::documents::saved_for_close(app);
         return;

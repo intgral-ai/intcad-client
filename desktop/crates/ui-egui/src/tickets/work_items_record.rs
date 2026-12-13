@@ -1464,9 +1464,7 @@ fn recovery_directories(git: &Git) -> std::io::Result<Vec<String>> {
 pub fn page(app: &SolveApp) -> Value {
     let state = &app.tickets.work_items_record;
     let active_error = state.error.as_ref().or_else(|| {
-        state.shown_root.as_ref().and_then(|root| {
-            state.owner_errors.get(root).or_else(|| app.tickets.work_items_goal.cancelled_delivery(root))
-        })
+        state.shown_root.as_ref().and_then(|root| state.owner_errors.get(root))
     });
     let shown = readable_checkout(app);
     let restore = shown.and_then(|root| state.restore_confirm.get(root));
