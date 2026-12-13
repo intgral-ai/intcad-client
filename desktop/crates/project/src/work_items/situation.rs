@@ -36,6 +36,8 @@ pub enum Situation {
     GitMissing,
     /// The installed Git is below the required floor.
     GitTooOld,
+    /// The Git version probe did not return a usable version.
+    GitVersionUnknown,
     /// The design was saved but not recorded as a version.
     NotRecorded,
     /// Something changed since the page looked.
@@ -65,6 +67,7 @@ impl Situation {
             Self::ForeignChanges => "foreign_changes",
             Self::GitMissing => "git_missing",
             Self::GitTooOld => "git_too_old",
+            Self::GitVersionUnknown => "git_version_unknown",
             Self::NotRecorded => "not_recorded",
             Self::Changed => "changed",
             Self::ProjectUnusable => "project_unusable",
@@ -84,6 +87,7 @@ impl Situation {
             "foreign_changes" => Self::ForeignChanges,
             "git_missing" => Self::GitMissing,
             "git_too_old" => Self::GitTooOld,
+            "git_version_unknown" => Self::GitVersionUnknown,
             "not_recorded" => Self::NotRecorded,
             "changed" => Self::Changed,
             "project_unusable" => Self::ProjectUnusable,
@@ -109,12 +113,16 @@ impl Situation {
                 "项目中存在并非 Intcad 所做的更改。",
             ),
             Self::GitMissing => (
-                "Git is not installed or is too old for Work Items.",
-                "未安装 Git，或 Git 版本过旧，无法使用工作项。",
+                "Git is not installed.",
+                "未安装 Git。",
             ),
             Self::GitTooOld => (
                 "The installed Git is too old.",
                 "已安装的 Git 版本过旧。",
+            ),
+            Self::GitVersionUnknown => (
+                "IntCAD could not determine the Git version.",
+                "IntCAD 无法确定 Git 的版本。",
             ),
             Self::NotRecorded => (
                 "Your file is saved. It has not been recorded as a version yet.",
@@ -166,9 +174,9 @@ impl Situation {
                 "Use Recover, or review the files, then try again.",
                 "请使用“恢复”，或检查这些文件，然后重试。",
             ),
-            Self::GitMissing => (
-                "Install Git 2.26 or later. Work Items is unavailable until it is installed.",
-                "请安装 Git 2.26 或更高版本。安装前无法使用工作项。",
+            Self::GitMissing | Self::GitVersionUnknown => (
+                "Install a current version of Git, then restart IntCAD.",
+                "请安装最新版 Git，然后重启 IntCAD。",
             ),
             Self::GitTooOld => (
                 "Install a newer version of Git, then restart IntCAD.",
@@ -687,8 +695,8 @@ impl RefusalReason {
 }
 
 impl Situation {
-    pub const ALL: [Self; 13] = [
-        Self::Busy, Self::ForeignChanges, Self::GitMissing, Self::GitTooOld, Self::NotRecorded, Self::Changed,
+    pub const ALL: [Self; 14] = [
+        Self::Busy, Self::ForeignChanges, Self::GitMissing, Self::GitTooOld, Self::GitVersionUnknown, Self::NotRecorded, Self::Changed,
         Self::ProjectUnusable, Self::Identity, Self::Slow, Self::Interrupted, Self::Incomplete,
         Self::Refused, Self::Unknown,
     ];
@@ -697,7 +705,7 @@ impl Situation {
         match self {
             Self::Busy => Action::RetryRead,
             Self::ForeignChanges => Action::Recover,
-            Self::GitMissing | Self::GitTooOld => Action::None,
+            Self::GitMissing | Self::GitTooOld | Self::GitVersionUnknown => Action::None,
             Self::NotRecorded => Action::RecordNow,
             Self::Changed => Action::Refresh,
             Self::ProjectUnusable => Action::Refresh,
@@ -1075,6 +1083,7 @@ impl Situation {
         match error {
             GitError::Unavailable(_) => Self::GitMissing,
             GitError::TooOld { .. } => Self::GitTooOld,
+            GitError::VersionUnknown(_) => Self::GitVersionUnknown,
             GitError::Busy { .. } => Self::Busy,
             // A failed Git command may follow a write whose position is unknown.
             GitError::Failed { .. } => Self::Incomplete,
@@ -1106,7 +1115,7 @@ impl Situation {
             StoreError::Action(ActionError::Git(error)) => Self::of_git_read(error),
             StoreError::Action(error) => Self::of_action_read(error),
             // A read that failed before writing says so; no recovery is claimed.
-            StoreError::Io(_) | StoreError::GitMissing(_) => Self::Unknown,
+            StoreError::Io(_) => Self::Unknown,
             other => Self::of_store(other),
         }
     }
@@ -1298,6 +1307,7 @@ mod tests {
             Situation::ForeignChanges,
             Situation::GitMissing,
             Situation::GitTooOld,
+            Situation::GitVersionUnknown,
             Situation::NotRecorded,
             Situation::Changed,
             Situation::ProjectUnusable,
