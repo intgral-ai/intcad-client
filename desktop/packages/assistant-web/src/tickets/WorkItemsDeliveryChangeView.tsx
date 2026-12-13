@@ -7,6 +7,7 @@ import type {
 import { ErrorNotice } from './ErrorNotice';
 import { snapshotRequestId, WorkItemsSnapshotView } from './WorkItemsSnapshotView';
 import { GitIdentity } from './GitIdentity';
+import { WorkItemsReview } from './WorkItemsReview';
 import type { ResultAttempt } from './WorkItemsSnapshotView';
 
 type Words = TicketsState['strings'];
@@ -22,13 +23,15 @@ const pathEncoder = new TextEncoder();
 const MAX_RESTORE_PATH_BYTES = 1024;
 
 export function WorkItemsDeliveryChangeView({ context, page, generation, item, target, tip, receipt, operation, openInWindow,
-  busy, words, nativeReply, snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy, onClose, onPinExpired }: {
+  busy, words, nativeReply, snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy, onClose, onPinExpired,
+  assistantAvailable, onContinue }: {
   context: string; page: string; generation: string; item: string; target: string; tip: string; openInWindow: boolean;
   receipt: WorkItemsHistoryReceipt; operation: WorkItemsDeliveryChange['operation']; busy: boolean; words: Words;
   nativeReply: TicketsState['workItemsDeliveryChange'];
   snapshotReply: TicketsState['workItemsSnapshot']; snapshotRefusals: TicketsState['workItemsSnapshotRefusals'];
   snapshotRefusalOverflow: boolean; snapshotBusy: boolean;
   onClose: () => void; onPinExpired: () => void;
+  assistantAvailable?: boolean; onContinue?: () => void;
 }) {
   const [attempt, setAttempt] = useState<Attempt | null>(null);
   const [inspection, setInspection] = useState<ResultAttempt | null>(null);
@@ -137,15 +140,65 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
       returnToInspect.current = true;
       setInspection(null);
     }} />;
+  if (undo) return <WorkItemsReview
+    title={result?.status === 'recorded' ? words.workItemsGoalUndone : words.workItemsDeliveryUndoThis}
+    back={{ label: words.workItemsChangeClose, run: close, disabled: pending && attempt?.operation === 'delivery_confirm' }}
+    primary={ready ? { label: words.workItemsChangeConfirmUndo, run: confirm, disabled: !canConfirm }
+      : result?.status === 'recorded' && assistantAvailable && onContinue
+        ? { label: words.workItemsDeliveryContinue, run: onContinue, disabled: busy }
+        : undefined}>
+    <div className="space-y-3 text-sm">
+      <p>{words.workItemsChangeUndoScope}</p>
+      {openInWindow && <p>{words.workItemsChangeWindowUpdate}</p>}
+      <div ref={status} role="status" tabIndex={-1}>
+        {pending && <p>{attempt?.operation === 'delivery_confirm' ? words.workItemsChangePreparing : words.workItemsChangeReading}</p>}
+        {failed && <ErrorNotice error={failed} words={words} context={context} />}
+        {result?.status === 'conflict' && <p>{words.workItemsChangeConflict}</p>}
+        {(failed === '' || result?.status === 'stale' || result?.status === 'limited' || result?.status === 'conflict') &&
+          <p>{words.workItemsDeliveryReviewAgain}</p>}
+        {result && !['stale', 'limited', 'conflict', 'recorded'].includes(result.status) &&
+          <DeliveryResult result={result} words={words} context={context} />}
+        {result?.status === 'recorded' && !assistantAvailable && <p>{words.workItemsGoalStopped}</p>}
+      </div>
+      {recordedCommit && <>
+        <Button ref={inspectButton} size="sm" type="button" variant="secondary" disabled={snapshotBusy || !!inspectionRetired} onClick={inspect}>
+          {words.workItemsResultInspect}
+        </Button>
+        {inspectionRetired && <p role="status">{words.workItemsDeliveryReviewAgain}</p>}
+      </>}
+      {ready && <>
+        {targetParent && <label className="block space-y-1">
+          <span>{words.workItemsDeliveryPreviousVersion}</span>
+          <select className={fieldClass} value={mainline} onChange={event => setMainline(event.target.value)}>
+            <option value="">—</option>
+            <option value="1">{words.workItemsDeliveryPreviousVersion}</option>
+          </select>
+        </label>}
+        <label className="flex items-start gap-2">
+          <input type="checkbox" checked={exclusive} onChange={event => setExclusive(event.target.checked)} />
+          {words.workItemsChangeExclusive}
+        </label>
+      </>}
+      {review && <details className="text-xs">
+        <summary>{words.workItemsTechnicalDetails}</summary>
+        <dl>
+          <Pin label={words.workItemsHistoryBranch} value={target} />
+          <Pin label={words.workItemsHistoryCommit} value={receipt.commit} />
+          <Pin label={words.workItemsHistoryPath} value={receipt.path} />
+          {review.paths.map(entry => <Pin key={entry.path} label={words.workItemsChangePaths} value={entry.path} />)}
+        </dl>
+      </details>}
+    </div>
+  </WorkItemsReview>;
   return (
     <section className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4" aria-labelledby="work-item-delivery-review">
       <h1 id="work-item-delivery-review" ref={heading} tabIndex={-1}
         className="text-lg font-semibold focus-visible:outline-2 focus-visible:outline-border-focus">
-        {undo ? words.workItemsChangeUndo : words.workItemsChangeRestore}
+        {words.workItemsChangeRestore}
       </h1>
       <div className="space-y-2 text-sm">
-        <p>{undo ? words.workItemsChangeUndoScope : words.workItemsChangeRestoreScope}</p>
-        {!undo && <p>{words.workItemsChangeRestoreWriteScope}</p>}
+        <p>{words.workItemsChangeRestoreScope}</p>
+        <p>{words.workItemsChangeRestoreWriteScope}</p>
         {openInWindow && <p role="status">{words.workItemsChangeWindowUpdate}</p>}
         {/* Keep the live region mounted before the first update and through each result. */}
         <div ref={status} tabIndex={-1} role="status" className="space-y-2 focus-visible:outline-2 focus-visible:outline-border-focus">
@@ -179,7 +232,7 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
           {review.sourceCommit !== null && <Pin label={words.workItemsChangeActualSource} value={review.sourceCommit} />}
         </>}
       </dl>
-      {!undo && !attempt && <form className="space-y-3" onSubmit={event => {
+      {!attempt && <form className="space-y-3" onSubmit={event => {
         event.preventDefault();
         if (!canPreviewRestore || !version) return;
         // The focused input or submit button is about to unmount.
@@ -230,19 +283,12 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
         </div>
       </>}
       {ready && <>
-        {targetParent && <label className="block space-y-1 text-sm">
-          <span>{words.workItemsChangeMainline}</span>
-          <select className={fieldClass} value={mainline} onChange={event => setMainline(event.target.value)}>
-            <option value="">{words.workItemsChangeChooseMainline}</option>
-            <option value="1">{words.workItemsChangeParent} 1: {targetParent.commit}</option>
-          </select>
-        </label>}
         <label className="flex items-start gap-2 text-sm">
           <input type="checkbox" className="mt-1" checked={exclusive} onChange={event => setExclusive(event.target.checked)} />
           {words.workItemsChangeExclusive}
         </label>
         <Button size="sm" variant="primary" disabled={!canConfirm} onClick={confirm}>
-          {undo ? words.workItemsChangeConfirmUndo : words.workItemsChangeConfirmRestore}
+          {words.workItemsChangeConfirmRestore}
         </Button>
       </>}
       <Button size="sm" variant="ghost" onClick={close}>{words.workItemsChangeClose}</Button>
@@ -262,11 +308,17 @@ export function DeliveryResult({ result, words, context }: { result: WorkItemsDe
   }[result.status];
   return <>
     <p>{message}</p>
-    {(result.status === 'uncertain' || result.status === 'recorded' || result.status === 'recorded_needs_recovery') && <dl className="space-y-2 text-xs">
-      <Pin label={words.workItemsHistoryBranch} value={result.target} />
-      <Pin label={words.workItemsChangeCommit} value={result.commit} />
-    </dl>}
-    {result.status === 'conflict' && <ul>{result.paths.map(path => <li className="break-all whitespace-pre-wrap font-mono" key={path}>{path}</li>)}</ul>}
+    {(result.status === 'uncertain' || result.status === 'recorded' || result.status === 'recorded_needs_recovery') && <details>
+      <summary>{words.workItemsTechnicalDetails}</summary>
+      <dl className="space-y-2 text-xs">
+        <Pin label={words.workItemsHistoryBranch} value={result.target} />
+        <Pin label={words.workItemsChangeCommit} value={result.commit} />
+      </dl>
+    </details>}
+    {result.status === 'conflict' && <details>
+      <summary>{words.workItemsTechnicalDetails}</summary>
+      <ul>{result.paths.map(path => <li className="break-all whitespace-pre-wrap font-mono" key={path}>{path}</li>)}</ul>
+    </details>}
     {(result.status === 'uncertain' || result.status === 'refused' || result.status === 'recorded_needs_recovery')
       && <ErrorNotice error={result.error} words={words} context={context} />}
     {result.status === 'refused' && result.identity && <GitIdentity context={context} words={words} />}

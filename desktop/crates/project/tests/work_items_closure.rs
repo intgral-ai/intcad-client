@@ -358,6 +358,49 @@ fn panel_accept_delivery_binds_checks_to_review() {
 }
 
 #[test]
+fn panel_delivery_result_keeps_recorded_checks_and_refuses_unavailable_evidence() {
+    use intcad_project::work_items::{deliver::{accept_and_deliver_goal, latest_receipt_for_tip}, panel::delivery_evidence};
+    let project = Project::new("delivery-result-readback");
+    let measured = project.task(VOLUME, &project.base, &confirmed(VOLUME, volume(24_000.0)), human());
+    let manual = "surface-finish";
+    let manual_tip = project.task(manual, &measured, &confirmed(manual, kinds::Constraint::Manual), human());
+    let unchecked = "colour";
+    let pending_tip = project.task(unchecked, &manual_tip, &pending(unchecked, kinds::Constraint::Manual), human());
+    project.task(GOAL, &pending_tip, &goal(&[VOLUME, manual, unchecked], Some("refs/heads/main")), human());
+    let frozen = project.freeze(GOAL, "refs/heads/main");
+    let actor = Actor::human("alice").unwrap();
+    let delivered = accept_and_deliver_goal(&project.root, &actor, GOAL, &frozen.review, &project.base, &[manual.into()]).unwrap();
+    let read = |tip: &str| {
+        let receipt = latest_receipt_for_tip(&project.git, GOAL, "refs/heads/main", tip).unwrap().unwrap();
+        serde_json::to_value(delivery_evidence(&project.git, GOAL, &receipt)).unwrap()
+    };
+    let evidence = read(&delivered.commit);
+    assert_eq!(evidence["reviewer"], "alice");
+    let rows = evidence["rows"].as_array().unwrap();
+    assert!(rows.iter().any(|row| row["kind"] == "measured" && row["measured"] == 24_000.0));
+    assert!(rows.iter().any(|row| row["kind"] == "accepted"));
+    assert!(rows.iter().any(|row| row["kind"] == "unchecked"));
+
+    // Independently valid delivery receipts can still lack usable evidence.
+    let mut event = project.receipt(&delivered);
+    let acceptance = event.extra.remove("acceptance").unwrap();
+    let parents = project.git.text(&["show", "-s", "--format=%P", &delivered.commit]).unwrap();
+    let parents: Vec<_> = parents.split_whitespace().map(str::to_owned).collect();
+    let record = |event: &Event| {
+        let tree = project.git.tree_from(Some(&frozen.tree), &[
+            (delivered.receipt.clone(), Some(format::event_bytes(event).unwrap())),
+        ]).unwrap();
+        project.git.commit_object(&tree, &parents, &format!("Test delivered evidence\n\n{}", actor.trailers())).unwrap()
+    };
+    assert!(read(&record(&event)).is_null(), "older receipts have no verified evidence");
+    event.extra.insert("acceptance".into(), json!("unreadable"));
+    assert!(read(&record(&event)).is_null(), "malformed acceptance must not be used");
+    event.extra.insert("acceptance".into(), acceptance);
+    event.extra.get_mut("acceptance").unwrap()["candidate_tree"] = json!("stale-tree");
+    assert!(read(&record(&event)).is_null(), "evidence for another candidate must not be used");
+}
+
+#[test]
 fn panel_accept_delivery_refuses_a_warning_in_the_locked_task_ref_scan() {
     let project = Project::new("panel-accept-strict-refs");
     let (_, candidate) = build_passing(&project, "refs/heads/main", false);

@@ -3283,12 +3283,12 @@ fn page_message_access(kind: &str) -> Option<PageMessageAccess> {
         | "ticket_work_items_delegate_goal_check"
         | "ticket_work_items_read_retry" | "ticket_work_items_history_targets"
         | "ticket_work_items_history_read" | "ticket_work_items_history_close"
-        | "ticket_work_items_snapshot_open" | "ticket_work_items_snapshot_model" | "ticket_work_items_snapshot_close"
+        | "ticket_work_items_snapshot_open" | "ticket_work_items_snapshot_model" | "ticket_work_items_snapshot_close" | "ticket_work_items_snapshot_camera"
         | "ticket_work_items_result_open" | "ticket_work_items_result_model" | "ticket_work_items_result_close"
         | "ticket_work_items_compare_preview" | "ticket_work_items_compare_choose"
         | "ticket_work_items_compare_cancel" | "ticket_work_items_third_cancel"
         | "ticket_work_items_contribution_plan" | "ticket_work_items_contribution_open"
-        | "ticket_work_items_goal_review" | "ticket_work_items_goal_history" | "ticket_work_items_goal_close"
+        | "ticket_work_items_goal_review" | "ticket_work_items_goal_history" | "ticket_work_items_goal_close" | "ticket_work_items_goal_acceptance_camera"
         | "ticket_work_items_delivery_change_preview" | "ticket_work_items_delivery_change_close"
         | "ticket_work_items_record_inspect" => Some(PageMessageAccess::Read),
         "ticket_confirm" | "ticket_decline" | "ticket_start" | "ticket_work_myself"
@@ -3412,6 +3412,12 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
         return Ok(());
     }
     // Preview controls own detached data. They must not drive checkout or recovery polling.
+    if kind == "ticket_work_items_snapshot_camera" {
+        return snapshot::receive(app, ctx, action);
+    }
+    if kind == "ticket_work_items_goal_acceptance_camera" {
+        return goal::acceptance_camera(app, ctx, &action);
+    }
     if kind == "ticket_work_items_decision_close"
         || kind == "ticket_work_items_preview_open" || kind == "ticket_work_items_preview_close"
         || kind == "ticket_work_items_preview_orbit" || kind == "ticket_work_items_preview_pan"
@@ -4796,6 +4802,16 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsAcceptSent", "ui.work_items_accept_sent"),
         ("workItemsAcceptLaterRecorded", "ui.work_items_accept_later_recorded"),
         ("workItemsAcceptMenu", "ui.work_items_accept_menu"),
+        ("workItemsDeliveryViewModel", "ui.work_items_delivery_view_model"),
+        ("workItemsDeliveryUndoThis", "ui.work_items_delivery_undo_this"),
+        ("workItemsDeliveryEvidenceUnavailable", "ui.work_items_delivery_evidence_unavailable"),
+        ("workItemsDeliveryAccepted", "ui.work_items_delivery_accepted"),
+        ("workItemsDeliveryUnchecked", "ui.work_items_delivery_unchecked"),
+        ("workItemsDeliveryWaivedBy", "ui.work_items_delivery_waived_by"),
+        ("workItemsDeliveryWaiverUnavailable", "ui.work_items_delivery_waiver_unavailable"),
+        ("workItemsDeliveryContinue", "ui.work_items_delivery_continue"),
+        ("workItemsDeliveryReviewAgain", "ui.work_items_delivery_review_again"),
+        ("workItemsDeliveryPreviousVersion", "ui.work_items_delivery_previous_version"),
         ("workItemsGoalConfirm", "ui.work_items_goal_confirm"),
         ("workItemsGoalHistory", "ui.work_items_goal_history"),
         ("workItemsGoalHistoryHeading", "ui.work_items_goal_history_heading"),

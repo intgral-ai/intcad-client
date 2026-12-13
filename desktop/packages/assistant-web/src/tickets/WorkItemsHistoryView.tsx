@@ -2,26 +2,30 @@ import { ChevronLeft, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button } from '@/ds/components/Button';
 import { ask, post, ticketAnswer } from '../host';
-import type { TicketRequest, TicketsState, WorkItemDefinitionPin, WorkItemsHistoryReceipt, WorkItemsSnapshot } from '../host';
+import type { TicketRequest, TicketsState, WorkItemDefinitionPin, WorkItemsDelivered, WorkItemsHistoryReceipt, WorkItemsSnapshot } from '../host';
 import { DeliveryResult, WorkItemsDeliveryChangeView } from './WorkItemsDeliveryChangeView';
 import { snapshotRequestId, WorkItemsSnapshotView } from './WorkItemsSnapshotView';
 import { CheckoutNote } from './parts';
 import type { SnapshotAttempt } from './WorkItemsSnapshotView';
 
 type Words = TicketsState['strings'];
+export type DeliveryOpening = { delivery: WorkItemsDelivered; operation: 'snapshot' | 'undo' };
 type Picker = { status: 'starting'; request: TicketRequest | null } | { status: 'accepted' | 'unavailable' };
 type Scan = { status: 'starting'; request: TicketRequest; previous?: string }
   | { status: 'accepted'; generation: string }
   | { status: 'unavailable' };
 
 export function WorkItemsHistoryView({ view, item, busy, words, answers, page, reviewBusy, signedIn, nativeReply, nativeHold,
-  snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy, onClose, accessNotices }: {
+  snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy, onClose, accessNotices, opening, assistantAvailable, onContinue }: {
   view: WorkItemsSnapshot; item: string; busy: boolean; words: Words; answers: TicketsState['answered']; onClose: () => void;
   page: TicketsState['workItemsGoalPage']; reviewBusy: boolean; signedIn: boolean;
   nativeReply: TicketsState['workItemsDeliveryChange']; nativeHold: TicketsState['workItemsDeliveryHold'];
   snapshotReply: TicketsState['workItemsSnapshot']; snapshotRefusals: TicketsState['workItemsSnapshotRefusals'];
   snapshotRefusalOverflow: boolean; snapshotBusy: boolean;
   accessNotices?: React.ReactNode;
+  opening?: DeliveryOpening;
+  assistantAvailable?: boolean;
+  onContinue?: () => void;
 }) {
   const { context } = view;
   const heading = useRef<HTMLHeadingElement>(null);
@@ -42,10 +46,10 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, page, r
   const snapshotFocus = useRef<string | null>(null);
   const loadTargets = useCallback(() => {
     setPicker({ status: 'starting', request: ask({ type: 'ticket_work_items_history_targets', context, item }) });
-    setSelected(null);
+    setSelected(opening ? { reference: opening.delivery.target, tip: opening.delivery.tip } : null);
     setScan(null);
     setPinExpired(false);
-  }, [context, item]);
+  }, [context, item, opening]);
   useEffect(() => {
     heading.current?.focus();
     if (!started.current) {
@@ -119,16 +123,37 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, page, r
       returnFromReview.current = false;
     }
   }, [active, review]);
-  const start = () => {
+  const start = useCallback(() => {
     if (!pin || busy || reviewBusy || snapshotBusy || pinExpired || scan?.status === 'starting'
       || history?.status === 'pending' || history?.status === 'stale') return;
     setScan({ status: 'starting', previous: result?.generation,
       request: ask({ type: 'ticket_work_items_history_read', context, item, target: pin.reference, tip: pin.tip }) });
-  };
+  }, [pin, busy, reviewBusy, snapshotBusy, pinExpired, scan, history, result?.generation, context, item]);
   const pendingTargets = picker.status === 'starting' || targets?.status === 'pending';
   const pendingScan = scan?.status === 'starting' || history?.status === 'pending';
   const locked = busy || reviewBusy || snapshotBusy || pendingTargets || pendingScan;
   const hold = nativeHold && nativeHold.target === pin?.reference ? nativeHold : null;
+  const directReceipt = opening && history?.status === 'receipts'
+    ? history.receipts.find(receipt => receipt.commit === opening.delivery.commit && receipt.path === opening.delivery.path)
+    : null;
+  const opened = useRef(false);
+  useEffect(() => {
+    if (!opening || opened.current || locked || !pin || pinExpired) return;
+    if (!scan) {
+      start();
+      return;
+    }
+    if (!directReceipt || !page || history?.status !== 'receipts') return;
+    if (opening.operation === 'snapshot') {
+      const attempt = { kind: 'snapshot' as const, page, context, item, generation: history.generation,
+        commit: directReceipt.commit, receiptPath: directReceipt.path, request: snapshotRequestId() };
+      setSnapshot(attempt);
+      post({ type: 'ticket_work_items_snapshot_open', ...attempt });
+    } else if (signedIn && !hold && !directReceipt.undone) {
+      setReview({ operation: 'undo', receipt: directReceipt, page, generation: history.generation });
+    }
+    opened.current = true;
+  }, [opening, locked, pin, pinExpired, scan, start, directReceipt, page, history, context, item, signedIn, hold]);
   const pickerMessage = pendingTargets ? words.workItemsHistoryTargetsPending
     : picker.status === 'unavailable' || !targets || targets.status === 'idle' || targets.status === 'unavailable' ? words.workItemsHistoryTargetsUnavailable
     : targets.status === 'limited' ? words.workItemsHistoryTargetsLimited
@@ -141,24 +166,33 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, page, r
   return (
     <div className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background text-foreground">
       {accessNotices}
-      {!activeSnapshot && <header className="flex h-12 shrink-0 items-center border-b border-border px-3">
+      {!activeSnapshot && !(opening && active) && <header className="flex h-12 shrink-0 items-center border-b border-border px-3">
         <Button size="sm" variant="ghost" icon={<ChevronLeft />} onClick={onClose}>{words.workItemsHistoryClose}</Button>
       </header>}
-      {!activeSnapshot && <div className="px-4 pt-3"><CheckoutNote checkout={view.checkout} words={words} pending={view.checkoutPending} error={view.checkoutError} context={context} /></div>}
+      {!activeSnapshot && !opening && <div className="px-4 pt-3"><CheckoutNote checkout={view.checkout} words={words} pending={view.checkoutPending} error={view.checkoutError} context={context} /></div>}
       {activeSnapshot ? <WorkItemsSnapshotView key={activeSnapshot.request} attempt={activeSnapshot}
+        preferredDesign={opening ? opening.delivery.designName ?? null : undefined}
         busy={snapshotBusy} words={words} nativeReply={snapshotReply} refusals={snapshotRefusals}
         refusalOverflow={snapshotRefusalOverflow} onClose={() => {
           post({ type: 'ticket_work_items_snapshot_close', page: activeSnapshot.page, context, snapshot: activeSnapshot.request });
           setSnapshot(null);
+          if (opening) onClose();
         }} /> : active && pin ? <WorkItemsDeliveryChangeView context={context} page={active.page} item={item}
         target={pin.reference} tip={pin.tip} generation={active.generation} receipt={active.receipt} operation={active.operation}
+        assistantAvailable={assistantAvailable} onContinue={onContinue}
         openInWindow={view.checkout?.branch === pin.reference}
         busy={reviewBusy} words={words} nativeReply={nativeReply} onPinExpired={markPinExpired}
         snapshotReply={snapshotReply} snapshotRefusals={snapshotRefusals}
         snapshotRefusalOverflow={snapshotRefusalOverflow} snapshotBusy={snapshotBusy} onClose={() => {
           returnFromReview.current = true;
           setReview(null);
-        }} /> : <section className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4" aria-labelledby="work-item-history">
+          if (opening) onClose();
+        }} /> : opening ? <section className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4">
+          {hold && opening.operation === 'undo' ? <DeliveryResult words={words} context={context}
+            result={{ ...hold, status: 'uncertain' }} /> : <p role="status">
+            {locked || (pin && !scan) ? words.workItemsHistoryPending : words.workItemsDeliveryReviewAgain}
+          </p>}
+        </section> : <section className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4" aria-labelledby="work-item-history">
         <h1 id="work-item-history" ref={heading} tabIndex={-1} className="text-lg font-semibold focus-visible:outline-2 focus-visible:outline-border-focus">
           {words.workItemsHistoryOpen}
         </h1>

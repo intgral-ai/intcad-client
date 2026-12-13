@@ -3,6 +3,7 @@
 use std::{collections::BTreeSet, sync::mpsc, thread, time::Duration};
 
 use intcad_project::work_items::panel::{
+    DecisionOptionModel,
     DeliveryResultCompletion, DeliveryResultModelCompletion, DeliveryResultModelRequest, DeliveryResultRequest,
     DeliveryResultView, DeliverySnapshotCompletion, DeliverySnapshotError, DeliverySnapshotModelCompletion,
     DeliverySnapshotModelRequest, DeliverySnapshotRequest, DeliverySnapshotView,
@@ -10,7 +11,7 @@ use intcad_project::work_items::panel::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{SolveApp, goal};
+use super::{SolveApp, decision::{CameraInput, CameraMotion}, goal};
 
 const MAX_REQUESTS: usize = 512;
 const MAX_CAPACITY_REFUSALS: usize = 16;
@@ -89,6 +90,8 @@ enum Operation {
     Open { request: String, #[serde(flatten)] receipt: Receipt },
     #[serde(rename = "ticket_work_items_snapshot_model")]
     Model { request: String, snapshot: String, path: String },
+    #[serde(rename = "ticket_work_items_snapshot_camera")]
+    Camera { snapshot: String, model: String, motion: CameraInput },
     #[serde(rename = "ticket_work_items_snapshot_close")]
     Close { snapshot: String },
     #[serde(rename = "ticket_work_items_result_open")]
@@ -152,6 +155,13 @@ pub(super) struct ModelReply {
     pin: ModelPin,
     #[serde(flatten)]
     outcome: ModelOutcome,
+    #[serde(skip)]
+    preview: Option<SnapshotPreview>,
+}
+
+struct SnapshotPreview {
+    model: DecisionOptionModel,
+    camera: solidcraft_engine::render::Camera,
 }
 
 #[derive(Serialize)]
@@ -245,12 +255,18 @@ fn complete(state: &mut super::State, result: Completion) {
         Completion::SnapshotModel(result) => {
             let Some(model) = &mut reply.model else { return };
             model.outcome = match state.work_items.complete_delivery_snapshot_model(result) {
-                Ok(geometry) if matches!(&model.pin, ModelPin::Snapshot(pin) if *pin == geometry.request) => match geometry.picture() {
-                    Ok(picture) => ModelOutcome::Read(ModelRead::Ready { png: picture.png }),
-                    Err(error) => ModelOutcome::Read(ModelRead::RenderFailed {
-                        error: intcad_project::work_items::PageError::new(intcad_project::work_items::Situation::Unknown, error),
-                    }),
-                },
+                Ok(geometry) if matches!(&model.pin, ModelPin::Snapshot(pin) if *pin == geometry.request) => {
+                    let scene = DecisionOptionModel { camera: geometry.camera, scene: geometry.scene };
+                    match scene.picture(&scene.camera) {
+                        Ok(png) => {
+                            model.preview = Some(SnapshotPreview { camera: scene.camera, model: scene });
+                            ModelOutcome::Read(ModelRead::Ready { png })
+                        }
+                        Err(error) => ModelOutcome::Read(ModelRead::RenderFailed {
+                            error: intcad_project::work_items::PageError::new(intcad_project::work_items::Situation::Unknown, error),
+                        }),
+                    }
+                }
                 Ok(_) => ModelOutcome::Failed(DeliverySnapshotError::Stale),
                 Err(error) => ModelOutcome::Failed(error),
             };
@@ -324,6 +340,19 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, action: Value) ->
         || state.third_editor.is_some() || state.work_items_picture.is_some() || state.work_items.has_open_comparison();
     let snapshot = &mut state.work_items_snapshot;
     match operation {
+        Operation::Camera { snapshot: id, model: request, motion } => {
+            let Some(reply) = &mut snapshot.reply else { return Ok(()) };
+            if !matches!(&reply.inventory, Inventory::Snapshot(InventoryRead::Ready { view }) if view.request.id == id) {
+                return Ok(());
+            }
+            let Some(model) = reply.model.as_mut().filter(|model| model.request == request) else { return Ok(()) };
+            let Some(preview) = &mut model.preview else { return Ok(()) };
+            CameraMotion::from(motion).apply(&mut preview.camera, preview.model.camera);
+            if let Ok(png) = preview.model.picture(&preview.camera) {
+                model.outcome = ModelOutcome::Read(ModelRead::Ready { png });
+                ctx.request_repaint();
+            }
+        }
         Operation::Open { request, receipt } => {
             if !snapshot.admit(&page, &request, SNAPSHOT_KIND, None)? {
                 return Ok(());
@@ -368,7 +397,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, action: Value) ->
                     let pin = job.request().clone();
                     let unavailable = Completion::SnapshotModel(pin.clone().unavailable());
                     let reply = snapshot.reply.as_mut().expect("live delivery snapshot");
-                    reply.model = Some(ModelReply { request, pin: ModelPin::Snapshot(pin), outcome: ModelOutcome::Read(ModelRead::Pending) });
+                    reply.model = Some(ModelReply { request, pin: ModelPin::Snapshot(pin), outcome: ModelOutcome::Read(ModelRead::Pending), preview: None });
                     spawn(state, ctx, unavailable, || Completion::SnapshotModel(job.run()));
                 }
                 Err(error) => snapshot.refuse(page, request, SNAPSHOT_KIND, Some(id), RefusalReason::Native(error)),
@@ -412,7 +441,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, action: Value) ->
                     let pin = job.request().clone();
                     let unavailable = Completion::ResultModel(pin.clone().unavailable());
                     let reply = snapshot.reply.as_mut().expect("live delivery result");
-                    reply.model = Some(ModelReply { request, pin: ModelPin::Result(pin), outcome: ModelOutcome::Read(ModelRead::Pending) });
+                    reply.model = Some(ModelReply { request, pin: ModelPin::Result(pin), outcome: ModelOutcome::Read(ModelRead::Pending), preview: None });
                     spawn(state, ctx, unavailable, || Completion::ResultModel(job.run()));
                 }
                 Err(error) => snapshot.refuse(page, request, RESULT_KIND, Some(id), RefusalReason::Native(error)),

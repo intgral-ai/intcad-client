@@ -36,11 +36,52 @@ struct Preview {
     picture: Option<String>,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub(super) enum CameraInput {
+    Orbit { dx: f64, dy: f64 },
+    Pan { dx: f64, dy: f64 },
+    Zoom { dy: f64 },
+    Reset,
+}
+
 pub(super) enum CameraMotion {
     Orbit(f64, f64),
     Pan(f64, f64),
     Zoom(f64),
     Reset,
+}
+
+impl From<CameraInput> for CameraMotion {
+    fn from(input: CameraInput) -> Self {
+        match input {
+            CameraInput::Orbit { dx, dy } => Self::Orbit(dx, dy),
+            CameraInput::Pan { dx, dy } => Self::Pan(dx, dy),
+            CameraInput::Zoom { dy } => Self::Zoom(dy),
+            CameraInput::Reset => Self::Reset,
+        }
+    }
+}
+
+impl CameraMotion {
+    pub(super) fn apply(self, camera: &mut Camera, initial: Camera) {
+        match self {
+            Self::Orbit(dx, dy) => crate::viewport::orbit_snapshot_camera(camera, dx, dy),
+            Self::Pan(dx, dy) => camera.pan(dx.clamp(-120.0, 120.0), dy.clamp(-120.0, 120.0), 400.0),
+            Self::Zoom(dy) => {
+                camera.zoom_at((dy.clamp(-120.0, 120.0) * 0.0025).exp(), None);
+                camera.distance = camera.distance.clamp(initial.distance * 0.6, initial.distance * 3.0);
+            }
+            Self::Reset => *camera = initial,
+        }
+        // Keep the initial centre in view even after zooming.
+        let offset = camera.target - initial.target;
+        let distance = offset.len();
+        let limit = camera.half_height() * 0.5;
+        if distance > limit {
+            camera.target = initial.target + offset * (limit / distance);
+        }
+    }
 }
 
 impl Review {
@@ -145,26 +186,12 @@ impl Review {
         if option_view.checked.alternative.id != option { return Err(ResponseError::Changed); }
         let model = option_view.checked.evidence.as_ref().and_then(|evidence| evidence.model.as_ref()).ok_or(ResponseError::Unavailable)?;
         let previous = preview.camera;
-        match motion {
-            CameraMotion::Orbit(dx, dy) => crate::viewport::orbit_snapshot_camera(&mut preview.camera, dx, dy),
-            CameraMotion::Pan(dx, dy) => preview.camera.pan(dx.clamp(-120.0, 120.0), dy.clamp(-120.0, 120.0), 400.0),
-            CameraMotion::Zoom(dy) => {
-                preview.camera.zoom_at((dy.clamp(-120.0, 120.0) * 0.0025).exp(), None);
-                preview.camera.distance = preview.camera.distance.clamp(model.camera.distance * 0.6, model.camera.distance * 3.0);
-            }
-            CameraMotion::Reset => {
-                preview.camera = model.camera;
-                preview.picture = option_view.picture.clone();
-                return Ok(());
-            }
+        if matches!(motion, CameraMotion::Reset) {
+            preview.camera = model.camera;
+            preview.picture = option_view.picture.clone();
+            return Ok(());
         }
-        // Keep the model's original centre inside the middle of the preview, even after zooming.
-        let offset = preview.camera.target - model.camera.target;
-        let distance = offset.len();
-        let limit = preview.camera.half_height() * 0.5;
-        if distance > limit {
-            preview.camera.target = model.camera.target + offset * (limit / distance);
-        }
+        motion.apply(&mut preview.camera, model.camera);
         if preview.camera != previous && let Ok(picture) = model.picture(&preview.camera) {
             preview.picture = Some(picture);
         }

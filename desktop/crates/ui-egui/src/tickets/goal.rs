@@ -182,6 +182,10 @@ impl State {
         self.delivery_holds.get(&(self.checkout.as_ref()?.clone(), target.to_owned()))
     }
 
+    pub(super) fn holds_delivery(&self, target: &str) -> bool {
+        self.checkout.as_ref().is_some_and(|checkout| self.delivery_holds.contains_key(&(checkout.clone(), target.to_owned())))
+    }
+
     pub(super) fn clear_delivery_holds(&mut self, checkout: &RootKey) {
         self.delivery_holds.retain(|(held, _), _| held != checkout);
     }
@@ -1231,6 +1235,24 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
         _ => Outcome::Failed { error: PageError::refused(RefusalReason::ItemNoLongerListed, "this goal action is not available") },
     };
     state.work_items_goal.reply = Some(Reply { request, outcome });
+    Ok(())
+}
+
+pub(super) fn acceptance_camera(app: &mut SolveApp, ctx: &egui::Context, action: &Value) -> Result<(), String> {
+    observe(app);
+    if !visible(app) || closing(app, ctx) { return Ok(()); }
+    let state = &mut app.tickets.work_items_goal;
+    if state.page().as_deref() != action["page"].as_str() { return Ok(()); }
+    let Some(Reply { request, outcome: Outcome::AcceptanceReady { review } }) = &mut state.reply else { return Ok(()) };
+    if action["context"].as_str() != Some(&request.context) || action["review"].as_str() != Some(&review.id)
+        || action["request"].as_str() != Some(&request.request)
+    {
+        return Ok(());
+    }
+    let motion: super::decision::CameraInput = serde_json::from_value(action["motion"].clone())
+        .map_err(|_| "invalid acceptance camera action")?;
+    review.update_preview(|camera, initial| super::decision::CameraMotion::from(motion).apply(camera, initial));
+    ctx.request_repaint();
     Ok(())
 }
 

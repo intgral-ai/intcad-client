@@ -220,7 +220,13 @@ fn open_goal(app: &mut SolveApp, ctx: &egui::Context, owner: Owner, action: &Val
     let generation = action["generation"].as_u64().ok_or_else(unavailable)?;
     let goal = action["goal"].as_str().ok_or_else(unavailable)?.to_owned();
     let seen = action["seen"].as_str().ok_or_else(unavailable)?.to_owned();
-    work_items_inbox::handoff_pin(app, generation, &goal, &seen).map_err(|error| crate::i18n::tr_reading(error.message_key()).to_owned())?;
+    let after_undo = action["afterUndo"].as_bool() == Some(true);
+    work_items_inbox::handoff_pin(app, generation, &goal, &seen, after_undo)
+        .map_err(|error| crate::i18n::tr_reading(error.message_key()).to_owned())?;
+    if after_undo {
+        let prompt = crate::i18n::tr_reading("ui.work_items_delivery_continue_prompt").to_owned();
+        return crate::agent_chat::send_with(app, ctx, prompt, Some(Default::default())).map_err(|error| error.words());
+    }
     if app.work_items_session.session_active() {
         handoff_notice(app, &owner, "ui.work_items_handoff_conversation");
         return Err(crate::i18n::tr_reading("ui.work_items_handoff_conversation").into());

@@ -136,6 +136,18 @@ pub struct RecordedOutcome {
     pub actor: Option<String>,
     pub at: Option<String>,
     pub destination: Option<String>,
+    pub delivery: Option<DeliveredVersion>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeliveredVersion {
+    commit: String,
+    path: String,
+    target: String,
+    tip: String,
+    design_name: Option<String>,
+    evidence: Option<panel::DeliveryEvidence>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -333,6 +345,13 @@ pub(super) fn page(app: &mut SolveApp) -> InboxSnapshot {
     let mut snapshot = state.snapshot.clone();
     snapshot.human_controls_ready = state.scope.as_ref().is_some_and(|scope| scope.live.copy().is_some());
     snapshot.words = request_words();
+    for goal in &mut snapshot.goals {
+        if goal.outcome.as_ref().and_then(|outcome| outcome.delivery.as_ref())
+            .is_some_and(|delivery| app.tickets.work_items_goal.holds_delivery(&delivery.target))
+        {
+            suppress_goal_success(goal);
+        }
+    }
     if state.reading.is_some() || state.writing.is_some() {
         snapshot.refreshing = true;
         snapshot.loaded = false;
@@ -847,9 +866,9 @@ fn recorded_outcome(
 ) -> Result<Option<RecordedOutcome>, CheckError> {
     let mut records: Vec<_> = panel::inbox_goal_outcomes(git, goal, tip)?.into_iter().rev().take(1)
         .map(|(commit, actor, returned)| if returned {
-            (commit, OutcomeKind::Returned, Some(actor), current.map(|destination| destination.name.clone()))
+            (commit, OutcomeKind::Returned, Some(actor), current.map(|destination| destination.name.clone()), None)
         } else {
-            (commit, OutcomeKind::Closed, Some(actor), None)
+            (commit, OutcomeKind::Closed, Some(actor), None, None)
         }).collect();
     for target in targets.iter().filter(|target| histories.get(&target.tip).is_some_and(|items| items.contains(goal))) {
         let receipt = deliver::latest_receipt_for_tip(git, goal, &target.reference, &target.tip).map_err(|error| match error {
@@ -857,31 +876,49 @@ fn recorded_outcome(
             _ => CheckError::Format(error.to_string()),
         })?;
         if let Some(receipt) = receipt {
-            if let Some(commit) = receipt.undo_change {
-                let message = git.text(&["log", "-1", "--format=%B", &commit])?;
+            let change = receipt.undo_change.as_ref().unwrap_or(&receipt.commit).clone();
+            if receipt.undone {
+                let message = git.text(&["log", "-1", "--format=%B", &change])?;
                 let actor = intcad_project::work_items::actor::read_recorded_actor(&message)
                     .map_err(|error| CheckError::Format(error.into()))?.map(|actor| actor.account);
-                let kind = if receipt.undone { OutcomeKind::Undone } else { OutcomeKind::Delivered };
-                records.push((commit, kind, actor, Some(target.name.clone())));
+                records.push((change, OutcomeKind::Undone, actor, Some(target.name.clone()), Some((target, receipt))));
             } else {
-                records.push((receipt.commit, OutcomeKind::Delivered, Some(receipt.event.actor), Some(target.name.clone())));
+                records.push((change, OutcomeKind::Delivered, Some(receipt.event.actor.clone()),
+                    Some(target.name.clone()), Some((target, receipt))));
             }
         }
     }
     // Each destination supplies its latest verified first-parent event. Between
     // destinations, prefer the current one only when the recorded seconds tie.
     let mut latest = None;
-    for (commit, kind, actor, destination) in records {
+    for (commit, kind, actor, destination, receipt) in records {
         let timestamp = git.text(&["log", "-1", "--format=%ct %cI", &commit])?;
         let (epoch, at) = timestamp.split_once(' ').ok_or_else(|| CheckError::Format("invalid record time".into()))?;
         let epoch: i64 = epoch.parse().map_err(|_| CheckError::Format("invalid record time".into()))?;
         let is_current = current.is_some_and(|target| destination.as_deref() == Some(target.name.as_str()));
         let order = (epoch, is_current);
-        if latest.as_ref().is_none_or(|(previous, _)| order >= *previous) {
-            latest = Some((order, RecordedOutcome { kind, actor, at: Some(at.into()), destination }));
+        if latest.as_ref().is_none_or(|(previous, _, _)| order >= *previous) {
+            let at = if let Some((_, receipt)) = &receipt
+                && kind == OutcomeKind::Delivered && receipt.commit != commit
+            {
+                git.text(&["log", "-1", "--format=%cI", &receipt.commit]).ok()
+            } else {
+                Some(at.into())
+            };
+            latest = Some((order, RecordedOutcome { kind, actor, at, destination, delivery: None }, receipt));
         }
     }
-    Ok(latest.map(|(_, outcome)| outcome))
+    Ok(latest.map(|(_, mut outcome, receipt)| {
+        if let Some((target, receipt)) = receipt {
+            let design_name = git.blob(&receipt.commit, &Item::path(goal)).ok().flatten()
+                .and_then(|bytes| kinds::goal(&bytes).ok()).and_then(|spec| spec.design_path)
+                .and_then(|path| std::path::Path::new(&path).file_stem()?.to_str().map(str::to_owned));
+            let evidence = panel::delivery_evidence(git, goal, &receipt);
+            outcome.delivery = Some(DeliveredVersion { commit: receipt.commit, path: receipt.path,
+                target: target.reference.clone(), tip: target.tip.clone(), design_name, evidence });
+        }
+        outcome
+    }))
 }
 
 /// Accept a response from a trusted native panel. Success means the response was
@@ -1125,14 +1162,24 @@ pub(super) fn set_missing_destination(app: &mut SolveApp, action: &serde_json::V
     })
 }
 
-pub(super) fn handoff_pin(app: &mut SolveApp, generation: u64, item: &str, seen: &str) -> Result<(), ResponseError> {
+pub(super) fn handoff_pin(app: &mut SolveApp, generation: u64, item: &str, seen: &str, after_undo: bool) -> Result<(), ResponseError> {
     observe(app);
-    let snapshot = &app.tickets.work_items_inbox.snapshot;
+    let state = &app.tickets.work_items_inbox;
+    let snapshot = &state.snapshot;
     if snapshot.read_only { return Err(ResponseError::SignIn) }
-    if snapshot.generation != generation || !snapshot.goals.iter().any(|goal| {
+    if snapshot.generation != generation { return Err(ResponseError::Changed) }
+    let goal = snapshot.goals.iter().find(|goal| {
         goal.goal == item && goal.seen == seen && !goal.legacy && !goal.read_only && goal.design_path.is_some()
-    }) {
-        return Err(ResponseError::Changed);
+    }).ok_or(ResponseError::Changed)?;
+    if after_undo {
+        if !snapshot.loaded || state.reading.is_some() || state.writing.is_some() || goal.incomplete
+            || goal.session.is_none() || !goal.assistant_available
+        {
+            return Err(ResponseError::Unavailable);
+        }
+        let delivery = goal.outcome.as_ref().filter(|outcome| outcome.kind == OutcomeKind::Undone)
+            .and_then(|outcome| outcome.delivery.as_ref()).ok_or(ResponseError::Changed)?;
+        if app.tickets.work_items_goal.holds_delivery(&delivery.target) { return Err(ResponseError::Unavailable); }
     }
     Ok(())
 }

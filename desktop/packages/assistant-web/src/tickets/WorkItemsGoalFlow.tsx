@@ -49,7 +49,8 @@ function describeGoal(goal: Goal, request: Request | undefined, words: Words): N
   const stopped = goal.designPath
     ? { kind: 'openAssistant', group: 'active', action: words.workItemsHandoffOpen } as const
     : { kind: 'progress', group: 'active', action: words.workItemsGoalProgress } as const;
-  if (outcome === 'undone') return { ...stopped, state: words.workItemsGoalUndone, step: 3 };
+  if (outcome === 'undone') return { ...stopped,
+    state: goal.session && goal.assistantAvailable ? words.workItemsGoalUndone : words.workItemsGoalStopped, step: 3 };
   if (outcome === 'returned') return { ...stopped,
     state: goal.session && goal.assistantAvailable ? words.workItemsAcceptFeedbackRecorded : words.workItemsAcceptStopped, step: 3 };
   if (outcome === 'closed' || (!goal.session && goal.tasks.length > 0 && integrated
@@ -149,6 +150,7 @@ export function WorkItemsGoalFlow({ goal, request, words, language, nextAction }
   };
   const number = new Intl.NumberFormat(language === 'zh' ? 'zh' : 'en', { maximumFractionDigits: 2 });
   const outcome = goal.unknown ? null : goal.outcome;
+  const evidence = outcome?.delivery?.evidence;
   const fact = outcome ? {
     closed: words.workItemsGoalRecordedClosure, delivered: words.workItemsGoalDelivered, undone: words.workItemsGoalUndone,
     returned: words.workItemsAcceptFeedbackRecorded,
@@ -184,7 +186,23 @@ export function WorkItemsGoalFlow({ goal, request, words, language, nextAction }
         </li>)}</ul></div> },
     { id: 'delivery', title: words.workItemsGoalDeliveryStep, later: words.workItemsGoalDeliveryLater, content:
       <>{fact && <p>{[outcome?.actor, at, fact].filter(Boolean).join(' · ')}</p>}
-        {!goal.target && next.kind !== 'setTarget' && next.kind !== 'noTarget' && <p>{words.workItemsGoalNoDestination}</p>}</> },
+        {(outcome?.kind === 'delivered' || outcome?.kind === 'undone') && <>
+          {outcome.delivery?.designName && <p><bdi>{outcome.delivery.designName}</bdi></p>}
+          {evidence ? <ul className="space-y-1">
+            {evidence.rows.map((row, index) => <li key={index} className="break-words">
+              <bdi>{row.title}</bdi> · {row.kind === 'measured' ? words.workItemsGoalCheckPass
+                : row.kind === 'accepted' ? fill(words.workItemsDeliveryAccepted, { person: evidence.reviewer })
+                : row.kind === 'unchecked' ? words.workItemsDeliveryUnchecked
+                : row.kind === 'waived' ? (row.actor && row.reason
+                  ? fill(words.workItemsDeliveryWaivedBy, { person: row.actor }) : words.workItemsDeliveryWaiverUnavailable)
+                : words.workItemsDeliveryEvidenceUnavailable}
+              {row.measured != null && ` · ${number.format(row.measured)} mm³`}
+              {row.extents?.length ? ` · ${row.extents.map(value => number.format(value)).join(' × ')} mm` : null}
+              {row.reason && <p className="whitespace-pre-wrap">{row.reason}</p>}
+            </li>)}
+          </ul> : <p>{words.workItemsDeliveryEvidenceUnavailable}</p>}
+        </>}
+        {!fact && !goal.target && next.kind !== 'setTarget' && next.kind !== 'noTarget' && <p>{words.workItemsGoalNoDestination}</p>}</> },
   ];
   return <section data-goal-flow className="space-y-2">
     <p className="break-words text-sm" role="status">{next.state}</p>

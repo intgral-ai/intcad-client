@@ -1,12 +1,12 @@
 //! Native Tickets goal review and explicit human closure. Git records are not credentials.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
@@ -37,6 +37,8 @@ pub struct AcceptanceReview {
     pub destination_tip: String,
     pub can_accept: bool,
     pub picture: Option<String>,
+    #[serde(skip)]
+    preview: Option<(super::panel_history_snapshot::DecisionOptionModel, solidcraft_engine::render::Camera)>,
     pub rows: Vec<AcceptanceRow>,
     #[serde(skip)]
     frozen: super::integrate::FrozenReview,
@@ -129,22 +131,33 @@ impl AcceptanceReview {
                 units: check.as_ref().map(|check| check.inputs.units.clone()),
             });
         }
-        let picture = spec.design_path.as_deref().and_then(|path| {
-            super::panel_history_snapshot::candidate_model(&git, &frozen.commit, path)
-                .and_then(|model| model.picture(&model.camera).ok())
+        let preview = spec.design_path.as_deref().and_then(|path| {
+            let model = super::panel_history_snapshot::candidate_model(&git, &frozen.commit, path)?;
+            let camera = model.camera;
+            Some((model, camera))
         });
+        let picture = preview.as_ref().and_then(|(model, camera)| model.picture(camera).ok());
         let design_name = spec.design_path.as_deref().and_then(|path| Path::new(path).file_stem())
             .and_then(|name| name.to_str()).map(str::to_owned);
         let main = git.main_worktree_ref().map_err(|error| check_error(error.into()))?;
         let destination = DeliveryDestination::read(&git, target, &frozen.target, main.as_deref());
         Ok(Self { id: candidate.review, item: item.into(), tip: tip.into(), title: definition.title,
             design_name, destination, destination_tip: frozen.target.clone(),
-            can_accept: report.ready_for_human_acceptance(), picture, rows, frozen, actor })
+            can_accept: report.ready_for_human_acceptance(), picture, preview, rows, frozen, actor })
     }
 
     pub fn target_ref(&self) -> &str { &self.frozen.target_ref }
 
     pub fn actor(&self) -> &Actor { &self.actor }
+
+    pub fn update_preview(&mut self, update: impl FnOnce(&mut solidcraft_engine::render::Camera, solidcraft_engine::render::Camera)) {
+        if let Some((model, camera)) = &mut self.preview {
+            update(camera, model.camera);
+            if let Ok(picture) = model.picture(camera) {
+                self.picture = Some(picture);
+            }
+        }
+    }
 
     pub fn publish(
         &self, root: &Path, checked: &[String], admit: impl FnOnce() -> Result<(), action::ActionError>,
@@ -213,6 +226,143 @@ impl AcceptanceReview {
         }
     }
 }
+/// Historical check records included in the verified delivery receipt.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct DeliveryEvidence {
+    reviewer: String,
+    rows: Vec<DeliveryEvidenceRow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+struct DeliveryEvidenceRow {
+    title: String,
+    #[serde(flatten)]
+    verdict: DeliveryEvidenceVerdict,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum DeliveryEvidenceVerdict {
+    Measured { measured: Option<f64>, extents: Option<[f64; 3]> },
+    Waived { actor: Option<String>, reason: Option<String>, measured: Option<f64>, extents: Option<[f64; 3]> },
+    Accepted,
+    Unchecked,
+    Unavailable,
+}
+
+#[derive(Deserialize)]
+struct RecordedAcceptance {
+    reviewer: String,
+    actor_provenance: String,
+    review: String,
+    candidate_tree: String,
+    checked: Vec<String>,
+    verdicts: Vec<RecordedAcceptanceRow>,
+}
+
+#[derive(Deserialize)]
+struct RecordedAcceptanceRow {
+    id: String,
+    verdict: String,
+    decision: Option<String>,
+    check: Option<Check>,
+}
+
+/// Read the acceptance evidence from a verified receipt at its immutable version.
+pub fn delivery_evidence(git: &Git, item: &str, receipt: &super::deliver::Receipt) -> Option<DeliveryEvidence> {
+    let acceptance: RecordedAcceptance = serde_json::from_value(receipt.event.extra.get("acceptance")?.clone()).ok()?;
+    let git = &git.evidence_reads();
+    let commit = receipt.commit.as_str();
+    let recorded_actor = super::actor::read_recorded_actor(&git.text(&["log", "-1", "--format=%B", commit]).ok()?).ok()??;
+    if recorded_actor.is_agent() || recorded_actor.label() != acceptance.reviewer || acceptance.reviewer != receipt.event.actor
+        || acceptance.actor_provenance != recorded_actor.provenance() || format::safe_id(&acceptance.review).is_err()
+        || receipt.event.extra.get("candidate").and_then(Value::as_str) != Some(acceptance.candidate_tree.as_str())
+    {
+        return None;
+    }
+    let (goal, _) = check::read_definition_at(git, commit, item).ok()?;
+    let requirements: BTreeSet<_> = goal.links.iter().filter(|link| link.rel == "requires").map(|link| link.id.as_str()).collect();
+    let ids: BTreeSet<_> = acceptance.verdicts.iter().map(|row| row.id.as_str()).collect();
+    let checked: BTreeSet<_> = acceptance.checked.iter().map(String::as_str).collect();
+    let human_rows = acceptance.verdicts.iter().filter(|row| row.verdict == "human_checked")
+        .map(|row| row.id.as_str()).collect::<BTreeSet<_>>();
+    if requirements != ids || ids.len() != acceptance.verdicts.len() || checked.len() != acceptance.checked.len() || checked != human_rows {
+        return None;
+    }
+    let rows = acceptance.verdicts.iter().map(|row| {
+        let (definition, bytes) = check::read_definition_at(git, commit, &row.id).ok()?;
+        let spec = kinds::requirement(&bytes).ok()?;
+        let verdict = recorded_delivery_verdict(git, commit, &acceptance.candidate_tree, row, &spec)
+            .unwrap_or(DeliveryEvidenceVerdict::Unavailable);
+        Some(DeliveryEvidenceRow { title: definition.title, verdict })
+    }).collect::<Option<Vec<_>>>()?;
+    Some(DeliveryEvidence { reviewer: acceptance.reviewer, rows })
+}
+
+fn recorded_delivery_verdict(
+    git: &Git, commit: &str, tree: &str, row: &RecordedAcceptanceRow, spec: &kinds::RequirementSpec,
+) -> Option<DeliveryEvidenceVerdict> {
+    let check = row.check.as_ref();
+    if let Some(check) = check {
+        let (paths, method, units) = match &spec.constraint {
+            kinds::Constraint::Manual => (Vec::new(), check::MANUAL_METHOD, ""),
+            kinds::Constraint::VolumeLimit { path, .. } => (vec![path.clone()], check::VOLUME_METHOD, "mm3"),
+            kinds::Constraint::Envelope { path, .. } => (vec![path.clone()], check::ENVELOPE_METHOD, "mm"),
+        };
+        let (path_pins, requirement_pins) = check::pin_inputs_at(git, commit, &paths, std::slice::from_ref(&row.id)).ok()?;
+        if check.inputs.paths != path_pins || check.inputs.requirements != requirement_pins
+            || check.inputs.selection != "whole_design" || check.inputs.version.is_empty()
+            || check.inputs.method != method || check.inputs.units != units
+        {
+            return None;
+        }
+        let shape_matches = match (check.result, &spec.constraint, check.measured, check.extents_mm) {
+            (CheckResult::Manual, kinds::Constraint::Manual, None, None) => true,
+            (CheckResult::NotChecked, kinds::Constraint::VolumeLimit { .. } | kinds::Constraint::Envelope { .. }, None, None) => true,
+            (result @ (CheckResult::Pass | CheckResult::Miss), kinds::Constraint::VolumeLimit { max_mm3, .. }, Some(value), None) =>
+                value.is_finite() && value >= 0.0 && (value <= *max_mm3) == (result == CheckResult::Pass),
+            (result @ (CheckResult::Pass | CheckResult::Miss), kinds::Constraint::Envelope { max_mm, .. }, None, Some(values)) =>
+                values.iter().all(|value| value.is_finite() && *value >= 0.0)
+                    && values.iter().zip(max_mm).all(|(value, limit)| *value <= *limit + 1e-6) == (result == CheckResult::Pass),
+            _ => false,
+        };
+        if !shape_matches { return None; }
+    }
+    let measured = check.and_then(|check| check.measured);
+    let extents = check.and_then(|check| check.extents_mm);
+    match (row.verdict.as_str(), &row.decision, check.map(|check| check.result), spec.state) {
+        ("pass", None, Some(CheckResult::Pass), kinds::RequirementState::Confirmed) =>
+            Some(DeliveryEvidenceVerdict::Measured { measured, extents }),
+        ("human_checked", None, Some(CheckResult::Manual), kinds::RequirementState::Confirmed) =>
+            Some(DeliveryEvidenceVerdict::Accepted),
+        ("pending", None, None, kinds::RequirementState::Pending) =>
+            Some(DeliveryEvidenceVerdict::Unchecked),
+        ("waived", Some(decision), None | Some(CheckResult::Miss | CheckResult::NotChecked), kinds::RequirementState::Confirmed) => {
+            format::safe_id(decision).ok()?;
+            let (actor, reason) = recorded_delivery_waiver(git, commit, tree, &row.id, decision)
+                .map_or((None, None), |choice| (Some(choice.by), Some(choice.reason)));
+            Some(DeliveryEvidenceVerdict::Waived { actor, reason, measured, extents })
+        }
+        _ => None,
+    }
+}
+
+fn recorded_delivery_waiver(
+    git: &Git, commit: &str, tree: &str, requirement: &str, decision: &str,
+) -> Option<kinds::Choice> {
+    let (definition, bytes) = check::read_definition_at(git, commit, decision).ok()?;
+    if !definition.links.iter().any(|link| link.rel == "resolves" && link.id == requirement) { return None; }
+    let choice = kinds::decision(&bytes).ok()?.choice?;
+    let waiver = choice.waiver.as_ref()?;
+    if waiver.candidate_tree != tree || !waiver.requirements.iter().any(|id| id == requirement)
+        || choice.by.trim().is_empty() || choice.reason.trim().is_empty()
+        || !gate::choice_is_person_made(git, commit, &Item::path(decision), decision, &choice, gate::MAX_HISTORY, true).ok()?
+    {
+        return None;
+    }
+    Some(choice)
+}
+
 const UNVERIFIED: &str = "reported_unverified";
 
 /// Display-only review. The confirmation authority remains in the native panel.

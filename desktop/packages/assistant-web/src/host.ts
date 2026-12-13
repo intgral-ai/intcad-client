@@ -521,6 +521,9 @@ export type TicketStringKey =
   | 'workItemsAcceptRedirected' | 'workItemsAcceptUpdate' | 'workItemsAcceptBlocked' | 'workItemsAcceptReason'
   | 'workItemsAcceptReturn' | 'workItemsAcceptStopped' | 'workItemsAcceptSent' | 'workItemsAcceptLaterRecorded' | 'workItemsAcceptMenu'
   | 'workItemsAcceptDestinationAmbiguous' | 'workItemsAcceptFeedbackRecorded'
+  | 'workItemsDeliveryViewModel' | 'workItemsDeliveryUndoThis' | 'workItemsDeliveryEvidenceUnavailable'
+  | 'workItemsDeliveryAccepted' | 'workItemsDeliveryUnchecked' | 'workItemsDeliveryWaivedBy' | 'workItemsDeliveryWaiverUnavailable'
+  | 'workItemsDeliveryContinue' | 'workItemsDeliveryReviewAgain' | 'workItemsDeliveryPreviousVersion'
   | 'workItemsGoalUndone' | 'workItemsGoalProblem' | 'workItemsGoalReviewReady' | 'workItemsGoalReadyToClose'
   | 'workItemsGoalFetched' | 'workItemsGoalDestinationMissing' | 'workItemsGoalChooseDestination' | 'workItemsGoalDestinationUnverified'
   | 'workItemsGoalNoAvailableDestination' | 'workItemsInboxIncomplete'
@@ -754,6 +757,14 @@ export type WorkItemsDestination = {
   main?: boolean; designName?: string | null; updatedAt?: string | null; updatedBy?: string | null;
 };
 
+export type WorkItemsDelivered = {
+  commit: string; path: string; target: string; tip: string; designName?: string | null;
+  evidence?: { reviewer: string; rows: {
+    title: string; kind: 'measured' | 'waived' | 'accepted' | 'unchecked' | 'unavailable';
+    measured?: number | null; extents?: number[] | null; actor?: string | null; reason?: string | null;
+  }[] } | null;
+};
+
 export interface WorkItemsGoalProgress {
   goal: string;
   seen?: string;
@@ -781,7 +792,8 @@ export interface WorkItemsGoalProgress {
   tasks: { item: string; title: string; integrated: boolean }[];
   target?: { name: string; tip?: string; destination?: WorkItemsDestination } | null;
   targetChoices?: { name: string; main?: boolean; destination?: WorkItemsDestination }[];
-  outcome?: { kind: 'closed' | 'delivered' | 'undone' | 'returned'; actor?: string | null; at?: string | null; destination?: string | null } | null;
+  outcome?: { kind: 'closed' | 'delivered' | 'undone' | 'returned'; actor?: string | null; at?: string | null;
+    destination?: string | null; delivery?: WorkItemsDelivered | null } | null;
 }
 
 interface WorkItemLocation { reference: string; tip: string; error: WorkItemsError | null }
@@ -825,12 +837,15 @@ export type WorkItemsGoalReply = WorkItemsGoalRequest & {
       | ({ status: 'uncertain' } & WorkItemsGoalUncertain)
       | { status: 'refused'; error: WorkItemsError; identity: boolean } | { status: 'stale' } }
 );
+export type WorkItemsCameraMotion = { mode: 'orbit' | 'pan' | 'zoom' | 'reset'; dx: number; dy: number };
+
 type WorkItemsGoalAction = WorkItemsGoalRequest & { page: string } & (
   | { type: 'ticket_work_items_goal_review' | 'ticket_work_items_goal_history' | 'ticket_work_items_goal_close'
       | 'ticket_work_items_goal_accept_review' }
   | { type: 'ticket_work_items_goal_confirm'; tree: string; review: string }
   | { type: 'ticket_work_items_accept_deliver' | 'ticket_work_items_accept_later'; review: string; checked: string[] }
   | { type: 'ticket_work_items_accept_decline'; review: string; reason: string }
+  | { type: 'ticket_work_items_goal_acceptance_camera'; review: string; motion: WorkItemsCameraMotion }
 );
 
 export type WorkItemsDeliveryChange =
@@ -930,6 +945,7 @@ type DeliveredSnapshotAction = { page: string; context: string } & (
   | ({ type: 'ticket_work_items_snapshot_open'; request: string } & Omit<DeliveredSnapshotPin, 'id' | 'context'>)
   | { type: 'ticket_work_items_snapshot_model'; request: string; snapshot: string; path: string }
   | { type: 'ticket_work_items_snapshot_close'; snapshot: string }
+  | { type: 'ticket_work_items_snapshot_camera'; snapshot: string; model: string; motion: WorkItemsCameraMotion }
 );
 type DeliveredResultAction = { page: string; context: string } & (
   | { type: 'ticket_work_items_result_open'; request: string; generation: string; commit: string }
@@ -1132,7 +1148,7 @@ type WorkItemsPanelRecord = (
   | { type: 'ticket_work_items_delegate_goal'; draft: { description: string; design: string; requirements: string[]; extract: boolean } }
   | { type: 'ticket_work_items_requirement_write'; draft: WorkItemsRequirementChange }
 ) & { request: string; context: string };
-type WorkItemsOpenAssistant = { type: 'ticket_work_items_resume_goal'; context: string; generation: number; goal: string; seen: string };
+type WorkItemsOpenAssistant = { type: 'ticket_work_items_resume_goal'; context: string; generation: number; goal: string; seen: string; afterUndo?: true };
 type WorkItemsRequestAction = (
   | { type: 'ticket_work_items_request_open' }
   | { type: 'ticket_work_items_request_respond'; response: WorkItemsHumanAnswer }

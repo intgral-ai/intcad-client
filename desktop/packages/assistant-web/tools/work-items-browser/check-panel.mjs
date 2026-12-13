@@ -308,7 +308,7 @@ await fixture(async function acceptAndDeliverOnce(page, push, language, strings)
   assert.equal(await page.evaluate(() => window.messages.filter(message => message.type === 'ticket_work_items_accept_deliver').length), 1);
 });
 
-await fixture(async function deliveryWhyAndUndo(page, push, language) {
+await fixture(async function deliveryWhyAndUndo(page, push, language, words) {
   const zh = language === 'zh';
   const goal = { goal: 'delivered-goal', title: 'Ship the bracket', target: { name: 'main' }, requirements: [], tasks: [],
     outcome: { kind: 'delivered', actor: 'Alice', at: '2026-12-13T00:00:00Z', delivery: {
@@ -331,6 +331,44 @@ await fixture(async function deliveryWhyAndUndo(page, push, language) {
   assert.doesNotMatch(await delivery.innerText(), /private-|refs\/heads/);
   assert.equal(await delivery.getByRole('button', { name: zh ? '查看交付的模型' : 'View delivered model' }).count(), 1);
   assert.equal(await delivery.getByRole('button', { name: zh ? '撤销这次交付' : 'Undo this delivery' }).count(), 1);
+  const pinned = goal.outcome.delivery;
+  await delivery.getByRole('button', { name: words.workItemsDeliveryUndoThis }).click();
+  const message = async type => {
+    await page.waitForFunction(type => window.messages.some(message => message.type === type), type);
+    return page.evaluate(type => window.messages.find(message => message.type === type), type);
+  };
+  const targets = await message('ticket_work_items_history_targets');
+  const listed = { ...workItems, detail: { ...workItems.detail,
+    historyTargets: { status: 'ready', branches: [{ reference: pinned.target, tip: pinned.tip }] } } };
+  await push({ ...input, workItems: listed, answered: [{ ask: targets.ask, n: 1, ok: true }] });
+  const read = await message('ticket_work_items_history_read');
+  assert.equal(read.target, pinned.target);
+  assert.equal(read.tip, pinned.tip);
+  const history = { ...read, status: 'receipts', generation: 'native-history', receipts: [
+    { commit: 'another-delivery', path: 'private/another' },
+    { commit: pinned.commit, path: pinned.path, target: 'private-parent', actor: 'Alice', present: true, undone: false },
+  ] };
+  const ready = { ...input, workItems: { ...listed, history }, answered: [{ ask: read.ask, n: 2, ok: true }] };
+  await push(ready);
+  const undo = await message('ticket_work_items_delivery_change_preview');
+  assert.equal(undo.generation, history.generation);
+  assert.equal(undo.commit, pinned.commit);
+  assert.equal(undo.receiptPath, pinned.path);
+  const key = { page: undo.page, context: undo.context, item: undo.item, tip: undo.tip };
+  await push({ ...ready, workItemsDeliveryChange: { ...key, operation: 'delivery_preview', request: undo.request,
+    status: 'delivery_ready', review: { ...key, id: 'native-review', generation: history.generation, operation: 'undo',
+      target: pinned.target, commit: pinned.commit, receiptPath: pinned.path, parents: [{ number: 1, commit: 'private-parent' }], paths: [] } } });
+  const dialog = page.locator('[data-work-items-review]');
+  assert.doesNotMatch(await dialog.innerText(), /private-|refs\/heads/);
+  await dialog.getByRole('checkbox').check();
+  await dialog.getByRole('button', { name: words.workItemsChangeConfirmUndo }).click();
+  const confirm = await message('ticket_work_items_delivery_change_confirm');
+  await push({ ...ready, workItemsDeliveryChange: { ...key, operation: 'delivery_confirm', request: confirm.request,
+    status: 'delivery_result', result: { status: 'recorded', target: pinned.target, commit: 'private-undo' } } });
+  assert.match(await dialog.innerText(), zh ? /已撤销交付/ : /Delivery undone/);
+  assert.match(await dialog.innerText(), zh ? /已停止|已停下/ : /Stopped/);
+  assert.equal(await dialog.getByRole('button', { name: words.workItemsDeliveryContinue }).count(), 0);
+  await dialog.getByRole('button', { name: words.workItemsChangeClose }).click();
   await push({ ...input, workItemsCanComment: false });
   assert.match(await delivery.innerText(), /42 mm³/);
   assert.equal(await delivery.getByRole('button', { name: zh ? '撤销这次交付' : 'Undo this delivery' }).count(), 0);

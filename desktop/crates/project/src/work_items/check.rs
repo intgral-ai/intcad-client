@@ -75,7 +75,7 @@ pub struct Check {
     pub result: CheckResult,
 }
 
-const VOLUME_METHOD: &str = "intcad.engine.single_box_volume";
+pub(super) const VOLUME_METHOD: &str = "intcad.engine.single_box_volume";
 const VOLUME_ENGINE: &str = "bf8988db47105666e33d29a5fad32d4d95d857db";
 /// The outer-envelope check method: one self-contained box's axis-aligned bounding box.
 pub const ENVELOPE_METHOD: &str = "intcad.engine.single_box_envelope";
@@ -238,7 +238,7 @@ fn pin_inputs_after_resolve(
     pin_inputs_at(&git, &tip, paths, requirements)
 }
 
-fn pin_inputs_at(
+pub(super) fn pin_inputs_at(
     git: &Git, tip: &str, paths: &[String], requirements: &[String],
 ) -> Result<(Vec<Pin>, Vec<RequirementPin>), CheckError> {
     let regular_blob = |path: &str| -> Result<String, CheckError> {

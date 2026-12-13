@@ -284,6 +284,33 @@ fn panel_delivery_result_reads_evidence_and_undoes() {
     assert_eq!(delivered["delivery"]["evidence"]["reviewer"], "alice");
     assert_eq!(delivered["delivery"]["evidence"]["rows"], json!([]));
     let history = open_goal_history(&mut fixture, &delivery.commit);
+    let open = snapshot_open(&mut fixture, &history, "delivered-model");
+    fixture.post(open.clone());
+    settle_snapshot(&mut fixture);
+    let inventory = fixture.state()["workItemsSnapshot"]["view"].clone();
+    assert_eq!(inventory["request"]["commit"], delivery.commit);
+    let model = snapshot_model(&open, &inventory["request"], "Box.sc", "delivery-model");
+    fixture.post(model);
+    settle_snapshot(&mut fixture);
+    let model = fixture.state()["workItemsSnapshot"]["model"].clone();
+    if model["status"] == "ready" {
+        let picture = &model["png"];
+        let mut move_camera = json!({"type":"ticket_work_items_snapshot_camera","page":open["page"],
+            "context":open["context"],"snapshot":inventory["request"]["id"],"model":"obsolete-model",
+            "motion":{"mode":"orbit","dx":64,"dy":0}});
+        fixture.post(move_camera.clone());
+        assert_eq!(fixture.state()["workItemsSnapshot"]["model"]["png"], *picture, "obsolete model cannot turn the preview");
+        move_camera["model"] = json!("delivery-model");
+        fixture.post(move_camera.clone());
+        assert_ne!(fixture.state()["workItemsSnapshot"]["model"]["png"], *picture, "turning shows a different detached view");
+        move_camera["motion"] = json!({"mode":"reset"});
+        fixture.post(move_camera);
+        assert_eq!(fixture.state()["workItemsSnapshot"]["model"]["png"], *picture);
+    } else {
+        assert_eq!(model["status"], "render_failed", "{model}");
+    }
+    fixture.post(json!({"type":"ticket_work_items_snapshot_close","page":open["page"],
+        "context":open["context"],"snapshot":open["request"]}));
     let page = fixture.state()["workItemsGoalPage"].clone();
     let request = json!({"type":"ticket_work_items_delivery_change_preview", "page":page, "context":history["context"],
         "generation":history["generation"], "item":"goal","target":DELIVERY_REF,"tip":history["tip"],"request":"undo-explained-delivery",
@@ -292,6 +319,8 @@ fn panel_delivery_result_reads_evidence_and_undoes() {
     assert_eq!(fixture.state()["workItemsDeliveryChange"]["result"]["status"], "recorded");
     let undone = outcome(&fixture.inbox(|inbox| outcome(inbox)["kind"] == "undone"));
     assert_eq!(undone["delivery"]["commit"], delivery.commit, "undo still refers to the same delivery");
+    open_goal_page(&mut fixture);
+    assert_eq!(outcome(&fixture.inbox(|inbox| outcome(inbox)["kind"] == "undone"))["delivery"]["path"], delivery.receipt);
 }
 
 #[test]

@@ -1,5 +1,5 @@
 import { ChevronLeft } from 'lucide-react';
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button } from '@/ds/components/Button';
 import { post } from '../host';
 import type {
@@ -7,6 +7,7 @@ import type {
   DeliveredSnapshotRefusal, DeliveredViewReply, TicketsState,
 } from '../host';
 import { ErrorNotice } from './ErrorNotice';
+import { WorkItemsModelPreview } from './WorkItemsModelPreview';
 
 export type SnapshotAttempt = Omit<DeliveredSnapshotPin, 'id'> & { kind: 'snapshot'; page: string; request: string };
 export type ResultAttempt = { kind: 'result'; page: string; request: string; context: string; generation: string; commit: string };
@@ -19,9 +20,10 @@ export function snapshotRequestId() {
 
 const style = 'focus-visible:outline-2 focus-visible:outline-border-focus';
 
-export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalOverflow, words, busy, onClose }: {
+export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalOverflow, words, busy, onClose, preferredDesign }: {
   attempt: DeliveredViewAttempt; nativeReply: DeliveredViewReply | null | undefined; refusals: DeliveredSnapshotRefusal[] | undefined;
   refusalOverflow: boolean; words: Words; busy: boolean; onClose: () => void;
+  preferredDesign?: string | null;
 }) {
   const kind = attempt.kind;
   const { page, request, context } = attempt;
@@ -82,6 +84,11 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
       ? { type: 'ticket_work_items_snapshot_model', page, context, request, snapshot: view.request.id, path: model.path }
       : { type: 'ticket_work_items_result_model', page, context, request, result: view.request.id, path: model.path });
   };
+  useEffect(() => {
+    if (!view || preferredDesign === undefined || selected || busy || liveSelection.current) return;
+    const available = preferredDesign ? view.models.filter(model => modelName(model.path) === preferredDesign) : view.models;
+    if (available.length === 1) choose(available[0].path);
+  }, [view, preferredDesign, selected, busy]);
   const inventoryError = reply && reply.status !== 'pending' && reply.status !== 'ready' ? reply
     : !reply && refusals?.find(refusal => refusal.page === page && (refusal.kind ?? 'snapshot') === kind
       && refusal.snapshot === null && refusal.request === request);
@@ -104,6 +111,16 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
       : { type: 'ticket_work_items_result_model', page, context, request, result: view.request.id, path: selected.model.path });
   } : null;
   const details = snapshotView?.definition;
+  const activity = {
+    comment: words.workItemsCommentRecorded,
+    decision: words.workItemsGoalActivityDecided,
+    check: words.workItemsGoalActivityChecked,
+    check_report: words.workItemsGoalActivityChecked,
+    check_measurement: words.workItemsGoalActivityChecked,
+    goal_closure: words.workItemsGoalRecordedClosure,
+    delivery: words.workItemsGoalDelivered,
+    delivery_undo: words.workItemsGoalUndone,
+  };
   return (
     <section className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4" aria-labelledby={kind === 'result' ? 'work-items-result' : 'work-items-snapshot'}
       onKeyDown={event => {
@@ -118,10 +135,13 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
         {kind === 'result' ? words.workItemsResultClose : words.workItemsSnapshotClose}
       </Button>
       <p className="text-sm text-muted-foreground">{kind === 'result' ? words.workItemsResultScope : words.workItemsSnapshotScope}</p>
-      {snapshot && !resultView && <dl className="space-y-2">
-        <Field label={words.workItemsSnapshotCommit} value={snapshot.commit} />
-        <Field label={words.workItemsHistoryPath} value={snapshot.receiptPath} />
-      </dl>}
+      {snapshot && !resultView && <details className="text-xs">
+        <summary>{words.workItemsTechnicalDetails}</summary>
+        <dl className="space-y-2">
+          <Field label={words.workItemsSnapshotCommit} value={snapshot.commit} />
+          <Field label={words.workItemsHistoryPath} value={snapshot.receiptPath} />
+        </dl>
+      </details>}
       {resultView && <>
         <dl className="space-y-2">
           <Field label={words.workItemsResultOperation}
@@ -152,7 +172,7 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
           className={`w-full rounded border border-border bg-background px-2 py-1 text-sm ${style}`}
           onChange={event => choose(event.target.value)}>
           <option value="" disabled>{kind === 'result' ? words.workItemsResultChoose : words.workItemsSnapshotChoose}</option>
-          {view.models.map(model => <option value={model.path} key={model.path}>{model.path}</option>)}
+          {view.models.map(model => <option value={model.path} key={model.path}>{modelName(model.path)}</option>)}
         </select>
       </div>}
       <div role="status" className="space-y-1 text-sm">
@@ -161,56 +181,68 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
           retry={retryDiagnosis ? { run: retryDiagnosis } : null} />}
       </div>
       {view && selected && <>
-        <dl className="space-y-2">
-          <Field label={kind === 'result' ? words.workItemsResultPath : words.workItemsSnapshotPath} value={selected.model.path} />
-          <Field label={words.workItemsGoalBlob} value={selected.model.object} />
-        </dl>
-        {exactModel && modelReply?.status === 'ready' &&
-          <img className="w-full rounded border border-border" draggable={false}
-            src={`data:image/png;base64,${modelReply.png}`} alt={words.workItemsSnapshotPicture} />}
+        <details className="text-xs">
+          <summary>{words.workItemsTechnicalDetails}</summary>
+          <dl>
+            <Field label={kind === 'result' ? words.workItemsResultPath : words.workItemsSnapshotPath} value={selected.model.path} />
+            <Field label={words.workItemsGoalBlob} value={selected.model.object} />
+          </dl>
+        </details>
+        {exactModel && modelReply?.status === 'ready' && (snapshot ?
+          <WorkItemsModelPreview key={selected.request} picture={modelReply.png} title={modelName(selected.model.path)}
+            words={words} onMotion={motion => post({ type: 'ticket_work_items_snapshot_camera', page, context,
+              snapshot: view.request.id, model: selected.request, motion })} />
+          : <img className="w-full rounded border border-border" draggable={false}
+            src={`data:image/png;base64,${modelReply.png}`} alt={words.workItemsSnapshotPicture} />)}
       </>}
-      {resultView?.definition && <Definition details={resultView.definition} title={words.workItemsResultDefinition} />}
+      {resultView?.definition && <Definition details={resultView.definition} title={words.workItemsResultDefinition}
+        technicalDetails={words.workItemsTechnicalDetails} />}
       {resultView && !resultView.definition &&
         <p className="rounded-md border border-border p-3 text-sm">
           {resultView.header.partial ? words.workItemsResultDefinitionAbsentRestore : words.workItemsResultDefinitionAbsent}
         </p>}
-      {details && <Definition details={details} title={words.workItemsSnapshotDefinition} />}
+      {details && <Definition details={details} title={words.workItemsSnapshotDefinition} technicalDetails={words.workItemsTechnicalDetails} />}
       {view && <section aria-labelledby="work-items-snapshot-activity" className="space-y-2 rounded-md border border-border p-3">
         <h2 id="work-items-snapshot-activity" className="text-sm font-semibold">
           {kind === 'result' ? words.workItemsResultActivity : words.workItemsSnapshotActivity}
         </h2>
         {view.activity.length > 0 ? <ul className="space-y-2">{view.activity.map(({ path, event }) => <li key={path} className="space-y-1 border-t border-border pt-2 text-xs">
-          <p className="break-all font-mono">{path}</p>
-          <p>{event.type}</p>
+          <p>{activity[event.type as keyof typeof activity] ?? words.workItemsSnapshotActivity}</p>
           <dl><Field label={words.workItemsHistoryActor} value={event.actor} /></dl>
-          {event.text && <p className="whitespace-pre-wrap break-words">{event.text}</p>}
+          {event.type === 'comment' && event.text && <p className="whitespace-pre-wrap break-words">{event.text}</p>}
         </li>)}</ul> : <p className="text-sm">{kind === 'result' ? words.workItemsResultNoActivity : words.workItemsSnapshotNoActivity}</p>}
       </section>}
       {resultView && <Evidence evidence={resultView.evidence} overflow={resultView.evidenceOverflow} words={words} />}
       {view && (view.notices.length > 0 || view.noticesOverflow) &&
-        <section className="space-y-2 rounded-md border border-border p-3" aria-labelledby="work-items-snapshot-notices">
-          <h2 id="work-items-snapshot-notices" className="text-sm font-semibold">{words.workItemsSnapshotNotices}</h2>
+        <details className="space-y-2 rounded-md border border-border p-3">
+          <summary className="text-sm font-semibold">{words.workItemsSnapshotNotices}</summary>
           <ul className="space-y-2 text-xs">{view.notices.map(notice => <li className="break-all" key={notice.path}>
             <p className="whitespace-pre-wrap font-mono">{notice.path}</p>
             <p>{notice.reason === 'json_blob_size' ? words.workItemsSnapshotJsonBlobSize
               : notice.reason === 'json_parser_limit' ? words.workItemsSnapshotJsonParserLimit : words.workItemsSnapshotJsonUnreadable}</p>
           </li>)}</ul>
           {view.noticesOverflow && <p className="text-sm">{words.workItemsSnapshotNoticesOverflow}</p>}
-        </section>}
+        </details>}
     </section>
   );
 }
 
-function Definition({ details, title }: {
-  details: NonNullable<DeliveredResultView['definition']>; title: string;
+function modelName(path: string) {
+  return (path.split('/').at(-1) ?? path).replace(/\.[^.]+$/, '');
+}
+
+function Definition({ details, title, technicalDetails }: {
+  details: NonNullable<DeliveredResultView['definition']>; title: string; technicalDetails: string;
 }) {
   return <section aria-labelledby="work-items-snapshot-definition" className="space-y-2 rounded-md border border-border p-3">
     <h2 id="work-items-snapshot-definition" className="text-sm font-semibold">{title}</h2>
-    <p className="break-all font-mono text-xs">{[details.kind, details.key, details.id].filter(Boolean).join(' · ')}</p>
     <p className="break-words text-sm font-medium">{details.title}</p>
     {details.description && <p className="whitespace-pre-wrap break-words text-sm">{details.description}</p>}
-    {!!details.links?.length && <ul className="space-y-1 text-xs">{details.links.map((link, index) =>
-      <li className="break-all font-mono" key={index}>{link.rel}: {link.id}</li>)}</ul>}
+    {!!details.links?.length && <details className="text-xs">
+      <summary>{technicalDetails}</summary>
+      <ul className="space-y-1">{details.links.map((link, index) =>
+        <li className="break-all font-mono" key={index}>{link.rel}: {link.id}</li>)}</ul>
+    </details>}
   </section>;
 }
 

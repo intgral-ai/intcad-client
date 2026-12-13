@@ -18,7 +18,7 @@ use super::policy::GateSummary;
 use super::store;
 
 /// The longest path-limited history a requirement or a decision choice may have.
-const MAX_HISTORY: usize = 1024;
+pub(super) const MAX_HISTORY: usize = 1024;
 
 /// What the gate found for one requirement of the goal.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -743,7 +743,7 @@ fn regular_mode(mode: &str) -> bool {
 /// Whether every path-changing commit whose decision choice equals the current choice is
 /// person-authored (or unattributed). A side-branch agent choice merged by a person is still an
 /// agent choice; the plain path-limited log keeps the side commit visible.
-fn choice_is_person_made(
+pub(super) fn choice_is_person_made(
     git: &Git,
     tip: &str,
     path: &str,

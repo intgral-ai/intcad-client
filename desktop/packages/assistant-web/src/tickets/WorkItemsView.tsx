@@ -9,6 +9,7 @@ import { Textarea } from '@/ds/components/Textarea';
 import { destinationChoices, destinationName, fill, workItemRequestId } from './shared';
 import { WorkItemsComparisonView } from './WorkItemsComparisonView';
 import { WorkItemsHistoryView } from './WorkItemsHistoryView';
+import type { DeliveryOpening } from './WorkItemsHistoryView';
 import { WorkItemsGoalView } from './WorkItemsGoalView';
 import { WorkItemsAcceptance } from './WorkItemsAcceptance';
 import type { AcceptanceRequest } from './WorkItemsAcceptance';
@@ -220,6 +221,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
     setActiveGoal(active && goalPage && goalItem ? { page: goalPage, item: goalItem } : null), [goalPage, goalItem]);
   const goalBlocks = inGoal || goalBusy || !!acceptance;
   const [historyItem, setHistoryItem] = useState<string | null>(null);
+  const [deliveryOpening, setDeliveryOpening] = useState<DeliveryOpening>();
   const [noticeHistoryItem, setNoticeHistoryItem] = useState<string | null>(null);
   const historyButton = useRef<HTMLElement>(null);
   const returnFromHistory = useRef(false);
@@ -247,6 +249,12 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   const openAssistant = (goal: WorkItemsGoalProgress) => {
     if (!canWrite || owned || inbox?.generation == null || !goal.seen) return;
     ask({ type: 'ticket_work_items_resume_goal', context, generation: inbox.generation, goal: goal.goal, seen: goal.seen });
+  };
+  const continueUndone = () => {
+    if (!canWrite || owned || inbox?.generation == null || !flowGoal?.seen || flowGoal.outcome?.kind !== 'undone'
+      || !flowGoal.session || !flowGoal.assistantAvailable) return;
+    ask({ type: 'ticket_work_items_resume_goal', context, generation: inbox.generation, goal: flowGoal.goal,
+      seen: flowGoal.seen, afterUndo: true });
   };
   const editedGoal = editor?.operation === 'edit' && editor.goal && inbox
     ? inbox.goals.find(goal => goal.goal === editor.item) ?? null : undefined;
@@ -418,7 +426,10 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   const inHistory = historyItem !== null && detailId === historyItem && !view.comparison && !editor
     && !waiting && !refreshing && reply?.status !== 'uncertain' && !comparisonPending && !inGoal;
   useEffect(() => {
-    if (!inHistory && historyItem !== null) setHistoryItem(null);
+    if (!inHistory && historyItem !== null) {
+      setHistoryItem(null);
+      setDeliveryOpening(undefined);
+    }
     if (!inHistory && returnFromHistory.current) {
       const trigger = historyButton.current;
       (trigger && !trigger.matches(':disabled') ? trigger : heading.current)?.focus();
@@ -456,11 +467,14 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
     checkoutPending={view.checkoutPending} checkoutError={view.checkoutError}
     thirdEditor={thirdEditor} thirdBusy={thirdBusy} thirdRetained={thirdRetained} goalDesign={flowGoal?.designPath} />;
   if (inHistory) return <WorkItemsHistoryView accessNotices={accessNotices} view={view} item={historyItem} busy={scanBusy} words={words} answers={answers}
+    opening={deliveryOpening} assistantAvailable={!!flowGoal?.assistantAvailable && !!flowGoal.session}
+    onContinue={canWrite && flowGoal?.outcome?.kind === 'undone' ? continueUndone : undefined}
     page={goalPage} reviewBusy={goalBusy || owned} signedIn={canComment} nativeReply={deliveryReply} nativeHold={deliveryHold}
     snapshotReply={snapshotReply} snapshotRefusals={snapshotRefusals} snapshotRefusalOverflow={snapshotRefusalOverflow} snapshotBusy={snapshotBusy}
     onClose={() => {
       returnFromHistory.current = true;
       setHistoryItem(null);
+      setDeliveryOpening(undefined);
       post({ type: 'ticket_work_items_history_close', context });
     }} />;
   const error = view.error;
@@ -488,6 +502,23 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
     nativeReply={goalReply} nativeUncertain={goalUncertain} focusDetail={focusDetail} setActive={setGoalOpen} />;
   const goalAction = () => {
     if (!flowGoal || !next) return null;
+    const delivery = flowGoal.outcome?.delivery;
+    if (delivery && (flowGoal.outcome?.kind === 'delivered' || flowGoal.outcome?.kind === 'undone')) {
+      const show = (operation: DeliveryOpening['operation']) => {
+        setDeliveryOpening({ delivery, operation });
+        setHistoryItem(flowGoal.goal);
+      };
+      return <div className="mt-2 flex flex-wrap gap-2">
+        <Button size="sm" variant="ghost" disabled={next.verifying || snapshotBusy || owned}
+          onClick={() => show('snapshot')}>{words.workItemsDeliveryViewModel}</Button>
+        {flowGoal.outcome.kind === 'delivered' && canComment && !goalReadOnly &&
+          <Button size="sm" variant="ghost" disabled={next.verifying || goalBusy || owned}
+            onClick={() => show('undo')}>{words.workItemsDeliveryUndoThis}</Button>}
+        {flowGoal.outcome.kind === 'undone' && canWrite && flowGoal.session && flowGoal.assistantAvailable &&
+          <Button size="sm" variant="primary" disabled={next.verifying || owned}
+            onClick={continueUndone}>{words.workItemsDeliveryContinue}</Button>}
+      </div>;
+    }
     if (inbox?.humanControlsReady && inbox.words && ['confirm', 'choose', 'setTarget', 'carry'].includes(next.kind)) return null;
     switch (next.kind) {
       case 'review': return canComment && !goalReadOnly && goalPage && goalPin && <Button ref={acceptanceButton} size="sm" variant="primary"
@@ -508,6 +539,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
     }
   };
   const eventWords: Record<string, string> = {
+    comment: words.workItemsCommentRecorded,
     check: words.workItemsGoalActivityChecked,
     check_report: words.workItemsGoalActivityChecked,
     check_measurement: words.workItemsGoalActivityChecked,
@@ -698,7 +730,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
         {!detail ? (
           <>
           {inbox && <GoalHome inbox={inbox} context={context} otherGoals={otherGoals} words={words} canCreate={!!view.createBase && canWrite && !owned && !pendingDefinition && designs.length > 0}
-            canWrite={canWrite} open={open} openResult={openNoticeHistory} openAssistant={openAssistant} create={createGoal} retry={refresh} />}
+            canWrite={canWrite} open={open} openResult={open} openAssistant={openAssistant} create={createGoal} retry={refresh} />}
           <Manual className="mt-3 space-y-2">
           {inbox && <summary className="cursor-pointer text-sm font-medium">{words.workItemsGoalManual}</summary>}
           {canWrite && !editor && !inbox && (
@@ -953,7 +985,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
                   return <li key={i} className="space-y-1 py-2">
                     <p className="break-words text-xs text-muted-foreground">{[event.actor, at, eventWords[event.type]].filter(Boolean).join(' · ')}</p>
                     {event.provenance === 'reported_unverified' && <p className="text-xs">{words.workItemsUnverified}</p>}
-                    {event.text && <p className="whitespace-pre-wrap break-words text-sm">{event.text}</p>}
+                    {event.type === 'comment' && event.text && <p className="whitespace-pre-wrap break-words text-sm">{event.text}</p>}
                   </li>;
                 })}
               </ul>

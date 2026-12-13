@@ -1,9 +1,10 @@
 import { useRef, useState } from 'react';
 import { Button } from '@/ds/components/Button';
 import { ask, post } from '../host';
-import type { TicketsState, WorkItemDefinitionPin, WorkItemsAcceptanceReview } from '../host';
+import type { TicketsState, WorkItemDefinitionPin, WorkItemsAcceptanceReview, WorkItemsCameraMotion } from '../host';
 import { ErrorNotice } from './ErrorNotice';
 import { WorkItemsReview } from './WorkItemsReview';
+import { WorkItemsModelPreview } from './WorkItemsModelPreview';
 import { RequirementText } from './WorkItemsRequestCard';
 import { destinationName, workItemRequestId } from './shared';
 
@@ -29,6 +30,7 @@ export function WorkItemsAcceptance({ opening, pin, targetTip, native, words, bl
     const review = reply.review;
     const moved = opening.tip !== pin?.tip || (targetTip !== undefined && !!review.destinationTip && targetTip !== review.destinationTip);
     return <AcceptanceChecks key={`${review.id}/${moved}`} review={review} words={words} moved={moved} blocked={blocked}
+      onMotion={motion => post({ type: 'ticket_work_items_goal_acceptance_camera', ...opening, review: review.id, motion })}
       onClose={close} onSubmit={(operation, checked, reason) => {
         if (submitting.current) return;
         submitting.current = true;
@@ -59,9 +61,10 @@ export function WorkItemsAcceptance({ opening, pin, targetTip, native, words, bl
   </WorkItemsReview>;
 }
 
-function AcceptanceChecks({ review, words, moved, blocked, onClose, onSubmit }: {
+function AcceptanceChecks({ review, words, moved, blocked, onClose, onSubmit, onMotion }: {
   review: WorkItemsAcceptanceReview; words: Words; moved: boolean; blocked: boolean; onClose: () => void;
   onSubmit: (operation: 'accept_deliver' | 'accept_later' | 'accept_decline', checked: string[], reason: string) => void;
+  onMotion: (motion: WorkItemsCameraMotion) => void;
 }) {
   const [checked, setChecked] = useState<string[]>([]);
   const [declining, setDeclining] = useState(false);
@@ -84,7 +87,7 @@ function AcceptanceChecks({ review, words, moved, blocked, onClose, onSubmit }: 
     }}>
     <div className="grid gap-5 sm:grid-cols-2">
       <section className="min-w-0">
-        {review.picture ? <img className="w-full object-contain" src={`data:image/png;base64,${review.picture}`} alt={review.title} />
+        {review.picture ? <WorkItemsModelPreview picture={review.picture} title={review.title} words={words} onMotion={onMotion} />
           : <p>{words.workItemsDecisionNoPicture}</p>}
       </section>
       <div className="min-w-0 space-y-4">
