@@ -1156,6 +1156,126 @@ pub(crate) fn cmd_bench_open(args: &[String]) -> Result<(), String> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod record_exec_tests {
+    use super::*;
+    use intcad_project::command::{RECORD_COMMANDS, RecordAccess};
+    use intcad_project::project::{self, tickets};
+    use intcad_project::work_items::{CreateDraft, WorkItems};
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+
+    struct Workspace(PathBuf);
+
+    impl Workspace {
+        fn new() -> Self {
+            let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+            let path = std::env::temp_dir().join(format!("intcad-cli-records-{}-{unique}", std::process::id()));
+            std::fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Workspace {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Include the entire Git directory, so even a change to an index, ref, or journal fails.
+    fn snapshot(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+        fn visit(root: &Path, dir: &Path, entries: &mut BTreeMap<PathBuf, Option<Vec<u8>>>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let path = entry.path();
+                let relative = path.strip_prefix(root).unwrap().to_path_buf();
+                if entry.file_type().unwrap().is_dir() {
+                    entries.insert(relative, None);
+                    visit(root, &path, entries);
+                } else {
+                    entries.insert(relative, Some(std::fs::read(path).unwrap()));
+                }
+            }
+        }
+        let mut entries = BTreeMap::new();
+        visit(root, root, &mut entries);
+        entries
+    }
+
+    fn exec_record(design: &Path, id: &str, params: Value) -> Result<(), String> {
+        cmd_exec(&[id.into(), params.to_string(), "--in".into(), design.to_str().unwrap().into()])
+    }
+
+    #[test]
+    fn exec_refuses_all_record_writes_without_changing_the_project() {
+        let workspace = Workspace::new();
+        let made = project::create(&workspace.0, "Records", "Box").unwrap();
+        let root = made.project.root();
+        let plan = WorkItems::plan_init(root).unwrap();
+        WorkItems::apply_init_with_identity(&plan, Some(("CLI tests", "cli@example.invalid"))).unwrap();
+        let before = snapshot(root);
+        let mut unexpected = Vec::new();
+        for id in RECORD_COMMANDS.iter().filter_map(|&(id, access)| {
+            (access == RecordAccess::Write).then_some(id)
+        }).chain(["ticket.x"]) {
+            let result = exec_record(&made.design, id, json!({}));
+            if result.as_ref().err().map(String::as_str)
+                != Some("This command changes project records. Do it in the IntCAD window, signed in.")
+            {
+                unexpected.push((id, result));
+            }
+            assert!(snapshot(root) == before, "{id} changed the project files or Git state");
+        }
+        assert!(unexpected.is_empty(), "record writes without the CLI refusal: {unexpected:?}");
+    }
+
+    #[test]
+    fn exec_preserves_all_classified_record_reads() {
+        let workspace = Workspace::new();
+        let made = project::create(&workspace.0, "Records", "Box").unwrap();
+        let root = made.project.root();
+        let plan = WorkItems::plan_init(root).unwrap();
+        let store = WorkItems::apply_init_with_identity(&plan, Some(("CLI tests", "cli@example.invalid"))).unwrap();
+        let host = tickets::Host::default();
+        let ticket = tickets::create(root, tickets::Draft {
+            title: "Legacy ticket".into(),
+            ..Default::default()
+        }, &host.assistant(), &host.limit).unwrap();
+        let item = store.create(CreateDraft {
+            kind: "ticket".into(),
+            title: "Work Item".into(),
+            ..Default::default()
+        }).unwrap();
+        let evidence = store.comment(&item.item.id, "CLI tests", "A recorded comment", Some("comment")).unwrap();
+        let before = snapshot(root);
+        for &(id, access) in RECORD_COMMANDS {
+            if access != RecordAccess::Read {
+                continue;
+            }
+            let params = match id {
+                "ticket.inspect" => json!({"id": ticket.id}),
+                "work_item.inspect" => json!({"id": item.item.id}),
+                "work_item.history" => json!({"item": item.item.id}),
+                "work_item.verify_volume" => json!({
+                    "current": item.commit, "evidence": evidence.commit, "item": item.item.id,
+                    "event": "comment", "requirement": "volume",
+                }),
+                _ => json!({}),
+            };
+            let result = exec_record(&made.design, id, params);
+            if matches!(id, "work_item.gate" | "work_item.open_decisions") {
+                // These are classified reads reserved for a later dispatcher.
+                let error = result.unwrap_err();
+                assert!(error.starts_with(&format!("unknown command `{id}`")), "{error}");
+            } else {
+                assert!(result.is_ok(), "{id}: {result:?}");
+            }
+            assert!(snapshot(root) == before, "{id} changed the project files or Git state");
+        }
+    }
+}
+
+#[cfg(test)]
 mod attribution_tests {
     use super::*;
 
