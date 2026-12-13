@@ -403,7 +403,7 @@ fn an_unreadable_checkout_defers_a_recovery_result_and_its_reload() {
     assert!(!ui::save_job::start(&mut host.app, "file.save_as", json!({"path": root_a.join("Copy.sc")})));
     assert!(ui::tickets::test_edit_blocked_path(&host.app, &host.design));
     assert_eq!(host.app.run("edit.undo", json!({})).unwrap_err(), "a file operation is in progress");
-    let (root_b, _) = open_second_project(&mut host.app);
+    let (root_b, _, _owner_b) = open_second_project(&mut host.app);
     std::fs::write(manifest, original).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while !ui::tickets::test_pending_reload_roots(&host.app).contains(&root_a) {
@@ -2365,7 +2365,7 @@ fn archive_actions_accept_an_equivalent_checkout_spelling() {
     }
     write_publication_archive(&host.root, "aliasdiscard", false);
     let a_tip = host.head();
-    let (root_b, _) = open_second_project(&mut host.app);
+    let (root_b, _, _owner_b) = open_second_project(&mut host.app);
     let b_bytes = std::fs::read(root_b.join("Box.sc")).unwrap();
     let git_b = intcad_project::work_items::Git::open(&root_b).unwrap();
     let b_tip = git_b.resolve("HEAD").unwrap();
@@ -2399,7 +2399,7 @@ fn a_colliding_archive_decision_applies_only_to_the_shown_checkout() {
     adoption_archive(&mut host, "sharedid", &[("Box.sc", &saved, &bytes, Some(&base))]);
     let context = host.context();
     host.send_archive(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"sharedid"})).unwrap();
-    let (checkout_b, _) = open_second_project(&mut host.app);
+    let (checkout_b, _, _owner_b) = open_second_project(&mut host.app);
     let b_bytes = std::fs::read(checkout_b.join("Box.sc")).unwrap();
     write_adoption_archive(&checkout_b, "sharedid", &[("Box.sc", &saved, &b_bytes, Some(&base))]);
     let context = host.context();
