@@ -346,7 +346,13 @@ pub fn placement(app: &mut SolveApp, ctx: &egui::Context) -> Option<egui::Rect> 
 pub fn root(app: &mut SolveApp) -> Option<PathBuf> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        app.tickets.root = work_items_record::sync_open_roots(app);
+        let current = work_items_record::sync_open_roots(app);
+        let previous = std::mem::replace(&mut app.tickets.root, current);
+        if previous.as_deref() != app.tickets.root.as_deref() {
+            app.tickets.viewed.clear();
+            app.tickets.views_tried.clear();
+            app.tickets.round_pictures_tried.clear();
+        }
     }
     if app.tickets.path != app.session.path {
         app.tickets.path = app.session.path.clone();
@@ -1975,12 +1981,10 @@ fn save_on_close(app: &mut SolveApp, writer: crate::account::RecordWriter) {
 fn attach_round_pictures(app: &mut SolveApp, writer: &crate::account::RecordWriter, picture: impl Fn(&SolveApp) -> Result<Vec<u8>, String>) {
     let Some(root) = root(app) else { return };
     refresh(app);
-    let wanted: Vec<String> = app.tickets.rounds_wanted.iter().filter(|goal| !app.tickets.round_pictures_tried.contains(goal)).cloned().collect();
-    for goal in wanted {
-        if app.tickets.round_pictures_tried.contains(&goal) {
+    for goal in app.tickets.rounds_wanted.clone() {
+        if !app.tickets.round_pictures_tried.insert(goal.clone()) {
             continue;
         }
-        app.tickets.round_pictures_tried.insert(goal.clone());
         match picture(app).and_then(|png| {
             check_attachment_writer(app, writer)?;
             tickets::attach_round_picture(&root, &goal, &png).map_err(|error| error.to_string())
