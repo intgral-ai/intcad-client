@@ -18,6 +18,18 @@ use serde_json::json;
 use solidcraft_engine::Session;
 
 #[test]
+fn panel_delegate_rejects_an_unlisted_design_before_writing() {
+    use intcad_project::work_items::{Actor, CreateDraft, WorkItems};
+    let (root, _) = project();
+    let store = WorkItems::open(&root).unwrap();
+    let before = store.git().text(&["show-ref"]).unwrap();
+    let mut draft = CreateDraft { kind: "goal".into(), title: "Improve the design".into(), ..Default::default() };
+    draft.extra.insert("design_path".into(), json!("Unlisted.sc"));
+    assert!(store.create_as(&Actor::human("alice").unwrap(), draft).is_err());
+    assert_eq!(store.git().text(&["show-ref"]).unwrap(), before);
+}
+
+#[test]
 #[ignore = "subprocess fixture owned by the editor exit regression"]
 fn third_editor_child_waits_for_eof() {
     std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink()).unwrap();
