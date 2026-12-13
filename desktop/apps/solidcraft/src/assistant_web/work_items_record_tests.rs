@@ -1133,7 +1133,7 @@ fn panel_save_failure_reports_disk_failure_without_claiming_rollback() {
     assert_eq!(record["fileOutcome"], "unverified", "{record}");
     assert_eq!(record["versionOutcome"], "notAttempted", "{record}");
     assert_eq!(record["reason"]["summary"], "We couldn't verify what changed.");
-    assert_eq!(record["reason"]["action"], "refresh");
+    assert_eq!(record["reason"]["action"], "none");
 }
 
 #[test]
@@ -1149,6 +1149,45 @@ fn panel_save_failure_does_not_guess_after_record_worker_loss() {
     assert_eq!(record["fileOutcome"], "saved", "{record}");
     assert_eq!(record["reason"]["summary"], "We couldn't verify what changed.");
     assert_eq!(record["reason"]["action"], "recover");
+}
+
+#[test]
+fn panel_save_failure_tracks_the_save_as_destination() {
+    let mut host = Host::new("panel-save-as-destination");
+    let source = host.design.clone();
+    let destination = host.root.join("Other.sc");
+    std::fs::create_dir(&destination).unwrap();
+    host.save("file.save_as", json!({"path":destination,"overwrite":true}));
+    assert_eq!(host.app.session.path.as_deref(), source.to_str());
+    assert_eq!(ui::save_job::record_status(&host.app).unwrap().path.as_deref(), destination.to_str());
+    assert!(host.state()["workItemsRecord"].is_null(), "the source file did not fail to save");
+
+    host.app.session.path = None;
+    let untitled_destination = host.root.join("Untitled copy.sc");
+    std::fs::create_dir(&untitled_destination).unwrap();
+    host.save("file.save_as", json!({"path":untitled_destination,"overwrite":true}));
+    let status = ui::save_job::record_status(&host.app).unwrap();
+    assert_eq!(status.root, host.root);
+    assert_eq!(status.path.as_deref(), untitled_destination.to_str());
+    assert!(!host.app.status.as_ref().unwrap().0.contains(untitled_destination.to_str().unwrap()));
+}
+
+#[test]
+fn panel_save_failure_keeps_known_engine_refusals_actionable() {
+    for (read_only, refusal) in [(true, "save_read_only"), (false, "save_changed_on_disk")] {
+        let mut host = Host::new("panel-save-known-refusal");
+        host.change_design();
+        host.app.session.read_only = read_only;
+        if !read_only {
+            host.app.session.disk = solidcraft_engine::io::design_lock::stamp(host.design.to_str().unwrap());
+            std::fs::write(&host.design, design_bytes(7.0)).unwrap();
+        }
+        host.save("file.save", json!({}));
+        let record = &host.state()["workItemsRecord"];
+        assert_eq!(record["fileOutcome"], "notSaved", "{record}");
+        assert_eq!(record["reason"]["refusal"], refusal);
+        assert_eq!(record["reason"]["action"], "none");
+    }
 }
 
 #[test]

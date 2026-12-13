@@ -53,9 +53,11 @@ async function saveFailureOffersOneAction(browser, language) {
       workItemsUnrecorded: { paths: ['Box.sc'], manual: [], inspect: null },
       workItemsRecord: {
         status: 'notRecorded', fileOutcome: 'saved', path: 'Box.sc', retryable: true, identity: false,
+        fileSummary: zh ? '文件已保存。' : 'Your file was saved.',
+        versionSummary: zh ? '尚未记录为版本。' : 'No version was recorded.',
         reason: {
           situation: 'not_recorded', action: 'retry', details,
-          summary: zh ? '文件已保存，但尚未记录为版本。' : 'Your file is saved. It has not been recorded as a version yet.',
+          summary: '',
           next: zh ? '请使用“重试”来记录。' : 'Use Retry to record it.',
         },
       },
@@ -69,7 +71,13 @@ async function saveFailureOffersOneAction(browser, language) {
     assert.equal(await notice.getByText(zh ? '文件已保存。' : 'Your file was saved.', { exact: true }).count(), 1);
     assert.equal(await notice.getByText(zh ? '尚未记录为版本。' : 'No version was recorded.', { exact: true }).count(), 1);
     assert.ok(!(await page.locator('body').innerText()).includes('/tmp/project'));
-    assert.ok(!(await page.locator('body').innerText()).includes('Box.sc'));
+    const changed = page.locator('[data-work-items-unrecorded]');
+    const inspect = changed.getByRole('button', { name: strings.workItemsRecordInspect, exact: true });
+    assert.equal(await inspect.count(), 1, 'Retry leaves read-only inspection reachable');
+    await inspect.click();
+    assert.ok(await page.evaluate(() => window.messages.some(message => message.type === 'ticket_work_items_record_inspect')));
+    await changed.getByRole('button', { name: strings.workItemsTechnicalDetails, exact: true }).click();
+    assert.equal(await changed.getByText('Box.sc', { exact: true }).count(), 1);
     const disclosure = notice.getByRole('button', { name: strings.workItemsTechnicalDetails, exact: true });
     assert.equal(await disclosure.getAttribute('aria-expanded'), 'false');
     await disclosure.press('Enter');
@@ -87,7 +95,9 @@ async function saveFailureOffersOneAction(browser, language) {
       summary: zh ? '无法确认发生了哪些更改。' : "We couldn't verify what changed.",
       next: zh ? '请先使用“恢复”检查，再重试。' : 'Use Recover to check before trying again.',
     };
-    state.workItemsRecord = { status: 'unverified', fileOutcome: 'saved', reason: uncertain };
+    state.workItemsRecord = { status: 'unverified', fileOutcome: 'saved', reason: uncertain,
+      fileSummary: zh ? '文件已保存。' : 'Your file was saved.',
+      versionSummary: strings.workItemsRecordVersionUnverified };
     await page.evaluate(value => window.__assistantHost.state(value), state);
     await notice.getByText(uncertain.summary, { exact: true }).waitFor();
     await notice.getByText(strings.workItemsRecordVersionUnverified, { exact: true }).waitFor();
@@ -98,6 +108,17 @@ async function saveFailureOffersOneAction(browser, language) {
       message.type === 'ticket_work_items_recovery_run' && message.context === '1')));
     await page.evaluate(value => window.__assistantHost.state(value), { ...state, workItemsCanComment: false });
     await recover.waitFor({ state: 'hidden' });
+    assert.equal(await inspect.count(), 1, 'signed-out people can inspect');
+
+    await page.evaluate(value => window.__assistantHost.state(value), {
+      ...state, workItemsUnrecorded: null, workItemsRecord: {
+        status: 'recorded', commit: 'abc', fileOutcome: 'saved',
+        fileSummary: zh ? '文件已保存。' : 'Your file was saved.',
+        versionSummary: zh ? '已在本地记录。' : 'Recorded locally.',
+      },
+    });
+    await notice.getByText(zh ? '已在本地记录。' : 'Recorded locally.', { exact: true }).waitFor();
+    assert.equal(await notice.getByText(zh ? '文件已保存。' : 'Your file was saved.', { exact: true }).count(), 1);
 
     const projectError = { ...uncertain, action: 'refresh', summary: 'Project failure' };
     const goalError = { ...uncertain, action: 'refresh', summary: 'Goal failure' };
@@ -105,12 +126,13 @@ async function saveFailureOffersOneAction(browser, language) {
     state.workItems = {
       ...state.workItems,
       error: projectError,
-      detail: { id, locations: [], events: [], error: goalError, definition: { id, title: 'Example goal', kind: 'goal' } },
+      detail: { id, locations: [{ reference: `refs/heads/task/${id}`, tip: 'private-version', error: null }], events: [], error: goalError, definition: { id, title: 'Example goal', kind: 'goal' } },
     };
     await page.evaluate(value => window.__assistantHost.state(value), { ...state, workItemsRecord: null, workItemsUnrecorded: null });
     await page.locator('[data-work-items-project-error]').getByText(projectError.summary, { exact: true }).waitFor();
     await page.locator('[data-work-items-item-card]').getByText(goalError.summary, { exact: true }).waitFor();
     assert.ok(!(await page.locator('body').innerText()).includes(id));
+    assert.ok(!(await page.locator('body').innerText()).includes('private-version'));
     console.log(`saveFailureOffersOneAction (${language}): passed`);
   } finally {
     await page.close();
