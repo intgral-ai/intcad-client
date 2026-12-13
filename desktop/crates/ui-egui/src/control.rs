@@ -510,6 +510,13 @@ impl ControlRequest {
     }
 }
 
+/// The ticket, goal and Work Items commands a signed-out chat turn may run: the reads the
+/// assistant's sign-in rule lets through (host tests).
+#[doc(hidden)]
+pub fn assistant_record_reads() -> &'static [&'static str] {
+    crate::execution_guard::RECORD_READS
+}
+
 /// The trusted origin and typed admission of a request held back after host admission.
 ///
 /// Fields are private so no module can invent an origin, operation, admission or host context.

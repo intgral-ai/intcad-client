@@ -240,6 +240,26 @@ fn a_signed_out_assistant_still_reads_tickets_and_work_items() {
     assert_eq!(reply["ok"], true, "{reply}");
 }
 
+/// Every read the guard lists (`execution_guard::RECORD_READS`) runs from a signed-out chat turn.
+/// `work_item.gate` and `work_item.open_decisions` come from the assistant branch (f405cce): this
+/// base does not register them, so here they pass trivially (an unknown id is no Client write);
+/// the check counts for them once that branch lands.
+#[test]
+fn every_listed_read_passes_a_signed_out_chat_turn() {
+    let reads = ui::control::assistant_record_reads();
+    for id in ["work_item.gate", "work_item.open_decisions"] {
+        assert!(reads.contains(&id), "{id} is listed as a read");
+    }
+    let mut h = app(Who::SignedOut);
+    let stamp = stamp(&mut h);
+    for id in reads {
+        for (what, method, envelope) in shapes(id, &json!({}), &stamp) {
+            let reply = send(&mut h, method, envelope, true);
+            assert_not_sign_in(&reply, &format!("signed out read, {id}, {what}"));
+        }
+    }
+}
+
 /// The window's queue, as the control channel and the chat's tools reach it: admitted (and so
 /// refused) before the cursor, the loader or an off-thread copy can take the request.
 fn queued(who: Who, envelope: Value) -> Value {
