@@ -141,6 +141,10 @@ fn unmerged_status(code: &str) -> bool {
 /// Reuse the caller's status and budget. Unbounded writer routes get a small read budget
 /// for this classification, independent of their write transaction.
 pub(super) fn classify_dirty(git: &Git, entries: &[StatusEntry]) -> Result<DirtyKind, GitError> {
+    classify_dirty_except(git, entries, None)
+}
+
+fn classify_dirty_except(git: &Git, entries: &[StatusEntry], own_journal: Option<&Path>) -> Result<DirtyKind, GitError> {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
     let bounded;
     let git = if git.has_history_budget() {
@@ -149,7 +153,7 @@ pub(super) fn classify_dirty(git: &Git, entries: &[StatusEntry]) -> Result<Dirty
         bounded = git.bounded_reads(until, 64);
         &bounded
     };
-    if journal_pending(git, until)? {
+    if journal_pending_except(git, until, own_journal)? {
         return Ok(DirtyKind::Interrupted);
     }
     if entries.iter().any(|entry| unmerged_status(&entry.code)) || checkout_operation_active(git)
@@ -170,7 +174,11 @@ pub(super) fn classify_dirty(git: &Git, entries: &[StatusEntry]) -> Result<Dirty
 }
 
 pub(super) fn dirty_action(git: &Git, entries: Vec<StatusEntry>) -> ActionError {
-    match classify_dirty(git, &entries) {
+    dirty_action_except(git, entries, None)
+}
+
+fn dirty_action_except(git: &Git, entries: Vec<StatusEntry>, own_journal: Option<&Path>) -> ActionError {
+    match classify_dirty_except(git, &entries, own_journal) {
         Ok(DirtyKind::Recordable) => ActionError::Dirty(entries),
         Ok(DirtyKind::Other) => ActionError::OtherChanges(entries),
         Ok(DirtyKind::Unfinished) => ActionError::UnfinishedChanges(entries),
@@ -399,7 +407,7 @@ impl<'a> Writer<'a> {
         if !unsafe_configuration.is_empty() {
             return Err(ActionError::UnsafeConfiguration(unsafe_configuration));
         }
-        let dirty: Vec<StatusEntry> = git.blocking_status()?;
+        let dirty = git.blocking_status().map_err(|error| GitError::CheckoutRead(error.to_string()))?;
         if !dirty.is_empty() {
             return Err(dirty_action(git, dirty));
         }
@@ -510,9 +518,10 @@ impl<'a> Writer<'a> {
         write_json(&journal_path, &journal)?;
 
         let outcome = (|| -> Result<ActionResult, ActionError> {
-            let dirty: Vec<_> = self.git.blocking_status()?;
+            let dirty = self.git.blocking_status().map_err(|error| GitError::CheckoutRead(error.to_string()))?;
             if !dirty.is_empty() {
-                return Err(dirty_action(self.git, dirty));
+                // This action has written its own journal but has not installed anything.
+                return Err(dirty_action_except(self.git, dirty, Some(&journal_path)));
             }
             if !original_is_intact(self.git, &journal, &backups)? {
                 return Err(ActionError::Verification(
@@ -1109,10 +1118,11 @@ fn refuse_checkout_conversion(
     )))
 }
 
-pub(super) fn require_publication_base(git: &Git, reference: &str, commit: &str) -> Result<(), ActionError> {    if let Some(reason) = checkout_status_is_safe(git)? {
+pub(super) fn require_publication_base(git: &Git, reference: &str, commit: &str) -> Result<(), ActionError> {
+    if let Some(reason) = checkout_status_is_safe(git)? {
         return Err(ActionError::Verification(reason));
     }
-    let dirty: Vec<_> = git.blocking_status()?;
+    let dirty = git.blocking_status().map_err(|error| GitError::CheckoutRead(error.to_string()))?;
     if !dirty.is_empty() {
         return Err(dirty_action(git, dirty));
     }
@@ -2831,6 +2841,10 @@ fn active_journal_exists(git: &Git) -> bool {
 }
 
 fn journal_pending(git: &Git, until: std::time::Instant) -> Result<bool, GitError> {
+    journal_pending_except(git, until, None)
+}
+
+fn journal_pending_except(git: &Git, until: std::time::Instant, own_journal: Option<&Path>) -> Result<bool, GitError> {
     let directory = git.private_read_path("journal");
     let entries = match std::fs::read_dir(directory) {
         Ok(entries) => entries,
@@ -2842,11 +2856,8 @@ fn journal_pending(git: &Git, until: std::time::Instant) -> Result<bool, GitErro
             return Err(GitError::ReadLimited);
         }
         let entry = entry.map_err(|error| GitError::CheckoutRead(error.to_string()))?;
-        if entry
-            .path()
-            .extension()
-            .is_some_and(|extension| extension == "json")
-        {
+        let path = entry.path();
+        if Some(path.as_path()) != own_journal && path.extension().is_some_and(|extension| extension == "json") {
             return Ok(true);
         }
     }
@@ -5391,10 +5402,13 @@ pub(super) mod tests {
         let git = Git::open(&root).unwrap();
         std::fs::write(design, b"saved local bytes").unwrap();
         let entries = git.blocking_status().unwrap();
-        std::fs::write(git.private("journal").unwrap().join("active.json"), b"{}").unwrap();
-        let page = super::super::PageError::of_action(&dirty_action(&git, entries));
+        let journal = git.private("journal").unwrap().join("active.json");
+        std::fs::write(&journal, b"{}").unwrap();
+        let page = super::super::PageError::of_action(&dirty_action(&git, entries.clone()));
         assert_eq!(page.action(), super::super::Action::Recover);
         assert!(page.localized(false).0.contains("did not finish"));
+        let own = super::super::PageError::of_action(&dirty_action_except(&git, entries, Some(&journal)));
+        assert_eq!(own.action(), super::super::Action::RecordNow, "a writer's own journal is not a previous operation");
         std::fs::remove_dir_all(parent).unwrap();
     }
 
@@ -5441,6 +5455,11 @@ pub(super) mod tests {
         std::fs::write(&journal, b"not a directory").unwrap();
         assert!(matches!(classify_dirty(&git, &[]), Err(GitError::CheckoutRead(_))));
         assert_eq!(PageError::of_action(&dirty_action(&git, Vec::new())).action(), Action::RetryRead);
+        std::fs::remove_file(journal).unwrap();
+        std::fs::write(git.git_dir().join("index"), b"unreadable index").unwrap();
+        assert!(matches!(record_current_changes(&git, || true),
+            RecordOutcome::NotRecorded { situation: super::super::Situation::CheckoutRead, published: false, .. }
+        ));
         std::fs::remove_dir_all(parent).unwrap();
     }
 

@@ -521,7 +521,7 @@ impl WorkItems {
                 // Existing history: commit exactly the previewed project files on top of HEAD.
                 // Anything else dirty in the repository refuses with the list; no other path is
                 // ever part of this commit.
-                let status = git.blocking_status()?;
+                let status = git.blocking_status().map_err(|error| GitError::CheckoutRead(error.to_string()))?;
                 let unexpected: Vec<_> = status
                     .iter()
                     .filter(|entry| {
@@ -559,7 +559,7 @@ impl WorkItems {
             // A bare no-op confirmation keeps the old refusal for a dirty existing repository;
             // the identity-only form must be usable precisely when a write is refused for a
             // missing name and email, so writing the identity does not demand a clean tree.
-            let dirty: Vec<_> = git.blocking_status()?;
+            let dirty = git.blocking_status().map_err(|error| GitError::CheckoutRead(error.to_string()))?;
             if !dirty.is_empty() {
                 return Err(StoreError::Action(super::action::dirty_action(&git, dirty)));
             }
