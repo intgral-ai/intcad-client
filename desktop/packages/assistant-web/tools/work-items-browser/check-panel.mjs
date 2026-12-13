@@ -10,9 +10,11 @@ await fixture(async function decisionFromEitherSurface(page, push, _language, st
   const inbox = { loaded: true, generation: 3, humanControlsReady: true, goals: [goal], requests: [row], words };
   const workItems = { context: '1', items: [], detail: null };
   const sidebar = { workItems, workItemsInbox: inbox };
-  const chat = { view: 'assistant', workItemsInbox: inbox, state: 'ready', items: [], attachments: [], loading: [],
-    picked: { groups: [], omitted: null }, selection: { groups: [], omitted: null }, agents: [], missing: [],
-    dfm: { display: 'off', selected: null }, permissions: 'ask', radius: 0 };
+  const chat = { view: 'assistant', workItemsInbox: inbox, state: 'ready', items: [], pending: [], notes: [],
+    attachments: [], loading: [], picked: { groups: [], omitted: null }, selection: { groups: [], omitted: null },
+    agents: [], modes: [], models: [], missing: [], skills: [], commands: [], running: true,
+    dfm: { display: 'off', selected: null }, permissions: 'ask', radius: 0,
+    strings: { ...strings, turnLabel: 'Message {n}' } };
   await push(sidebar);
   const card = page.locator('[data-work-items-request]');
   const open = () => card.getByRole('button', { name: words.review, exact: true });
@@ -48,6 +50,17 @@ await fixture(async function decisionFromEitherSurface(page, push, _language, st
   assert.equal(await reason.inputValue(), 'Keep the wider mounting feet.');
   assert.equal(await reason.evaluate(node => node === document.activeElement), true);
   await push(state);
+  const previewButton = options.first().getByRole('button', { name: strings.workItemsDecisionPreview, exact: true });
+  await previewButton.click();
+  assert.equal((await last('ticket_work_items_preview_open')).option, 'wide');
+  await push({ ...state, workItemsDecision: { ...ready, preview: { option: 'wide', title: 'Wide', picture: ready.options[0].picture } } });
+  await page.keyboard.press('ArrowLeft');
+  assert.equal((await last('ticket_work_items_preview_orbit')).dx, -24);
+  await review.getByRole('button', { name: strings.workItemsDecisionBack, exact: true }).click();
+  assert.equal((await last('ticket_work_items_preview_close')).option, 'wide');
+  await push(state);
+  assert.equal(await previewButton.evaluate(node => node === document.activeElement), true);
+  assert.equal(await reason.inputValue(), 'Keep the wider mounting feet.');
   const choose = review.getByRole('button', { name: strings.workItemsDecisionChoose, exact: true });
   const bounds = await choose.boundingBox();
   assert.ok(bounds.y >= 0 && bounds.y + bounds.height <= 720);

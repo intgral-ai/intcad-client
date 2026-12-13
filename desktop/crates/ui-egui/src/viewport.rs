@@ -596,6 +596,14 @@ pub fn view_bounds(app: &SolveApp) -> solidcraft_engine::geom::Aabb3 {
     crate::edit_in_place::bounds(app).map_or(own, |context| if own.is_empty() { context } else { own.union(&context) })
 }
 
+/// Work Items alternates orbit a detached camera, with no editor input or session.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn orbit_snapshot_camera(camera: &mut solidcraft_engine::render::Camera, dx: f64, dy: f64) {
+    if dx.is_finite() && dy.is_finite() {
+        camera.orbit(dx.clamp(-120.0, 120.0), dy.clamp(-120.0, 120.0));
+    }
+}
+
 /// The middle of the shown bodies the view shows part of: what a cursor orbit begun over empty
 /// space turns about. The middle of everything shown can be far off screen when the part in
 /// view is far from other geometry (a part far from the origin and a sketch at it, #2616), and

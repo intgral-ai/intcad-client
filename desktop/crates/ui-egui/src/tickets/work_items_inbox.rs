@@ -238,11 +238,15 @@ pub(super) struct State {
     next: Option<Instant>,
     reading: Option<(u64, mpsc::Receiver<Result<Option<Projection>, StoreError>>)>,
     writing: Option<(Scope, super::WorkItemsRootKey, mpsc::Receiver<ResponseOutcome>)>,
+    decision: Option<super::decision::Review>,
+    retired_decision_read: Option<super::decision::ReviewRead>,
     #[cfg(feature = "test-support")]
     fail_next_read_arg: Option<String>,
 }
 
 impl State {
+    pub(super) fn decision_open(&self) -> bool { self.decision.is_some() }
+
     pub(super) fn records_changed(&mut self) {
         self.snapshot.generation = generation();
         self.refs = None;
@@ -306,6 +310,10 @@ fn observe(app: &mut SolveApp) {
     let live = scope(app);
     let state = &mut app.tickets.work_items_inbox;
     if state.scope.as_ref() != Some(&live) {
+        if let Some(mut review) = state.decision.take() {
+            state.retired_decision_read = review.release_read();
+            if let Some(rail) = review.previous_rail { app.preferences.right_rail_open = rail; }
+        }
         state.snapshot = InboxSnapshot { generation: generation(), read_only: live.writer.is_none(), ..Default::default() };
         state.refs = None;
         state.next = None;
@@ -348,8 +356,7 @@ fn request_words() -> BTreeMap<&'static str, String> {
         ("confirm", "ui.work_items_inbox_confirm"),
         ("edit", "ui.work_items_requirement_edit"),
         ("carry", "ui.work_items_inbox_carry"),
-        ("choose", "ui.work_items_goal_decide"),
-        ("reason", "ui.work_items_inbox_reason"),
+        ("review", "ui.work_items_decision_review"),
         ("target", "ui.work_items_goal_choose_destination"),
         ("open", "ui.work_items_inbox_open"),
         ("edited", "ui.work_items_inbox_edited"),
@@ -423,6 +430,14 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
     }
     observe(app);
     let state = &mut app.tickets.work_items_inbox;
+    if let Some(review) = &mut state.decision { review.poll(ctx); }
+    if let Some(read) = &state.retired_decision_read {
+        if matches!(read.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        } else {
+            state.retired_decision_read = None;
+        }
+    }
     if let Some((owner, _, reader)) = &state.writing {
         match reader.try_recv() {
             Err(mpsc::TryRecvError::Empty) => {
@@ -430,16 +445,39 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
                 return;
             }
             result => {
+                let mut recorded_decision = false;
+                let mut bound_decision = false;
                 if state.scope.as_ref() == Some(owner) {
-                    state.snapshot.last_response = Some(result.unwrap_or_else(|_| ResponseOutcome {
-                        item: String::new(), goal: String::new(), operation: "", submission: None,
+                    let abandoned_review = state.decision.as_ref().filter(|review| review.choosing);
+                    let response = result.unwrap_or_else(|_| ResponseOutcome {
+                        item: abandoned_review.map_or_else(String::new, |review| review.request.item.clone()),
+                        goal: abandoned_review.map_or_else(String::new, |review| review.goal.goal.clone()),
+                        operation: abandoned_review.map_or("", |_| "choose"),
+                        submission: abandoned_review.map(|review| review.id.clone()),
                         error: Some(ResponseError::Unavailable), skipped_goals: Vec::new(),
-                    }));
+                    });
+                    if let Some(review) = &mut state.decision
+                        && review.choosing && response.operation == "choose"
+                        && response.goal == review.goal.goal && response.item == review.request.item
+                        && response.submission.as_deref() == Some(&review.id)
+                    {
+                        review.choosing = false;
+                        recorded_decision = response.error.is_none();
+                        bound_decision = recorded_decision && owner.session.as_ref()
+                            .is_some_and(|(goal, _)| goal == &response.goal);
+                    }
+                    state.snapshot.last_response = Some(response);
                 }
                 state.writing = None;
                 state.refs = None;
                 state.next = None;
                 super::work_items_record::read_again(app);
+                if recorded_decision {
+                    close_decision(app);
+                    if bound_decision {
+                        crate::agent_chat::notify(app, crate::i18n::Phrase::id("ui.work_items_decision_recorded"), false);
+                    }
+                }
                 ctx.request_repaint();
                 return;
             }
@@ -828,10 +866,12 @@ fn recorded_outcome(
 /// Accept a response from a trusted native panel. Success means the response was
 /// queued; the owner publishes its recorded outcome only after the worker returns.
 pub fn apply_human(app: &mut SolveApp, response: HumanResponse) -> Result<(), ResponseError> {
-    apply_human_with_submission(app, response, None)
+    apply_human_with_submission(app, response, None, Vec::new())
 }
 
-fn apply_human_with_submission(app: &mut SolveApp, response: HumanResponse, submission: Option<String>) -> Result<(), ResponseError> {
+fn apply_human_with_submission(
+    app: &mut SolveApp, response: HumanResponse, submission: Option<String>, reviewed_pins: Vec<(String, String)>,
+) -> Result<(), ResponseError> {
     observe(app);
     let state = &mut app.tickets.work_items_inbox;
     let scope = state.scope.clone().ok_or(ResponseError::Unavailable)?;
@@ -877,7 +917,7 @@ fn apply_human_with_submission(app: &mut SolveApp, response: HumanResponse, subm
     let worker_checkout = checkout.clone();
     std::thread::Builder::new().name("work-items-human-response".into()).spawn(move || {
         let operation = response.action.operation();
-        let result = write(&root, &worker_checkout, &writer, &actor, &response, &goal, selected.as_ref());
+        let result = write(&root, &worker_checkout, &writer, &actor, &response, &goal, selected.as_ref(), &reviewed_pins);
         let (error, skipped_goals) = match result { Ok(skipped) => (None, skipped), Err(error) => (Some(error), Vec::new()) };
         let _ = send.send(ResponseOutcome { item: response.item, goal: response.goal, operation, submission, error, skipped_goals });
     }).map_err(|_| ResponseError::Unavailable)?;
@@ -900,7 +940,7 @@ pub(super) fn receive_panel(app: &mut SolveApp, action: &serde_json::Value, from
     let submission = action["submission"].as_str().filter(|value| value.len() <= 128).map(str::to_owned);
     let action = if open { HumanAction::OpenItem } else {
         let response = serde_json::from_value(action["response"].clone()).map_err(|_| ResponseError::Refused)?;
-        if matches!(response, HumanAction::OpenItem) { return Err(ResponseError::Refused) }
+        if matches!(response, HumanAction::OpenItem | HumanAction::Choose { .. }) { return Err(ResponseError::Refused) }
         response
     };
     if !super::work_items_record::verify_shown_checkout(app) { return Err(ResponseError::Unavailable) }
@@ -910,9 +950,13 @@ pub(super) fn receive_panel(app: &mut SolveApp, action: &serde_json::Value, from
     {
         return Err(ResponseError::Changed);
     }
+    if open && open_decision(app, generation, &goal, &item, &seen, from_chat)? {
+        app.preferences.right_rail_open = crate::right_rail::Item::Tickets.id().to_owned();
+        return Ok(());
+    }
     let operation = action.operation();
     let response = HumanResponse { generation, goal: goal.clone(), item: item.clone(), seen, action };
-    if let Err(error) = apply_human_with_submission(app, response, submission.clone()) {
+    if let Err(error) = apply_human_with_submission(app, response, submission.clone(), Vec::new()) {
         let state = &mut app.tickets.work_items_inbox;
         if submission.is_some() && state.writing.is_none() {
             state.snapshot.last_response = Some(ResponseOutcome {
@@ -925,6 +969,105 @@ pub(super) fn receive_panel(app: &mut SolveApp, action: &serde_json::Value, from
         app.preferences.right_rail_open = crate::right_rail::Item::Tickets.id().to_owned();
     }
     Ok(())
+}
+
+fn open_decision(
+    app: &mut SolveApp, generation_seen: u64, goal: &str, item: &str, seen: &str, from_chat: bool,
+) -> Result<bool, ResponseError> {
+    let state = &mut app.tickets.work_items_inbox;
+    let Some(request) = state.snapshot.requests.iter().find(|request| {
+        request.goal == goal && request.item == item && request.seen == seen && request.kind == RequestKind::Choose
+    }) else { return Ok(false) };
+    if state.snapshot.generation != generation_seen { return Err(ResponseError::Changed); }
+    if state.writing.is_some() || state.decision.is_some() || state.retired_decision_read.is_some()
+        || app.tickets.work_items.has_open_comparison()
+        || app.tickets.work_items_goal.blocking_review() || app.tickets.work_items_snapshot.open()
+        || app.tickets.work_items_history.is_some() || app.tickets.third_editor.is_some()
+    {
+        return Err(ResponseError::Busy);
+    }
+    let goal = state.snapshot.goals.iter().find(|row| row.goal == goal).ok_or(ResponseError::Changed)?;
+    if goal.legacy || goal.incomplete { return Err(ResponseError::Unavailable); }
+    let root = state.scope.as_ref().and_then(|scope| scope.live.copy()).ok_or(ResponseError::Unavailable)?.root().to_owned();
+    state.decision = Some(super::decision::Review::begin(
+        generation().to_string(), root, goal.clone(), request.clone(),
+        from_chat.then(|| app.preferences.right_rail_open.clone()),
+    )?);
+    Ok(true)
+}
+
+fn close_decision(app: &mut SolveApp) {
+    let state = &mut app.tickets.work_items_inbox;
+    let Some(mut review) = state.decision.take() else { return };
+    state.retired_decision_read = review.release_read();
+    let _ = super::open_inbox_item(app, &review.goal.goal);
+    if let Some(rail) = review.previous_rail { app.preferences.right_rail_open = rail; }
+}
+
+fn decision_current(snapshot: &InboxSnapshot, review: &super::decision::Review) -> bool {
+    snapshot.goals.iter().any(|goal| {
+        goal.goal == review.goal.goal && goal.seen == review.goal.seen && goal.target == review.goal.target
+            && !goal.incomplete && goal.requirements.iter().map(|row| (&row.item, &row.seen))
+                .eq(review.goal.requirements.iter().map(|row| (&row.item, &row.seen)))
+    }) && snapshot.requests.iter().any(|row| {
+        row.kind == RequestKind::Choose && row.goal == review.goal.goal
+            && row.item == review.request.item && row.seen == review.request.seen
+    })
+}
+
+pub(super) fn decision_page(app: &SolveApp) -> Option<serde_json::Value> {
+    let state = &app.tickets.work_items_inbox;
+    let review = state.decision.as_ref()?;
+    let error = state.snapshot.last_response.as_ref().filter(|reply| {
+        reply.operation == "choose" && reply.goal == review.goal.goal && reply.item == review.request.item
+            && reply.submission.as_deref() == Some(&review.id)
+    }).and_then(|reply| reply.error);
+    Some(review.page(decision_current(&state.snapshot, review),
+        state.snapshot.loaded && state.reading.is_none(), state.snapshot.read_only || review.goal.read_only, error))
+}
+
+pub(super) fn receive_decision(app: &mut SolveApp, kind: &str, action: &serde_json::Value) -> Result<(), ResponseError> {
+    if action["context"].as_str() != Some(app.tickets.work_items.context().as_str())
+        || !super::work_items_record::verify_shown_checkout(app)
+    {
+        return Err(ResponseError::Changed);
+    }
+    observe(app);
+    let state = &mut app.tickets.work_items_inbox;
+    let review = state.decision.as_mut().filter(|review| action["review"].as_str() == Some(&review.id))
+        .ok_or(ResponseError::Changed)?;
+    if kind == "ticket_work_items_decision_close" {
+        if review.choosing { return Err(ResponseError::Busy); }
+        close_decision(app);
+        return Ok(());
+    }
+    let option = action["option"].as_str().ok_or(ResponseError::Changed)?;
+    match kind {
+        "ticket_work_items_preview_open" => review.preview(option),
+        "ticket_work_items_preview_orbit" => {
+            let dx = action["dx"].as_f64().ok_or(ResponseError::Changed)?;
+            let dy = action["dy"].as_f64().ok_or(ResponseError::Changed)?;
+            review.orbit(option, dx, dy)
+        }
+        "ticket_work_items_preview_close" => review.close_preview(option),
+        "ticket_work_items_decision_choose" => {
+            if !decision_current(&state.snapshot, review) { return Err(ResponseError::Changed); }
+            let evidence = review.evidence(option)?;
+            let pins = evidence.pins.clone();
+            let id = review.id.clone();
+            let reason = action["reason"].as_str().filter(|reason| !reason.trim().is_empty()).ok_or(ResponseError::Refused)?;
+            let response = HumanResponse {
+                generation: state.snapshot.generation, goal: review.goal.goal.clone(), item: review.request.item.clone(),
+                seen: review.request.seen.clone(), action: HumanAction::Choose {
+                    alternative: option.into(), reason: reason.into(), waive: evidence.waiver.clone(),
+                },
+            };
+            apply_human_with_submission(app, response, Some(id), pins)?;
+            if let Some(review) = &mut app.tickets.work_items_inbox.decision { review.choosing = true; }
+            Ok(())
+        }
+        _ => Err(ResponseError::Refused),
+    }
 }
 
 /// Set a missing destination from the current Tickets page, using the exact inbox request.
@@ -960,7 +1103,7 @@ pub(super) fn handoff_pin(app: &mut SolveApp, generation: u64, item: &str, seen:
 
 fn write(
     root: &Path, checkout: &super::WorkItemsRootKey, writer: &RecordWriter, actor: &Actor,
-    response: &HumanResponse, goal: &GoalProgress, target: Option<&DeliveryTarget>,
+    response: &HumanResponse, goal: &GoalProgress, target: Option<&DeliveryTarget>, reviewed_pins: &[(String, String)],
 ) -> Result<Vec<String>, ResponseError> {
     let store = WorkItems::open_exact_writer(root).map_err(|_| ResponseError::Unavailable)?;
     if !checkout.verifies_opened(store.git().root()) { return Err(ResponseError::Changed) }
@@ -968,6 +1111,7 @@ fn write(
     let goal_ref = WorkItems::task_ref_for(&goal.goal);
     let mut pins = vec![(goal_ref.as_str(), goal.seen.as_str())];
     if let Some(target) = target { pins.push((&target.reference, &target.tip)); }
+    pins.extend(reviewed_pins.iter().map(|(reference, tip)| (reference.as_str(), tip.as_str())));
     let result = match &response.action {
         HumanAction::Confirm => store.confirm_requirement_pinned(actor, &response.item, &response.seen, &pins)
             .map(|confirmed| confirmed.skipped.into_iter().map(|(goal, _)| goal).collect()),

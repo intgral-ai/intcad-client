@@ -36,6 +36,8 @@ mod contribution;
 #[cfg(not(target_arch = "wasm32"))]
 mod snapshot;
 #[cfg(not(target_arch = "wasm32"))]
+mod decision;
+#[cfg(not(target_arch = "wasm32"))]
 mod work_items_record;
 #[cfg(not(target_arch = "wasm32"))]
 mod work_items_read;
@@ -303,7 +305,7 @@ pub fn set_host(app: &mut SolveApp, available: bool) {
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn open_large(app: &SolveApp) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
-    if app.tickets.work_items.has_open_comparison()
+    if (app.tickets.work_items.has_open_comparison() || app.tickets.work_items_inbox.decision_open())
         && app.shell.right_rail_panel.is_some()
         && crate::right_rail::open(app) == Some(crate::right_rail::Item::Tickets)
         && app.tickets.web_host == Some(true)
@@ -2841,7 +2843,6 @@ pub fn page_state(app: &mut SolveApp) -> String {
         .map(|editor| editor.status().unwrap_or(intcad_project::work_items::panel::ThirdEditorStatus::Running));
     if let Some(snapshot) = app.tickets.work_items.snapshot() {
         let mut work_items = serde_json::to_value(snapshot).expect("serializable Work Items snapshot");
-        work_items["delegatedDefinitionPending"] = serde_json::json!(app.tickets.work_items_delegation.pending_request(app));
         let context = app.tickets.work_items.context();
         app.tickets.write_refusals.retain(|refusal| {
             refusal["context"] == context
@@ -2875,6 +2876,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "workItemsDelegationDesigns": designs,
             "workItemsRequirementWrite": app.tickets.work_items_delegation.requirement(app),
             "workItemsHandoffNotice": app.tickets.work_items_delegation.notice(app),
+            "workItemsDelegatedDefinitionPending": app.tickets.work_items_delegation.pending_request(app),
             "workItemsAccountEntry": account_entry,
             "workItemsOwned": owner_reason.is_some(),
             "workItemsOwnerReason": owner_reason,
@@ -2882,7 +2884,8 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "workItemsNotice": notice.first,
             "workItemsAdditionalNotices": notice.additional,
             "workItemsRecordedNotice": notice.recorded,
-            "expanded": app.tickets.work_items.has_open_comparison(),
+            "expanded": app.tickets.work_items.has_open_comparison() || app.tickets.work_items_inbox.decision_open(),
+            "workItemsDecision": work_items_inbox::decision_page(app),
             "workItemsThirdEditor": third_editor, "workItemsThirdRetained": app.tickets.third_retained,
             "workItemsThirdBusy": app.tickets.third_editor.is_some(),
             "workItemsHistoryBusy": app.tickets.work_items_history.is_some(),
@@ -3272,6 +3275,8 @@ fn page_message_access(kind: &str) -> Option<PageMessageAccess> {
         | "ticket_goal_round" | "ticket_run_all" | "ticket_ask_draft"
         | "ticket_work_items_open" | "ticket_work_items_close" | "ticket_work_items_refresh" | "ticket_work_items_return_to_main"
         | "ticket_work_items_request_open"
+        | "ticket_work_items_decision_close" | "ticket_work_items_preview_open"
+        | "ticket_work_items_preview_orbit" | "ticket_work_items_preview_close"
         | "ticket_work_items_delegate_goal_check"
         | "ticket_work_items_read_retry" | "ticket_work_items_history_targets"
         | "ticket_work_items_history_read" | "ticket_work_items_history_close"
@@ -3292,6 +3297,7 @@ fn page_message_access(kind: &str) -> Option<PageMessageAccess> {
         | "ticket_work_items_setup" | "ticket_work_items_identity" | "ticket_work_items_create_project"
         | "ticket_work_items_set_destination"
         | "ticket_work_items_request_respond"
+        | "ticket_work_items_decision_choose"
         | "ticket_work_items_delegate_goal" | "ticket_work_items_resume_goal" | "ticket_work_items_requirement_write"
         | "ticket_work_items_create" | "ticket_work_items_edit" | "ticket_work_items_comment"
         | "ticket_work_items_requirement_add" | "ticket_work_items_compare" | "ticket_work_items_compare_prepare"
@@ -3423,6 +3429,13 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
         return result;
     }
     observe_work_items(app);
+    if kind == "ticket_work_items_decision_close" || kind == "ticket_work_items_decision_choose" || kind == "ticket_work_items_preview_open" || kind == "ticket_work_items_preview_orbit" || kind == "ticket_work_items_preview_close" {
+        let result = work_items_inbox::receive_decision(app, kind, &action)
+            .map_err(|error| crate::i18n::tr_reading(error.message_key()).to_owned());
+        answer(app, (n, ask, result.is_ok()));
+        ctx.request_repaint();
+        return result;
+    }
     if kind == "ticket_work_items_request_open" || kind == "ticket_work_items_request_respond" {
         let result = receive_work_items_request(app, &action, false, kind == "ticket_work_items_request_open");
         answer(app, (n, ask, result.is_ok()));
@@ -4428,6 +4441,17 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsGoalConfirmRequirements", "ui.work_items_goal_confirm_requirements"),
         ("workItemsGoalDecide", "ui.work_items_goal_decide"),
         ("workItemsGoalReviewWork", "ui.work_items_goal_review_work"),
+        ("workItemsDecisionReview", "ui.work_items_decision_review"),
+        ("workItemsDecisionChoose", "ui.work_items_decision_choose"),
+        ("workItemsDecisionLater", "ui.work_items_decision_later"),
+        ("workItemsDecisionNone", "ui.work_items_decision_none"),
+        ("workItemsDecisionReason", "ui.work_items_inbox_reason"),
+        ("workItemsDecisionNoPicture", "ui.work_items_decision_no_picture"),
+        ("workItemsDecisionUnverified", "ui.work_items_decision_unverified"),
+        ("workItemsDecisionWaiver", "ui.work_items_decision_waiver"),
+        ("workItemsDecisionPreview", "ui.work_items_decision_preview"),
+        ("workItemsDecisionBack", "ui.work_items_decision_back"),
+        ("workItemsDecisionOrbit", "ui.work_items_decision_orbit"),
         ("workItemsGoalViewResult", "ui.work_items_goal_view_result"),
         ("workItemsGoalDelivered", "ui.work_items_goal_delivered"),
         ("workItemsGoalUndone", "ui.work_items_goal_undone"),

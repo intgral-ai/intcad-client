@@ -696,7 +696,7 @@ export interface WorkItemsInbox {
 }
 
 export type WorkItemsRequestWords = Record<
-  'confirm' | 'edit' | 'carry' | 'choose' | 'reason' | 'target' | 'open' | 'edited' | 'automatic' | 'manual' |
+  'confirm' | 'edit' | 'carry' | 'review' | 'target' | 'open' | 'edited' | 'automatic' | 'manual' |
   'save' | 'cancel' | 'title' | 'description' | 'type' | 'design' | 'volume' | 'envelope' | 'units' |
   'axisX' | 'axisY' | 'axisZ' | 'recorded' | 'partial' | 'changed' | 'signIn' | 'busy' | 'unavailable' | 'refused', string>;
 
@@ -710,6 +710,29 @@ export interface WorkItemsHumanRequest {
   constraint?: RequestConstraint | null;
   edited?: boolean;
   alternatives?: { id: string; title: string; note: string }[];
+}
+
+export interface WorkItemsDecision {
+  id: string;
+  goal: string;
+  title: string;
+  description: string;
+  loading?: boolean;
+  busy?: boolean;
+  choosing?: boolean;
+  current?: boolean;
+  readOnly?: boolean;
+  error?: string | null;
+  options: {
+    id: string;
+    title: string;
+    note?: string;
+    ready: boolean;
+    canPreview: boolean;
+    picture?: string | null;
+    checks: { title?: string | null; verdict: GoalVerdict; waiver: boolean; measured?: number | null; extents?: number[] | null }[];
+  }[];
+  preview?: { option: string; title: string; picture?: string | null } | null;
 }
 
 export type WorkItemsHumanAnswer =
@@ -1015,7 +1038,6 @@ export interface WorkItemsSnapshot {
   createBase?: WorkItemDefinitionPin | null;
   definitionAdmissionError?: WorkItemsError | null;
   definitionReceipt?: WorkItemDefinitionReceipt | null;
-  delegatedDefinitionPending?: string | null;
   requirementReceipt?: WorkItemRequirementReceipt | null;
   comparison?: WorkItemsComparison | null;
   comparisonError?: WorkItemsError | null;
@@ -1090,10 +1112,16 @@ type WorkItemsRequestAction = (
   | { type: 'ticket_work_items_request_open' }
   | { type: 'ticket_work_items_request_respond'; response: WorkItemsHumanAnswer }
 ) & { context?: string; activation?: string; submission?: string; generation: number; goal: string; item: string; seen: string };
+type WorkItemsDecisionAction = (
+  | { type: 'ticket_work_items_decision_close' }
+  | { type: 'ticket_work_items_decision_choose'; option: string; reason: string }
+  | { type: 'ticket_work_items_preview_open' | 'ticket_work_items_preview_close'; option: string }
+  | { type: 'ticket_work_items_preview_orbit'; option: string; dx: number; dy: number }
+) & { context: string; review: string };
 
 type WorkItemsPanelAction = (
   | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsGoalAction | WorkItemsDeliveryChangeAction | WorkItemsNavigation
-  | WorkItemsSetDestination | WorkItemsPanelRecord | WorkItemsOpenAssistant | WorkItemsRequestAction
+  | WorkItemsSetDestination | WorkItemsPanelRecord | WorkItemsOpenAssistant | WorkItemsRequestAction | WorkItemsDecisionAction
   | DeliveredSnapshotAction | DeliveredResultAction
   | { type: 'ticket_work_items_history_close'; context: string }
   | { type: 'ticket_work_items_open'; context: string; id: string }
@@ -1124,6 +1152,8 @@ export interface TicketsState {
   workItemsDelegationDesigns?: WorkItemsDesignChoice[];
   workItemsRequirementWrite?: WorkItemsRequirementWriteReceipt | null;
   workItemsHandoffNotice?: string | null;
+  workItemsDelegatedDefinitionPending?: string | null;
+  workItemsDecision?: WorkItemsDecision | null;
   workItemsCanReturnToMain?: boolean;
   view: 'tickets';
   dark: boolean;
@@ -1305,7 +1335,7 @@ let latest: TicketsState | null = null;
 const ANSWER_WAIT_MS = 10_000;
 
 /** Send a tickets view request with a number of its own; `then` hears once whether the host took it. */
-export function ask(action: TicketAction | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsNavigation | WorkItemsSetDestination | WorkItemsPanelRecord | WorkItemsOpenAssistant
+export function ask(action: TicketAction | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsNavigation | WorkItemsSetDestination | WorkItemsPanelRecord | WorkItemsOpenAssistant | WorkItemsDecisionAction
   | Extract<WorkItemsPanelAction, { type: 'ticket_work_items_refresh' | 'ticket_work_items_close' }>, then?: (ok: boolean) => void) {
   // A reloaded WebView starts numbering again, but the native host retains
   // previous answers. Only answers beyond the pre-send host sequence count.

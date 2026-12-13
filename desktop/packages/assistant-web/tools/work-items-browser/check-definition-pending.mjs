@@ -14,13 +14,14 @@ await fixture(async function delegatedDraftSurvivesCancel(page, push, language, 
   const submitted = await page.evaluate(() => window.messages.find(message => message.type === 'ticket_work_items_delegate_goal'));
   const receipt = { operation: 'create', request: submitted.request, status: 'unverified',
     error: { message: 'Could not confirm', details: 'Test failure' } };
-  const pending = { ...workItems, definitionReceipt: receipt, delegatedDefinitionPending: submitted.request };
-  await push({ workItems: pending, workItemsInbox: inbox,
+  const pending = { workItems: { ...workItems, definitionReceipt: receipt },
+    workItemsDelegatedDefinitionPending: submitted.request, workItemsInbox: inbox };
+  await push({ ...pending,
     answered: [{ n: 1, ask: submitted.ask, ok: true }] });
   await button(words.workItemsCancel).click();
   assert.equal(await button(words.workItemsDefRetainedDraft).count(), 1,
     'delegatedDraftSurvivesCancel: Cancel parks a draft whose creation is unverified');
-  await push({ workItems: pending, workItemsInbox: inbox, ticketActivation: '2' });
+  await push({ ...pending, ticketActivation: '2' });
   await button(words.workItemsDefRetainedDraft).click();
   assert.equal(await page.locator('#work-item-title').inputValue(), subject);
   assert.equal(await button(words.workItemsHandoffSubmit).isDisabled(), true);

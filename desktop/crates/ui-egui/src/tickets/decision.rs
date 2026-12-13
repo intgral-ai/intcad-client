@@ -1,0 +1,143 @@
+//! A decision review owns frozen evidence and, while previewing it, one camera.
+use std::{path::PathBuf, sync::mpsc, time::Duration};
+
+use intcad_project::work_items::{
+    gate::RequirementVerdict,
+    panel::{ReviewedDecisionOption, decision_option_evidence},
+};
+use serde_json::{Value, json};
+use solidcraft_engine::render::Camera;
+
+use super::work_items_inbox::{GoalProgress, HumanRequest, ResponseError};
+
+pub(super) type ReviewRead = mpsc::Receiver<Result<Vec<ReviewedDecisionOption>, String>>;
+
+pub(super) struct Review {
+    pub id: String,
+    pub goal: GoalProgress,
+    pub request: HumanRequest,
+    pub previous_rail: Option<String>,
+    pub choosing: bool,
+    read: Option<ReviewRead>,
+    options: Vec<OptionView>,
+    preview: Option<Preview>,
+}
+
+struct OptionView {
+    checked: ReviewedDecisionOption,
+    picture: Option<String>,
+}
+
+struct Preview {
+    option: usize,
+    camera: Camera,
+    picture: Option<String>,
+}
+
+impl Review {
+    pub(super) fn begin(
+        id: String, root: PathBuf, goal: GoalProgress, request: HumanRequest, previous_rail: Option<String>,
+    ) -> Result<Self, ResponseError> {
+        let goal_pin = (goal.goal.clone(), goal.seen.clone());
+        let decision_pin = (request.item.clone(), request.seen.clone());
+        let (send, read) = mpsc::channel();
+        std::thread::Builder::new().name("work-items-decision-review".into()).spawn(move || {
+            let _ = send.send(decision_option_evidence(
+                &root, (&goal_pin.0, &goal_pin.1), (&decision_pin.0, &decision_pin.1),
+            ));
+        }).map_err(|_| ResponseError::Unavailable)?;
+        Ok(Self { id, goal, request, previous_rail, choosing: false, read: Some(read), options: Vec::new(), preview: None })
+    }
+
+    pub(super) fn poll(&mut self, ctx: &egui::Context) {
+        let Some(read) = &self.read else { return };
+        match read.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(50)),
+            result => {
+                self.options = result.ok().and_then(Result::ok).unwrap_or_default().into_iter().map(|checked| {
+                    let model = checked.evidence.as_ref().and_then(|evidence| evidence.model.as_ref());
+                    let picture = model.and_then(|model| model.picture(&model.camera).ok());
+                    OptionView { checked, picture }
+                }).collect();
+                self.read = None;
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    pub(super) fn release_read(&mut self) -> Option<ReviewRead> {
+        self.read.take()
+    }
+
+    pub(super) fn page(&self, current: bool, loaded: bool, read_only: bool, error: Option<ResponseError>) -> Value {
+        let options: Vec<_> = self.options.iter().map(|view| {
+            let option = &view.checked.alternative;
+            let checks: Vec<_> = view.checked.evidence.iter().flat_map(|evidence| {
+                evidence.report.requirements.iter().map(|(item, verdict, check)| {
+                    let title = self.goal.requirements.iter().find(|row| &row.item == item).map(|row| row.title.as_str());
+                    let waiver = evidence.waiver.as_ref().is_some_and(|waiver| waiver.requirements.contains(item));
+                    let verdict = match verdict {
+                        RequirementVerdict::Pass => "pass",
+                        RequirementVerdict::Miss => "miss",
+                        RequirementVerdict::Uncovered(_) => "uncovered",
+                        RequirementVerdict::Waived { .. } => "waived",
+                        RequirementVerdict::Pending => "pending",
+                        _ => "unknown",
+                    };
+                    json!({ "title": title, "verdict": verdict, "waiver": waiver,
+                        "measured": check.as_ref().and_then(|check| check.measured),
+                        "extents": check.as_ref().and_then(|check| check.extents_mm) })
+                })
+            }).collect();
+            json!({
+                "id": option.id, "title": option.title, "note": option.note, "ready": view.checked.evidence.is_some(),
+                "picture": view.picture, "checks": checks,
+                "canPreview": view.checked.evidence.as_ref().is_some_and(|evidence| evidence.model.is_some()),
+            })
+        }).collect();
+        let preview = self.preview.as_ref().map(|preview| json!({
+            "option": self.options[preview.option].checked.alternative.id,
+            "title": self.options[preview.option].checked.alternative.title,
+            "picture": preview.picture, "pose": [preview.camera.yaw, preview.camera.pitch],
+        }));
+        json!({
+            "id": self.id, "goal": self.goal.goal, "item": self.request.item, "title": self.request.title,
+            "description": self.request.description, "options": options, "preview": preview,
+            "loading": self.read.is_some(), "current": current, "busy": !loaded || self.choosing, "readOnly": read_only,
+            "choosing": self.choosing,
+            "error": error.map(|error| crate::i18n::tr_reading(error.message_key())),
+        })
+    }
+
+    pub(super) fn evidence(&self, option: &str) -> Result<&intcad_project::work_items::panel::DecisionOptionEvidence, ResponseError> {
+        if self.preview.is_some() || self.choosing { return Err(ResponseError::Busy); }
+        self.options.iter().find(|view| view.checked.alternative.id == option)
+            .and_then(|view| view.checked.evidence.as_ref()).ok_or(ResponseError::Changed)
+    }
+
+    pub(super) fn preview(&mut self, option: &str) -> Result<(), ResponseError> {
+        let model = self.evidence(option)?.model.as_ref().ok_or(ResponseError::Unavailable)?;
+        let camera = model.camera;
+        let option = self.options.iter().position(|view| view.checked.alternative.id == option)
+            .ok_or(ResponseError::Changed)?;
+        self.preview = Some(Preview { option, camera, picture: self.options[option].picture.clone() });
+        Ok(())
+    }
+
+    pub(super) fn orbit(&mut self, option: &str, dx: f64, dy: f64) -> Result<(), ResponseError> {
+        let preview = self.preview.as_mut().ok_or(ResponseError::Changed)?;
+        let option_view = &self.options[preview.option];
+        if option_view.checked.alternative.id != option { return Err(ResponseError::Changed); }
+        let model = option_view.checked.evidence.as_ref().and_then(|evidence| evidence.model.as_ref()).ok_or(ResponseError::Unavailable)?;
+        crate::viewport::orbit_snapshot_camera(&mut preview.camera, dx, dy);
+        preview.picture = model.picture(&preview.camera).ok();
+        Ok(())
+    }
+
+    pub(super) fn close_preview(&mut self, option: &str) -> Result<(), ResponseError> {
+        let preview = self.preview.as_ref().ok_or(ResponseError::Changed)?;
+        if self.options[preview.option].checked.alternative.id != option { return Err(ResponseError::Changed); }
+        self.preview = None;
+        Ok(())
+    }
+}

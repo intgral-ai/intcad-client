@@ -33,6 +33,7 @@ pub use super::panel_history_change::{
     DeliveryParent, DeliveryPathChange, DeliveryVersion,
 };
 pub use super::panel_history_snapshot::{
+    DecisionOptionEvidence, DecisionOptionModel, ReviewedDecisionOption, decision_option_evidence,
     DeliveryResultCompletion, DeliveryResultEvidence, DeliveryResultGeometry, DeliveryResultHeader,
     DeliveryResultJob, DeliveryResultModelCompletion, DeliveryResultModelJob, DeliveryResultModelRequest,
     DeliveryResultPicture, DeliveryResultRequest, DeliveryResultView, DeliverySnapshotActivity,

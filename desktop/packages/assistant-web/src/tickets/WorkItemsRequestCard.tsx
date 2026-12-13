@@ -49,7 +49,6 @@ export function WorkItemsRequestCard({ inbox, goal, row, context, activation, ed
   });
   const [draft, setDraft] = useState<Draft | null>(() => editOnly ? initialDraft() : null);
   const [choice, setChoice] = useState<{ seen?: string; value: string }>();
-  const [reason, setReason] = useState('');
   const selected = choice?.seen === row.seen ? choice?.value ?? '' : '';
   const enabled = !inbox.readOnly && inbox.loaded && row.answerable !== false && !goal.legacy && !goal.readOnly;
   const send = (response?: WorkItemsHumanAnswer) => {
@@ -87,12 +86,10 @@ export function WorkItemsRequestCard({ inbox, goal, row, context, activation, ed
       }
     }
   }
-  const alternatives = row.alternatives ?? [];
-  const selectedOption = alternatives.find(option => option.id === selected);
   const targets = goal.targetChoices ?? [];
-  const selector = row.kind === 'choose' || row.kind === 'setTarget';
+  const selector = row.kind === 'setTarget';
   const action = {
-    confirm: words.confirm, carry: words.carry, choose: words.choose, setTarget: words.target,
+    confirm: words.confirm, carry: words.carry, choose: words.review, setTarget: words.target,
   }[row.kind];
   return <section data-work-items-request className="min-w-0 space-y-2 rounded-md border border-border bg-card p-3 text-sm">
     <h3 className="break-words font-semibold"><bdi>{row.title}</bdi></h3>
@@ -169,33 +166,20 @@ export function WorkItemsRequestCard({ inbox, goal, row, context, activation, ed
     </> : <>
       {selector && <label className="block">{action}
         <select className="block w-full rounded border border-border bg-background p-1" aria-disabled={!enabled} aria-label={action}
-            value={selected} onChange={event => {
-              if (enabled) {
-                setChoice({ seen: row.seen, value: event.target.value });
-                setReason('');
-              }
-            }}>
+            value={selected} onChange={event => { if (enabled) setChoice({ seen: row.seen, value: event.target.value }); }}>
           <option value="">—</option>
-          {row.kind === 'choose' ? alternatives.map(option => <option key={option.id} value={option.id}>{option.title}</option>)
-            : targets.map(target => <option key={target.name} value={target.name}>{target.name}</option>)}
+          {targets.map(target => <option key={target.name} value={target.name}>{target.name}</option>)}
         </select>
       </label>}
-      {selectedOption?.note && (
-        <p className="whitespace-pre-wrap break-words">{selectedOption.note}</p>
-      )}
-      {row.kind === 'choose' && selected && <label className="block">{words.reason}
-        <textarea className="block w-full rounded border border-border bg-background p-1" rows={2} value={reason}
-          maxLength={500} readOnly={!enabled} onChange={event => setReason(event.target.value)} />
-      </label>}
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" aria-disabled={!enabled || (selector && !selected) || (row.kind === 'choose' && !reason.trim())} onClick={() => {
+        <Button size="sm" aria-disabled={row.kind !== 'choose' && (!enabled || (selector && !selected))} onClick={() => {
+          if (row.kind === 'choose') send();
           if (row.kind === 'confirm' || row.kind === 'carry') send({ kind: row.kind });
-          if (row.kind === 'choose' && selected && reason.trim()) send({ kind: 'choose', alternative: selected, reason: reason.trim() });
           if (row.kind === 'setTarget' && selected) send({ kind: 'setTarget', name: selected });
         }}>{action}</Button>
         {row.kind === 'confirm' && <Button size="sm" variant="ghost" aria-disabled={!enabled}
           onClick={() => { if (enabled) setDraft(initialDraft()); }}>{words.edit}</Button>}
-        <Button size="sm" variant="ghost" onClick={() => send()}>{words.open}</Button>
+        {row.kind !== 'choose' && <Button size="sm" variant="ghost" onClick={() => send()}>{words.open}</Button>}
       </div>
     </>}
   </section>;

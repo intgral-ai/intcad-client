@@ -94,12 +94,13 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   goalPage, goalBusy, goalReply, goalUncertain, deliveryReply, deliveryHold, snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy,
   contributionPage, contributionPlan, contribution, contributionOpenError, record, unrecorded,
   notice, additionalNotices, recordedNotice, language, writeRefusals, activation, inbox, canReturnToMain,
-  designs = [], requirementWrite, handoffNotice }: {
+  designs = [], requirementWrite, handoffNotice, pendingDefinition }: {
   inbox?: WorkItemsInbox;
   canReturnToMain?: boolean;
   designs?: TicketsState['workItemsDelegationDesigns'];
   requirementWrite?: TicketsState['workItemsRequirementWrite'];
   handoffNotice?: TicketsState['workItemsHandoffNotice'];
+  pendingDefinition?: TicketsState['workItemsDelegatedDefinitionPending'];
   view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean; setupError?: WorkItemsError | null;
   readOnly: boolean; readOnlyNotice?: React.ReactNode;
   writeRefusals?: TicketsState['ticketWriteRefusals'];
@@ -237,7 +238,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
     ? inbox.goals.find(goal => goal.goal === editor.item) ?? null : undefined;
   const goalEditorReadOnly = editedGoal === null || !!(editedGoal?.legacy || editedGoal?.readOnly);
   const createGoal = (goal?: WorkItemsGoalProgress) => {
-    if (canWrite && !owned && !view.delegatedDefinitionPending && view.createBase && designs.length) {
+    if (canWrite && !owned && !pendingDefinition && view.createBase && designs.length) {
       openDefinition({ operation: 'create', goalOnly: true, pin: view.createBase, title: goal?.title, description: goal?.description });
     }
   };
@@ -511,10 +512,10 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
         goalTitle={editingGoal?.title} canReturn={canReturnToMain && !owned} />
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
         {handoffNotice && <p role="status" className="mb-3 text-sm">{handoffNotice}</p>}
-        {!editor && view.delegatedDefinitionPending && <div role="status" className="mb-3 space-y-2 text-sm">
+        {!editor && pendingDefinition && <div role="status" className="mb-3 space-y-2 text-sm">
           <p>{words.workItemsHandoffUnlinked}</p>
           <Button size="sm" onClick={() => ask({ type: 'ticket_work_items_delegate_goal_check', context,
-            request: view.delegatedDefinitionPending! })}>{words.workItemsHandoffRecheck}</Button>
+            request: pendingDefinition })}>{words.workItemsHandoffRecheck}</Button>
         </div>}
         <WorkItemsNotices notice={notice} additional={additionalNotices} recorded={recordedNotice}
           words={words} context={context} language={language}
@@ -625,7 +626,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
         {editor && <div hidden={definitionParked}>
           {editor.operation === 'create' && editor.goalOnly ? <GoalHandoffForm editor={editor} context={context} words={words}
             designs={designs} receipt={view.definitionReceipt} inbox={inbox} visible={showingDefinition} canWrite={canWrite && !owned}
-            pending={view.delegatedDefinitionPending} openAssistant={openAssistant} onLocked={setDefinitionLocked}
+            pending={pendingDefinition} openAssistant={openAssistant} onLocked={setDefinitionLocked}
             onClose={closeDefinition} onPark={() => setDefinitionParked(true)} />
             : <WorkItemDefinitionForm editor={editor} view={view} words={words} visible={showingDefinition}
               canWrite={canWrite && !owned && !goalEditorReadOnly} writeRefusals={writeRefusals}
@@ -663,7 +664,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
         ))}
         {!detail ? (
           <>
-          {inbox && <GoalHome inbox={inbox} context={context} otherGoals={otherGoals} words={words} canCreate={!!view.createBase && canWrite && !owned && !view.delegatedDefinitionPending && designs.length > 0}
+          {inbox && <GoalHome inbox={inbox} context={context} otherGoals={otherGoals} words={words} canCreate={!!view.createBase && canWrite && !owned && !pendingDefinition && designs.length > 0}
             canWrite={canWrite} open={open} openResult={openNoticeHistory} openAssistant={openAssistant} create={createGoal} retry={refresh} />}
           <Manual className="mt-3 space-y-2">
           {inbox && <summary className="cursor-pointer text-sm font-medium">{words.workItemsGoalManual}</summary>}
