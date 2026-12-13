@@ -477,11 +477,17 @@ pub fn deliver_goal(
     review: &str,
     expected_target: &str,
 ) -> Result<Delivery, DeliveryError> {
-    deliver_goal_checked(root, actor, goal, review, expected_target, || true)
+    deliver_goal_with_writer(root, actor, goal, review, expected_target, None)
 }
 
 pub fn deliver_goal_checked(
     root: &Path, actor: &Actor, goal: &str, review: &str, expected_target: &str, authorized: impl Fn() -> bool,
+) -> Result<Delivery, DeliveryError> {
+    deliver_goal_with_writer(root, actor, goal, review, expected_target, Some(&authorized))
+}
+
+fn deliver_goal_with_writer(
+    root: &Path, actor: &Actor, goal: &str, review: &str, expected_target: &str, authorized: Option<&dyn Fn() -> bool>,
 ) -> Result<Delivery, DeliveryError> {
     format::safe_id(goal).map_err(|error| invalid(error.to_string()))?;
     let git = Git::open(root)?.exact_local_objects();
@@ -535,13 +541,28 @@ pub fn deliver_goal_checked(
         }
         let report = gate::evaluate_at(&git, goal, &frozen.commit, Some(&frozen.source))
             .map_err(delivery_check)?;
-        if let Err(refusal) = policy::authorize(actor, &Change::Deliver { gate: &report.summary() }) {
-            return Err(DeliveryError::GateBlocked(Box::new(report), refusal));
+        let require_closure = || {
+            let closed = panel_goal::has_goal_closure(&git, goal, &source_tip, &report.candidate_tree)
+                .map_err(delivery_check)?;
+            if actor.is_agent() && !closed {
+                return Err(invalid("close the goal for this candidate before delivering"));
+            }
+            Ok(())
+        };
+        // The window route needs typed gate blockers before checking for a closure.
+        // Other callers have always been told to close the candidate first.
+        if authorized.is_none() {
+            require_closure()?;
         }
-        let closed = panel_goal::has_goal_closure(&git, goal, &source_tip, &report.candidate_tree)
-            .map_err(delivery_check)?;
-        if actor.is_agent() && !closed {
-            return Err(invalid("close the goal for this candidate before delivering"));
+        if let Err(refusal) = policy::authorize(actor, &Change::Deliver { gate: &report.summary() }) {
+            return Err(if authorized.is_some() {
+                DeliveryError::GateBlocked(Box::new(report), refusal)
+            } else {
+                invalid(format!("{refusal}: {}", report.reasons().join("; ")))
+            });
+        }
+        if authorized.is_some() {
+            require_closure()?;
         }
         (
             Confirm {
@@ -561,7 +582,7 @@ pub fn deliver_goal_checked(
             "the Work Items evidence changed during review; review the goal again",
         ));
     }
-    let pins = GoalDeliveryPins { source_tip: &source_tip, task_refs: &task_refs_before, authorized: &authorized };
+    let pins = GoalDeliveryPins { source_tip: &source_tip, task_refs: &task_refs_before, authorized: authorized.unwrap_or(&|| true) };
     deliver_with_review_held(&git, &lock, &confirm, actor, decision, None, Some(pins), |_| {})
 }
 
