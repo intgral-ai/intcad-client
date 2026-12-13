@@ -65,12 +65,12 @@ export function WorkItemsUnavailable({ state }: { state: TicketsState }) {
   );
 }
 
-export function WorkItemsView({ view, words, canComment, readOnlyNotice, setupError, historyBusy: scanBusy, answers, thirdEditor, thirdBusy, thirdRetained,
+export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotice, setupError, historyBusy: scanBusy, answers, thirdEditor, thirdBusy, thirdRetained,
   goalPage, goalBusy, goalReply, goalUncertain, deliveryReply, deliveryHold, snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy,
   contributionPage, contributionPlan, contribution, contributionOpenError, record, unrecorded,
   notice, additionalNotices, recordedNotice, language }: {
   view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean; setupError?: WorkItemsError | null;
-  readOnlyNotice?: React.ReactNode;
+  readOnly: boolean; readOnlyNotice?: React.ReactNode;
   historyBusy: boolean;
   answers: TicketsState['answered'];
   thirdEditor?: WorkItemsThirdEditor | null; thirdBusy?: boolean; thirdRetained?: string | null;
@@ -393,7 +393,7 @@ export function WorkItemsView({ view, words, canComment, readOnlyNotice, setupEr
         {view.baselineMissing && (
           <div role="status" className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-border p-2">
             <p className="min-w-0 flex-1 text-sm">{words.workItemsSetupHint}</p>
-            <Button size="sm" disabled={owned} onClick={() => ask({ type: 'ticket_work_items_setup' })}>
+            <Button size="sm" disabled={owned || readOnly} onClick={() => ask({ type: 'ticket_work_items_setup' })}>
               {words.workItemsSetupAction}
             </Button>
           </div>
