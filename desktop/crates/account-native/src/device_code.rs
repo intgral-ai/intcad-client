@@ -465,21 +465,6 @@ fn optional_uri(value: &Value, field: &str) -> Result<Option<String>, Refusal> {
     }
 }
 
-#[test]
-#[allow(clippy::unwrap_used)]
-fn device_token_anchors_the_server_lifetime_to_the_local_clock() {
-    // exp=22900, iat=22600: the clock offset must not matter.
-    let token = "h.eyJleHAiOjIyOTAwLCJpYXQiOjIyNjAwfQ.s";
-    for (value, seconds) in [(serde_json::json!({}), 300), (serde_json::json!({"expires_in": 90}), 90)] {
-        let before = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
-        let expiry = token_expiry_seconds(&value, token).unwrap();
-        let after = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
-        assert!((before + seconds..=after + seconds).contains(&expiry));
-    }
-    assert!(token_expiry_seconds(&serde_json::json!({"expires_in": 0}), token).is_err());
-    assert!(token_expiry_seconds(&serde_json::json!({}), "h.eyJleHAiOjEwMDB9.s").is_err());
-}
-
 /// The access-token expiry in Unix seconds: the server's `expires_in` when it is a valid
 /// 1..=3600 seconds lifetime, or the access token's bounded JWT lifetime if the
 /// field is absent. A present but malformed lifetime is a protocol error.
@@ -501,4 +486,24 @@ fn required_seconds(value: &Value, field: &str) -> Result<Duration, Refusal> {
         .filter(|seconds| (1..=3600).contains(seconds))
         .map(Duration::from_secs)
         .ok_or_else(|| auth_unavailable("the sign-in service returned an invalid lifetime"))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_token_anchors_the_server_lifetime_to_the_local_clock() {
+        // exp=22900, iat=22600: the clock offset must not matter.
+        let token = "h.eyJleHAiOjIyOTAwLCJpYXQiOjIyNjAwfQ.s";
+        for (value, seconds) in [(serde_json::json!({}), 300), (serde_json::json!({"expires_in": 90}), 90)] {
+            let before = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+            let expiry = token_expiry_seconds(&value, token).unwrap();
+            let after = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+            assert!((before + seconds..=after + seconds).contains(&expiry));
+        }
+        assert!(token_expiry_seconds(&serde_json::json!({"expires_in": 0}), token).is_err());
+        assert!(token_expiry_seconds(&serde_json::json!({}), "h.eyJleHAiOjEwMDB9.s").is_err());
+    }
 }

@@ -12,14 +12,11 @@ const MAX_TOKEN_BYTES: usize = 16 * 1024;
 const MAX_PAYLOAD_BYTES: usize = 8 * 1024;
 pub(crate) const MAX_LIFETIME_SECONDS: u64 = 3600;
 
-/// Both claims use the issuer's clock. Only compare expiry with the local clock if
-/// issuance is missing, and never extend an already expired token in that case.
+/// Use the issuer's clock when both claims have whole seconds. A missing or
+/// fractional issuance time uses the bounded local fallback instead.
 pub(crate) fn access_token_lifetime(token: &str, now: u64) -> Option<u64> {
     let (expiry, issued) = expiry_claims(token)?;
-    match issued {
-        Some(issued) => Some(expiry.saturating_sub(issued).clamp(1, MAX_LIFETIME_SECONDS)),
-        None => expiry.checked_sub(now).filter(|&seconds| seconds > 0).map(|seconds| seconds.min(MAX_LIFETIME_SECONDS)),
-    }
+    expiry.checked_sub(issued.unwrap_or(now)).filter(|&seconds| seconds > 0).map(|seconds| seconds.min(MAX_LIFETIME_SECONDS))
 }
 
 fn expiry_claims(token: &str) -> Option<(u64, Option<u64>)> {
@@ -36,10 +33,7 @@ fn expiry_claims(token: &str) -> Option<(u64, Option<u64>)> {
     let decoded = decode_base64url(payload)?;
     let value: Value = serde_json::from_slice(&decoded).ok()?;
     let expiry = value.get("exp")?.as_u64()?;
-    let issued = match value.get("iat") {
-        Some(value) => Some(value.as_u64()?),
-        None => None,
-    };
+    let issued = value.get("iat").and_then(Value::as_u64);
     Some((expiry, issued))
 }
 
@@ -101,12 +95,21 @@ mod tests {
     fn lifetime_prefers_issuer_deltas_and_bounds_the_local_fallback() {
         // Issued at 22600, expiring at 22900, 22600 and 30000 respectively.
         assert_eq!(access_token_lifetime(&jwt("eyJleHAiOjIyOTAwLCJpYXQiOjIyNjAwfQ"), 1000), Some(300));
-        assert_eq!(access_token_lifetime(&jwt("eyJleHAiOjIyNjAwLCJpYXQiOjIyNjAwfQ"), 1000), Some(1));
+        assert_eq!(access_token_lifetime(&jwt("eyJleHAiOjIyNjAwLCJpYXQiOjIyNjAwfQ"), 1000), None);
+        assert_eq!(access_token_lifetime(&jwt("eyJleHAiOjIyNTk5LCJpYXQiOjIyNjAwfQ"), 1000), None);
         assert_eq!(access_token_lifetime(&jwt("eyJleHAiOjMwMDAwLCJpYXQiOjIyNjAwfQ"), 1000), Some(3600));
         let no_issuer_time = jwt("eyJleHAiOjIyOTAwfQ");
         assert_eq!(access_token_lifetime(&no_issuer_time, 1000), Some(3600));
         assert_eq!(access_token_lifetime(&no_issuer_time, 22880), Some(20));
         assert_eq!(access_token_lifetime(&no_issuer_time, 22901), None);
+    }
+
+    #[test]
+    fn fractional_issuance_uses_the_local_expiry_fallback() {
+        // exp=22900, iat=22600.5
+        let token = jwt("eyJleHAiOjIyOTAwLCJpYXQiOjIyNjAwLjV9");
+        assert_eq!(access_token_lifetime(&token, 22890), Some(10));
+        assert_eq!(access_token_lifetime(&token, 22900), None);
     }
 
     #[test]
