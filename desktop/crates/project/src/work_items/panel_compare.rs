@@ -580,6 +580,16 @@ impl Comparison {
         self.delivery.as_ref().filter(|delivery| delivery.checked_out).map(|delivery| delivery.paths.as_slice())
     }
 
+    /// The verified delivery this comparison recorded, if its confirmation succeeded.
+    pub(super) fn delivery(&self) -> Option<&Delivery> {
+        self.delivery.as_ref()
+    }
+
+    /// The Work Item this comparison supports.
+    pub(super) fn item(&self) -> &str {
+        &self.item
+    }
+
     pub(super) fn cancel(&mut self, root: &Path) -> Result<(), IntegrationError> {
         if self.has_third_editor() {
             return Err(IntegrationError::Invalid("close or cancel the third-result editor before closing the comparison".into()));

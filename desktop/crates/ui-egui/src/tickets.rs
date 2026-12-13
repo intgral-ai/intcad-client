@@ -2400,6 +2400,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
     if app.tickets.work_items_snapshot.open() {
         goal::observe(app);
     }
+    let notice = work_items_record::notice_page(app);
     let third_editor = app.tickets.third_editor.as_mut()
         .filter(|editor| app.tickets.work_items.comparison_matches(editor.context(), Some(editor.comparison())))
         .map(|editor| editor.status().unwrap_or(intcad_project::work_items::panel::ThirdEditorStatus::Running));
@@ -2415,6 +2416,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "workItemsCanComment": app.account.is_installed() && app.tickets.host.enabled && app.tickets.host.account.is_some(),
             "workItemsRecord": crate::save_job::record_page(app),
             "workItemsUnrecorded": work_items_record::page(app),
+            "workItemsNotice": notice,
             "expanded": app.tickets.work_items.has_open_comparison(),
             "workItemsThirdEditor": third_editor, "workItemsThirdRetained": app.tickets.third_retained,
             "workItemsThirdBusy": app.tickets.third_editor.is_some(),
@@ -2472,6 +2474,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
     let state = serde_json::json!({
         "view": "tickets",
         "workItemsContext": tickets.work_items.context(),
+        "workItemsNotice": notice,
         "workItemsThirdRetained": tickets.third_retained,
         "workItemsSetup": work_items_setup,
         "workItemsSetupError": tickets.work_items_setup_error,
@@ -2792,6 +2795,17 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
         ctx.copy_text(body);
         return Ok(());
     }
+    // The terminal write notice is local text; dismissing it is not a write or a recovery, so
+    // it is allowed while signed out and never clears a pending decision.
+    if kind == "ticket_work_items_notice_dismiss" {
+        observe_work_items(app);
+        let context = action.get("context").and_then(serde_json::Value::as_str).unwrap_or_default();
+        if app.tickets.work_items.context() == context {
+            work_items_record::dismiss_notice(app);
+        }
+        ctx.request_repaint();
+        return Ok(());
+    }
     let review = goal::Operation::from_wire(kind);
     if review.is_none() && (kind.starts_with("ticket_work_items_goal_") || kind.starts_with("ticket_work_items_delivery_change_")) {
         return Err("unknown Tickets review action".into());
@@ -2847,6 +2861,10 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             let context = field("context");
             let opening = kind == "ticket_work_items_delivery_open";
             let id = field("comparison");
+            if !opening {
+                // Confirming another delivery is a newer Work Items action in this project.
+                work_items_record::write_requested(app);
+            }
             let target = if opening {
                 field("target").to_string()
             } else {
@@ -2895,6 +2913,9 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             } else {
                 Err("sign in to review a formal delivery".into())
             };
+            let delivery = (!opening && result.is_ok())
+                .then(|| app.tickets.work_items.comparison_delivery(context, id))
+                .flatten();
             if response_current {
                 if failure.is_some() {
                     app.tickets.work_items.comparison_refused(context, failure);
@@ -2914,6 +2935,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                         root,
                         started: delivery_write_started,
                         account: work_items_record::AccountEpoch(app.tickets.account_epoch),
+                        notice: None,
                     });
                 }
             }
@@ -2921,11 +2943,32 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                 && let Some(paths) = app.tickets.work_items.delivered_paths_in_window(context, id)
             {
                 if let Some(root) = root(app) {
+                    let notice = delivery.map(|delivery| {
+                        let item_name = app.tickets.work_items.item_name(&delivery.item);
+                        work_items_record::WriteNotice {
+                            operation: work_items_record::NoticeOperation::Delivered,
+                            outcome: work_items_record::NoticeOutcome::Recorded,
+                            item: delivery.item,
+                            item_name,
+                            paths: delivery.paths,
+                            file: None,
+                            actor: app.tickets.host.account.as_ref()
+                                .filter(|_| app.tickets.host.enabled)
+                                .and_then(|person| person.shown())
+                                .map(str::to_string),
+                            at: work_items_record::notice_now(),
+                            commit: delivery.commit,
+                            receipt_path: delivery.receipt,
+                            target: delivery.target,
+                            error: None,
+                        }
+                    });
                     queue_reload_paths(app, &root, paths);
                     work_items_record::write_finished(app, work_items_record::WriteReport {
                         root,
                         started: true,
                         account: work_items_record::AccountEpoch(app.tickets.account_epoch),
+                        notice,
                     });
                 } else {
                     work_items_record::read_again(app);
@@ -2968,6 +3011,9 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
             let context = field("context");
             let id = field("comparison");
+            if matches!(kind, "ticket_work_items_compare_prepare" | "ticket_work_items_compare_publish") {
+                work_items_record::write_requested(app);
+            }
             let blocked = if matches!(kind, "ticket_work_items_compare_prepare" | "ticket_work_items_compare_publish") {
                 app.tickets.work_items.comparison_target_checked_out(context, id)
                     .and_then(|target| root(app).and_then(|root| session_update_blocker_error(app, &root, &target)))
@@ -3607,6 +3653,19 @@ fn show_parts(app: &mut SolveApp, id: &str) {
 fn page_strings() -> serde_json::Map<String, serde_json::Value> {
     [
         ("workItemsTitle", "ui.work_items_title"),
+        ("workItemsNoticeTitle", "ui.work_items_notice_title"),
+        ("workItemsNoticeDelivered", "ui.work_items_notice_delivered"),
+        ("workItemsNoticeUndone", "ui.work_items_notice_undone"),
+        ("workItemsNoticeRestored", "ui.work_items_notice_restored"),
+        ("workItemsNoticeRecorded", "ui.work_items_notice_recorded"),
+        ("workItemsNoticeUncertain", "ui.work_items_notice_uncertain"),
+        ("workItemsNoticeNeedsRecovery", "ui.work_items_notice_needs_recovery"),
+        ("workItemsNoticeBy", "ui.work_items_notice_by"),
+        ("workItemsNoticeYou", "ui.work_items_notice_you"),
+        ("workItemsNoticeHistory", "ui.work_items_notice_history"),
+        ("workItemsNoticeDismiss", "ui.work_items_notice_dismiss"),
+        ("workItemsNoticeRecover", "ui.work_items_notice_recover"),
+        ("workItemsNoticeProject", "ui.work_items_notice_project"),
         ("workItemsCopyRegion", "ui.work_items_copy_region"),
         ("workItemsCopyEditingContribution", "ui.work_items_copy_editing_contribution"),
         ("workItemsCopyEditingUnnamed", "ui.work_items_copy_editing_unnamed"),

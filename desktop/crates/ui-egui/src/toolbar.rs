@@ -3477,6 +3477,22 @@ pub fn shortcuts(app: &mut SolveApp, ctx: &egui::Context) {
         app.viewport.key_hold = None;
     }
     if app.file_load.busy() {
+        // A save during a Work Items write, or the reload that write queued, is refused by the
+        // owner. The key would otherwise be dropped with every other shortcut while a file load
+        // runs, so the window showed no reason at all. Name the wait; the refusal stays.
+        let owner_blocks_save = !app.embed_editor
+            && (crate::tickets::work_items_save_blocked(app, "file.save", &json!({}))
+                || app.file_load.busy_paths().any(|path| {
+                    crate::tickets::work_items_save_blocked(app, "file.save_as", &json!({ "path": path }))
+                }));
+        let save_key = ctx.input(|input| input.events.iter().chain(input.raw.events.iter()).any(|event| matches!(
+            event,
+            egui::Event::Key { key: egui::Key::S, pressed: true, repeat: false, modifiers, .. }
+                if modifiers.command
+        )));
+        if owner_blocks_save && save_key {
+            app.set_status(crate::i18n::format("ui.work_items_owner_operation_save", &[]), true);
+        }
         return;
     }
     if crate::viewport_status::enabled(app)
@@ -3650,7 +3666,13 @@ pub fn shortcuts(app: &mut SolveApp, ctx: &egui::Context) {
                 Key::C | Key::X if !mods.shift && !mods.alt => {}
                 Key::V if !mods.alt => {}
                 // Ctrl+Shift+S is Save As; Ctrl+S keeps saving over the current file (#6558).
-                Key::S if mods.shift && !mods.alt => save_as(app),
+                Key::S if mods.shift && !mods.alt => {
+                    if crate::tickets::work_items_save_blocked(app, "file.save_as", &json!({})) {
+                        app.set_status(crate::i18n::format("ui.work_items_owner_operation_save", &[]), true);
+                    } else {
+                        save_as(app);
+                    }
+                }
                 Key::S => save(app),
                 _ => crate::keymap::press(app, &crate::keymap::key_name(k, mods), repeat),
             }

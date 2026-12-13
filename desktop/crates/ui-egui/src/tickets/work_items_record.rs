@@ -12,8 +12,8 @@ use std::path::PathBuf;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use intcad_project::work_items::{RefusalReason,
-    DiscardConfirmation, DiscardOutcome, Git, Lock, PageError, Presence, Recovery, RecoveryArchive,
+use intcad_project::work_items::{RefusalReason, PageError,
+    DiscardConfirmation, DiscardOutcome, Git, Lock, Presence, Recovery, RecoveryArchive,
     RestoreConflict, RestoreOutcome, Situation, WorkItems, discard_publication_archive,
     keep_recovery_archive, recovery_archives, restore_recovery_archive, snapshot_saved,
     try_unrecorded_changes,
@@ -230,6 +230,9 @@ pub struct State {
     /// Host tests: outcomes the next allowed scan applies instead of reading a journal.
     #[cfg(feature = "test-support")]
     pub test_recovery: Option<Vec<Recovery>>,
+    /// The last terminal result of a write in each project. It outlives the view that reported
+    /// it: a reload, a tab switch, a context bump and a hidden panel do not clear it.
+    pub(crate) notices: BTreeMap<PathBuf, WriteNotice>,
 }
 
 /// The account generation that earned a write. A job captures it when it starts; a completion
@@ -243,6 +246,68 @@ pub struct WriteReport {
     pub root: PathBuf,
     pub started: bool,
     pub account: AccountEpoch,
+    /// The terminal result this write left for the person, set only where the typed outcome is
+    /// known. It is text about the project, never an admission: a stale account's completion may
+    /// still report its bytes.
+    pub notice: Option<WriteNotice>,
+}
+
+/// The class of a terminal Work Items write result. `Recorded` is success; the other two keep a
+/// hold and must never be retried automatically or shown as success.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeOutcome {
+    Recorded,
+    Uncertain,
+    NeedsRecovery,
+}
+
+/// What a terminal write did, in the words the page says it with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeOperation {
+    Delivered,
+    DeliveryUndone,
+    FileRestored,
+}
+
+/// A terminal write result the host keeps outside the view state that a design reload destroys.
+/// It is keyed by project root in [`State::notices`]; the page shows only its own project's.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WriteNotice {
+    pub operation: NoticeOperation,
+    pub outcome: NoticeOutcome,
+    /// The Work Item id (`goal`), kept for the technical details.
+    pub item: String,
+    /// Its display key or title, when the panel still knew it. The page falls back to a path.
+    pub item_name: Option<String>,
+    /// Designs the write installed in this project.
+    pub paths: Vec<String>,
+    /// The restored file, when the operation is a one-file restore.
+    pub file: Option<String>,
+    /// The person the write was recorded for, when their name is not only the account id.
+    pub actor: Option<String>,
+    /// Milliseconds since the Unix epoch, formatted by the page in the reader's language.
+    pub at: u64,
+    pub commit: String,
+    pub receipt_path: String,
+    pub target: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<PageError>,
+}
+
+/// The current time a notice records, in milliseconds since the Unix epoch.
+pub fn notice_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// The canonical checkout key a notice is stored under. Existing roots are canonical, so a
+/// session path and a publication's Git root name the same project.
+fn notice_root(root: &std::path::Path) -> PathBuf {
+    std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())
 }
 
 /// An account transition: bump the generation and drop every write admission earned by the old
@@ -261,22 +326,68 @@ pub fn read_again(app: &mut SolveApp) {
 
 /// The one entry point for a write-shaped result. A started write admits its own root's first
 /// real rescan and invalidates only that root's decisions, and only under the account that
-/// earned it. Everything else behaves exactly like a read.
+/// earned it. Everything else behaves exactly like a read. A started write's terminal notice is
+/// kept even when its account has since changed: the bytes are a fact about the project, not an
+/// admission to act under the new account.
 pub fn write_finished(app: &mut SolveApp, report: WriteReport) {
+    let WriteReport { root, started, account, notice } = report;
     read_again(app);
-    if !report.started || report.account != AccountEpoch(app.tickets.account_epoch) {
+    if started
+        && let Some(notice) = notice
+    {
+        app.tickets.work_items_record.notices.insert(notice_root(&root), notice);
+    }
+    if !started || account != AccountEpoch(app.tickets.account_epoch) {
         return;
     }
     let state = &mut app.tickets.work_items_record;
-    if state.restore_confirm_root.as_deref() == Some(report.root.as_path()) {
+    if state.restore_confirm_root.as_deref() == Some(root.as_path()) {
         state.restore_confirm = None;
         state.restore_confirm_root = None;
     }
-    if state.discard_confirm_root.as_deref() == Some(report.root.as_path()) {
+    if state.discard_confirm_root.as_deref() == Some(root.as_path()) {
         state.discard_confirm = None;
         state.discard_confirm_root = None;
     }
-    state.pending_recovery.insert(report.root);
+    state.pending_recovery.insert(root);
+}
+
+/// Another Work Items write is starting in the open project: a recorded result is no longer the
+/// latest thing that happened there. An uncertain or incomplete result stays until its hold is
+/// resolved, because it still tells the person what to check.
+pub fn write_requested(app: &mut SolveApp) {
+    let Some(root) = crate::tickets::root(app) else { return };
+    let key = notice_root(&root);
+    if app.tickets.work_items_record.notices.get(&key).is_some_and(|notice| notice.outcome == NoticeOutcome::Recorded) {
+        app.tickets.work_items_record.notices.remove(&key);
+    }
+}
+
+/// The person dismissed the open project's terminal result. This is local text, not a write or a
+/// recovery decision, so it is allowed while signed out.
+pub fn dismiss_notice(app: &mut SolveApp) {
+    let Some(root) = crate::tickets::root(app) else { return };
+    app.tickets.work_items_record.notices.remove(&notice_root(&root));
+}
+
+/// A successful recovery released this checkout's holds: the uncertain or incomplete result it
+/// described is resolved, so its warning ends. A recorded result is not a hold and stays.
+fn notice_hold_resolved(app: &mut SolveApp, root: &std::path::Path) {
+    let key = notice_root(root);
+    if app.tickets.work_items_record.notices.get(&key).is_some_and(|notice| notice.outcome != NoticeOutcome::Recorded) {
+        app.tickets.work_items_record.notices.remove(&key);
+    }
+}
+
+/// The open project's terminal write notice, only while that project is shown.
+fn shown_notice(app: &SolveApp) -> Option<&WriteNotice> {
+    let root = app.tickets.root.as_deref()?;
+    app.tickets.work_items_record.notices.get(&notice_root(root))
+}
+
+/// The open project's notice as the page reads it, or `null` for another project.
+pub fn notice_page(app: &SolveApp) -> Option<Value> {
+    shown_notice(app).and_then(|notice| serde_json::to_value(notice).ok())
 }
 
 /// A root's first design opened in this window: the one automatic project-open recovery.
@@ -486,6 +597,10 @@ pub fn tick(app: &mut SolveApp) {
     };
     if !recovered.is_empty() {
         app.tickets.work_items.clear_recovery_holds(&root);
+        let key = notice_root(&root);
+        if state.notices.get(&key).is_some_and(|notice| notice.outcome != NoticeOutcome::Recorded) {
+            state.notices.remove(&key);
+        }
     }
     state.lock = lock;
     let (notice, reload_paths) = apply_recovery(state, recovered);
@@ -651,6 +766,15 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, kind: &str, action: &Val
     let context = action.get("context").and_then(Value::as_str).unwrap_or_default();
     if app.tickets.work_items.snapshot().is_none() || app.tickets.work_items.context() != context {
         return Err("the Work Items selection is no longer current".into());
+    }
+    if matches!(
+        kind,
+        "ticket_work_items_record_retry" | "ticket_work_items_record_now"
+            | "ticket_work_items_recovery_run" | "ticket_work_items_lock_recover"
+            | "ticket_work_items_recovery_force" | "ticket_work_items_recovery_restore"
+            | "ticket_work_items_recovery_keep" | "ticket_work_items_recovery_discard"
+    ) {
+        write_requested(app);
     }
     app.tickets.work_items_record.error = None;
     if !crate::save_job::panel_write_allowed(app) {
@@ -820,7 +944,7 @@ fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<()
     } else {
         keep_recovery_archive(&git, id).map_err(|error| PageError::of_action(&error))?;
     }
-    write_finished(app, WriteReport { root: root.clone(), started: true, account: AccountEpoch(app.tickets.account_epoch) });
+    write_finished(app, WriteReport { root: root.clone(), started: true, account: AccountEpoch(app.tickets.account_epoch), notice: None });
     tick(app);
     Ok(())
 }
@@ -874,7 +998,7 @@ fn recovery_now(app: &mut SolveApp, ctx: &egui::Context) -> Result<(), intcad_pr
             let account_epoch = app.tickets.account_epoch;
             app.tickets.work_items_record.recovering = Some(RecoveryRun { root: root.clone(), result, account_epoch });
             app.tickets.work_items_record.error = None;
-            write_finished(app, WriteReport { root: root.clone(), started: true, account: AccountEpoch(account_epoch) });
+            write_finished(app, WriteReport { root: root.clone(), started: true, account: AccountEpoch(account_epoch), notice: None });
             Ok(())
         }
         Err(error) => Err(PageError::unknown(format!("the recovery worker could not start: {error}"))),
@@ -901,6 +1025,7 @@ pub(crate) fn poll_recovery(app: &mut SolveApp) {
         Ok(outcomes) => {
             // Proven success: only this checkout's holds may be released.
             app.tickets.work_items.clear_recovery_holds(&reply.root);
+            notice_hold_resolved(app, &reply.root);
             // Installed paths belong to the checkout that admitted the recovery, even when the
             // page has moved to another project.
             let reload_paths = recovery_reload_paths(&outcomes);
@@ -915,7 +1040,7 @@ pub(crate) fn poll_recovery(app: &mut SolveApp) {
             state.error = None;
             let (notice, _) = apply_recovery(state, outcomes);
             state.recovered = notice;
-            write_finished(app, WriteReport { root: reply.root.clone(), started: true, account: AccountEpoch(account_epoch) });
+            write_finished(app, WriteReport { root: reply.root.clone(), started: true, account: AccountEpoch(account_epoch), notice: None });
         }
         Err(error) => {
             // A failed or stopped recovery proves nothing: keep every hold. A late error belongs
@@ -970,7 +1095,7 @@ fn force_recovery(app: &mut SolveApp) -> Result<(), PageError> {
     {
         app.tickets.work_items_record.force_recovery = true;
     }
-    write_finished(app, WriteReport { root: root.clone(), started: true, account: AccountEpoch(app.tickets.account_epoch) });
+    write_finished(app, WriteReport { root: root.clone(), started: true, account: AccountEpoch(app.tickets.account_epoch), notice: None });
     tick(app);
     Ok(())
 }
@@ -1036,6 +1161,7 @@ fn poll_lock(app: &mut SolveApp) {
                 // A proven recovery for another checkout releases only its holds and keeps its
                 // installed files queued there; the current banner is untouched.
                 app.tickets.work_items.clear_recovery_holds(&reply.root);
+                notice_hold_resolved(app, &reply.root);
                 let paths = recovery_reload_paths(&outcomes);
                 if !paths.is_empty() {
                     crate::tickets::queue_reload_paths(app, &reply.root, paths);
@@ -1043,6 +1169,7 @@ fn poll_lock(app: &mut SolveApp) {
                 return;
             }
             app.tickets.work_items.clear_recovery_holds(&reply.root);
+            notice_hold_resolved(app, &reply.root);
             let state = &mut app.tickets.work_items_record;
             state.error = None;
             let (notice, paths) = apply_recovery(state, outcomes);
@@ -1050,7 +1177,7 @@ fn poll_lock(app: &mut SolveApp) {
             if !paths.is_empty() {
                 crate::tickets::queue_reload_paths(app, &reply.root, paths);
             }
-            write_finished(app, WriteReport { root: reply.root.clone(), started: true, account: AccountEpoch(account_epoch) });
+            write_finished(app, WriteReport { root: reply.root.clone(), started: true, account: AccountEpoch(account_epoch), notice: None });
         }
         Err(error) => {
             if current.as_deref() == Some(reply.root.as_path()) {

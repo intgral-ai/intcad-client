@@ -4,7 +4,7 @@ use std::{collections::{BTreeMap, BTreeSet}, path::PathBuf, sync::mpsc, thread, 
 
 use intcad_project::work_items::panel::{
     DeliveryChange, DeliveryChangeConfirmCompletion, DeliveryChangeOutcome, DeliveryChangePreview, DeliveryChangePreviewCompletion,
-    DeliveryChangePublicationCompletion, DeliveryChangePublicationJob, GoalClosure, GoalConfirmCompletion, GoalPublication, GoalPublicationCompletion,
+    DeliveryChangePublicationCompletion, DeliveryChangePublicationJob, DeliveryChangeWrite, GoalClosure, GoalConfirmCompletion, GoalPublication, GoalPublicationCompletion,
     GoalPublicationJob, GoalReceipt, GoalReviewCompletion, GoalReviewView, read_goal_history,
 };
 use intcad_project::work_items::{PageError, RefusalReason};
@@ -540,9 +540,11 @@ fn complete_publication(app: &mut SolveApp, mut worker: Worker) {
 /// The owner takes one admitted publication result. `request` is the page's corroborating
 /// request; reconciliation does not depend on the view still showing it.
 fn apply_publication(app: &mut SolveApp, request: Request, completion: Completion, started: bool, account_epoch: u64) {
+    pass_host(app);
     let state = &mut app.tickets;
     let mut reload = None;
     let mut publication_root: Option<std::path::PathBuf> = None;
+    let mut notice = None;
     let outcome = match completion {
         Completion::Publish(result) => {
             let root = result.root().to_owned();
@@ -554,7 +556,11 @@ fn apply_publication(app: &mut SolveApp, request: Request, completion: Completio
         Completion::DeliveryPublish(result) => {
             let root = result.root().to_owned();
             publication_root = Some(root.clone());
+            // Keep the typed subject beside the outcome: the completion is consumed to reconcile
+            // the hold and the reload, while the notice reports what was written.
+            let write = result.write();
             let result = state.work_items.complete_delivery_change_publication(result);
+            notice = delivery_change_notice(state, &write, &result);
             if let DeliveryChangeOutcome::Recorded { paths, .. } = &result
                 && !paths.is_empty()
             {
@@ -578,10 +584,56 @@ fn apply_publication(app: &mut SolveApp, request: Request, completion: Completio
             root,
             started,
             account: super::work_items_record::AccountEpoch(account_epoch),
+            notice,
         });
     } else {
         super::work_items_record::read_again(app);
     }
+}
+
+/// The terminal notice an admitted delivery-change publication leaves. A Recorded outcome names
+/// the new change commit and the installed files; an Uncertain or NeedsRecovery outcome keeps the
+/// same subject and its typed warning, never as success.
+fn delivery_change_notice(
+    state: &super::State, write: &DeliveryChangeWrite, outcome: &DeliveryChangeOutcome,
+) -> Option<super::work_items_record::WriteNotice> {
+    use super::work_items_record::{NoticeOperation, NoticeOutcome, WriteNotice};
+    let (notice_outcome, target, commit, error, paths) = match outcome {
+        DeliveryChangeOutcome::Recorded { target, commit, paths } => (
+            NoticeOutcome::Recorded, target.clone(), commit.clone(), None,
+            paths.iter()
+                .filter(|path| !path.starts_with(".intcad/") && solidcraft_engine::io::is_design_path(path))
+                .cloned().collect(),
+        ),
+        DeliveryChangeOutcome::Uncertain { target, commit, error } => {
+            (NoticeOutcome::Uncertain, target.clone(), commit.clone(), Some(error.clone()), Vec::new())
+        }
+        DeliveryChangeOutcome::RecordedNeedsRecovery { target, commit, error } => {
+            (NoticeOutcome::NeedsRecovery, target.clone(), commit.clone(), Some(error.clone()), Vec::new())
+        }
+        _ => return None,
+    };
+    let (operation, file) = match &write.operation {
+        DeliveryChange::Undo => (NoticeOperation::DeliveryUndone, None),
+        DeliveryChange::Restore { path, .. } => (NoticeOperation::FileRestored, Some(path.clone())),
+    };
+    Some(WriteNotice {
+        operation,
+        outcome: notice_outcome,
+        item: write.item.clone(),
+        item_name: state.work_items.item_name(&write.item),
+        paths,
+        file,
+        actor: state.host.account.as_ref()
+            .filter(|_| state.host.enabled)
+            .and_then(|person| person.shown())
+            .map(str::to_string),
+        at: super::work_items_record::notice_now(),
+        commit,
+        receipt_path: write.receipt_path.clone(),
+        target,
+        error,
+    })
 }
 
 fn record_goal_publication(state: &mut super::State, item: &str, publication: &GoalPublication, root: &std::path::Path) {
@@ -700,6 +752,10 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
     let page = app.tickets.work_items_goal.page();
     if !visible(app) || closing(app, ctx) || page.as_deref() != Some(field("page")) || app.tickets.work_items.context() != field("context") {
         return Ok(()); // The view is no longer authoritative.
+    }
+    if matches!(operation, Confirm | DeliveryConfirm) {
+        // A new write in this project replaces a recorded terminal result as the latest action.
+        super::work_items_record::write_requested(app);
     }
     let blocked = if matches!(operation, Confirm | DeliveryConfirm)
         && super::work_items_record::owner_operation_busy(app)

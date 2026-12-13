@@ -435,6 +435,7 @@ pub fn tick_record(app: &mut SolveApp, wait: bool) {
                 root: root.clone(),
                 started: false,
                 account: crate::tickets::AccountEpoch(app.save_record.running_account_epoch),
+                notice: None,
             });
             report(
                 app,
@@ -592,6 +593,7 @@ fn complete_record(app: &mut SolveApp, reply: RecordReply) {
         root: reply.root.clone(),
         started: may_have_written,
         account: crate::tickets::AccountEpoch(app.save_record.running_account_epoch),
+        notice: None,
     });
     if let Some(task) = app.save_record.queued.take() {
         spawn_record(app, task);

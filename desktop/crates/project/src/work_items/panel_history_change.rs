@@ -301,6 +301,31 @@ impl DeliveryChangePublicationCompletion {
     pub fn root(&self) -> &std::path::Path {
         &self.root
     }
+
+    /// What this confirmation was about, as the owner knows it before the typed outcome is
+    /// consumed. The commit is the receipt's delivery commit, not the new change commit.
+    pub fn write(&self) -> DeliveryChangeWrite {
+        DeliveryChangeWrite {
+            item: self.request.item.clone(),
+            target: self.request.target.clone(),
+            receipt_commit: self.request.commit.clone(),
+            receipt_path: self.request.receipt_path.clone(),
+            operation: self.request.operation.clone(),
+            tip: self.request.tip.clone(),
+        }
+    }
+}
+
+/// A delivery-change confirmation's subject, kept beside its typed outcome so the owner can
+/// report what was written without reading Git or the page again.
+#[derive(Clone, Debug)]
+pub struct DeliveryChangeWrite {
+    pub item: String,
+    pub target: String,
+    pub receipt_commit: String,
+    pub receipt_path: String,
+    pub operation: DeliveryChange,
+    pub tip: String,
 }
 
 pub(super) struct Prepared {

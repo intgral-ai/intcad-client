@@ -27,7 +27,7 @@ pub use super::panel_editor::{ThirdEditorProcess, ThirdEditorStatus};
 pub use super::panel_goal::{GoalClosure, GoalConfirmCompletion, GoalConfirmJob, GoalPublication, GoalPublicationCompletion, GoalPublicationJob, GoalReceipt, GoalReviewCompletion, GoalReviewJob, GoalReviewView, read_goal_history};
 pub use super::panel_history_change::{
     DeliveryChange, DeliveryChangeConfirmCompletion, DeliveryChangeConfirmJob, DeliveryChangeOutcome,
-    DeliveryChangePreview, DeliveryChangePreviewCompletion, DeliveryChangePreviewJob, DeliveryChangePublicationCompletion, DeliveryChangePublicationJob, DeliveryFile,
+    DeliveryChangePreview, DeliveryChangePreviewCompletion, DeliveryChangePreviewJob, DeliveryChangePublicationCompletion, DeliveryChangePublicationJob, DeliveryChangeWrite, DeliveryFile,
     DeliveryParent, DeliveryPathChange, DeliveryVersion,
 };
 pub use super::panel_history_snapshot::{
@@ -47,6 +47,17 @@ pub struct ComparisonFailure {
     pub identity: bool,
     /// The delivery publication started; a failed result may have written a journal.
     pub may_have_written: bool,
+}
+
+/// The verified subject of a completed formal delivery comparison, for the owner's terminal
+/// write notice. It is read from the native comparison, never from the page.
+#[derive(Clone, Debug)]
+pub struct ComparisonDelivery {
+    pub item: String,
+    pub target: String,
+    pub commit: String,
+    pub receipt: String,
+    pub paths: Vec<String>,
 }
 
 impl ComparisonFailure {
@@ -1692,6 +1703,35 @@ impl Panel {
         let view = self.snapshot.as_ref().filter(|view| view.context == context)?;
         view.comparison.as_ref().filter(|view| view.id == comparison)?
             .delivered_paths().map(|paths| paths.to_vec())
+    }
+
+    /// The verified subject of a completed formal delivery, for the owner's write notice.
+    pub fn comparison_delivery(&self, context: &str, comparison: &str) -> Option<ComparisonDelivery> {
+        let view = self.snapshot.as_ref().filter(|view| view.context == context)?;
+        let comparison = view.comparison.as_ref().filter(|view| view.id == comparison)?;
+        let delivery = comparison.delivery()?;
+        Some(ComparisonDelivery {
+            item: comparison.item().to_owned(),
+            target: comparison.target_ref().to_owned(),
+            commit: delivery.commit.clone(),
+            receipt: delivery.receipt.clone(),
+            paths: delivery.paths.iter()
+                .filter(|path| !path.starts_with(".intcad/") && solidcraft_io::is_design_path(path))
+                .cloned().collect(),
+        })
+    }
+
+    /// A Work Item's display key or title, when the read snapshot still knows it. The page uses
+    /// this to say what changed without showing an id.
+    pub fn item_name(&self, id: &str) -> Option<String> {
+        let view = self.snapshot.as_ref()?;
+        if let Some(definition) = view.detail.as_ref().filter(|detail| detail.id == id)
+            .and_then(|detail| detail.definition.as_ref())
+        {
+            return definition.key.clone().or_else(|| Some(definition.title.clone()));
+        }
+        view.items.iter().find(|row| row.id == id)
+            .and_then(|row| row.key.clone().or_else(|| row.title.clone()))
     }
 
     /// The repository identity was just saved, so a comparison refusal that asked for it no
