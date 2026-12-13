@@ -1,4 +1,4 @@
-//! Directory ownership shared by the Work Items unit and integration tests.
+//! Directory ownership shared by the Work Items unit, integration and Assistant host tests.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
