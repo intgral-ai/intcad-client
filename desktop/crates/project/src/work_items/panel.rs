@@ -3186,10 +3186,10 @@ mod tests {
         });
         let receipt = match result {
             GoalPublication::Recorded { receipt } if !move_ref => receipt,
-            GoalPublication::Uncertain { receipt, .. } if move_ref => {
+            GoalPublication::Uncertain { .. } if move_ref => {
                 assert_eq!(git.resolve(reference).unwrap(), expected);
                 assert!(panel.refresh(&context));
-                assert!(panel.begin_goal_review(&host, &context, "goal", &receipt.commit).err().unwrap().details().contains("may have been recorded"));
+                assert!(panel.begin_goal_review(&host, &context, "goal", &expected).err().unwrap().details().contains("may have been recorded"));
                 return;
             }
             other => panic!("unexpected result after acknowledgement loss: {other:?}"),
