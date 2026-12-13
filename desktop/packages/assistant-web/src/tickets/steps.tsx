@@ -10,6 +10,15 @@ import { fill, subsOf } from './shared';
 import type { Full, Words } from './shared';
 import { toast } from '@/ds/components/Toaster';
 
+/** Toasts whose action belongs to the Tickets session that made it; a new activation retires them. */
+const sessionToasts = new Set<string | number>();
+
+/** Retire the offers a previous Tickets session created, leaving plain notifications alone. */
+export function retireSessionToasts() {
+  for (const id of sessionToasts) toast.dismiss(id);
+  sessionToasts.clear();
+}
+
 /** Accept a draft: with its draft sub-tickets, or alone; asked first when it has any. */
 export function useAccept(ticket: Full, tickets: Full[], words: Words) {
   const [asking, setAsking] = useState(false);
@@ -36,7 +45,13 @@ export function useDelete(ticket: Full, tickets: Full[], words: Words, kind: 'ti
   const send = () => {
     const undo = withinTicketActivation(() => ask({ type: 'ticket_restore', id: ticket.id }));
     ask({ type: kind, id: ticket.id, revision: ticket.revision }, withinTicketActivation((ok: boolean) => {
-      if (ok) toast(fill(words.deletedToast, { id: ticket.id }), { action: { label: words.undo, onClick: undo } });
+      if (!ok) return;
+      const shown = toast(fill(words.deletedToast, { id: ticket.id }), {
+        action: { label: words.undo, onClick: undo },
+        onDismiss: entry => sessionToasts.delete(entry.id),
+        onAutoClose: entry => sessionToasts.delete(entry.id),
+      });
+      if (typeof shown === 'string' || typeof shown === 'number') sessionToasts.add(shown);
     }));
   };
   const dialog = asking ? (
