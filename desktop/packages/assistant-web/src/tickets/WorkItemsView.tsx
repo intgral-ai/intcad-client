@@ -112,7 +112,7 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
       case 'recording': return words.workItemsRecordRecording;
       case 'recorded': return fill(words.workItemsRecordRecorded, { commit: record.shortCommit || record.commit.slice(0, 7) });
       case 'noChange': return words.workItemsRecordNoChange;
-      case 'superseded': return words.workItemsRecordSuperseded;
+      case 'superseded': return record.path == null ? words.workItemsRecordSupersededSaveAgain : words.workItemsRecordSuperseded;
       case 'notRecorded': return null;
     }
   })();

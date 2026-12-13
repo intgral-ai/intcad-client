@@ -320,6 +320,11 @@ pub enum RefusalReason {
     SavedNotRecordedForeignChanges,
     /// A saved file was not recorded because another program held the repository.
     SavedNotRecordedBusy,
+    /// A saved file was not recorded and retrying it cannot succeed.
+    SavedNotRecordedNoRetry,
+    /// An explicit Record now did not record the project changes and cannot be retried as a
+    /// saved design.
+    RecordNowNoRetry,
     /// The contribution name is empty, too long, or contains forbidden characters.
     ContributionLabel,
     /// The requested name is already used.
@@ -378,6 +383,8 @@ impl RefusalReason {
             Self::SavedNotRecorded => "saved_not_recorded",
             Self::SavedNotRecordedForeignChanges => "saved_not_recorded_foreign_changes",
             Self::SavedNotRecordedBusy => "saved_not_recorded_busy",
+            Self::SavedNotRecordedNoRetry => "saved_not_recorded_no_retry",
+            Self::RecordNowNoRetry => "record_now_no_retry",
             Self::ContributionLabel => "contribution_label",
             Self::NameTaken => "name_taken",
             Self::ChooseEachFile => "choose_each_file",
@@ -420,6 +427,8 @@ impl RefusalReason {
             "saved_not_recorded" => Self::SavedNotRecorded,
             "saved_not_recorded_foreign_changes" => Self::SavedNotRecordedForeignChanges,
             "saved_not_recorded_busy" => Self::SavedNotRecordedBusy,
+            "saved_not_recorded_no_retry" => Self::SavedNotRecordedNoRetry,
+            "record_now_no_retry" => Self::RecordNowNoRetry,
             "contribution_label" => Self::ContributionLabel,
             "name_taken" => Self::NameTaken,
             "choose_each_file" => Self::ChooseEachFile,
@@ -529,6 +538,14 @@ impl RefusalReason {
             Self::SavedNotRecordedBusy => (
                 "Your file is saved. Another program was using the project, so it has not been recorded as a version yet.",
                 "文件已保存。另一个程序当时正在使用此项目，因此尚未记录为版本。",
+            ),
+            Self::SavedNotRecordedNoRetry => (
+                "Your change was saved but could not be recorded.",
+                "更改已保存，但无法记录。",
+            ),
+            Self::RecordNowNoRetry => (
+                "Record now did not record the project changes.",
+                "“立即记录”未能记录项目更改。",
             ),
             Self::ContributionLabel => (
                 "The name is not allowed.",
@@ -679,6 +696,14 @@ impl RefusalReason {
                 "Wait a moment, then use Retry to record it.",
                 "请稍等片刻，然后重试记录。",
             ),
+            Self::SavedNotRecordedNoRetry => (
+                "Save the design again, then try recording it.",
+                "请重新保存设计，然后再次尝试记录。",
+            ),
+            Self::RecordNowNoRetry => (
+                "Refresh to check the project, then try again.",
+                "请刷新以检查项目，然后重试。",
+            ),
             Self::ContributionLabel => (
                 "Use 1–64 characters without line breaks or control characters.",
                 "请使用 1–64 个字符，且不要包含换行或控制字符。",
@@ -771,13 +796,13 @@ impl Situation {
 }
 
 impl RefusalReason {
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 39] = [
         Self::SaveOrDiscardChanges, Self::FinishEditing, Self::WaitForSave, Self::SignIn,
         Self::AlreadyDone, Self::Folder, Self::FileChanged, Self::LineEndings, Self::PersonOnly,
         Self::CloseComparison, Self::SelectItem, Self::ProjectUnavailable, Self::CheckoutChanged,
         Self::WaitForOperation, Self::ItemUnavailable, Self::RecoveryManual, Self::RecoveryNotDelivery,
         Self::DeliveryMoved, Self::CheckoutMoved, Self::SavedNotRecorded, Self::SavedNotRecordedForeignChanges,
-        Self::SavedNotRecordedBusy, Self::ContributionLabel,
+        Self::SavedNotRecordedBusy, Self::SavedNotRecordedNoRetry, Self::RecordNowNoRetry, Self::ContributionLabel,
         Self::NameTaken, Self::ChooseEachFile, Self::NothingToRecord, Self::NothingToRecover,
         Self::ItemNoLongerListed, Self::ComparisonClosed, Self::SelectVersion, Self::CannotUndo,
         Self::NotReady, Self::TryAgain, Self::ConfirmReplacement, Self::SelectMainline,
@@ -791,7 +816,8 @@ impl RefusalReason {
             | Self::ProjectUnavailable | Self::RecoveryManual | Self::RecoveryNotDelivery
             | Self::ChooseEachFile | Self::SelectVersion | Self::CannotUndo
             | Self::ConfirmReplacement | Self::SelectMainline | Self::InvalidInput
-            | Self::ContributionLabel | Self::NameTaken => Action::None,
+            | Self::ContributionLabel | Self::NameTaken
+            | Self::SavedNotRecordedNoRetry | Self::RecordNowNoRetry => Action::None,
             Self::WaitForSave | Self::WaitForOperation | Self::NotReady | Self::TryAgain => Action::RetryRead,
             Self::SavedNotRecorded | Self::SavedNotRecordedForeignChanges | Self::SavedNotRecordedBusy => Action::Retry,
             Self::SignIn => Action::SignIn,
@@ -1042,9 +1068,32 @@ impl PageError {
         identity: bool,
         details: impl Into<String>,
     ) -> Self {
+        Self::of_record_status_for(true, situation, retryable, identity, details)
+    }
+
+    /// The status of a record attempt, with the one native fact the page needs to choose a
+    /// control that can succeed: whether the failed attempt was a saved design (Retry) or an
+    /// explicit Record now (`saved_design == false`, never a saved-design retry).
+    pub fn of_record_status_for(
+        saved_design: bool,
+        situation: Situation,
+        retryable: bool,
+        identity: bool,
+        details: impl Into<String>,
+    ) -> Self {
         if identity {
             let mut error = Self::new(Situation::Identity, details);
             error.action = Action::Identity;
+            return error;
+        }
+        if !saved_design {
+            let mut error = match situation {
+                Situation::NotRecorded => {
+                    Self::new(situation, details).with_refusal(RefusalReason::RecordNowNoRetry)
+                }
+                _ => Self::new(situation, details),
+            };
+            error.action = Action::None;
             return error;
         }
         if retryable {
@@ -1058,6 +1107,9 @@ impl PageError {
             return error;
         }
         match situation {
+            Situation::NotRecorded => {
+                Self::new(situation, details).with_refusal(RefusalReason::SavedNotRecordedNoRetry)
+            }
             Situation::Incomplete | Situation::Interrupted => Self::new(situation, details),
             _ => {
                 let mut error = Self::new(situation, details);
