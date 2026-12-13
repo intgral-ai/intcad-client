@@ -267,6 +267,14 @@ fn begin_ahead(
 
 #[cfg(feature = "test-support")]
 pub(crate) fn test_poll_ahead(app: &mut SolveApp, req: ControlRequest) {
+    test_stage_ahead(app, req);
+    let ctx = egui::Context::default();
+    app.poll_control_jobs(&ctx);
+    app.poll_control_jobs(&ctx);
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn test_stage_ahead(app: &mut SolveApp, req: ControlRequest) {
     let (_sender, done) = std::sync::mpsc::channel();
     let work = Work::Ahead {
         commands: Vec::new(),
@@ -276,9 +284,6 @@ pub(crate) fn test_poll_ahead(app: &mut SolveApp, req: ControlRequest) {
         kept: app.session.ahead().kept(),
     };
     app.control_job = Some(ControlJob { req, work, done, started: crate::now_ms(), label: "Fixture command".into(), steps: None });
-    let ctx = egui::Context::default();
-    app.poll_control_jobs(&ctx);
-    app.poll_control_jobs(&ctx);
 }
 
 /// A copy answered on a worker cannot carry typed admission into a durable commit gate yet.

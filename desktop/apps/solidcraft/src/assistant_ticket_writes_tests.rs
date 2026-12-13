@@ -895,6 +895,52 @@ fn non_record_prefixes_are_not_writes() {
     }
 }
 
+#[test]
+fn ui_start_holds_record_writes_before_billing() {
+    let project = project_fixture("ui-start-hold");
+    let mut h = project_app(Who::SignedOut, &project);
+    let params = json!({"command":" Work_Item.Recover "});
+    let (request, _) = ControlRequest::trusted_control("ui.start", params.clone());
+    assert_eq!(without_project_changes(&project, || dispatch(&mut h, request)), unsupported("work_item.recover"));
+    let reply = without_project_changes(&project, || send(&mut h, "ui.start", params, true));
+    assert_sign_in(&reply, "work_item.recover", "signed-out ui.start");
+}
+
+#[test]
+fn the_runner_itself_holds_record_writes() {
+    let project = project_fixture("runner-hold");
+    let mut h = project_app(Who::SignedIn, &project);
+    let reply = without_project_changes(&project, || h.app.run(" TICKET.Update ", json!({"id":"T-1","action":"comment","text":"hold this"})));
+    assert_eq!(reply.unwrap_err(), "This execution path does not support guarded requests.");
+    assert!(h.app.run("solid.box", json!({"length":2,"width":3,"height":4})).is_ok());
+}
+
+#[test]
+fn a_substituted_batch_step_is_held_at_execution() {
+    let project = project_fixture("substituted-batch");
+    let mut h = project_app(Who::SignedIn, &project);
+    let reply = without_project_changes(&project, || ui::control::disposal_test::substituted_step(&mut h.app, "engine.batch", "ticket.archive"));
+    assert_eq!(reply["result"]["failed"]["error"], "This execution path does not support guarded requests.");
+}
+
+#[test]
+fn a_substituted_script_step_is_held_at_execution() {
+    let project = project_fixture("substituted-script");
+    let mut h = project_app(Who::SignedIn, &project);
+    let reply = without_project_changes(&project, || ui::control::disposal_test::substituted_step(&mut h.app, "engine.script", "ticket.archive"));
+    assert_eq!(reply, unsupported("ticket.archive"));
+}
+
+#[test]
+fn a_substituted_preview_step_is_held_when_accepted() {
+    let project = project_fixture("substituted-preview");
+    let mut h = project_app(Who::SignedIn, &project);
+    let before = stamp(&mut h);
+    let error = without_project_changes(&project, || ui::agent_chat::review::test_accept_substituted_step(&mut h.app, "ticket.archive")).unwrap_err();
+    assert!(error.contains("This execution path does not support guarded requests."), "{error}");
+    assert_eq!(stamp(&mut h)["documentId"], before["documentId"]);
+}
+
 mod disposal {
     use super::*;
     use intcad_entitlement::BillingResult;
@@ -1109,6 +1155,32 @@ mod disposal {
                 }
                 seam::copy_or_load(&mut h.app, req, copy);
                 assert_eq!(reply.try_recv().unwrap()["errorDetails"]["code"], "UnsafeToStart");
+            });
+        }
+    }
+
+    #[test]
+    fn the_loader_document_guard_releases_only_unstarted_work() {
+        each_disposal(|h, mut req, reply| {
+            req.params = json!({"command":"doc.open","params":{"path":"unused.sc"},"expectedDocument":"invalid"});
+            seam::copy_or_load(&mut h.app, req, false);
+            assert_eq!(reply.try_recv().unwrap()["errorDetails"]["code"], "INVALID_REQUEST");
+        });
+    }
+
+    #[test]
+    fn normal_exit_releases_held_unstarted_work_before_clearing_authority() {
+        each_disposal(|h, req, _| {
+            seam::exit_with_held(&mut h.app, [req]);
+            seam::exit_with_held(&mut h.app, []);
+        });
+    }
+
+    #[test]
+    fn normal_exit_releases_ahead_and_cursor_admissions() {
+        for cursor in [false, true] {
+            each_disposal(|h, req, _| {
+                seam::exit_with_worker(&mut h.app, req, cursor);
             });
         }
     }
