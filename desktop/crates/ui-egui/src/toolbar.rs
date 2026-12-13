@@ -929,6 +929,10 @@ pub fn save(app: &mut SolveApp) {
         return;
     }
     if app.session.path.is_some() {
+        if let Some(reason) = crate::tickets::work_items_save_block_reason(app, "file.save", &json!({})) {
+            app.set_status(crate::i18n::format(reason, &[]), true);
+            return;
+        }
         // Read-only, or changed on disk since it was opened: Save As, or a question, instead.
         if crate::open_elsewhere::check_save(app) {
             crate::save_job::start(app, "file.save", json!({}));

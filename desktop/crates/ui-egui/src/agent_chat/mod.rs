@@ -656,7 +656,7 @@ pub struct AgentChat {
     tools_rx: Option<Receiver<ControlRequest>>,
     tools_tx: Option<Sender<ControlRequest>>,
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) bridge_admission: Option<Receiver<(ControlRequest, Option<crate::control::PendingWorkSave>)>>,
+    pub(crate) bridge_admission: Option<crate::control::BridgeAdmission>,
     /// The desktop can currently back the packaged Agent's CAD calls with an account and journal.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) bridge_authorized: bool,
@@ -3044,8 +3044,8 @@ pub fn undo_changes(app: &mut SolveApp, index: usize) {
 /// Reconcile the account worker on the owner thread, including while no chat is drawn.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn poll_bridge_admission(app: &mut SolveApp, ctx: &egui::Context) {
-    if let Some(rx) = app.agent_chat.bridge_admission.take() {
-        match rx.try_recv() {
+    if let Some(bridge) = app.agent_chat.bridge_admission.take() {
+        match bridge.result.try_recv() {
             Ok((mut req, save)) => {
                 if req.refuse_cancelled_chat() {
                     crate::control::release_unstarted(app, &mut req);
@@ -3056,9 +3056,9 @@ pub(crate) fn poll_bridge_admission(app: &mut SolveApp, ctx: &egui::Context) {
                 } else {
                     app.control_held.push_back(req);
                 }
-                app.agent_chat.bridge_admission = Some(rx);
+                app.agent_chat.bridge_admission = Some(bridge);
             }
-            Err(std::sync::mpsc::TryRecvError::Empty) => app.agent_chat.bridge_admission = Some(rx),
+            Err(std::sync::mpsc::TryRecvError::Empty) => app.agent_chat.bridge_admission = Some(bridge),
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
         }
     }

@@ -4808,6 +4808,43 @@ fn window_work_names_the_action_and_approval_is_once_only() {
 }
 
 #[test]
+fn window_work_confirmed_write_holds_save_and_quit_through_bridge_admission() {
+    let mut host = Host::new("confirmed-work-bridge");
+    let goal = inbox_goal(&host, "Confirmed work");
+    ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
+    ui::work_items_session::bind(&mut host.app, &goal).unwrap();
+    let (_, scope) = SaveBridgeAccount::install(&mut host);
+    let request = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope, true, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"work_item.comment","arguments":{"id":goal,"text":"Finish this before Quit"}}
+    }));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let approval = loop {
+        if let Some(id) = ui::agent_chat::test_pump_in_app_tools(&mut host.app) { break id; }
+        assert!(Instant::now() < deadline, "approval did not arrive");
+        std::thread::yield_now();
+    };
+    assert!(!ui::tickets::test_save_blocked(&host.app, "file.save", &json!({})));
+    ui::agent_chat::approve(&mut host.app, approval, true);
+    // No owner frame has consumed the receipt, so the confirmation itself is the hold.
+    assert!(ui::tickets::test_save_blocked(&host.app, "file.save", &json!({})));
+    host.app.services.pick_save = Some(Box::new(|_, _| Box::pin(std::future::pending())));
+    host.app.start("file.save_as");
+    assert!(!host.app.file_picker_busy(), "Save As opened its picker during confirmation");
+    ui::documents::request_quit(&mut host.app);
+    assert!(!host.app.quit_requested, "Quit dropped the confirmed write");
+    let reply = settle_matrix_tool(&mut host, request, None);
+    assert_eq!(reply["result"]["structuredContent"]["ok"], true, "{reply}");
+    while !host.app.quit_requested {
+        host.app.logic(&host.ctx);
+        assert!(Instant::now() < deadline, "Quit did not resume after settlement");
+        std::thread::yield_now();
+    }
+    let events = WorkItems::open(&host.root).unwrap().events(&goal).unwrap();
+    assert_eq!(events.iter().filter(|event| event.text.as_deref() == Some("Finish this before Quit")).count(), 1);
+}
+
+#[test]
 fn window_work_inbox_shared_revision() {
     let mut host = Host::new("shared-inbox");
     let (goal, requirements, decision) = inbox_records(&host);

@@ -548,6 +548,7 @@ impl WriteNotice {
         let headline = match (self.operation, self.outcome) {
             (Delivered, Recorded) if !self.paths.is_empty() => "ui.work_items_notice_delivered_designs",
             (Delivered, Recorded) => "ui.work_items_notice_delivered",
+            (DeliveryUndone, Recorded) if !self.paths.is_empty() => "ui.work_items_notice_undone_designs",
             (DeliveryUndone, Recorded) => "ui.work_items_notice_undone",
             (FileRestored, Recorded) => "ui.work_items_notice_restored",
             (Delivered, Uncertain | NeedsRecovery) => "ui.work_items_notice_attempt_delivery",

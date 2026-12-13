@@ -636,11 +636,12 @@ pub(crate) fn goal_visibility(app: &mut SolveApp, visible: bool) {
     contribution::visibility(app, visible);
 }
 
-/// Revoke as soon as Quit is asked for, including when an unsaved prompt keeps
-/// the window open or is canceled before the next frame.
+/// Revoke reviews as soon as Quit is asked for, keeping only a confirmed change that Quit awaits.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn goal_quit_intent(app: &mut SolveApp) {
-    goal::invalidate(&mut app.tickets);
+    if app.tickets.work_items_goal.confirmed_change_checkout().is_none() {
+        goal::invalidate(&mut app.tickets);
+    }
     contribution::quit_intent(&mut app.tickets);
 }
 
@@ -661,16 +662,23 @@ pub(crate) fn work_items_publication_busy(app: &SolveApp) -> bool {
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn work_items_publication_busy(_app: &SolveApp) -> bool { false }
 
-/// Quit waits for the worker, not for a deferred result whose checkout is unreadable.
+/// Quit waits from confirmation through the write, not for later checkout verification.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn publication_worker_pending(app: &SolveApp) -> bool {
-    app.tickets.work_items_goal.publication_worker_pending()
-        || app.tickets.work_items_inbox.writing_checkout().is_some()
-        || crate::work_items_session::dispatch::writing_checkout(app).is_some()
+pub(crate) fn confirmed_change_pending(app: &SolveApp) -> bool {
+    confirmed_change_checkouts(app).next().is_some()
+}
+
+/// Save, Save As and Quit use the same live confirmation and write owners.
+#[cfg(not(target_arch = "wasm32"))]
+fn confirmed_change_checkouts(app: &SolveApp) -> impl Iterator<Item = &WorkItemsRootKey> {
+    app.tickets.work_items_goal.confirmed_change_checkout().into_iter()
+        .chain(app.tickets.work_items_inbox.writing_checkout())
+        .chain(crate::work_items_session::dispatch::confirmed_checkouts(app))
+        .chain(app.agent_chat.bridge_admission.iter().filter_map(|bridge| bridge.confirmed_checkouts.as_ref()).flatten())
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn publication_worker_pending(_app: &SolveApp) -> bool { false }
+pub(crate) fn confirmed_change_pending(_app: &SolveApp) -> bool { false }
 
 /// Whether any Tickets review or publication worker occupies the slot, for host tests.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
@@ -691,7 +699,7 @@ pub(crate) fn poll_record_background(app: &mut SolveApp, ctx: &egui::Context) {
     work_items_record::poll_background(app);
     crate::work_items_session::dispatch::poll(app, ctx);
     if app.docs.quitting.is_some() {
-        if app.tickets.work_items_goal.publication_worker_pending() {
+        if app.tickets.work_items_goal.confirmed_change_checkout().is_some() {
             goal::poll_protected(app, ctx);
         }
         if app.tickets.work_items_inbox.writing_checkout().is_some() {
@@ -922,13 +930,15 @@ pub(crate) fn save_as_picker_block_reason(_app: &SolveApp) -> Option<&'static st
 
 #[cfg(not(target_arch = "wasm32"))]
 fn active_save_owner_reason(app: &SolveApp, target: Option<&std::path::Path>) -> Option<&'static str> {
-    let owners = || work_items_record::unsettled_writes(app).filter(|(checkout, _)| {
-        let active_destination = target.is_none()
-            || target == app.session.path.as_deref().map(std::path::Path::new);
-        (active_destination && app.tickets.root.as_ref().is_some_and(|project| roots_match(project, checkout)))
-            || target.is_some_and(|path| intcad_project::path::relative_within(path, checkout).is_some())
-    });
-    let unreadable = owners().any(|(checkout, _)| work_items_record::unverified(app, checkout));
+    let owners = || work_items_record::unsettled_writes(app).map(|(checkout, _)| checkout)
+        .chain(confirmed_change_checkouts(app))
+        .filter(|checkout| {
+            let active_destination = target.is_none()
+                || target == app.session.path.as_deref().map(std::path::Path::new);
+            (active_destination && app.tickets.root.as_ref().is_some_and(|project| roots_match(project, checkout)))
+                || target.is_some_and(|path| intcad_project::path::relative_within(path, checkout).is_some())
+        });
+    let unreadable = owners().any(|checkout| work_items_record::unverified(app, checkout));
     if unreadable || (pending_reload_owns(app, target)
         && work_items_record::unverified_reload_destination(app, target))
     {

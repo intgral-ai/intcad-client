@@ -319,6 +319,7 @@ pub(crate) struct State {
 struct Worker {
     lease: WorkLease,
     checkout: crate::tickets::WorkItemsRootKey,
+    copy: crate::tickets::WorkItemsRootKey,
     account: crate::tickets::AccountEpoch,
     document: solidcraft_engine::DocumentStamp,
     turn: Option<Arc<AtomicBool>>,
@@ -370,8 +371,12 @@ pub(crate) struct Pending {
 }
 
 impl Pending {
-    fn check(&self, app: &mut SolveApp) -> Result<(), WorkFailure> {
-        if app.quit_requested || app.docs.quitting.is_some() {
+    pub(crate) fn confirmed_checkouts(&self) -> Option<[crate::tickets::WorkItemsRootKey; 2]> {
+        self.action.writes().then(|| lease_checkouts(&self.lease))
+    }
+
+    fn check(&self, app: &mut SolveApp, resuming: bool) -> Result<(), WorkFailure> {
+        if app.quit_requested || (!resuming && app.docs.quitting.is_some()) {
             return Err(WorkFailure::new(Reason::Busy));
         }
         if self.document != app.session.document_stamp()
@@ -475,7 +480,7 @@ pub(crate) fn submit(app: &mut SolveApp, mut req: ControlRequest) {
         return;
     }
     if let Some(Ok(pending)) = req.window_work.as_ref() {
-        if let Err(error) = pending.check(app) {
+        if let Err(error) = pending.check(app, req.bridge_admitted()) {
             req.window_work = Some(Err(error));
         } else if pending.action.kind() != Kind::Save && control::window_work_needs_bridge(&req) {
             // The bridge returns this same request. Its parsed action and pins stay together.
@@ -542,6 +547,9 @@ pub(crate) fn refuse_guard(
 }
 
 pub fn start(app: &mut SolveApp, lease: WorkLease, action: WorkAction) -> Result<(), WorkFailure> {
+    if app.quit_requested || app.docs.quitting.is_some() {
+        return Err(WorkFailure::new(Reason::Busy));
+    }
     check_save_lease(app, &lease).map_err(|_| WorkFailure::new(Reason::Changed))?;
     let phase_destination = match &action {
         WorkAction::Create(WorkFields(fields))
@@ -566,9 +574,6 @@ fn start_with_effect(
 ) -> Result<(), WorkFailure> {
     if !ready(app) {
         return Err(WorkFailure::new(Reason::Unavailable));
-    }
-    if app.quit_requested || app.docs.quitting.is_some() {
-        return Err(WorkFailure::new(Reason::Busy));
     }
     check_save_lease(app, &lease).map_err(|_| WorkFailure::new(Reason::Changed))?;
     if !lease.actor().is_agent() {
@@ -628,12 +633,12 @@ fn start_with_effect(
         None
     };
     let owner = lease.clone();
-    let checkout = crate::tickets::WorkItemsRootKey::new(lease.project());
-    let copy = crate::tickets::WorkItemsRootKey::new(lease.copy());
+    let [checkout, copy] = lease_checkouts(&lease);
     if !checkout.verifies_opened(lease.project()) || !copy.verifies_opened(lease.copy()) {
         return Err(WorkFailure::new(Reason::Incomplete));
     }
     let worker_checkout = checkout.clone();
+    let worker_copy = copy.clone();
     let account = crate::tickets::work_items_account_epoch(app);
     let document = app.session.document_stamp();
     let (send, result) = mpsc::channel();
@@ -657,7 +662,7 @@ fn start_with_effect(
                 integration,
                 writer,
                 worker_checkout,
-                copy,
+                worker_copy,
                 started,
             );
             let _ = send.send(answer);
@@ -670,6 +675,7 @@ fn start_with_effect(
     state.worker = Some(Worker {
         lease,
         checkout,
+        copy,
         account,
         document,
         turn: None,
@@ -686,6 +692,24 @@ fn start_with_effect(
 pub(crate) fn writing_checkout(app: &SolveApp) -> Option<&crate::tickets::WorkItemsRootKey> {
     let worker = app.work_items_session.dispatch.worker.as_ref()?;
     worker.writes.then_some(&worker.checkout)
+}
+
+pub(crate) fn confirmed_checkouts(
+    app: &SolveApp,
+) -> impl Iterator<Item = &crate::tickets::WorkItemsRootKey> {
+    app.work_items_session
+        .dispatch
+        .worker
+        .iter()
+        .filter(|worker| worker.writes)
+        .flat_map(|worker| [&worker.checkout, &worker.copy])
+}
+
+pub(crate) fn lease_checkouts(lease: &WorkLease) -> [crate::tickets::WorkItemsRootKey; 2] {
+    [
+        crate::tickets::WorkItemsRootKey::new(lease.project()),
+        crate::tickets::WorkItemsRootKey::new(lease.copy()),
+    ]
 }
 
 fn read_failure<T>(_: T) -> WorkFailure {

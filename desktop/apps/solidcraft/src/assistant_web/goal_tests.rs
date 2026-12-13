@@ -1002,18 +1002,23 @@ fn tickets_goal_host_ready_worker_cannot_publish_on_the_rail_close_frame() {
 }
 
 #[test]
-fn tickets_goal_host_ready_worker_cannot_publish_on_os_close_with_unsaved_prompt() {
+fn tickets_goal_host_finishes_confirmed_closure_before_the_os_close_unsaved_prompt() {
     let mut goal = Goal::new();
+    assert_ne!(Git::checkout_symbolic_ref(&goal.root).unwrap().as_deref(), Some(GOAL_REF));
     goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
     assert!(goal.app.session.is_dirty());
     goal.prepare_confirmation();
     goal.frame(vec![], true, |_| {});
-    assert!(!goal.app.quit_requested, "OS close asked about the unsaved design");
+    assert!(!goal.app.quit_requested, "OS close is waiting for the confirmed closure");
     assert!(ui::documents::any_dirty(&goal.app));
-    goal.assert_not_published();
-    assert_eq!(goal.state()["workItemsGoalBusy"], false);
+    goal.settle_publication();
+    let recorded = goal.git.resolve(GOAL_REF).unwrap();
+    assert_ne!(recorded, goal.tip);
+    goal.app.logic(&goal.ctx);
+    assert!(goal.app.docs.closing.is_some(), "Quit still asks about the unrelated dirty design");
     goal.frame(vec![], false, |app| ui::documents::answer_prompt(app, ui::documents::Answer::Cancel));
-    goal.assert_not_published();
+    assert!(!goal.app.quit_requested && ui::documents::any_dirty(&goal.app));
+    assert_eq!(goal.git.resolve(GOAL_REF).unwrap(), recorded);
 }
 
 #[test]
@@ -4759,6 +4764,63 @@ fn tickets_caption_quit_waits_for_an_admitted_restore_but_not_for_checkout_verif
 }
 
 #[test]
+fn tickets_checked_out_delivery_accepts_stale_index_stat_data() {
+    let mut fixture = Goal::new();
+    let (_, delivered) = change_goal_design(&mut fixture);
+    let confirm = prepare_notice_comparison(&mut fixture, DELIVERY_REF);
+    make_box_index_stat_stale(&fixture);
+    fixture.send(confirm).unwrap();
+    let state = fixture.state();
+    assert_eq!(state["workItemsNotice"]["outcome"], "recorded", "delivery should not need recovery: {}", state["workItems"]["comparison"]);
+    settle_delivery_reload(&mut fixture);
+    assert_design_matches(&fixture, &delivered);
+}
+
+fn make_box_index_stat_stale(fixture: &Goal) {
+    std::fs::File::open(fixture.root.join("Box.sc")).unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(10)).unwrap();
+}
+
+#[test]
+fn tickets_checked_out_undo_and_restore_accept_stale_index_stat_data() {
+    for undo in [true, false] {
+        let mut fixture = Goal::new();
+        let (delivery, _, base, _) = deliver_checked_out_change(&mut fixture);
+        settle_delivery_reload(&mut fixture);
+        let history = open_goal_history(&mut fixture, &delivery);
+        let preview = if undo { delivery_preview(&mut fixture, &history) }
+            else { restore_preview(&mut fixture, &history) };
+        fixture.post(preview.clone());
+        fixture.settle();
+        let review = fixture.state()["workItemsDeliveryChange"]["review"].clone();
+        make_box_index_stat_stale(&fixture);
+        fixture.post(delivery_confirm(&preview, &review));
+        fixture.settle();
+        let state = fixture.state();
+        assert_eq!(state["workItemsDeliveryChange"]["result"]["status"], "recorded",
+            "undo={undo}: {}", state["workItemsDeliveryChange"]);
+        assert_ne!(fixture.git.resolve(DELIVERY_REF).unwrap(), delivery);
+        settle_delivery_reload(&mut fixture);
+        assert_design_matches(&fixture, &base);
+    }
+}
+
+#[test]
+fn tickets_checked_out_delivery_still_refuses_changed_file_bytes() {
+    let mut fixture = Goal::new();
+    let base = fixture.git.resolve(DELIVERY_REF).unwrap();
+    change_goal_design(&mut fixture);
+    let confirm = prepare_notice_comparison(&mut fixture, DELIVERY_REF);
+    let external = b"external edit, do not replace\n";
+    std::fs::write(fixture.root.join("Box.sc"), external).unwrap();
+    assert!(fixture.send(confirm).is_err());
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), base);
+    assert_eq!(std::fs::read(fixture.root.join("Box.sc")).unwrap(), external);
+    let journal = fixture.git.git_dir().join("intcad-work-items/journal");
+    assert!(!journal.exists() || std::fs::read_dir(journal).unwrap().next().is_none());
+}
+
+#[test]
 fn tickets_undo_notice_replaces_the_delivery_notice_after_the_reload() {
     let mut fixture = Goal::with_branches(&[]);
     let uid = fixture.app.session.uid;
@@ -4780,6 +4842,17 @@ fn tickets_undo_notice_replaces_the_delivery_notice_after_the_reload() {
     assert_eq!(notice["commit"], undo, "{state}");
     assert_eq!(notice["receiptPath"], receipt, "{state}");
     assert_eq!(notice["paths"], json!(["Box.sc"]), "{state}");
+    for language in ["en", "zh"] {
+        fixture.app.preferences.language = language.into();
+        let notice = fixture.state()["workItemsNotice"].clone();
+        let item = notice["itemName"].as_str().unwrap();
+        let expected = if language == "zh" {
+            format!("对 {item} 的交付已撤销。涉及的设计：Box.sc。")
+        } else {
+            format!("The delivery to {item} was undone. Changed designs: Box.sc.")
+        };
+        assert_eq!(notice["headline"], expected, "{language}");
+    }
 }
 
 #[test]
@@ -5388,6 +5461,187 @@ fn an_old_account_warning_for_the_same_target_still_shows_overflow() {
 }
 
 #[test]
+fn tickets_goal_closure_preparation_blocks_ctrl_s_until_the_result() {
+    let mut goal = Goal::new();
+    let preparation = park_goal_closure(&mut goal);
+    goal.frame(vec![], false, |_| {});
+    let modifiers = egui::Modifiers { command: true, ctrl: true, ..Default::default() };
+    let key = |pressed| egui::Event::Key {
+        key: egui::Key::S, physical_key: None, pressed, repeat: false, modifiers,
+    };
+    goal.app.status = None;
+    let mut output = goal.ctx.run_ui(egui::RawInput {
+        events: vec![key(true), key(false)],
+        ..Default::default()
+    }, |panel| goal.app.logic(panel.ctx()));
+    output.textures_delta.clear();
+    assert!(!goal.app.file_picker_busy(), "Ctrl+S started a save during goal preparation");
+    assert_eq!(goal.app.status.as_ref().map(|(text, _, error)| (text.as_str(), *error)),
+        Some(("Wait for the recording to finish before saving this design.", true)));
+    preparation.send(()).unwrap();
+    goal.settle();
+    assert_ne!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip);
+    assert!(!ui::tickets::test_save_blocked(&goal.app, "file.save", &json!({})));
+}
+
+#[test]
+fn tickets_goal_closure_preparation_keeps_quit_pending_until_publication() {
+    let mut goal = Goal::new();
+    let preparation = park_goal_closure(&mut goal);
+    let ctx = goal.ctx.clone();
+    goal.frame(vec![], false, |app| ui::titlebar::window_action(app, &ctx, "close").unwrap());
+    assert!(!goal.app.quit_requested, "Quit discarded the confirmed goal closure");
+    goal.assert_not_published();
+    preparation.send(()).unwrap();
+    let until = Instant::now() + Duration::from_secs(20);
+    while !goal.app.quit_requested {
+        goal.app.logic(&goal.ctx);
+        goal.frame(vec![], false, |_| {});
+        assert!(Instant::now() < until, "Quit did not resume after goal closure");
+        std::thread::yield_now();
+    }
+    assert_ne!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip);
+}
+
+#[test]
+fn tickets_goal_closure_hold_releases_on_refusal_tab_switch_and_account_change() {
+    for interrupt in ["refusal", "tab switch", "account change"] {
+        let mut goal = Goal::new();
+        let path = goal.root.join("Box.sc");
+        let (_root_b, uid_b, _owner_b) = open_second_project(&mut goal.app);
+        close_and_reopen_by_dialog(&mut goal, &path);
+        open_goal_page(&mut goal);
+        let preparation = park_goal_closure(&mut goal);
+        let held = |goal: &Goal| ui::tickets::test_save_blocked(&goal.app, "file.save", &json!({"path": path}));
+        assert!(held(&goal), "no confirmed hold before {interrupt}");
+        match interrupt {
+            "refusal" => {
+                let uid = goal.app.session.uid;
+                ui::save_job::begin_test_save(&mut goal.app, uid);
+                preparation.send(()).unwrap();
+                goal.settle();
+                assert_eq!(goal.state()["workItemsGoal"]["status"], "failed");
+                ui::save_job::end_test_save(&mut goal.app);
+            }
+            "tab switch" => {
+                let b = ui::documents::open_sessions(&goal.app).iter()
+                    .position(|session| session.uid == uid_b).unwrap();
+                ui::documents::switch(&mut goal.app, b);
+                goal.web.logic(&mut goal.app, &goal.ctx);
+                assert!(!held(&goal), "the abandoned checkout retained the hold");
+                preparation.send(()).unwrap();
+                goal.settle();
+            }
+            "account change" => {
+                goal.app.account = ui::account::State::with_port(Box::new(Account::lifecycle(
+                    "bob", ui::account::LifecycleEvent::AccountSwitched,
+                )));
+                goal.app.drain_account_lifecycle();
+                assert!(!held(&goal), "the old account retained the hold");
+                preparation.send(()).unwrap();
+                goal.settle();
+            }
+            _ => unreachable!(),
+        }
+        assert!(!held(&goal), "{interrupt} left the write hold active");
+        goal.assert_not_published();
+    }
+}
+
+fn park_goal_closure(goal: &mut Goal) -> std::sync::mpsc::Sender<()> {
+    let review = goal.request("review", "closure-review");
+    goal.post(review);
+    goal.settle();
+    let preparation = ui::tickets::test_stall_next_tickets_worker(&mut goal.app);
+    goal.submit_confirmation("closure-confirm");
+    assert_eq!(goal.state()["workItemsGoal"]["status"], "pending");
+    assert!(!ui::tickets::goal_publishing(&goal.app));
+    preparation
+}
+
+#[test]
+fn tickets_confirmed_undo_preparation_blocks_ctrl_s() {
+    check_shortcut_during_undo_preparation(false);
+}
+
+#[test]
+fn tickets_confirmed_undo_preparation_blocks_ctrl_shift_s() {
+    check_shortcut_during_undo_preparation(true);
+}
+
+fn check_shortcut_during_undo_preparation(shift: bool) {
+    let mut fixture = Goal::new();
+    let (delivery, _, base, delivered) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    let history = open_goal_history(&mut fixture, &delivery);
+    let preview = delivery_preview(&mut fixture, &history);
+    let preparation = park_delivery_confirmation(&mut fixture, preview);
+    fixture.app.services.pick_save = Some(Box::new(|_, _| Box::pin(std::future::pending())));
+    let modifiers = egui::Modifiers { command: true, ctrl: true, shift, ..Default::default() };
+    let key = |pressed| egui::Event::Key {
+        key: egui::Key::S, physical_key: None, pressed, repeat: false, modifiers,
+    };
+    // Finish a clean input frame after the synthetic load ticks before sending the chord.
+    fixture.frame(vec![], false, |_| {});
+    let raw = egui::RawInput {
+        events: vec![key(true), key(false)],
+        ..Default::default()
+    };
+    fixture.app.status = None;
+    let mut output = fixture.ctx.run_ui(raw, |panel| fixture.app.logic(panel.ctx()));
+    output.textures_delta.clear();
+    assert!(!fixture.app.file_picker_busy(), "the shortcut started a save or opened a picker during preparation");
+    assert_eq!(fixture.app.status.as_ref().map(|(text, _, error)| (text.as_str(), *error)),
+        Some(("Wait for the recording to finish before saving this design.", true)));
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), delivery);
+    assert_eq!(std::fs::read(fixture.root.join("Box.sc")).unwrap(), delivered);
+
+    preparation.send(()).unwrap();
+    fixture.settle();
+    settle_delivery_reload(&mut fixture);
+    assert_ne!(fixture.git.resolve(DELIVERY_REF).unwrap(), delivery);
+    assert_design_matches(&fixture, &base);
+    assert!(!fixture.app.file_picker_busy() && !ui::save_job::record_busy(&fixture.app));
+    assert!(ui::save_job::record_status(&fixture.app).is_none(), "no save was admitted, so no record failure or Retry may remain");
+}
+
+fn park_delivery_confirmation(fixture: &mut Goal, preview: Value) -> std::sync::mpsc::Sender<()> {
+    fixture.post(preview.clone());
+    fixture.settle();
+    let state = fixture.state();
+    assert_eq!(state["workItemsDeliveryChange"]["status"], "delivery_ready", "{state}");
+    let preparation = ui::tickets::test_stall_next_tickets_worker(&mut fixture.app);
+    fixture.post(delivery_confirm(&preview, &state["workItemsDeliveryChange"]["review"]));
+    assert_eq!(fixture.state()["workItemsDeliveryChange"]["status"], "pending");
+    assert!(!ui::tickets::goal_publishing(&fixture.app), "publication has not been admitted");
+    preparation
+}
+
+#[test]
+fn tickets_caption_quit_retains_a_restore_still_in_preparation() {
+    let mut fixture = Goal::new();
+    let (delivery, _, base, _) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    let history = open_goal_history(&mut fixture, &delivery);
+    let preview = restore_preview(&mut fixture, &history);
+    let preparation = park_delivery_confirmation(&mut fixture, preview);
+    let ctx = fixture.ctx.clone();
+    fixture.frame(vec![], false, |app| ui::titlebar::window_action(app, &ctx, "close").unwrap());
+    assert!(!fixture.app.quit_requested, "Quit dropped a confirmed restore still in preparation");
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), delivery);
+    preparation.send(()).unwrap();
+    let until = Instant::now() + Duration::from_secs(20);
+    while !fixture.app.quit_requested {
+        fixture.app.logic(&fixture.ctx);
+        fixture.frame(vec![], false, |_| {});
+        assert!(Instant::now() < until, "Quit did not resume after the restore");
+        std::thread::yield_now();
+    }
+    assert_ne!(fixture.git.resolve(DELIVERY_REF).unwrap(), delivery, "the confirmed restore was lost");
+    assert_eq!(std::fs::read(fixture.root.join("Box.sc")).unwrap(), base);
+}
+
+#[test]
 fn saving_during_a_work_items_write_or_its_reload_says_why_it_is_refused() {
     let mut fixture = Goal::with_branches(&[]);
     let (delivery, _receipt, _base, _delivered) = deliver_checked_out_change(&mut fixture);
@@ -5653,15 +5907,20 @@ fn tickets_delivery_host_drops_ready_confirmation_on_rail_close_and_rejects_old_
 }
 
 #[test]
-fn tickets_delivery_host_drops_ready_confirmation_on_os_close_with_unsaved_prompt() {
+fn tickets_delivery_host_finishes_ready_confirmation_before_an_unrelated_unsaved_prompt() {
     let (mut fixture, tip, _) = prepare_delivery(|_| {});
+    assert_eq!(Git::checkout_symbolic_ref(&fixture.root).unwrap(), None);
     fixture.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
     fixture.frame(vec![], true, |_| {});
     assert!(!fixture.app.quit_requested && ui::documents::any_dirty(&fixture.app));
-    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
-    assert_eq!(fixture.state()["workItemsGoalBusy"], false);
+    fixture.settle_publication();
+    let recorded = fixture.git.resolve(DELIVERY_REF).unwrap();
+    assert_ne!(recorded, tip, "Quit must finish the confirmed change on the other branch");
+    fixture.app.logic(&fixture.ctx);
+    assert!(fixture.app.docs.closing.is_some(), "Quit must still ask about the dirty design");
     fixture.frame(vec![], false, |app| ui::documents::answer_prompt(app, ui::documents::Answer::Cancel));
-    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
+    assert!(!fixture.app.quit_requested && ui::documents::any_dirty(&fixture.app));
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), recorded);
 }
 
 #[test]

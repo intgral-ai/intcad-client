@@ -857,7 +857,7 @@ pub fn request_quit(app: &mut SolveApp) {
 pub(crate) fn quit_step(app: &mut SolveApp) {
     let Some(skip) = app.docs.quitting.clone() else { return };
     if app.docs.closing.is_some() || app.file_picker_busy() || crate::save_job::record_busy(app)
-        || crate::tickets::publication_worker_pending(app)
+        || crate::tickets::confirmed_change_pending(app)
     {
         return;
     }

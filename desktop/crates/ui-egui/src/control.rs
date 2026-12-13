@@ -1515,6 +1515,12 @@ fn queue_bridge_request(app: &mut SolveApp, mut req: ControlRequest, save: Optio
             return;
         }
     };
+    let confirmed_checkouts = if let Some(save) = &save {
+        Some(crate::work_items_session::dispatch::lease_checkouts(&save.lease))
+    } else {
+        req.window_work.as_ref().and_then(|pending| pending.as_ref().ok())
+            .and_then(crate::work_items_session::dispatch::Pending::confirmed_checkouts)
+    };
     let (tx, rx) = std::sync::mpsc::channel();
     let reply = req.reply.clone();
     if std::thread::Builder::new()
@@ -1588,7 +1594,13 @@ fn queue_bridge_request(app: &mut SolveApp, mut req: ControlRequest, save: Optio
         let _ = reply.send(admission_refusal_json(&available()));
         return;
     }
-    app.agent_chat.bridge_admission = Some(rx);
+    app.agent_chat.bridge_admission = Some(BridgeAdmission { result: rx, confirmed_checkouts });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct BridgeAdmission {
+    pub(crate) result: std::sync::mpsc::Receiver<(ControlRequest, Option<PendingWorkSave>)>,
+    pub(crate) confirmed_checkouts: Option<[crate::tickets::WorkItemsRootKey; 2]>,
 }
 
 #[cfg(any(test, not(target_arch = "wasm32")))]
