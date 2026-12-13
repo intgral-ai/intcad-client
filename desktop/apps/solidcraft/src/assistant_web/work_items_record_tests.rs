@@ -757,7 +757,7 @@ fn capture_read_failures_offer_the_read_again_control() {
     let mut host = Host::new("record-capture-read");
     let head = host.head();
     for (failure, situation, summaries) in [
-        (|| GitError::CheckoutRead("injected capture read".into()), "checkout_read",
+        ((|| GitError::CheckoutRead("injected capture read".into())) as fn() -> GitError, "checkout_read",
             ["The project folder could not be checked.", "无法检查项目文件夹。"]),
         ((|| GitError::ReadLimited) as fn() -> GitError, "slow",
             ["Reading the project history took too long.", "读取项目历史耗时过长。"]),
