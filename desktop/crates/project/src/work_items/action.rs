@@ -6467,6 +6467,56 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn archive_discard_waits_for_the_newer_journal() {
+        let (_owner, root, git, archive, old, _) = archived_publication_fixture("discard-journal", false);
+        git.text_without_hooks(&["read-tree", "--reset", "-u", "HEAD"]).unwrap();
+        let newer = write_adoption_fixture(&git, "newer", "Later.sc", b"later saved bytes");
+        let journal_bytes = std::fs::read(&newer).unwrap();
+        let manifest = git.private_read_path("recovery").join(&archive).join("action.json");
+        let archive_bytes = std::fs::read(&manifest).unwrap();
+        without_checkout_writes(&git, || {
+            let result = discard_publication_archive(&git, &archive, true, || Ok(()));
+            assert!(matches!(result, Err(ActionError::Git(GitError::InterruptedAction(_)))), "{result:?}");
+        });
+        assert_eq!(std::fs::read(&newer).unwrap(), journal_bytes);
+        assert_eq!(std::fs::read(&manifest).unwrap(), archive_bytes);
+        assert!(matches!(recover(&git).unwrap().as_slice(), [Recovery::Manual { action, .. }] if action == "newer"));
+        assert!(!newer.exists());
+        assert!(matches!(discard_publication_archive(&git, &archive, true, || Ok(())).unwrap(), DiscardOutcome::Discarded { .. }));
+        assert_eq!(std::fs::read(root.join("Box.sc")).unwrap(), old);
+    }
+
+    #[test]
+    fn archive_restore_waits_for_the_newer_journal() {
+        let (_owner, root, design) = scratch_project("restore-journal");
+        let git = Git::open(&root).unwrap();
+        let original = std::fs::read(&design).unwrap();
+        let mut session = solidcraft_engine::Session::default();
+        session.execute("solid.box", &serde_json::json!({"length": 2, "width": 3, "height": 4})).unwrap();
+        let saved = solidcraft_engine::io::write_design(&session.doc);
+        assert_ne!(saved, original);
+        std::fs::write(&design, &saved).unwrap();
+        crashed_adoption(&git, &root, &design, "adoption-journal");
+        std::fs::write(&design, original).unwrap();
+        let outcomes = recover(&git).unwrap();
+        let [Recovery::Manual { action: archive, directory }] = outcomes.as_slice() else { panic!("{outcomes:?}") };
+        let manifest = directory.join("action.json");
+        let archive_bytes = std::fs::read(&manifest).unwrap();
+        let newer = write_adoption_fixture(&git, "newer", "Later.sc", b"later saved bytes");
+        let journal_bytes = std::fs::read(&newer).unwrap();
+        without_checkout_writes(&git, || {
+            let result = restore_recovery_archive(&git, archive, true, None, || Ok(()));
+            assert!(matches!(result, Err(ActionError::Git(GitError::InterruptedAction(_)))), "{result:?}");
+        });
+        assert_eq!(std::fs::read(&newer).unwrap(), journal_bytes);
+        assert_eq!(std::fs::read(&manifest).unwrap(), archive_bytes);
+        assert!(matches!(recover(&git).unwrap().as_slice(), [Recovery::Manual { action, .. }] if action == "newer"));
+        assert!(!newer.exists());
+        assert!(matches!(restore_recovery_archive(&git, archive, false, None, || Ok(())).unwrap(), RestoreOutcome::Restored { .. }));
+        assert_eq!(std::fs::read(design).unwrap(), saved);
+    }
+
+    #[test]
     fn archived_publication_recovery_rolls_back_a_crlf_checkout_or_completes_a_moved_ref() {
         for move_ref in [false, true] {
             let (_owner, root, git, action, old_bytes, new_bytes) = archived_publication_fixture("archived-crlf", move_ref);
