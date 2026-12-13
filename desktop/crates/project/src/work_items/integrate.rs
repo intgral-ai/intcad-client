@@ -1306,7 +1306,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn conflicting_repo(label: &str) -> (PathBuf, Git, crate::work_items::test_support::Temp) {
+    fn conflicting_repo(label: &str) -> (crate::work_items::test_support::Temp, PathBuf, Git) {
         let owner = crate::work_items::test_support::scratch_repo();
         let root = owner.to_path_buf();
         let git = Git::open(&root).unwrap();
@@ -1320,13 +1320,13 @@ mod tests {
         std::fs::write(root.join("first.txt"), b"current\n").unwrap();
         git.text(&["commit", "-qam", "current"]).unwrap();
         let _ = label;
-        (root, git, owner)
+        (owner, root, git)
     }
 
     #[cfg(unix)]
     #[test]
     fn integration_start_refuses_a_symlink_at_the_owner_marker() {
-        let (root, _git, _owner) = conflicting_repo("integration-owner-symlink");
+        let (_owner, root, _git) = conflicting_repo("integration-owner-symlink");
         let outside = crate::work_items::test_support::Temp::new("integration-owner-outside");
         std::fs::create_dir_all(&outside).unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
