@@ -3406,6 +3406,14 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
         ctx.request_repaint();
         return Ok(());
     }
+    // Preview controls own detached data. They must not drive checkout or recovery polling.
+    if kind == "ticket_work_items_decision_close" || kind == "ticket_work_items_preview_open" || kind == "ticket_work_items_preview_orbit" || kind == "ticket_work_items_preview_close" {
+        let result = work_items_inbox::receive_preview(app, kind, &action)
+            .map_err(|error| crate::i18n::tr_reading(error.message_key()).to_owned());
+        answer(app, (n, ask, result.is_ok()));
+        ctx.request_repaint();
+        return result;
+    }
     let review = goal::Operation::from_wire(kind);
     if review.is_none() && (kind.starts_with("ticket_work_items_goal_") || kind.starts_with("ticket_work_items_delivery_change_")) {
         return Err("unknown Tickets review action".into());
@@ -3429,8 +3437,8 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
         return result;
     }
     observe_work_items(app);
-    if kind == "ticket_work_items_decision_close" || kind == "ticket_work_items_decision_choose" || kind == "ticket_work_items_preview_open" || kind == "ticket_work_items_preview_orbit" || kind == "ticket_work_items_preview_close" {
-        let result = work_items_inbox::receive_decision(app, kind, &action)
+    if kind == "ticket_work_items_decision_choose" {
+        let result = work_items_inbox::choose_decision(app, &action)
             .map_err(|error| crate::i18n::tr_reading(error.message_key()).to_owned());
         answer(app, (n, ask, result.is_ok()));
         ctx.request_repaint();
@@ -4448,6 +4456,7 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsDecisionReason", "ui.work_items_inbox_reason"),
         ("workItemsDecisionNoPicture", "ui.work_items_decision_no_picture"),
         ("workItemsDecisionUnverified", "ui.work_items_decision_unverified"),
+        ("workItemsDecisionRequirementChanged", "ui.work_items_decision_requirement_changed"),
         ("workItemsDecisionWaiver", "ui.work_items_decision_waiver"),
         ("workItemsDecisionPreview", "ui.work_items_decision_preview"),
         ("workItemsDecisionBack", "ui.work_items_decision_back"),

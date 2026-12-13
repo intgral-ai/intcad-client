@@ -909,6 +909,8 @@ fn model_geometry_at(
 /// scene used by historical snapshots. Neither carries a live document.
 pub struct DecisionOptionEvidence {
     pub report: super::gate::GateReport,
+    pub requirement_changed: bool,
+    pub requirements_current: bool,
     pub waiver: Option<super::kinds::Waiver>,
     pub pins: Vec<(String, String)>,
     pub model: Option<DecisionOptionModel>,
@@ -967,10 +969,16 @@ pub fn decision_option_evidence(
         if !report.current || !report.unreadable_items.is_empty() || report.candidate_tree != review.tree {
             return None;
         }
+        let requirement_changed = report.requirements.iter().any(|(_, verdict, _)| {
+            matches!(verdict, RequirementVerdict::NeedsCarry | RequirementVerdict::NotInCandidate)
+        });
+        let requirements_current = !requirement_changed && !report.requirements.iter().any(|(_, verdict, _)| {
+            matches!(verdict, RequirementVerdict::MissingTaskBranch | RequirementVerdict::Malformed(_))
+        });
         let requirements: Vec<_> = report.requirements.iter()
             .filter(|(id, verdict, _)| resolves(id) && matches!(verdict, RequirementVerdict::Miss | RequirementVerdict::Uncovered(_)))
             .map(|(id, _, _)| id.clone()).collect();
-        let waiver = (!requirements.is_empty()).then_some(kinds::Waiver { candidate_tree: review.tree, requirements });
+        let waiver = (requirements_current && !requirements.is_empty()).then_some(kinds::Waiver { candidate_tree: review.tree, requirements });
         let mut pins = vec![
             (review.source_ref, review.source), (review.target_ref, review.target),
             (format!("refs/intcad/candidates/{review_id}"), review.commit.clone()),
@@ -987,7 +995,7 @@ pub fn decision_option_evidence(
             let (camera, scene) = model_geometry_at(&git, &review.commit, &DeliverySnapshotModel { path, mode, object }).ok()?;
             Some(DecisionOptionModel { camera, scene })
         })();
-        Some(DecisionOptionEvidence { report, waiver, pins, model })
+        Some(DecisionOptionEvidence { report, requirement_changed, requirements_current, waiver, pins, model })
     };
     let options = spec.alternatives.into_iter().map(|alternative| {
         let evidence = read(&alternative);

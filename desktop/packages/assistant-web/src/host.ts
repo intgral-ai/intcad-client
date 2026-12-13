@@ -728,6 +728,7 @@ export interface WorkItemsDecision {
     title: string;
     note?: string;
     ready: boolean;
+    requirementChanged?: boolean;
     canPreview: boolean;
     picture?: string | null;
     checks: { title?: string | null; verdict: GoalVerdict; waiver: boolean; measured?: number | null; extents?: number[] | null }[];

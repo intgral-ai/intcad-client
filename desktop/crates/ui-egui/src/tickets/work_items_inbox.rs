@@ -246,7 +246,9 @@ pub(super) struct State {
 }
 
 impl State {
-    pub(super) fn decision_open(&self) -> bool { self.decision.is_some() }
+    pub(super) fn decision_open(&self) -> bool {
+        self.decision.as_ref().is_some_and(|review| review.visible)
+    }
 
     pub(super) fn records_changed(&mut self) {
         self.snapshot.generation = generation();
@@ -452,6 +454,7 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
             result => {
                 let mut recorded_decision = false;
                 let mut bound_decision = false;
+                let mut dismissed_decision = false;
                 if state.scope.as_ref() == Some(owner) {
                     let abandoned_review = state.decision.as_ref().filter(|review| review.choosing);
                     let response = result.unwrap_or_else(|_| ResponseOutcome {
@@ -467,6 +470,7 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
                         && response.submission.as_deref() == Some(&review.id)
                     {
                         review.choosing = false;
+                        dismissed_decision = !review.visible;
                         recorded_decision = response.error.is_none();
                         bound_decision = recorded_decision && owner.session.as_ref()
                             .is_some_and(|(goal, _)| goal == &response.goal);
@@ -477,7 +481,7 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
                 state.refs = None;
                 state.next = None;
                 super::work_items_record::read_again(app);
-                if recorded_decision {
+                if recorded_decision || dismissed_decision {
                     close_decision(app);
                     if bound_decision {
                         crate::agent_chat::notify(app, crate::i18n::Phrase::id("ui.work_items_decision_recorded"), false);
@@ -994,19 +998,25 @@ fn open_decision(
     let goal = state.snapshot.goals.iter().find(|row| row.goal == goal).ok_or(ResponseError::Changed)?;
     if goal.legacy || goal.incomplete { return Err(ResponseError::Unavailable); }
     let root = state.scope.as_ref().and_then(|scope| scope.live.copy()).ok_or(ResponseError::Unavailable)?.root().to_owned();
-    state.decision = Some(super::decision::Review::begin(
+    let review = super::decision::Review::begin(
         generation().to_string(), root, goal.clone(), request.clone(),
         from_chat.then(|| app.preferences.right_rail_open.clone()),
-    )?);
+    )?;
+    let context = app.tickets.work_items.context();
+    app.tickets.work_items.open(&context, &review.goal.goal);
+    state.decision = Some(review);
     Ok(true)
 }
 
 fn close_decision(app: &mut SolveApp) {
     let state = &mut app.tickets.work_items_inbox;
-    let Some(mut review) = state.decision.take() else { return };
-    state.retired_decision_read = review.release_read();
-    let _ = super::open_inbox_item(app, &review.goal.goal);
-    if let Some(rail) = review.previous_rail { app.preferences.right_rail_open = rail; }
+    let Some(review) = &mut state.decision else { return };
+    review.visible = false;
+    if let Some(rail) = review.previous_rail.take() { app.preferences.right_rail_open = rail; }
+    if !review.choosing {
+        state.retired_decision_read = review.release_read();
+        state.decision = None;
+    }
 }
 
 fn decision_current(snapshot: &InboxSnapshot, review: &super::decision::Review) -> bool {
@@ -1022,7 +1032,7 @@ fn decision_current(snapshot: &InboxSnapshot, review: &super::decision::Review) 
 
 pub(super) fn decision_page(app: &SolveApp) -> Option<serde_json::Value> {
     let state = &app.tickets.work_items_inbox;
-    let review = state.decision.as_ref()?;
+    let review = state.decision.as_ref().filter(|review| review.visible)?;
     let error = state.snapshot.last_response.as_ref().filter(|reply| {
         reply.operation == "choose" && reply.goal == review.goal.goal && reply.item == review.request.item
             && reply.submission.as_deref() == Some(&review.id)
@@ -1031,18 +1041,14 @@ pub(super) fn decision_page(app: &SolveApp) -> Option<serde_json::Value> {
         state.snapshot.loaded && state.reading.is_none(), state.snapshot.read_only || review.goal.read_only, error))
 }
 
-pub(super) fn receive_decision(app: &mut SolveApp, kind: &str, action: &serde_json::Value) -> Result<(), ResponseError> {
-    if action["context"].as_str() != Some(app.tickets.work_items.context().as_str())
-        || !super::work_items_record::verify_shown_checkout(app)
-    {
+pub(super) fn receive_preview(app: &mut SolveApp, kind: &str, action: &serde_json::Value) -> Result<(), ResponseError> {
+    if action["context"].as_str() != Some(app.tickets.work_items.context().as_str()) {
         return Err(ResponseError::Changed);
     }
-    observe(app);
-    let state = &mut app.tickets.work_items_inbox;
-    let review = state.decision.as_mut().filter(|review| action["review"].as_str() == Some(&review.id))
+    let review = app.tickets.work_items_inbox.decision.as_mut()
+        .filter(|review| review.visible && action["review"].as_str() == Some(&review.id))
         .ok_or(ResponseError::Changed)?;
     if kind == "ticket_work_items_decision_close" {
-        if review.choosing { return Err(ResponseError::Busy); }
         close_decision(app);
         return Ok(());
     }
@@ -1055,24 +1061,35 @@ pub(super) fn receive_decision(app: &mut SolveApp, kind: &str, action: &serde_js
             review.orbit(option, dx, dy)
         }
         "ticket_work_items_preview_close" => review.close_preview(option),
-        "ticket_work_items_decision_choose" => {
-            if !decision_current(&state.snapshot, review) { return Err(ResponseError::Changed); }
-            let evidence = review.evidence(option)?;
-            let pins = evidence.pins.clone();
-            let id = review.id.clone();
-            let reason = action["reason"].as_str().filter(|reason| !reason.trim().is_empty()).ok_or(ResponseError::Refused)?;
-            let response = HumanResponse {
-                generation: state.snapshot.generation, goal: review.goal.goal.clone(), item: review.request.item.clone(),
-                seen: review.request.seen.clone(), action: HumanAction::Choose {
-                    alternative: option.into(), reason: reason.into(), waive: evidence.waiver.clone(),
-                },
-            };
-            apply_human_with_submission(app, response, Some(id), pins)?;
-            if let Some(review) = &mut app.tickets.work_items_inbox.decision { review.choosing = true; }
-            Ok(())
-        }
         _ => Err(ResponseError::Refused),
     }
+}
+
+pub(super) fn choose_decision(app: &mut SolveApp, action: &serde_json::Value) -> Result<(), ResponseError> {
+    if action["context"].as_str() != Some(app.tickets.work_items.context().as_str())
+        || !super::work_items_record::verify_shown_checkout(app)
+    {
+        return Err(ResponseError::Changed);
+    }
+    observe(app);
+    let state = &app.tickets.work_items_inbox;
+    let review = state.decision.as_ref().filter(|review| review.visible && action["review"].as_str() == Some(&review.id))
+        .ok_or(ResponseError::Changed)?;
+    if !decision_current(&state.snapshot, review) { return Err(ResponseError::Changed); }
+    let option = action["option"].as_str().ok_or(ResponseError::Changed)?;
+    let evidence = review.evidence(option)?;
+    let pins = evidence.pins.clone();
+    let id = review.id.clone();
+    let reason = action["reason"].as_str().filter(|reason| !reason.trim().is_empty()).ok_or(ResponseError::Refused)?;
+    let response = HumanResponse {
+        generation: state.snapshot.generation, goal: review.goal.goal.clone(), item: review.request.item.clone(),
+        seen: review.request.seen.clone(), action: HumanAction::Choose {
+            alternative: option.into(), reason: reason.into(), waive: evidence.waiver.clone(),
+        },
+    };
+    apply_human_with_submission(app, response, Some(id), pins)?;
+    if let Some(review) = &mut app.tickets.work_items_inbox.decision { review.choosing = true; }
+    Ok(())
 }
 
 /// Set a missing destination from the current Tickets page, using the exact inbox request.

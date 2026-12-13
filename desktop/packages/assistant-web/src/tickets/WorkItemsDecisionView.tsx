@@ -98,7 +98,8 @@ export function WorkItemsDecisionView({ decision, context, words, refreshing }: 
             ask({ type: 'ticket_work_items_preview_open', ...pin, option: row.id }, ok => setRefused(!ok));
           }}>{words.workItemsDecisionPreview}</Button>}
           {row.note && <p className="whitespace-pre-wrap break-words text-sm">{row.note}</p>}
-          {!row.ready && <p className="text-sm">{words.workItemsDecisionUnverified}</p>}
+          {!row.ready && <p className="text-sm">{row.requirementChanged
+            ? words.workItemsDecisionRequirementChanged : words.workItemsDecisionUnverified}</p>}
           <ul className="space-y-1 text-sm">{row.checks.map((check, index) => <li key={index} className="break-words">
             {check.title && <bdi>{check.title}: </bdi>}{verdicts[check.verdict]}
             {check.measured != null && ` · ${check.measured} mm³`}

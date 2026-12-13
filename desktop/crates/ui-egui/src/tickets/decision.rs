@@ -18,6 +18,7 @@ pub(super) struct Review {
     pub request: HumanRequest,
     pub previous_rail: Option<String>,
     pub choosing: bool,
+    pub visible: bool,
     read: Option<ReviewRead>,
     options: Vec<OptionView>,
     preview: Option<Preview>,
@@ -46,7 +47,8 @@ impl Review {
                 &root, (&goal_pin.0, &goal_pin.1), (&decision_pin.0, &decision_pin.1),
             ));
         }).map_err(|_| ResponseError::Unavailable)?;
-        Ok(Self { id, goal, request, previous_rail, choosing: false, read: Some(read), options: Vec::new(), preview: None })
+        Ok(Self { id, goal, request, previous_rail, choosing: false, visible: true,
+            read: Some(read), options: Vec::new(), preview: None })
     }
 
     pub(super) fn poll(&mut self, ctx: &egui::Context) {
@@ -89,10 +91,12 @@ impl Review {
                         "extents": check.as_ref().and_then(|check| check.extents_mm) })
                 })
             }).collect();
+            let ready = view.checked.evidence.as_ref().is_some_and(|evidence| evidence.requirements_current);
             json!({
-                "id": option.id, "title": option.title, "note": option.note, "ready": view.checked.evidence.is_some(),
+                "id": option.id, "title": option.title, "note": option.note, "ready": ready,
+                "requirementChanged": view.checked.evidence.as_ref().is_some_and(|evidence| evidence.requirement_changed),
                 "picture": view.picture, "checks": checks,
-                "canPreview": view.checked.evidence.as_ref().is_some_and(|evidence| evidence.model.is_some()),
+                "canPreview": ready && view.checked.evidence.as_ref().is_some_and(|evidence| evidence.model.is_some()),
             })
         }).collect();
         let preview = self.preview.as_ref().map(|preview| json!({
@@ -112,7 +116,8 @@ impl Review {
     pub(super) fn evidence(&self, option: &str) -> Result<&intcad_project::work_items::panel::DecisionOptionEvidence, ResponseError> {
         if self.preview.is_some() || self.choosing { return Err(ResponseError::Busy); }
         self.options.iter().find(|view| view.checked.alternative.id == option)
-            .and_then(|view| view.checked.evidence.as_ref()).ok_or(ResponseError::Changed)
+            .and_then(|view| view.checked.evidence.as_ref()).filter(|evidence| evidence.requirements_current)
+            .ok_or(ResponseError::Changed)
     }
 
     pub(super) fn preview(&mut self, option: &str) -> Result<(), ResponseError> {
