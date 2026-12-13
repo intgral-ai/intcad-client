@@ -20,7 +20,7 @@ use crate::identity_journal::{
 };
 use crate::identity_store::{CredentialIdentityStore, IdentityStore, IdentityStoreError, StoredIdentity};
 use crate::identity_transport::{IdentityTransport, RefreshResponse, RefreshTransportError, UreqIdentityTransport, UreqRefreshHttp};
-use crate::token_expiry::access_token_expiry_unix;
+use crate::token_expiry::{MAX_LIFETIME_SECONDS, access_token_lifetime};
 
 const REFRESH_LEAD_MAX: Duration = Duration::from_secs(60);
 const REFRESH_LEAD_DIVISOR: u64 = 3;
@@ -29,6 +29,8 @@ const BATCH_BUDGET: Duration = Duration::from_secs(20);
 const MAX_SENDS: u8 = 3;
 const REPLAY_WINDOW: Duration = Duration::from_secs(30);
 const COOLDOWN_BASE: Duration = Duration::from_secs(5);
+const MANUAL_RETRY_INTERVAL: Duration = Duration::from_secs(2);
+static NEVER_CANCELLED: AtomicBool = AtomicBool::new(false);
 const MAX_COOLDOWN_STEP: u8 = 3;
 // Reserved values in the durable attempt format; neither permits automatic replay.
 const PROTOCOL_BLOCKED: u8 = u8::MAX;
@@ -138,6 +140,7 @@ pub struct VerifiedSession {
 pub enum VerifyError {
     Transient,
     RetryAfter(Duration),
+    TokenRejected,
     Rejected,
     VersionUnsupported,
     Protocol,
@@ -197,6 +200,8 @@ pub enum IdentityError {
     NotConfigured,
     SignedOut,
     Transient,
+    /// The next request was not sent. Retry after the remaining cooldown.
+    Throttled(Duration),
     VerificationPending,
     SessionChanged,
     Rejected,
@@ -212,6 +217,7 @@ impl fmt::Display for IdentityError {
             Self::NotConfigured => "identity is not configured",
             Self::SignedOut => "identity is signed out",
             Self::Transient => "identity service is temporarily unavailable",
+            Self::Throttled(_) => "identity check deferred by cooldown",
             Self::VerificationPending => "identity verification is pending",
             Self::SessionChanged => "identity session changed",
             Self::Rejected => "identity verification was rejected",
@@ -241,7 +247,7 @@ impl From<VerifyError> for IdentityError {
     fn from(error: VerifyError) -> Self {
         match error {
             VerifyError::Transient | VerifyError::RetryAfter(_) => Self::Transient,
-            VerifyError::Rejected => Self::Rejected,
+            VerifyError::TokenRejected | VerifyError::Rejected => Self::Rejected,
             VerifyError::VersionUnsupported => Self::VersionUnsupported,
             VerifyError::Protocol => Self::Protocol,
         }
@@ -339,6 +345,7 @@ pub struct IdentityLifecycle {
     last_login_generation: Arc<AtomicU64>,
     readiness: Arc<Mutex<Readiness>>,
     last_now_unix: Arc<AtomicU64>,
+    last_manual_send: Arc<Mutex<Option<Duration>>>,
     refresh_preserves_binding: bool,
 }
 
@@ -408,6 +415,7 @@ impl IdentityLifecycle {
             last_login_generation: Arc::new(AtomicU64::new(0)),
             readiness: Arc::new(Mutex::new(Readiness::default())),
             last_now_unix: Arc::new(AtomicU64::new(0)),
+            last_manual_send: Arc::new(Mutex::new(None)),
             refresh_preserves_binding: false,
         })
     }
@@ -574,11 +582,19 @@ impl IdentityLifecycle {
     /// Notify a host when there is no cached lease and recovery may do network work.
     /// The callback must not call back into this lifecycle.
     pub fn ensure_with_recovery(&self, trigger: IdentityTrigger, wait: Duration, recovering: impl FnOnce()) -> Result<IdentityLease, IdentityError> {
+        self.ensure_cancellable(trigger, wait, &NEVER_CANCELLED, recovering)
+    }
+
+    /// Cancellation fences new sends for this call only. An in-flight refresh must
+    /// still persist its result, even if verification has to wait for the next launch.
+    pub fn ensure_cancellable(
+        &self, trigger: IdentityTrigger, wait: Duration, cancelled: &AtomicBool, recovering: impl FnOnce(),
+    ) -> Result<IdentityLease, IdentityError> {
         self.check_local_barrier()?;
         if trigger == IdentityTrigger::Resume {
             self.invalidate_readiness()?;
         }
-        let wait = LockWait::new(wait);
+        let wait = LockWait { cancelled, ..LockWait::new(wait) };
         {
             let _barrier = self.barrier_lock(&wait)?;
             if trigger == IdentityTrigger::Resume {
@@ -606,24 +622,46 @@ impl IdentityLifecycle {
             }
             snapshot
         };
+        // The refresh locks serialize the entire press, including verification
+        // after a rotation. Apply the floor between presses, not within one.
+        if trigger == IdentityTrigger::UserRetry
+            && let Some(last) = *self.last_manual_send.lock().map_err(|_| IdentityError::Storage)?
+        {
+            let remaining = MANUAL_RETRY_INTERVAL.saturating_sub(self.clock.monotonic_now().saturating_sub(last));
+            if !remaining.is_zero() {
+                return Err(IdentityError::Throttled(remaining));
+            }
+        }
         if snapshot.attempt.is_none()
             && !snapshot.record.pending
             && self.unexpired(&snapshot.record)
             && (trigger == IdentityTrigger::Resume || self.fresh(&snapshot.record) || !self.clock_is_safe(&snapshot.record))
-            && let Some(lease) = self.verify_active(&snapshot, &wait)?
+            && let Some(lease) = self.verify_active(&snapshot, &wait, trigger)?
         {
             return Ok(lease);
         }
         if snapshot.record.pending && self.unexpired(&snapshot.record) && snapshot.attempt.is_none() {
-            return self.verify_pending(&snapshot, &wait);
+            return self.verify_pending(&snapshot, &wait, trigger);
         }
         self.refresh(snapshot, trigger, &wait)
     }
 
-    /// An explicit status read bypasses cached readiness but obeys the background retry budget.
+    fn record_manual_send(&self, trigger: IdentityTrigger) -> Result<(), IdentityError> {
+        if trigger == IdentityTrigger::UserRetry {
+            *self.last_manual_send.lock().map_err(|_| IdentityError::Storage)? = Some(self.clock.monotonic_now());
+        }
+        Ok(())
+    }
+
+    /// One explicit check may verify both the original and its replacement during cooldown.
     pub fn recheck_status(&self, wait: Duration) -> Result<IdentityLease, IdentityError> {
+        self.recheck_status_cancellable(wait, &NEVER_CANCELLED)
+    }
+
+    /// Explicit recheck with the same per-call send fence as [`Self::ensure_cancellable`].
+    pub fn recheck_status_cancellable(&self, wait: Duration, cancelled: &AtomicBool) -> Result<IdentityLease, IdentityError> {
         self.invalidate_readiness()?;
-        self.ensure(IdentityTrigger::UserRetry, wait)
+        self.ensure_cancellable(IdentityTrigger::UserRetry, wait, cancelled, || {})
     }
 
     /// Revalidate a bearer refused by the product without escalating to a user retry.
@@ -815,6 +853,7 @@ impl IdentityLifecycle {
             let record = self.current_record(store.as_ref())?;
             self.check_local_barrier()?;
             let clock_safe = self.clock_is_safe(&record);
+            let expires_at_unix = Self::effective_expiry(&record);
             let account_id = record.verified_account_id.unwrap_or(record.provider_account_id);
             if record.pending {
                 Ok(IdentityStatus::PendingVerification { account_id })
@@ -825,7 +864,7 @@ impl IdentityLifecycle {
                     account_id,
                     login_generation: record.login_generation,
                     token_generation: record.token_generation,
-                    expires_at_unix: record.expires_at_unix,
+                    expires_at_unix,
                     email: record.email,
                 })
             }
@@ -839,12 +878,13 @@ impl IdentityLifecycle {
 
     fn refresh(&self, old: Snapshot, trigger: IdentityTrigger, wait: &LockWait) -> Result<IdentityLease, IdentityError> {
         wait.require_request()?;
-        let ((attempt, batch_start), issued_at_unix) = {
+        let (attempt, batch_start) = {
             let _barrier = self.barrier_lock(wait)?;
             let current = self.snapshot(self.store()?.as_ref())?;
             Self::check_unchanged(&old, &current)?;
             let now = self.clock.now_unix_seconds();
-            (self.mark_send(current, trigger, now)?, now)
+            wait.check_cancelled()?;
+            self.mark_send(current, trigger, now)?
         };
         self.check_local_barrier()?;
         let refresh_token = Secret::new(old.record.refresh_token.clone());
@@ -853,10 +893,14 @@ impl IdentityLifecycle {
             // The durable reservation is consumed even when the journal sync used up the window.
             return Err(IdentityError::Transient);
         }
+        self.record_manual_send(trigger)?;
+        // Network latency consumes part of the replacement's lifetime.
+        let sent_at = self.clock.now_unix_seconds();
+        wait.check_cancelled()?;
         let response = self
             .transport
             .refresh(self.domain.client_id(), &refresh_token)
-            .map(|response| Self::rotated_record(old.record.clone(), response, issued_at_unix));
+            .map(|response| Self::rotated_record(old.record.clone(), response, sent_at));
         self.check_local_barrier()?;
         // Cleanup can hold the barrier lock after the peer publishes revocation.
         // Check before waiting; the snapshot under the lock still gates all writes.
@@ -896,7 +940,7 @@ impl IdentityLifecycle {
                 }
             }
         };
-        self.verify_pending(&pending, wait)
+        self.verify_pending(&pending, wait, trigger)
     }
 
     // Runs under the barrier lock while the caller also holds the refresh locks.
@@ -907,7 +951,7 @@ impl IdentityLifecycle {
         let fresh_batch = current.attempt.is_none();
         let mut attempt = if let Some(mut attempt) = current.attempt {
             if now < attempt.cooldown_until_unix {
-                return Err(IdentityError::Transient);
+                return Err(IdentityError::Throttled(Duration::from_secs(attempt.cooldown_until_unix - now)));
             }
             if trigger == IdentityTrigger::UserRetry {
                 // An old record cannot prove that its spent diagnostic was automatic, so it
@@ -1004,14 +1048,11 @@ impl IdentityLifecycle {
         if !valid_text(access, MAX_TOKEN_BYTES) || !valid_text(refresh, MAX_TOKEN_BYTES) {
             return Err(IdentityError::Protocol);
         }
-        // Do not discard a replacement refresh token just because the valid access
-        // lifetime elapsed in transit. Pending verification checks freshness separately.
-        let expires_at_unix = match response.expires_in {
-            Some(lifetime) => issued_at_unix.checked_add(lifetime.as_secs()),
-            None => access_token_expiry_unix(access),
-        }
-        .filter(|&expiry| expiry > issued_at_unix)
-        .ok_or(IdentityError::Protocol)?;
+        let expires_at_unix = response.expires_in.map(|lifetime| lifetime.as_secs())
+            .or_else(|| access_token_lifetime(access, issued_at_unix))
+            .filter(|&seconds| seconds > 0)
+            .and_then(|seconds| issued_at_unix.checked_add(seconds))
+            .ok_or(IdentityError::Protocol)?;
         old.token_generation = old.token_generation.checked_add(1).ok_or(IdentityError::Storage)?;
         old.access_token = access.to_owned();
         old.refresh_token = refresh.to_owned();
@@ -1021,13 +1062,18 @@ impl IdentityLifecycle {
         Ok(old)
     }
 
-    fn verify_active(&self, snapshot: &Snapshot, wait: &LockWait) -> Result<Option<IdentityLease>, IdentityError> {
+    fn verify_active(&self, snapshot: &Snapshot, wait: &LockWait, trigger: IdentityTrigger) -> Result<Option<IdentityLease>, IdentityError> {
         let epoch = self.invalidate_readiness()?;
-        let verification = self.verify_status(snapshot, wait)?;
+        let verification = self.verify_status(snapshot, wait, trigger)?;
         let _barrier = self.barrier_lock(wait)?;
         let current = self.snapshot(self.store()?.as_ref())?;
         Self::check_unchanged(snapshot, &current)?;
         self.check_readiness_epoch(epoch)?;
+        if matches!(verification, Err(VerifyError::TokenRejected)) {
+            // Fall through to the single fenced refresh in ensure_with_recovery. A rejection
+            // of the replacement in verify_pending cannot recurse into another refresh.
+            return Ok(None);
+        }
         // This is the unchanged, previously bound bearer; a new binding is not required.
         let verified = verification?;
         if current.record.verified_account_id.as_ref().is_some_and(|account| account != &verified.account_id)
@@ -1042,13 +1088,13 @@ impl IdentityLifecycle {
         if self.fresh(&current.record) { self.lease(current.record).map(Some) } else { Ok(None) }
     }
 
-    fn verify_pending(&self, snapshot: &Snapshot, wait: &LockWait) -> Result<IdentityLease, IdentityError> {
+    fn verify_pending(&self, snapshot: &Snapshot, wait: &LockWait, trigger: IdentityTrigger) -> Result<IdentityLease, IdentityError> {
         if !self.unexpired(&snapshot.record) {
             return Err(IdentityError::Transient);
         }
         self.check_local_barrier()?;
         let epoch = self.readiness_epoch()?;
-        let verified = self.verify_status(snapshot, wait)?;
+        let verified = self.verify_status(snapshot, wait, trigger)?;
         let _barrier = self.barrier_lock(wait)?;
         let mut store = self.store()?;
         let current = self.snapshot(store.as_ref())?;
@@ -1106,9 +1152,11 @@ impl IdentityLifecycle {
 
     /// Independent domain-wide read-only budget, persisted before transport so
     /// restarting (or changing triggers) cannot reset an in-progress batch.
-    fn verify_status(&self, snapshot: &Snapshot, wait: &LockWait) -> Result<Result<VerifiedSession, VerifyError>, IdentityError> {
+    fn verify_status(
+        &self, snapshot: &Snapshot, wait: &LockWait, trigger: IdentityTrigger,
+    ) -> Result<Result<VerifiedSession, VerifyError>, IdentityError> {
         wait.require_request()?;
-        let (mut attempt, remaining, reserved_at) = {
+        let (mut attempt, remaining, reserved_at, previous_next) = {
             let _barrier = self.barrier_lock(wait)?;
             let current = self.snapshot(self.store()?.as_ref())?;
             Self::check_unchanged(snapshot, &current)?;
@@ -1123,11 +1171,17 @@ impl IdentityLifecycle {
             if attempt.domain != self.domain.storage_key() {
                 return Err(IdentityError::Storage);
             }
-            if now < attempt.next {
-                return Err(IdentityError::Transient);
-            }
+            let previous_next = attempt.next;
             let elapsed = now.saturating_sub(attempt.started);
-            if attempt.sends >= MAX_SENDS || elapsed.saturating_add(REQUEST_TIMEOUT.as_secs()) > BATCH_BUDGET.as_secs() {
+            if now < attempt.next {
+                if trigger != IdentityTrigger::UserRetry {
+                    return Err(IdentityError::Throttled(Duration::from_secs(attempt.next - now)));
+                }
+                // A manual exception reserves only the last slot. It must not reopen
+                // the automatic batch or shorten an existing Retry-After.
+                attempt.started = now;
+                attempt.sends = MAX_SENDS - 1;
+            } else if attempt.sends >= MAX_SENDS || elapsed.saturating_add(REQUEST_TIMEOUT.as_secs()) > BATCH_BUDGET.as_secs() {
                 attempt.started = now;
                 attempt.sends = 0;
             }
@@ -1135,12 +1189,13 @@ impl IdentityLifecycle {
             if attempt.sends >= MAX_SENDS {
                 // If this process dies in transport, the next batch must still cool
                 // down. Reserve through the request timeout; completion replaces it.
-                attempt.next = now.saturating_add(REQUEST_TIMEOUT.as_secs()).saturating_add(batch_cooldown(attempt.cooldown_step));
+                attempt.next = previous_next.max(now.saturating_add(REQUEST_TIMEOUT.as_secs()).saturating_add(batch_cooldown(attempt.cooldown_step)));
             }
             let remaining = BATCH_BUDGET.saturating_sub(Duration::from_secs(now.saturating_sub(attempt.started)));
             let reserved_at = self.clock.monotonic_now();
+            wait.check_cancelled()?;
             self.journal.write_status_attempt(&attempt)?;
-            (attempt, remaining, reserved_at)
+            (attempt, remaining, reserved_at, previous_next)
         };
         wait.require_request()?;
         self.check_local_barrier()?;
@@ -1149,10 +1204,18 @@ impl IdentityLifecycle {
         {
             return Err(IdentityError::Transient);
         }
-        let result = self.verifier.verify(&Secret::new(snapshot.record.access_token.clone()));
+        self.record_manual_send(trigger)?;
+        let bearer = Secret::new(snapshot.record.access_token.clone());
+        wait.check_cancelled()?;
+        let result = self.verifier.verify(&bearer);
         let now = self.clock.now_unix_seconds();
-        let failed =
-            result.as_ref().map_or(true, |verified| snapshot.record.pending && self.check_pending_verification(&snapshot.record, verified).is_err());
+        // Count the rejected active bearer against the batch, but allow the replacement
+        // to be verified immediately if the batch still has room.
+        let failed = match &result {
+            Err(VerifyError::TokenRejected) if !snapshot.record.pending => false,
+            Err(_) => true,
+            Ok(verified) => snapshot.record.pending && self.check_pending_verification(&snapshot.record, verified).is_err(),
+        };
         let retry_after = if let Err(VerifyError::RetryAfter(delay)) = result { delay.as_secs() } else { 0 };
         let retry = retry_delay(attempt.sends).max(retry_after);
         // The refresh locks already serialize all status reservations and completions.
@@ -1169,7 +1232,7 @@ impl IdentityLifecycle {
             } else {
                 retry
             };
-            attempt.next = now.saturating_add(delay);
+            attempt.next = previous_next.max(now.saturating_add(delay));
             let _barrier = self.barrier_lock(wait)?;
             let current = self.snapshot(self.store()?.as_ref())?;
             Self::check_unchanged(snapshot, &current)?;
@@ -1226,15 +1289,24 @@ impl IdentityLifecycle {
     }
 
     fn fresh(&self, record: &StoredIdentity) -> bool {
-        let now = self.clock.now_unix_seconds();
-        let ttl = record.expires_at_unix.saturating_sub(record.issued_at_unix);
+        Self::fresh_at(record, self.clock.now_unix_seconds())
+    }
+
+    // Legacy records may mix a local issuance time with an absolute server expiry.
+    fn effective_expiry(record: &StoredIdentity) -> u64 {
+        record.expires_at_unix.min(record.issued_at_unix.saturating_add(MAX_LIFETIME_SECONDS))
+    }
+
+    fn fresh_at(record: &StoredIdentity, now: u64) -> bool {
+        let expiry = Self::effective_expiry(record);
+        let ttl = expiry.saturating_sub(record.issued_at_unix);
         let lead = (ttl / REFRESH_LEAD_DIVISOR).min(REFRESH_LEAD_MAX.as_secs());
-        let remaining = record.expires_at_unix.saturating_sub(now);
+        let remaining = expiry.saturating_sub(now);
         now >= record.issued_at_unix && remaining > lead && remaining >= REQUEST_TIMEOUT.as_secs()
     }
 
     fn unexpired(&self, record: &StoredIdentity) -> bool {
-        (record.issued_at_unix..record.expires_at_unix).contains(&self.clock.now_unix_seconds())
+        (record.issued_at_unix..Self::effective_expiry(record)).contains(&self.clock.now_unix_seconds())
     }
 
     fn lease(&self, record: StoredIdentity) -> Result<IdentityLease, IdentityError> {
@@ -1243,12 +1315,12 @@ impl IdentityLifecycle {
             return Err(IdentityError::Transient);
         }
         Ok(IdentityLease {
+            expires_at_unix: Self::effective_expiry(&record),
             access_token: Secret::new(record.access_token),
             session_binding: record.session_binding,
             verified_account_id: record.verified_account_id,
             login_generation: record.login_generation,
             token_generation: record.token_generation,
-            expires_at_unix: record.expires_at_unix,
         })
     }
 
@@ -1466,18 +1538,26 @@ impl IdentityLifecycle {
 
 /// All lock polls in one call share a wait budget. Use elapsed time (not a wall-clock deadline)
 /// and try once even with zero budget. The injected clock governs identity policy, not sleeps.
-struct LockWait {
+struct LockWait<'a> {
     started: Instant,
     budget: Duration,
     lock_budget: Duration,
+    cancelled: &'a AtomicBool,
 }
 
-impl LockWait {
+impl LockWait<'_> {
     fn new(budget: Duration) -> Self {
-        Self { started: Instant::now(), budget, lock_budget: budget.min(MUTATION_WAIT) }
+        Self { started: Instant::now(), budget, lock_budget: budget.min(MUTATION_WAIT), cancelled: &NEVER_CANCELLED }
+    }
+
+    // Never gate lock polling or response handling on cancellation: the provider
+    // may already have consumed the saved refresh credential.
+    fn check_cancelled(&self) -> Result<(), IdentityError> {
+        if self.cancelled.load(Ordering::SeqCst) { Err(IdentityError::SessionChanged) } else { Ok(()) }
     }
 
     fn require_request(&self) -> Result<(), IdentityError> {
+        self.check_cancelled()?;
         if self.budget.saturating_sub(self.started.elapsed()) < REQUEST_TIMEOUT { Err(IdentityError::Transient) } else { Ok(()) }
     }
 
@@ -1560,6 +1640,35 @@ mod tests {
             expires_in: Some(Duration::from_secs(600)),
             email: email.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn nonpositive_issuer_lifetime_is_a_protocol_error() {
+        let mut reply = response(None);
+        reply.access_token = Secret::new("h.eyJleHAiOjIyNjAwLCJpYXQiOjIyNjAwfQ.s");
+        reply.expires_in = None;
+        assert!(matches!(IdentityLifecycle::rotated_record(record(None), reply, 1000), Err(super::IdentityError::Protocol)));
+    }
+
+    #[test]
+    fn rotated_token_uses_the_server_lifetime_even_with_six_hours_of_skew() {
+        let mut reply = response(None);
+        // Server issued at 22600, expires at 22900. Local time is 1000.
+        reply.access_token = Secret::new("h.eyJleHAiOjIyOTAwLCJpYXQiOjIyNjAwfQ.s");
+        reply.expires_in = None;
+        let rotated = IdentityLifecycle::rotated_record(record(None), reply, 1000).unwrap();
+        assert_eq!(rotated.expires_at_unix, 1300);
+        assert!(IdentityLifecycle::fresh_at(&rotated, 1239));
+        assert!(!IdentityLifecycle::fresh_at(&rotated, 1240));
+    }
+
+    #[test]
+    fn legacy_skewed_record_cannot_stay_fresh_for_hours() {
+        let mut legacy = record(None);
+        legacy.expires_at_unix = legacy.issued_at_unix + 21_600 + 300;
+        assert_eq!(IdentityLifecycle::effective_expiry(&legacy), 3700);
+        assert!(IdentityLifecycle::fresh_at(&legacy, 3639));
+        assert!(!IdentityLifecycle::fresh_at(&legacy, 3640));
     }
 
     #[test]
