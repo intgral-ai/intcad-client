@@ -3699,6 +3699,28 @@ mod tests {
     }
 
     #[test]
+    fn panel_accept_delivery_lists_no_destination_for_a_child() {
+        let (_owner, root, git, ticket_tip) = work_items_repo();
+        let goal = Item::new("parent-goal".into(), "goal", "Parent goal".into());
+        let mut ticket = format::parse_item(&git.blob(&ticket_tip, &Item::path("t01")).unwrap().unwrap()).unwrap();
+        ticket.links.push(format::Link { rel: "parent".into(), id: goal.id.clone(), extra: Default::default() });
+        let tree = git.tree_from(Some(&ticket_tip), &[
+            (Item::path(&goal.id), Some(format::item_bytes(&goal).unwrap())),
+            (Item::path(&ticket.id), Some(format::item_bytes(&ticket).unwrap())),
+        ]).unwrap();
+        let child = git.commit_object(&tree, &[ticket_tip], "Link ticket to goal").unwrap();
+        git.text(&["update-ref", "refs/heads/task/t01", &child]).unwrap();
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        assert!(panel.open(&context, "t01"));
+        panel.test_read_now();
+        let state = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+        assert_eq!(state["detail"]["deliveryTargets"], serde_json::json!([]),
+            "panel_accept_delivery: a child's detail must not offer a destination");
+    }
+
+    #[test]
     fn panel_manual_actions_remain_distinct_after_reopening_an_assistant_conflict() {
         let (_owner, root, git, task) = work_items_repo();
         let (reference, copy) = contribution_branch(&git, &task, &format::new_id(), Some("Alice"));

@@ -401,6 +401,24 @@ fn panel_delivery_result_keeps_recorded_checks_and_refuses_unavailable_evidence(
 }
 
 #[test]
+fn panel_accept_delivery_child_cannot_use_legacy_delivery() {
+    use intcad_project::work_items::{Confirm, deliver::deliver};
+    let project = Project::new("child-delivery");
+    let limit = project.task(VOLUME, &project.base, &confirmed(VOLUME, volume(1.0)), human());
+    let goal_tip = project.task(GOAL, &limit, &goal(&[VOLUME], Some("refs/heads/main")), human());
+    let child = "child";
+    let mut ticket = Item::new(child.into(), "ticket", "Child ticket".into());
+    ticket.links.push(Link { rel: "parent".into(), id: GOAL.into(), extra: Default::default() });
+    let child_tip = project.task(child, &goal_tip, &ticket, human());
+    let candidate = project.freeze(child, "refs/heads/main");
+    let confirm = Confirm { item: child.into(), review: candidate.review, source: child_tip, target: project.base.clone(),
+        target_ref: "refs/heads/main".into(), candidate: candidate.tree };
+    let result = deliver(&project.root, &confirm, &human_actor(), "approved");
+    assert!(result.is_err(), "panel_accept_delivery: a child cannot publish the goal's inherited measured miss");
+    assert_eq!(project.git.resolve("main").unwrap(), project.base);
+}
+
+#[test]
 fn panel_accept_delivery_refuses_a_warning_in_the_locked_task_ref_scan() {
     let project = Project::new("panel-accept-strict-refs");
     let (_, candidate) = build_passing(&project, "refs/heads/main", false);
