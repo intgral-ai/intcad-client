@@ -815,24 +815,24 @@ mod tests {
     }
 
     struct Fixture {
-        parent: PathBuf,
         root: PathBuf,
         git: Git,
         task_tip: String,
         item: String,
         reference: String,
+        // Fields drop after Drop::drop in declaration order; the owned folder goes last.
+        parent: Temp,
     }
 
     impl Drop for Fixture {
         fn drop(&mut self) {
             let _ = self.git.text(&["worktree", "prune"]);
-            let _ = std::fs::remove_dir_all(&self.parent);
         }
     }
 
     impl Fixture {
         fn new() -> Self {
-            let parent = Temp::new("contribution").keep();
+            let parent = Temp::new("contribution");
             let root = parent.join("project");
             std::fs::create_dir_all(&root).unwrap();
             let git = Git::open(&scratch_repo_into(&root)).unwrap();
@@ -854,7 +854,7 @@ mod tests {
             let task_tip = git.commit_object(&tree, &[base], "task item\n").unwrap();
             let reference = WorkItems::task_ref_for(&item);
             git.text(&["update-ref", &reference, &task_tip]).unwrap();
-            Self { parent, root, git, task_tip, item, reference }
+            Self { root, git, task_tip, item, reference, parent }
         }
 
         fn plan(&self, label: &str, directory: Option<&Path>) -> ContributionPlan {
@@ -959,7 +959,6 @@ mod tests {
         assert_eq!(view["checkout"]["branch"], plan.reference);
         drop(panel);
         fixture.cleanup(&plan);
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -999,7 +998,6 @@ mod tests {
         let long = "x".repeat(65);
         let error = plan_contribution(&fixture.git, &fixture.item, &long, None).unwrap_err();
         assert!(error.to_string().contains("1–64"), "{error}");
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -1033,7 +1031,6 @@ mod tests {
         assert!(error.to_string().contains("worktree") || error.to_string().contains("inside"), "{error}");
         fixture.cleanup(&contribution);
         let _ = std::fs::remove_dir_all(nonempty);
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -1045,7 +1042,6 @@ mod tests {
         assert!(matches!(&error, ContributionError::Refused { reason: crate::work_items::RefusalReason::InvalidInput, .. }), "{error}");
         assert!(fixture.git.ref_target(&plan.reference).unwrap().is_none());
         assert!(!plan.directory.exists());
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -1062,7 +1058,6 @@ mod tests {
         assert!(matches!(&error, ContributionError::Stale(_)), "{error}");
         assert!(fixture.git.ref_target(&plan.reference).unwrap().is_none());
         assert!(!plan.directory.exists());
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -1081,7 +1076,6 @@ mod tests {
         let error = start_contribution(&fixture.git, &plan).unwrap_err();
         assert!(error.to_string().contains("lock"), "{error}");
         drop(lock);
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -1117,7 +1111,6 @@ mod tests {
         assert!(fixture.git.refs(&["refs/heads/work"]).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_file(&outcome);
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -1150,7 +1143,6 @@ mod tests {
         assert!(error.to_string().contains("design") || error.to_string().contains("checkout"), "{error}");
         assert!(fixture.git.ref_target(&plan.reference).unwrap().is_none(), "the ref was rolled back");
         assert!(!directory.exists(), "the folder this call created was removed");
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[cfg(unix)]
@@ -1172,7 +1164,6 @@ mod tests {
         assert!(std::fs::symlink_metadata(&directory).is_err(), "the symlink this call made was removed");
         assert!(target.join("Bracket.sc").is_file(), "the link target is never touched");
         let _ = std::fs::remove_dir_all(&target);
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -1188,7 +1179,6 @@ mod tests {
         assert!(error.to_string().contains("synthetic worktree failure"), "{error}");
         assert!(fixture.git.ref_target(&plan.reference).unwrap().is_none());
         assert!(!directory.exists(), "a directory this call created is removed after the failure");
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -1204,7 +1194,6 @@ mod tests {
         assert!(started.directory.join("uncommitted.txt").is_file(), "the first copy and its edit survive");
         assert!(fixture.git.ref_target(&second.reference).unwrap().is_none(), "the refused start leaves no ref");
         fixture.cleanup(&first);
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -1224,7 +1213,6 @@ mod tests {
         assert!(listed.lines().any(|line| line == format!("branch {}", first.reference)), "{listed}");
         assert_eq!(fixture.git.ref_target(&first.reference).unwrap().as_deref(), Some(started.start_commit.as_str()));
         fixture.cleanup(&first);
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -1238,7 +1226,6 @@ mod tests {
         assert!(!started.directory.exists());
         assert!(!fixture.git.text(&["worktree", "list", "--porcelain"]).unwrap().contains(&started.directory.display().to_string()),
             "the start's own registration is gone");
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -1256,7 +1243,6 @@ mod tests {
             "the start's own registration is gone");
         assert!(directory.is_dir(), "the folder that existed before the start is restored");
         assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 0, "it is restored empty");
-        std::fs::remove_dir_all(&fixture.root).unwrap();
         let _ = std::fs::remove_dir(&directory);
     }
 
@@ -1295,7 +1281,6 @@ mod tests {
         assert!(listed.lines().any(|line| line == format!("branch {}", first.reference)), "the first copy is still registered: {listed}");
         assert!(fixture.git.ref_target(&second.reference).unwrap().is_none(), "the refused start leaves no ref");
         fixture.cleanup(&first);
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -1339,8 +1324,7 @@ mod tests {
     #[test]
     fn worktree_failure_leaves_no_ref_and_no_user_file() {
         let fixture = Fixture::new();
-        let user = Temp::new("contribution-user");
-        let directory = user.keep();
+        let directory = Temp::new("contribution-user");
         std::fs::write(fixture.root.join("keep.txt"), b"user data\n").unwrap();
         let plan = fixture.plan("Alice", Some(&directory));
         let error = start_contribution_with(&fixture.git, &plan, |_, _, _| {
@@ -1351,7 +1335,6 @@ mod tests {
         assert!(fixture.git.ref_target(&plan.reference).unwrap().is_none(), "the just-created ref was removed");
         assert!(directory.is_dir(), "a directory this call did not create is kept");
         assert_eq!(std::fs::read(fixture.root.join("keep.txt")).unwrap(), b"user data\n");
-        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]
@@ -1369,7 +1352,6 @@ mod tests {
         assert!(delta.stdout.is_empty(), "no file changes: {}", String::from_utf8_lossy(&delta.stdout));
         assert_eq!(candidate.parents, [fixture.task_tip.clone(), started.start_commit.clone()]);
         fixture.cleanup(&plan);
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -1401,7 +1383,6 @@ mod tests {
         );
         assert_eq!(label.as_deref(), Some("Alice"));
         fixture.cleanup(&plan);
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -1412,7 +1393,6 @@ mod tests {
             "{}-{}", fixture.root.file_name().unwrap().to_string_lossy(), &plan.reference.rsplit('/').next().unwrap()[..8]
         ));
         assert_eq!(plan.directory, expected);
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -1425,7 +1405,6 @@ mod tests {
         assert!(error.to_string().contains("worktree") || error.to_string().contains("inside"), "{error}");
         let _ = fixture.git.text(&["worktree", "remove", "--force", &text]);
         let _ = std::fs::remove_dir_all(&copy);
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -1462,7 +1441,6 @@ mod tests {
             );
             fixture.cleanup(&plan);
         }
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -1477,7 +1455,6 @@ mod tests {
             assert!(text.contains("1–64") || text.contains("control") || text.contains("format"), "{label:?}: {text}");
             assert!(fixture.git.refs(&["refs/heads/work"]).unwrap().is_empty());
         }
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -1519,7 +1496,6 @@ mod tests {
         let started = start_contribution(&fixture.git, &plan).unwrap();
         assert_eq!(label(&started.reference).as_deref(), Some("Alice"));
         fixture.cleanup(&plan);
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -1542,6 +1518,5 @@ mod tests {
             "the start commit is still found by shape after the task contains it"
         );
         fixture.cleanup(&plan);
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 }
