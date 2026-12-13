@@ -1126,6 +1126,16 @@ fn tickets_copy_message_reaches_the_clipboard() {
 }
 
 #[test]
+fn record_quit_drains_the_save_and_its_record_on_the_exit_path() {
+    // The GUI App owns native devices; pin its exit wiring without creating a window.
+    let desktop = include_str!("../main.rs");
+    let exit = desktop.split_once("    fn on_exit(&mut self) {").unwrap().1
+        .split_once("\n    }").unwrap().0;
+    assert!(exit.contains("save_job::finish_on_exit(&mut self.solve)"),
+        "the native exit path waits for the file save but leaves its record worker running");
+}
+
+#[test]
 fn record_ctrl_s_save_commits_the_saved_design_without_touching_the_document() {
     let mut host = Host::new("ctrl-s");
     let base = host.count();
