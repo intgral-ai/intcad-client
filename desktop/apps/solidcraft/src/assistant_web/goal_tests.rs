@@ -5488,7 +5488,11 @@ fn a_new_account_can_explicitly_recover_an_old_accounts_warning() {
         assert_eq!(std::fs::read(&index).unwrap(), index_bytes, "{label}");
         assert_eq!(std::fs::read(&journal).unwrap(), journal_bytes, "{label}");
         if !signed_in {
-            assert!(goal.send(json!({"type":"ticket_work_items_recovery_run","context":state["workItemsContext"]})).unwrap_err().contains("sign in"));
+            assert_eq!(
+                goal.send(json!({"type":"ticket_work_items_recovery_run","context":state["workItemsContext"]})).unwrap_err(),
+                "Sign in to make changes",
+            );
+            assert_eq!(goal.state()["refusal"], json!({"kind":"sign_in_to_make_changes"}));
         }
     }
     let state = goal.state();
