@@ -842,10 +842,12 @@ pub fn panel_write_allowed(app: &mut SolveApp) -> bool {
     signed_in_writer(app) && app.tickets.host.enabled
 }
 
-/// The same rule read from `&SolveApp`, without refreshing the host, for page state.
+/// The same rule read from `&SolveApp`, without refreshing the host, for page state. It fails
+/// closed during an account transition exactly as [`signed_in_writer`] does.
 pub(crate) fn panel_write_available(app: &SolveApp) -> bool {
     let account = app.account.view();
-    app.account.is_installed() && app.preferences.part_tickets && account.signed_in
+    app.account.is_installed() && !app.account.record_writer_revoked()
+        && app.preferences.part_tickets && account.signed_in
         && account.account_label.as_deref().is_some_and(|label| !label.trim().is_empty())
 }
 
