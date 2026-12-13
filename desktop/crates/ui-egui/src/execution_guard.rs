@@ -174,7 +174,7 @@ fn assistant_ui_only(method: &str, envelope: &Value) -> Option<&'static str> {
 }
 
 /// Ticket, goal and Work Items commands that only read: the assistant runs them signed in or not.
-const RECORD_READS: &[&str] = &[
+pub(crate) const RECORD_READS: &[&str] = &[
     "ticket.list",
     "ticket.inspect",
     "work_item.list",
@@ -183,6 +183,9 @@ const RECORD_READS: &[&str] = &[
     "work_item.verify_volume",
     "work_item.init_preview",
     "work_item.migrate_preview",
+    // From the assistant branch (f405cce), documented there as no write; not registered here yet.
+    "work_item.gate",
+    "work_item.open_decisions",
 ];
 
 /// A command that writes the project's tickets, goals or Work Items: every Client `ticket.*`,
