@@ -1422,15 +1422,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, kind: &str, action: &Val
         app.tickets.work_items_record.error = Some(error.clone());
         return Err(error.details().to_string());
     }
-    let owner_gated = matches!(
-        kind,
-        "ticket_work_items_record_retry" | "ticket_work_items_record_now"
-            | "ticket_work_items_record_inspect" | "ticket_work_items_recovery_run"
-            | "ticket_work_items_lock_recover" | "ticket_work_items_recovery_force"
-            | "ticket_work_items_recovery_restore" | "ticket_work_items_recovery_keep"
-            | "ticket_work_items_recovery_discard"
-    );
-    if owner_gated && (owner_operation_busy(app) || shown_project_owned(app)) {
+    if owner_gated(kind) && (owner_operation_busy(app) || shown_project_owned(app)) {
         let error = owner_wait();
         app.tickets.work_items_record.error = Some(error.clone());
         return Err(error.details().to_string());
@@ -1984,6 +1976,14 @@ pub(crate) fn poll_background(app: &mut SolveApp) {
 /// routes while a publication or recovery worker runs.
 fn owner_wait() -> PageError {
     PageError::refused(RefusalReason::WaitForOperation, crate::i18n::format_reading("ui.work_items_owner_operation_wait", &[]))
+}
+
+pub(super) fn owner_gated(kind: &str) -> bool {
+    matches!(kind, "ticket_work_items_record_retry" | "ticket_work_items_record_now"
+        | "ticket_work_items_record_inspect" | "ticket_work_items_recovery_run"
+        | "ticket_work_items_lock_recover" | "ticket_work_items_recovery_force"
+        | "ticket_work_items_recovery_restore" | "ticket_work_items_recovery_keep"
+        | "ticket_work_items_recovery_discard")
 }
 
 /// Whether a publication or recovery worker currently owns the checkout.

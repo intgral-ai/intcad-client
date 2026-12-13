@@ -2946,13 +2946,14 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
         ctx.request_repaint();
         return Err("the project checkout could not be verified; check it again".into());
     }
-    if matches!(kind,
+    if (work_items_record::owner_gated(kind) || matches!(kind,
         "ticket_work_items_delivery_confirm" | "ticket_work_items_compare_publish"
         | "ticket_work_items_contribution_start" | "ticket_work_items_create" | "ticket_work_items_edit"
         | "ticket_work_items_comment" | "ticket_work_items_requirement_add"
-        | "ticket_work_items_setup" | "ticket_work_items_identity")
+        | "ticket_work_items_setup" | "ticket_work_items_identity"))
         && work_items_record::shown_project_owned(app)
     {
+        // Refuse before dispatch can invalidate the review owned by the running publication.
         answer(app, (n, ask, false));
         ctx.request_repaint();
         return Err(crate::i18n::format_reading("ui.work_items_owner_operation_wait", &[]));
