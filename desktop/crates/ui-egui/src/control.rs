@@ -657,7 +657,10 @@ pub fn admit_control_request(req: &ControlRequest, budget: &BudgetTable, billing
         return Admission::Refused(Refusal::new(RefusalCode::CapabilityDenied, "the host did not mint an operation for this controlled entry"));
     };
     match billing.admit(&operation, capability, req.entry) {
-        Ok(grant) => Admission::NewlyAdmitted { operation, grant },
+        Ok(grant) => {
+            solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Admitted, &operation, capability.wire(), "ok"));
+            Admission::NewlyAdmitted { operation, grant }
+        }
         Err(refusal) => Admission::Refused(refusal),
     }
 }
@@ -818,14 +821,20 @@ fn release_admission(app: &mut SolveApp, admission: &Admission, reason: RefusalC
     if let Admission::NewlyAdmitted { operation, .. } = admission {
         app.account.control_finished(operation);
     }
-    if let Admission::NewlyAdmitted { operation, .. } = admission
+    if let Admission::NewlyAdmitted { operation, grant } = admission
         && let Some(mut source) = app.billing_source()
-        && let Err(refusal) = source.port().release(operation, reason)
     {
-        app.pending_settlements.push(SettlementNotice {
-            operation: operation.clone(),
-            kind: SettlementNoticeKind::TransportFailed { action: SettlementAction::Release(reason), code: refusal.code },
-        });
+        let capability = grant.capability().wire();
+        match source.port().release(operation, reason) {
+            Ok(()) => solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Released, operation, capability, &format!("{reason:?}"))),
+            Err(refusal) => {
+                solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Deferred, operation, capability, &format!("{:?}", refusal.code)));
+                app.pending_settlements.push(SettlementNotice {
+                    operation: operation.clone(),
+                    kind: SettlementNoticeKind::TransportFailed { action: SettlementAction::Release(reason), code: refusal.code },
+                });
+            }
+        }
     }
 }
 
@@ -1503,6 +1512,27 @@ fn result_evidence(out: &Outcome, host_no_effect: bool, host_unknown: bool) -> R
     }
 }
 
+/// A billing step that gets one app-log line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BillingEvent {
+    Admitted,
+    Settled,
+    Released,
+    Deferred,
+}
+
+/// The app-log line for one billing step. It names only the operation, the capability or entry,
+/// the event and an outcome or refusal code: never a token, credential, account or body.
+pub fn billing_log_line(event: BillingEvent, operation: &OperationId, subject: &str, outcome: &str) -> String {
+    let event = match event {
+        BillingEvent::Admitted => "admitted",
+        BillingEvent::Settled => "settled",
+        BillingEvent::Released => "released",
+        BillingEvent::Deferred => "deferred",
+    };
+    format!("billing: {event} {} {subject} {outcome}", operation.as_str())
+}
+
 /// A settlement that could not be completed in the request, kept under the original operation id
 /// for host recovery. It is never a second engineering operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1536,10 +1566,11 @@ fn settle_result(
     host_unknown: bool,
     out: &Outcome,
 ) -> Option<SettlementNotice> {
-    let Admission::NewlyAdmitted { operation, .. } = admission else { return None };
+    let Admission::NewlyAdmitted { operation, grant } = admission else { return None };
+    let capability = grant.capability().wire();
     let evidence = result_evidence(out, host_no_effect, host_unknown);
     let action = settlement_for(evidence);
-    if !decision.allowed()
+    if let CommitDecision::Drop { code } = decision
         && let SettlementAction::Commit(_) = action
     {
         if let CommitDecision::Drop { code: RefusalCode::OperationFinalized } = decision {
@@ -1551,6 +1582,7 @@ fn settle_result(
         // operation's disposition before any lookup under the new account; never retry it as an
         // engineering operation and never charge it silently.
         let notice = SettlementNotice { operation: operation.clone(), kind: SettlementNoticeKind::Deferred { evidence } };
+        solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Deferred, operation, capability, &format!("{code:?}")));
         app.pending_settlements.push(notice.clone());
         return Some(notice);
     }
@@ -1565,6 +1597,7 @@ fn settle_result(
                     operation: operation.clone(),
                     kind: SettlementNoticeKind::TransportFailed { action, code: RefusalCode::AuthUnavailable },
                 };
+                solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Deferred, operation, capability, "AuthUnavailable"));
                 app.pending_settlements.push(notice.clone());
                 return Some(notice);
             }
@@ -1575,6 +1608,7 @@ fn settle_result(
             operation: operation.clone(),
             kind: SettlementNoticeKind::TransportFailed { action, code: RefusalCode::AuthUnavailable },
         };
+        solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Deferred, operation, capability, "AuthUnavailable"));
         app.pending_settlements.push(notice.clone());
         return Some(notice);
     };
@@ -1582,9 +1616,13 @@ fn settle_result(
     let failure = |code| SettlementNotice { operation: operation.clone(), kind: SettlementNoticeKind::TransportFailed { action, code } };
     match action {
         SettlementAction::Release(reason) => match billing.release(operation, reason) {
-            Ok(()) => None,
+            Ok(()) => {
+                solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Released, operation, capability, &format!("{reason:?}")));
+                None
+            }
             Err(refusal) => {
                 let notice = failure(refusal.code);
+                solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Deferred, operation, capability, &format!("{:?}", refusal.code)));
                 app.pending_settlements.push(notice.clone());
                 Some(notice)
             }
@@ -1592,12 +1630,17 @@ fn settle_result(
         SettlementAction::Commit(result) => match billing.commit(operation, result) {
             Ok(_) if evidence == ResultEvidence::Unknown => {
                 let notice = SettlementNotice { operation: operation.clone(), kind: SettlementNoticeKind::Unknown };
+                solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Settled, operation, capability, &format!("{result:?}")));
                 app.pending_settlements.push(notice.clone());
                 Some(notice)
             }
-            Ok(_) => None,
+            Ok(_) => {
+                solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Settled, operation, capability, &format!("{result:?}")));
+                None
+            }
             Err(refusal) => {
                 let notice = failure(refusal.code);
+                solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Deferred, operation, capability, &format!("{:?}", refusal.code)));
                 app.pending_settlements.push(notice.clone());
                 Some(notice)
             }
