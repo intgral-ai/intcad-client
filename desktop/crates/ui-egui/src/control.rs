@@ -3217,8 +3217,8 @@ fn dispatch(app: &mut SolveApp, ctx: &egui::Context, method: &str, p: &Value, gu
             let downstream = previous.clone();
             app.session.set_command_check(Some(Arc::new(move |id, params, session| {
                 crate::execution_guard::RequestedCommand(id).checked().map_err(|error| crate::execution_guard::refusal_message(&error))?;
-                if crate::save_job::protected_destination(session, id, params) {
-                    return Err(crate::i18n::format("ui.work_items_save_project_records", &[]));
+                if let Some(reason) = crate::save_job::destination_refusal(session, id, params) {
+                    return Err(crate::i18n::format(reason, &[]));
                 }
                 downstream.as_ref().map_or(Ok(()), |check| check(id, params, session))
             })));

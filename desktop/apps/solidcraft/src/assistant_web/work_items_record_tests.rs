@@ -4277,9 +4277,11 @@ fn assert_export_sidecar_destination(format: &str, primary: &str, sidecar: &str)
 fn window_work_save_export_ignores_unrelated_urdf_link() {
     let mut host = Host::new("urdf-unrelated-link");
     std::os::unix::fs::symlink("untouched.stl", host.root.join("robot-other.stl")).unwrap();
+    std::os::unix::fs::symlink(".git/unused-mesh", host.root.join("robot-unused.stl")).unwrap();
     host.app.run("file.export_urdf", json!({"path":host.root.join("robot.urdf")})).unwrap();
     assert!(host.root.join("robot-base.stl").is_file());
     assert!(!host.root.join("untouched.stl").exists());
+    assert!(!host.root.join(".git/unused-mesh").exists());
 }
 
 #[test]

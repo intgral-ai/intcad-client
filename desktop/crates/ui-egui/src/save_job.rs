@@ -24,48 +24,64 @@ pub(crate) fn assigned_editor_save(path: &str, session: &Session, command: &str,
 }
 
 /// Shared destination check for app saves and exports, including copies used by workers.
-pub(crate) fn protected_destination(session: &Session, command: &str, params: &Value) -> bool {
+pub(crate) fn destination_refusal(session: &Session, command: &str, params: &Value) -> Option<&'static str> {
     #[cfg(target_arch = "wasm32")]
-    { let _ = (session, command, params); false }
+    { let _ = (session, command, params); None }
     #[cfg(not(target_arch = "wasm32"))]
     {
         if !matches!(command, "file.save" | "file.save_as" | "file.save_mesh")
             && !command.starts_with("file.export")
             && !matches!(command, "view.export_dxf" | "sketch.export_dxf" | "library.export")
         {
-            return false;
+            return None;
         }
         let explicit = params.get("path").and_then(Value::as_str).filter(|path| !path.trim().is_empty());
-        let Some(path) = explicit.or_else(|| if command == "file.save" { session.path.as_deref() } else { None }) else {
-            return false;
-        };
-        intcad_project::work_items::action::is_protected_file_destination(Path::new(path))
-            || protected_export_sidecar(session, command, path, params)
+        let path = explicit.or_else(|| if command == "file.save" { session.path.as_deref() } else { None })?;
+        if intcad_project::work_items::action::is_protected_file_destination(Path::new(path)) {
+            return Some("ui.work_items_save_project_records");
+        }
+        match protected_export_sidecar(session, command, path, params) {
+            Ok(true) => Some("ui.work_items_save_project_records"),
+            Ok(false) => None,
+            Err(()) => Some("ui.window_work_export_destination_unchecked"),
+        }
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn protected_export_sidecar(session: &Session, command: &str, path: &str, params: &Value) -> bool {
+fn protected_export_sidecar(session: &Session, command: &str, path: &str, params: &Value) -> Result<bool, ()> {
     use solidcraft_engine::io::Format;
     let format = match command {
         "file.export_obj" => Format::Obj,
         "file.export_urdf" => Format::Urdf,
         "file.export" => match Format::from_name(params.get("format").and_then(Value::as_str).unwrap_or(path)) {
             Ok(format) => format,
-            Err(_) => return false, // The Engine refuses unsupported formats before writing.
+            Err(_) => return Ok(false), // The Engine refuses unsupported formats before writing.
         },
-        _ => return false,
+        _ => return Ok(false),
     };
     let path = Path::new(path);
-    let unsafe_sidecar = |path: &Path| {
-        intcad_project::work_items::action::is_protected_file_destination(path)
-            || match std::fs::symlink_metadata(path) {
-                Ok(metadata) => metadata.is_symlink(),
-                Err(error) => error.kind() != std::io::ErrorKind::NotFound,
-            }
-    };
     match format {
-        Format::Obj => unsafe_sidecar(&path.with_extension("mtl")),
+        Format::Obj => {
+            let protected = protected_sidecar_target(&path.with_extension("mtl"));
+            if protected == Ok(false) {
+                return protected;
+            }
+            // OBJ only writes a material library if a selected body has a color.
+            let Ok(bodies) = solidcraft_engine::params::string_list(command, params, "bodies") else {
+                return Ok(false);
+            };
+            if session.model.is_stale() {
+                return Err(());
+            }
+            let world = session.world_state().map_err(|_| ())?;
+            let painted = session.doc.painted(&world);
+            if painted.bodies.iter().any(|body| (bodies.is_empty() || bodies.contains(&body.name)) && body.body.color().is_some()) {
+                protected
+            } else {
+                Ok(false)
+            }
+        }
         Format::Urdf => {
             // The pinned exporter sanitizes `{stem}-{label}` (with optional
             // collision and uniqueness suffixes). Check every existing name
@@ -79,17 +95,51 @@ fn protected_export_sidecar(session: &Session, command: &str, path: &str, params
             }).collect();
             prefix.push('-');
             let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
-            match std::fs::read_dir(dir) {
-                Ok(mut entries) => entries.any(|entry| {
-                    let Ok(entry) = entry else { return true };
-                    let name = entry.file_name().to_string_lossy().trim_end_matches(['.', ' ']).to_ascii_lowercase();
-                    name.starts_with(&prefix) && name.ends_with(".stl") && unsafe_sidecar(&entry.path())
-                }),
-                Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+            let entries = match std::fs::read_dir(dir) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                Err(_) => return Err(()),
+            };
+            for entry in entries {
+                let entry = entry.map_err(|_| ())?;
+                let name = entry.file_name().to_string_lossy().trim_end_matches(['.', ' ']).to_ascii_lowercase();
+                let Some(label) = name.strip_prefix(&prefix).and_then(|name| name.strip_suffix(".stl")) else {
+                    continue;
+                };
+                // With no instances there are no other components or name collisions.
+                if session.doc.occurrences.is_empty() && !matches!(label, "base" | "base-collision") {
+                    continue;
+                }
+                if protected_sidecar_target(&entry.path())? {
+                    return Ok(true);
+                }
             }
+            Ok(false)
         }
-        _ => false,
+        _ => Ok(false),
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn protected_sidecar_target(path: &Path) -> Result<bool, ()> {
+    let mut target = std::path::absolute(path).map_err(|_| ())?;
+    // canonicalize alone cannot follow a dangling final link. Resolve that
+    // name explicitly first, including chains of relative links.
+    for _ in 0..40 {
+        match std::fs::symlink_metadata(&target) {
+            Ok(metadata) if metadata.is_symlink() => {
+                let link = std::fs::read_link(&target).map_err(|_| ())?;
+                target = target.parent().ok_or(())?.join(link);
+                continue;
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(()),
+        }
+        let resolved = intcad_project::path::canonical_with_missing(&target).ok_or(())?;
+        return Ok(intcad_project::work_items::action::is_protected_file_destination(&resolved));
+    }
+    Err(())
 }
 
 /// What a finished save captured for Work Items adoption: a snapshot, why one could not be
@@ -404,7 +454,7 @@ fn start_with_writer(
             }
             let r = solidcraft_engine::io::vfs::scoped(scope, || {
                 let assigned_editor = editor.as_deref().is_some_and(|path| assigned_editor_save(path, &copy, command, &given));
-                if !assigned_editor && protected_destination(&copy, command, &given) {
+                if !assigned_editor && destination_refusal(&copy, command, &given).is_some() {
                     return Err(SaveError::ProtectedDestination);
                 }
                 if target.as_ref().is_some_and(|target| {

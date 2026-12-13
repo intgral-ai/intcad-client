@@ -1,5 +1,6 @@
 {
   "en": {
+    "ui.window_work_export_destination_unchecked": "Could not check the export destination. Check the folder or choose another one.",
     "ui.window_work_save_unbound": "The assistant did not save this design. Save it in the window.",
     "ui.window_work_save_active_only": "The assistant can save only the design open in this window.",
     "ui.window_work_save_context_changed": "The design was not saved because the window changed. Reopen the design and start a new approved session.",
@@ -15,6 +16,7 @@
     "ui.window_work_save_earlier_recorded": "The earlier saved version was recorded. Check the open design for changes that still need saving."
   },
   "zh": {
+    "ui.window_work_export_destination_unchecked": "无法检查导出位置。请检查文件夹，或选择其他位置。",
     "ui.window_work_save_unbound": "助手未保存此设计。请在窗口中保存。",
     "ui.window_work_save_active_only": "助手只能保存此窗口中打开的设计。",
     "ui.window_work_save_context_changed": "窗口已发生变化，设计未保存。请重新打开设计并启动新的获准会话。",

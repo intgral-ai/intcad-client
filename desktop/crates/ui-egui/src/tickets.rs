@@ -823,8 +823,8 @@ pub(crate) fn work_items_save_block_reason(app: &SolveApp, command: &str, params
     let assigned_editor = app.work_item_editor.as_deref().is_some_and(|path| {
         crate::save_job::assigned_editor_save(path, &app.session, command, params)
     });
-    if !assigned_editor && crate::save_job::protected_destination(&app.session, command, params) {
-        return Some("ui.work_items_save_project_records");
+    if !assigned_editor && let Some(reason) = crate::save_job::destination_refusal(&app.session, command, params) {
+        return Some(reason);
     }
     // The two conditions are independent: another checkout's writer must not mask a reload that
     // still owns this save's destination.
