@@ -613,6 +613,11 @@ pub fn work_items_recovery_busy(app: &SolveApp) -> bool {
     work_items_record::recovery_busy(app)
 }
 
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_recovery_worker_running(app: &SolveApp) -> bool {
+    work_items_record::test_recovery_worker_running(app)
+}
+
 /// The checkout a recovery or lock-recovery worker owns, if one is running.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn work_items_recovery_root(app: &SolveApp) -> Option<std::path::PathBuf> {

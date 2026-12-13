@@ -1931,6 +1931,11 @@ pub(crate) fn recovery_owner_root(app: &SolveApp) -> Option<PathBuf> {
     state.recovering.as_ref().or(state.locking.as_ref()).map(|run| run.root.as_path().to_owned())
 }
 
+#[cfg(feature = "test-support")]
+pub(super) fn test_recovery_worker_running(app: &SolveApp) -> bool {
+    app.tickets.work_items_record.recovering.is_some()
+}
+
 /// Whether the page's Inspect action is running on a worker.
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn inspect_busy(app: &SolveApp) -> bool {

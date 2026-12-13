@@ -5048,11 +5048,26 @@ fn a_proven_replacement_releases_the_old_checkouts_panel_goal_hold() {
 
 #[test]
 fn an_unreadable_manifest_does_not_lose_a_started_delivery_completion() {
+    check_deferred_delivery_change(false, false);
+}
+
+#[test]
+fn an_unreadable_manifest_keeps_the_design_owned_through_undo_and_reload() {
+    check_deferred_delivery_change(true, false);
+}
+
+#[test]
+fn a_deferred_restore_does_not_replace_a_newer_same_account_receipt() {
+    check_deferred_delivery_change(false, true);
+}
+
+fn check_deferred_delivery_change(undo: bool, newer_receipt: bool) {
     let mut fixture = Goal::new();
     let (delivery, _, _, _) = deliver_checked_out_change(&mut fixture);
     settle_delivery_reload(&mut fixture);
     let history = open_goal_history(&mut fixture, &delivery);
-    let preview = restore_preview(&mut fixture, &history);
+    let preview = if undo { delivery_preview(&mut fixture, &history) }
+        else { restore_preview(&mut fixture, &history) };
     prepare_notice_change(&mut fixture, preview);
     let release = ui::tickets::test_stall_next_tickets_worker();
     let until = Instant::now() + Duration::from_secs(15);
@@ -5071,17 +5086,51 @@ fn an_unreadable_manifest_does_not_lose_a_started_delivery_completion() {
     ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
     let hidden = fixture.state();
     assert!(hidden["workItemsNotice"]["primaryAction"].is_null());
+    let inside = fixture.root.join("Another.sc");
+    let outside = fixture.root.with_extension("copy.sc");
+    if !newer_receipt {
+        assert!(ui::tickets::goal_publishing(&fixture.app), "the finished write no longer owns the checkout");
+        for (command, params) in [("file.save", json!({})), ("file.save_as", json!({"path": inside}))] {
+            assert!(!ui::save_job::start(&mut fixture.app, command, params));
+            assert!(fixture.app.status.as_ref().is_some_and(|(text, _, _)| text.contains("cannot be read")));
+        }
+        assert!(!ui::tickets::test_save_blocked(&fixture.app, "file.save_as", &json!({"path": outside})));
+        assert!(ui::tickets::test_edit_blocked_path(&fixture.app, &fixture.root.join("Box.sc")));
+        for (command, params) in [
+            ("solid.sphere", json!({"diameter": 9})), ("edit.undo", json!({})), ("edit.redo", json!({})),
+        ] {
+            assert!(fixture.app.run(command, params).unwrap_err().contains("recording"));
+        }
+    }
     std::fs::write(&manifest, original).unwrap();
+    if newer_receipt {
+        ui::tickets::test_write_notice(&mut fixture.app, "deliver", "recorded");
+    }
+    let installed = std::fs::read(fixture.root.join("Box.sc")).unwrap();
+    let expected_uid = fixture.app.session.uid;
     let until = Instant::now() + Duration::from_secs(3);
     loop {
         ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
-        let state = fixture.state();
-        if state["workItemsNotice"]["operation"] == "file_restored" {
-            assert_eq!(state["workItemsNotice"]["commit"], restored);
+        fixture.state();
+        ui::tickets::tick(&mut fixture.app);
+        if !newer_receipt && fixture.app.session.uid == expected_uid {
+            assert!(ui::tickets::test_save_blocked(&fixture.app, "file.save", &json!({})),
+                "saving was admitted before the installed design reloaded");
+        }
+        fixture.app.logic(&fixture.ctx);
+        if fixture.app.session.uid != expected_uid && fixture.app.file_load.idle() {
             break;
         }
-        assert!(Instant::now() < until, "a started restore was lost: {}", state["workItemsNotice"]);
+        assert!(Instant::now() < until, "a started delivery change did not reload");
         std::thread::yield_now();
+    }
+    assert_design_matches(&fixture, &installed);
+    let state = fixture.state();
+    if newer_receipt {
+        assert_eq!(state["workItemsNotice"]["commit"], "test-commit");
+    } else {
+        assert_eq!(state["workItemsNotice"]["commit"], restored);
+        assert_eq!(state["workItemsNotice"]["operation"], if undo { "delivery_undone" } else { "file_restored" });
     }
 }
 

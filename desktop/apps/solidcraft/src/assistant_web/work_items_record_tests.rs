@@ -391,19 +391,24 @@ fn an_unreadable_checkout_defers_a_recovery_result_and_its_reload() {
     ]);
     let gate = ui::tickets::test_stall_next_recovery_worker();
     ui::tickets::test_start_recovery_worker(&mut host.app, &host.ctx).unwrap();
-    let (root_b, _) = open_second_project(&mut host.app);
     let manifest = root_a.join(".intcad/project.toml");
     let original = std::fs::read(&manifest).unwrap();
     std::fs::write(&manifest, b"[incomplete").unwrap();
     gate.send(()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);
-    while ui::tickets::work_items_recovery_busy(&host.app) {
+    while ui::tickets::test_recovery_worker_running(&host.app) {
         host.app.logic(&host.ctx);
         assert!(Instant::now() < deadline, "the recovery worker did not finish");
         std::thread::yield_now();
     }
     assert!(ui::tickets::test_goal_held_at(&host.app, &root_a, "goal"));
     assert!(ui::tickets::test_pending_reload_roots(&host.app).is_empty());
+    assert!(ui::tickets::work_items_recovery_busy(&host.app));
+    assert!(!ui::save_job::start(&mut host.app, "file.save", json!({})));
+    assert!(!ui::save_job::start(&mut host.app, "file.save_as", json!({"path": root_a.join("Copy.sc")})));
+    assert!(ui::tickets::test_edit_blocked_path(&host.app, &host.design));
+    assert!(host.app.run("edit.undo", json!({})).unwrap_err().contains("recording"));
+    let (root_b, _) = open_second_project(&mut host.app);
     std::fs::write(manifest, original).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while !ui::tickets::test_pending_reload_roots(&host.app).contains(&root_a) {
@@ -1951,6 +1956,27 @@ fn a_record_worker_git_read_failure_leaves_an_unrelated_journal() {
     assert!(journal.exists(), "a Git read failure admitted recovery");
     assert_eq!(host.head(), tip);
     assert_eq!(std::fs::read(&host.design).unwrap(), bytes);
+}
+
+#[test]
+fn a_record_worker_cannot_commit_into_a_replacement_checkout() {
+    let mut host = Host::new("record-replaced");
+    let context = host.context();
+    let replacement = Host::new("record-replacement");
+    let replacement_head = replacement.head();
+    std::fs::write(&replacement.design, design_bytes(11.0)).unwrap();
+    let (release, wait) = std::sync::mpsc::channel();
+    ui::save_job::test_record_worker_hooks(move || wait.recv().unwrap(), || {});
+    host.send(json!({"type":"ticket_work_items_record_now","context":context})).unwrap();
+    let away = host.root.with_extension("record-away");
+    std::fs::rename(&host.root, &away).unwrap();
+    std::fs::rename(&replacement.root, &host.root).unwrap();
+    release.send(()).unwrap();
+    host.wait_record();
+    let actual = host.head();
+    std::fs::rename(&host.root, &replacement.root).unwrap();
+    std::fs::rename(away, &host.root).unwrap();
+    assert_eq!(actual, replacement_head, "the old worker recorded the replacement's design");
 }
 
 #[test]
