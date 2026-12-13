@@ -894,3 +894,238 @@ fn non_record_prefixes_are_not_writes() {
         assert_unknown_today(&project, &mut h, id, &json!({}), hints, id);
     }
 }
+
+mod disposal {
+    use super::*;
+    use intcad_entitlement::BillingResult;
+    use std::sync::Mutex;
+    use ui::control::disposal_test as seam;
+
+    #[derive(Clone, Default)]
+    struct Authority {
+        operations: Arc<Mutex<BTreeMap<String, OperationStatus>>>,
+        releases: Arc<AtomicUsize>,
+    }
+
+    impl AccountService for Authority {
+        fn status(&self) -> Result<Availability, Refusal> {
+            HeldOperations.status()
+        }
+
+        fn authorize(&mut self, scope: &AuthenticatedHostScope, capability: Capability) -> Result<Grant, Refusal> {
+            HeldOperations.authorize(scope, capability)
+        }
+
+        fn begin(
+            &mut self,
+            _: &AuthenticatedHostScope,
+            operation: &OperationId,
+            capability: Capability,
+            _: EntryCategory,
+        ) -> Result<Admission, Refusal> {
+            assert!(self.operations.lock().unwrap().insert(operation.as_str().into(), OperationStatus::Held).is_none());
+            let grant = Grant::from_server(GrantId::new("fixture_release"), capability, MonotonicInstant::from_millis(60_000));
+            Ok(Admission::NewlyAdmitted { operation: operation.clone(), grant })
+        }
+
+        fn operation(&self, _: &AuthenticatedHostScope, operation: &OperationId) -> Result<OperationStatus, Refusal> {
+            Ok(self.operations.lock().unwrap().get(operation.as_str()).copied().unwrap_or(OperationStatus::Held))
+        }
+
+        fn finalize(
+            &mut self,
+            _: &AuthenticatedHostScope,
+            operation: &OperationId,
+            result: BillingResult,
+        ) -> Result<OperationStatus, Refusal> {
+            assert_eq!(result, BillingResult::FailedNoEffect);
+            self.releases.fetch_add(1, Ordering::Relaxed);
+            self.operations.lock().unwrap().insert(operation.as_str().into(), OperationStatus::Released);
+            Ok(OperationStatus::Released)
+        }
+    }
+
+    fn install(app: &mut ui::SolveApp, account: &str, session: &str) -> Authority {
+        let scope = AuthenticatedHostScope::new(AccountId::new(account), InstallationId::new("fixture-install"), HostSessionBinding::new(session));
+        let authority = Authority::default();
+        app.install_commit_authority(scope, Box::new(authority.clone()), Box::new(TestClock));
+        app.install_budget(budget());
+        authority
+    }
+
+    fn budget() -> BudgetTable {
+        let mut budget = BudgetTable::unverified_default();
+        budget.set_verified(Capability::Harness, EntryCategory::Mastra, Duration::from_secs(30));
+        budget
+    }
+
+    fn request() -> (ControlRequest, std::sync::mpsc::Receiver<Value>) {
+        ControlRequest::trusted_mastra("engine.execute", json!({"command":"solid.box","params":{"length":2,"width":3,"height":4}}))
+    }
+
+    fn each_disposal(mut dispose: impl FnMut(&mut Harness, ControlRequest, std::sync::mpsc::Receiver<Value>)) {
+        for (admitted, started) in [(false, false), (true, true), (true, false)] {
+            let mut h = Harness::new();
+            let authority = install(&mut h.app, "fixture-account", "fixture-session");
+            let (mut req, reply) = request();
+            let id = req.operation().unwrap().as_str().to_string();
+            if admitted {
+                assert!(matches!(seam::admit(&mut h.app, &mut req), Ok(Admission::NewlyAdmitted { .. })));
+            }
+            if started {
+                seam::started(&req);
+            }
+            dispose(&mut h, req, reply);
+            let released = admitted && !started;
+            assert_eq!(authority.releases.load(Ordering::Relaxed), usize::from(released), "admitted={admitted}, started={started}");
+            let status = authority.operations.lock().unwrap().get(&id).copied();
+            assert_eq!(status, admitted.then_some(if released { OperationStatus::Released } else { OperationStatus::Held }));
+        }
+    }
+
+    #[test]
+    fn full_queue_discards_unstarted_admissions_once() {
+        for screenshot in [false, true] {
+            each_disposal(|h, req, reply| {
+                seam::overflow(&mut h.app, req, screenshot);
+                assert_eq!(reply.try_recv().unwrap(), json!({"ok":false,"error":"a file operation is in progress"}));
+            });
+        }
+    }
+
+    #[test]
+    fn early_admission_refusals_discard_unstarted_admissions_once() {
+        for path in ["entry", "async", "multi-step", "capture", "deadline", "binding"] {
+            each_disposal(|h, mut req, _| {
+                let code = match path {
+                    "entry" => {
+                        seam::entry_mismatch(&mut req);
+                        RefusalCode::CapabilityDenied
+                    }
+                    "async" => {
+                        req.method = "ui.file".into();
+                        RefusalCode::UnsafeToStart
+                    }
+                    "multi-step" => {
+                        req.method = "engine.script".into();
+                        RefusalCode::UnsafeToStart
+                    }
+                    "capture" => {
+                        req.method = "ui.screenshot".into();
+                        RefusalCode::UnsafeToStart
+                    }
+                    "deadline" => {
+                        seam::expired(&mut req);
+                        RefusalCode::UnsafeToStart
+                    }
+                    "binding" => {
+                        // This refusal only applies to an admission already on the request.
+                        if seam::has_admission(&req) {
+                            seam::wrong_operation(&mut req);
+                        } else {
+                            seam::entry_mismatch(&mut req);
+                        }
+                        RefusalCode::CapabilityDenied
+                    }
+                    _ => unreachable!(),
+                };
+                assert_eq!(seam::admit(&mut h.app, &mut req).unwrap_err().code, code, "{path}");
+                if path != "binding" {
+                    assert_eq!(seam::admit(&mut h.app, &mut req).unwrap_err().code, code, "{path}: repeated refusal");
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn preview_refusals_discard_unstarted_admissions_once() {
+        for window_only in [false, true] {
+            each_disposal(|h, mut req, reply| {
+                if window_only {
+                    req.params = json!({"command":"view.pick"});
+                }
+                ui::agent_chat::test_preview_hand_over(&mut h.app, req);
+                let reply = reply.try_recv().unwrap();
+                assert_eq!(reply["ok"], false, "{reply}");
+                if window_only {
+                    assert!(reply["error"].as_str().unwrap().starts_with("not available while your changes are previewed"));
+                } else {
+                    assert_eq!(reply["errorDetails"]["code"], "UnsafeToStart");
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn handover_guard_refusal_discards_an_unstarted_admission_once() {
+        each_disposal(|h, mut req, reply| {
+            req.method = "ui.workspace".into();
+            req.params["expectedDocument"] = json!("invalid document stamp");
+            ui::agent_chat::test_preview_hand_over(&mut h.app, req);
+            assert_eq!(reply.try_recv().unwrap()["errorDetails"]["code"], "INVALID_REQUEST");
+        });
+    }
+
+    #[test]
+    fn window_offload_refusals_discard_unstarted_admissions_once() {
+        for cancelled in [false, true] {
+            each_disposal(|h, mut req, reply| {
+                if cancelled {
+                    req = req.in_chat_turn(Arc::new(AtomicBool::new(false)));
+                } else {
+                    req.params["expectedDocument"] = json!("invalid document stamp");
+                }
+                seam::offload(&mut h.app, req);
+                let expected = if cancelled { "CANCELLED" } else { "INVALID_REQUEST" };
+                assert_eq!(reply.try_recv().unwrap()["errorDetails"]["code"], expected);
+            });
+        }
+    }
+
+    #[test]
+    fn the_held_pop_and_reissue_cancel_keep_their_release_rules() {
+        for cancelled in [false, true] {
+            each_disposal(|h, mut req, reply| {
+                if cancelled {
+                    req = req.in_chat_turn(Arc::new(AtomicBool::new(false)));
+                } else {
+                    req.params["expectedDocument"] = json!("invalid document stamp");
+                }
+                seam::queued(&mut h.app, req);
+                let expected = if cancelled { "CANCELLED" } else { "INVALID_REQUEST" };
+                assert_eq!(reply.try_recv().unwrap()["errorDetails"]["code"], expected);
+            });
+        }
+        each_disposal(|h, req, _| seam::cancel_reissue(&mut h.app, req));
+    }
+
+    #[test]
+    fn a_replacement_scope_cannot_release_the_original_admission() {
+        for (account, session) in [("other-account", "fixture-session"), ("fixture-account", "other-session")] {
+            let mut h = Harness::new();
+            let original = install(&mut h.app, "fixture-account", "fixture-session");
+            let (mut req, _) = request();
+            seam::admit(&mut h.app, &mut req).unwrap();
+            let replacement = install(&mut h.app, account, session);
+            assert_eq!(seam::admit(&mut h.app, &mut req).unwrap_err().code, RefusalCode::AuthRequired);
+            seam::release(&mut h.app, &mut req);
+            assert_eq!(replacement.releases.load(Ordering::Relaxed), 0);
+            assert_eq!(original.releases.load(Ordering::Relaxed), 0);
+        }
+    }
+
+    #[test]
+    fn a_replacement_billing_port_cannot_release_even_under_the_same_scope() {
+        let mut h = Harness::new();
+        install(&mut h.app, "fixture-account", "fixture-session");
+        let original = Arc::new(AtomicUsize::new(0));
+        h.app.install_billing(Box::new(CountingBilling(Arc::clone(&original))), budget());
+        let (mut req, _) = request();
+        seam::admit(&mut h.app, &mut req).unwrap();
+        let replacement = Arc::new(AtomicUsize::new(0));
+        h.app.install_billing(Box::new(CountingBilling(Arc::clone(&replacement))), budget());
+        seam::release(&mut h.app, &mut req);
+        assert_eq!(original.load(Ordering::Relaxed), 0);
+        assert_eq!(replacement.load(Ordering::Relaxed), 0);
+    }
+}
