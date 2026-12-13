@@ -786,6 +786,18 @@ fn resolve_recovery_holds(state: &mut super::State, root: &RootKey) {
     }
 }
 
+/// The hold APIs are checkout-wide, so a partial recovery cannot discharge them.
+fn settle_verified_recovery(app: &mut SolveApp, root: &RootKey, git: &Git, outcomes: &[Recovery]) {
+    if outcomes.iter().any(|outcome| matches!(outcome, Recovery::Manual { .. }))
+        || !matches!(journal_exists(git), Ok(false))
+        || !recovery_directories(git).is_ok_and(|directories| directories.is_empty())
+    {
+        return;
+    }
+    resolve_recovery_holds(&mut app.tickets, root);
+    crate::save_job::settle_recovered_record(app, root, git, outcomes);
+}
+
 #[derive(Default)]
 pub(super) struct NoticePage {
     pub(super) first: Option<Value>,
@@ -1296,13 +1308,18 @@ pub fn tick(app: &mut SolveApp) {
         Vec::new()
     };
     if !recovered.is_empty() {
-        resolve_recovery_holds(&mut app.tickets, &root);
+        settle_verified_recovery(app, &root, git, &recovered);
     }
     let state = &mut app.tickets.work_items_record;
     state.lock = lock;
     let (notice, reload_paths) = apply_recovery(state, recovered);
     state.recovered = notice;
-    state.manual.extend(recovery_directories(git));
+    match recovery_directories(git) {
+        Ok(directories) => state.manual.extend(directories),
+        Err(error) => {
+            state.error.get_or_insert_with(|| PageError::new(Situation::CheckoutRead, error.to_string()));
+        }
+    }
     state.manual.sort();
     state.manual.dedup();
     match recovery_archives(git) {
@@ -1411,17 +1428,22 @@ fn clear(state: &mut State) {
 
 /// Directories under the private recovery area. `recover` moves only ambiguous journals there,
 /// so each is shown read-only with neither Record now nor Retry.
-fn recovery_directories(git: &Git) -> Vec<String> {
+fn recovery_directories(git: &Git) -> std::io::Result<Vec<String>> {
     let directory = git.git_dir().join("intcad-work-items").join("recovery");
-    let Ok(entries) = std::fs::read_dir(directory) else { return Vec::new() };
-    let mut found: Vec<String> = entries
-        .filter_map(Result::ok)
-        .filter(|entry| entry.file_name() != "resolved")
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-        .map(|entry| entry.path().display().to_string())
-        .collect();
+    let entries = match std::fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_name() != "resolved" && entry.file_type()?.is_dir() {
+            found.push(entry.path().display().to_string());
+        }
+    }
     found.sort();
-    found
+    Ok(found)
 }
 
 /// The banner and the last record status, as `TicketsState` in host.ts reads them.
@@ -1774,9 +1796,11 @@ fn settle_recovery(app: &mut SolveApp, settlement: RecoverySettlement) {
     let current_account = account == account_epoch(app);
     match reply.result {
         Ok(outcomes) => {
-            // Proven success: only this checkout's holds may be released.
-            if current_account {
-                resolve_recovery_holds(&mut app.tickets, &root);
+            if current_account
+                && let Ok(git) = Git::open_bounded(&root, Instant::now() + Duration::from_secs(2), 32)
+                && root.verifies_opened(git.root())
+            {
+                settle_verified_recovery(app, &root, &git, &outcomes);
             }
             // Installed paths belong to the checkout that admitted the recovery, even when the
             // page has moved to another project.
