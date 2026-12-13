@@ -2330,13 +2330,27 @@ fn activate_root(app: &mut SolveApp, root: &std::path::Path) {
 
 #[test]
 fn inspect_is_a_read_even_when_unsigned_or_stale() {
+    use crate::assistant_ticket_writes_tests::project_evidence;
+
     let mut unsigned = Host::signed_out("inspect-unsigned");
+    std::fs::write(&unsigned.design, design_bytes(4.0)).unwrap();
+    let context = unsigned.context();
+    let before = project_evidence(&unsigned.root);
+    unsigned.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while ui::tickets::work_items_inspect_busy(&unsigned.app) {
+        unsigned.app.logic(&unsigned.ctx);
+        assert!(Instant::now() < deadline, "signed-out Inspect never answered");
+        std::thread::yield_now();
+    }
+    assert_eq!(unsigned.state()["workItemsUnrecorded"]["inspect"][0]["path"], unsigned.relative());
+    assert_eq!(project_evidence(&unsigned.root), before);
+
     unsigned.state();
     let journal = adoption_journal(&unsigned, "unsignedinspect", &design_bytes(5.0));
     let context = unsigned.context();
     unsigned.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
-    let error = unsigned.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap_err();
-    assert!(error.contains("sign in"), "{error}");
+    unsigned.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap();
     assert!(journal.exists(), "an unsigned Inspect recovered a journal");
     // Settle the retained project-open admission before testing a stale Inspect. Only
     // the first journal can be resolved by that admission; the later one must survive.
