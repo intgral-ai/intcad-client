@@ -1624,7 +1624,7 @@ fn delivery_into_a_dirty_checked_out_main_changes_nothing() {
     let main = git.resolve("refs/heads/main").unwrap();
     std::fs::write(root.join("Bracket.sc"), b"dirty local edit\n").unwrap();
     let error = deliver::deliver(&root, &confirm, "reported-actor", "approved").unwrap_err().to_string();
-    assert!(error.contains("changes that are not committed") && error.contains("Bracket.sc"), "{error}");
+    assert!(error.contains("saved changes that are not recorded") && error.contains("Bracket.sc"), "{error}");
     assert_eq!(git.resolve("refs/heads/main").unwrap(), main);
     assert_eq!(std::fs::read(root.join("Bracket.sc")).unwrap(), b"dirty local edit\n");
     std::fs::remove_dir_all(root).unwrap();
