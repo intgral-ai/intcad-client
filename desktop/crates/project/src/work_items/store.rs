@@ -2649,7 +2649,7 @@ pub(super) fn commit_reviewed_locked(
     commit_reviewed_with_lock(git, lock, ref_name, reviewed_tip, changes, message, &[])
 }
 
-fn commit_reviewed_with_lock(
+pub(super) fn commit_reviewed_with_lock(
     git: &Git, lock: &super::lock::Lock, ref_name: &str, reviewed_tip: &str,
     changes: &[(String, Option<Vec<u8>>)], message: &str, pins: &[(&str, &str)],
 ) -> Result<Commit, StoreError> {

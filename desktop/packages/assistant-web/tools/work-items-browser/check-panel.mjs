@@ -96,7 +96,7 @@ await fixture(async function goalHomeAndFlow(page, push, language) {
     requirements: [{ item: 'confirmed', title: 'Keep it light', verdict: 'pass', confirmed: true }],
   });
   const undone = progress('undone-internal-id', 'Undone goal', { outcome: { kind: 'undone' } });
-  const missing = progress('missing-destination', 'Choose a destination', { seen: 'old', targetChoices: [{ name: 'main' }] });
+  const missing = progress('missing-destination', 'Choose a destination', { seen: 'old', targetChoices: [{ name: 'main', main: true }] });
   const fetched = { id: 'fetched', title: 'Goal from another copy', kind: 'goal', locations: [{ reference: 'refs/remotes/origin/task/fetched' }] };
   const goals = [legacy, stopped, done, waiting, working, undone, missing];
   const workItems = { context: '1', items: goals.map(goal => ({
@@ -134,6 +134,7 @@ await fixture(async function goalHomeAndFlow(page, push, language) {
   const destination = zh ? '选择交付去向' : 'Choose where to deliver';
   await action(missing, destination).click();
   await push({ workItems: { ...workItems, detail: { id: missing.goal, definition: { title: missing.title, kind: 'goal' }, locations: [], events: [] } }, workItemsInbox: inbox });
+  assert.equal(await page.getByLabel(destination, { exact: true }).locator('option[value="main"]').textContent(), zh ? '主设计' : 'Main design');
   await page.getByLabel(destination, { exact: true }).selectOption('main');
   await page.getByRole('button', { name: destination, exact: true }).click();
   assert.ok(await page.evaluate(() => window.messages.some(message => message.type === 'ticket_work_items_set_destination' && message.name === 'main' && message.generation === 2)));
@@ -154,9 +155,15 @@ await fixture(async function goalHomeAndFlow(page, push, language) {
   const reviewGoal = { ...working, outcome: { kind: 'closed' } };
   const reviewInbox = { ...inbox, goals: [reviewGoal] };
   const reviewView = { ...workItems, detail: { id: reviewGoal.goal, definition: { title: reviewGoal.title, kind: 'goal' },
-    locations: [{ reference: `refs/heads/task/${reviewGoal.goal}`, tip: 'goal-tip' }], events: [] } };
-  await push({ workItems: reviewView, workItemsInbox: reviewInbox, workItemsGoalPage: 'review-page' });
-  await page.getByRole('button', { name: zh ? '检查目标' : 'Review goal', exact: true }).click();
+    locations: [{ reference: `refs/heads/task/${reviewGoal.goal}`, tip: 'goal-tip' }], events: [],
+    deliveryTargets: [{ reference: 'refs/heads/main', tip: 'main-tip' }, { reference: 'refs/heads/private-release', tip: 'release-tip' }] } };
+  await push({ workItems: reviewView, workItemsInbox: reviewInbox, workItemsGoalPage: 'review-page',
+    workItemsMainDeliveryTarget: 'refs/heads/main' });
+  const deliveryOptions = page.locator('#work-item-delivery-target option');
+  const labels = await deliveryOptions.allTextContents();
+  assert.ok(labels.includes(zh ? '主设计' : 'Main design'));
+  assert.doesNotMatch(labels.join(' '), /private-release|refs\/heads/);
+  await page.getByRole('button', { name: zh ? '去验收' : 'Review delivery', exact: true }).click();
   const closeReview = page.getByRole('button', { name: zh ? '关闭目标检查' : 'Close goal review', exact: true });
   await closeReview.focus();
   await push({ workItems: reviewView, workItemsGoalPage: 'review-page',
@@ -223,7 +230,7 @@ assert.ok(reviewFollowup.every(result => result.status === 'fulfilled'));
 await fixture(async function acceptAndDeliverOnce(page, push, language, strings) {
   await page.setViewportSize({ width: 1024, height: 720 });
   const goal = { goal: 'bracket', seen: 'goal-tip', title: 'Finish the bracket', requirements: [], tasks: [],
-    outcome: { kind: 'closed' }, target: { name: 'Main design' }, designPath: 'Bracket.sc' };
+    outcome: { kind: 'closed' }, target: { name: 'private-destination', tip: 'target-tip' }, designPath: 'Bracket.sc' };
   const pin = { reference: 'refs/heads/task/bracket', tip: goal.seen };
   const workItems = { context: '1', items: [], detail: { id: goal.goal, definition: { kind: 'goal', title: goal.title },
     locations: [pin], editTarget: pin, events: [] } };
@@ -233,18 +240,32 @@ await fixture(async function acceptAndDeliverOnce(page, push, language, strings)
   assert.equal(await entry.count(), 1, 'acceptAndDeliverOnce: a ready goal has one delivery review entry');
   await entry.click();
   const sent = await page.evaluate(() => window.messages.find(message => message.type === 'ticket_work_items_goal_accept_review'));
-  const review = { id: 'frozen', checkout: '1', item: goal.goal, title: goal.title, destination: 'Main design',
+  const review = { id: 'frozen', item: goal.goal, tip: goal.seen, title: goal.title, mainDestination: true, destinationTip: 'target-tip',
     canAccept: true, rows: [{ id: 'measured', title: 'Maximum width', verdict: 'pass', manual: false },
       { id: 'manual', title: 'Inspect finish', verdict: 'uncovered', manual: true }] };
-  await push({ workItems, workItemsInbox: inbox, workItemsGoalPage: 'page',
-    workItemsGoal: { ...sent, operation: 'accept_review', status: 'acceptance_ready', review } });
+  const shown = { workItems, workItemsInbox: inbox, workItemsGoalPage: 'page',
+    workItemsGoal: { ...sent, operation: 'accept_review', status: 'acceptance_ready', review } };
+  await push(shown);
   const shell = page.locator('[data-work-items-review]');
   const submit = shell.getByRole('button', { name: strings.workItemsAcceptDeliver, exact: true });
   assert.equal(await submit.isDisabled(), true);
+  await shell.getByRole('checkbox', { name: 'Inspect finish', exact: true }).check();
+  assert.equal(await shell.getByText(strings.workItemsAcceptAppChecks, { exact: true }).count(), 1);
+  assert.equal(await shell.getByText(strings.workItemsAcceptManualChecks, { exact: true }).count(), 1);
+  assert.match(await shell.innerText(), new RegExp(strings.workItemsAcceptMain));
+  assert.doesNotMatch(await shell.innerText(), /private-destination|target-tip|goal-tip/);
+  await push({ ...shown, workItemsInbox: { ...inbox, refreshing: true } });
+  assert.equal(await shell.getByRole('checkbox', { name: 'Inspect finish' }).isChecked(), true);
+  await push({ ...shown, workItemsInbox: { ...inbox, goals: [{ ...goal, target: { ...goal.target, tip: 'new-target' } }] } });
+  assert.equal(await submit.isDisabled(), true);
+  assert.equal(await shell.getByRole('checkbox', { name: 'Inspect finish' }).isChecked(), false);
+  await push({ ...shown, workItemsGoal: { ...shown.workItemsGoal, review: { ...review, id: 'renewed', mainDestination: false, designName: 'Variant B' } } });
+  assert.match(await shell.innerText(), /Variant B/);
   await shell.getByRole('checkbox', { name: 'Inspect finish', exact: true }).check();
   assert.equal(await submit.isDisabled(), false);
   await submit.click();
   const action = await page.evaluate(() => window.messages.find(message => message.type === 'ticket_work_items_accept_deliver'));
   assert.deepEqual(action.checked, ['manual']);
-  assert.equal(action.review, review.id);
+  assert.equal(action.review, 'renewed');
+  assert.equal(await page.evaluate(() => window.messages.filter(message => message.type === 'ticket_work_items_accept_deliver').length), 1);
 });

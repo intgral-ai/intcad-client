@@ -18,6 +18,8 @@ const WRITES: &[&str] = &[
     "ticket_work_items_compare_publish", "ticket_work_items_delivery_open", "ticket_work_items_delivery_confirm",
     "ticket_work_items_third_open", "ticket_work_items_third_import",
     "ticket_work_items_contribution_start", "ticket_work_items_goal_confirm",
+    "ticket_work_items_goal_accept_review", "ticket_work_items_accept_deliver",
+    "ticket_work_items_accept_later", "ticket_work_items_accept_decline",
     "ticket_work_items_delivery_change_confirm", "ticket_work_items_record_retry", "ticket_work_items_record_now",
     "ticket_work_items_recovery_run", "ticket_work_items_lock_recover", "ticket_work_items_recovery_force",
     "ticket_work_items_recovery_restore", "ticket_work_items_recovery_keep", "ticket_work_items_recovery_discard",

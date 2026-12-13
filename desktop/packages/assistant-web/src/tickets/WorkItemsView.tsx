@@ -6,10 +6,12 @@ import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
 import { Notice } from '@/ds/components/Notice';
 import { Textarea } from '@/ds/components/Textarea';
-import { fill } from './shared';
+import { destinationName, fill, workItemRequestId } from './shared';
 import { WorkItemsComparisonView } from './WorkItemsComparisonView';
 import { WorkItemsHistoryView } from './WorkItemsHistoryView';
 import { WorkItemsGoalView } from './WorkItemsGoalView';
+import { WorkItemsAcceptance } from './WorkItemsAcceptance';
+import type { AcceptanceRequest } from './WorkItemsAcceptance';
 import { WorkItemsNotices } from './WorkItemsNotice';
 import { GoalHandoffForm, WorkItemDefinitionForm } from './WorkItemDefinitionForm';
 import type { DefinitionEditor } from './WorkItemDefinitionForm';
@@ -94,9 +96,10 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   goalPage, goalBusy, goalReply, goalUncertain, deliveryReply, deliveryHold, snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy,
   contributionPage, contributionPlan, contribution, contributionOpenError, record, unrecorded,
   notice, additionalNotices, recordedNotice, language, writeRefusals, activation, inbox, canReturnToMain,
-  designs = [], requirementWrite, handoffNotice, pendingDefinition }: {
+  designs = [], requirementWrite, handoffNotice, pendingDefinition, mainDeliveryTarget }: {
   inbox?: WorkItemsInbox;
   canReturnToMain?: boolean;
+  mainDeliveryTarget?: string | null;
   designs?: TicketsState['workItemsDelegationDesigns'];
   requirementWrite?: TicketsState['workItemsRequirementWrite'];
   handoffNotice?: TicketsState['workItemsHandoffNotice'];
@@ -197,6 +200,17 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   const editingGoal = inbox?.goals.find(goal => goal.editingHere);
   const goalReadOnly = flowGoal?.legacy || flowGoal?.readOnly || (!!inbox && detail?.definition?.kind === 'goal' && !flowGoal);
   const [activeGoal, setActiveGoal] = useState<{ page: string; item: string } | null>(null);
+  const [acceptanceRequest, setAcceptanceRequest] = useState<AcceptanceRequest>();
+  const acceptance = acceptanceRequest?.page === goalPage && acceptanceRequest?.context === context
+    && acceptanceRequest.item === detailId && canComment ? acceptanceRequest : undefined;
+  const acceptanceButton = useRef<HTMLButtonElement>(null);
+  const returnFromAcceptance = useRef(false);
+  useEffect(() => {
+    if (!acceptance && returnFromAcceptance.current) {
+      acceptanceButton.current?.focus();
+      returnFromAcceptance.current = false;
+    }
+  }, [acceptance]);
   const inGoal = activeGoal !== null && activeGoal.page === goalPage && (!detail || detail.id === activeGoal.item);
   // A Refresh may remove the selected goal or make it ambiguous. Keep the
   // old review mounted but without a current pin. A view/selection change
@@ -204,7 +218,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   const goalItem = inGoal ? activeGoal.item : detail?.definition?.kind === 'goal' && !detail.error ? detail.id : null;
   const setGoalOpen = useCallback((active: boolean) =>
     setActiveGoal(active && goalPage && goalItem ? { page: goalPage, item: goalItem } : null), [goalPage, goalItem]);
-  const goalBlocks = inGoal || goalBusy;
+  const goalBlocks = inGoal || goalBusy || !!acceptance;
   const [historyItem, setHistoryItem] = useState<string | null>(null);
   const [noticeHistoryItem, setNoticeHistoryItem] = useState<string | null>(null);
   const historyButton = useRef<HTMLElement>(null);
@@ -427,6 +441,15 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
     {readOnlyNotice}
     {unrecorded?.waitingForWriter && <p role="status" className="shrink-0 border-b border-border px-3 py-2 text-sm">{words.workItemsRecoverySignInWait}</p>}
   </>;
+  if (acceptance) return <div className="h-dvh min-h-0">
+    <WorkItemsAcceptance key={acceptance.request} opening={acceptance} pin={goalPin || undefined}
+      targetTip={flowGoal?.target ? flowGoal.target.tip : inbox?.loaded ? null : undefined} native={goalReply} words={words}
+      blocked={owned || goalBusy || refreshing || !!inbox?.refreshing || !!flowGoal?.unknown}
+      onClose={() => {
+        returnFromAcceptance.current = true;
+        setAcceptanceRequest(undefined);
+      }} />
+  </div>;
   if (view.comparison && !editor) return <WorkItemsComparisonView activation={activation} accessNotices={accessNotices} view={view.comparison} checkout={view.checkout} context={context} words={words}
     canChoose={canComment && !owned} error={view.comparisonError} identity={view.comparisonIdentity}
     checkoutPending={view.checkoutPending} checkoutError={view.checkoutError}
@@ -452,13 +475,20 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   const review = goalItem && goalPage && <WorkItemsGoalView
     key={`${goalPage}/${goalItem}`} page={goalPage} context={context} item={goalItem} pin={goalPin || undefined}
     words={words} signedIn={canComment && !goalReadOnly} busy={goalBusy}
-    showEntry={!goalReadOnly && (!inbox || next?.kind === 'review')}
+    showEntry={!goalReadOnly && !inbox}
     blocked={owned || waiting || refreshing || !!inbox?.refreshing || !!flowGoal?.unknown || reply?.status === 'uncertain' || comparisonPending || historyBusy || !!thirdBusy}
     nativeReply={goalReply} nativeUncertain={goalUncertain} focusDetail={focusDetail} setActive={setGoalOpen} />;
   const goalAction = () => {
     if (!flowGoal || !next) return null;
     if (inbox?.humanControlsReady && inbox.words && ['confirm', 'choose', 'setTarget', 'carry'].includes(next.kind)) return null;
     switch (next.kind) {
+      case 'review': return canComment && !goalReadOnly && goalPage && goalPin && <Button ref={acceptanceButton} size="sm" variant="primary"
+        disabled={goalBlocks || owned || waiting || refreshing || !!inbox?.refreshing || !!flowGoal.unknown}
+        onClick={() => {
+          const request = { page: goalPage, context, item: flowGoal.goal, tip: goalPin.tip, request: workItemRequestId() };
+          setAcceptanceRequest(request);
+          post({ type: 'ticket_work_items_goal_accept_review', ...request });
+        }}>{words.workItemsAcceptReview}</Button>;
       case 'new': return canWrite && <Button size="sm" variant="primary" disabled={!view.createBase || owned || !designs.length}
         onClick={() => createGoal(flowGoal)}>{next.action}</Button>;
       case 'retry': return <Button size="sm" onClick={refresh}>{next.action}</Button>;
@@ -830,8 +860,8 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
                 <select id="work-item-delivery-target" value={deliveryRef} disabled={goalBlocks} onChange={event => setDeliveryRef(event.target.value)}
                   className="w-full rounded border border-border bg-background px-2 py-1 text-sm">
                   <option value="">—</option>
-                  {detail.deliveryTargets.map(branch => (
-                    <option value={branch.reference} key={branch.reference}>{branch.reference.replace(/^refs\/heads\//, '')}{branch.open ? ` (${words.workItemsDeliveryOpenInWindow})` : ''}</option>
+                  {detail.deliveryTargets.map((branch, index) => (
+                    <option value={branch.reference} key={branch.reference}>{destinationName(words, branch.reference === mainDeliveryTarget, flowGoal?.designName, index + 1)}{branch.open ? ` (${words.workItemsDeliveryOpenInWindow})` : ''}</option>
                   ))}
                 </select>
                 {deliveryTarget && <TechnicalDetails text={`${deliveryTarget.reference}\n${deliveryTarget.tip}`} words={words} />}
@@ -967,7 +997,7 @@ function MissingDestination({ goal, request, inbox, context, blocked, words }: {
     <select id="work-item-missing-destination" value={name} disabled={unavailable} onChange={event => setName(event.target.value)}
       className="w-full rounded border border-border bg-background px-2 py-1 text-sm">
       <option value="">—</option>
-      {choices.map(choice => <option key={choice.name} value={choice.name}>{choice.name}</option>)}
+      {choices.map((choice, index) => <option key={choice.name} value={choice.name}>{destinationName(words, choice.main, goal.designName, index + 1)}</option>)}
     </select>
     <Button type="submit" size="sm" disabled={unavailable || !name}>{words.workItemsGoalChooseDestination}</Button>
     {(refused || (inbox.lastResponse?.item === goal.goal && inbox.lastResponse.error)) &&

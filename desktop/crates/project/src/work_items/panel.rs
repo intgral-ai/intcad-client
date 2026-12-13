@@ -27,6 +27,7 @@ pub use super::panel_editor::{ThirdEditorProcess, ThirdEditorStatus};
 pub use super::panel_goal::{GoalClosed, GoalClosure, GoalConfirmCompletion, GoalConfirmJob, GoalPublication, GoalPublicationCompletion, GoalPublicationJob, GoalReceipt, GoalReviewCompletion, GoalReviewJob, GoalReviewView, ClosureEvidence, ClosureEvidenceStatus, ClosureVerdict, close_goal, read_closure_evidence, read_goal_history};
 pub use super::panel_goal::read_goal_history_for_tip;
 pub use super::panel_goal::inbox_closures;
+pub use super::panel_goal::AcceptanceReview;
 pub use super::panel_history_change::{
     DeliveryChange, DeliveryChangeConfirmCompletion, DeliveryChangeConfirmJob, DeliveryChangeOutcome,
     DeliveryChangePreview, DeliveryChangePreviewCompletion, DeliveryChangePreviewJob, DeliveryChangePublicationCompletion, DeliveryChangePublicationJob, DeliveryChangeWrite, DeliveryFile,
@@ -150,6 +151,11 @@ impl Snapshot {
     pub fn delegation_designs(&self) -> &[String] {
         &self.delegation_designs
     }
+
+    pub fn main_delivery_target(&self) -> Option<&str> {
+        self.detail.as_ref()?.delivery_targets.iter().find(|target| target.main)
+            .map(|target| target.reference.as_str())
+    }
 }
 
 /// The open copy's Git checkout, so the page can say which copy is being edited.
@@ -267,7 +273,10 @@ impl HistoryJob {
 }
 
 #[cfg(feature = "test-support")]
-static TEST_BEFORE_CHANGE_LOCK: std::sync::Mutex<std::collections::BTreeMap<(PathBuf, bool), Box<dyn FnOnce() + Send>>> =
+type BeforeChangeHook = Box<dyn FnOnce() + Send>;
+
+#[cfg(feature = "test-support")]
+static TEST_BEFORE_CHANGE_LOCK: std::sync::Mutex<BTreeMap<(PathBuf, bool), BeforeChangeHook>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 #[cfg(feature = "test-support")]
@@ -1742,11 +1751,15 @@ impl Panel {
             .confirm_delivery(&root, target_tip, tree, &actor)
     }
 
-    fn require_delivery_target_unheld(&self, target: &str) -> Result<(), PageError> {
+    pub fn require_delivery_target_unheld(&self, target: &str) -> Result<(), PageError> {
         if self.checkout_root().is_some_and(|root| self.uncertain_delivery_targets.contains(&(root, target.to_owned()))) {
             return Err(PageError::unverified_record("a delivery change may have been recorded; recover it before starting a new delivery"));
         }
         Ok(())
+    }
+
+    pub fn hold_delivery_target(&mut self, root: PathBuf, target: String) {
+        self.uncertain_delivery_targets.insert((root, target));
     }
 
     /// The checkout owned by this panel's current comparison.
@@ -2844,12 +2857,14 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool) -> Detail {
         }
         // These remain owner probes: each is one command under its own 1 s/1 budget.
         let checked_out = store.git().final_probe().text(&["symbolic-ref", "--quiet", "HEAD"]).ok();
+        let main = store.git().final_probe().main_worktree_ref().ok().flatten();
         match store.git().final_probe().refs(&["refs/heads"]) {
             Ok(refs) => {
                 view.delivery_targets = refs.into_iter()
                     .filter(|(reference, _)| is_panel_destination(reference))
                     .map(|(reference, tip)| DeliveryTarget {
                         open: checked_out.as_deref() == Some(reference.as_str()),
+                        main: main.as_deref() == Some(reference.as_str()),
                         reference,
                         tip,
                     }).collect();
@@ -2967,7 +2982,7 @@ mod tests {
     #[test]
     fn work_items_detail_serializes_exactly_the_keys_the_host_page_declares() {
         let branch = |reference: &str, tip: &str| Branch { reference: reference.into(), tip: tip.into() };
-        let target = |reference: &str, tip: &str| DeliveryTarget { reference: reference.into(), tip: tip.into(), open: false };
+        let target = |reference: &str, tip: &str| DeliveryTarget { reference: reference.into(), tip: tip.into(), open: false, main: false };
         let detail = Detail {
             id: "t01".into(),
             definition: Some(Item::new("t01".into(), "ticket", "Deliver the bracket".into())),

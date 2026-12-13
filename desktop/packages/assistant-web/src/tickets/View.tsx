@@ -145,6 +145,7 @@ function TicketsContent({ state }: { state: TicketsState }) {
     <WorkItemsOwned.Provider value={state.workItemsOwned === true}>
     <WorkItemsView key={state.workItems.context} view={state.workItems} words={state.strings} canComment={state.workItemsCanComment === true}
       inbox={state.workItemsInbox} canReturnToMain={state.workItemsCanReturnToMain === true}
+      mainDeliveryTarget={state.workItemsMainDeliveryTarget}
       designs={state.workItemsDelegationDesigns} requirementWrite={state.workItemsRequirementWrite}
       handoffNotice={state.workItemsHandoffNotice}
       pendingDefinition={state.workItemsDelegatedDefinitionPending}

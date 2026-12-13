@@ -263,6 +263,7 @@
     "src/tickets/WorkItemDefinitionForm.tsx",
     "src/tickets/WorkItemDefinitionMessages.tsx",
     "src/tickets/WorkItemRequirementForm.tsx",
+    "src/tickets/WorkItemsAcceptance.tsx",
     "src/tickets/WorkItemsComparisonView.tsx",
     "src/tickets/WorkItemsDecisionView.tsx",
     "src/tickets/WorkItemsDeliveryChangeView.tsx",
@@ -1549,8 +1550,8 @@
       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
     },
     "assistant.js": {
-      "bytes": 2013065,
-      "sha256": "abb424c96d66e05cb6ae83a14e151f0f42c69403a7bdc32f4b57e48eecef50a9"
+      "bytes": 2019102,
+      "sha256": "16421434ece757165f1422f58e17edbad8492f42f4d9371661dd6f3b4713f377"
     },
     "index.html": {
       "bytes": 822,

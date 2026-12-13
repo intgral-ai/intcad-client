@@ -124,7 +124,9 @@ export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, s
         : sheet.operation === 'confirm' ? words.workItemsGoalConfirming : words.workItemsGoalReading}</p>}
       {stale && <div role="alert">
         <p>{history ? words.workItemsGoalHistoryStale : words.workItemsGoalStale}</p>
-        {pin && pin.tip !== sheet.tip && <Facts entries={[[words.workItemsGoalCurrentTip, pin.tip]]} />}
+        {pin && pin.tip !== sheet.tip && <Technical words={words}>
+          <Facts entries={[[words.workItemsGoalCurrentTip, pin.tip]]} />
+        </Technical>}
       </div>}
       {reply?.status === 'failed' && <Diagnostic words={words} context={context} error={reply.error} history={history}
         retry={sheet && sheet.operation !== 'confirm' ? { run: retrySheet } : null} />}
@@ -141,13 +143,17 @@ export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, s
       {review && <>
         <p role="status">{review.check?.result === 'pass' ? words.workItemsGoalPass
           : review.check?.result === 'miss' ? words.workItemsGoalMiss : words.workItemsGoalUncovered}</p>
-        <Facts entries={[[words.workItemsGoalReference, review.reference], [words.workItemsGoalTip, review.tip],
-          [words.workItemsGoalTree, review.tree], [words.workItemsGoalActor, review.actor]]} />
+        <Technical words={words}>
+          <Facts entries={[[words.workItemsGoalReference, review.reference], [words.workItemsGoalTip, review.tip],
+            [words.workItemsGoalTree, review.tree], [words.workItemsGoalActor, review.actor]]} />
+          {!!review.reasons.length && <ul className="list-disc pl-4">{review.reasons.map((value, i) => <li key={i}>{value}</li>)}</ul>}
+        </Technical>
         {review.check && <Evidence check={review.check} max={review.maxMm3} words={words} />}
-        {!!review.reasons.length && <ul className="list-disc pl-4">{review.reasons.map((value, i) => <li key={i}>{value}</li>)}</ul>}
       </>}
       {history && <>
-        <Facts entries={[[words.workItemsGoalReference, `refs/heads/task/${item}`], [words.workItemsGoalTip, sheet.tip]]} />
+        <Technical words={words}>
+          <Facts entries={[[words.workItemsGoalReference, `refs/heads/task/${item}`], [words.workItemsGoalTip, sheet.tip]]} />
+        </Technical>
         {!stale && reply?.status === 'history' && (reply.closures.length
           ? <ul className="space-y-2">{reply.closures.map(closure => <Closure key={`${closure.commit}/${closure.closurePath}`} closure={closure} words={words} />)}</ul>
           : <p role="status">{words.workItemsGoalHistoryEmpty}</p>)}
@@ -160,6 +166,13 @@ export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, s
   </section>;
 }
 
+function Technical({ words, children }: { words: Words; children: React.ReactNode }) {
+  return <details className="space-y-1 text-xs">
+    <summary className="cursor-pointer">{words.workItemsTechnicalDetails}</summary>
+    {children}
+  </details>;
+}
+
 function Facts({ entries }: { entries: [string, string | number][] }) {
   return <dl className="space-y-1 text-xs">{entries.map(([label, value]) => <div key={label}>
     <dt className="font-medium text-muted-foreground">{label}</dt><dd className="break-all font-mono">{value}</dd>
@@ -168,21 +181,23 @@ function Facts({ entries }: { entries: [string, string | number][] }) {
 
 function Evidence({ check, max, words }: { check: WorkItemsGoalCheck; max: number | null; words: Words }) {
   return <>
-    <Facts entries={[
-      [words.workItemsGoalMethod, check.inputs.method], [words.workItemsGoalVersion, check.inputs.version],
-      [words.workItemsGoalUnits, check.inputs.units], [words.workItemsGoalSelection, JSON.stringify(check.inputs.selection)],
-      ...(typeof check.measured === 'number' ? [[words.workItemsGoalMeasured, check.measured] as [string, number]] : []),
-      ...(max !== null ? [[words.workItemsGoalMaximum, max] as [string, number]] : []),
-    ]} />
-    {check.inputs.paths.map(pin => <Facts key={pin.path} entries={[[words.workItemsGoalModel, pin.path], [words.workItemsGoalBlob, pin.blob]]} />)}
-    {check.inputs.requirements.map(pin => <Facts key={pin.id} entries={[[words.workItemsGoalRequirement, pin.id], [words.workItemsGoalBlob, pin.blob]]} />)}
-    {!!check.uncovered.length && <ul className="list-disc pl-4">{check.uncovered.map((value, i) => <li key={i}>{value}</li>)}</ul>}
+    {check.measured != null && <p>{words.workItemsGoalMeasured}: {check.measured} mm³</p>}
+    {max != null && <p>{words.workItemsGoalMaximum}: {max} mm³</p>}
+    <Technical words={words}>
+      <Facts entries={[
+        [words.workItemsGoalMethod, check.inputs.method], [words.workItemsGoalVersion, check.inputs.version],
+        [words.workItemsGoalUnits, check.inputs.units], [words.workItemsGoalSelection, JSON.stringify(check.inputs.selection)],
+      ]} />
+      {check.inputs.paths.map(pin => <Facts key={pin.path} entries={[[words.workItemsGoalModel, pin.path], [words.workItemsGoalBlob, pin.blob]]} />)}
+      {check.inputs.requirements.map(pin => <Facts key={pin.id} entries={[[words.workItemsGoalRequirement, pin.id], [words.workItemsGoalBlob, pin.blob]]} />)}
+      {!!check.uncovered.length && <ul className="list-disc pl-4">{check.uncovered.map((value, i) => <li key={i}>{value}</li>)}</ul>}
+    </Technical>
   </>;
 }
 
 function Receipt({ value, words }: { value: WorkItemsGoalReceipt; words: Words }) {
-  return <Facts entries={[[words.workItemsGoalReference, value.reference], [words.workItemsGoalCommit, value.commit],
-    [words.workItemsGoalCheckPath, value.checkPath], [words.workItemsGoalClosurePath, value.closurePath]]} />;
+  return <Technical words={words}><Facts entries={[[words.workItemsGoalReference, value.reference], [words.workItemsGoalCommit, value.commit],
+    [words.workItemsGoalCheckPath, value.checkPath], [words.workItemsGoalClosurePath, value.closurePath]]} /></Technical>;
 }
 
 function Diagnostic({ words, context, error, history, retry }: { words: Words; context: string; error: WorkItemsError; history?: boolean; retry?: { run: () => void } | null }) {
@@ -202,9 +217,9 @@ function Uncertain({ value, words, context }: { value: WorkItemsGoalUncertain; w
 
 function Closure({ closure, words }: { closure: WorkItemsGoalClosure; words: Words }) {
   return <li className="space-y-2 border-t border-border pt-2">
-    <Facts entries={[[words.workItemsGoalCommit, closure.commit], [words.workItemsGoalTip, closure.candidate],
+    <Technical words={words}><Facts entries={[[words.workItemsGoalCommit, closure.commit], [words.workItemsGoalTip, closure.candidate],
       [words.workItemsGoalTree, closure.tree], [words.workItemsGoalActorUnverified, closure.actor],
-      [words.workItemsGoalCheckPath, closure.checkPath], [words.workItemsGoalClosurePath, closure.closurePath]]} />
+      [words.workItemsGoalCheckPath, closure.checkPath], [words.workItemsGoalClosurePath, closure.closurePath]]} /></Technical>
     <p>{closure.present ? words.workItemsGoalPresent : words.workItemsGoalAbsent}</p>
     <p>{closure.applicable ? words.workItemsGoalApplicable : words.workItemsGoalNotApplicable}</p>
     <p>{words.workItemsGoalHistoricalCheck}</p>

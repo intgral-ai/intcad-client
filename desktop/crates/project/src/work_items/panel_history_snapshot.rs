@@ -921,6 +921,12 @@ pub struct DecisionOptionModel {
     pub scene: Scene,
 }
 
+pub(super) fn candidate_model(git: &Git, commit: &str, path: &str) -> Option<DecisionOptionModel> {
+    let (mode, object) = git.tree_entry(commit, path).ok().flatten()?;
+    let (camera, scene) = model_geometry_at(git, commit, &DeliverySnapshotModel { path: path.into(), mode, object }).ok()?;
+    Some(DecisionOptionModel { camera, scene })
+}
+
 impl DecisionOptionModel {
     pub fn picture(&self, camera: &Camera) -> std::result::Result<String, String> {
         panel_preview::capture_picture(&self.scene, camera)
@@ -991,9 +997,7 @@ pub fn decision_option_evidence(
         let model = (|| {
             let definition = git.blob(&review.commit, &Item::path(goal.0)).ok().flatten()?;
             let path = kinds::goal(&definition).ok()?.design_path?;
-            let (mode, object) = git.tree_entry(&review.commit, &path).ok().flatten()?;
-            let (camera, scene) = model_geometry_at(&git, &review.commit, &DeliverySnapshotModel { path, mode, object }).ok()?;
-            Some(DecisionOptionModel { camera, scene })
+            candidate_model(&git, &review.commit, &path)
         })();
         Some(DecisionOptionEvidence { report, requirement_changed, requirements_current, waiver, pins, model })
     };

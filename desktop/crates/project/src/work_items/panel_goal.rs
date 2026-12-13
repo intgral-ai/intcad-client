@@ -22,6 +22,137 @@ use super::{
 
 const CLOSURE: &str = "goal_closure";
 const MEASUREMENT: &str = "check_measurement";
+
+/// An exact, native-issued acceptance review. The browser receives only its display data;
+/// the writer receives the original frozen candidate and destination.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcceptanceReview {
+    pub id: String,
+    pub item: String,
+    pub tip: String,
+    pub title: String,
+    pub design_name: Option<String>,
+    pub main_destination: bool,
+    pub destination_tip: String,
+    pub can_accept: bool,
+    pub picture: Option<String>,
+    pub rows: Vec<AcceptanceRow>,
+    #[serde(skip)]
+    frozen: super::integrate::FrozenReview,
+    #[serde(skip)]
+    actor: Actor,
+}
+
+#[derive(Serialize)]
+pub struct AcceptanceRow {
+    id: String,
+    title: String,
+    verdict: Value,
+    manual: bool,
+    measured: Option<f64>,
+    extents: Option<[f64; 3]>,
+    units: Option<String>,
+}
+
+impl AcceptanceReview {
+    pub fn open(root: &Path, actor: Actor, item: &str, tip: &str) -> Result<Self, super::PageError> {
+        use super::panel::ComparisonFailure;
+        policy::authorize(&actor, &Change::LegacyDeliver)
+            .map_err(|error| super::PageError::refused(super::RefusalReason::PersonOnly, error.to_string()))?;
+        let check_error = |error: CheckError| super::PageError::of_check_read(&error);
+        let git = Git::open(root).map_err(|error| check_error(error.into()))?
+            .exact_local_objects().with_strict_refs().bounded_history(false);
+        complete_local(&git).map_err(|error| check_error(error.into()))?;
+        let source = WorkItems::task_ref_for(item);
+        if !exact_ref(&git, &source, tip).map_err(|error| check_error(error.into()))? {
+            return Err(super::PageError::refused(super::RefusalReason::CheckoutChanged, "the goal moved; open the review again"));
+        }
+        let (definition, bytes) = check::read_definition_at(&git, tip, item).map_err(check_error)?;
+        let spec = kinds::goal(&bytes).map_err(|error| check_error(CheckError::Format(error.to_string())))?;
+        let target = spec.delivery_target.as_deref().filter(|reference| super::deliver::is_panel_destination(reference))
+            .ok_or_else(|| super::PageError::refused(super::RefusalReason::SelectItem, "choose a delivery destination first"))?;
+        let target_tip = git.ref_target(target).map_err(|error| check_error(error.into()))?
+            .ok_or_else(|| super::PageError::refused(super::RefusalReason::CheckoutChanged, "the delivery destination moved"))?;
+        let integration_error = |error| ComparisonFailure::from_integration_read(error).error;
+        let mut integration = super::Integration::start_pinned(root, (&source, tip), (target, &target_tip))
+            .map_err(integration_error)?;
+        let candidate = integration.finish_review(Some(item), &actor, "Work Items: review goal for acceptance")
+            .map_err(integration_error)?;
+        drop(integration);
+        let frozen = super::deliver::read_frozen_review(&git, item, &candidate.review)
+            .map_err(|error| ComparisonFailure::from_delivery(error).error)?;
+        let report = gate::evaluate_review(&git, item, &candidate.review).map_err(check_error)?;
+        let mut rows = Vec::with_capacity(report.requirements.len());
+        let verdicts = gate_event(&report)["requirements"].take();
+        for ((id, verdict, check), row) in report.requirements.iter().zip(verdicts.as_array().expect("gate records requirement rows")) {
+            let title = git.blob(&frozen.commit, &Item::path(id))
+                .map_err(|error| check_error(error.into()))?
+                .and_then(|bytes| format::parse_item(&bytes).ok()).map_or_else(String::new, |item| item.title);
+            rows.push(AcceptanceRow {
+                id: id.clone(), title, verdict: row["verdict"].clone(),
+                manual: GateReport::requires_manual_confirmation(verdict, check.as_ref()),
+                measured: check.as_ref().and_then(|check| check.measured),
+                extents: check.as_ref().and_then(|check| check.extents_mm),
+                units: check.as_ref().map(|check| check.inputs.units.clone()),
+            });
+        }
+        let picture = spec.design_path.as_deref().and_then(|path| {
+            super::panel_history_snapshot::candidate_model(&git, &frozen.commit, path)
+                .and_then(|model| model.picture(&model.camera).ok())
+        });
+        let design_name = spec.design_path.as_deref().and_then(|path| Path::new(path).file_stem())
+            .and_then(|name| name.to_str()).map(str::to_owned);
+        let main_destination = git.main_worktree_ref().map_err(|error| check_error(error.into()))?.as_deref() == Some(target);
+        Ok(Self { id: candidate.review, item: item.into(), tip: tip.into(), title: definition.title,
+            design_name, main_destination, destination_tip: frozen.target.clone(),
+            can_accept: report.ready_for_human_acceptance(), picture, rows, frozen, actor })
+    }
+
+    pub fn target_ref(&self) -> &str { &self.frozen.target_ref }
+
+    pub fn actor(&self) -> &Actor { &self.actor }
+
+    pub fn publish(
+        &self, root: &Path, checked: &[String], admit: impl FnOnce() -> Result<(), action::ActionError>,
+    ) -> (super::panel::DeliveryChangeOutcome, String) {
+        let admit = std::cell::Cell::new(Some(admit));
+        super::deliver::publish_acceptance(root, &self.actor, &self.item, &self.id, &self.frozen, checked,
+            &|| admit.take().expect("acceptance authorizes its writer once")().is_ok())
+    }
+
+    pub fn accept_later(
+        &self, root: &Path, checked: &[String], admit: impl FnOnce() -> Result<(), action::ActionError>,
+    ) -> Result<GoalClosed, WorkItemsError> {
+        let admit = std::cell::Cell::new(Some(admit));
+        close_goal_locked(root, &self.actor, &self.item, &self.id,
+            || admit.take().expect("acceptance authorizes its writer once")().is_ok(), Some((checked, &self.frozen)))
+    }
+
+    pub fn decline(
+        &self, root: &Path, reason: &str, admit: impl FnOnce() -> Result<(), action::ActionError>,
+    ) -> Result<(), WorkItemsError> {
+        let git = Git::open(root)?.exact_local_objects().with_strict_refs();
+        let lock = Lock::acquire(&git)?;
+        if super::deliver::read_frozen_review(&git, &self.item, &self.id)
+            .map_err(work_item_delivery_error)? != self.frozen
+            || git.ref_target(&self.frozen.source_ref)?.as_deref() != Some(&self.frozen.source)
+            || git.ref_target(&self.frozen.target_ref)?.as_deref() != Some(&self.frozen.target)
+        {
+            return Err(work_item_refused("the reviewed design or destination changed"));
+        }
+        let mut event = Event::new("comment", self.actor.label(), Some(reason.into()));
+        event.extra.insert("acceptance_review".into(), json!(self.id));
+        let changes = [(Item::event_path(&self.item, &format::new_id()), Some(format::event_bytes(&event)?))];
+        let message = super::actor::attributed_message("Work Items: return goal for changes", &self.actor)
+            .map_err(work_item_refused)?;
+        admit().map_err(|_| WorkItemsError::WriterRevoked)?;
+        let candidate = format!("refs/intcad/candidates/{}", self.id);
+        let pins = [(self.frozen.target_ref.as_str(), self.frozen.target.as_str()), (candidate.as_str(), self.frozen.commit.as_str())];
+        store::commit_reviewed_with_lock(&git, &lock, &self.frozen.source_ref, &self.frozen.source, &changes, &message, &pins)?;
+        Ok(())
+    }
+}
 const UNVERIFIED: &str = "reported_unverified";
 
 /// Display-only review. The confirmation authority remains in the native panel.
@@ -1016,7 +1147,7 @@ fn work_item_delivery_error(error: super::deliver::DeliveryError) -> WorkItemsEr
 
 /// One `goal_closure` event's gate: the string verdict for each requirement and, when waived,
 /// the exact decision that waived it.
-fn gate_event(report: &GateReport) -> Value {
+pub(super) fn gate_event(report: &GateReport) -> Value {
     let requirements: Vec<Value> = report
         .requirements
         .iter()
@@ -1147,8 +1278,15 @@ pub fn close_goal(
 pub fn close_goal_checked(
     root: &Path, actor: &Actor, goal: &str, review: &str, authorized: impl Fn() -> bool,
 ) -> Result<GoalClosed, WorkItemsError> {
+    close_goal_locked(root, actor, goal, review, authorized, None)
+}
+
+fn close_goal_locked(
+    root: &Path, actor: &Actor, goal: &str, review: &str, authorized: impl Fn() -> bool,
+    acceptance: Option<(&[String], &super::integrate::FrozenReview)>,
+) -> Result<GoalClosed, WorkItemsError> {
     format::safe_id(goal)?;
-    let git = Git::open(root)?.exact_local_objects();
+    let git = Git::open(root)?.exact_local_objects().with_strict_refs();
     let reference = WorkItems::task_ref_for(goal);
     let lock = Lock::acquire(&git)?;
     let reads = git.bounded_history(false);
@@ -1156,7 +1294,7 @@ pub fn close_goal_checked(
     let task_refs_before = reads.refs(&["refs/heads/task"])?;
     let frozen = super::deliver::read_frozen_review(&reads, goal, review)
         .map_err(work_item_delivery_error)?;
-    if frozen.source_ref != reference {
+    if frozen.source_ref != reference || acceptance.is_some_and(|(_, shown)| *shown != frozen) {
         return Err(work_item_refused("the review is not for this goal"));
     }
     let Some(goal_tip) = reads.ref_target(&reference)? else {
@@ -1197,7 +1335,12 @@ pub fn close_goal_checked(
     }
     let report = gate::evaluate_at(&reads, goal, &frozen.commit, Some(&frozen.source))
         .map_err(work_item_check_error)?;
-    if let Err(refusal) = policy::authorize(actor, &Change::CloseGoal { gate: &report.summary() }) {
+    let recorded_acceptance = acceptance.map(|(checked, _)| {
+        super::deliver::acceptance_evidence(actor, review, checked, &report).map_err(work_item_delivery_error)
+    }).transpose()?;
+    if recorded_acceptance.is_none()
+        && let Err(refusal) = policy::authorize(actor, &Change::CloseGoal { gate: &report.summary() })
+    {
         return Err(WorkItemsError::GateBlocked(Box::new(report), refusal));
     }
 
@@ -1230,7 +1373,15 @@ pub fn close_goal_checked(
         .extra
         .insert("candidate_tree".into(), json!(report.candidate_tree));
     closure.extra.insert("review".into(), json!(review));
-    closure.extra.insert("gate".into(), gate_event(&report));
+    let mut gate = gate_event(&report);
+    if let Some(acceptance) = recorded_acceptance {
+        gate["satisfied"] = json!(true);
+        gate["requirements"] = acceptance["verdicts"].clone();
+        gate["blockers"] = json!([]);
+        gate["reasons"] = json!([]);
+        closure.extra.insert("acceptance".into(), acceptance);
+    }
+    closure.extra.insert("gate".into(), gate);
     changes.push((
         Item::event_path(goal, &format::new_id()),
         Some(format::event_bytes(&closure).map_err(WorkItemsError::Format)?),
@@ -1255,9 +1406,15 @@ pub fn close_goal_checked(
     if !authorized() {
         return Err(WorkItemsError::WriterRevoked);
     }
-    let commit = store::commit_reviewed_locked(
-        &git, &lock, &reference, &goal_tip, &changes, &message,
-    )?;
+    let candidate = format!("refs/intcad/candidates/{review}");
+    let commit = if acceptance.is_some() {
+        let mut pins: Vec<_> = task_refs_before.iter().filter(|(name, _)| name != &reference)
+            .map(|(name, tip)| (name.as_str(), tip.as_str())).collect();
+        pins.extend([(candidate.as_str(), frozen.commit.as_str()), (&frozen.target_ref, &frozen.target)]);
+        store::commit_reviewed_with_lock(&git, &lock, &reference, &goal_tip, &changes, &message, &pins)?
+    } else {
+        store::commit_reviewed_locked(&git, &lock, &reference, &goal_tip, &changes, &message)?
+    };
     Ok(GoalClosed {
         commit: commit.commit,
         report,

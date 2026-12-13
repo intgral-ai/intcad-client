@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/ds/components/Button';
 import { post } from '../host';
 import type { RequestConstraint, WorkItemsGoalProgress, WorkItemsHumanAnswer, WorkItemsHumanRequest, WorkItemsInbox } from '../host';
-import { workItemRequestId } from './shared';
+import { destinationName, workItemRequestId } from './shared';
 
 type Props = { inbox: WorkItemsInbox; goal: WorkItemsGoalProgress; context?: string; activation?: string };
 type Draft = {
@@ -174,7 +174,9 @@ export function WorkItemsRequestCard({ inbox, goal, row, context, activation, ed
         <select className="block w-full rounded border border-border bg-background p-1" aria-disabled={!enabled} aria-label={action}
             value={selected} onChange={event => { if (enabled) setChoice({ seen: row.seen, value: event.target.value }); }}>
           <option value="">—</option>
-          {targets.map(target => <option key={target.name} value={target.name}>{target.name}</option>)}
+          {targets.map((target, index) => <option key={target.name} value={target.name}>
+            {destinationName(words, target.main, goal.designName, index + 1)}
+          </option>)}
         </select>
       </label>}
       <div className="flex flex-wrap gap-2">

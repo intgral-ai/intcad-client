@@ -234,6 +234,7 @@ pub(super) struct DeliveryProposal {
     pub(super) target: String,
     pub(super) commit: String,
     pub(super) receipt: String,
+    checked_out: bool,
 }
 
 pub(super) fn deliver_panel(root: &Path, confirm: &Confirm, shown: &FrozenReview, actor: &Actor) -> Result<Delivery, DeliveryAttemptError> {
@@ -270,6 +271,7 @@ struct GoalDeliveryPins<'a> {
     authorized: &'a dyn Fn() -> bool,
     source_tip: &'a str,
     task_refs: &'a [(String, String)],
+    acceptance: Option<Value>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -378,6 +380,9 @@ fn deliver_with_review_held(
     extra.insert("target".into(), Value::String(confirm.target.clone()));
     extra.insert("candidate".into(), Value::String(confirm.candidate.clone()));
     extra.insert("decision".into(), Value::String(decision.into()));
+    if let Some(acceptance) = goal_pins.as_ref().and_then(|pins| pins.acceptance.as_ref()) {
+        extra.insert("acceptance".into(), acceptance.clone());
+    }
     event.extra = extra;
     let bytes =
         format::event_bytes(&event).map_err(|error| DeliveryError::Io(error.to_string()))?;
@@ -424,6 +429,7 @@ fn deliver_with_review_held(
         }
     }
     let mut revoked = false;
+    let checked_out = current_ref(git, &target_ref);
     let publication = super::action::publish_target_tracked(
         git, RefUpdate { name: target_ref.clone(), new: commit.clone(), old: target_tip },
         &expected,
@@ -432,7 +438,8 @@ fn deliver_with_review_held(
                 revoked = true;
                 return Err(ActionError::Verification("the original writer is no longer authorized".into()));
             }
-            began(DeliveryProposal { target: target_ref.clone(), commit: commit.clone(), receipt: path.clone() });
+            began(DeliveryProposal { target: target_ref.clone(), commit: commit.clone(), receipt: path.clone(),
+                checked_out });
             Ok(())
         },
     );
@@ -477,27 +484,99 @@ pub fn deliver_goal(
     review: &str,
     expected_target: &str,
 ) -> Result<Delivery, DeliveryError> {
-    deliver_goal_with_writer(root, actor, goal, review, expected_target, None)
+    deliver_goal_with_writer(root, actor, goal, review, expected_target, None, None, |_| {})
 }
 
 pub fn deliver_goal_checked(
     root: &Path, actor: &Actor, goal: &str, review: &str, expected_target: &str, authorized: impl Fn() -> bool,
 ) -> Result<Delivery, DeliveryError> {
-    deliver_goal_with_writer(root, actor, goal, review, expected_target, Some(&authorized))
+    deliver_goal_with_writer(root, actor, goal, review, expected_target, Some(&authorized), None, |_| {})
 }
 
+/// Publish the exact candidate reviewed by a person. Only genuinely manual rows can be
+/// confirmed here; failed or unsupported measurements still need a reviewed waiver.
+pub fn accept_and_deliver_goal(
+    root: &Path, actor: &Actor, goal: &str, review: &str, expected_target: &str, checked: &[String],
+) -> Result<Delivery, DeliveryError> {
+    deliver_goal_with_writer(root, actor, goal, review, expected_target, None, Some((checked, None)), |_| {})
+}
+
+/// The panel uses the same writer with a live admission check and reconciles the exact
+/// receipt even if the ref update lost its acknowledgement.
+pub(super) fn publish_acceptance(
+    root: &Path, actor: &Actor, goal: &str, review: &str, shown: &FrozenReview, checked: &[String],
+    authorized: &dyn Fn() -> bool,
+) -> (super::panel::DeliveryChangeOutcome, String) {
+    use super::panel::{ComparisonFailure, DeliveryChangeOutcome};
+    let mut proposal = None;
+    let result = deliver_goal_with_writer(root, actor, goal, review, &shown.target, Some(authorized),
+        Some((checked, Some(shown))), |attempt| proposal = Some(attempt));
+    let Some(attempt) = proposal else {
+        let error = result.expect_err("successful delivery starts publication");
+        let error = if matches!(error, DeliveryError::GateBlocked(..)) {
+            ComparisonFailure::message(super::RefusalReason::NotReady, error.to_string())
+        } else {
+            ComparisonFailure::from_delivery(error)
+        };
+        return (DeliveryChangeOutcome::Refused { error: error.error, identity: error.identity }, String::new());
+    };
+    let confirm = || -> Result<Option<Vec<String>>, DeliveryError> {
+        let git = Git::open(root)?.exact_local_objects().with_strict_refs();
+        let read = git.bounded_history(false);
+        if !read.ref_published(&attempt.target, &attempt.commit)?
+            || read.output(&["symbolic-ref", "--quiet", &attempt.target])?.status.code() != Some(1)
+        {
+            return Err(invalid("could not verify the published destination"));
+        }
+        let receipts = history_at(&read, goal, &attempt.target, &attempt.commit)?.receipts;
+        let verified = receipts.iter().any(|receipt| {
+            receipt.commit == attempt.commit && receipt.path == attempt.receipt && receipt.present && !receipt.undone
+                && receipt.event.actor == actor.label()
+                && receipt.event.extra.get("acceptance").is_some_and(|acceptance| {
+                    acceptance["review"] == review && acceptance["candidate_tree"] == shown.tree
+                })
+        });
+        if !verified {
+            return Err(invalid("could not verify the exact acceptance receipt"));
+        }
+        if attempt.checked_out && result.is_err() {
+            return match super::action::finish_checked_out_publication(&git, &attempt.target, &shown.target, &attempt.commit)? {
+                super::action::PublicationCompletion::Complete { paths } => Ok(Some(paths)),
+                super::action::PublicationCompletion::NeedsRecovery => Ok(None),
+            };
+        }
+        Ok(Some(result.as_ref().map(|delivery| delivery.paths.clone()).unwrap_or_default()))
+    };
+    let outcome = match confirm() {
+        Ok(Some(paths)) => DeliveryChangeOutcome::Recorded { target: attempt.target, commit: attempt.commit, paths },
+        Ok(None) => DeliveryChangeOutcome::RecordedNeedsRecovery { target: attempt.target, commit: attempt.commit,
+            error: super::PageError::incomplete("the delivered revision was recorded but its checkout needs recovery") },
+        Err(error) => DeliveryChangeOutcome::Uncertain { target: attempt.target, commit: attempt.commit,
+            error: super::PageError::interrupted(error.to_string()) },
+    };
+    (outcome, attempt.receipt)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn deliver_goal_with_writer(
     root: &Path, actor: &Actor, goal: &str, review: &str, expected_target: &str, authorized: Option<&dyn Fn() -> bool>,
+    acceptance: Option<(&[String], Option<&FrozenReview>)>,
+    began: impl FnOnce(DeliveryProposal),
 ) -> Result<Delivery, DeliveryError> {
     format::safe_id(goal).map_err(|error| invalid(error.to_string()))?;
-    let git = Git::open(root)?.exact_local_objects();
+    let git = Git::open(root)?.exact_local_objects().with_strict_refs();
     let lock = Lock::acquire(&git)?;
     let reads = git.bounded_history(false);
     require_delivery_evidence(&reads)?;
     let task_refs_before = reads.refs(&["refs/heads/task"])?;
-    let (confirm, decision, source_tip) = {
+    let (confirm, decision, source_tip, shown, recorded_acceptance) = {
         let git = reads;
         let frozen = read_frozen_review(&git, goal, review)?;
+        if let Some((_, Some(shown))) = acceptance
+            && shown != &frozen
+        {
+            return Err(invalid("the frozen candidate changed; review it again"));
+        }
         let goal_ref = format!("refs/heads/task/{goal}");
         if frozen.source_ref != goal_ref {
             return Err(invalid("the review is not for this goal"));
@@ -521,7 +600,7 @@ fn deliver_goal_with_writer(
             return Err(invalid("the goal or its target changed; review it again"));
         }
         let source_ok = goal_tip == frozen.source
-            || panel_goal::closure_advance(
+            || acceptance.is_none() && panel_goal::closure_advance(
                 &git,
                 goal,
                 &frozen.source,
@@ -551,17 +630,24 @@ fn deliver_goal_with_writer(
         };
         // The window route needs typed gate blockers before checking for a closure.
         // Other callers have always been told to close the candidate first.
-        if authorized.is_none() {
+        if authorized.is_none() && acceptance.is_none() {
             require_closure()?;
         }
-        if let Err(refusal) = policy::authorize(actor, &Change::Deliver { gate: &report.summary() }) {
+        let recorded_acceptance = if let Some((checked, _)) = acceptance {
+            Some(acceptance_evidence(actor, review, checked, &report)?)
+        } else {
+            None
+        };
+        if recorded_acceptance.is_none()
+            && let Err(refusal) = policy::authorize(actor, &Change::Deliver { gate: &report.summary() })
+        {
             return Err(if authorized.is_some() {
                 DeliveryError::GateBlocked(Box::new(report), refusal)
             } else {
                 invalid(format!("{refusal}: {}", report.reasons().join("; ")))
             });
         }
-        if authorized.is_some() {
+        if authorized.is_some() && acceptance.is_none() {
             require_closure()?;
         }
         (
@@ -575,6 +661,8 @@ fn deliver_goal_with_writer(
             },
             if actor.is_agent() { "evidence" } else { "approved" },
             source_tip,
+            acceptance.map(|_| frozen),
+            recorded_acceptance,
         )
     };
     if git.refs(&["refs/heads/task"])? != task_refs_before {
@@ -582,8 +670,43 @@ fn deliver_goal_with_writer(
             "the Work Items evidence changed during review; review the goal again",
         ));
     }
-    let pins = GoalDeliveryPins { source_tip: &source_tip, task_refs: &task_refs_before, authorized: authorized.unwrap_or(&|| true) };
-    deliver_with_review_held(&git, &lock, &confirm, actor, decision, None, Some(pins), |_| {})
+    let pins = GoalDeliveryPins {
+        source_tip: &source_tip, task_refs: &task_refs_before, authorized: authorized.unwrap_or(&|| true),
+        acceptance: recorded_acceptance,
+    };
+    deliver_with_review_held(&git, &lock, &confirm, actor, decision, shown.as_ref(), Some(pins), began)
+}
+
+pub(super) fn acceptance_evidence(
+    actor: &Actor, review: &str, checked: &[String], report: &gate::GateReport,
+) -> Result<Value, DeliveryError> {
+    policy::authorize(actor, &Change::LegacyDeliver).map_err(|error| invalid(error.to_string()))?;
+    let supplied: BTreeSet<_> = checked.iter().map(String::as_str).collect();
+    if supplied.len() != checked.len() || supplied != report.manual_requirements() {
+        return Err(invalid("confirm exactly the manual requirements in this review"));
+    }
+    if !report.ready_for_human_acceptance() {
+        return Err(DeliveryError::GateBlocked(Box::new(report.clone()), policy::Refusal(
+            "the review still has requirements or decisions to resolve".into(),
+        )));
+    }
+    let mut verdicts = panel_goal::gate_event(report)["requirements"].take();
+    for (row, (id, _, check)) in verdicts.as_array_mut().expect("gate records requirement rows").iter_mut().zip(&report.requirements) {
+        if supplied.contains(id.as_str()) {
+            row["verdict"] = Value::String("human_checked".into());
+        }
+        if let Some(check) = check {
+            row["check"] = serde_json::to_value(check).map_err(|error| invalid(error.to_string()))?;
+        }
+    }
+    Ok(serde_json::json!({
+        "reviewer": actor.label(),
+        "actor_provenance": actor.provenance(),
+        "review": review,
+        "candidate_tree": report.candidate_tree,
+        "checked": supplied,
+        "verdicts": verdicts,
+    }))
 }
 
 /// A delivery or undo target checked out by another worktree is refused with the folder that

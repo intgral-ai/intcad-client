@@ -51,7 +51,8 @@ function describeGoal(goal: Goal, request: Request | undefined, words: Words): N
     : { kind: 'progress', group: 'active', action: words.workItemsGoalProgress } as const;
   if (outcome === 'undone') return { ...stopped, state: words.workItemsGoalUndone, step: 3 };
   if (outcome === 'closed' || (!goal.session && goal.tasks.length > 0 && integrated
-    && !goal.requirements.some(row => row.confirmed && row.constraint && row.constraint.kind !== 'manual'))) {
+    && goal.requirements.every(row => row.verdict === 'pass' || row.verdict === 'waived'
+      || (row.confirmed && row.constraint?.kind === 'manual')))) {
     return { kind: 'review', group: 'active', state: words.workItemsGoalReviewReady, action: words.workItemsGoalReviewWork, step: 3 };
   }
   const step = !integrated ? 1 : goal.requirements.length ? 2 : 0;

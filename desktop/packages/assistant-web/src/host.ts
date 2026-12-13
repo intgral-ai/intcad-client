@@ -516,6 +516,10 @@ export type TicketStringKey =
   | 'workItemsGoalCompleted' | 'workItemsGoalHere' | 'workItemsGoalLegacy' | 'workItemsGoalStopped'
   | 'workItemsGoalContinue' | 'workItemsGoalWorking' | 'workItemsGoalProgress' | 'workItemsGoalConfirmRequirements'
   | 'workItemsGoalDecide' | 'workItemsGoalReviewWork' | 'workItemsGoalViewResult' | 'workItemsGoalDelivered'
+  | 'workItemsAcceptReview' | 'workItemsAcceptDeliver' | 'workItemsAcceptLater' | 'workItemsAcceptDecline'
+  | 'workItemsAcceptAppChecks' | 'workItemsAcceptManualChecks' | 'workItemsAcceptMain'
+  | 'workItemsAcceptRedirected' | 'workItemsAcceptUpdate' | 'workItemsAcceptBlocked' | 'workItemsAcceptReason'
+  | 'workItemsAcceptReturn' | 'workItemsAcceptStopped' | 'workItemsAcceptSent' | 'workItemsAcceptLaterRecorded' | 'workItemsAcceptMenu'
   | 'workItemsGoalUndone' | 'workItemsGoalProblem' | 'workItemsGoalReviewReady' | 'workItemsGoalReadyToClose'
   | 'workItemsGoalFetched' | 'workItemsGoalDestinationMissing' | 'workItemsGoalChooseDestination' | 'workItemsGoalDestinationUnverified'
   | 'workItemsGoalNoAvailableDestination' | 'workItemsInboxIncomplete'
@@ -698,7 +702,8 @@ export interface WorkItemsInbox {
 export type WorkItemsRequestWords = Record<
   'confirm' | 'edit' | 'carry' | 'review' | 'target' | 'open' | 'edited' | 'automatic' | 'manual' |
   'save' | 'cancel' | 'title' | 'description' | 'type' | 'design' | 'volume' | 'envelope' | 'units' |
-  'axisX' | 'axisY' | 'axisZ' | 'recorded' | 'partial' | 'changed' | 'signIn' | 'busy' | 'unavailable' | 'refused', string>;
+  'axisX' | 'axisY' | 'axisZ' | 'recorded' | 'partial' | 'changed' | 'signIn' | 'busy' | 'unavailable' | 'refused' |
+  'workItemsAcceptMain' | 'workItemsAcceptRedirected', string>;
 
 export type RequestConstraint = { kind: 'manual' } | { kind: 'volume'; design: string; max_mm3: number } |
   { kind: 'envelope'; design: string; max_mm: [number, number, number] };
@@ -769,8 +774,8 @@ export interface WorkItemsGoalProgress {
     source?: { quote?: string } | null;
   }[];
   tasks: { item: string; title: string; integrated: boolean }[];
-  target?: { name: string } | null;
-  targetChoices?: { name: string }[];
+  target?: { name: string; tip?: string } | null;
+  targetChoices?: { name: string; main?: boolean }[];
   outcome?: { kind: 'closed' | 'delivered' | 'undone'; actor?: string | null; at?: string | null; destination?: string | null } | null;
 }
 
@@ -795,18 +800,30 @@ export interface WorkItemsGoalClosure extends Omit<WorkItemsGoalReceipt, 'refere
   check: WorkItemsGoalCheck; maxMm3: number; present: boolean; applicable: boolean;
 }
 type WorkItemsGoalRequest = { request: string; context: string; item: string; tip: string };
-export type WorkItemsGoalReply = WorkItemsGoalRequest & { operation: 'review' | 'confirm' | 'history' } & (
+export type WorkItemsAcceptanceReview = {
+  id: string; item: string; tip: string; title: string; designName?: string; mainDestination?: boolean;
+  destinationTip?: string; picture?: string; canAccept: boolean;
+  rows: { id: string; title: string; verdict: string; manual: boolean; measured?: number; units?: string; extents?: number[] }[];
+};
+export type WorkItemsGoalReply = WorkItemsGoalRequest & {
+  operation: 'review' | 'confirm' | 'history' | 'accept_review' | 'accept_deliver' | 'accept_later' | 'accept_decline';
+} & (
   | { status: 'pending' | 'stale' }
   | { status: 'failed'; error: WorkItemsError }
   | { status: 'ready'; review: WorkItemsGoalReview; stale?: boolean }
   | { status: 'history'; closures: WorkItemsGoalClosure[] }
+  | { status: 'acceptance_ready'; review: WorkItemsAcceptanceReview }
+  | { status: 'acceptance_result'; result: WorkItemsDeliveryResult; handed_back?: boolean }
   | { status: 'publication'; publication: { status: 'recorded'; receipt: WorkItemsGoalReceipt }
       | ({ status: 'uncertain' } & WorkItemsGoalUncertain)
       | { status: 'refused'; error: WorkItemsError; identity: boolean } | { status: 'stale' } }
 );
 type WorkItemsGoalAction = WorkItemsGoalRequest & { page: string } & (
-  | { type: 'ticket_work_items_goal_review' | 'ticket_work_items_goal_history' | 'ticket_work_items_goal_close' }
+  | { type: 'ticket_work_items_goal_review' | 'ticket_work_items_goal_history' | 'ticket_work_items_goal_close'
+      | 'ticket_work_items_goal_accept_review' }
   | { type: 'ticket_work_items_goal_confirm'; tree: string; review: string }
+  | { type: 'ticket_work_items_accept_deliver' | 'ticket_work_items_accept_later'; review: string; checked: string[] }
+  | { type: 'ticket_work_items_accept_decline'; review: string; reason: string }
 );
 
 export type WorkItemsDeliveryChange =
@@ -1190,6 +1207,7 @@ export interface TicketsState {
   workItemsGoalPage?: string | null;
   workItemsGoalBusy?: boolean;
   workItemsGoal?: WorkItemsGoalReply | null;
+  workItemsMainDeliveryTarget?: string | null;
   workItemsGoalUncertain?: WorkItemsGoalUncertain | null;
   /** The page generation for contribution plan/start/open. */
   workItemsContributionPage?: string | null;
@@ -1337,6 +1355,7 @@ const ANSWER_WAIT_MS = 10_000;
 
 /** Send a tickets view request with a number of its own; `then` hears once whether the host took it. */
 export function ask(action: TicketAction | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsNavigation | WorkItemsSetDestination | WorkItemsPanelRecord | WorkItemsOpenAssistant | WorkItemsDecisionAction
+  | WorkItemsGoalAction
   | Extract<WorkItemsPanelAction, { type: 'ticket_work_items_refresh' | 'ticket_work_items_close' }>, then?: (ok: boolean) => void) {
   // A reloaded WebView starts numbering again, but the native host retains
   // previous answers. Only answers beyond the pre-send host sequence count.

@@ -26,6 +26,8 @@ pub(super) struct DeliveryTarget {
     pub(super) reference: String,
     pub(super) tip: String,
     pub(super) open: bool,
+    #[serde(skip)]
+    pub(super) main: bool,
 }
 
 /// A contribution branch with the person it is named for and the latest author.

@@ -87,9 +87,9 @@ pub struct TaskProgress {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DeliveryTarget {
     pub name: String,
+    pub main: bool,
     #[serde(skip)]
     reference: String,
-    #[serde(skip)]
     tip: String,
 }
 
@@ -362,6 +362,8 @@ fn request_words() -> BTreeMap<&'static str, String> {
         ("carry", "ui.work_items_inbox_carry"),
         ("review", "ui.work_items_decision_review"),
         ("target", "ui.work_items_goal_choose_destination"),
+        ("workItemsAcceptMain", "ui.work_items_accept_main"),
+        ("workItemsAcceptRedirected", "ui.work_items_accept_redirected"),
         ("open", "ui.work_items_inbox_open"),
         ("edited", "ui.work_items_inbox_edited"),
         ("automatic", "ui.work_items_inbox_automatic"),
@@ -583,9 +585,11 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
         Err(error) => return Err(error.into()),
     };
     let mut limited = inventory_limited || destinations_limited;
+    let main = git.main_worktree_ref()?;
     let targets: Vec<_> = branches.into_iter()
         .filter(|(reference, _)| kinds::valid_delivery_target(reference))
         .map(|(reference, tip)| DeliveryTarget {
+            main: main.as_deref() == Some(reference.as_str()),
             name: reference.trim_start_matches("refs/heads/").into(), reference, tip,
         }).collect();
     let items: BTreeMap<_, _> = tasks.iter().map(|task| (task.id.as_str(), task)).collect();

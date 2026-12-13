@@ -303,6 +303,26 @@ fn evaluate_loaded(
 }
 
 impl GateReport {
+    pub(super) fn requires_manual_confirmation(verdict: &RequirementVerdict, check: Option<&Check>) -> bool {
+        matches!(verdict, RequirementVerdict::Uncovered(_))
+            && check.is_some_and(|check| check.result == CheckResult::Manual)
+    }
+
+    pub(super) fn manual_requirements(&self) -> BTreeSet<&str> {
+        self.requirements.iter().filter(|(_, verdict, check)| {
+            Self::requires_manual_confirmation(verdict, check.as_ref())
+        }).map(|(id, _, _)| id.as_str()).collect()
+    }
+
+    pub(super) fn ready_for_human_acceptance(&self) -> bool {
+        self.current && self.unintegrated_tickets.is_empty() && self.open_decisions.is_empty()
+            && self.unreadable_items.is_empty()
+            && self.requirements.iter().all(|(_, verdict, check)| {
+                matches!(verdict, RequirementVerdict::Pass | RequirementVerdict::Waived { .. } | RequirementVerdict::Pending)
+                    || Self::requires_manual_confirmation(verdict, check.as_ref())
+            })
+    }
+
     /// What the policy needs to allow or refuse closure and delivery.
     pub fn summary(&self) -> GateSummary {
         GateSummary {

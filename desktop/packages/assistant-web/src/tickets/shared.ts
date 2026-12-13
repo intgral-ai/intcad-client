@@ -6,6 +6,13 @@ import { GROUPS } from './icons';
 
 export type Words = TicketsState['strings'];
 
+export function destinationName(words: Pick<Words, 'workItemsAcceptMain' | 'workItemsAcceptRedirected'>,
+  main: boolean | undefined, design?: string, position?: number) {
+  if (main) return words.workItemsAcceptMain;
+  const label = words.workItemsAcceptRedirected;
+  return [design, position == null ? label : `${label} ${position}`].filter(Boolean).join(' · ');
+}
+
 /** A request stays unique across reloads, including in WebViews without a secure context. */
 export function workItemRequestId() {
   return Array.from(crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16).padStart(8, '0')).join('');

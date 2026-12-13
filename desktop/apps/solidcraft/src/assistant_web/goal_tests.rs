@@ -108,14 +108,99 @@ fn panel_decision_returns_to_goal_and_resumes_once() {
 
 #[test]
 fn panel_accept_delivery_reconciles_interruption() {
-    let mut fixture = Goal::new();
+    let mut fixture = acceptance_goal();
     let main = fixture.git.resolve("main").unwrap();
     let request = fixture.request("accept_review", "acceptance");
     let result = fixture.send(request);
     assert!(result.is_ok(), "panel_accept_delivery: the host opens a review for exact acceptance: {result:?}");
     fixture.settle();
-    assert_eq!(fixture.state()["workItemsGoal"]["status"], "acceptance_ready");
+    let shown = fixture.state();
+    let reply = &shown["workItemsGoal"];
+    assert_eq!(reply["status"], "acceptance_ready", "{reply}");
+    assert_eq!(shown["expanded"], true, "the exact acceptance review owns the main area");
     assert_eq!(fixture.git.resolve("main").unwrap(), main, "review alone must not publish");
+    let mut accept = fixture.request("accept_deliver", "deliver");
+    accept["type"] = json!("ticket_work_items_accept_deliver");
+    accept["review"] = reply["review"]["id"].clone();
+    accept["checked"] = json!([]);
+    ui::tickets::test_panic_next_publication_worker(&fixture.root);
+    let release = ui::tickets::test_stall_next_tickets_worker(&mut fixture.app);
+    fixture.send(accept.clone()).unwrap();
+    assert!(ui::tickets::goal_publishing(&fixture.app));
+    assert!(ui::tickets::test_save_blocked(&fixture.app, "file.save", &json!({})));
+    assert!(ui::tickets::test_save_blocked(&fixture.app, "file.save_as", &json!({"path": fixture.root.join("Copy.sc")})));
+    release.send(()).unwrap();
+    fixture.settle_publication();
+    let reply = fixture.state()["workItemsGoal"].clone();
+    assert_eq!(reply["result"]["status"], "uncertain", "{reply}");
+    assert_eq!(fixture.git.resolve("main").unwrap(), main, "a disconnected worker must not claim delivery");
+    accept["request"] = json!("retry-old-review");
+    assert!(fixture.send(accept).is_err(), "a disconnected approval cannot be replayed");
+}
+
+#[test]
+fn panel_accept_delivery_records_only_the_action_the_person_chose() {
+    for action in ["deliver", "later", "decline"] {
+        let mut fixture = acceptance_goal();
+        let main = fixture.git.resolve("main").unwrap();
+        let request = fixture.request("accept_review", "acceptance");
+        fixture.send(request).unwrap();
+        fixture.settle();
+        let reply = fixture.state()["workItemsGoal"].clone();
+        assert_eq!(reply["status"], "acceptance_ready", "{reply}");
+        let mut accept = fixture.request("accept_deliver", "respond");
+        accept["type"] = json!(format!("ticket_work_items_accept_{action}"));
+        accept["review"] = reply["review"]["id"].clone();
+        accept["checked"] = json!([]);
+        accept["reason"] = json!("Check the mounting faces again");
+        fixture.send(accept).unwrap();
+        fixture.settle_publication();
+        let reply = fixture.state()["workItemsGoal"].clone();
+        assert_eq!(reply["result"]["status"], "recorded", "{action}: {reply}");
+        let after = fixture.git.resolve("main").unwrap();
+        let tip = fixture.git.resolve(GOAL_REF).unwrap();
+        let events = intcad_project::work_items::WorkItems::open(&fixture.root).unwrap().events_at("goal", &tip).unwrap();
+        match action {
+            "deliver" => {
+                assert_ne!(main, after);
+                assert_eq!(tip, fixture.tip, "delivery is the only persisted completion");
+                let receipts = intcad_project::work_items::deliver::history(&fixture.root, "goal", "refs/heads/main", &after).unwrap().receipts;
+                assert_eq!(receipts.len(), 1);
+                assert_eq!(receipts[0].event.extra["acceptance"]["reviewer"], "alice");
+            }
+            "later" => {
+                assert_eq!(main, after);
+                assert!(events.iter().any(|event| event.kind == "goal_closure" && event.extra.contains_key("acceptance")));
+            }
+            _ => {
+                assert_eq!(main, after);
+                assert!(events.iter().any(|event| event.text.as_deref() == Some("Check the mounting faces again")));
+                assert_eq!(reply["handed_back"], false);
+            }
+        }
+        let mut close = fixture.request("close", "respond");
+        close["tip"] = reply["tip"].clone();
+        fixture.send(close).unwrap();
+        assert_eq!(fixture.state()["expanded"], false, "closing acceptance returns the main area");
+    }
+}
+
+fn acceptance_goal() -> Goal {
+    let mut fixture = Goal::bare();
+    let mut goal = Item::new("goal".into(), "goal", "Finish the box".into());
+    intcad_project::work_items::kinds::set_goal(&mut goal, &intcad_project::work_items::kinds::GoalSpec {
+        delivery_target: Some("refs/heads/main".into()), design_path: Some("Box.sc".into()),
+    });
+    let tree = fixture.git.tree_from(Some(&fixture.tip), &[(Item::path("goal"), Some(format::item_bytes(&goal).unwrap()))]).unwrap();
+    let actor = intcad_project::work_items::Actor::human("alice").unwrap();
+    let tip = fixture.git.commit_object(&tree, &[fixture.tip.clone()],
+        &format!("Work Items: prepare goal\n\n{}", actor.trailers())).unwrap();
+    fixture.git.text(&["update-ref", GOAL_REF, &tip, &fixture.tip]).unwrap();
+    fixture.tip = tip;
+    let context = fixture.state()["workItemsContext"].clone();
+    fixture.post(json!({"type":"ticket_work_items_refresh","context":context}));
+    fixture.settle_read();
+    fixture
 }
 
 #[test]
@@ -4365,6 +4450,7 @@ fn tickets_page_detail_lists_each_local_delivery_target_and_opens_the_exact_one(
         {"reference": "refs/heads/main", "tip": main, "open": true},
         {"reference": "refs/heads/release", "tip": release, "open": false},
     ]));
+    assert_eq!(state["workItemsMainDeliveryTarget"], "refs/heads/main");
     goal.post(json!({
         "type": "ticket_work_items_delivery_open",
         "context": state["workItemsContext"],

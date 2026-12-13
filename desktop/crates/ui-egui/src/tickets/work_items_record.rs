@@ -2112,6 +2112,8 @@ pub(super) fn owner_gated(kind: &str) -> bool {
         | "ticket_work_items_compare_prepare" | "ticket_work_items_compare_choose"
         | "ticket_work_items_third_open" | "ticket_work_items_third_import"
         | "ticket_work_items_goal_confirm" | "ticket_work_items_delivery_change_confirm"
+        | "ticket_work_items_goal_accept_review" | "ticket_work_items_accept_deliver"
+        | "ticket_work_items_accept_later" | "ticket_work_items_accept_decline"
         | "ticket_work_items_contribution_start" | "ticket_work_items_create" | "ticket_work_items_edit"
         | "ticket_work_items_comment" | "ticket_work_items_requirement_add"
         | "ticket_work_items_setup" | "ticket_work_items_identity")

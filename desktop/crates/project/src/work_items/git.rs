@@ -163,6 +163,7 @@ pub struct Git {
     index: Option<PathBuf>,
     exact_local_objects: bool,
     inbox_read: bool,
+    strict_refs: bool,
     history_budget: Option<Arc<Mutex<HistoryBudget>>>,
     facts: RepoFacts,
 }
@@ -479,6 +480,7 @@ impl Git {
             index: None,
             exact_local_objects: false,
             inbox_read: WINDOW_EVIDENCE.with(|budget| budget.borrow().is_some()),
+            strict_refs: false,
             history_budget: None,
             facts: RepoFacts::default(),
         })
@@ -508,6 +510,7 @@ impl Git {
             index: None,
             exact_local_objects: true,
             inbox_read: WINDOW_EVIDENCE.with(|budget| budget.borrow().is_some()),
+            strict_refs: false,
             history_budget: Some(budget),
             facts: RepoFacts::default(),
         })
@@ -757,6 +760,11 @@ impl Git {
 
     pub(super) fn is_inbox_read(&self) -> bool {
         self.inbox_read
+    }
+
+    pub(super) fn with_strict_refs(mut self) -> Self {
+        self.strict_refs = true;
+        self
     }
 
     pub(super) fn bounded_history(&self, final_probe: bool) -> Self {
@@ -1239,7 +1247,8 @@ impl Git {
         ];
         args.extend(patterns.iter().map(OsString::from));
         let output = self.output(&args)?;
-        if !output.status.success() || (self.inbox_read && !output.stderr.is_empty()) {
+        let strict = self.inbox_read || self.strict_refs;
+        if !output.status.success() || (strict && !output.stderr.is_empty()) {
             return Err(git_failed("for-each-ref", &output));
         }
         let mut refs = Vec::new();
@@ -1247,13 +1256,19 @@ impl Git {
             if line.is_empty() {
                 continue;
             }
-            if self.inbox_read && (std::str::from_utf8(line).is_err() || !line.contains(&0)) {
-                return Err(GitError::Repository("could not read the complete local ref list".into()));
+            let malformed = || GitError::Repository("could not read the complete local ref list".into());
+            if strict && (std::str::from_utf8(line).is_err() || !line.contains(&0)) {
+                return Err(malformed());
             }
             let line = String::from_utf8_lossy(line);
             let Some((name, object)) = line.split_once('\0') else {
                 continue;
             };
+            if strict && (!name.starts_with("refs/") || !matches!(object.len(), 40 | 64)
+                || !object.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            {
+                return Err(malformed());
+            }
             if name.is_empty() {
                 continue;
             }
@@ -1844,6 +1859,10 @@ impl Git {
     /// `git worktree list --porcelain` writes one `worktree <path>` line per entry, then a
     /// `branch <ref>` line for an attached checkout and nothing for a detached one. The parser
     /// keeps the raw path; callers compare it with their own path.
+    pub fn main_worktree_ref(&self) -> Result<Option<String>, GitError> {
+        Ok(self.worktrees()?.into_iter().next().and_then(|worktree| worktree.branch))
+    }
+
     pub(super) fn worktrees(&self) -> Result<Vec<WorktreeEntry>, GitError> {
         // `-z` first arrived in Git 2.36. Older Git is asked without it, and its C-quoted
         // paths are decoded here.

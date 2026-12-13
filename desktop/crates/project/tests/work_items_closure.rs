@@ -332,18 +332,28 @@ fn build_passing(
 #[test]
 fn panel_accept_delivery_binds_checks_to_review() {
     let project = Project::new("panel-accept");
-    let (_, candidate) = build_passing(&project, "refs/heads/main", false);
+    let measured = project.task(VOLUME, &project.base, &confirmed(VOLUME, volume(24_000.0)), human());
+    let manual = "surface-finish";
+    let manual_tip = project.task(manual, &measured, &confirmed(manual, kinds::Constraint::Manual), human());
+    project.task(GOAL, &manual_tip, &goal(&[VOLUME, manual], Some("refs/heads/main")), human());
+    let candidate = project.freeze(GOAL, "refs/heads/main");
     let actor = Actor::human("alice").unwrap();
-    // Exercise the existing goal writer until the explicit acceptance entry exists.
-    let accepted = deliver_goal(&project.root, &actor, GOAL, &candidate.review, &project.base).unwrap();
+    let accept = |checked: &[String]| intcad_project::work_items::deliver::accept_and_deliver_goal(
+        &project.root, &actor, GOAL, &candidate.review, &project.base, checked,
+    );
+    for checked in [vec![], vec![manual.into(), manual.into()], vec![manual.into(), VOLUME.into()]] {
+        assert!(accept(&checked).is_err(), "only the exact manual check set can be accepted: {checked:?}");
+        assert_eq!(project.git.resolve("main").unwrap(), project.base);
+    }
+    let accepted = accept(&[manual.into()]).unwrap();
     let receipt = project.receipt(&accepted);
     assert_eq!(receipt.extra.get("acceptance").and_then(|value| value["review"].as_str()), Some(candidate.review.as_str()),
         "panel_accept_delivery: the delivery receipt names the exact human review");
     assert_eq!(receipt.extra["acceptance"]["candidate_tree"], candidate.tree);
     assert_eq!(receipt.extra["acceptance"]["reviewer"], actor.label());
-    assert_eq!(receipt.extra["acceptance"]["checked"], json!([]));
+    assert_eq!(receipt.extra["acceptance"]["checked"], json!([manual]));
     assert!(receipt.extra["acceptance"]["verdicts"].as_array().unwrap().iter()
-        .any(|row| row["id"] == VOLUME && row["verdict"] == "pass"));
+        .any(|row| row["id"] == VOLUME && row["verdict"] == "pass" && row["check"]["measured"].is_number()));
     assert_eq!(project.git.tree_from(Some(&accepted.commit), &[(accepted.receipt, None)]).unwrap(), candidate.tree);
 }
 
@@ -355,6 +365,58 @@ fn panel_accept_delivery_refuses_a_warning_in_the_locked_task_ref_scan() {
     let result = deliver_goal(&project.root, &Actor::human("alice").unwrap(), GOAL, &candidate.review, &project.base);
     assert!(result.is_err(), "panel_accept_delivery: an incomplete task ref list cannot authorize delivery");
     assert_eq!(project.git.resolve("main").unwrap(), project.base);
+}
+
+#[test]
+fn panel_accept_delivery_refuses_a_moved_source_or_destination_and_a_dirty_checkout() {
+    use intcad_project::work_items::deliver::accept_and_deliver_goal;
+    for movement in ["goal", "destination", "dirty"] {
+        let project = Project::new(movement);
+        let (_, candidate) = build_passing(&project, "refs/heads/main", false);
+        let actor = Actor::human("alice").unwrap();
+        match movement {
+            "goal" => {
+                let bytes = format::event_bytes(&Event::new("comment", actor.label(), Some("A new observation".into()))).unwrap();
+                project.advance(GOAL, &[(Item::event_path(GOAL, "new-observation"), Some(bytes))], "Move the goal", human());
+            }
+            "destination" => {
+                project.git.text(&["commit", "--allow-empty", "-m", "Move the destination"]).unwrap();
+            }
+            _ => std::fs::write(project.root.join("Bracket.sc"), b"unrecorded design").unwrap(),
+        }
+        let before = project.git.resolve("main").unwrap();
+        assert!(accept_and_deliver_goal(&project.root, &actor, GOAL, &candidate.review, &project.base, &[]).is_err(),
+            "acceptance must refuse a {movement} change");
+        assert_eq!(project.git.resolve("main").unwrap(), before);
+    }
+}
+
+#[test]
+fn panel_accept_delivery_refuses_automatic_misses_unsupported_checks_and_open_decisions() {
+    use intcad_project::work_items::deliver::accept_and_deliver_goal;
+    for blocker in ["miss", "unsupported", "decision"] {
+        let project = Project::new(blocker);
+        let constraint = match blocker {
+            "miss" => volume(1.0),
+            "unsupported" => kinds::Constraint::VolumeLimit { path: "Missing.sc".into(), max_mm3: 24_000.0 },
+            _ => volume(24_000.0),
+        };
+        let requirement = project.task(VOLUME, &project.base, &confirmed(VOLUME, constraint), human());
+        let goal_tip = project.task(GOAL, &requirement, &goal(&[VOLUME], Some("refs/heads/main")), human());
+        let candidate = project.freeze(GOAL, "refs/heads/main");
+        if blocker == "decision" {
+            project.store.open_decision(&agent_actor(), "Choose the finish", "", &[GOAL.into()], vec![
+                kinds::Alternative { id: "current".into(), title: "Current finish".into(), note: String::new(),
+                    candidate: Some(candidate.commit.clone()), review: Some(candidate.review.clone()) },
+            ]).unwrap();
+        }
+        let actor = Actor::human("alice").unwrap();
+        let result = accept_and_deliver_goal(&project.root, &actor, GOAL, &candidate.review, &project.base, &[]);
+        assert!(matches!(result, Err(intcad_project::work_items::DeliveryError::GateBlocked(..))), "{blocker}: {result:?}");
+        assert!(accept_and_deliver_goal(&project.root, &actor, GOAL, &candidate.review, &project.base, &[VOLUME.into()]).is_err());
+        assert_eq!(project.git.resolve("main").unwrap(), project.base);
+        assert_eq!(project.git.resolve(&WorkItems::task_ref_for(GOAL)).unwrap(), goal_tip);
+    }
 }
 
 fn verdict<'a>(closure: &'a Event, id: &str) -> &'a Value {
