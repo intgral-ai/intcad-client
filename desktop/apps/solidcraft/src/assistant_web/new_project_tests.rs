@@ -151,6 +151,31 @@ fn no_recover(output: &egui::FullOutput) {
     );
 }
 
+/// The catalog words a check expects in `language`. `Locale::text` falls back to English, so a
+/// Chinese check that compares against the same lookup would pass on English text. In Chinese,
+/// every lookup here first proves the id has Chinese text of its own.
+struct Words<'a>(&'a str);
+
+impl Words<'_> {
+    fn translated(&self, id: &str, text: &str, english: &str) {
+        if self.0 == "zh" {
+            assert_ne!(text, english, "zh: `{id}` has no Chinese text; the window would show English");
+        }
+    }
+
+    fn text(&self, id: &'static str) -> &'static str {
+        let text = ui::i18n::Locale::for_language(self.0).text(id);
+        self.translated(id, text, ui::i18n::Locale::for_language("en").text(id));
+        text
+    }
+
+    fn format(&self, id: &'static str, args: &[(&str, &str)]) -> String {
+        let text = ui::i18n::Locale::for_language(self.0).format(id, args);
+        self.translated(id, &text, &ui::i18n::Locale::for_language("en").format(id, args));
+        text
+    }
+}
+
 /// The label or value of the widget that currently owns the keyboard focus.
 fn focused_text(output: &egui::FullOutput) -> Option<String> {
     let tree = output.platform_output.accesskit_update.as_ref()?;
@@ -746,6 +771,185 @@ fn new_project_dialog_create_action_dispatches_without_engine_commands() {
     assert!(design.is_file(), "the window's Create action saved the open design");
     assert_eq!(host.app.session.path.as_deref(), Some(design.to_string_lossy().as_ref()));
     assert!(host.app.new_project_baseline.is_some(), "the baseline step follows Create");
+}
+
+/// Click a handle in the whole desktop content, as the person does.
+fn click_window(host: &mut Host, handle: &str) -> egui::FullOutput {
+    host.frame(vec![]);
+    host.frame(vec![]);
+    let at = ui::scenario::handle_at(handle).unwrap_or_else(|| panic!("{handle} is laid out"));
+    for event in [
+        egui::Event::PointerMoved(at),
+        egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() },
+        egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() },
+    ] {
+        host.frame(vec![event]);
+    }
+    host.frame(vec![])
+}
+
+/// The New Project window explains a refusal by type, keeps the typed name and folder, and keeps
+/// the project layer's own text behind the shared Technical details control.
+#[test]
+fn new_project_window_refusals_explain_by_type_and_fold_raw_details() {
+    for language in ["en", "zh"] {
+        let words = Words(language);
+        let mut host = Host::new();
+        host.app.preferences.language = language.into();
+
+        let mut check = |host: &mut Host, name: &str, folder: &str, beside: Option<&Path>, expected: String| {
+            if let Some(design) = beside {
+                ui::new_project::open_beside(&mut host.app, &design.to_string_lossy());
+            } else {
+                ui::new_project::open(&mut host.app);
+                let dialog = host.app.new_project.as_mut().unwrap();
+                dialog.name = name.into();
+                dialog.folder = folder.into();
+            }
+            let output = click_window(host, "dialog:ok");
+            let dialog = host.app.new_project.as_ref().expect("a refusal keeps the window open");
+            let raw = dialog.error.clone().expect("the project layer's refusal is kept");
+            assert_eq!(dialog.name, name, "{language}: the typed name is kept");
+            assert_eq!(dialog.folder, folder, "{language}: the chosen folder is kept");
+            assert!(says(&output, &expected), "{language}: the refusal is explained by type: {:?}", accessible_texts(&output));
+            assert!(!says(&output, &raw), "{language}: the project layer's text stays folded: {:?}", accessible_texts(&output));
+            assert_eq!(ui::scenario::rect_of("dialog:report:error").map(|_| 1).unwrap_or(0), 1, "{language}: one explanation");
+            assert!(ui::scenario::rect_of("dialog:details_text:new_project").is_none(), "{language}: details start collapsed");
+            let details = click_window(host, "dialog:details:new_project");
+            assert!(says(&details, &raw), "{language}: opening details shows the raw text");
+            let copy = click_window(host, "dialog:copy:new_project");
+            assert_eq!(copied_text(&copy).as_deref(), Some(raw.as_str()), "{language}: Copy keeps the exact raw text");
+            assert!(!raw.chars().any(|c| c.is_control()), "{language}");
+            host.app.new_project = None;
+        };
+
+        // Inside another IntCAD project.
+        let outer = host.project("RefusalOuter");
+        let outer_folder = outer.to_string_lossy().into_owned();
+        check(&mut host, "Inner", &outer_folder, None,
+            words.format("ui.work_items_new_project_inside_project", &[("project", &outer_folder)]));
+
+        // Inside another folder that keeps version history.
+        let repo = host.root.join("versioned");
+        std::fs::create_dir_all(&repo).unwrap();
+        assert!(git(&repo, &["init", "-q", "-b", "main"]).status.success());
+        let toplevel = git_text(&repo, &["rev-parse", "--show-toplevel"]);
+        check(&mut host, "Inner", &repo.to_string_lossy(), None,
+            words.format("ui.work_items_new_project_inside_version_history", &[("folder", &toplevel)]));
+
+        // A folder of that name already exists.
+        let parent = host.root.join("exists-parent");
+        std::fs::create_dir_all(parent.join("Taken")).unwrap();
+        check(&mut host, "Taken", &parent.to_string_lossy(), None,
+            words.text("ui.work_items_new_project_folder_exists").to_owned());
+
+        // A name this build cannot use.
+        check(&mut host, "Bad/Name", &parent.to_string_lossy(), None,
+            words.text("ui.work_items_new_project_name_separator").to_owned());
+
+        // Beside a design that is already in a project.
+        let project = host.project("RefusalBeside");
+        let design = project.join("RefusalBeside.sc");
+        let canonical = std::fs::canonicalize(&project).unwrap().to_string_lossy().into_owned();
+        check(&mut host, "RefusalBeside", &project.to_string_lossy(), Some(&design),
+            words.format("ui.work_items_new_project_inside_project_beside", &[("project", &canonical)]));
+
+        // Beside a design in a subfolder of a larger versioned folder.
+        let sub = repo.join("designs");
+        std::fs::create_dir_all(&sub).unwrap();
+        let sub_design = sub.join("Beside.sc");
+        std::fs::write(&sub_design, b"design").unwrap();
+        check(&mut host, "Beside", &sub.to_string_lossy(), Some(&sub_design),
+            words.format("ui.work_items_new_project_inside_version_history_beside", &[("folder", &toplevel)]));
+
+        // Beside a design whose folder already holds unfinished project files.
+        let unfinished = host.root.join("unfinished");
+        std::fs::create_dir_all(unfinished.join(".intcad")).unwrap();
+        let unfinished_design = unfinished.join("Unfinished.sc");
+        std::fs::write(&unfinished_design, b"design").unwrap();
+        check(&mut host, "Unfinished", &unfinished.to_string_lossy(), Some(&unfinished_design),
+            words.text("ui.work_items_new_project_folder_exists_beside").to_owned());
+
+        // Anything else: a folder whose version history cannot be inspected.
+        let broken = host.root.join("broken-history");
+        std::fs::create_dir_all(&broken).unwrap();
+        std::fs::write(broken.join(".git"), b"not a git directory\n").unwrap();
+        check(&mut host, "Broken", &broken.to_string_lossy(), None,
+            words.text("ui.work_items_new_project_failed").to_owned());
+    }
+}
+
+/// A project with enough baseline files that its preview scrolls at 1024×720.
+fn tall_project(host: &mut Host, name: &str) -> PathBuf {
+    let root = host.project(name);
+    let manifest = intcad_project::project::Project::open(&root).unwrap();
+    let mut designs = manifest.manifest().designs.clone();
+    for index in 0..30 {
+        let file = format!("extra-{index:02}.sc");
+        std::fs::write(root.join(&file), b"# extra design\n").unwrap();
+        designs.push(file);
+    }
+    let text = std::fs::read_to_string(root.join(".intcad/project.toml")).unwrap();
+    let replacement = format!("designs = [{}]\n", designs.iter().map(|design| format!("\"{design}\"")).collect::<Vec<_>>().join(", "));
+    let text = text.split('\n').map(|line| if line.starts_with("designs = [") { replacement.trim_end().to_owned() } else { line.to_owned() }).collect::<Vec<_>>().join("\n");
+    std::fs::write(root.join(".intcad/project.toml"), text).unwrap();
+    root
+}
+
+fn scroll_body(host: &mut Host, language: &str, size: egui::Vec2) {
+    let window = ui::scenario::rect_of("dialog:window").expect("the window is laid out");
+    let at = window.center();
+    host.dialog_frame(language, size, vec![egui::Event::PointerMoved(at)]);
+    for _ in 0..6 {
+        host.dialog_frame(language, size, vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -240.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Default::default(),
+        }]);
+    }
+    settle_dialog(host, language, size);
+}
+
+/// After a successful baseline the ready result and where it lives come first, even when the
+/// preview body above was scrolled at 1024×720.
+#[test]
+fn an_applied_baseline_shows_its_result_first_at_1024x720() {
+    for language in ["en", "zh"] {
+        let words = Words(language);
+        let mut host = Host::new();
+        host.app.preferences.language = language.into();
+        let root = tall_project(&mut host, "AppliedFirst");
+        let mut baseline = ui::new_project_baseline::Baseline::new(&root);
+        enter_identity(&mut baseline);
+        assert!(baseline.ready());
+        host.app.new_project_baseline = Some(baseline);
+        let size = egui::vec2(1024.0, 720.0);
+        settle_dialog(&mut host, language, size);
+        let before = ui::scenario::rect_of(&format!("dialog:row:{}", words.text("ui.work_items_baseline_history"))).expect("the preview row is laid out");
+        scroll_body(&mut host, language, size);
+        let after = ui::scenario::rect_of(&format!("dialog:row:{}", words.text("ui.work_items_baseline_history"))).expect("the preview row is laid out");
+        assert_ne!(before, after, "{language}: the preview body scrolled");
+
+        click_dialog(&mut host, language, size, "dialog:ok");
+        let output = settle_dialog(&mut host, language, size);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        let ready = ui::scenario::rect_of("dialog:report:baseline_applied").expect("the result is shown first");
+        assert!(screen.contains_rect(ready), "{language}: the ready result is visible at 1024x720: {ready:?}");
+        assert!(says(&output, words.text("ui.work_items_baseline_applied")));
+        for (id, value) in [
+            ("ui.work_items_baseline_folder", root.display().to_string()),
+            ("ui.work_items_baseline_result_line", "main".to_owned()),
+            ("ui.work_items_baseline_result_saved", words.text("ui.work_items_baseline_result_saved").to_owned()),
+        ] {
+            let label = words.text(id);
+            let row = ui::scenario::rect_of(&format!("dialog:row:{label}"))
+                .unwrap_or_else(|| panic!("{language}: {label:?} has a row"));
+            assert!(screen.contains_rect(row), "{language}: {label:?} is visible at 1024x720: {row:?}");
+            assert!(says(&output, &value), "{language}: {label:?} shows {value:?}: {:?}", accessible_texts(&output));
+        }
+        assert_close_step(&mut host, language, size);
+    }
 }
 
 #[test]
