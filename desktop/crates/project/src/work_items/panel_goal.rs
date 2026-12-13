@@ -1216,7 +1216,6 @@ mod tests {
         assert!(result.is_ok(), "at 200 ms per spawn: {:?}", result.err());
         assert!(commands * 200 < 60_000, "the review exceeded its 60 s budget: {commands} commands");
         assert!(commands <= 250, "the review's spawn count grew beyond 250: {commands}");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1266,7 +1265,6 @@ mod tests {
         assert_eq!(error.situation(), crate::work_items::Situation::Slow);
         assert_eq!(error.details(), "reading the project history took too long; try again");
         super::super::git::set_test_spawn_cost(Duration::ZERO);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1334,7 +1332,6 @@ mod tests {
             "Record now did not record the saved design: {recorded:?}"
         );
         write_admission(&git, goal).expect("the same write is admitted after Record now");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1356,7 +1353,6 @@ mod tests {
         assert_eq!(summary, "The project folder has changes IntCAD did not make or cannot record from here.");
         assert_eq!(next, "Finish or put back those changes in the folder, then try again.");
         assert!(page.details().contains("notes.txt"), "{page:?}");
-        std::fs::remove_dir_all(root).unwrap();
 
         // A conflicted merge is an unfinished state from outside IntCAD, not a saved change.
         let root = super::super::test_support::scratch_repo();
@@ -1381,7 +1377,6 @@ mod tests {
         assert_eq!(summary, "The project folder is in an unfinished state from outside IntCAD.");
         assert_eq!(next, "Ask whoever manages the folder to finish or undo that operation, then try again.");
         assert!(page.details().contains("UU Bracket.sc"), "{page:?}");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
