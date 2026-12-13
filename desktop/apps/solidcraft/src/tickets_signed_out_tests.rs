@@ -46,7 +46,10 @@ fn page(h: &mut Harness) -> Value {
     serde_json::from_str(&ui::tickets::page_state(&mut h.app)).unwrap()
 }
 
-fn receive(h: &mut Harness, message: Value) -> Result<(), String> {
+fn receive(h: &mut Harness, mut message: Value) -> Result<(), String> {
+    if message.get("activation").is_none() {
+        message["activation"] = page(h)["ticketActivation"].clone();
+    }
     ui::tickets::receive(&mut h.app, &h.ctx, &message.to_string())
 }
 
