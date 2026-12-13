@@ -57,6 +57,20 @@ fn assert_closed(error: &PageError, label: &str) {
     }
 }
 
+fn assert_git_details(notice: &PageError, source: &GitError, label: &str) {
+    match source {
+        GitError::TooOld { found, required } => {
+            assert_words_closed(notice, label);
+            assert_eq!(notice.details(), format!("Work Items needs Git {required} or later; this computer has Git {found}"));
+        }
+        GitError::VersionUnknown(probe) => {
+            assert_closed(notice, label);
+            assert_eq!(notice.details(), probe);
+        }
+        _ => assert_closed(notice, label),
+    }
+}
+
 /// A case that has no original text (a typed read limit or an empty snapshot refusal).
 fn assert_closed_empty(error: &PageError, label: &str) {
     assert_words_closed(error, label);
@@ -366,18 +380,7 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
         GitError::Repository(text.clone()), GitError::OutsideRepository(text.clone()),
     ];
     for error in &git_all {
-        let notice = PageError::of_git(error);
-        match error {
-            GitError::TooOld { .. } => {
-                assert_words_closed(&notice, "git-version-floor");
-                assert_eq!(notice.details(), "Work Items needs Git 2.26.0 or later; this computer has Git 2.25.9");
-            }
-            GitError::VersionUnknown(probe) => {
-                assert_closed(&notice, "git-version-probe");
-                assert_eq!(notice.details(), probe);
-            }
-            _ => assert_closed(&notice, "git"),
-        }
+        assert_git_details(&PageError::of_git(error), error, "git");
     }
     assert_closed_empty(&PageError::of_git(&GitError::ReadLimited), "git-read-limited");
     fn git_exhaustive(error: &GitError) {
@@ -436,8 +439,16 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
         StoreError::Missing(text.clone()), StoreError::Conflict { ref_name: text.clone(), expected: text.clone(), found: text.clone() },
         StoreError::Action(ActionError::Io(text.clone())), StoreError::Lock(LockError::Io { path: text.clone().into(), message: text.clone() }),
         StoreError::Io(text.clone()), StoreError::GitMissing(text.clone()), StoreError::Git(GitError::TooOld { found, required }),
+        StoreError::Git(GitError::VersionUnknown(text.clone())),
     ];
-    for error in &store_all { assert_closed(&PageError::of_store(error), "store"); }
+    for error in &store_all {
+        let notice = PageError::of_store(error);
+        if let StoreError::Git(source) = error {
+            assert_git_details(&notice, source, "store Git error");
+        } else {
+            assert_closed(&notice, "store");
+        }
+    }
     fn store_exhaustive(error: &StoreError) {
         match error {
             StoreError::NotAProject(_) | StoreError::Git(_) | StoreError::Format(_) | StoreError::Ambiguous { .. }
@@ -454,7 +465,7 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
         PageError::of_store(&store),
         PageError::of_store_read(&store),
     ] {
-        assert_closed(&error, "old Git");
+        assert_git_details(&error, &git, "old Git");
         assert_eq!(error.situation(), Situation::GitTooOld);
         assert_eq!(error.action(), Action::None);
         assert_eq!(error.localized(false), (
@@ -465,7 +476,6 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
             "已安装的 Git 版本过旧。".into(),
             "请安装较新版本的 Git，然后重启 IntCAD。".into(),
         ));
-        assert!(error.details().contains("2.25.9") && error.details().contains("2.26.0"));
     }
 
     let action_text = vec![
