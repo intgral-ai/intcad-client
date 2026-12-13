@@ -834,6 +834,9 @@ fn new_project_window_refusals_explain_by_type_and_fold_raw_details() {
         let outer_folder = outer.to_string_lossy().into_owned();
         check(&mut host, "Inner", &outer_folder, None,
             words.format("ui.work_items_new_project_inside_project", &[("folder", &outer_folder)]));
+        // The project's own root as the chosen folder: the new project folder "would be" inside it.
+        check(&mut host, "AtRoot", &outer_folder, None,
+            words.format("ui.work_items_new_project_inside_project", &[("folder", &outer_folder)]));
 
         // Inside another folder that keeps version history.
         let repo = host.root.join("versioned");
@@ -841,6 +844,9 @@ fn new_project_window_refusals_explain_by_type_and_fold_raw_details() {
         assert!(git(&repo, &["init", "-q", "-b", "main"]).status.success());
         let toplevel = git_text(&repo, &["rev-parse", "--show-toplevel"]);
         check(&mut host, "Inner", &repo.to_string_lossy(), None,
+            words.format("ui.work_items_new_project_inside_version_history", &[("folder", &toplevel)]));
+        // The version-history folder's own root as the chosen folder, likewise.
+        check(&mut host, "AtRoot", &repo.to_string_lossy(), None,
             words.format("ui.work_items_new_project_inside_version_history", &[("folder", &toplevel)]));
 
         // A folder of that name already exists.
@@ -896,7 +902,6 @@ fn setup_words_have_their_own_chinese_text() {
         "ui.work_items_new_project_inside_version_history_beside",
         "ui.work_items_new_project_folder_exists",
         "ui.work_items_new_project_folder_exists_beside",
-        "ui.work_items_new_project_name_empty",
         "ui.work_items_new_project_name_too_long",
         "ui.work_items_new_project_name_separator",
         "ui.work_items_new_project_name_unusable",
@@ -913,6 +918,7 @@ fn setup_words_have_their_own_chinese_text() {
         "ui.work_items_baseline_git_upgrade_cause",
         "ui.work_items_baseline_git_install_system",
         "ui.work_items_baseline_git_install_windows",
+        "ui.work_items_baseline_install_link",
         "ui.work_items_baseline_git_write_refused",
         "ui.work_items_baseline_git_write_unverified",
         "ui.work_items_baseline_git_install_reopen_outcome",
@@ -987,7 +993,7 @@ fn an_applied_baseline_shows_its_result_first_at_1024x720() {
         for (id, value) in [
             ("ui.work_items_baseline_folder", root.display().to_string()),
             ("ui.work_items_baseline_result_line", "main".to_owned()),
-            ("ui.work_items_baseline_result_saved", words.text("ui.work_items_baseline_result_saved").to_owned()),
+            ("ui.work_items_baseline_result_saved", words.text("ui.work_items_baseline_result_first").to_owned()),
         ] {
             let label = words.text(id);
             let row = ui::scenario::rect_of(&format!("dialog:row:{label}"))
@@ -995,6 +1001,37 @@ fn an_applied_baseline_shows_its_result_first_at_1024x720() {
             assert!(screen.contains_rect(row), "{language}: {label:?} is visible at 1024x720: {row:?}");
             assert!(says(&output, &value), "{language}: {label:?} shows {value:?}: {:?}", accessible_texts(&output));
         }
+        assert_close_step(&mut host, language, size);
+    }
+}
+
+/// A baseline on top of existing history saves the project files as a new version: the saved
+/// point says so, and its value (not only its label) is asserted.
+#[test]
+fn an_applied_project_files_baseline_shows_its_saved_point() {
+    for language in ["en", "zh"] {
+        let words = Words(language);
+        let mut host = Host::new();
+        host.app.preferences.language = language.into();
+        let repo = host.root.join("applied-project-files");
+        init_repository(&repo);
+        let design = repo.join("Part.sc");
+        host.app.run("solid.box", json!({"length": 10, "width": 10, "height": 10})).unwrap();
+        host.app.run("file.save_as", json!({"path": design.to_string_lossy()})).unwrap();
+        let root = PathBuf::from(ui::new_project::attach_project(&mut host.app, &design.to_string_lossy()).unwrap());
+        let mut baseline = ui::new_project_baseline::Baseline::new(&root);
+        assert!(baseline.plan.as_ref().unwrap().project_files_commit());
+        enter_identity(&mut baseline);
+        host.app.new_project_baseline = Some(baseline);
+        let size = egui::vec2(1024.0, 720.0);
+        settle_dialog(&mut host, language, size);
+        click_dialog(&mut host, language, size, "dialog:ok");
+        let output = settle_dialog(&mut host, language, size);
+        let label = words.text("ui.work_items_baseline_result_saved");
+        let row = ui::scenario::rect_of(&format!("dialog:row:{label}")).expect("the saved-point row is laid out");
+        assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(row));
+        assert!(says(&output, words.text("ui.work_items_baseline_result_project_saved")),
+            "{language}: the saved point states the project files are saved: {:?}", accessible_texts(&output));
         assert_close_step(&mut host, language, size);
     }
 }
