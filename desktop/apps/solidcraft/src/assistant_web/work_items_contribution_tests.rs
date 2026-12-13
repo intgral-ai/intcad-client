@@ -442,6 +442,42 @@ fn contribution_identity_refusal_is_structured() {
 }
 
 #[test]
+fn revoked_writer_refuses_parked_contribution_start() {
+    use crate::assistant_ticket_writes_tests::project_evidence;
+    let mut host = Contribution::new(true);
+    let (context, page, tip) = host.plan("Alice", "plan-before-sign-out");
+    let directory = PathBuf::from(host.state()["workItemsContributionPlan"]["plan"]["directory"].as_str().unwrap());
+    host.worktrees.push(directory.clone());
+    let before = project_evidence(&host.root);
+    let gate = ui::tickets::test_stall_next_contribution_start(&mut host.app);
+    host.post(json!({
+        "type": "ticket_work_items_contribution_start", "page": page, "context": context,
+        "item": host.item, "label": "Alice", "directory": directory, "tip": tip, "request": "start-before-sign-out",
+    }));
+    assert_eq!(host.state()["workItemsContribution"]["status"], "pending");
+    host.app.account = ui::account::State::default();
+    ui::tickets::test_account_changed(&mut host.app);
+    gate.send(()).unwrap();
+    host.settle();
+    assert!(project_evidence(&host.root) == before, "a revoked contribution changed the project");
+    assert!(!directory.exists(), "a revoked contribution created a copy");
+    let state = host.state();
+    assert_eq!(state["workItemsContribution"]["error"]["refusal"], "sign_in");
+    assert_eq!(state["workItemsOwned"], false);
+
+    host.app.account = ui::account::State::with_port(Box::new(Account { signed_in: true }));
+    ui::tickets::test_account_changed(&mut host.app);
+    host.settle_read();
+    let (context, page, tip) = host.plan("Alice", "plan-after-sign-in");
+    host.post(json!({
+        "type": "ticket_work_items_contribution_start", "page": page, "context": context,
+        "item": host.item, "label": "Alice", "directory": directory, "tip": tip, "request": "start-after-sign-in",
+    }));
+    host.settle();
+    assert_eq!(host.state()["workItemsContribution"]["status"], "started");
+}
+
+#[test]
 fn contribution_start_result_survives_hiding_the_page() {
     let mut host = Contribution::new(true);
     let (context, page, tip) = host.plan("Alice", "plan-hide");

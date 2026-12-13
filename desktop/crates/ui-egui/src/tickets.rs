@@ -1072,6 +1072,13 @@ pub fn test_stall_next_tickets_worker(app: &mut SolveApp) -> std::sync::mpsc::Se
     goal::test_gate(&mut app.tickets.work_items_goal)
 }
 
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_stall_next_contribution_start(app: &mut SolveApp) -> std::sync::mpsc::Sender<()> {
+    let (release, gate) = std::sync::mpsc::channel();
+    assert!(app.tickets.work_items_contribution.test_start_gate.replace(gate).is_none());
+    release
+}
+
 /// Whether a detached contribution plan or start is ready for the native owner.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn contribution_completion_ready(app: &SolveApp) -> bool {

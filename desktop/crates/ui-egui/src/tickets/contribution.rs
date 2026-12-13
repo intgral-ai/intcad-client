@@ -27,6 +27,8 @@ const MAX_REQUESTS_PER_GENERATION: usize = 512;
 
 #[derive(Default)]
 pub(super) struct State {
+    #[cfg(feature = "test-support")]
+    pub(super) test_start_gate: Option<mpsc::Receiver<()>>,
     epoch: u64,
     ready: bool,
     visible: bool,
@@ -461,7 +463,11 @@ pub(super) fn receive(
             let checkout = super::work_items_record::readable_checkout(app).cloned()
                 .ok_or("the project checkout could not be verified")?;
             let write = (checkout.clone(), super::work_items_record::account_epoch(app));
+            #[cfg(feature = "test-support")]
+            let gate = app.tickets.work_items_contribution.test_start_gate.take();
             spawn(&mut app.tickets, request, ctx, move || {
+                #[cfg(feature = "test-support")]
+                if let Some(gate) = gate { let _ = gate.recv(); }
                 Completion::Start(job.run_verified(|path| checkout.verifies_opened(path)))
             }, Some(write));
             Ok(())

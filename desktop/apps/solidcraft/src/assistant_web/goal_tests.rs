@@ -5253,6 +5253,63 @@ fn a_goal_spawn_failure_leaves_no_uncertain_hold() {
 }
 
 #[test]
+fn revoked_writer_refuses_parked_goal_publication() {
+    let mut goal = Goal::new();
+    let gate = goal.start_publication();
+    assert_revoked_publication(&mut goal, gate, false);
+    goal.prepare_confirmation_with_ids("review-again", "confirm-again");
+    goal.settle();
+    assert_ne!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip);
+}
+
+#[test]
+fn revoked_writer_refuses_parked_delivery_undo() {
+    check_revoked_delivery_publication(false);
+}
+
+#[test]
+fn revoked_writer_refuses_parked_file_restore() {
+    check_revoked_delivery_publication(true);
+}
+
+fn check_revoked_delivery_publication(restore: bool) {
+    let mut goal = Goal::new();
+    let (delivery, _, _, _) = deliver_checked_out_change(&mut goal);
+    settle_delivery_reload(&mut goal);
+    let preview = |goal: &mut Goal| {
+        let history = open_goal_history(goal, &delivery);
+        if restore { restore_preview(goal, &history) } else { delivery_preview(goal, &history) }
+    };
+    let request = preview(&mut goal);
+    prepare_notice_change(&mut goal, request);
+    let gate = ui::tickets::test_stall_next_tickets_worker(&mut goal.app);
+    goal.admit_publication();
+    assert_revoked_publication(&mut goal, gate, true);
+    let request = preview(&mut goal);
+    confirm_delivery_change(&mut goal, request);
+    assert_eq!(goal.state()["workItemsDeliveryChange"]["result"]["status"], "recorded");
+}
+
+fn assert_revoked_publication(goal: &mut Goal, gate: std::sync::mpsc::Sender<()>, delivery: bool) {
+    use crate::assistant_ticket_writes_tests::project_evidence;
+    let before = project_evidence(&goal.root);
+    goal.app.account = ui::account::State::default();
+    ui::tickets::test_account_changed(&mut goal.app);
+    gate.send(()).unwrap();
+    goal.settle_publication();
+    assert!(project_evidence(&goal.root) == before, "a revoked publication changed the project");
+    let state = goal.state();
+    let reply = &state[if delivery { "workItemsDeliveryChange" } else { "workItemsGoal" }];
+    assert_eq!(reply["error"]["refusal"], "sign_in", "{reply}");
+    assert!(!ui::tickets::goal_busy(&goal.app));
+    assert!(!ui::tickets::test_goal_held_at(&goal.app, &goal.root, "goal"));
+    assert!(!ui::tickets::test_delivery_change_held(&goal.app, &goal.root, DELIVERY_REF));
+    goal.app.account = ui::account::State::with_port(Box::new(Account::signed_in("alice")));
+    ui::tickets::test_account_changed(&mut goal.app);
+    open_goal_page(goal);
+}
+
+#[test]
 fn an_old_account_completion_without_a_notice_cannot_replace_the_new_accounts_result() {
     let mut goal = Goal::new();
     let gate = goal.start_publication();
