@@ -163,7 +163,7 @@ fn window_contract_fixture() -> (Temp, Session, Host, Host, String, String, Stri
 
 #[test]
 fn the_command_surface_creates_lists_comments_and_inspects() {
-    let (path, mut session) = project();
+    let (_project, mut session) = project();
     let host = signed_in("fixture");
     let created = command::execute(
         &mut session,
@@ -4488,7 +4488,7 @@ fn resume_checkpoint_in_child() {
 
 #[test]
 fn initialization_command_requires_the_confirmation_from_its_preview() {
-    let (path, mut session) = project();
+    let (_project, mut session) = project();
     let host = signed_in("fixture");
     let refused = command::execute(&mut session, &host, "work_item.init", &json!({})).unwrap();
     assert!(refused.is_err());
