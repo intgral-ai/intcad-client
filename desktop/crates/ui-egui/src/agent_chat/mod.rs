@@ -2865,6 +2865,7 @@ fn hand_over(app: &mut SolveApp, mut req: ControlRequest) {
                 // on Accept, outside any typed admission/commit path. Controlled entries are
                 // refused here pending Task 8/9; ordinary GUI preview cad still runs.
                 if !crate::control::free_entry(req.entry) {
+                    crate::control::release_unstarted(app, &mut req);
                     let _ = req.reply.send(crate::control::async_controlled_refusal(&req).unwrap_or_else(|| json!({"ok":false,"error":"refused"})));
                     return;
                 }
@@ -2876,6 +2877,7 @@ fn hand_over(app: &mut SolveApp, mut req: ControlRequest) {
                 return;
             }
             None => {
+                crate::control::release_unstarted(app, &mut req);
                 let _ = req.reply.send(review::refusal());
                 return;
             }
@@ -2887,6 +2889,7 @@ fn hand_over(app: &mut SolveApp, mut req: ControlRequest) {
             #[cfg(not(target_arch = "wasm32"))]
             if req.entry() == intcad_entitlement::EntryCategory::GuiBridgeMcp
                 && req.helper.is_none()
+                && req.admission.is_none()
                 && app.commit_account.as_ref().is_some_and(|account| account.bridge_journal().is_some())
             {
                 crate::control::queue_bridge_admission(app, req);
@@ -2901,6 +2904,7 @@ fn hand_over(app: &mut SolveApp, mut req: ControlRequest) {
             app.control_held.push_back(req);
         }
         Err(error) => {
+            crate::control::release_unstarted_with(app, &mut req, error.release_code());
             let _ = req.reply.send(crate::execution_guard::refusal_json(&error));
         }
     }
