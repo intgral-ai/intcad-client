@@ -7024,7 +7024,7 @@ pub(super) mod tests {
         assert!(reason.contains("design"), "{reason}");
     }
 
-    fn record_item_checkout(label: &str) -> (PathBuf, PathBuf, super::super::WorkItems, super::super::Created) {
+    fn record_item_checkout(label: &str) -> (crate::work_items::test_support::Temp, PathBuf, super::super::WorkItems, super::super::Created) {
         let (parent, root, design) = scratch_project(label);
         let store = super::super::WorkItems::open(&root).unwrap();
         let item = store.create(super::super::CreateDraft {
@@ -7037,19 +7037,18 @@ pub(super) mod tests {
 
     #[test]
     fn record_snapshot_skips_designs_in_item_events() {
-        let (parent, design, store, item) = record_item_checkout("reserved-snapshot");
+        let (_parent, design, store, item) = record_item_checkout("reserved-snapshot");
         let git = store.git();
         let dir = super::super::Item::event_dir(&item.item.id);
         let path = git.root().join(dir).join("Wrong.sc");
         std::fs::copy(design, &path).unwrap();
         assert!(snapshot_saved(&path).unwrap().is_none(), "took a save snapshot in an item event directory");
         assert_eq!(store.events(&item.item.id).unwrap().len(), 1);
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn record_saved_refuses_a_snapshot_in_item_events() {
-        let (parent, design, store, item) = record_item_checkout("reserved-record");
+        let (_parent, design, store, item) = record_item_checkout("reserved-record");
         let git = store.git();
         let path = format!("{}/Wrong.sc", super::super::Item::event_dir(&item.item.id));
         std::fs::copy(&design, git.root().join(&path)).unwrap();
@@ -7069,12 +7068,11 @@ pub(super) mod tests {
         }), "{outcome:?}");
         assert_eq!(refs(), before);
         assert_eq!(store.events(&item.item.id).unwrap(), events);
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn record_current_refuses_a_tracked_design_in_item_data() {
-        let (parent, design, store, item) = record_item_checkout("reserved-current");
+        let (_parent, design, store, item) = record_item_checkout("reserved-current");
         let git = store.git();
         let path = super::super::Item::path(&item.item.id).replace(super::super::format::ITEM_FILE, "Old.sc");
         std::fs::copy(design, git.root().join(&path)).unwrap();
@@ -7091,7 +7089,6 @@ pub(super) mod tests {
         assert!(!unrecorded_changes(git).contains(&path));
         assert_eq!(refs(), before);
         assert_eq!(store.events(&item.item.id).unwrap(), events);
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
