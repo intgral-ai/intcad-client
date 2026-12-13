@@ -5125,9 +5125,9 @@ pub(super) mod tests {
     }
 
     /// A project made by the real project layer, placed at the root of its own Git repository
-    /// with one baseline commit. Returns the removable parent, the project root and the design.
-    fn scratch_project(label: &str) -> (PathBuf, PathBuf, PathBuf) {
-        let parent = crate::work_items::test_support::Temp::new(label).keep();
+    /// with one baseline commit. Returns the owning parent guard, the project root and the design.
+    fn scratch_project(label: &str) -> (crate::work_items::test_support::Temp, PathBuf, PathBuf) {
+        let parent = crate::work_items::test_support::Temp::new(label);
         let created = crate::project::create(&parent, "project", "Box").expect("a project is made");
         let root = created.project.root().to_path_buf();
         let design = created.design;
@@ -5191,7 +5191,7 @@ pub(super) mod tests {
 
     #[test]
     fn adoption_records_an_external_save_and_ignores_editor_artifacts() {
-        let (parent, root, design) = scratch_project("adopt-external");
+        let (_parent, root, design) = scratch_project("adopt-external");
         let git = Git::open(&root).unwrap();
         let base = git.resolve("HEAD").unwrap();
         std::fs::write(&design, b"saved model bytes\n").unwrap();
@@ -5223,12 +5223,11 @@ pub(super) mod tests {
         assert!(git.blocking_status().unwrap().is_empty());
         assert_eq!(serde_json::to_value(&outcome).unwrap()["status"], "recorded");
         assert_eq!(std::fs::read(&design).unwrap(), b"saved model bytes\n");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn adoption_with_unchanged_bytes_is_a_no_change_with_a_clean_index() {
-        let (parent, root, design) = scratch_project("adopt-no-change");
+        let (_parent, root, design) = scratch_project("adopt-no-change");
         let git = Git::open(&root).unwrap();
         std::fs::write(&design, b"unchanged bytes\n").unwrap();
         let snapshot = snapshot_saved(&design).unwrap().unwrap();
@@ -5243,12 +5242,11 @@ pub(super) mod tests {
         assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&commit).unwrap());
         let journal = git.private("journal").unwrap();
         assert_eq!(std::fs::read_dir(journal).unwrap().count(), 0);
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn adoption_refuses_unrelated_changes_without_staging_anything() {
-        let (parent, root, design) = scratch_project("adopt-unrelated");
+        let (_parent, root, design) = scratch_project("adopt-unrelated");
         let git = Git::open(&root).unwrap();
         let base = commit_project_file(&git, &root, "Tracked.txt", b"one\n", "track");
         std::fs::write(&design, b"saved design\n").unwrap();
@@ -5266,12 +5264,11 @@ pub(super) mod tests {
         let journal = git.private("journal").unwrap();
         assert_eq!(std::fs::read_dir(journal).unwrap().count(), 0);
         assert_eq!(std::fs::read(root.join("Tracked.txt")).unwrap(), b"two\n");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn adoption_refuses_a_moved_branch_and_a_fresh_snapshot_retries() {
-        let (parent, root, design) = scratch_project("adopt-moved");
+        let (_parent, root, design) = scratch_project("adopt-moved");
         let git = Git::open(&root).unwrap();
         std::fs::write(&design, b"first bytes\n").unwrap();
         let snapshot = snapshot_saved(&design).unwrap().unwrap();
@@ -5289,7 +5286,6 @@ pub(super) mod tests {
         let RecordOutcome::Recorded { commit, .. } = &recorded else { panic!("{recorded:?}") };
         assert_eq!(git.parents(commit).unwrap(), [moved]);
         assert_eq!(git.blob(commit, "Box.sc").unwrap().unwrap(), b"first bytes\n");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
@@ -5325,7 +5321,6 @@ pub(super) mod tests {
         assert!(reason.contains("identity") || reason.contains("user.name"), "{reason}");
         assert_eq!(git.resolve("HEAD").unwrap(), base);
         assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&base).unwrap());
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
@@ -5342,12 +5337,12 @@ pub(super) mod tests {
 
     #[test]
     fn snapshot_refuses_a_project_that_is_not_a_usable_repository() {
-        let parent = crate::work_items::test_support::Temp::new("snapshot-plain").keep();
+        let parent = crate::work_items::test_support::Temp::new("snapshot-plain");
         let created = crate::project::create(&parent, "plain", "Box").unwrap();
         assert!(snapshot_saved(&created.design).unwrap().is_none());
-        std::fs::remove_dir_all(&parent).unwrap();
+        drop(parent);
 
-        let parent = crate::work_items::test_support::Temp::new("snapshot-unborn").keep();
+        let parent = crate::work_items::test_support::Temp::new("snapshot-unborn");
         let created = crate::project::create(&parent, "unborn", "Box").unwrap();
         let root = created.project.root().to_path_buf();
         let output = std::process::Command::new("git")
@@ -5359,34 +5354,34 @@ pub(super) mod tests {
             .unwrap();
         assert!(output.status.success());
         assert!(snapshot_saved(&created.design).unwrap().is_none());
-        std::fs::remove_dir_all(&parent).unwrap();
+        drop(parent);
 
         let (parent, root, design) = scratch_project("snapshot-detached");
         let git = Git::open(&root).unwrap();
         git.text(&["checkout", "--quiet", "--detach"]).unwrap();
         assert!(snapshot_saved(&design).unwrap().is_none());
-        std::fs::remove_dir_all(parent).unwrap();
+        drop(parent);
 
         let repository = crate::work_items::test_support::scratch_repo();
         // `project::create` refuses to make a nested project now; build it outside and move it
         // in, which is the state an older checkout can still present.
-        let building = crate::work_items::test_support::Temp::new("snapshot-nested-build").keep();
+        let building = crate::work_items::test_support::Temp::new("snapshot-nested-build");
         let nested = crate::project::create(&building, "nested", "Box").unwrap();
         let nested_root = nested.project.root().to_path_buf();
         std::fs::rename(&nested_root, repository.join("nested")).unwrap();
         assert!(snapshot_saved(&repository.join("nested/Box.sc")).unwrap().is_none(), "a project below the top level is ambiguous");
-        std::fs::remove_dir_all(building).unwrap();
-        std::fs::remove_dir_all(repository).unwrap();
+        drop(building);
+        drop(repository);
 
-        let outside = crate::work_items::test_support::Temp::new("snapshot-outside").keep();
+        let outside = crate::work_items::test_support::Temp::new("snapshot-outside");
         std::fs::write(outside.join("Outside.sc"), b"not a project\n").unwrap();
         assert!(snapshot_saved(&outside.join("Outside.sc")).unwrap().is_none());
-        std::fs::remove_dir_all(outside).unwrap();
+        drop(outside);
     }
 
     #[test]
     fn adoption_reports_a_superseded_snapshot_without_committing() {
-        let (parent, root, design) = scratch_project("adopt-superseded");
+        let (_parent, root, design) = scratch_project("adopt-superseded");
         let git = Git::open(&root).unwrap();
         let base = git.resolve("HEAD").unwrap();
         std::fs::write(&design, b"first save\n").unwrap();
@@ -5400,7 +5395,6 @@ pub(super) mod tests {
         assert_eq!(std::fs::read(&design).unwrap(), b"second save\n");
         let journal = git.private("journal").unwrap();
         assert_eq!(std::fs::read_dir(journal).unwrap().count(), 0);
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
@@ -5499,7 +5493,7 @@ pub(super) mod tests {
 
     #[test]
     fn adoption_records_a_new_untracked_design_as_an_addition() {
-        let (parent, root, design) = scratch_project("adopt-new-design");
+        let (_parent, root, design) = scratch_project("adopt-new-design");
         let git = Git::open(&root).unwrap();
         let base = git.resolve("HEAD").unwrap();
         let container = std::fs::read(&design).unwrap();
@@ -5514,12 +5508,11 @@ pub(super) mod tests {
         assert_eq!(git.parents(commit).unwrap(), [base]);
         assert_eq!(git.blob(commit, "New.sc").unwrap().unwrap(), container);
         assert!(git.blocking_status().unwrap().is_empty());
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn adoption_recovery_keeps_saved_bytes_when_the_commit_did_not_land() {
-        let (parent, root, design) = scratch_project("adopt-crash-before");
+        let (_parent, root, design) = scratch_project("adopt-crash-before");
         let git = Git::open(&root).unwrap();
         let base = git.resolve("HEAD").unwrap();
         std::fs::write(&design, b"saved before the crash\n").unwrap();
@@ -5560,12 +5553,11 @@ pub(super) mod tests {
         assert_eq!(git.blob(commit, "Box.sc").unwrap().unwrap(), b"saved before the crash\n");
         assert_eq!(git.text(&["log", "-1", "--format=%B", commit]).unwrap(), RECORD_CURRENT_MESSAGE);
         assert!(unrecorded_changes(&git).is_empty());
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn adoption_recovery_restores_a_staged_index_before_commit() {
-        let (parent, root, design) = scratch_project("adopt-crash-staged");
+        let (_parent, root, design) = scratch_project("adopt-crash-staged");
         let git = Git::open(&root).unwrap();
         let base = git.resolve("HEAD").unwrap();
         let bytes = b"saved then staged before the crash\n";
@@ -5600,12 +5592,11 @@ pub(super) mod tests {
         assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&base).unwrap());
         assert_eq!(std::fs::read(&design).unwrap(), bytes);
         assert_eq!(unrecorded_changes(&git), vec!["Box.sc".to_string()]);
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn adoption_recovery_removes_a_staged_new_design_from_the_index() {
-        let (parent, root, existing) = scratch_project("adopt-crash-new-design");
+        let (_parent, root, existing) = scratch_project("adopt-crash-new-design");
         let git = Git::open(&root).unwrap();
         let base = git.resolve("HEAD").unwrap();
         let container = std::fs::read(&existing).unwrap();
@@ -5634,7 +5625,6 @@ pub(super) mod tests {
         let snapshot = snapshot_saved(&design).unwrap().expect("the saved design is still snapshotted");
         let recorded = record_saved(&git, &snapshot, "Add New.sc");
         assert!(matches!(recorded, RecordOutcome::Recorded { .. }), "{recorded:?}");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
@@ -5650,7 +5640,7 @@ pub(super) mod tests {
 
     #[test]
     fn adoption_recovery_cleans_a_landed_commit_without_a_second_commit() {
-        let (parent, root, design) = scratch_project("adopt-crash-after-ref");
+        let (_parent, root, design) = scratch_project("adopt-crash-after-ref");
         let git = Git::open(&root).unwrap();
         let base = git.resolve("HEAD").unwrap();
         std::fs::write(&design, b"saved after the ref update\n").unwrap();
@@ -5680,7 +5670,6 @@ pub(super) mod tests {
         assert_eq!(git.text(&["rev-list", "--count", "HEAD"]).unwrap(), "2");
         assert_eq!(std::fs::read(&design).unwrap(), b"saved after the ref update\n");
         assert!(recover(&git).unwrap().is_empty());
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
@@ -5697,56 +5686,51 @@ pub(super) mod tests {
         std::fs::rename(&saved, &head).unwrap();
         let error = result.expect_err("a failed HEAD read became an empty saved-changes list");
         assert!(!error.to_string().is_empty(), "{error}");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn a_manifest_lookup_budget_exhaustion_is_a_typed_error_on_a_clean_project() {
-        let (parent, root, _) = scratch_project("manifest-lookup-budget");
+        let (_parent, root, _) = scratch_project("manifest-lookup-budget");
         let git = Git::open(&root).unwrap();
         // No dirty design exists; status (1) and HEAD (2) fit, the manifest tree lookup (3)
         // does not. Nothing later can mask this as an empty complete list.
         let read = git.bounded_reads(std::time::Instant::now() + std::time::Duration::from_secs(60), 2);
         let error = try_unrecorded_changes(&read).expect_err("an exhausted manifest lookup looked complete");
         assert!(matches!(error, GitError::ReadLimited), "{error:?}");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn a_manifest_size_budget_exhaustion_is_a_typed_error_on_a_clean_project() {
-        let (parent, root, _) = scratch_project("manifest-size-budget");
+        let (_parent, root, _) = scratch_project("manifest-size-budget");
         let git = Git::open(&root).unwrap();
         // status (1), HEAD (2) and the manifest lookup (3) fit; the size probe (4) does not.
         let read = git.bounded_reads(std::time::Instant::now() + std::time::Duration::from_secs(60), 3);
         let error = try_unrecorded_changes(&read).expect_err("an exhausted manifest size read looked complete");
         assert!(matches!(error, GitError::ReadLimited), "{error:?}");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn a_manifest_blob_budget_exhaustion_is_a_typed_error_on_a_clean_project() {
-        let (parent, root, _) = scratch_project("manifest-blob-budget");
+        let (_parent, root, _) = scratch_project("manifest-blob-budget");
         let git = Git::open(&root).unwrap();
         // status (1), HEAD (2), lookup (3) and the size probe (4) fit; the blob (5) does not.
         let read = git.bounded_reads(std::time::Instant::now() + std::time::Duration::from_secs(60), 4);
         let error = try_unrecorded_changes(&read).expect_err("an exhausted manifest blob read looked complete");
         assert!(matches!(error, GitError::ReadLimited), "{error:?}");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn a_clean_project_with_a_manifest_reads_completely_within_its_allowance() {
-        let (parent, root, _) = scratch_project("manifest-budget-ok");
+        let (_parent, root, _) = scratch_project("manifest-budget-ok");
         let git = Git::open(&root).unwrap();
         let read = git.bounded_reads(std::time::Instant::now() + std::time::Duration::from_secs(60), 8);
         let paths = try_unrecorded_changes(&read).expect("a clean project read completely");
         assert!(paths.is_empty(), "a clean project has no saved changes: {paths:?}");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn unrecorded_changes_lists_saved_designs_and_record_current_commits_them_together() {
-        let (parent, root, design) = scratch_project("adopt-record-current");
+        let (_parent, root, design) = scratch_project("adopt-record-current");
         let git = Git::open(&root).unwrap();
         let container = std::fs::read(&design).unwrap();
         let base = commit_project_file(&git, &root, "Frame.sc", b"frame baseline\n", "frame baseline");
@@ -5784,12 +5768,11 @@ pub(super) mod tests {
         let RecordOutcome::Recorded { commit, .. } = &added else { panic!("{added:?}") };
         assert_eq!(git.blob(commit, "New.sc").unwrap().unwrap(), container);
         assert!(git.blocking_status().unwrap().is_empty());
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn adoption_honors_the_writer_lock_and_the_unfinished_action_gate() {
-        let (parent, root, design) = scratch_project("adopt-lock");
+        let (_parent, root, design) = scratch_project("adopt-lock");
         let git = Git::open(&root).unwrap();
         std::fs::write(&design, b"locked save\n").unwrap();
         let snapshot = snapshot_saved(&design).unwrap().unwrap();
@@ -5801,9 +5784,8 @@ pub(super) mod tests {
         drop(lock);
         let recorded = record_saved(&git, &snapshot, "Save");
         assert!(matches!(recorded, RecordOutcome::Recorded { .. }), "{recorded:?}");
-        std::fs::remove_dir_all(parent).unwrap();
 
-        let (parent, root, design) = scratch_project("adopt-gate");
+        let (_parent, root, design) = scratch_project("adopt-gate");
         let git = Git::open(&root).unwrap();
         let base = git.resolve("HEAD").unwrap();
         let (mode, old_blob) = git.tree_entry(&base, "Box.sc").unwrap().unwrap();
@@ -5843,7 +5825,6 @@ pub(super) mod tests {
         std::fs::remove_file(git.private("journal").unwrap().join(format!("{action}.json"))).unwrap();
         let recorded = record_saved(&git, &snapshot, "Save");
         assert!(matches!(recorded, RecordOutcome::Recorded { .. }), "{recorded:?}");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[cfg(unix)]
@@ -6086,7 +6067,6 @@ pub(super) mod tests {
         assert_eq!(publication.paths, ["model.txt"]);
         assert_eq!(git.resolve("HEAD").unwrap(), commit);
         assert_eq!(std::fs::read(root.join("model.txt")).unwrap(), b"new\n");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -6125,8 +6105,9 @@ pub(super) mod tests {
         assert_eq!(std::fs::read(root.join("model.txt")).unwrap(), b"old\n");
     }
 
-    fn archived_publication_fixture(_label: &str, move_ref: bool) -> (PathBuf, Git, String, Vec<u8>, Vec<u8>) {
-        let root = crate::work_items::test_support::scratch_repo().keep();
+    fn archived_publication_fixture(_label: &str, move_ref: bool) -> (PathBuf, Git, String, Vec<u8>, Vec<u8>, crate::work_items::test_support::Temp) {
+        let owner = crate::work_items::test_support::scratch_repo();
+        let root = owner.to_path_buf();
         let git = Git::open(&root).unwrap();
         let old_bytes = b"old design bytes\n".to_vec();
         let new_bytes = b"new design bytes\n".to_vec();
@@ -6186,13 +6167,13 @@ pub(super) mod tests {
         if move_ref {
             git.text(&["update-ref", "refs/heads/main", &new, &old]).unwrap();
         }
-        (root, git, action, old_bytes, new_bytes)
+        (root, git, action, old_bytes, new_bytes, owner)
     }
 
     #[test]
     fn archived_publication_recovery_rolls_back_a_crlf_checkout_or_completes_a_moved_ref() {
         for move_ref in [false, true] {
-            let (root, git, action, old_bytes, new_bytes) = archived_publication_fixture("archived-crlf", move_ref);
+            let (root, git, action, old_bytes, new_bytes, _owner) = archived_publication_fixture("archived-crlf", move_ref);
             let item = ".intcad/work-items/abc/item.json";
             let expected_item = b"{\n  \"v\": 1,\n  \"id\": \"abc\"\n}\n";
             let outcomes = recover(&git).unwrap();
@@ -6212,8 +6193,7 @@ pub(super) mod tests {
             assert!(!root.join(".git/intcad-work-items/recovery").join(&action).exists(), "the resolved archive was left in place");
             assert!(root.join(".git/intcad-work-items/recovery/resolved").join(&action).exists(), "the archive was not moved to resolved");
             let _ = new_bytes;
-            std::fs::remove_dir_all(root).unwrap();
-        }
+            }
     }
 
     #[cfg(unix)]
@@ -6646,7 +6626,7 @@ pub(super) mod tests {
 
     #[test]
     fn unrecorded_changes_lists_only_tracked_regular_file_modifications() {
-        let (parent, root, design) = scratch_project("unrecorded-narrow");
+        let (_parent, root, design) = scratch_project("unrecorded-narrow");
         let git = Git::open(&root).unwrap();
         std::fs::write(root.join("tracked.json"), b"{\"version\":1}\n").unwrap();
         git.text(&["add", "--", "tracked.json"]).unwrap();
@@ -6692,7 +6672,6 @@ pub(super) mod tests {
         let RecordOutcome::Recorded { commit, .. } = &outcome else { panic!("{outcome:?}") };
         assert_eq!(git.blob(commit, "Box.sc").unwrap().unwrap(), b"box edited\n");
         assert!(unrecorded_changes(&git).is_empty());
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
@@ -6727,7 +6706,6 @@ pub(super) mod tests {
         assert_eq!(unrecorded_changes(&git), vec!["Box.sc".to_string()], "a gitlink is not a regular project file");
         let refused = record_current(&git, &["sub".to_string()]);
         assert!(matches!(refused, RecordOutcome::NotRecorded { .. }), "{refused:?}");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[cfg(unix)]
@@ -6760,13 +6738,12 @@ pub(super) mod tests {
         assert!(matches!(current, RecordOutcome::NotRecorded { .. }), "{current:?}");
         assert_eq!(git.object_kind(&target_blob).unwrap(), None, "a read path wrote the symlink target's bytes");
         assert_eq!(git.resolve("HEAD").unwrap(), forged.base_commit);
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn adoption_refuses_a_fifo_without_blocking_under_the_lock() {
-        let (parent, root, _) = scratch_project("adopt-fifo");
+        let (_parent, root, _) = scratch_project("adopt-fifo");
         let status = std::process::Command::new("mkfifo")
             .arg(root.join("pipe.sc"))
             .status()
@@ -6790,12 +6767,11 @@ pub(super) mod tests {
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("a FIFO must be refused without blocking the record path");
         assert!(matches!(outcome, RecordOutcome::NotRecorded { .. }), "{outcome:?}");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn adoption_recovery_archives_saved_bytes_when_the_worktree_holds_another_version() {
-        let (parent, root, design) = scratch_project("adopt-crash-external");
+        let (_parent, root, design) = scratch_project("adopt-crash-external");
         let git = Git::open(&root).unwrap();
         let base = git.resolve("HEAD").unwrap();
         std::fs::write(&design, b"saved B\n").unwrap();
@@ -6830,12 +6806,11 @@ pub(super) mod tests {
         assert_eq!(std::fs::read(&design).unwrap(), b"external C\n");
         assert_eq!(git.resolve("HEAD").unwrap(), base);
         assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&base).unwrap());
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn snapshot_requires_a_committed_work_items_baseline() {
-        let parent = crate::work_items::test_support::Temp::new("snapshot-baseline").keep();
+        let parent = crate::work_items::test_support::Temp::new("snapshot-baseline");
         let created = crate::project::create(&parent, "project", "Box").unwrap();
         let root = created.project.root().to_path_buf();
         let design = created.design.clone();
@@ -6864,12 +6839,11 @@ pub(super) mod tests {
         run(&["add", "--all"]);
         run(&["commit", "-qm", "project files"]);
         assert!(snapshot_saved(&design).unwrap().is_some(), "the Work Items baseline now exists");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn snapshot_refuses_a_tracked_json_that_is_not_a_native_design() {
-        let (parent, root, _) = scratch_project("tracked-json-not-design");
+        let (_parent, root, _) = scratch_project("tracked-json-not-design");
         let git = Git::open(&root).unwrap();
         let path = root.join("credentials.json");
         std::fs::write(&path, br#"{"token":"not a design"}"#).unwrap();
@@ -6877,7 +6851,6 @@ pub(super) mod tests {
         git.text(&["commit", "-qm", "credentials"]).unwrap();
         std::fs::write(&path, br#"{"token":"rotated"}"#).unwrap();
         assert!(snapshot_saved(&path).unwrap().is_none(), "a tracked arbitrary JSON is not a design");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[cfg(unix)]
@@ -6886,7 +6859,7 @@ pub(super) mod tests {
         let root = crate::work_items::test_support::scratch_repo();
         let git = Git::open(&root).unwrap();
         let private = git.git_dir().join("intcad-work-items");
-        let outside = crate::work_items::test_support::Temp::new("editor-state-outside").keep();
+        let outside = crate::work_items::test_support::Temp::new("editor-state-outside");
         std::fs::create_dir_all(&outside).unwrap();
         std::os::unix::fs::symlink(&outside, &private).unwrap();
         let error = super::super::panel_third::editor_storage(&git, "owner").unwrap_err();
@@ -6899,8 +6872,6 @@ pub(super) mod tests {
         let error = super::super::panel_third::editor_storage(&git, "owner").unwrap_err();
         assert!(error.contains("symlink") || error.contains("reparse"), "{error}");
         assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
-        std::fs::remove_dir_all(&outside).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -6945,7 +6916,7 @@ pub(super) mod tests {
 
     #[test]
     fn record_saved_rechecks_that_the_path_is_a_design_file() {
-        let (parent, root, _) = scratch_project("adopt-not-design");
+        let (_parent, root, _) = scratch_project("adopt-not-design");
         let git = Git::open(&root).unwrap();
         std::fs::write(root.join(".intcad/project.toml"), b"schema_version = 1\nid = \"x\"\nname = \"edited\"\n").unwrap();
         let snapshot = SavedSnapshot {
@@ -6959,7 +6930,6 @@ pub(super) mod tests {
         let RecordOutcome::NotRecorded { reason, retryable, .. } = &outcome else { panic!("{outcome:?}") };
         assert!(!retryable);
         assert!(reason.contains("design"), "{reason}");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
@@ -6996,7 +6966,7 @@ pub(super) mod tests {
     #[test]
     fn adoption_refuses_configured_git_hooks_without_running_them() {
         use std::os::unix::fs::PermissionsExt;
-        let (parent, root, design) = scratch_project("adopt-hook-local");
+        let (_parent, root, design) = scratch_project("adopt-hook-local");
         let git = Git::open(&root).unwrap();
         let base = git.resolve("HEAD").unwrap();
         let hook = git.git_dir().join("hooks/post-index-change");
@@ -7012,7 +6982,6 @@ pub(super) mod tests {
         assert_eq!(git.resolve("HEAD").unwrap(), base);
         assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&base).unwrap());
         std::fs::remove_file(&hook).unwrap();
-        std::fs::remove_dir_all(parent).unwrap();
 
         // A global core.hooksPath is the person's own configuration: it does not refuse the
         // record, and the app's Git commands never run the hook.
@@ -7041,7 +7010,6 @@ pub(super) mod tests {
         let value: serde_json::Value = serde_json::from_slice(&std::fs::read(&outcome_path).unwrap()).unwrap();
         assert_eq!(value["status"], "recorded", "{value}");
         assert!(!root.join("ran-global-post-index-change").exists(), "a global hook ran");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
@@ -7092,7 +7060,6 @@ pub(super) mod tests {
         assert!(!journal_path.exists());
         assert_eq!(git.resolve("HEAD").unwrap(), commit);
         assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&commit).unwrap());
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
@@ -7137,7 +7104,6 @@ pub(super) mod tests {
         let outcomes = recover(&git).unwrap();
         assert!(matches!(outcomes.as_slice(), [Recovery::Cleaned(_)]), "{outcomes:?}");
         assert!(recover(&git).unwrap().is_empty());
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
@@ -7193,7 +7159,6 @@ pub(super) mod tests {
         let commit = value["commit"].as_str().unwrap();
         assert_eq!(git.parents(commit).unwrap(), [base]);
         assert_eq!(git.blob(commit, "Box.sc").unwrap().unwrap(), b"late hook save\n");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     /// Write an unfinished adoption journal and return its path.
@@ -7244,7 +7209,7 @@ pub(super) mod tests {
 
     #[test]
     fn recovery_preserves_saved_bytes_when_the_worktree_was_reverted_to_the_baseline() {
-        let (parent, root, design) = scratch_project("recover-reverted");
+        let (_parent, root, design) = scratch_project("recover-reverted");
         let git = Git::open(&root).unwrap();
         let base = git.resolve("HEAD").unwrap();
         let baseline = git.blob(&base, "Box.sc").unwrap().unwrap();
@@ -7263,12 +7228,11 @@ pub(super) mod tests {
         assert!(!git.private("journal").unwrap().join(format!("{action}.json")).exists());
         assert_eq!(std::fs::read(&design).unwrap(), baseline);
         assert_eq!(git.resolve("HEAD").unwrap(), base);
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn recovery_preserves_a_new_design_whose_worktree_copy_was_removed() {
-        let (parent, root, existing) = scratch_project("recover-absent-new");
+        let (_parent, root, existing) = scratch_project("recover-absent-new");
         let git = Git::open(&root).unwrap();
         let container = std::fs::read(&existing).unwrap();
         let design = root.join("New.sc");
@@ -7285,12 +7249,11 @@ pub(super) mod tests {
         assert!(directory.join("action.json").is_file());
         assert!(!git.private("journal").unwrap().join(format!("{action}.json")).exists());
         assert!(!design.exists());
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn recovery_keeps_saved_not_recorded_only_when_the_worktree_still_has_the_saved_bytes() {
-        let (parent, root, design) = scratch_project("recover-equals-saved");
+        let (_parent, root, design) = scratch_project("recover-equals-saved");
         let git = Git::open(&root).unwrap();
         std::fs::write(&design, b"saved B stays here\n").unwrap();
         crashed_adoption(&git, &root, &design, "adoption-journal");
@@ -7300,13 +7263,12 @@ pub(super) mod tests {
         assert!(!git.private_read_path("recovery").exists() || std::fs::read_dir(git.private("recovery").unwrap()).unwrap().next().is_none(),
             "no archive is made when the worktree holds B");
         assert_eq!(std::fs::read(&design).unwrap(), b"saved B stays here\n");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn recovery_refuses_a_crafted_windows_or_parent_path_and_keeps_the_journal() {
         for path in ["C:/x", ".. /x", ". /x", ".git.", "...", "a/C:/x", "NUL.sc", "con/x"] {
-            let (parent, root, _) = scratch_project("recover-crafted");
+            let (_parent, root, _) = scratch_project("recover-crafted");
             let git = Git::open(&root).unwrap();
             let journal_path = write_adoption_fixture(&git, "crafted-path", path, b"not writable outside\n");
             let error = recover(&git).unwrap_err();
@@ -7314,8 +7276,7 @@ pub(super) mod tests {
             assert!(!root.join("C:").exists());
             assert!(!root.join("C.x").exists());
             assert!(error.to_string().contains("safe") || error.to_string().contains("path"), "{path}: {error}");
-            std::fs::remove_dir_all(parent).unwrap();
-        }
+            }
     }
 
     #[cfg(unix)]
@@ -7338,7 +7299,7 @@ pub(super) mod tests {
             assert_eq!(status.code(), Some(77));
             let (journal_path, journal) = only_adoption_journal(&git);
             let action = journal.action.clone();
-            let outside = crate::work_items::test_support::Temp::new("archive-outside").keep();
+            let outside = crate::work_items::test_support::Temp::new("archive-outside");
             std::fs::create_dir_all(&outside).unwrap();
             let private = git.git_dir().join("intcad-work-items");
             match planted {
@@ -7368,9 +7329,7 @@ pub(super) mod tests {
                 std::fs::read_dir(&outside).unwrap().next().is_none(),
                 "{planted}: nothing is written outside"
             );
-            std::fs::remove_dir_all(&outside).unwrap();
-            std::fs::remove_dir_all(root).unwrap();
-        }
+                }
     }
 
     #[cfg(unix)]
@@ -7395,13 +7354,12 @@ pub(super) mod tests {
             std::fs::read_dir(&outside).unwrap().next().is_none(),
             "nothing is written through the symlink"
         );
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn recovery_accepts_a_preexisting_saved_digest_and_a_stale_manifest_temp() {
         for stale_temp in [false, true] {
-            let (parent, root, design) = scratch_project("recover-idempotent");
+            let (_parent, root, design) = scratch_project("recover-idempotent");
             let git = Git::open(&root).unwrap();
             let saved = b"saved B after an interrupted archive\n";
             std::fs::write(&design, saved).unwrap();
@@ -7429,15 +7387,14 @@ pub(super) mod tests {
             assert!(directory.join("action.json").is_file());
             assert!(!git.private("journal").unwrap().join(format!("{action}.json")).exists());
             assert!(recover(&git).unwrap().is_empty(), "the journal was retired");
-            std::fs::remove_dir_all(parent).unwrap();
-        }
+            }
     }
 
     #[cfg(unix)]
     #[test]
     fn recovery_restricts_an_existing_identical_archive_file() {
         use std::os::unix::fs::PermissionsExt;
-        let (parent, root, design) = scratch_project("recover-idempotent-mode");
+        let (_parent, root, design) = scratch_project("recover-idempotent-mode");
         let git = Git::open(&root).unwrap();
         let saved = b"saved B with wide permissions\n";
         std::fs::write(&design, saved).unwrap();
@@ -7459,7 +7416,6 @@ pub(super) mod tests {
         assert_eq!(mode & 0o022, 0, "an existing identical archive file is restricted too: {mode:o}");
         assert_eq!(std::fs::read(&archived).unwrap(), saved);
         assert!(!git.private("journal").unwrap().join(format!("{}.json", journal.action)).exists());
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
@@ -7473,14 +7429,13 @@ pub(super) mod tests {
         write_worktree_file(&root, "replaced.txt", b"new worktree bytes\n", None).unwrap();
         assert_eq!(std::fs::read(&outside).unwrap(), b"outside bytes\n", "the other hard link keeps its inode/content");
         assert_eq!(std::fs::read(&destination).unwrap(), b"new worktree bytes\n");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn atomic_replace_keeps_the_existing_mode_and_sets_a_new_git_executable_mode() {
         use std::os::unix::fs::PermissionsExt;
-        let (parent, root, _) = scratch_project("write-mode");
+        let (_parent, root, _) = scratch_project("write-mode");
         let script = root.join("script.sh");
         std::fs::write(&script, b"#!/bin/sh\necho old\n").unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -7509,7 +7464,6 @@ pub(super) mod tests {
         let new_script = root.join("new.sh");
         write_worktree_file(&root, "new.sh", b"#!/bin/sh\n", Some("100755")).unwrap();
         assert_ne!(std::fs::metadata(&new_script).unwrap().permissions().mode() & 0o111, 0);
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[cfg(unix)]
@@ -7533,19 +7487,18 @@ pub(super) mod tests {
 
     #[test]
     fn write_worktree_file_refuses_bytes_over_the_design_limit() {
-        let (parent, root, _) = scratch_project("write-limit");
+        let (_parent, root, _) = scratch_project("write-limit");
         let error = write_worktree_file_with_limit(&root, "big.sc", b"12345", None, 4).unwrap_err();
         assert!(error.to_string().contains("design limit"), "{error}");
         assert!(!root.join("big.sc").exists(), "a refused write leaves no file");
         write_worktree_file_with_limit(&root, "big.sc", b"1234", None, 4).unwrap();
         assert!(root.join("big.sc").is_file(), "the exact limit is accepted");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn write_worktree_file_refuses_a_fifo_destination_without_blocking() {
-        let (parent, root, _) = scratch_project("write-fifo");
+        let (_parent, root, _) = scratch_project("write-fifo");
         let status = std::process::Command::new("mkfifo")
             .arg(root.join("pipe.txt"))
             .status()
@@ -7566,23 +7519,21 @@ pub(super) mod tests {
             }),
             "a refused destination leaves no temp file"
         );
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn read_opened_refuses_a_file_larger_than_its_cap() {
-        let parent = crate::work_items::test_support::Temp::new("read-cap").keep();
+        let parent = crate::work_items::test_support::Temp::new("read-cap");
         let path = parent.join("grown.sc");
         std::fs::write(&path, b"eight by").unwrap();
         let file = std::fs::File::open(&path).unwrap();
         let error = read_opened(file, "grown.sc", Some(4)).unwrap_err();
         assert!(error.to_string().contains("design limit"), "{error}");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn oversized_head_manifest_lists_no_json_designs() {
-        let (parent, root, _) = scratch_project("oversize-manifest");
+        let (_parent, root, _) = scratch_project("oversize-manifest");
         let git = Git::open(&root).unwrap();
         let mut manifest = std::fs::read_to_string(root.join(".intcad/project.toml")).unwrap();
         manifest = manifest.replace("designs = [\"Box.sc\"]", "designs = [\"Box.sc\", \"Design.json\"]");
@@ -7604,12 +7555,11 @@ pub(super) mod tests {
             head_manifest_json_designs(&bounded, &head).unwrap().is_empty(),
             "an oversized manifest forced a bounded blob/output-limit error"
         );
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn forged_native_design_flag_does_not_bypass_the_record_check() {
-        let (parent, root, _) = scratch_project("forged-native-flag");
+        let (_parent, root, _) = scratch_project("forged-native-flag");
         let git = Git::open(&root).unwrap();
         let path = root.join("New.json");
         let bytes = b"{\"not\":\"a design\"}\n";
@@ -7629,12 +7579,11 @@ pub(super) mod tests {
         assert!(reason.to_lowercase().contains("native"), "{reason}");
         assert_eq!(git.resolve("HEAD").unwrap(), snapshot.base_commit);
         assert!(!git.text(&["ls-files"]).unwrap().contains("New.json"));
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn unrecorded_lists_only_manifest_json_designs_and_record_current_parses_them() {
-        let (parent, root, _) = scratch_project("manifest-json-designs");
+        let (_parent, root, _) = scratch_project("manifest-json-designs");
         let git = Git::open(&root).unwrap();
         let native = solidcraft_io::write_design(&solidcraft_engine::Session::default().doc);
         std::fs::write(root.join("Design.json"), &native).unwrap();
@@ -7669,18 +7618,16 @@ pub(super) mod tests {
         assert!(!retryable);
         assert!(reason.to_lowercase().contains("native"), "{reason}");
         assert_eq!(git.resolve("HEAD").unwrap(), after_design, "a refused JSON design is not committed");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn case_different_save_is_a_new_design_when_core_ignorecase_is_false() {
-        let (parent, root, design) = scratch_project("case-exact");
+        let (_parent, root, design) = scratch_project("case-exact");
         let git = Git::open(&root).unwrap();
         let ignore = git.output(&["config", "--get", "--bool", "core.ignorecase"]).unwrap();
         if ignore.status.success() && String::from_utf8_lossy(&ignore.stdout).trim() == "true" {
             // A case-insensitive checkout cannot hold both spellings; skip rather than fail.
-            std::fs::remove_dir_all(parent).unwrap();
-            return;
+                return;
         }
         let base = git.resolve("HEAD").unwrap();
         let baseline = git.blob(&base, "Box.sc").unwrap().unwrap();
@@ -7695,12 +7642,11 @@ pub(super) mod tests {
         assert_eq!(git.blob(commit, "box.sc").unwrap().unwrap(), container);
         assert_eq!(git.blob(commit, "Box.sc").unwrap().unwrap(), baseline, "the tracked design is untouched");
         assert_eq!(git.text(&["diff-tree", "-r", "--name-only", &base, commit]).unwrap(), "box.sc");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn adoption_refuses_a_pre_staged_unrelated_index_entry_early() {
-        let (parent, root, design) = scratch_project("pre-staged");
+        let (_parent, root, design) = scratch_project("pre-staged");
         let git = Git::open(&root).unwrap();
         let base = git.resolve("HEAD").unwrap();
         std::fs::write(&design, b"saved design\n").unwrap();
@@ -7716,7 +7662,6 @@ pub(super) mod tests {
         assert_eq!(git.resolve("HEAD").unwrap(), base);
         assert_eq!(git.text(&["write-tree"]).unwrap(), staged_tree, "the pre-staged entry is untouched");
         assert_eq!(std::fs::read_dir(git.private("journal").unwrap()).unwrap().count(), 0);
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
@@ -7750,7 +7695,6 @@ pub(super) mod tests {
         let RecordOutcome::Recorded { commit, .. } = &recorded else { panic!("{recorded:?}") };
         assert_eq!(git.parents(commit).unwrap(), [moved]);
         assert_eq!(git.blob(commit, "Box.sc").unwrap().unwrap(), b"saved across a branch race\n");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
@@ -7780,7 +7724,6 @@ pub(super) mod tests {
         );
         let staged = git.text(&["diff", "--cached", "--name-only"]).unwrap();
         assert!(staged.contains("unrelated-staged.txt"), "{staged}");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
@@ -7826,7 +7769,6 @@ pub(super) mod tests {
             "the journal stays for explicit recovery"
         );
         assert_eq!(std::fs::read(&design).unwrap(), b"saved design\n");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
@@ -7855,7 +7797,7 @@ pub(super) mod tests {
 
     #[test]
     fn record_current_reports_an_unfinished_action_before_path_checks() {
-        let (parent, root, design) = scratch_project("record-current-gate");
+        let (_parent, root, design) = scratch_project("record-current-gate");
         let git = Git::open(&root).unwrap();
         std::fs::write(&design, b"saved\n").unwrap();
         crashed_adoption(&git, &root, &design, "adoption-journal");
@@ -7863,12 +7805,11 @@ pub(super) mod tests {
         let RecordOutcome::NotRecorded { reason, retryable, .. } = &outcome else { panic!("{outcome:?}") };
         assert!(!retryable);
         assert!(reason.to_lowercase().contains("recover"), "{reason}");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn snapshot_refuses_a_design_over_the_configured_size_limit_without_reading_it() {
-        let (parent, root, _) = scratch_project("oversize");
+        let (_parent, root, _) = scratch_project("oversize");
         let limit = solidcraft_io::limits::Kind::Design.limit();
         let path = root.join("Huge.sc");
         let file = std::fs::File::create(&path).unwrap();
@@ -7876,12 +7817,11 @@ pub(super) mod tests {
         drop(file);
         let error = snapshot_saved(&path).unwrap_err().to_string();
         assert!(error.contains("design limit") || error.contains("cannot be recorded"), "{error}");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn snapshot_saved_reports_a_refused_file_instead_of_nothing() {
-        let (parent, root, design) = scratch_project("snapshot-refusals");
+        let (_parent, root, design) = scratch_project("snapshot-refusals");
         // A path that does not exist is simply not a saved design.
         assert!(snapshot_saved(&root.join("Gone.sc")).unwrap().is_none());
 
@@ -7893,7 +7833,6 @@ pub(super) mod tests {
             let error = snapshot_saved(&link).unwrap_err().to_string();
             assert!(error.contains("regular") || error.contains("cannot be recorded"), "{error}");
         }
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[cfg(unix)]
@@ -7926,7 +7865,6 @@ pub(super) mod tests {
         assert_eq!(status.code(), Some(0));
         let value: serde_json::Value = serde_json::from_slice(&std::fs::read(&outcome_path).unwrap()).unwrap();
         assert_eq!(value["status"], "notRecorded", "{value}");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
@@ -7965,7 +7903,6 @@ pub(super) mod tests {
             serde_json::from_slice(&std::fs::read(&outcome_path).unwrap()).unwrap();
         assert_eq!(value["status"], "recorded", "{value}");
         assert_eq!(value["comparison"], "started", "{value}");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
@@ -8014,7 +7951,6 @@ pub(super) mod tests {
         assert!(error.contains("local"), "{error}");
         git.text(&["config", "--local", "--unset", "core.hooksPath"]).unwrap();
         require_no_publication_hooks(&git).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
@@ -8046,7 +7982,6 @@ pub(super) mod tests {
             .commit("note", &[("notes.txt".into(), Some(b"note\n".to_vec()))])
             .unwrap();
         assert!(!marker.exists(), "Writer::commit ran core.fsmonitor");
-        std::fs::remove_dir_all(parent).unwrap();
 
         let (parent, root, design) = scratch_project("fsmonitor-record");
         let git = Git::open(&root).unwrap();
@@ -8060,7 +7995,6 @@ pub(super) mod tests {
         };
         assert!(reason.contains("core.fsmonitor"), "{reason}");
         assert!(!marker.exists(), "record ran core.fsmonitor");
-        std::fs::remove_dir_all(parent).unwrap();
 
         let (parent, root, _design) = scratch_project("fsmonitor-revert");
         let git = Git::open(&root).unwrap();
@@ -8078,7 +8012,6 @@ pub(super) mod tests {
             crate::work_items::deliver::revert(&root, "refs/heads/release", &second, None).unwrap();
         assert!(!reverted.is_empty());
         assert!(!marker.exists(), "delivery revert ran core.fsmonitor");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[cfg(unix)]
@@ -8133,7 +8066,6 @@ pub(super) mod tests {
         assert_eq!(value["revert"]["ok"], true, "{value}");
         assert!(!marker.exists(), "a command-scope Git hook ran");
         assert!(!monitor_marker.exists(), "a command-scope fsmonitor ran");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     const DELIVERY_ITEM: &str = ".intcad/work-items/abc/item.json";
@@ -8178,7 +8110,6 @@ pub(super) mod tests {
         let journal = git.git_dir().join("intcad-work-items").join("journal");
         assert!(!journal.exists() || std::fs::read_dir(&journal).unwrap().next().is_none(),
             "the refused delivery left a journal");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -8190,7 +8121,7 @@ pub(super) mod tests {
             let root = crate::work_items::test_support::scratch_repo();
             let git = Git::open(&root).unwrap();
             let (_base, commit) = delivery_candidate(&git, attributes);
-            let config_dir = crate::work_items::test_support::Temp::new(label).keep();
+            let config_dir = crate::work_items::test_support::Temp::new(label);
             std::fs::create_dir_all(&config_dir).unwrap();
             let config_path = config_dir.join("gitconfig");
             std::fs::write(&config_path, config).unwrap();
@@ -8212,9 +8143,7 @@ pub(super) mod tests {
             assert_eq!(installed, DELIVERY_ITEM_BYTES, "{label}: the checkout converted the delivered bytes");
             assert_eq!(git.blob(&commit, DELIVERY_ITEM).unwrap().unwrap(), installed, "{label}: worktree bytes != blob bytes");
             assert_eq!(git.resolve("HEAD").unwrap(), commit, "{label}: the target ref did not advance");
-            std::fs::remove_dir_all(root).unwrap();
-            std::fs::remove_dir_all(config_dir).unwrap();
-        }
+            }
     }
 
     #[test]
@@ -8287,7 +8216,6 @@ pub(super) mod tests {
                 assert!(entry.is_some(), "`{path}` was not read on this handle");
             }
         }
-        std::fs::remove_dir_all(_parent).unwrap();
     }
 
 }
