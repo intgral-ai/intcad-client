@@ -4327,7 +4327,23 @@ fn a_comparison_failure_after_the_journal_reports_an_unverified_result() {
 
 #[test]
 fn an_unverified_notice_and_its_hold_outlive_a_newer_delivery() {
-    let mut fixture = Goal::new();
+    fn files_under(root: &std::path::Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let mut files = std::collections::BTreeMap::new();
+        for entry in std::fs::read_dir(root).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_name() == ".git" { continue; }
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                files.extend(files_under(&path));
+            } else {
+                files.insert(path.clone(), std::fs::read(path).unwrap());
+            }
+        }
+        files
+    }
+
+    const OTHER_TARGET: &str = "refs/heads/release";
+    let mut fixture = Goal::with_branches(&["release"]);
     // The checkout already contains this item independently of the delivery. Undoing the
     // delivery reverses its design change; it does not delete the item from the target.
     let old = fixture.git.resolve("HEAD").unwrap();
@@ -4373,15 +4389,69 @@ fn an_unverified_notice_and_its_hold_outlive_a_newer_delivery() {
     let disk = std::fs::read(fixture.root.join("Box.sc")).unwrap();
     fixture.app.session.doc = std::sync::Arc::new(solidcraft_engine::io::read_design(&disk).unwrap());
     fixture.app.session.mark_saved();
-    let (recorded, _, _, _) = deliver_checked_out_change(&mut fixture);
-    settle_delivery_reload(&mut fixture);
+    change_goal_design(&mut fixture);
+    open_goal_page(&mut fixture);
+
+    let snapshot = |fixture: &Goal| {
+        let git_dir = fixture.git.git_dir();
+        let journal = git_dir.join("intcad-work-items/journal");
+        (
+            fixture.git.text(&["show-ref"]).unwrap(),
+            fixture.git.text(&["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"]).unwrap(),
+            std::fs::read(git_dir.join("index")).unwrap(),
+            files_under(&fixture.root),
+            journal.is_dir().then(|| files_under(&journal)),
+        )
+    };
+    let before = snapshot(&fixture);
+    let tip = fixture.git.resolve(DELIVERY_REF).unwrap();
+    for (language, summary, next, recover) in [
+        ("en", "The app could not check whether your change was recorded.",
+            "Use Recover to check before trying again.", "Recover"),
+        ("zh", "应用无法确认你的更改是否已记录。", "请先使用“恢复”检查，再重试。", "恢复"),
+    ] {
+        fixture.app.preferences.language = language.into();
+        let previous = fixture.state();
+        let details = fixture.send(json!({
+            "type":"ticket_work_items_delivery_open", "context":previous["workItemsContext"],
+            "target":DELIVERY_REF, "targetTip":tip,
+        })).unwrap_err();
+        let refused = fixture.state();
+        let error = &refused["workItems"]["comparisonError"];
+        assert!(refused["workItems"]["comparison"].is_null());
+        assert_eq!(error["situation"], "incomplete", "{language}: {error}");
+        assert_eq!(error["refusal"], "record_unverified", "{language}: {error}");
+        assert_eq!(error["summary"], summary);
+        assert_eq!(error["next"], next);
+        assert_eq!(error["action"], "recover");
+        assert_eq!(error["details"], details);
+        assert_eq!(refused["strings"]["workItemsRecordInspect"], recover);
+        assert_eq!(refused["workItemsCanComment"], true);
+        assert_eq!(refused["workItemsOwned"], false, "Recover must be enabled");
+        assert_eq!(refused["workItemsNotice"], previous["workItemsNotice"]);
+        assert_eq!(refused["workItemsDeliveryHold"], previous["workItemsDeliveryHold"]);
+        assert!(ui::tickets::test_delivery_change_held(&fixture.app, &fixture.root, DELIVERY_REF));
+        assert!(snapshot(&fixture) == before, "{language}: the refused review wrote to the project");
+    }
+
+    const ERROR_NOTICE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"),
+        "/../../packages/assistant-web/src/tickets/ErrorNotice.tsx"));
+    assert!(ERROR_NOTICE.contains("post({ type: 'ticket_work_items_recovery_run', context })"));
+    assert!(ERROR_NOTICE.contains("{open && (") && ERROR_NOTICE.contains("{error.details}</pre>"));
+
+    fixture.app.preferences.language = "en".into();
+    let other = prepare_notice_comparison(&mut fixture, OTHER_TARGET);
+    fixture.send(other.clone()).unwrap();
     let state = fixture.state();
-    assert_eq!(after_dismiss["commit"], warning["commit"], "an unverified notice accepted dismissal");
-    assert_eq!(state["workItemsNotice"]["commit"], warning["commit"], "the later result hid the warning");
+    let recorded = fixture.git.resolve(OTHER_TARGET).unwrap();
+    assert_eq!(after_dismiss, warning, "an unverified notice accepted dismissal");
+    assert_eq!(state["workItemsNotice"], warning, "the later result hid the warning");
     assert_eq!(state["workItemsNotice"]["primaryAction"], "recover");
     assert_eq!(state["workItemsRecordedNotice"]["commit"], recorded);
     assert!(state["workItemsRecordedNotice"]["primaryAction"].is_null());
     assert!(ui::tickets::test_delivery_change_held(&fixture.app, &fixture.root, DELIVERY_REF));
+    fixture.send(json!({"type":"ticket_work_items_compare_cancel", "context":other["context"],
+        "comparison":other["comparison"]})).unwrap();
 
     fixture.send(json!({"type":"ticket_work_items_recovery_run","context":state["workItemsContext"]})).unwrap();
     let until = Instant::now() + Duration::from_secs(15);
@@ -4389,10 +4459,17 @@ fn an_unverified_notice_and_its_hold_outlive_a_newer_delivery() {
         fixture.app.logic(&fixture.ctx);
         assert!(Instant::now() < until, "recovery did not finish");
     }
-    open_goal_history(&mut fixture, &recorded);
     let recovered = fixture.state();
     assert!(recovered["workItemsDeliveryHold"].is_null(), "history kept a resolved hold");
     assert_eq!(recovered["workItemsNotice"]["commit"], recorded);
+    assert!(!ui::tickets::test_delivery_change_held(&fixture.app, &fixture.root, DELIVERY_REF));
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
+    let confirm = prepare_notice_comparison(&mut fixture, DELIVERY_REF);
+    fixture.send(confirm).unwrap();
+    settle_delivery_reload(&mut fixture);
+    let delivered = fixture.git.resolve(DELIVERY_REF).unwrap();
+    assert_ne!(delivered, tip, "the delivery did not proceed after recovery");
+    assert_eq!(fixture.state()["workItemsRecordedNotice"]["commit"], delivered);
 }
 
 #[test]
