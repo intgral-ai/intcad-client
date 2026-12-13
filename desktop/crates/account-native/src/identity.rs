@@ -815,6 +815,7 @@ impl IdentityLifecycle {
             let record = self.current_record(store.as_ref())?;
             self.check_local_barrier()?;
             let clock_safe = self.clock_is_safe(&record);
+            let expires_at_unix = Self::effective_expiry(&record);
             let account_id = record.verified_account_id.unwrap_or(record.provider_account_id);
             if record.pending {
                 Ok(IdentityStatus::PendingVerification { account_id })
@@ -825,7 +826,7 @@ impl IdentityLifecycle {
                     account_id,
                     login_generation: record.login_generation,
                     token_generation: record.token_generation,
-                    expires_at_unix: record.expires_at_unix,
+                    expires_at_unix,
                     email: record.email,
                 })
             }
@@ -853,10 +854,12 @@ impl IdentityLifecycle {
             // The durable reservation is consumed even when the journal sync used up the window.
             return Err(IdentityError::Transient);
         }
+        // Network latency consumes part of the replacement's lifetime.
+        let sent_at = self.clock.now_unix_seconds();
         let response = self
             .transport
             .refresh(self.domain.client_id(), &refresh_token)
-            .map(|response| Self::rotated_record(old.record.clone(), response, self.clock.now_unix_seconds()));
+            .map(|response| Self::rotated_record(old.record.clone(), response, sent_at));
         self.check_local_barrier()?;
         // Cleanup can hold the barrier lock after the peer publishes revocation.
         // Check before waiting; the snapshot under the lock still gates all writes.
@@ -1272,12 +1275,12 @@ impl IdentityLifecycle {
             return Err(IdentityError::Transient);
         }
         Ok(IdentityLease {
+            expires_at_unix: Self::effective_expiry(&record),
             access_token: Secret::new(record.access_token),
             session_binding: record.session_binding,
             verified_account_id: record.verified_account_id,
             login_generation: record.login_generation,
             token_generation: record.token_generation,
-            expires_at_unix: record.expires_at_unix,
         })
     }
 
@@ -1589,6 +1592,14 @@ mod tests {
             expires_in: Some(Duration::from_secs(600)),
             email: email.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn nonpositive_issuer_lifetime_is_a_protocol_error() {
+        let mut reply = response(None);
+        reply.access_token = Secret::new("h.eyJleHAiOjIyNjAwLCJpYXQiOjIyNjAwfQ.s");
+        reply.expires_in = None;
+        assert!(matches!(IdentityLifecycle::rotated_record(record(None), reply, 1000), Err(super::IdentityError::Protocol)));
     }
 
     #[test]

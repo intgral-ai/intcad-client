@@ -5810,18 +5810,67 @@ mod tests {
         port.shutdown();
     }
 
+    #[derive(Clone)]
+    struct RestoreClock(Arc<std::sync::atomic::AtomicU64>);
+
+    impl solidcraft_account_native::IdentityClock for RestoreClock {
+        fn now_unix_seconds(&self) -> u64 {
+            self.0.load(Ordering::SeqCst)
+        }
+        fn monotonic_now(&self) -> Duration {
+            Duration::from_secs(self.now_unix_seconds())
+        }
+    }
+
+    fn clocked_runtime(
+        product: ScriptedProduct,
+        transport: Box<dyn solidcraft_account_native::IdentityTransport>,
+        clock: RestoreClock,
+        ttl: u64,
+    ) -> AccountRuntime {
+        let mut runtime = restart_runtime(active_session(), product.clone(), &RecordingOpener::default());
+        let identity = identity_fixture_with_clock(
+            runtime.config.as_ref().unwrap(), &TestStore::default(), runtime.identity_root.as_ref().unwrap(), product, transport, Box::new(clock),
+        );
+        let scope = runtime.authenticated_scope().unwrap();
+        identity.adopt_verified_login(
+            "provider_account", scope.account().as_str(), WireCredentials::product_session(&runtime.credentials).unwrap(),
+            Secret::new("fixture_refresh"), 1000, 1000 + ttl, scope.session_binding().as_str(), None,
+        ).unwrap();
+        runtime.identity = Some(identity);
+        runtime.restart_transport = Some(Arc::new(|| Box::new(ScriptedProduct::default())));
+        runtime
+    }
+
+    #[test]
+    fn refresh_lifetime_includes_time_in_transit() {
+        let now = Arc::new(std::sync::atomic::AtomicU64::new(1100));
+        let (entered, started) = channel();
+        let (finish, release) = channel();
+        let runtime = clocked_runtime(
+            ScriptedProduct::scripted(vec![ok_status("acct_desktop_0001")]),
+            Box::new(GatedRefresh { entered, release: Mutex::new(release) }), RestoreClock(now.clone()), 60,
+        );
+        let identity = runtime.identity.clone().unwrap();
+        let worker = std::thread::spawn(move || identity.ensure(IdentityTrigger::Background, RESTART_STATUS_TIMEOUT));
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        now.fetch_add(4, Ordering::SeqCst);
+        finish.send(()).unwrap();
+        assert_eq!(worker.join().unwrap().unwrap().expires_at_unix_seconds(), 1100 + 600);
+    }
+
+    #[test]
+    fn legacy_expiry_is_capped_in_leases_and_active_status() {
+        let clock = RestoreClock(Arc::new(std::sync::atomic::AtomicU64::new(1100)));
+        let runtime = clocked_runtime(ScriptedProduct::default(), Box::new(FixtureRefresh), clock, 21900);
+        let identity = runtime.identity.as_ref().unwrap();
+        let lease = identity.ensure(IdentityTrigger::Background, RESTART_STATUS_TIMEOUT).unwrap();
+        let IdentityStatus::Active { expires_at_unix, .. } = identity.status() else { panic!("expected active status") };
+        assert_eq!((lease.expires_at_unix_seconds(), expires_at_unix), (4600, 4600));
+    }
+
     #[test]
     fn repeated_restore_failures_stop_and_manual_retry_gets_one_status_during_cooldown() {
-        struct Clock(Arc<std::sync::atomic::AtomicU64>);
-        impl solidcraft_account_native::IdentityClock for Clock {
-            fn now_unix_seconds(&self) -> u64 {
-                self.0.load(Ordering::SeqCst)
-            }
-            fn monotonic_now(&self) -> Duration {
-                Duration::from_secs(self.now_unix_seconds())
-            }
-        }
-
         for timeout in [true, false] {
             let failure = || if timeout { Err(TransportFailure::Timeout) } else { Ok(WireResponse::new(503, "")) };
             let product = ScriptedProduct::scripted(vec![failure(), failure(), failure(), failure(), ok_status("acct_desktop_0001")]);
@@ -5831,7 +5880,7 @@ mod tests {
             let root = runtime.identity_root.as_ref().unwrap();
             let now = Arc::new(std::sync::atomic::AtomicU64::new(unix_seconds() + 1));
             let identity = identity_fixture_with_clock(
-                config, &store, root, product.clone(), Box::new(FixtureRefresh), Box::new(Clock(now.clone())),
+                config, &store, root, product.clone(), Box::new(FixtureRefresh), Box::new(RestoreClock(now.clone())),
             );
             seed_identity(&identity, &runtime.authenticated_scope().unwrap(), WireCredentials::product_session(&runtime.credentials).unwrap());
             runtime.identity = Some(identity);
