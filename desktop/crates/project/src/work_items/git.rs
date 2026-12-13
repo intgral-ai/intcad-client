@@ -19,6 +19,8 @@ use super::git_history_process::{bounded_ref_transaction, capture_history_output
 pub enum GitError {
     /// No `git` executable was found, or it could not run.
     Unavailable(String),
+    /// Git can run, but is below the required floor.
+    TooOld { found: Version, required: Version },
     /// A command returned a non-zero status.
     Failed {
         command: String,
@@ -46,6 +48,9 @@ impl fmt::Display for GitError {
         match self {
             Self::Unavailable(message) => {
                 write!(f, "{message}; install Git to use versioned Work Items")
+            }
+            Self::TooOld { found, required } => {
+                write!(f, "Work Items needs Git {required} or later; this computer has Git {found}")
             }
             Self::Failed {
                 command,
@@ -89,7 +94,7 @@ pub struct Version(pub u32, pub u32, pub u32);
 
 /// The oldest Git every Work Items entry point accepts. `git config --show-scope` (Git 2.26)
 /// decides the floor; narrower definition transactions keep their own stricter check.
-pub(crate) const WORK_ITEMS_GIT: Version = Version(2, 26, 0);
+pub const WORK_ITEMS_GIT: Version = Version(2, 26, 0);
 
 impl fmt::Display for Version {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -98,11 +103,9 @@ impl fmt::Display for Version {
 }
 
 /// Refuse a Git older than the Work Items floor with the exact version the computer has.
-fn require_version(version: Version) -> Result<Version, GitError> {
+pub(super) fn require_version(version: Version) -> Result<Version, GitError> {
     if version < WORK_ITEMS_GIT {
-        return Err(GitError::Repository(format!(
-            "Work Items needs Git 2.26 or later; this computer has Git {version}"
-        )));
+        return Err(GitError::TooOld { found: version, required: WORK_ITEMS_GIT });
     }
     Ok(version)
 }
@@ -410,8 +413,12 @@ impl Git {
     /// Open an existing repository whose root is exactly `root`. A design inside a larger
     /// repository is ambiguous for a project and is refused.
     pub fn open(root: &Path) -> Result<Self, GitError> {
+        Self::open_with_version(root, require_version(version()?)?)
+    }
+
+    /// Open a repository after the caller checked the installed version for this operation.
+    pub(super) fn open_with_version(root: &Path, version: Version) -> Result<Self, GitError> {
         let root = canonical(root)?;
-        let version = require_version(version()?)?;
         let toplevel = canonical(Path::new(
             String::from_utf8_lossy(
                 &run_checked(&root, &["rev-parse", "--show-toplevel"], None)?.stdout,
@@ -2274,7 +2281,7 @@ mod tests {
         let error = require_version(Version(2, 25, 9)).unwrap_err().to_string();
         assert_eq!(
             error,
-            "Work Items needs Git 2.26 or later; this computer has Git 2.25.9"
+            "Work Items needs Git 2.26.0 or later; this computer has Git 2.25.9"
         );
         assert_eq!(require_version(Version(2, 26, 0)).unwrap(), Version(2, 26, 0));
         assert!(require_version(Version(2, 26, 0)).is_ok());
@@ -2714,9 +2721,18 @@ mod tests {
         let after = [&blank, &existing, &apply, &command_root].map(|root| snapshot(root));
         assert_eq!(before, after, "no file or directory may be created or changed with unsupported Git");
         assert!(!parent.join("repository-commands").exists(), "old Git may only be asked its version");
-        assert_eq!(opened.to_string(), "Work Items needs Git 2.26 or later; this computer has Git 2.25.9");
+        let found = Version(2, 25, 9);
+        let required = Version(2, 26, 0);
+        assert!(matches!(opened, GitError::TooOld { found: actual, required: floor }
+            if (actual, floor) == (found, required)));
+        assert_eq!(opened.to_string(), "Work Items needs Git 2.26.0 or later; this computer has Git 2.25.9");
+        for notice in [PageError::of_git(&opened), PageError::of_git_read(&opened)] {
+            assert_eq!(notice.situation().code(), "git_too_old");
+        }
         for error in previews.into_iter().chain([applied]) {
             let error = error.expect("initialization refuses Git 2.25.9");
+            assert!(matches!(error, crate::work_items::StoreError::GitTooOld { found: actual, required: floor }
+                if (actual, floor) == (found, required)), "{error:?}");
             for notice in [PageError::of_store(&error), PageError::of_store_read(&error)] {
                 assert_eq!(notice.situation().code(), "git_too_old");
                 assert_eq!(notice.localized(false).0, "The installed Git is too old.");

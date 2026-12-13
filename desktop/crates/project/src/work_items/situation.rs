@@ -32,8 +32,10 @@ pub enum Situation {
     Busy,
     /// The project has changes Intcad did not make.
     ForeignChanges,
-    /// Git is not installed, or older than Work Items requires.
+    /// Git is not installed or cannot run.
     GitMissing,
+    /// The installed Git is below the required floor.
+    GitTooOld,
     /// The design was saved but not recorded as a version.
     NotRecorded,
     /// Something changed since the page looked.
@@ -62,6 +64,7 @@ impl Situation {
             Self::Busy => "busy",
             Self::ForeignChanges => "foreign_changes",
             Self::GitMissing => "git_missing",
+            Self::GitTooOld => "git_too_old",
             Self::NotRecorded => "not_recorded",
             Self::Changed => "changed",
             Self::ProjectUnusable => "project_unusable",
@@ -80,6 +83,7 @@ impl Situation {
             "busy" => Self::Busy,
             "foreign_changes" => Self::ForeignChanges,
             "git_missing" => Self::GitMissing,
+            "git_too_old" => Self::GitTooOld,
             "not_recorded" => Self::NotRecorded,
             "changed" => Self::Changed,
             "project_unusable" => Self::ProjectUnusable,
@@ -107,6 +111,10 @@ impl Situation {
             Self::GitMissing => (
                 "Git is not installed or is too old for Work Items.",
                 "未安装 Git，或 Git 版本过旧，无法使用工作项。",
+            ),
+            Self::GitTooOld => (
+                "The installed Git is too old.",
+                "已安装的 Git 版本过旧。",
             ),
             Self::NotRecorded => (
                 "Your file is saved. It has not been recorded as a version yet.",
@@ -161,6 +169,10 @@ impl Situation {
             Self::GitMissing => (
                 "Install Git 2.26 or later. Work Items is unavailable until it is installed.",
                 "请安装 Git 2.26 或更高版本。安装前无法使用工作项。",
+            ),
+            Self::GitTooOld => (
+                "Install a newer version of Git, then restart IntCAD.",
+                "请安装较新版本的 Git，然后重启 IntCAD。",
             ),
             Self::NotRecorded => (
                 "Use Recover or Record now to record the saved file.",
@@ -675,8 +687,8 @@ impl RefusalReason {
 }
 
 impl Situation {
-    pub const ALL: [Self; 12] = [
-        Self::Busy, Self::ForeignChanges, Self::GitMissing, Self::NotRecorded, Self::Changed,
+    pub const ALL: [Self; 13] = [
+        Self::Busy, Self::ForeignChanges, Self::GitMissing, Self::GitTooOld, Self::NotRecorded, Self::Changed,
         Self::ProjectUnusable, Self::Identity, Self::Slow, Self::Interrupted, Self::Incomplete,
         Self::Refused, Self::Unknown,
     ];
@@ -685,7 +697,7 @@ impl Situation {
         match self {
             Self::Busy => Action::RetryRead,
             Self::ForeignChanges => Action::Recover,
-            Self::GitMissing => Action::None,
+            Self::GitMissing | Self::GitTooOld => Action::None,
             Self::NotRecorded => Action::RecordNow,
             Self::Changed => Action::Refresh,
             Self::ProjectUnusable => Action::Refresh,
@@ -1062,6 +1074,7 @@ impl Situation {
     pub(crate) fn of_git(error: &GitError) -> Self {
         match error {
             GitError::Unavailable(_) => Self::GitMissing,
+            GitError::TooOld { .. } => Self::GitTooOld,
             GitError::Busy { .. } => Self::Busy,
             // A failed Git command may follow a write whose position is unknown.
             GitError::Failed { .. } => Self::Incomplete,
@@ -1145,6 +1158,7 @@ impl Situation {
             // A store I/O failure may follow a write whose position is unknown.
             StoreError::Io(_) => Self::Incomplete,
             StoreError::GitMissing(_) => Self::GitMissing,
+            StoreError::GitTooOld { .. } => Self::GitTooOld,
         }
     }
 
@@ -1283,6 +1297,7 @@ mod tests {
             Situation::Busy,
             Situation::ForeignChanges,
             Situation::GitMissing,
+            Situation::GitTooOld,
             Situation::NotRecorded,
             Situation::Changed,
             Situation::ProjectUnusable,
