@@ -3584,7 +3584,7 @@ pub fn restore_recovery_archive_tracked(
     Ok(RestoreOutcome::Restored { paths: plans.into_iter().map(|(path, _)| path).collect() })
 }
 
-/// Keep the work-tree bytes and retire an adoption archive.
+/// Keep the checkout as it is and retain the archive under resolved recovery.
 pub fn keep_recovery_archive(git: &Git, action: &str) -> Result<(), ActionError> {
     keep_recovery_archive_tracked(git, action, || {})
 }
@@ -3592,8 +3592,19 @@ pub fn keep_recovery_archive(git: &Git, action: &str) -> Result<(), ActionError>
 pub fn keep_recovery_archive_tracked(git: &Git, action: &str, begin: impl FnOnce()) -> Result<(), ActionError> {
     format::safe_id(action)?;
     let _lock = Lock::acquire(git)?;
-    load_recovery_archive(git, action)?;
-    if recovery_archives(git)?.iter().any(|archive| archive.action == action && archive.manual_only) {
+    require_checkout_idle(git, CheckoutAdmission::HoldingLock)?;
+    let (_, manifest) = load_archive_manifest(git, action)?;
+    if matches!(manifest.journal.kind, JournalKind::Adoption) {
+        if recovery_archives(git)?.iter().any(|archive| archive.action == action && archive.manual_only) {
+            return Err(ActionError::refused(super::RefusalReason::RecoveryManual, "this recovery archive is manual only"));
+        }
+    } else if let Some(publication) = manifest.journal.publication.filter(|_| matches!(manifest.journal.kind, JournalKind::Install)) {
+        let target = git.ref_target(&publication.reference)?;
+        if matches!(target.as_deref(), Some(tip) if tip == publication.old || tip == publication.new) {
+            return Err(ActionError::refused(super::RefusalReason::InvalidInput,
+                "the publication target still matches the archive; use Recover or Discard instead"));
+        }
+    } else {
         return Err(ActionError::refused(super::RefusalReason::RecoveryManual, "this recovery archive is manual only"));
     }
     begin();
