@@ -140,6 +140,8 @@ impl ProjectError {
             Self::AlreadyInProject { path } => Refusal::AlreadyInProject { folder: path.clone() },
             Self::InsideProject { folder } => Refusal::InsideProject { folder: folder.clone() },
             Self::InsideVersionHistory { folder } => Refusal::InsideVersionHistory { folder: folder.clone() },
+            // The window disables Create for an empty name, so it never shows that refusal.
+            Self::Name { rule: NameRule::Empty, .. } => Refusal::Other,
             Self::Name { rule, .. } => Refusal::Name { rule: *rule },
             _ => Refusal::Other,
         }
@@ -742,8 +744,10 @@ pub fn attach(design: &Path) -> Result<CreatedProject, ProjectError> {
     }
     let folder = root.join(FOLDER);
     let building = root.join(format!("{FOLDER}.new"));
-    if folder.exists() || building.exists() {
-        return Err(ProjectError::TargetExists { path: folder.display().to_string() });
+    // Name the path that actually exists: a half-written `.intcad.new` is not `.intcad`.
+    let existing = [&folder, &building].into_iter().find(|path| path.exists());
+    if let Some(path) = existing {
+        return Err(ProjectError::TargetExists { path: path.display().to_string() });
     }
     // A design already inside a repository rooted at its own folder is allowed (the project is
     // that repository); a design in a subfolder of a larger repository is ambiguous and is
