@@ -187,12 +187,16 @@ impl Goal {
     }
 
     fn prepare_confirmation(&mut self) {
-        let review = self.request("review", "review");
+        self.prepare_confirmation_with_ids("review", "confirm");
+    }
+
+    fn prepare_confirmation_with_ids(&mut self, review_id: &str, confirmation_id: &str) {
+        let review = self.request("review", review_id);
         self.post(review);
         self.settle();
         let reply = self.state()["workItemsGoal"]["review"].clone();
         assert_eq!(reply["canConfirm"], true, "{reply}");
-        let mut confirm = self.request("confirm", "confirm");
+        let mut confirm = self.request("confirm", confirmation_id);
         confirm["review"] = reply["id"].clone();
         confirm["tree"] = reply["tree"].clone();
         self.post(confirm);
@@ -4539,7 +4543,7 @@ fn a_goal_spawn_failure_leaves_no_uncertain_hold() {
     assert!(state["workItemsGoalUncertain"].is_null(), "{state}");
     assert!(state["workItemsNotice"].is_null(), "{state}");
     assert!(!ui::tickets::test_goal_held_at(&goal.app, &goal.root, "goal"));
-    goal.prepare_confirmation();
+    goal.prepare_confirmation_with_ids("review-retry", "confirm-retry");
     goal.settle();
     assert_ne!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip);
 }

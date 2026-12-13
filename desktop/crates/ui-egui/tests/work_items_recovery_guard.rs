@@ -49,7 +49,7 @@ fn bypasses(source: &str) -> Vec<&'static str> {
     let mut found = Vec::new();
     for name in [
         "pending_recovery", "project_open", "open_roots", "restore_confirm", "restore_confirm_root",
-        "discard_confirm", "discard_confirm_root", "work_items_record_changed",
+        "discard_confirm", "discard_confirm_root", concat!("work_items_record_", "changed"),
     ] {
         if words.contains(&name) {
             found.push(name);
