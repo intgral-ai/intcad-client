@@ -22,7 +22,7 @@ use intcad_entitlement::{
 use serde_json::{Value, json};
 use solidcraft_ui_egui::{
     self as ui, ControlRequest,
-    account::{AccountPort, AccountView, DeleteAccountGuide, DeviceCode, OwnModelView},
+    account::{AccountPort, AccountView, Action, DeleteAccountGuide, DeviceCode, LifecycleEvent, OwnModelView},
     control::Outcome,
     scenario::Harness,
 };
@@ -31,19 +31,17 @@ use solidcraft_ui_egui::{
 const SIGN_IN: &str =
     "sign in to change tickets: the Assistant changes tickets, goals and Work Items only while someone is signed in to Intcad; reading them needs no sign-in";
 
-/// An installed account port: signed in with `label`, or signed out.
 struct Account {
-    signed_in: bool,
-    label: &'static str,
+    view: AccountView,
+    lifecycle: Option<LifecycleEvent>,
 }
 
 impl AccountPort for Account {
     fn view(&self) -> AccountView {
-        if self.signed_in {
-            AccountView { signed_in: true, account_label: Some(self.label.into()), ..AccountView::signed_out() }
-        } else {
-            AccountView::signed_out()
-        }
+        self.view.clone()
+    }
+    fn take_lifecycle_event(&mut self) -> Option<LifecycleEvent> {
+        self.lifecycle.take()
     }
     fn refresh_status(&mut self) -> Result<AccountView, Refusal> {
         Ok(self.view())
@@ -79,13 +77,14 @@ enum Who {
 }
 
 fn install(app: &mut ui::SolveApp, who: Who) {
-    let account = match who {
+    let signed_in = |label: &str| AccountView { signed_in: true, account_label: Some(label.into()), ..AccountView::signed_out() };
+    let view = match who {
         Who::NoPort => return,
-        Who::SignedOut => Account { signed_in: false, label: "" },
-        Who::Unnamed => Account { signed_in: true, label: "  " },
-        Who::SignedIn => Account { signed_in: true, label: "synthetic-account" },
+        Who::SignedOut => AccountView::signed_out(),
+        Who::Unnamed => signed_in("  "),
+        Who::SignedIn => signed_in("synthetic-account"),
     };
-    app.account = ui::account::State::with_port(Box::new(account));
+    app.account = ui::account::State::with_port(Box::new(Account { view, lifecycle: None }));
 }
 
 fn app(who: Who) -> Harness {
@@ -457,6 +456,54 @@ fn assert_sign_in(reply: &Value, command: &str, what: &str) {
     assert_eq!(reply["errorDetails"]["code"], "AUTH_REQUIRED", "{what}: {reply}");
     assert_eq!(reply["errorDetails"]["message"], SIGN_IN, "{what}: {reply}");
     assert_eq!(reply["errorDetails"]["details"]["command"], command, "{what}: {reply}");
+}
+
+#[test]
+fn a_signed_in_label_does_not_override_sign_out_flags() {
+    let project = project_fixture("revoking-view");
+    let mut h = project_app(Who::SignedIn, &project);
+    let signed_in = h.app.account.view().clone();
+    let before = project_evidence(&project);
+    let params = json!({"command":"ticket.update","params":{"id":"T-1","action":"comment","text":"after revocation"}});
+    for (reason, view) in [
+        ("pending", AccountView { sign_out_pending: true, ..signed_in.clone() }),
+        ("recovery", AccountView { sign_out_recovery: true, ..signed_in.clone() }),
+        ("cleanup error", AccountView { sign_out_error: Some(RefusalCode::AuthUnavailable), ..signed_in.clone() }),
+    ] {
+        h.app.account = ui::account::State::with_port(Box::new(Account { view, lifecycle: None }));
+        assert_sign_in(&send(&mut h, "engine.execute", params.clone(), true), "ticket.update", reason);
+    }
+    let view = AccountView { tool_blocked: Some(RefusalCode::CreditsExhausted), ..signed_in };
+    h.app.account = ui::account::State::with_port(Box::new(Account { view, lifecycle: None }));
+    assert_eq!(send(&mut h, "engine.execute", params, true), unsupported("ticket.update"));
+    assert_unchanged(&project, &before);
+}
+
+#[test]
+fn a_queued_sign_out_refuses_a_record_write_before_the_view_refreshes() {
+    let project = project_fixture("sign-out-queued");
+    let mut h = project_app(Who::SignedIn, &project);
+    let before = project_evidence(&project);
+    h.app.account.request(Action::SignOut);
+    assert!(h.app.account.view().signed_in);
+    let params = json!({"command":"ticket.update","params":{"id":"T-1","action":"comment","text":"sign-out queued"}});
+    assert_sign_in(&send(&mut h, "engine.execute", params, true), "ticket.update", "queued sign-out");
+    assert_unchanged(&project, &before);
+}
+
+#[test]
+fn an_account_event_refuses_a_record_write_before_the_window_drains_it() {
+    let project = project_fixture("lifecycle-queued");
+    let mut h = project_app(Who::SignedIn, &project);
+    let before = project_evidence(&project);
+    let view = h.app.account.view().clone();
+    h.app.account = ui::account::State::with_port(Box::new(Account { view, lifecycle: Some(LifecycleEvent::AccountSwitched) }));
+    h.app.account.process_actions();
+    assert!(h.app.account.view().signed_in);
+    let params = json!({"command":"ticket.update","params":{"id":"T-1","action":"comment","text":"lifecycle queued"}});
+    assert_sign_in(&send(&mut h, "engine.execute", params, true), "ticket.update", "queued lifecycle event");
+    assert_eq!(h.app.account.take_lifecycle_event(), Some(LifecycleEvent::AccountSwitched));
+    assert_unchanged(&project, &before);
 }
 
 
