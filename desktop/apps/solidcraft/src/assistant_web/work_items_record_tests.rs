@@ -1336,6 +1336,31 @@ fn record_quit_keeps_the_save_queued_behind_a_running_record() {
 }
 
 #[test]
+fn work_items_caption_quit_during_save_resumes_after_its_record() {
+    let mut host = Host::new("quit-during-save");
+    let base = host.count();
+    let (finish_save, save_parked) = std::sync::mpsc::channel();
+    let (finish_record, record_parked) = std::sync::mpsc::channel();
+    ui::save_job::test_before_save(move || { let _ = save_parked.recv(); });
+    ui::save_job::test_record_worker_hooks(move || { let _ = record_parked.recv(); }, || {});
+    host.change_design();
+    assert!(ui::save_job::start(&mut host.app, "file.save", json!({})));
+    assert!(host.app.file_picker_busy(), "the file save should be outstanding");
+    ui::titlebar::window_action(&mut host.app, &host.ctx, "close").unwrap();
+    assert!(!host.app.quit_requested);
+    finish_save.send(()).unwrap();
+    ui::save_job::tick(&mut host.app, true);
+    assert!(ui::save_job::record_busy(&host.app));
+    host.app.logic(&host.ctx);
+    assert!(!host.app.quit_requested, "Quit ran before recording finished");
+    finish_record.send(()).unwrap();
+    host.wait_record();
+    host.app.logic(&host.ctx);
+    assert_eq!(host.count(), base + 1);
+    assert!(host.app.quit_requested, "the caption Quit was lost while the file save was pending");
+}
+
+#[test]
 fn record_quit_finishes_a_pending_save_or_an_already_running_record() {
     for save_already_finished in [false, true] {
         let mut host = Host::new("quit-record");

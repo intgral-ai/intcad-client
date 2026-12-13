@@ -4006,6 +4006,51 @@ fn tickets_delivery_notice_survives_the_open_design_reload() {
     assert_eq!(notice["receiptPath"], receipt, "{state}");
     assert_eq!(notice["paths"], json!(["Box.sc"]), "{state}");
     assert!(notice["at"].as_u64().is_some(), "the notice records when it happened: {state}");
+    for language in ["en", "zh"] {
+        fixture.app.preferences.language = language.into();
+        let notice = fixture.state()["workItemsNotice"].clone();
+        assert!(notice["headline"].as_str().unwrap().contains("Box.sc"), "{language}: {notice}");
+    }
+}
+
+#[test]
+fn tickets_restore_confirmation_leaves_a_result_when_its_project_tab_changes() {
+    let mut fixture = Goal::with_branches(&[]);
+    let path_a = fixture.root.join("Box.sc");
+    let (delivery, _, _, delivered) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    let (root_b, uid_b, _owner_b) = open_second_project(&mut fixture.app);
+    close_and_reopen_by_dialog(&mut fixture, &path_a);
+    let history = open_goal_history(&mut fixture, &delivery);
+    let preview = restore_preview(&mut fixture, &history);
+    fixture.post(preview.clone());
+    fixture.settle();
+    let review = fixture.state()["workItemsDeliveryChange"]["review"].clone();
+    let preparation = ui::tickets::test_stall_next_tickets_worker(&mut fixture.app);
+    fixture.post(delivery_confirm(&preview, &review));
+    assert_eq!(fixture.state()["workItemsDeliveryChange"]["status"], "pending");
+    assert!(!ui::tickets::goal_publishing(&fixture.app));
+
+    let b = ui::documents::open_sessions(&fixture.app).iter().position(|session| session.uid == uid_b).unwrap();
+    ui::documents::switch(&mut fixture.app, b);
+    fixture.web.logic(&mut fixture.app, &fixture.ctx);
+    fixture.web.finish_goal_frame(&mut fixture.app, &fixture.ctx);
+    preparation.send(()).unwrap();
+    fixture.settle();
+    let state_b = fixture.state();
+    assert!(fixture.app.session.path.as_deref().unwrap().starts_with(root_b.to_str().unwrap()));
+    assert!(state_b["workItemsUnrecorded"]["error"].is_null(), "{state_b}");
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), delivery);
+    assert_eq!(std::fs::read(&path_a).unwrap(), delivered);
+
+    let a = ui::documents::open_sessions(&fixture.app).iter()
+        .position(|session| session.path.as_deref() == path_a.to_str()).unwrap();
+    ui::documents::switch(&mut fixture.app, a);
+    fixture.app.logic(&fixture.ctx);
+    ui::tickets::tick(&mut fixture.app);
+    let state = fixture.state();
+    let error = &state["workItemsUnrecorded"]["error"];
+    assert_eq!(error["action"], "refresh", "the abandoned restore had no visible result: {error}");
 }
 
 #[test]
@@ -5599,6 +5644,22 @@ fn check_deferred_delivery_change(undo: bool, newer_receipt: bool, save_copy: bo
         }
     }
     if save_copy {
+        let opened = std::rc::Rc::new(std::cell::Cell::new(0));
+        let calls = opened.clone();
+        fixture.app.services.pick_save = Some(Box::new(move |_, _| {
+            calls.set(calls.get() + 1);
+            Box::pin(std::future::pending())
+        }));
+        let mut frame = fixture.ctx.run_ui(egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::S, physical_key: None, pressed: true, repeat: false,
+                modifiers: egui::Modifiers { command: true, ctrl: true, shift: true, ..Default::default() },
+            }],
+            ..Default::default()
+        }, |ui| ui::toolbar::shortcuts(&mut fixture.app, ui.ctx()));
+        frame.textures_delta.clear();
+        assert_eq!(opened.get(), 0, "Ctrl+Shift+S opened Save As during the held restore");
+        assert!(!fixture.app.file_picker_busy());
         let installed = std::fs::read(fixture.root.join("Box.sc")).unwrap();
         assert!(ui::save_job::start(&mut fixture.app, "file.save_as", json!({"path": outside})));
         ui::save_job::tick(&mut fixture.app, true);
