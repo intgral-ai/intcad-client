@@ -152,7 +152,10 @@ function TicketsContent({ state }: { state: TicketsState }) {
   return <AccountEntry.Provider value={state.workItemsAccountEntry !== false}>
     <WorkItemsOwned.Provider value={state.workItemsOwned === true}>
     <WorkItemsCanWrite.Provider value={!state.ticketPanelReadOnly}>
-      {legacy ? <LegacyTickets key={state.workItemsContext} state={state} /> : <WorkItemsUnavailable state={state} />}
+      {legacy ? <>
+        <LegacyTickets key={state.workItemsContext} state={state} />
+        <Toaster theme={state.dark ? 'dark' : 'light'} position="bottom-center" />
+      </> : <WorkItemsUnavailable state={state} />}
     </WorkItemsCanWrite.Provider>
     </WorkItemsOwned.Provider>
   </AccountEntry.Provider>;
@@ -199,7 +202,6 @@ function LegacyTickets({ state }: { state: TicketsState }) {
         )}
       </div>
       {!state.ticketPanelReadOnly && creating !== undefined && <NewTicket state={state} parent={creating} tickets={tickets} onClose={() => setCreating(undefined)} />}
-      <Toaster theme={state.dark ? 'dark' : 'light'} position="bottom-center" />
     </div>
   );
 }
