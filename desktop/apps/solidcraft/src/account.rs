@@ -54,11 +54,9 @@ type ProductTransportFactory = Arc<dyn Fn() -> Box<dyn Transport + Send + Sync> 
 
 #[cfg(test)]
 use legacy_device_tests::{BrowserOpener, DeviceTransportFactory, SignInConfig, SignInTiming};
-/// A restart check is one startup decision, so it gets its own short bounds instead of the
-/// 30-second limit the full sign-in flow allows. A slow or offline service must not hold launch.
-// The lifecycle reserves five seconds per request. Resume can need both an exchange and
-// a status read, with a little room for local bookkeeping around the two requests.
-const RESTART_STATUS_TIMEOUT: Duration = Duration::from_secs(12);
+/// A rejected bearer needs status, refresh, then status again. Reserve five seconds per
+/// request plus five seconds for local bookkeeping, all on the restart worker.
+const RESTART_STATUS_TIMEOUT: Duration = Duration::from_secs(20);
 const PRODUCT_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const RESTART_STATUS_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const IDENTITY_POLL_INTERVAL: Duration = Duration::from_secs(5);
@@ -5636,12 +5634,98 @@ mod tests {
         }
     }
 
+    struct RestartRefresh {
+        calls: Arc<AtomicUsize>,
+        invalid_grant: bool,
+    }
+
+    impl solidcraft_account_native::IdentityTransport for RestartRefresh {
+        fn refresh(
+            &self,
+            client: &str,
+            token: &Secret,
+        ) -> Result<solidcraft_account_native::RefreshResponse, solidcraft_account_native::RefreshTransportError> {
+            assert_eq!(client, "client_test");
+            assert_eq!(token.expose_secret(), "fixture_refresh");
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if self.invalid_grant {
+                return Err(solidcraft_account_native::RefreshTransportError::Terminal);
+            }
+            Ok(solidcraft_account_native::RefreshResponse {
+                access_token: Secret::new("rotated_bearer"),
+                refresh_token: Secret::new("rotated_refresh"),
+                provider_account_id: "provider_account".to_owned(),
+                expires_in: Some(Duration::from_secs(300)),
+                email: None,
+            })
+        }
+    }
+
+    fn restart_with_refresh(product: ScriptedProduct, invalid_grant: bool) -> (DesktopAccountPort, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut runtime = restart_runtime(active_session(), product.clone(), &RecordingOpener::default());
+        let identity = identity_fixture_with(
+            runtime.config.as_ref().unwrap(),
+            &TestStore::default(),
+            runtime.identity_root.as_ref().unwrap(),
+            product,
+            Box::new(RestartRefresh { calls: calls.clone(), invalid_grant }),
+        );
+        seed_identity(&identity, &runtime.authenticated_scope().unwrap(), WireCredentials::product_session(&runtime.credentials).unwrap());
+        runtime.identity = Some(identity);
+        runtime.restart_transport = Some(Arc::new(|| Box::new(ScriptedProduct::default())));
+        let startup = runtime.startup();
+        (DesktopAccountPort::new(runtime, &startup), calls)
+    }
+
+    #[test]
+    fn restart_rejected_token_refreshes_once_and_verifies_before_authority() {
+        let product = ScriptedProduct::scripted(vec![Ok(WireResponse::new(401, Vec::new())), ok_status("acct_desktop_0001")]);
+        let (mut port, calls) = restart_with_refresh(product.clone(), false);
+        wait_for_restart(&port);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(RESTART_STATUS_TIMEOUT > PRODUCT_REQUEST_TIMEOUT * 3);
+        assert!(port.take_commit_authority().is_none());
+        assert!(port.poll().unwrap().signed_in);
+        assert_eq!(product.requests().len(), 2);
+        assert_eq!(product.requests()[1].header("Authorization"), Some("Bearer rotated_bearer"));
+        assert!(port.take_commit_authority().is_some());
+        assert!(port.take_commit_authority().is_none());
+        port.shutdown();
+    }
+
+    #[test]
+    fn restart_rejected_replacement_does_not_refresh_again() {
+        let product = ScriptedProduct::scripted(vec![Ok(WireResponse::new(401, "")), Ok(WireResponse::new(401, ""))]);
+        let (mut port, calls) = restart_with_refresh(product.clone(), false);
+        wait_for_restart(&port);
+        assert!(!port.poll().unwrap().signed_in);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(product.requests().len(), 2);
+        assert!(port.take_commit_authority().is_none());
+        port.shutdown();
+    }
+
+    #[test]
+    fn restart_rejected_token_with_invalid_grant_expires_identity() {
+        let product = ScriptedProduct::scripted(vec![Ok(WireResponse::new(401, r#"{"error":{"code":"AUTH_REQUIRED"}}"#))]);
+        let (mut port, calls) = restart_with_refresh(product.clone(), true);
+        wait_for_restart(&port);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(port.poll().unwrap().sign_out_pending);
+        wait_for_cleanup(&port);
+        assert_eq!(port.poll().unwrap().sign_in_state, SignInState::IdentityExpired);
+        assert!(port.take_commit_authority().is_none());
+        assert_eq!(product.requests().len(), 1);
+        port.shutdown();
+    }
+
     #[test]
     fn restart_status_timeout_and_refusal_leave_the_candidate_closed() {
         for response in [
             Err(TransportFailure::Timeout),
             Err(TransportFailure::Network),
-            Ok(WireResponse::new(401, Vec::new())),
+            Ok(WireResponse::new(403, r#"{"error":{"code":"ACCOUNT_DISABLED"}}"#)),
             Ok(WireResponse::new(503, Vec::new())),
         ] {
             let product = ScriptedProduct::scripted(vec![response]);
