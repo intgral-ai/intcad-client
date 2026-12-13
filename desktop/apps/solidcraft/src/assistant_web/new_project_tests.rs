@@ -772,14 +772,16 @@ fn click_window(host: &mut Host, handle: &str) -> egui::FullOutput {
     host.frame(vec![]);
     host.frame(vec![]);
     let at = ui::scenario::handle_at(handle).unwrap_or_else(|| panic!("{handle} is laid out"));
+    let mut last = None;
     for event in [
         egui::Event::PointerMoved(at),
         egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() },
         egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() },
     ] {
-        host.frame(vec![event]);
+        last = Some(host.frame(vec![event]));
     }
-    host.frame(vec![])
+    host.frame(vec![]);
+    last.expect("the click had frames")
 }
 
 /// The New Project window explains a refusal by type, keeps the typed name and folder, and keeps
@@ -800,7 +802,9 @@ fn new_project_window_refusals_explain_by_type_and_fold_raw_details() {
                 dialog.name = name.into();
                 dialog.folder = folder.into();
             }
-            let output = click_window(host, "dialog:ok");
+            click_window(host, "dialog:ok");
+            host.frame(vec![]);
+            let output = host.frame(vec![]);
             let dialog = host.app.new_project.as_ref().expect("a refusal keeps the window open");
             let raw = dialog.error.clone().expect("the project layer's refusal is kept");
             assert_eq!(dialog.name, name, "{language}: the typed name is kept");
@@ -809,7 +813,9 @@ fn new_project_window_refusals_explain_by_type_and_fold_raw_details() {
             assert!(!says(&output, &raw), "{language}: the project layer's text stays folded: {:?}", accessible_texts(&output));
             assert_eq!(ui::scenario::rect_of("dialog:report:error").map(|_| 1).unwrap_or(0), 1, "{language}: one explanation");
             assert!(ui::scenario::rect_of("dialog:details_text:new_project").is_none(), "{language}: details start collapsed");
-            let details = click_window(host, "dialog:details:new_project");
+            click_window(host, "dialog:details:new_project");
+            host.frame(vec![]);
+            let details = host.frame(vec![]);
             assert!(says(&details, &raw), "{language}: opening details shows the raw text");
             let copy = click_window(host, "dialog:copy:new_project");
             assert_eq!(copied_text(&copy).as_deref(), Some(raw.as_str()), "{language}: Copy keeps the exact raw text");
@@ -821,7 +827,7 @@ fn new_project_window_refusals_explain_by_type_and_fold_raw_details() {
         let outer = host.project("RefusalOuter");
         let outer_folder = outer.to_string_lossy().into_owned();
         check(&mut host, "Inner", &outer_folder, None,
-            words.format("ui.work_items_new_project_inside_project", &[("project", &outer_folder)]));
+            words.format("ui.work_items_new_project_inside_project", &[("folder", &outer_folder)]));
 
         // Inside another folder that keeps version history.
         let repo = host.root.join("versioned");
@@ -846,7 +852,7 @@ fn new_project_window_refusals_explain_by_type_and_fold_raw_details() {
         let design = project.join("RefusalBeside.sc");
         let canonical = std::fs::canonicalize(&project).unwrap().to_string_lossy().into_owned();
         check(&mut host, "RefusalBeside", &project.to_string_lossy(), Some(&design),
-            words.format("ui.work_items_new_project_inside_project_beside", &[("project", &canonical)]));
+            words.format("ui.work_items_new_project_inside_project_beside", &[("folder", &canonical)]));
 
         // Beside a design in a subfolder of a larger versioned folder.
         let sub = repo.join("designs");
@@ -870,6 +876,47 @@ fn new_project_window_refusals_explain_by_type_and_fold_raw_details() {
         std::fs::write(broken.join(".git"), b"not a git directory\n").unwrap();
         check(&mut host, "Broken", &broken.to_string_lossy(), None,
             words.text("ui.work_items_new_project_failed").to_owned());
+    }
+}
+
+/// Every word these setup windows use has Chinese text of its own; otherwise a Chinese check
+/// that reads the catalog would silently pass on the English fallback.
+#[test]
+fn setup_words_have_their_own_chinese_text() {
+    for id in [
+        "ui.work_items_new_project_inside_project",
+        "ui.work_items_new_project_inside_project_beside",
+        "ui.work_items_new_project_inside_version_history",
+        "ui.work_items_new_project_inside_version_history_beside",
+        "ui.work_items_new_project_folder_exists",
+        "ui.work_items_new_project_folder_exists_beside",
+        "ui.work_items_new_project_name_empty",
+        "ui.work_items_new_project_name_too_long",
+        "ui.work_items_new_project_name_separator",
+        "ui.work_items_new_project_name_unusable",
+        "ui.work_items_new_project_failed",
+        "ui.work_items_new_project_failed_beside",
+        "ui.work_items_baseline_folder",
+        "ui.work_items_baseline_result_line",
+        "ui.work_items_baseline_result_saved",
+        "ui.work_items_baseline_result_first",
+        "ui.work_items_baseline_result_project_saved",
+        "ui.work_items_baseline_applied",
+        "ui.work_items_baseline_started_summary",
+        "ui.work_items_baseline_git_absent",
+        "ui.work_items_baseline_git_upgrade_cause",
+        "ui.work_items_baseline_git_install_system",
+        "ui.work_items_baseline_git_install_windows",
+        "ui.work_items_baseline_git_write_refused",
+        "ui.work_items_baseline_git_write_unverified",
+        "ui.work_items_baseline_git_install_reopen_outcome",
+        "ui.work_items_baseline_history",
+        "ui.work_items_baseline_commit_label",
+    ] {
+        let en = ui::i18n::Locale::for_language("en").text(id);
+        let zh = ui::i18n::Locale::for_language("zh").text(id);
+        assert_ne!(en, id, "{id} has no English text");
+        assert_ne!(zh, en, "{id} has no Chinese text; the window would show English");
     }
 }
 
