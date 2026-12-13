@@ -3128,7 +3128,16 @@ mod tests {
     }
 
     #[test]
-    fn goal_ack_loss_reports_uncertain_and_never_replays_the_consumed_confirmation() {
+    fn goal_ack_loss_reports_recorded_when_the_exact_ref_can_be_read_back() {
+        goal_ack_loss(false);
+    }
+
+    #[test]
+    fn goal_ack_loss_reports_uncertain_when_the_exact_ref_cannot_be_read_back() {
+        goal_ack_loss(true);
+    }
+
+    fn goal_ack_loss(move_ref: bool) {
         use super::super::git::DefinitionRefError;
         let root = scratch_repo();
         let design_path = root.join("Bracket.sc");
@@ -3169,17 +3178,28 @@ mod tests {
             panel_goal::publish_with_ack(git, prepared, |ack| {
                 // Simulate loss only after the real prepared transaction ran.
                 ack.unwrap();
+                if move_ref {
+                    git.text(&["update-ref", reference, &expected]).unwrap();
+                }
                 Err(DefinitionRefError::PossiblyCommitted(GitError::Repository("lost commit acknowledgement".into())))
             })
         });
-        let GoalPublication::Uncertain { receipt, .. } = result else { panic!("only an uncertain result may follow lost acknowledgement") };
+        let receipt = match result {
+            GoalPublication::Recorded { receipt } if !move_ref => receipt,
+            GoalPublication::Uncertain { receipt, .. } if move_ref => {
+                assert_eq!(git.resolve(reference).unwrap(), expected);
+                assert!(panel.refresh(&context));
+                assert!(panel.begin_goal_review(&host, &context, "goal", &receipt.commit).err().unwrap().details().contains("may have been recorded"));
+                return;
+            }
+            other => panic!("unexpected result after acknowledgement loss: {other:?}"),
+        };
         assert_eq!(git.resolve(reference).unwrap(), receipt.commit);
         assert_eq!(git.parents(&receipt.commit).unwrap(), [expected.as_str()]);
         assert!(panel.begin_goal_confirmation(&host, &context, &shown.id, "goal", &shown.tip, &shown.tree).is_err());
         let replay = GoalConfirmCompletion { request: still_pending, prepared: Err(GoalPublication::Stale) };
         assert!(matches!(panel.complete_goal_confirmation_with(&host, replay, |_, _| panic!("must not publish twice")), GoalPublication::Refused { .. }));
         assert!(panel.refresh(&context));
-        assert!(panel.begin_goal_review(&host, &context, "goal", &receipt.commit).err().unwrap().details().contains("may have been recorded"));
         let history = read_goal_history(&root, "goal", &receipt.commit).unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].actor_provenance, "reported_unverified");
