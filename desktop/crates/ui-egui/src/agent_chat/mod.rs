@@ -2853,15 +2853,14 @@ fn approve_with(app: &mut SolveApp, id: u64, allow: bool, why: &str) {
 
 /// Run an admitted request of the agent's: on the turn's copy of the design while its changes are
 /// previewed ([`review`]), otherwise in the window's queue, as the control channel runs requests.
-fn hand_over(app: &mut SolveApp, mut req: ControlRequest) {    if review::running(&app.agent_chat) {
+fn hand_over(app: &mut SolveApp, mut req: ControlRequest) {
+    if let Some(reply) = crate::control::hold_record_write(app, &mut req) {
+        let _ = req.reply.send(reply);
+        return;
+    }
+    if review::running(&app.agent_chat) {
         match review::route(&req.method, &req.params) {
             Some(true) => {
-                // The copy skips `execution_guard::admit`. It runs no Client command today, but
-                // the assistant's sign-in rule for tickets, goals and Work Items holds here too.
-                if let Err(error) = crate::execution_guard::check_assistant_record_write(app, &req) {
-                    let _ = req.reply.send(crate::execution_guard::refusal_json(&error));
-                    return;
-                }
                 // The preview runs a real agent request on a copy, but its commit happens later
                 // on Accept, outside any typed admission/commit path. Controlled entries are
                 // refused here pending Task 8/9; ordinary GUI preview cad still runs.

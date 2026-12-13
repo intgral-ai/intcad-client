@@ -188,34 +188,19 @@ fn exact_screenshot_view(params: &Value) -> bool {
     matches!(object.get("view").and_then(Value::as_str), Some("front" | "back" | "top" | "bottom" | "left" | "right" | "iso" | "home" | "fit"))
 }
 
-/// The part tickets' commands each ticket tool runs (`solidcraft_mcp` ticket tools), with the
-/// `goal.update` actions it may take: `engine.execute` of exactly these, never a batch. They write
-/// the project's ticket files and no design, and cost no credit (decided 2026-11-29).
+/// The two part-ticket read helpers send exactly these commands, never a batch.
 fn ticket_tool_command(helper: &str, params: &Value) -> bool {
     let command = params.get("command").and_then(Value::as_str).unwrap_or_default();
-    let action = params.pointer("/params/action").and_then(Value::as_str).unwrap_or_default();
-    match helper {
-        "ticket_list" => command == "ticket.list",
-        "ticket_get" => command == "ticket.inspect",
-        "ticket_save" => matches!(command, "ticket.create" | "ticket.edit" | "goal.create") || (command == "goal.update" && action == "edit"),
-        "ticket_move" => matches!((command, action), ("ticket.update" | "goal.update", "state")),
-        "ticket_comment" => matches!((command, action), ("ticket.update" | "goal.update", "comment")),
-        "goal_close" => command == "goal.update" && action == "close",
-        "goal_round" => command == "goal.update" && action == "round",
-        _ => false,
-    }
+    matches!((helper, command), ("ticket_list", "ticket.list") | ("ticket_get", "ticket.inspect"))
+        && intcad_project::command::record_write(command).is_none()
 }
 
-/// A part-ticket command sent alone on the control port (`engine.execute`, not a batch): free like
-/// the ticket tools that run it.
-fn ticket_command(method: &str, params: &Value) -> bool {
+/// Preserve the no-credit entry for the two standalone part-ticket reads.
+fn standalone_ticket_read(method: &str, params: &Value) -> bool {
     method == "engine.execute"
-        && matches!(
-            params.get("command").and_then(Value::as_str),
-            Some(
-                "ticket.list" | "ticket.inspect" | "ticket.create" | "ticket.draft" | "ticket.edit" | "ticket.update" | "goal.create" | "goal.update"
-            )
-        )
+        && params.get("command").and_then(Value::as_str).is_some_and(|command| {
+            matches!(command, "ticket.list" | "ticket.inspect") && intcad_project::command::record_write(command).is_none()
+        })
 }
 
 /// The exact host-selected methods a published MCP free helper or resource read may use.
@@ -626,7 +611,7 @@ impl BillingPort for NoAuthorityBilling {
 /// A free human/web entry is allowed and never touches the budget or billing port. An
 /// unclassified entry is refused with `CapabilityDenied` even for a navigation method. A direct
 /// control or external-UI-automation protocol/navigation/render method is free, and so is a
-/// part-ticket command sent alone (decided 2026-11-29); every other Intcad
+/// standalone part-ticket read; every other Intcad
 /// logical operation, including a read-only MCP/Mastra tool, needs a verified safe-stop bound,
 /// a host-minted operation and a server-issued grant from the host's [`BillingPort`]; the local
 /// port never turns a balance check into authority.
@@ -652,8 +637,7 @@ pub fn admit_control_request(req: &ControlRequest, budget: &BudgetTable, billing
     if matches!(req.entry, EntryCategory::DirectControl | EntryCategory::ExternalUiAutomation) && auxiliary_method(&req.method) {
         return Admission::Allowed;
     }
-    // The part tickets cost no credit on the control port either (decided 2026-11-29).
-    if matches!(req.entry, EntryCategory::DirectControl | EntryCategory::ExternalUiAutomation) && ticket_command(&req.method, &req.params) {
+    if matches!(req.entry, EntryCategory::DirectControl | EntryCategory::ExternalUiAutomation) && standalone_ticket_read(&req.method, &req.params) {
         return Admission::Allowed;
     }
     if let Some(refusal) = async_native_refusal(req) {
@@ -873,6 +857,13 @@ pub(crate) fn release_reissue_unstarted(app: &mut SolveApp, reissue: &mut Reissu
     if let Some(admission) = admission {
         release_admission(app, &admission, reason);
     }
+}
+
+pub(crate) fn hold_record_write(app: &mut SolveApp, req: &mut ControlRequest) -> Option<ControlResponse> {
+    let refusal = crate::execution_guard::record_dispatch_refusal(app, req)?;
+    req.local_no_effect.store(true, Ordering::Relaxed);
+    release_unstarted_with(app, req, refusal.release_code());
+    Some(crate::execution_guard::refusal_json(&refusal))
 }
 
 /// Host tests: build one in-app Assistant request and, when `admitted`, take exactly the
@@ -2282,6 +2273,13 @@ fn camera_rgba(app: &SolveApp, cam: &Camera, w: u32, h: u32) -> Result<Vec<u8>, 
 pub fn handle(app: &mut SolveApp, ctx: &egui::Context, req: &mut ControlRequest) -> Outcome {
     req.local_no_effect.store(false, Ordering::Relaxed);
     req.local_unknown_effect.store(false, Ordering::Relaxed);
+    // Apply the window's record hold before any classified entry can seek a billing grant.
+    if (free_entry(req.entry) || entry_capability(req.entry).is_some())
+        && !chat_turn_cancelled(req.chat_turn.as_deref())
+        && let Some(reply) = hold_record_write(app, req)
+    {
+        return Outcome::Done(reply);
+    }
     // The trusted entry is classified before any method, parameter or command dispatch. Free
     // human and browser entries pass; an unclassified entry is refused without touching the
     // design, and a controlled entry needs host authority before it can dispatch.
@@ -2647,16 +2645,6 @@ fn dispatch(app: &mut SolveApp, ctx: &egui::Context, method: &str, p: &Value, gu
         }
         "engine.execute" | "command" => {
             let Some(id) = execute_command(p) else { return err("missing `command`") };
-            if let Some(spec) = intcad_project::command::find(id)
-                && matches!(spec.id, "ticket.create" | "ticket.draft")
-            {
-                // Hold this route until the ticket store enforces containment at
-                // the actual file opens, not just during request preflight.
-                req.local_no_effect.store(true, Ordering::Relaxed);
-                return Outcome::Done(crate::execution_guard::refusal_json(&crate::execution_guard::GuardRefusal::Unsupported {
-                    capability: spec.id.into(),
-                }));
-            }
             wrap(execute(app, id, p.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}))))
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -4387,10 +4375,9 @@ mod tests {
         assert_eq!(billing.admits, 1);
     }
 
-    /// A part-ticket command sent alone on the control port costs no credit, like the ticket tools
-    /// that run it (decided 2026-11-29); in a batch, or any other command, it is billed.
+    /// A standalone part-ticket read keeps its no-credit classification.
     #[test]
-    fn a_ticket_command_alone_on_the_control_port_is_free() {
+    fn a_ticket_read_alone_on_the_control_port_is_free() {
         let mut billing = CountingBilling::default();
         for command in ["ticket.list", "ticket.inspect"] {
             let (req, _rx) = ControlRequest::trusted_control("engine.execute", json!({"command": command, "params": {}}));
