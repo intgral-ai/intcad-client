@@ -2596,6 +2596,13 @@ pub fn page_state(app: &mut SolveApp) -> String {
         .map(|editor| editor.status().unwrap_or(intcad_project::work_items::panel::ThirdEditorStatus::Running));
     if let Some(work_items) = app.tickets.work_items.snapshot() {
         let mut work_items = serde_json::to_value(work_items).expect("serializable Work Items snapshot");
+        let context = app.tickets.work_items.context();
+        app.tickets.write_refusals.retain(|refusal| {
+            refusal["context"] == context
+                && refusal["request"].as_str().is_some_and(|request| {
+                    !app.tickets.work_items.has_definition_or_requirement_receipt(request)
+                })
+        });
         if work_items["checkout"].is_object() {
             work_items["checkout"]["root"] = serde_json::json!(work_items_record::checkout_path(app));
         }
@@ -3046,6 +3053,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             && let (Some(request), Some(context)) = (action["request"].as_str(), action["context"].as_str())
             && context == app.tickets.work_items.context()
             && request.len() <= 128
+            && !app.tickets.work_items.has_definition_or_requirement_receipt(request)
         {
             let receipts = &mut app.tickets.write_refusals;
             if receipts.len() >= 32 {
