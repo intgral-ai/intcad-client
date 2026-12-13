@@ -1057,13 +1057,13 @@ impl Panel {
             return Err(delivery_change::refused(super::RefusalReason::SignIn, "the signed-in account changed; start a new delivery review"));
         }
         let actor = crate::work_items::actor::actor(host)
-            .map_err(|_| delivery_change::refused("sign in to review or confirm a delivery change"))?;
+            .map_err(|_| delivery_change::refused(super::RefusalReason::SignIn, "sign in to review or confirm a delivery change"))?;
         let change = match &request.operation {
             DeliveryChange::Undo => super::policy::Change::UndoDelivery,
             DeliveryChange::Restore { .. } => super::policy::Change::RestoreFile,
         };
         super::policy::authorize(&actor, &change)
-            .map_err(|refusal| delivery_change::refused(refusal.to_string()))?;
+            .map_err(|refusal| delivery_change::refused(super::RefusalReason::PersonOnly, refusal.to_string()))?;
         if !self.delivery_history(&request.context, &request.generation).is_some_and(|history| {
             history.request.item == request.item && history.request.target == request.target && history.request.tip == request.tip
                 && history_receipt(history, &request.commit, &request.receipt_path).is_some_and(|receipt| {
@@ -2072,7 +2072,7 @@ impl Panel {
                 (Some(store), Some(tip)) if tip.tip == seen => {
                     match crate::work_items::actor::actor(host) {
                         Ok(actor) => record_comment(store, id, &reference, seen, &actor, text),
-                        Err(error) => refuse(error),
+                        Err(error) => refuse(super::RefusalReason::SignIn, error),
                     }
                 }
                 (Some(_), Some(_)) => CommentResult::Stale,
@@ -2595,7 +2595,7 @@ fn comparison_actor(host: &Host) -> Result<crate::work_items::Actor, String> {
 
 fn record_comment(store: &WorkItems, id: &str, reference: &str, seen: &str, actor: &crate::work_items::Actor, text: &str) -> CommentResult {
     if let Err(refusal) = super::policy::authorize(actor, &super::policy::Change::Comment) {
-        return CommentResult::Refused { error: refusal.to_string(), identity: false };
+        return CommentResult::Refused { error: PageError::refused(super::RefusalReason::PersonOnly, refusal.to_string()), identity: false };
     }
     let git = store.git();
     let write = || -> Result<CommentResult, super::ActionError> {

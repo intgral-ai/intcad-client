@@ -1347,7 +1347,8 @@ impl Situation {
         match error {
             StoreError::NotAProject(_) => Self::ProjectUnusable,
             StoreError::Git(error) => Self::of_git(error),
-            StoreError::Format(_) => Self::ProjectUnusable,
+            StoreError::Format(_) | StoreError::Mismatch(_) => Self::ProjectUnusable,
+            StoreError::Refused(_) => Self::Refused,
             StoreError::Ambiguous { .. } | StoreError::Missing(_) | StoreError::Conflict { .. } => Self::Changed,
             StoreError::Action(error) => Self::of_action(error),
             StoreError::Lock(error) => Self::of_lock(error),
@@ -1372,6 +1373,7 @@ impl Situation {
             // These can follow a partial write.
             ActionError::Io(_) | ActionError::Verification(_) => Self::Incomplete,
             ActionError::Refused { .. } => Self::Refused,
+            ActionError::RefMoved { .. } => Self::Changed,
             ActionError::UnsafeFile(_) => Self::ProjectUnusable,
             ActionError::Format(_) => Self::ProjectUnusable,
         }
