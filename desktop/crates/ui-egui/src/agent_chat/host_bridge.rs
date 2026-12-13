@@ -380,9 +380,7 @@ pub(crate) fn serve_acp_cad(
     name: String,
     arguments: Value,
 ) -> (Result<Value, String>, bool) {
-    // A free call changes nothing, except a ticket tool that writes: it costs no credit but has
-    // changed the project's tickets, so its turn is not replayed by itself either.
-    let free = solidcraft_mcp::tool_is_free(&name) && !solidcraft_mcp::ticket_tool_writes(&name);
+    let free = solidcraft_mcp::tool_is_free(&name);
     let provenance = check.and_then(|check| check()).filter(AuthenticatedHostScope::is_provable).map(HostProvenance::new);
     let state = Arc::new(BridgeState { turn: Mutex::new(None), generation: AtomicU64::new(0) });
     state.begin(active);

@@ -190,6 +190,52 @@ fn assistant_ui_only(method: &str, envelope: &Value) -> Option<&'static str> {
 /// in those areas are writes.
 fn record_write(raw: &str) -> Option<String> {
     intcad_project::command::record_write(raw)
+        .or_else(|| solidcraft_engine::resolve_command_id(raw).and_then(intcad_project::command::record_write))
+}
+
+/// A name from a request. No wire argument or caller can turn it into a trusted exception.
+pub(crate) struct RequestedCommand<'a>(pub(crate) &'a str);
+
+/// The desktop runner's checked command, whether its caller is a request or in-process code.
+/// No caller can construct one without the record hold; a future project executor must require
+/// reviewed window authority itself before it can accept a record write.
+pub(crate) struct RunnerCommand<'a> {
+    raw: &'a str,
+}
+
+impl<'a> RunnerCommand<'a> {
+    pub(crate) fn checked(raw: &'a str) -> Result<Self, GuardRefusal> {
+        match record_write(raw) {
+            Some(capability) => Err(GuardRefusal::Unsupported { capability }),
+            None => Ok(Self { raw }),
+        }
+    }
+
+    pub(crate) fn id(&self) -> &'a str {
+        self.raw
+    }
+}
+
+impl<'a> RequestedCommand<'a> {
+    pub(crate) fn checked(self) -> Result<RunnerCommand<'a>, GuardRefusal> {
+        RunnerCommand::checked(self.0)
+    }
+
+    pub(crate) fn execute(self, session: &mut solidcraft_engine::Session, params: &Value) -> Result<Value, String> {
+        let command = self.checked().map_err(|error| refusal_message(&error))?;
+        session.execute(command.id(), params).map_err(|error| error.to_string())
+    }
+}
+
+pub(crate) fn refusal_message(error: &GuardRefusal) -> String {
+    refusal_json(error)["error"].as_str().unwrap_or("This command was refused.").to_string()
+}
+
+pub(crate) fn check_runner_script(script: &Value) -> Result<(), GuardRefusal> {
+    match first_record_write("engine.script", script, 0) {
+        Some(capability) => Err(GuardRefusal::Unsupported { capability }),
+        None => Ok(()),
+    }
 }
 
 /// Deeper than this, a request's wrappers are not followed and the request counts as a write.
@@ -207,6 +253,7 @@ fn first_record_write(method: &str, envelope: &Value, depth: usize) -> Option<St
         return Some(id);
     }
     match method.trim().to_ascii_lowercase().as_str() {
+        "ui.start" => envelope.get("command").and_then(Value::as_str).and_then(record_write),
         "engine.execute" | "command" | "execute" => {
             let id = control::execute_command(envelope)?;
             first_record_write(id, envelope.get("params").unwrap_or(&Value::Null), depth + 1)

@@ -300,6 +300,9 @@ impl Server {
                     return Ok(crate::account::forged_context_result(field));
                 }
                 check_arguments(name, &args).map_err(|e| (INVALID_PARAMS, e))?;
+                if let Some(refusal) = crate::account::held_record_tool(name) {
+                    return Ok(refusal);
+                }
                 // The open design's folder counts, and goes on counting for the rest of this run
                 // when a save-as or open moves the design elsewhere (#7181).
                 let open = self.backend.design_path();
