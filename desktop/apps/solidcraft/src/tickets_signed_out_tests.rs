@@ -219,7 +219,15 @@ fn assert_closure_save_after_sign_out(legacy: bool) {
         ready.send(()).unwrap();
         gate.recv().unwrap();
     });
-    receive(&mut h, json!({"type":"ticket_done", "id":"T-1", "revision":revision})).unwrap();
+    if legacy {
+        receive(&mut h, json!({"type":"ticket_done", "id":"T-1", "revision":revision})).unwrap();
+    } else {
+        // The Work Items page refuses legacy actions. Observe a closure made by another
+        // signed-in client through the ticket store instead.
+        let person = tickets::Person { account: "synthetic-account".into(), name: "Fixture".into() };
+        let by = tickets::Who::of(tickets::Actor::Person, Some(&person));
+        tickets::done(&project.root, "T-1", revision, &by, &tickets::Limit::default()).unwrap();
+    }
     ui::tickets::tick(&mut h.app);
     started.recv_timeout(Duration::from_secs(5)).expect("the save passed its writer check");
     let original = std::fs::read(&project.design).unwrap();
