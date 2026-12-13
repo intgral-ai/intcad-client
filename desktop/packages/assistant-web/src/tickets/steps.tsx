@@ -103,6 +103,8 @@ export function save(id: string, build: (ticket: Ticket) => TicketAction | null,
     });
   }, () => {
     then?.();
+    const message = lastTickets()?.strings.ticketsProjectChanged;
+    if (message) toast(message, { id: 'stale-ticket-edit' });
     waiting.shift()?.();
   });
   if (busy) waiting.push(go);

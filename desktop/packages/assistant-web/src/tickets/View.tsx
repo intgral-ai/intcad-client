@@ -142,7 +142,10 @@ export function Tickets({ state }: { state: TicketsState }) {
   const legacy = state.tickets.length > 0 || (state.goals?.length ?? 0) > 0;
   return <AccountEntry.Provider value={state.workItemsAccountEntry !== false}>
     <WorkItemsCanWrite.Provider value={!state.ticketPanelReadOnly}>
-      {legacy ? <LegacyTickets key={state.workItemsContext} state={state} /> : <WorkItemsUnavailable state={state} />}
+      {legacy ? <>
+        <LegacyTickets key={state.workItemsContext} state={state} />
+        <Toaster theme={state.dark ? 'dark' : 'light'} position="bottom-center" />
+      </> : <WorkItemsUnavailable state={state} />}
     </WorkItemsCanWrite.Provider>
   </AccountEntry.Provider>;
 }
@@ -188,7 +191,6 @@ function LegacyTickets({ state }: { state: TicketsState }) {
         )}
       </div>
       {!state.ticketPanelReadOnly && creating !== undefined && <NewTicket state={state} parent={creating} tickets={tickets} onClose={() => setCreating(undefined)} />}
-      <Toaster theme={state.dark ? 'dark' : 'light'} position="bottom-center" />
     </div>
   );
 }
