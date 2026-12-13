@@ -1114,15 +1114,21 @@ pub fn tick(app: &mut SolveApp, ctx: &egui::Context) {
                 if let Kind::Recover { .. } = request.kind {
                     recovered(app, request);
                 } else {
+                    let done = if made.result.get("read_only").and_then(Value::as_bool) == Some(true) {
+                        crate::i18n::tr("document.opened_read_only").to_string()
+                    } else if let Some(summary) = crate::timeline::import_status(app, &made.result) {
+                        summary
+                    } else if let Some(w) = warnings.filter(|w| !w.is_empty()) {
+                        format!("imported with {} warning(s): {}", w.len(), w.first().and_then(Value::as_str).unwrap_or(""))
+                    } else {
+                        format!("{} done", if request.insert() { "Insert" } else { "Open" })
+                    };
+                    // The first design opened here with bodies of unknown mass says so, once.
+                    let hint = if request.kind == Kind::Open { crate::design_properties::unknown_mass_hint(app) } else { None };
                     app.set_status(
-                        if made.result.get("read_only").and_then(Value::as_bool) == Some(true) {
-                            crate::i18n::tr("document.opened_read_only").to_string()
-                        } else if let Some(summary) = crate::timeline::import_status(app, &made.result) {
-                            summary
-                        } else if let Some(w) = warnings.filter(|w| !w.is_empty()) {
-                            format!("imported with {} warning(s): {}", w.len(), w.first().and_then(Value::as_str).unwrap_or(""))
-                        } else {
-                            format!("{} done", if request.insert() { "Insert" } else { "Open" })
+                        match hint {
+                            Some(hint) => format!("{done}. {hint}"),
+                            None => done,
                         },
                         false,
                     );
@@ -1931,5 +1937,53 @@ mod tests {
             }
         }
         assert!(read && after_read, "the import's progress showed while its file was read, then the open went on");
+    }
+
+    /// The first design opened here with a body whose mass is unknown (it has no material) adds a
+    /// hint to the status line: how many bodies, one of them, and what to do. Once only; not for a
+    /// design whose bodies all have a material, and not under the old behaviour, which weighs
+    /// such a body at the default density.
+    #[test]
+    fn the_first_design_opened_with_unknown_mass_says_so_once() {
+        use solidcraft_engine::schema::mass_properties::UnassignedMaterialMass;
+        let dir = std::env::temp_dir().join(format!("intcad-unknown-mass-hint-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let design = |name: &str, material: Option<&str>| {
+            let path = dir.join(name).to_string_lossy().into_owned();
+            let mut part = Session::default();
+            part.execute("solid.cylinder", &serde_json::json!({"diameter": 5, "height": 20, "body_name": "Bolt"})).unwrap();
+            part.execute("solid.box", &serde_json::json!({"length": 40, "width": 20, "height": 3, "corner": [50, 0, 0], "body_name": "Plate"}))
+                .unwrap();
+            part.execute("material.assign", &serde_json::json!({"bodies": ["Plate"], "material": "Aluminum"})).unwrap();
+            if let Some(material) = material {
+                part.execute("material.assign", &serde_json::json!({"bodies": ["Bolt"], "material": material})).unwrap();
+            }
+            part.execute("file.save", &serde_json::json!({"path": path, "cache": false})).unwrap();
+            path
+        };
+        let ctx = crate::fonts::test_context();
+        let open = |app: &mut SolveApp, path: &str| {
+            app.file_load.queued.push_back(Request::new(path, Kind::Open));
+            start_staged(app);
+            for _ in 0..1000 {
+                if app.file_load.running.is_none() {
+                    break;
+                }
+                tick(app, &ctx);
+            }
+            assert_eq!(app.session.path.as_deref(), Some(path));
+            app.status.as_ref().map(|s| s.0.clone()).unwrap_or_default()
+        };
+        let hint = crate::i18n::format("ui.properties.unknown_mass_hint", &[("count", "1"), ("body", "Bolt")]);
+        let mut app = SolveApp::new(Session::default(), Default::default());
+        assert_eq!(open(&mut app, &design("steel.sc", Some("Steel"))), "Open done", "every body has a material");
+        app.preferences.unassigned_material_mass = UnassignedMaterialMass::DefaultDensity;
+        assert_eq!(open(&mut app, &design("assumed.sc", None)), "Open done", "the old behaviour weighs the bolt");
+        assert!(!app.preferences.unknown_mass_hint_seen);
+        app.preferences.unassigned_material_mass = UnassignedMaterialMass::Unknown;
+        assert_eq!(open(&mut app, &design("unknown.sc", None)), format!("Open done. {hint}"));
+        assert!(app.preferences.unknown_mass_hint_seen && hint.contains("Bolt") && hint.contains("Preferences"), "{hint}");
+        assert_eq!(open(&mut app, &design("again.sc", None)), "Open done", "once");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

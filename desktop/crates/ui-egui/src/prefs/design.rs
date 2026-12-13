@@ -123,6 +123,24 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
             }
             ui_kit::text(ui, app.tr("prefs.validation_note"), ui_kit::Text::Hint("validation"));
         });
+        // What a body without a material weighs in Properties and Measure (`unassigned_material_mass`).
+        ui_kit::settings_section(ui, "unassigned_material_mass", app.tr("prefs.unassigned_material_mass"), |ui| {
+            let label = |v: &UnassignedMaterialMass| match v {
+                UnassignedMaterialMass::Unknown => "prefs.unassigned_material_mass.unknown",
+                UnassignedMaterialMass::DefaultDensity => "prefs.unassigned_material_mass.default_density",
+            };
+            let labels: Vec<String> = UnassignedMaterialMass::ALL.iter().map(|v| app.tr(label(v)).to_string()).collect();
+            let options: Vec<&str> = labels.iter().map(String::as_str).collect();
+            let mut selected = UnassignedMaterialMass::ALL.iter().position(|v| *v == app.preferences.unassigned_material_mass).unwrap_or(0);
+            ui_kit::row(ui, app.tr("prefs.unassigned_material_mass.label"), |ui| {
+                let targets = ["prefs:unassigned_material_mass:unknown", "prefs:unassigned_material_mass:default_density"];
+                ui_kit::segmented(ui, &mut selected, &options, ui_kit::Segments { intrinsic: true, targets: &targets, ..Default::default() });
+            });
+            if let Some(v) = UnassignedMaterialMass::ALL.get(selected) {
+                app.preferences.unassigned_material_mass = *v;
+            }
+            ui_kit::text(ui, app.tr("prefs.unassigned_material_mass_note"), ui_kit::Text::Hint("unassigned_material_mass"));
+        });
         ui_kit::settings_section(ui, "orientation", app.tr("prefs.orientation"), |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = t.space_10;
