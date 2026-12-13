@@ -3325,7 +3325,6 @@ fn recovery_archive_rolls_back_the_first_file_when_the_second_replacement_fails(
     intcad_project::work_items::set_test_replace_failure(1);
     let context = host.context();
     let error = host.send_archive(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"rollbacktest","confirm":true})).unwrap_err();
-    intcad_project::work_items::set_test_replace_failure(usize::MAX);
     assert!(error.contains("injected replacement failure"), "{error}");
     assert_eq!(std::fs::read(host.root.join("A.sc")).unwrap(), base);
     assert_eq!(std::fs::read(host.root.join("B.sc")).unwrap(), base);

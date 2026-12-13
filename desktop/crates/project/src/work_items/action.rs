@@ -3938,11 +3938,13 @@ pub fn set_test_publication_failure(fail: bool) {
 }
 
 #[cfg(feature = "test-support")]
-static TEST_FAIL_REPLACE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
+thread_local! {
+    static TEST_FAIL_REPLACE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
 
 #[cfg(feature = "test-support")]
 pub fn set_test_replace_failure(index: usize) {
-    TEST_FAIL_REPLACE.store(index, std::sync::atomic::Ordering::SeqCst);
+    TEST_FAIL_REPLACE.set(Some(index));
 }
 
 /// Stage every file, then replace them all. Any failure removes the staged and backup names and
@@ -3965,11 +3967,13 @@ fn write_restored_files(git: &Git, plans: &[(String, Vec<u8>)]) -> Result<(), Ac
         }
         staged.push((destination, temp, None::<PathBuf>));
     }
+    #[cfg(feature = "test-support")]
+    let fail_replace = TEST_FAIL_REPLACE.take();
     for index in 0..staged.len() {
         // Concurrent same-user processes are out of scope by this module's threat model; the
         // writer lock protects this application's own writers, not hostile peers.
         #[cfg(feature = "test-support")]
-        if TEST_FAIL_REPLACE.load(std::sync::atomic::Ordering::SeqCst) == index {
+        if fail_replace == Some(index) {
             cleanup_staged(&staged);
             return Err(ActionError::Io(format!("injected replacement failure at {index}")));
         }
@@ -5210,8 +5214,6 @@ pub(super) mod tests {
         });
         let injected = write_restored_files(&git, &plans);
         let retried = write_restored_files(&git, &plans);
-        set_test_replace_failure(usize::MAX);
-
         unrelated.expect("a restore on another thread must not inherit the failure");
         assert!(injected.unwrap_err().to_string().contains("injected replacement failure at 0"));
         retried.expect("the replacement loop must consume the failure");
