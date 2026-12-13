@@ -85,8 +85,6 @@ pub struct Baseline {
     pub applied: Option<Applied>,
     /// Why a confirmed baseline was not written; the preview stays for another try.
     pub confirm_error: Option<String>,
-    /// A confirm just failed: scroll its error into view once the body is laid out.
-    pub scroll_to_confirm_error: bool,
     /// This form was opened as "Set Git name and email" and may never create a repository or
     /// commit project files, even when the preview finds pending files.
     pub identity_mode: bool,
@@ -97,6 +95,9 @@ pub struct Baseline {
     pub outdated_git: Option<Version>,
     /// Technical details is expanded. Every new failure starts collapsed.
     details_open: bool,
+    /// Show the body from its first line on the next drawn frame: set for a new step, a fresh
+    /// result and a fresh failure, whose explanation sits right under the intro.
+    scroll_to_top: bool,
 }
 
 impl Baseline {
@@ -112,11 +113,11 @@ impl Baseline {
             email: String::new(),
             applied: None,
             confirm_error: None,
-            scroll_to_confirm_error: false,
             identity_mode: false,
             readback: Readback::NotNeeded,
             outdated_git: None,
             details_open: false,
+            scroll_to_top: true,
         };
         baseline.reload();
         baseline
@@ -276,6 +277,7 @@ impl Baseline {
             self.needs_identity = false;
             self.confirm_error = None;
             self.readback = Readback::NotNeeded;
+            self.scroll_to_top = true;
             let applied = Applied {
                 branch: String::new(),
                 commit: String::new(),
@@ -313,6 +315,7 @@ impl Baseline {
         self.needs_identity = false;
         self.confirm_error = None;
         self.readback = Readback::NotNeeded;
+        self.scroll_to_top = true;
         let applied = Applied { branch, commit, identity_saved: false };
         self.applied = Some(applied.clone());
         Ok(applied)
@@ -353,11 +356,19 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
         (crate::i18n::tr("ui.work_items_baseline_confirm"), crate::i18n::tr("ui.work_items_baseline_later"))
     };
     let mut request = None;
+    // A new step, a fresh result or a fresh failure opens at its first line: the body keeps its
+    // scroll offset under this window's ID, so it would otherwise open where an earlier step was
+    // scrolled to. The request survives a pass egui discards.
+    let to_top = baseline.scroll_to_top;
     let (closed, action) = ui_kit::Window::new(egui::Id::new("sc_new_project_baseline"), "new", title)
         .cards(2.0)
         .actions(ok, cancel, None)
         .fields()
+        .body_to_top(to_top)
         .show(ctx, baseline.ready(), |ui| request = draw(&mut baseline, ui));
+    if to_top && !ctx.will_discard() {
+        baseline.scroll_to_top = false;
+    }
     if closed || action == ui_kit::Action::Cancel {
         return;
     }
@@ -368,6 +379,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
         // baseline, so the panel keeps an open comparison or review.
         let refresh = baseline.readback == Readback::Required && !baseline.identity_mode && !baseline.identity_only();
         baseline.reload();
+        baseline.scroll_to_top = true;
         if refresh {
             let reason = if baseline.finished_after_readback() { None } else { baseline.confirm_error.clone() };
             crate::tickets::work_items_setup_changed(app, reason);
@@ -391,7 +403,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
             }
             Err(error) => {
                 baseline.confirm_error = Some(error.clone());
-                baseline.scroll_to_confirm_error = true;
+                baseline.scroll_to_top = true;
                 baseline.details_open = false;
                 // An identity-only failure wrote nothing into the repository or its baseline,
                 // so the panel state stays as it was. Any other attempt may have made a
@@ -436,21 +448,22 @@ fn git_guidance(ui: &mut egui::Ui, outdated: Option<Version>) {
 }
 
 /// The raw diagnostics, collapsed until the person opens them, with a Copy action for the exact
-/// text.
-fn technical_details(ui: &mut egui::Ui, open: &mut bool, raw: &str) {
+/// text. Shared by the New Project window and this step; `key` names the scenario targets
+/// (`dialog:<key>:details`, `…:details_text`, `…:copy_details`).
+pub(crate) fn technical_details(ui: &mut egui::Ui, key: &str, open: &mut bool, raw: &str) {
     let label = crate::i18n::tr("ui.work_items_baseline_details");
     let toggle = ui_kit::disclosure_label_button(ui, label, *open);
-    crate::scenario::publish_target("dialog:baseline:details", toggle.rect);
+    crate::scenario::publish_target(&format!("dialog:{key}:details"), toggle.rect);
     if toggle.clicked() {
         *open = !*open;
     }
     if !*open {
         return;
     }
-    let text = ui_kit::text(ui, raw, ui_kit::Text::MonoNote("baseline_details_text"));
-    crate::scenario::publish_rect("dialog:baseline:details_text", text.rect);
+    let text = ui_kit::text(ui, raw, ui_kit::Text::MonoNote(&format!("{key}_details_text")));
+    crate::scenario::publish_rect(&format!("dialog:{key}:details_text"), text.rect);
     let copy = ui_kit::button(ui, crate::i18n::tr("ui.work_items_baseline_copy_details"), ui_kit::Button::Small);
-    crate::scenario::publish_target("dialog:baseline:copy_details", copy.rect);
+    crate::scenario::publish_target(&format!("dialog:{key}:copy_details"), copy.rect);
     if copy.clicked() {
         ui.ctx().copy_text(raw.to_owned());
     }
@@ -460,6 +473,10 @@ fn technical_details(ui: &mut egui::Ui, open: &mut bool, raw: &str) {
 /// fields when Git has none. A failure shows its explanation and next action first.
 fn draw(baseline: &mut Baseline, ui: &mut egui::Ui) -> Option<Request> {
     let mut request = None;
+    if let Some(applied) = baseline.applied.clone() {
+        draw_applied(baseline, &applied, ui);
+        return request;
+    }
     let intro = if baseline.identity_mode {
         crate::i18n::tr("ui.work_items_baseline_identity_intro")
     } else {
@@ -491,7 +508,7 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui) -> Option<Request> {
     if baseline.confirm_error.is_some() {
         // The failure stays at the top of the scrolling body: at a 1024x720 window the bottom
         // of a long baseline list is out of view, and a person who pressed Confirm must see why
-        // nothing happened. A fresh failure scrolls this first line into view.
+        // nothing happened. A fresh failure opens the body at its first line (`scroll_to_top`).
         let finished = if baseline.identity_mode {
             "ui.work_items_baseline_identity_finished"
         } else {
@@ -503,11 +520,7 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui) -> Option<Request> {
             Readback::Done => (crate::i18n::tr("ui.work_items_baseline_confirm_read_back"), false),
             Readback::NotNeeded => (crate::i18n::tr("ui.work_items_baseline_confirm_refused"), true),
         };
-        let response = ui_kit::text(ui, explanation, ui_kit::Text::Report("baseline_confirm_error", alert));
-        if baseline.scroll_to_confirm_error {
-            response.scroll_to_me(Some(egui::Align::TOP));
-            baseline.scroll_to_confirm_error = false;
-        }
+        ui_kit::text(ui, explanation, ui_kit::Text::Report("baseline_confirm_error", alert));
         if baseline.readback == Readback::Required && !git_unusable {
             let read = ui_kit::button(ui, crate::i18n::tr("ui.work_items_baseline_readback"), ui_kit::Button::Normal);
             crate::scenario::publish_target("dialog:baseline:readback", read.rect);
@@ -518,7 +531,7 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui) -> Option<Request> {
     }
     let raw: Vec<&str> = [baseline.error.as_deref(), baseline.confirm_error.as_deref()].into_iter().flatten().collect();
     if !raw.is_empty() {
-        technical_details(ui, &mut baseline.details_open, &raw.join("\n"));
+        technical_details(ui, "baseline", &mut baseline.details_open, &raw.join("\n"));
     }
     // The preview names the folder only when it can be read; a failure still says which folder
     // the step keeps.
@@ -605,22 +618,36 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui) -> Option<Request> {
             }
         }
     }
-    if let Some(applied) = &baseline.applied {
-        if applied.identity_saved {
-            ui_kit::text(
-                ui,
-                crate::i18n::tr("ui.work_items_baseline_identity_applied"),
-                ui_kit::Text::Report("baseline_identity_applied", false),
-            );
-        } else {
-            ui_kit::text(ui, crate::i18n::tr("ui.work_items_baseline_applied"), ui_kit::Text::Report("baseline_applied", false));
-            ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_branch"), |ui| {
-                ui_kit::text(ui, &applied.branch, ui_kit::Text::MonoNote("baseline_branch"));
-            });
-            ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_commit"), |ui| {
-                ui_kit::text(ui, &applied.commit, ui_kit::Text::MonoNote("baseline_commit_id"));
-            });
-        }
-    }
     request
+}
+
+/// The result of a confirmation, shown instead of the preview: the plan was written in the future
+/// tense and is done now. Ready, the repository, the branch and the commit come first, so a
+/// 1024x720 window shows them without scrolling.
+fn draw_applied(baseline: &Baseline, applied: &Applied, ui: &mut egui::Ui) {
+    if applied.identity_saved {
+        ui_kit::text(
+            ui,
+            crate::i18n::tr("ui.work_items_baseline_identity_applied"),
+            ui_kit::Text::Report("baseline_identity_applied", false),
+        );
+        return;
+    }
+    ui_kit::text(ui, crate::i18n::tr("ui.work_items_baseline_applied"), ui_kit::Text::Report("baseline_applied", false));
+    if let Some(plan) = &baseline.plan {
+        let repository = if plan.create_repository {
+            crate::i18n::format("ui.work_items_baseline_repository_created", &[("root", &plan.root.display().to_string())])
+        } else {
+            crate::i18n::tr("ui.work_items_baseline_repository_existing").to_string()
+        };
+        ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_repository"), |ui| {
+            ui_kit::text(ui, &repository, ui_kit::Text::Note("baseline_repository"));
+        });
+    }
+    ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_branch"), |ui| {
+        ui_kit::text(ui, &applied.branch, ui_kit::Text::MonoNote("baseline_branch"));
+    });
+    ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_commit"), |ui| {
+        ui_kit::text(ui, &applied.commit, ui_kit::Text::MonoNote("baseline_commit_id"));
+    });
 }

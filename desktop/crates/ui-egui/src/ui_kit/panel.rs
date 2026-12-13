@@ -959,6 +959,7 @@ pub struct Window<'a> {
     page_chrome: bool,
     left_slot: bool,
     page_header_in_titlebar: bool,
+    body_to_top: bool,
 }
 
 impl<'a> Window<'a> {
@@ -985,7 +986,16 @@ impl<'a> Window<'a> {
             page_chrome: false,
             left_slot: false,
             page_header_in_titlebar: false,
+            body_to_top: false,
         }
+    }
+
+    /// Show the scrolling body from its first line this frame. The body keeps its scroll offset
+    /// under the window's ID, so a new step drawn in the same window would otherwise open where
+    /// the last one was scrolled to.
+    pub(crate) fn body_to_top(mut self, yes: bool) -> Self {
+        self.body_to_top = yes;
+        self
     }
 
     /// Pin the card at `align` of the screen, `offset` away (it then no longer moves).
@@ -1107,12 +1117,13 @@ impl<'a> Window<'a> {
                     // Offer the body all the room the screen leaves, not just the height the card
                     // had last frame: a card first laid out on a tiny page (a browser canvas not
                     // sized yet) would otherwise keep a body of no height, its buttons hidden (#9472).
-                    egui::ScrollArea::vertical()
+                    let area = egui::ScrollArea::vertical()
                         .id_salt("window_body")
                         .max_height(height)
                         .min_scrolled_height(height)
-                        .auto_shrink([false, true])
-                        .show(ui, body);
+                        .auto_shrink([false, true]);
+                    let area = if self.body_to_top { area.vertical_scroll_offset(0.0) } else { area };
+                    area.show(ui, body);
                 } else {
                     body(ui);
                 }
