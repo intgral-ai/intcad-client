@@ -208,6 +208,11 @@ impl Goal {
     fn start_publication(&mut self) -> std::sync::mpsc::Sender<()> {
         self.prepare_confirmation();
         let publish = ui::tickets::test_stall_next_tickets_worker();
+        self.admit_publication();
+        publish
+    }
+
+    fn admit_publication(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(15);
         while !ui::tickets::goal_publishing(&self.app) {
             self.web.logic(&mut self.app, &self.ctx);
@@ -215,7 +220,6 @@ impl Goal {
             assert!(Instant::now() < deadline, "the owner never admitted the prepared publication");
             std::thread::yield_now();
         }
-        publish
     }
 
     fn assert_not_published(&self) {
@@ -1333,6 +1337,35 @@ fn a_real_file_save_handler_waits_for_a_publication() {
 fn a_publication_keeps_its_admitted_root_across_a_project_switch() {
     let mut goal = Goal::new();
     let publish = goal.start_publication();
+    assert_publication_blocks_save_after_project_switch(goal, publish);
+}
+
+#[test]
+fn a_review_on_another_fixture_cannot_consume_the_publication_stall() {
+    let mut goal = Goal::new();
+    let mut other = Goal::new();
+    goal.prepare_confirmation();
+    let review = other.request("review", "other-review");
+    let publish = ui::tickets::test_stall_next_tickets_worker();
+
+    // Both spawns take their test gate on the owner thread. Order the unrelated
+    // review's spawn between arming A's gate and admitting A's publication.
+    other.send(review).unwrap();
+    goal.admit_publication();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !ui::tickets::goal_completion_ready(&goal.app) && !ui::tickets::goal_completion_ready(&other.app) {
+        assert!(Instant::now() < deadline, "neither worker completed while the publication stall was held");
+        std::thread::yield_now();
+    }
+    let publication_completed = ui::tickets::goal_completion_ready(&goal.app);
+    let other_review_completed = ui::tickets::goal_completion_ready(&other.app);
+    eprintln!("Before releasing A's stall: A publication completed={publication_completed}; other review completed={other_review_completed}");
+    assert_publication_blocks_save_after_project_switch(goal, publish);
+    assert!(other_review_completed && !publication_completed, "A's stall was consumed by another fixture");
+    other.settle();
+}
+
+fn assert_publication_blocks_save_after_project_switch(mut goal: Goal, publish: std::sync::mpsc::Sender<()>) {
     // A second project the window switches to while A's publication still runs.
     let root_b = std::env::temp_dir().join(format!("intcad-goal-b-{}", format::new_id()));
     std::fs::create_dir(&root_b).unwrap();
