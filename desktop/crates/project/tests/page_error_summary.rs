@@ -267,15 +267,15 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
     let git_all = vec![
         GitError::Unavailable(text.clone()), GitError::Busy { command: text.clone(), status: Some(1), stderr: text.clone() },
         GitError::Failed { command: text.clone(), status: Some(1), stderr: text.clone() },
-        GitError::Identity(text.clone()), GitError::Repository(text.clone()),
-        GitError::OutsideRepository(text.clone()), GitError::ReadLimited,
+        GitError::Identity(text.clone()), GitError::UnrecordedChanges(text.clone()),
+        GitError::Repository(text.clone()), GitError::OutsideRepository(text.clone()), GitError::ReadLimited,
     ];
     for error in &git_all { assert_closed(&PageError::of_git(error), "git"); }
     fn git_exhaustive(error: &GitError) {
         match error {
             GitError::Unavailable(_) | GitError::Busy { .. } | GitError::Failed { .. }
-            | GitError::Identity(_) | GitError::Repository(_) | GitError::OutsideRepository(_)
-            | GitError::ReadLimited => {}
+            | GitError::Identity(_) | GitError::UnrecordedChanges(_) | GitError::Repository(_)
+            | GitError::OutsideRepository(_) | GitError::ReadLimited => {}
         }
     }
     for error in &git_all { git_exhaustive(error); }

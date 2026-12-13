@@ -82,6 +82,10 @@ impl From<LockError> for DeliveryError {
 }
 impl From<ActionError> for DeliveryError {
     fn from(error: ActionError) -> Self {
+        // A checkout with saved changes is a refusal before any write, not an I/O failure.
+        if matches!(error, ActionError::Dirty(_)) {
+            return Self::Git(GitError::UnrecordedChanges(error.to_string()));
+        }
         match error {
             ActionError::Git(error) => Self::Git(error),
             ActionError::Identity(message) => Self::Git(GitError::Identity(message)),
