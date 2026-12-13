@@ -548,6 +548,7 @@ pub struct Panel {
     root: Option<PathBuf>,
     context: u64,
     history_generation: u64,
+    read_version: u64,
     snapshot: Option<Snapshot>,
     discovered: Vec<Discovery>,
     store: Option<WorkItems>,
@@ -2385,6 +2386,11 @@ impl Panel {
         true
     }
 
+    /// Advances when the Work Items list and its selected definition have been read again.
+    pub fn read_version(&self) -> u64 {
+        self.read_version
+    }
+
     fn read(&mut self, id: Option<&str>) {
         self.next_read();
         self.delivery_snapshot.clear();
@@ -2439,6 +2445,9 @@ impl Panel {
                                 detail.contributions = rows.clone();
                             }
                             view.detail = Some(detail);
+                        }
+                        if view.detail.as_ref().is_none_or(|detail| detail.error.is_none() && detail.probe_error.is_none()) {
+                            self.read_version = self.read_version.checked_add(1).expect("Work Items read versions exhausted");
                         }
                         // Only a discovered Work Item may claim the header, and one off-thread
                         // scan reads its label and the selected item's rows under one budget.

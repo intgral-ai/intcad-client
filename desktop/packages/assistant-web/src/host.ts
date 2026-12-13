@@ -883,6 +883,7 @@ export type WorkItemsContributionReply = { request: string; item: string } & (
 );
 
 export interface WorkItemsSnapshot {
+  readVersion?: number;
   context: string;
   /** The project is a Git repository without a commit yet: its baseline is missing. */
   baselineMissing?: boolean;

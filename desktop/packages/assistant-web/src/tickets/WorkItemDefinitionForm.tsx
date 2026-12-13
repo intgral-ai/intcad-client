@@ -62,6 +62,7 @@ export function WorkItemDefinitionForm({ editor, view, words, canWrite, onClose,
   const [reviewed, setReviewed] = useState<Version | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [request, setRequest] = useState<string | null>(null);
+  const submittedRead = useRef<number | undefined>(undefined);
   const [timedOut, setTimedOut] = useState(false);
   const [lastReply, setLastReply] = useState<WorkItemDefinitionReceipt | null>(null);
   const titleInput = useRef<HTMLInputElement>(null);
@@ -75,6 +76,8 @@ export function WorkItemDefinitionForm({ editor, view, words, canWrite, onClose,
   const missingReceipt = request !== null && !reply && timedOut;
   const uncertain = reply?.status === 'uncertain' || missingReceipt;
   const locked = waiting || uncertain;
+  const reread = submittedRead.current !== undefined && view.readVersion !== undefined
+    && view.readVersion > submittedRead.current;
   const pinMoved = !samePin(pin, live?.pin);
   const stale = reviewRequired || pinMoved || reply?.status === 'stale';
   const writable = canWrite && !view.definitionAdmissionError && !view.comparison;
@@ -94,6 +97,12 @@ export function WorkItemDefinitionForm({ editor, view, words, canWrite, onClose,
   useEffect(() => {
     if (reply?.status === 'recorded') onClose(reply);
   }, [reply, onClose]);
+  useEffect(() => {
+    if (!request || !reread || !(waiting || uncertain)) return;
+    setRequest(null);
+    setTimedOut(false);
+    setLastReply(null);
+  }, [request, reread, waiting, uncertain]);
   useEffect(() => {
     if (pinMoved || reply?.status === 'stale') requireReview(true);
     if (reviewOutdated) setReviewed(null);
@@ -127,6 +136,7 @@ export function WorkItemDefinitionForm({ editor, view, words, canWrite, onClose,
   const submit = () => {
     if (!ready) return;
     const next = `definition-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    submittedRead.current = view.readVersion;
     setReviewed(null);
     setRequest(next);
     setLastReply(null);

@@ -21,6 +21,7 @@ export function WorkItemRequirementForm({ view, pin, words, canWrite, onClose, w
   const [path, setPath] = useState(models[0] ?? '');
   const [maximum, setMaximum] = useState('');
   const [request, setRequest] = useState<string | null>(null);
+  const submittedRead = useRef<number | undefined>(undefined);
   const [timedOut, setTimedOut] = useState(false);
   const titleInput = useRef<HTMLInputElement>(null);
   const received = view.requirementReceipt;
@@ -29,28 +30,14 @@ export function WorkItemRequirementForm({ view, pin, words, canWrite, onClose, w
     : denied && request ? { request, status: 'refused', error: denied, identity: false } : null;
   const waiting = request !== null && !reply && !timedOut;
   const missingReceipt = request !== null && !reply && timedOut;
-  // A missed receipt keeps the submission locked. A later read of the same goal version shows
-  // nothing was written, so the draft can be sent again; a moved version may already hold it.
-  const timedOutView = useRef<WorkItemsSnapshot | null>(null);
-  const timedOutPin = useRef<string | null>(null);
+  const locked = waiting || missingReceipt || reply?.status === 'uncertain';
+  const reread = submittedRead.current !== undefined && view.readVersion !== undefined
+    && view.readVersion > submittedRead.current;
   useEffect(() => {
-    if (!missingReceipt) {
-      timedOutView.current = null;
-      timedOutPin.current = null;
-      return;
-    }
-    if (timedOutView.current === null) {
-      timedOutView.current = view;
-      timedOutPin.current = pin.tip;
-    }
-  }, [missingReceipt, view, pin.tip]);
-  useEffect(() => {
-    if (!missingReceipt || timedOutView.current === null || view === timedOutView.current) return;
-    if (pin.tip === timedOutPin.current) {
-      setRequest(null);
-      setTimedOut(false);
-    }
-  }, [missingReceipt, view, pin.tip]);
+    if (!request || !reread || !locked) return;
+    setRequest(null);
+    setTimedOut(false);
+  }, [request, reread, locked]);
   const max = Number(maximum);
   const validMax = Number.isFinite(max) && max > 0 && max <= MAX_VOLUME_MM3;
   const retryable = reply?.status === 'refused' || reply?.status === 'stale';
@@ -64,6 +51,7 @@ export function WorkItemRequirementForm({ view, pin, words, canWrite, onClose, w
   const submit = () => {
     if (!ready || !view.detail) return;
     const next = `requirement-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    submittedRead.current = view.readVersion;
     setRequest(next);
     setTimedOut(false);
     post({
@@ -112,7 +100,7 @@ export function WorkItemRequirementForm({ view, pin, words, canWrite, onClose, w
       )}
       <div className="flex flex-wrap gap-2">
         <Button type="submit" size="sm" variant="primary" disabled={!ready}>{words.workItemsRequirementCreate}</Button>
-        <Button type="button" size="sm" variant="ghost" disabled={waiting} onClick={onClose}>{words.workItemsRequirementCancel}</Button>
+        <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={onClose}>{words.workItemsRequirementCancel}</Button>
       </div>
     </form>
   );
