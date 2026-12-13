@@ -4,7 +4,9 @@
 //! (`metadata::BOM_KEYS`) through one `component.metadata.set` per definition, or
 //! `document.metadata.set` for the design's own bodies' row. Rows whose part number other parts
 //! use too (`assembly.bom`'s `conflicts`) are marked, and a line above the list names those
-//! numbers. The toolbar's Bill of Materials (`ui.start` of `assembly.bom`) opens it.
+//! numbers. Each row shows how it is made (process, material, sheet thickness, finish) and what
+//! one weighs: a bought part's declared mass marked so, with its source on hover, an unknown mass
+//! as Unknown (BM-10). The toolbar's Bill of Materials (`ui.start` of `assembly.bom`) opens it.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -206,10 +208,24 @@ fn text(row: &Value, k: &str) -> String {
     }
 }
 
-/// The grid's headers (catalog ids) and the row key each column shows.
-const HEADERS: [&str; 6] =
-    ["bom.column.item", "bom.column.part_number", "bom.column.description", "bom.column.revision", "bom.column.count", "bom.column.definition"];
-const COLUMN_KEYS: [&str; 6] = ["item", "part_number", "description", "revision", "count", "definition"];
+/// How many columns the grid has.
+const COLUMNS: usize = 11;
+/// The grid's headers (catalog ids, read with `tr`) and the row key each column shows.
+const HEADERS: [&str; COLUMNS] = [
+    "bom.column.item",
+    "bom.column.part_number",
+    "bom.column.description",
+    "bom.column.revision",
+    "bom.column.count",
+    "ui.design_properties.process",
+    "Material",
+    "ui.thickness",
+    "ui.design_properties.finish",
+    "Mass",
+    "bom.column.definition",
+];
+const COLUMN_KEYS: [&str; COLUMNS] =
+    ["item", "part_number", "description", "revision", "count", "process", "material", "thickness_mm", "finish", "mass_g", "definition"];
 /// The column that takes the space the others leave, truncating its text.
 const DESCRIPTION: usize = 2;
 const COLUMN_SPACING: f32 = 14.0;
@@ -251,14 +267,32 @@ fn differs_label(word: &str) -> String {
     }
 }
 
-/// A cell's text: the row's value, and the conflict mark after a shared part number.
+/// What one of the row weighs: grams, marked when declared by its supplier (「填入」) or assumed,
+/// Unknown when it is not known, empty when it has no closed body.
+fn mass(row: &Value) -> String {
+    match (row["mass_g"].as_f64(), row["mass_status"].as_str().unwrap_or_default()) {
+        (_, "unknown") => crate::i18n::tr("ui.properties.unknown").to_string(),
+        (Some(m), "declared") => format!("{m:.3} g ({})", crate::i18n::tr("ui.properties.declared")),
+        (Some(m), "assumed") => format!("{m:.3} g ({})", crate::i18n::tr("ui.properties.assumed")),
+        (Some(m), _) => format!("{m:.3} g"),
+        (None, _) => String::new(),
+    }
+}
+
+/// A cell's text: the row's value, the conflict mark after a shared part number, a thickness in
+/// mm and a mass as [`mass`] says.
 fn shown(row: &Value, key: &str, marks: &BTreeMap<String, String>) -> String {
     let value = text(row, key);
-    if key == "part_number" && marks.contains_key(&text(row, "item")) { format!("{value} {CONFLICT_MARK}") } else { value }
+    match key {
+        "part_number" if marks.contains_key(&text(row, "item")) => format!("{value} {CONFLICT_MARK}"),
+        "thickness_mm" if !value.is_empty() => format!("{value} mm"),
+        "mass_g" => mass(row),
+        _ => value,
+    }
 }
 
 /// Each column's width: every column fits its widest cell, Description takes what is left.
-fn column_widths(ui: &egui::Ui, rows: &[Value], marks: &BTreeMap<String, String>) -> [f32; 6] {
+fn column_widths(ui: &egui::Ui, rows: &[Value], marks: &BTreeMap<String, String>) -> [f32; COLUMNS] {
     let font = egui::TextStyle::Body.resolve(ui.style());
     let width = |s: &str| ui.painter().layout_no_wrap(s.to_owned(), font.clone(), egui::Color32::PLACEHOLDER).size().x.ceil();
     // The item cell is a picker button, padded on both sides.
@@ -343,7 +377,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     }
     let (mut export, mut apply_row) = (None, None);
     let closed =
-        crate::ui_kit::Window::new(egui::Id::new("sc_bom"), "bom", crate::i18n::tr_label("Bill of Materials")).cards(3.0).show_body(ctx, |ui| {
+        crate::ui_kit::Window::new(egui::Id::new("sc_bom"), "bom", crate::i18n::tr_label("Bill of Materials")).cards(4.0).show_body(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 let was = (d.top, d.by_definition, d.group_children);
                 let mut levels = usize::from(d.top);
@@ -396,6 +430,11 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                             cell(ui, widths[i], |ui| match (*key, mark) {
                                 ("definition", _) => ui.label(value.color(t.text_dim)),
                                 ("part_number", Some(hover)) => ui.label(value.color(t.warning)).on_hover_text(hover.as_str()),
+                                // Where a declared mass comes from, and an unknown one stands out.
+                                ("mass_g", _) if row["mass_status"] == "declared" => ui
+                                    .label(value)
+                                    .on_hover_text(crate::i18n::format("bom.mass_declared_hover", &[("source", &text(row, "mass_source"))])),
+                                ("mass_g", _) if row["mass_status"] == "unknown" => ui.label(value.color(t.warning)),
                                 _ => ui.label(value),
                             });
                         }
@@ -403,7 +442,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                     };
                     // No minimum column width: the widths above add up to the grid's, so padding a
                     // narrow column (Rev, Qty) would push the grid out of the window.
-                    egui::Grid::new("sc_bom_grid").num_columns(6).striped(true).min_col_width(0.0).spacing([COLUMN_SPACING, 4.0]).show(ui, |ui| {
+                    egui::Grid::new("sc_bom_grid").num_columns(COLUMNS).striped(true).min_col_width(0.0).spacing([COLUMN_SPACING, 4.0]).show(ui, |ui| {
                         for (h, w) in HEADERS.iter().zip(widths) {
                             cell(ui, w, |ui| ui.label(RichText::new(crate::i18n::tr(h)).strong().color(t.text_dim)));
                         }
@@ -588,7 +627,8 @@ mod tests {
         h.step(&json!({"start": "assembly.bom"})).unwrap();
         h.frames(2);
         assert!(h.widget("1 rows, 1 placed").is_some(), "a design that is one part is one row");
-        h.step(&json!({"widget": "1"})).unwrap();
+        // The row's picker by its handle: its Qty cell shows "1" too.
+        h.step(&json!({"click": {"handle": "dialog:list:0"}})).unwrap();
         let d = h.app.bom.as_mut().unwrap();
         d.fields[0] = "BR-001".into();
         d.fields[4] = "zinc plated".into();
@@ -633,7 +673,8 @@ mod tests {
         h.app.session.doc_mut().metadata.0.insert("revision".into(), json!(3));
         h.step(&json!({"start": "assembly.bom"})).unwrap();
         h.frames(2);
-        h.step(&json!({"widget": "1"})).unwrap();
+        // The row's picker by its handle: its Qty cell shows "1" too.
+        h.step(&json!({"click": {"handle": "dialog:list:0"}})).unwrap();
         let d = h.app.bom.as_mut().unwrap();
         d.fields[4] = "zinc plated".into();
         h.frames(2);
@@ -645,9 +686,9 @@ mod tests {
     }
 
     /// `column_widths` for `rows` in a grid `width` wide, and the measured width of each text.
-    fn widths_in(width: f32, rows: &[serde_json::Value], texts: &[&str]) -> ([f32; 6], Vec<f32>) {
+    fn widths_in(width: f32, rows: &[serde_json::Value], texts: &[&str]) -> ([f32; super::COLUMNS], Vec<f32>) {
         let ctx = egui::Context::default();
-        let mut out = ([0.0; 6], Vec::new());
+        let mut out = ([0.0; super::COLUMNS], Vec::new());
         // The first frame loads the fonts.
         ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
         ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -667,14 +708,14 @@ mod tests {
     fn columns_fit_their_contents_and_the_description_takes_the_rest() {
         let short =
             [json!({"item": 1, "part_number": "ISO 4762 M5x16", "description": "Bolt", "revision": "A", "count": 12, "definition": "SHCS M5x16"})];
-        let (w, text) = widths_in(800.0, &short, &["ISO 4762 M5x16", "SHCS M5x16"]);
-        assert!(w[1] >= text[0] && w[5] >= text[1], "part number and definition are not cut: {w:?} {text:?}");
-        let used = w.iter().sum::<f32>() + super::COLUMN_SPACING * 5.0;
-        assert!((used - 800.0).abs() < 0.5, "the description fills the grid: {w:?} uses {used}");
+        let (w, text) = widths_in(1200.0, &short, &["ISO 4762 M5x16", "SHCS M5x16"]);
+        assert!(w[1] >= text[0] && w[10] >= text[1], "part number and definition are not cut: {w:?} {text:?}");
+        let used = w.iter().sum::<f32>() + super::COLUMN_SPACING * (super::COLUMNS - 1) as f32;
+        assert!((used - 1200.0).abs() < 0.5, "the description fills the grid: {w:?} uses {used}");
 
         let long = [json!({"item": 1, "part_number": "P", "description": "Socket head cap screw ".repeat(20), "count": 1})];
-        let (w, _) = widths_in(800.0, &long, &[]);
-        assert!(w[2] < 800.0, "a long description truncates instead of widening the grid: {w:?}");
+        let (w, _) = widths_in(1200.0, &long, &[]);
+        assert!(w[2] < 1200.0, "a long description truncates instead of widening the grid: {w:?}");
 
         let (w, header) = widths_in(10.0, &short, &["Description"]);
         assert!(w.iter().all(|x| x.is_finite() && *x >= 0.0), "{w:?}");
@@ -877,7 +918,8 @@ mod tests {
         h.app.run("component.activate", json!({"component": 0})).unwrap();
         h.step(&json!({"start": "assembly.bom"})).unwrap();
         h.frames(2);
-        h.step(&json!({"widget": "1"})).unwrap();
+        // The row's picker by its handle: its Qty cell shows "1" too.
+        h.step(&json!({"click": {"handle": "dialog:list:0"}})).unwrap();
         h.app.bom.as_mut().unwrap().fields[0] = "PL-100".into();
         h.frames(2);
         h.step(&json!({"widget": "Apply"})).unwrap();
@@ -941,7 +983,8 @@ mod tests {
         h.app.run("component.activate", json!({"component": 0})).unwrap();
         h.step(&json!({"start": "assembly.bom"})).unwrap();
         h.frames(2);
-        h.step(&json!({"widget": "1"})).unwrap();
+        // The row's picker by its handle: its Qty cell shows "1" too.
+        h.step(&json!({"click": {"handle": "dialog:list:0"}})).unwrap();
         h.app.apply_off_thread = Some(std::time::Duration::ZERO);
         // Held, the rows after the first Apply can't come in before the test has looked.
         let hold = super::HOLD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -971,5 +1014,33 @@ mod tests {
         let m = h.app.session.execute("component.metadata", &json!({"component": "Plate"})).unwrap();
         assert_eq!(&m["description"], &json!("Plate, 3 mm"), "{m}");
         assert!(m["part_number"].is_null(), "the undone part number is not written back: {m}");
+    }
+
+    /// BM-10 (T24, T29): the rows show process, material, sheet thickness, finish and mass; a
+    /// declared mass is marked so and an unknown one says Unknown.
+    #[test]
+    fn rows_show_how_each_part_is_made_and_what_it_weighs() {
+        let mut h = Harness::new();
+        for (name, height) in [("Plate", 3), ("Bolt", 10)] {
+            h.app.run("component.create", json!({"name": name})).unwrap();
+            h.app.run("solid.box", json!({"length": 40, "width": 20, "height": height})).unwrap();
+            h.app.run("component.activate", json!({"component": 0})).unwrap();
+        }
+        h.app.run("component.metadata.set", json!({"component": "Plate", "process": "laser cutting", "finish": "anodised"})).unwrap();
+        h.app.run("component.material.set", json!({"component": "Plate", "material": "Steel"})).unwrap();
+        h.app.run("component.metadata.set", json!({"component": "Bolt", "bom_type": "purchased"})).unwrap();
+        h.app.preferences.language = "en".into();
+        h.step(&json!({"start": "assembly.bom"})).unwrap();
+        h.frames(2);
+        for header in ["Process", "Material", "Thickness", "Finish", "Mass"] {
+            assert!(h.widget(header).is_some(), "the {header} column");
+        }
+        for cell in ["laser cutting", "Steel", "anodised", "Unknown"] {
+            assert!(h.widget(cell).is_some(), "the cell {cell}");
+        }
+        h.app.run("component.mass.set", json!({"component": "Bolt", "mass_g": 12.5, "source": "Supplier datasheet"})).unwrap();
+        h.frames(2);
+        assert!(h.widget("12.500 g (declared)").is_some(), "the bolt's declared mass");
+        assert!(h.widget("Unknown").is_none(), "every mass is known now");
     }
 }

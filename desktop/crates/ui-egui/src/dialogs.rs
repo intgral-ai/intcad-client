@@ -5466,8 +5466,18 @@ fn dialog_commands(app: &SolveApp, d: &Dialog) -> Result<Vec<(String, Value)>, S
                 return Err(crate::i18n::tr("material.editor.save_or_discard").to_string());
             }
             need(0, "bodies")?;
-            let name = s.doc.material_names().get(*index).cloned().ok_or_else(|| crate::i18n::tr("material.selection.choose").to_string())?;
-            ("material.assign", json!({"bodies": sels(d, 0).body_names(), "material": name}))
+            let choices = crate::material_editor::choices(&s.doc);
+            let choice = choices.get(*index).ok_or_else(|| crate::i18n::tr("material.selection.choose").to_string())?;
+            let mut p = json!({"bodies": sels(d, 0).body_names(), "material": choice.name});
+            // A stock grade the design does not have yet is added only once its reference data is
+            // confirmed (BM-7).
+            if choice.grade.is_some() {
+                if !editor.acknowledged {
+                    return Err(crate::i18n::tr("material.grade.acknowledge_first").to_string());
+                }
+                p["acknowledge_reference"] = json!(true);
+            }
+            ("material.assign", p)
         }
         Kind::Section { offset, flip, hatch } => {
             if section_turns_off(s, &d.inputs) && !d.extra.contains_key("plane") {
