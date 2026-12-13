@@ -256,10 +256,17 @@ pub fn tick(app: &mut SolveApp, wait: bool) {
         Some((_, Err(e), _)) => (Err(e), None, None),
         None => (Err(format!("{command}: the save stopped")), None, None),
     };
-    if let Some(copy) = &copy
-        && let Some(session) = crate::documents::session_by_uid_mut(app, session_uid)
-    {
-        session.adopt_save(copy);
+    if let Some(copy) = &copy {
+        let mut opened = None;
+        if let Some(session) = crate::documents::session_by_uid_mut(app, session_uid) {
+            session.adopt_save(copy);
+            opened = session.path.clone();
+        }
+        // The save gave this open session a path, perhaps one whose tab was closed earlier: the
+        // close marker was for that absence, not for this design now holding the file.
+        if let Some(path) = opened {
+            crate::file_tree::reload_opened(app, &path);
+        }
     }
     if session_uid == app.session.uid {
         app.finish_command(command, &r);
