@@ -2450,6 +2450,9 @@ pub fn tick(app: &mut SolveApp) {
     }
     let Some(root) = root(app) else { return };
     refresh(app);
+    if !crate::save_job::signed_in_writer(app) {
+        return;
+    }
     // Moves are looked for only when the store was read again.
     if app.tickets.followed != Some(app.tickets.reads) {
         app.tickets.followed = Some(app.tickets.reads);
@@ -2516,6 +2519,11 @@ pub fn page_state(app: &mut SolveApp) -> String {
     let _language = crate::i18n::scope(&app.preferences.language);
     // For the Tickets page, a web view: reading order, for whatever this words on the way (#122).
     let _words = crate::i18n::reading_order();
+    let read_only = !crate::save_job::signed_in_writer(app);
+    let account_entry = crate::account::account_entry_shown(app);
+    if !read_only && app.tickets.refusal.as_ref().is_some_and(|refusal| refusal["kind"] == "sign_in_to_make_changes") {
+        app.tickets.refusal = None;
+    }
     observe_work_items(app);
     if app.tickets.work_items_snapshot.open() {
         goal::observe(app);
@@ -2537,9 +2545,9 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "language": app.preferences.language, "strings": page_strings(),
             "workItemsContext": app.tickets.work_items.context(),
             "workItemsSetupError": app.tickets.work_items_setup_error,
-            "workItemsCanComment": work_items_record::readable_checkout(app).is_some()
-                && app.account.is_installed() && app.tickets.host.enabled && app.tickets.host.account.is_some(),
-            "workItemsAccountEntry": crate::account::account_entry_shown(app),
+            "ticketPanelReadOnly": read_only,
+            "workItemsCanComment": !read_only && app.tickets.host.enabled && work_items_record::readable_checkout(app).is_some(),
+            "workItemsAccountEntry": account_entry,
             "workItemsOwned": owner_reason.is_some(),
             "workItemsOwnerReason": owner_reason,
             "workItemsUnrecorded": work_items_record::page(app),
@@ -2566,6 +2574,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "workItemsSnapshotBusy": app.tickets.work_items_snapshot.busy(),
             "answered": app.tickets.answered.iter().map(|(n, ask, ok)| serde_json::json!({"n": n, "ask": ask, "ok": ok})).collect::<Vec<_>>(),
             "workItems": work_items, "tickets": [], "selected": null, "record": [], "error": null,
+            "refusal": app.tickets.refusal,
         });
         localize_page_errors(&mut state, &app.preferences.language);
         // Record actions depend on the open design as well as the error classification.
@@ -2605,6 +2614,8 @@ pub fn page_state(app: &mut SolveApp) -> String {
     let names = Names::of(&tickets.events);
     let state = serde_json::json!({
         "view": "tickets",
+        "ticketPanelReadOnly": read_only,
+        "workItemsAccountEntry": account_entry,
         "workItemsContext": tickets.work_items.context(),
         "workItemsOwned": owner_reason.is_some(),
         "workItemsOwnerReason": owner_reason,
@@ -2902,6 +2913,58 @@ const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 /// The Work Items technical details the page may put on the clipboard in one message.
 const MAX_COPY_CHARS: usize = 64 * 1024;
 
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(PartialEq, Eq)]
+enum PageMessageAccess { Read, Write }
+
+/// Classify at the request boundary, including the delegated handlers. An unclassified
+/// message has no signed-out access. Cancels may remove only the tracked scratch for
+/// the current comparison/editor; the scratch validators still check ownership.
+#[cfg(not(target_arch = "wasm32"))]
+fn page_message_access(kind: &str) -> Option<PageMessageAccess> {
+    match kind {
+        "copy" | "ticket_work_items_sign_in" | "ticket_work_items_notice_dismiss"
+        | "ticket_open" | "ticket_goal_open" | "ticket_close" | "ticket_expand"
+        | "ticket_collapse" | "ticket_filter_clear" | "ticket_attachment" | "ticket_show_parts"
+        // These three only send chat prompts. Assistant execution has its own write guard.
+        | "ticket_goal_round" | "ticket_run_all" | "ticket_ask_draft"
+        | "ticket_work_items_open" | "ticket_work_items_close" | "ticket_work_items_refresh"
+        | "ticket_work_items_read_retry" | "ticket_work_items_history_targets"
+        | "ticket_work_items_history_read" | "ticket_work_items_history_close"
+        | "ticket_work_items_snapshot_open" | "ticket_work_items_snapshot_model" | "ticket_work_items_snapshot_close"
+        | "ticket_work_items_result_open" | "ticket_work_items_result_model" | "ticket_work_items_result_close"
+        | "ticket_work_items_compare_preview" | "ticket_work_items_compare_choose"
+        | "ticket_work_items_compare_cancel" | "ticket_work_items_third_cancel"
+        | "ticket_work_items_contribution_plan" | "ticket_work_items_contribution_open"
+        | "ticket_work_items_goal_review" | "ticket_work_items_goal_history" | "ticket_work_items_goal_close"
+        | "ticket_work_items_delivery_change_preview" | "ticket_work_items_delivery_change_close"
+        | "ticket_work_items_record_inspect" => Some(PageMessageAccess::Read),
+        "ticket_confirm" | "ticket_decline" | "ticket_start" | "ticket_work_myself"
+        | "ticket_done" | "ticket_set_state" | "ticket_delete" | "ticket_purge" | "ticket_void"
+        | "ticket_goal_void" | "ticket_goal_restore" | "ticket_restore" | "ticket_create"
+        | "ticket_edit" | "ticket_waits" | "ticket_assign_parts" | "ticket_attach"
+        | "ticket_comment" | "ticket_comment_attach"
+        // These forms can write after confirmation; opening them is a write action.
+        | "ticket_work_items_setup" | "ticket_work_items_identity"
+        | "ticket_work_items_create" | "ticket_work_items_edit" | "ticket_work_items_comment"
+        | "ticket_work_items_requirement_add" | "ticket_work_items_compare" | "ticket_work_items_compare_prepare"
+        | "ticket_work_items_compare_publish" | "ticket_work_items_delivery_open" | "ticket_work_items_delivery_confirm"
+        | "ticket_work_items_third_open" | "ticket_work_items_third_import"
+        | "ticket_work_items_contribution_start" | "ticket_work_items_goal_confirm"
+        | "ticket_work_items_delivery_change_confirm" | "ticket_work_items_record_retry" | "ticket_work_items_record_now"
+        | "ticket_work_items_recovery_run" | "ticket_work_items_lock_recover" | "ticket_work_items_recovery_force"
+        | "ticket_work_items_recovery_restore" | "ticket_work_items_recovery_keep"
+        | "ticket_work_items_recovery_discard" => Some(PageMessageAccess::Write),
+        _ => None,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn page_sign_in_refusal(app: &mut SolveApp) -> String {
+    app.tickets.refusal = Some(serde_json::json!({"kind": "sign_in_to_make_changes"}));
+    crate::i18n::format_reading("ui.tickets_sign_in_to_change", &[])
+}
+
 /// One message from the tickets view's own web view, as JSON. Only the tickets view's requests are
 /// taken here ([`act`]); the Assistant's view has no way to them (its `web::act` refuses them).
 /// Every message is answered in the next state (`answered`, the latest few): the page's own number for it (`ask`)
@@ -2919,6 +2982,11 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
     let action: serde_json::Value = serde_json::from_str(message).map_err(|error| format!("not JSON: {error}"))?;
     let ask = action.get("ask").and_then(serde_json::Value::as_u64);
     let kind = action.get("type").and_then(serde_json::Value::as_str).ok_or("no type")?;
+    if page_message_access(kind) != Some(PageMessageAccess::Read) && !crate::save_job::signed_in_writer(app) {
+        answer(app, (n, ask, false));
+        ctx.request_repaint();
+        return Err(page_sign_in_refusal(app));
+    }
     // The notice's Sign in action leads to the one account entry: the title-bar panel. It never
     // starts sign-in from a page-originated message; only the panel's own trusted press may.
     if kind == "ticket_work_items_sign_in" {
@@ -3297,7 +3365,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             let Some(root) = crate::tickets::root(app) else {
                 return Err("the open design is not in a project".into());
             };
-            crate::new_project_baseline::open(app, &root);
+            crate::new_project_baseline::open_from_tickets(app, &root, false);
             Ok(())
         }
         // The view offers "Set Git name and email" when a Work Items write or a save record is
@@ -3307,7 +3375,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             let Some(root) = crate::tickets::root(app) else {
                 return Err("the open design is not in a project".into());
             };
-            crate::new_project_baseline::open_identity(app, &root);
+            crate::new_project_baseline::open_from_tickets(app, &root, true);
             Ok(())
         }
         "ticket_work_items_open" | "ticket_work_items_refresh" | "ticket_work_items_close" => {
@@ -3630,6 +3698,10 @@ fn attach(app: &mut SolveApp, to: Option<Target>) {
         &["pdf", "png", "jpg", "jpeg", "gif", "webp", "step", "stp", "dxf", "txt", "md"],
         move |app, path| {
             let (Some(path), Some(root)) = (path, root(app)) else { return };
+            if !crate::save_job::signed_in_writer(app) {
+                page_sign_in_refusal(app);
+                return;
+            }
             let comment = match to {
                 Some(Target::Ticket(id)) => {
                     let by = app.tickets.host.person();
@@ -3683,6 +3755,10 @@ fn take_for_comment(app: &mut SolveApp, root: &std::path::Path, taken: String) {
 /// `attachments/` and added to the comment being written on ticket `id`.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn comment_view_now(app: &mut SolveApp, id: &str, picture: impl FnOnce(&SolveApp) -> Result<Vec<u8>, String>) {
+    if !crate::save_job::signed_in_writer(app) {
+        page_sign_in_refusal(app);
+        return;
+    }
     let Some(root) = root(app) else { return };
     let stored = picture(app).and_then(|png| tickets::store_view(&root, id, &png).map_err(|error| error.to_string()));
     match stored {
@@ -3803,6 +3879,7 @@ fn show_parts(app: &mut SolveApp, id: &str) {
 #[cfg(not(target_arch = "wasm32"))]
 fn page_strings() -> serde_json::Map<String, serde_json::Value> {
     [
+        ("ticketsSignInToChange", "ui.tickets_sign_in_to_change"),
         ("workItemsTitle", "ui.work_items_title"),
         ("workItemsNoticeTitle", "ui.work_items_notice_title"),
         ("workItemsNoticeDelivered", "ui.work_items_notice_delivered"),
