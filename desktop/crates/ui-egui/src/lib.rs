@@ -1179,13 +1179,21 @@ impl SolveApp {
 
     /// Close the current account session's authority without touching work already committed.
     ///
-    /// Sign-out, an account switch and app exit call this: new controlled work is refused, queued
+    /// Sign-out and account switches call this: new controlled work is refused, queued
     /// admissions become stale, and results admitted by the old session cannot commit. Settlement
     /// recovery stays behind under its original operation id; nothing is rerun.
     pub fn end_controlled_session(&mut self) {
         self.clear_commit_authority();
         crate::execution_guard::invalidate_context(self);
         crate::save_job::clear_record_state(self);
+    }
+
+    /// Stop desktop intake and release unused admissions while their original authority is live.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn end_desktop_controlled_session(&mut self) {
+        self.control_rx = None;
+        control::release_on_exit(self);
+        self.end_controlled_session();
     }
 
     /// Apply an account lifecycle event raised by the injected port, outside a frame.
@@ -1501,9 +1509,19 @@ impl SolveApp {
 
     /// Run a command programmatically (JSON parameters, no dialogs).
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        let command = execution_guard::RunnerCommand::checked(id).map_err(|error| execution_guard::refusal_message(&error))?;
+        self.run_checked(command, params)
+    }
+
+    pub(crate) fn run_requested(&mut self, command: execution_guard::RequestedCommand<'_>, params: Value) -> Result<Value, String> {
+        let command = command.checked().map_err(|error| execution_guard::refusal_message(&error))?;
+        self.run_checked(command, params)
+    }
+
+    fn run_checked(&mut self, command: execution_guard::RunnerCommand<'_>, params: Value) -> Result<Value, String> {
         // One spelling for every caller (menus, control channel, tests): the comparisons below
         // and the engine execute the registered id, whatever case the caller used.
-        let id = solidcraft_engine::resolve_command_id(id).unwrap_or(id);
+        let id = solidcraft_engine::resolve_command_id(command.id()).unwrap_or(command.id());
         if let Some(path) = self.work_item_editor.as_deref() {
             let mut params = params;
             if id.starts_with("file.") {
@@ -1513,12 +1531,13 @@ impl SolveApp {
                 return Err("the third-result editor can only open its assigned scratch model".into());
             }
             let scope = self.work_item_editor_scope();
-            return solidcraft_engine::io::vfs::scoped(scope, || self.run_resolved(id, params));
+            return solidcraft_engine::io::vfs::scoped(scope, || self.run_resolved(command, params));
         }
-        self.run_resolved(id, params)
+        self.run_resolved(command, params)
     }
 
-    fn run_resolved(&mut self, id: &str, params: Value) -> Result<Value, String> {
+    fn run_resolved(&mut self, command: execution_guard::RunnerCommand<'_>, params: Value) -> Result<Value, String> {
+        let id = solidcraft_engine::resolve_command_id(command.id()).unwrap_or(command.id());
         if solidcraft_engine::panels::commands::is_command(id) {
             return self.run_panel_command(id, &params).map_err(solidcraft_engine::panels::commands::error_text);
         }
@@ -1959,6 +1978,10 @@ impl SolveApp {
     }
 
     fn start_with_variant_memory(&mut self, id: &str, remember_variant: bool, opener: Option<egui::Rect>, section_edit: bool) {
+        if let Err(error) = execution_guard::RunnerCommand::checked(id) {
+            self.set_status(execution_guard::refusal_message(&error), true);
+            return;
+        }
         // A tool can be started outside the frame's scope (a direct `start`, a shortcut in
         // `logic`): build its hint in the user's language, not the thread default.
         let _language = crate::i18n::scope(&self.preferences.language);

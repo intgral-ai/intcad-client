@@ -540,6 +540,10 @@ impl Reissue {
             bridge_effect: req.bridge_effect.clone(),
         }
     }
+
+    pub(crate) fn has_started(&self) -> bool {
+        self.work_started.load(Ordering::Relaxed)
+    }
 }
 
 /// Rebuild a request the agent cursor held back, keeping the origin and operation the host
@@ -819,12 +823,7 @@ fn release_admission(
     source: Option<Arc<()>>,
     reason: RefusalCode,
 ) {
-    let Admission::NewlyAdmitted { operation, .. } = admission else { return };
-    app.account.control_finished(&operation);
-    if !same_billing_authority(app, scope.as_ref(), source.as_ref()) {
-        log_unsettled_release(&operation);
-        return;
-    }
+    let Some(operation) = release_operation(app, admission, scope, source) else { return };
     let Some(mut billing) = app.billing_source() else {
         log_unsettled_release(&operation);
         return;
@@ -837,6 +836,74 @@ fn release_admission(
     }
 }
 
+/// Stop renewal and authorize a release only against the captured original source.
+fn release_operation(
+    app: &mut SolveApp,
+    admission: Admission,
+    scope: Option<AuthenticatedHostScope>,
+    source: Option<Arc<()>>,
+) -> Option<OperationId> {
+    let Admission::NewlyAdmitted { operation, .. } = admission else { return None };
+    app.account.control_finished(&operation);
+    if !same_billing_authority(app, scope.as_ref(), source.as_ref()) {
+        log_unsettled_release(&operation);
+        return None;
+    }
+    Some(operation)
+}
+
+struct UnstartedAdmission {
+    admission: Admission,
+    scope: Option<AuthenticatedHostScope>,
+    source: Option<Arc<()>>,
+}
+
+impl UnstartedAdmission {
+    fn take_from(
+        started: bool,
+        bridge_owned: bool,
+        admission: &mut Option<Admission>,
+        scope: &mut Option<AuthenticatedHostScope>,
+        source: &mut Option<Arc<()>>,
+    ) -> Option<Self> {
+        if started {
+            return None;
+        }
+        let admission = admission.take();
+        let scope = scope.take();
+        let source = source.take();
+        // The bridge worker owns its journaled settlement.
+        if bridge_owned {
+            return None;
+        }
+        Some(Self { admission: admission?, scope, source })
+    }
+
+    fn request(req: &mut ControlRequest) -> Option<Self> {
+        Self::take_from(
+            req.work_started.load(Ordering::Relaxed),
+            req.bridge_effect.is_some(),
+            &mut req.admission,
+            &mut req.admission_scope,
+            &mut req.admission_billing,
+        )
+    }
+
+    fn reissue(reissue: &mut Reissue) -> Option<Self> {
+        Self::take_from(
+            reissue.has_started(),
+            reissue.bridge_effect.is_some(),
+            &mut reissue.admission,
+            &mut reissue.admission_scope,
+            &mut reissue.admission_billing,
+        )
+    }
+
+    fn release(self, app: &mut SolveApp, reason: RefusalCode) {
+        release_admission(app, self.admission, self.scope, self.source, reason);
+    }
+}
+
 /// Consume a grant taken earlier when a later seam discovers that the async path cannot carry it
 /// to a durable commit. Taking the typed admission out of the request prevents a released
 /// request from being reused as if it were still admitted. Only an unstarted admission is
@@ -846,33 +913,91 @@ pub(crate) fn release_unstarted(app: &mut SolveApp, req: &mut ControlRequest) {
 }
 
 pub(crate) fn release_unstarted_with(app: &mut SolveApp, req: &mut ControlRequest, reason: RefusalCode) {
-    if req.work_started.load(Ordering::Relaxed) {
-        return;
-    }
-    let admission = req.admission.take();
-    let scope = req.admission_scope.take();
-    let billing = req.admission_billing.take();
-    if req.bridge_effect.is_some() {
-        // The worker owns settlement for the admitted bridge request.
-        return;
-    }
-    if let Some(admission) = admission {
-        release_admission(app, admission, scope, billing, reason);
+    if let Some(admission) = UnstartedAdmission::request(req) {
+        admission.release(app, reason);
     }
 }
 
 pub(crate) fn release_reissue_unstarted(app: &mut SolveApp, reissue: &mut Reissue, reason: RefusalCode) {
-    if reissue.work_started.load(Ordering::Relaxed) {
+    if let Some(admission) = UnstartedAdmission::reissue(reissue) {
+        admission.release(app, reason);
+    }
+}
+
+/// A normal exit has stopped intake. Move any matching original billing source to one worker
+/// and wait at most this long for settlement, even if an in-flight transport call blocks.
+#[cfg(not(target_arch = "wasm32"))]
+const EXIT_RELEASE_WAIT: Duration = Duration::from_millis(500);
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn release_on_exit(app: &mut SolveApp) {
+    let mut admissions = Vec::new();
+    for mut req in std::mem::take(&mut app.control_held) {
+        if req.work_started.load(Ordering::Relaxed) {
+            app.control_held.push_back(req);
+        } else {
+            admissions.extend(UnstartedAdmission::request(&mut req));
+            // Dropping an unstarted bridge request wakes its own settlement worker.
+        }
+    }
+    if let Some(mut req) = app.take_unstarted_ahead_on_exit() {
+        admissions.extend(UnstartedAdmission::request(&mut req));
+    }
+    if let Some(mut reissue) = app.agent.take_unstarted_on_exit() {
+        admissions.extend(UnstartedAdmission::reissue(&mut reissue));
+    }
+    let mut remaining: std::collections::VecDeque<_> =
+        admissions.into_iter().filter_map(|hold| release_operation(app, hold.admission, hold.scope, hold.source)).collect();
+    if remaining.is_empty() {
         return;
     }
-    let admission = reissue.admission.take();
-    let scope = reissue.admission_scope.take();
-    let billing = reissue.admission_billing.take();
-    if reissue.bridge_effect.is_some() {
-        return;
+
+    // The scope/instance check above used the installed source. Take that exact source, never
+    // look up another from the worker, and leave the sign-out path entirely independent.
+    type Release = Box<dyn FnMut(&OperationId) -> Result<(), Refusal> + Send>;
+    let mut release: Release = if let Some((_, mut billing)) = app.billing.take() {
+        Box::new(move |operation| billing.release(operation, RefusalCode::UnsafeToStart))
+    } else {
+        let Some((scope, mut account, clock)) =
+            app.commit_scope.clone().zip(app.commit_account.take()).zip(app.commit_clock.take()).map(|((scope, account), clock)| (scope, account, clock))
+        else {
+            for operation in remaining {
+                log_unsettled_release(&operation);
+            }
+            return;
+        };
+        Box::new(move |operation| {
+            crate::billing_adapter::CommitAuthorityBilling::new(&scope, clock.as_ref(), account.as_mut())
+                .release(operation, RefusalCode::UnsafeToStart)
+        })
+    };
+    let deadline = std::time::Instant::now() + EXIT_RELEASE_WAIT;
+    let queued = remaining.clone();
+    let (done, results) = std::sync::mpsc::channel();
+    let started = std::thread::Builder::new().name("control-exit-release".into()).spawn(move || {
+        for operation in queued {
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            if done.send(release(&operation)).is_err() {
+                break;
+            }
+        }
+    });
+    if started.is_ok() {
+        while !remaining.is_empty() {
+            let wait = deadline.saturating_duration_since(std::time::Instant::now());
+            let Ok(result) = results.recv_timeout(wait) else { break };
+            let operation = remaining.pop_front().expect("each reply removes one queued release");
+            if let Err(refusal) = result {
+                log::warn!("control: exit release for operation {} failed ({})", operation.as_str(), refusal.code.as_str());
+            }
+        }
     }
-    if let Some(admission) = admission {
-        release_admission(app, admission, scope, billing, reason);
+    // The in-flight call may finish later with its original credentials, but cannot keep this
+    // window waiting or start another call after the deadline.
+    for operation in remaining {
+        log::warn!("control: exit release for operation {} was not confirmed within the shutdown bound", operation.as_str());
     }
 }
 
@@ -973,7 +1098,7 @@ pub mod disposal_test {
 
     pub fn exit_with_held(app: &mut SolveApp, requests: impl IntoIterator<Item = ControlRequest>) {
         app.control_held.extend(requests);
-        app.end_controlled_session();
+        app.end_desktop_controlled_session();
     }
 
     pub fn exit_with_worker(app: &mut SolveApp, req: ControlRequest, cursor: bool) {
@@ -2020,12 +2145,13 @@ fn key_from(name: &str) -> Option<egui::Key> {
 /// Run one command as `engine.execute` does: through `app.run`, then the first-body fit and the
 /// camera the command asked for.
 fn execute(app: &mut SolveApp, id: &str, params: Value) -> Result<Value, String> {
+    let checked = crate::execution_guard::RequestedCommand(id).checked().map_err(|error| crate::execution_guard::refusal_message(&error))?;
     // One spelling, as the engine resolves it: the id compared below (`engine.commands`,
     // `view.pick`) and the command that runs are the registered one.
     let id = solidcraft_engine::resolve_command_id(id).unwrap_or(id);
     if solidcraft_engine::panels::commands::is_command(id) {
         // No first-body meshing, camera-follow or fit tail for application layout.
-        return app.run(id, params);
+        return app.run_checked(checked, params);
     }
     // User bindings live in the UI. A bridged agent needs the same key the menus show,
     // including null for a cleared binding; the standalone engine keeps its defaults.
@@ -2046,7 +2172,7 @@ fn execute(app: &mut SolveApp, id: &str, params: Value) -> Result<Value, String>
     if id == "view.pick" {
         return crate::view_pick::pick_command(app, &params);
     }
-    let r = app.run(id, params);
+    let r = app.run_checked(checked, params);
     // Update Links in a part edited in place reads the assembly around it too, as its button does.
     if r.is_ok() && is_command(Some(id), "component.update_links") && app.edit_in_place.active.is_some() {
         crate::edit_in_place::refresh(app);
@@ -2296,6 +2422,11 @@ fn batch(app: &mut SolveApp, p: &Value, guarded: bool, req: &ControlRequest, adm
                     solidcraft_engine::panels::Rule::Capability,
                     "atomic mixed document/layout batches are unavailable; use rollback:false or separate transactions",
                 )));
+            }
+            for id in steps.iter().filter_map(command) {
+                if let Err(error) = crate::execution_guard::RequestedCommand(id).checked() {
+                    return Outcome::Done(crate::execution_guard::refusal_json(&error));
+                }
             }
             return wrap(app.run_panel_batch(steps).map_err(solidcraft_engine::panels::commands::error_text));
         }
@@ -2783,6 +2914,10 @@ fn dispatch(app: &mut SolveApp, ctx: &egui::Context, method: &str, p: &Value, gu
         }
         "engine.execute" | "command" => {
             let Some(id) = execute_command(p) else { return err("missing `command`") };
+            if let Err(error) = crate::execution_guard::RequestedCommand(id).checked() {
+                req.local_no_effect.store(true, Ordering::Relaxed);
+                return Outcome::Done(crate::execution_guard::refusal_json(&error));
+            }
             wrap(execute(app, id, p.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}))))
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -2805,6 +2940,10 @@ fn dispatch(app: &mut SolveApp, ctx: &egui::Context, method: &str, p: &Value, gu
             ok(json!(app.ui.agent_cursor))
         }
         "engine.script" => {
+            if let Err(error) = crate::execution_guard::check_runner_script(p) {
+                req.local_no_effect.store(true, Ordering::Relaxed);
+                return Outcome::Done(crate::execution_guard::refusal_json(&error));
+            }
             let steps = p.as_array().or_else(|| p.get("commands").and_then(Value::as_array));
             if let Some(c) = steps.and_then(|steps| steps.iter().find_map(switches_design)) {
                 return err(format!("engine.script unavailable: {c} switches to another design (send it on its own)"));
@@ -2834,6 +2973,14 @@ fn dispatch(app: &mut SolveApp, ctx: &egui::Context, method: &str, p: &Value, gu
                 return ok(json!(results));
             }
             let mut replaced = false;
+            // The immutable script is checked above. Keep the check on the actual Engine step
+            // as well, including steps the native script runner resolves itself.
+            let previous = app.session.command_check();
+            let downstream = previous.clone();
+            app.session.set_command_check(Some(Arc::new(move |id, params, session| {
+                crate::execution_guard::RequestedCommand(id).checked().map_err(|error| crate::execution_guard::refusal_message(&error))?;
+                downstream.as_ref().map_or(Ok(()), |check| check(id, params, session))
+            })));
             let r = app
                 .session
                 .run_script_each(p, &mut |i, _| {
@@ -2842,6 +2989,7 @@ fn dispatch(app: &mut SolveApp, ctx: &egui::Context, method: &str, p: &Value, gu
                 })
                 .map(|v| json!(v))
                 .map_err(|e| e.to_string());
+            app.session.set_command_check(previous);
             // A successful replacement still happened if a later script step failed.
             if replaced {
                 crate::documents::reset_chat(app);
@@ -3026,6 +3174,10 @@ fn dispatch(app: &mut SolveApp, ctx: &egui::Context, method: &str, p: &Value, gu
         }
         "ui.start" => {
             let Some(id) = s("command") else { return err("missing `command`") };
+            if let Err(error) = crate::execution_guard::RequestedCommand(id).checked() {
+                req.local_no_effect.store(true, Ordering::Relaxed);
+                return Outcome::Done(crate::execution_guard::refusal_json(&error));
+            }
             // `params`: what the dialog opens on. Refused: nothing starts, or the dialog closes.
             let params = p.get("params").filter(|v| !v.is_null());
             if params.is_some() && id != "joint.drive" && id != "motion.study" {
