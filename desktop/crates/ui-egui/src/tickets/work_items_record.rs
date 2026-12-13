@@ -1314,11 +1314,8 @@ pub fn tick(app: &mut SolveApp) {
     state.lock = lock;
     let (notice, reload_paths) = apply_recovery(state, recovered);
     state.recovered = notice;
-    match recovery_directories(git) {
-        Ok(directories) => state.manual.extend(directories),
-        Err(error) => {
-            state.error.get_or_insert_with(|| PageError::new(Situation::CheckoutRead, error.to_string()));
-        }
+    if let Ok(directories) = recovery_directories(git) {
+        state.manual.extend(directories);
     }
     state.manual.sort();
     state.manual.dedup();

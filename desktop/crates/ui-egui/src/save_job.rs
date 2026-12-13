@@ -845,7 +845,9 @@ pub(crate) fn settle_recovered_record(
         let Ok(head) = git.resolve("HEAD") else { return };
         let Ok(entries) = git.blocking_status() else { return };
         let commit = if let Some(path) = path.as_deref() {
-            if entries.iter().any(|entry| entry.path == path) {
+            if entries.iter().any(|entry| entry.path == path)
+                || !matches!(git.tree_entry(&head, path), Ok(Some((mode, _))) if mode == "100644" || mode == "100755")
+            {
                 return;
             }
             git.text(&["log", "-1", "--format=%H", &head, "--", path]).ok()
@@ -863,7 +865,11 @@ pub(crate) fn settle_recovered_record(
         return;
     };
     let status = RecordStatus { view, ..status.clone() };
-    report_for_checkout(app, status, checkout.clone());
+    if crate::tickets::work_items_readable_checkout(app) == Some(checkout) {
+        report_for_checkout(app, status, checkout.clone());
+    } else {
+        app.save_record.last = Some(status);
+    }
 }
 
 fn show_record_status(app: &mut SolveApp, status: RecordStatus) {
