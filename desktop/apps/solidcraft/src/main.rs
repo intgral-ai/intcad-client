@@ -51,6 +51,7 @@ mod runtime_assent;
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 mod space_mouse;
 mod startup;
+mod work_item_editor;
 #[cfg(any(target_os = "windows", test))]
 mod window_fit;
 
@@ -111,6 +112,7 @@ fn mark(step: &str) {
 
 struct App {
     solve: SolveApp,
+    runtime_policy: work_item_editor::RuntimePolicy,
     /// The settings folder whose start marker the first frame clears (`startup::started`).
     starting: Option<std::path::PathBuf>,
     /// Frames begun; the second one means the first was drawn (startup is over).
@@ -220,6 +222,7 @@ fn changes_settings(event: &egui::Event) -> bool {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        solidcraft_ui_egui::tickets::poll_background(&mut self.solve, ctx);
         // Explicit account actions run before any paint, network or controlled dispatch this
         // frame. The port is local and nonblocking in this build; a sign-out or switch closes the
         // old session's commit authority before the control queue is read below.
@@ -261,9 +264,11 @@ impl eframe::App for App {
                 solidcraft_engine::crash::phase(solidcraft_engine::crash::RUNNING);
                 // A DMG install has no installer step: put intcad-cli on PATH, quietly.
                 #[cfg(target_os = "macos")]
-                std::thread::spawn(solidcraft_ui_egui::cli_link::install_on_launch);
+                if self.runtime_policy.allow_relaunch {
+                    std::thread::spawn(solidcraft_ui_egui::cli_link::install_on_launch);
+                }
                 // Automation runs (a control port was asked for) leave the user's AI apps alone.
-                if !self.take_focus_unwanted {
+                if self.runtime_policy.start_host_integrations {
                     solidcraft_ui_egui::ai_connect::begin(&mut self.solve);
                     solidcraft_ui_egui::agent_chat::begin(&mut self.solve);
                 }
@@ -275,16 +280,10 @@ impl eframe::App for App {
         self.watch_device();
         // The design on screen is the one whose commands a crash report replays.
         self.solve.session.crash_journal = solidcraft_engine::crash::enabled();
-        // The OS closing the window (Alt+F4, Cmd+Q, the window manager): ask about unsaved
-        // designs first; the window closes once they are answered (`quit_requested`).
-        if ctx.input(|i| i.viewport().close_requested()) && !self.solve.quit_requested {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            solidcraft_ui_egui::documents::request_quit(&mut self.solve);
-            // Closed from the taskbar or a window switcher while another app had the focus: the
-            // "save changes?" prompt is only seen once the window comes forward.
-            if !self.solve.quit_requested {
-                self.come_forward.start(std::time::Instant::now());
-            }
+        if handle_window_close(&mut self.solve, ctx) {
+            // If closed from the taskbar while another app had focus, bring
+            // the unsaved-changes prompt forward.
+            self.come_forward.start(std::time::Instant::now());
         }
         self.come_forward.tick(ctx, _frame);
         #[cfg(target_os = "macos")]
@@ -372,10 +371,9 @@ impl eframe::App for App {
         self.prefs_writer.written = Some(prefs);
     }
     fn on_exit(&mut self) {
-        // Exit ends the session's authority before Agent work or saves wind down. The secure
-        // credential store keeps the session for the next start; only in-memory scheduling and
-        // the commit gate are closed here.
-        self.solve.end_controlled_session();
+        // Release unused admissions before closing the commit gate. The credential store
+        // keeps the session for the next start.
+        self.solve.end_desktop_controlled_session();
         // A sign-out cleanup still running on its worker finishes before the process leaves, so
         // its durable tombstone/delete result is not lost on a normal exit.
         self.solve.account.shutdown();
@@ -387,8 +385,8 @@ impl eframe::App for App {
         }
         // The agent chat's agent and everything it started end with the app.
         solidcraft_ui_egui::agent_chat::shutdown(&mut self.solve);
-        // A save still being written ends before the app does.
-        solidcraft_ui_egui::save_job::tick(&mut self.solve, true);
+        // Finish the final Save, including the local record it starts.
+        solidcraft_ui_egui::save_job::finish_on_exit(&mut self.solve);
         // Pictures still being drawn off the window thread (Home cards, file previews) end
         // before the GPU is torn down: one drawn while the process exits can crash the driver.
         if !solidcraft_engine::capture::close(std::time::Duration::from_secs(5)) {
@@ -417,13 +415,17 @@ impl Drop for App {
         if let Some(gpu) = &self.gpu
             && let Some(lost_at) = gpu.lost_at
         {
-            device_lost::restart(gpu.restart_on_software, lost_at, &gpu.reason);
+            if self.runtime_policy.allow_relaunch {
+                device_lost::restart(gpu.restart_on_software, lost_at, &gpu.reason);
+            }
             // The window's GPU surface is still to be dropped, and on a lost device that may
             // never return (#9044).
-            device_lost::end();
+            device_lost::end(self.runtime_policy.device_loss_exit_code);
         }
         // An update asked to restart into the new version or to run its installer.
-        if let Some((program, args)) = solidcraft_ui_egui::update::take_launch(&mut self.solve) {
+        if self.runtime_policy.allow_relaunch
+            && let Some((program, args)) = solidcraft_ui_egui::update::take_launch(&mut self.solve)
+        {
             let mut command = std::process::Command::new(&program);
             command.args(&args);
             #[cfg(windows)]
@@ -538,6 +540,17 @@ fn case_variants(exts: &[&str]) -> Vec<String> {
         }
     }
     all
+}
+
+/// An OS close first asks about unsaved designs. Returns whether the window is
+/// staying open for that request.
+fn handle_window_close(app: &mut SolveApp, ctx: &egui::Context) -> bool {
+    if !ctx.input(|i| i.viewport().close_requested()) || app.quit_requested {
+        return false;
+    }
+    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+    solidcraft_ui_egui::documents::request_quit(app);
+    !app.quit_requested
 }
 
 /// egui's root Ui spans the whole viewport, including native safe areas. Lay out the app
@@ -676,6 +689,7 @@ fn services(cc: &eframe::CreationContext<'_>, folder: &DialogFolder) -> Services
         secrets: Some(std::sync::Arc::new(Keychain)),
         show_in_folder: Some(Box::new(|path| system_open(std::path::Path::new(path).parent().unwrap_or_else(|| std::path::Path::new("."))))),
         open_file: Some(Box::new(|path| system_open(std::path::Path::new(path)))),
+        launch_contribution: None,
     }
 }
 
@@ -1146,16 +1160,21 @@ fn main() -> eframe::Result {
     }
     // SOLIDCRAFT_PROFILE=1: the profiler records from the start (diagnostics.profile reads it).
     solidcraft_engine::timing::profile_from_env();
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let third_file = work_item_editor::launch(&args,
+        std::env::var_os("SOLIDCRAFT_SETTINGS_DIR").as_deref(), std::env::var_os("SOLIDCRAFT_RECOVERY_DIR").as_deref())
+        .map_err(|error| eframe::Error::AppCreation(std::io::Error::other(error).into()))?;
+    let third_mode = third_file.is_some();
     // Validate before legacy adoption, crash markers or any user preference read.
     let settings = settings_dir().map_err(|error| eframe::Error::AppCreation(error.into()))?;
     let mut safe_mode = startup::env_on(std::env::var(startup::SAFE_MODE_ENV).ok().as_deref());
     let mut control_port: Option<u16> = solidcraft_engine::geom::env::var("CONTROL_PORT").and_then(|p| p.parse().ok());
-    let mut files = Vec::new();
+    let mut files: Vec<_> = third_file.iter().cloned().collect();
     let mut sample = false;
     // `--theme-file PATH`: follow that theme file for this run without saving it (#7573).
     let mut theme_file: Option<String> = None;
     let mut max_file_size = None;
-    let mut args = std::env::args().skip(1);
+    let mut args = if third_mode { control_port = None; Vec::new() } else { args }.into_iter();
     while let Some(a) = args.next() {
         match a.as_str() {
             "--control" => control_port = args.next().and_then(|p| p.parse().ok()),
@@ -1193,6 +1212,7 @@ fn main() -> eframe::Result {
     // The Microsoft runtime a packaged copy carries is used only after its terms are accepted.
     // This runs before the account runtime and the window: a refused copy reaches neither, and a
     // `--control` start meets the same gate as a normal one.
+    let runtime_policy = work_item_editor::RuntimePolicy::new(third_mode, control_port.is_some());
     let launch_mode = if control_port.is_some() {
         solidcraft_ui_egui::runtime_terms::LaunchMode::Control
     } else {
@@ -1220,15 +1240,17 @@ fn main() -> eframe::Result {
     // folder: creating the account ledger first makes the folder look non-fresh and silently
     // drops the previous release's app.ron. The probe and ledger open still happen before the
     // window exists, off the UI thread.
-    let account_runtime = prepare_account_runtime(
+    let account = (!third_mode).then(|| prepare_account_runtime(
         || {
             if std::env::var_os("SOLIDCRAFT_SETTINGS_DIR").is_none() {
                 adopt_legacy_settings();
             }
         },
         account::AccountRuntime::desktop,
-    );
-    let account_startup = account_runtime.startup();
+    )).map(|runtime| {
+        let startup = runtime.startup();
+        (runtime, startup)
+    });
     // `--max-file-size 2GB`: the largest files this run reads, over Preferences, never saved (#4086).
     if let Some(value) = max_file_size {
         let applied = startup::max_file_size(value.as_deref()).and_then(|bytes| solidcraft_engine::io::limits::set_override(Some(bytes)));
@@ -1376,7 +1398,8 @@ fn main() -> eframe::Result {
             // now, so the answer is there when a file is opened (#10159).
             #[cfg(target_os = "linux")]
             desktop_chooser::start(&cc.egui_ctx);
-            let mut app = SolveApp::new(startup_session(), services(cc, &dialog_folder));
+            let app_services = if third_mode { Services::default() } else { services(cc, &dialog_folder) };
+            let mut app = SolveApp::new(startup_session(), app_services);
             app.apply_off_thread = Some(solidcraft_ui_egui::dialogs::APPLY_AT_ONCE);
             app.custom_titlebar = custom_titlebar;
             #[cfg(target_os = "windows")]
@@ -1401,9 +1424,14 @@ fn main() -> eframe::Result {
             // The single account composition root: UI port, durable ledger and, only when a
             // reviewed adapter exists, commit/billing authority. Ordinary CAD stays free and
             // anonymous when no session or secure store is available.
-            let account_context = cc.egui_ctx.clone();
-            let account_runtime = account_runtime.with_settlement_wake(move || account_context.request_repaint());
-            account::install(&mut app, account_runtime, account_startup);
+            if let Some((account_runtime, account_startup)) = account {
+                let account_context = cc.egui_ctx.clone();
+                let account_runtime = account_runtime.with_settlement_wake(move || account_context.request_repaint());
+                account::install(&mut app, account_runtime, account_startup);
+            }
+            if let Some(path) = third_file {
+                app.bind_work_item_editor(path);
+            }
             if let Some(path) = &theme_file
                 && let Err(e) = solidcraft_ui_egui::prefs::follow_theme_file_for_run(&mut app, path)
             {
@@ -1458,14 +1486,16 @@ fn main() -> eframe::Result {
             mark("viewport pipelines");
             // `--control`/the environment name a port; otherwise the preference (on by default)
             // opens the default one (docs/control-protocol.md).
-            if let Some(listen_on) = solidcraft_engine::control_auth::plan(control_port, app.preferences.agent_control) {
+            if !third_mode && let Some(listen_on) = solidcraft_engine::control_auth::plan(control_port, app.preferences.agent_control) {
                 let rx = control_server::start(listen_on, cc.egui_ctx.clone());
                 app = app.with_control(rx);
             }
             // The agent chat's MCP bridge reaches the app through an endpoint of its own, started
             // on a free port the first time the chat connects (docs/agent-chat.md).
-            let ctx = cc.egui_ctx.clone();
-            app.agent_chat.control_starter = Some(Box::new(move |tx| control_server::listen_agent(tx, ctx.clone())));
+            if !third_mode {
+                let ctx = cc.egui_ctx.clone();
+                app.agent_chat.control_starter = Some(Box::new(move |tx| control_server::listen_agent(tx, ctx.clone())));
+            }
             if sample {
                 if let Err(e) = app.session.run_script(&solidcraft_engine::sample::script()) {
                     app.set_status(format!("sample: {e}"), true);
@@ -1480,7 +1510,11 @@ fn main() -> eframe::Result {
             }
             // Lock files next to open designs: a design open on another computer says so (#5467),
             // the files given at launch included.
-            solidcraft_ui_egui::open_elsewhere::start(&mut app);
+            // Tickets already owns the single writer and waits for its actual
+            // exit. A crashed scratch editor must not leave a shared-doc lock.
+            if runtime_policy.manage_document_locks {
+                solidcraft_ui_egui::open_elsewhere::start(&mut app);
+            }
             // A launch from Finder: its files arrived before the window.
             #[cfg(target_os = "macos")]
             let files = {
@@ -1527,7 +1561,7 @@ fn main() -> eframe::Result {
                 let every = if app.autosave_minutes > 0.0 { app.autosave_minutes * 60.0 } else { f64::MAX / 4.0 };
                 solidcraft_ui_egui::recovery_ui::start(&mut app, dir, std::time::Duration::from_secs_f64(every.min(1e9)));
                 // Safe mode keeps autosaving but offers nothing: the entries wait for a normal start.
-                if safe_mode {
+                if safe_mode || third_mode {
                     app.recoverable.clear();
                 }
             }
@@ -1560,6 +1594,7 @@ fn main() -> eframe::Result {
                 // Before `app` moves: the settings as read, already on disk.
                 prefs_writer: PrefsWriter::read(app.prefs()),
                 solve: app,
+                runtime_policy,
                 starting,
                 frames: 0,
                 take_focus_unwanted: control_port.is_some(),
@@ -2614,3 +2649,11 @@ mod msaa_tests {
         assert_eq!(super::scene_samples(Backend::Dx12, 8, &[1, 2, 4]), 4);
     }
 }
+
+#[cfg(test)]
+#[path = "prefs_tickets_tests.rs"]
+mod prefs_tickets_tests;
+
+#[cfg(test)]
+#[path = "assistant_ticket_writes_tests.rs"]
+mod assistant_ticket_writes_tests;

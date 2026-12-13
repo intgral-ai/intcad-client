@@ -335,6 +335,15 @@ pub fn switch(app: &mut SolveApp, i: usize) {
     if app.file_picker_busy() {
         return;
     }
+    switch_unchecked(app, i);
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_switch(app: &mut SolveApp, i: usize) {
+    switch_unchecked(app, i);
+}
+
+fn switch_unchecked(app: &mut SolveApp, i: usize) {
     app.home.open = false;
     if i == app.docs.active || i >= app.docs.slots.len() {
         return;
@@ -404,6 +413,13 @@ pub(crate) fn record_stamps_at(app: &mut SolveApp, path: &str, stamps: &[(u64, c
 }
 
 /// [`session_at`], to change it.
+pub(crate) fn session_by_uid_mut<'a>(app: &'a mut SolveApp, uid: u64) -> Option<&'a mut Session> {
+    if app.session.uid == uid {
+        return Some(&mut app.session);
+    }
+    app.docs.slots.iter_mut().flatten().map(|slot| &mut slot.session).find(|session| session.uid == uid)
+}
+
 pub(crate) fn session_at_mut<'a>(app: &'a mut SolveApp, path: &str) -> Option<&'a mut Session> {
     let saved_at = |s: &Session| s.path.as_deref().is_some_and(|p| same_path(p, path));
     if saved_at(&app.session) {
@@ -459,17 +475,24 @@ pub(crate) fn retarget_paths(app: &mut SolveApp, from: &std::path::Path, to: &st
         path.strip_prefix(from).ok().map(|rest| to.join(rest).to_string_lossy().into_owned())
     };
     let mut moved_count = 0;
+    let mut opened = Vec::new();
     let mut rewrite = |session: &mut Session| {
         let Some(path) = session.path.clone() else { return };
         let Some(new_path) = moved(&path) else { return };
         // The engine owns the design's name and its file: a borrowed name follows the file, a
         // name the person chose stays. The unsaved edits are kept.
         session.follow_file_move(&path, &new_path);
+        opened.push(new_path);
         moved_count += 1;
     };
     rewrite(&mut app.session);
     for slot in app.docs.slots.iter_mut().flatten() {
         rewrite(&mut slot.session);
+    }
+    // An open tab now holds these paths: a close marker left on a destination path was for a
+    // pending reload of an absent tab, not for this design.
+    for path in &opened {
+        crate::file_tree::reload_opened(app, path);
     }
     for path in &mut app.preferences.open_designs {
         if let Some(new_path) = moved(path) {
@@ -529,7 +552,11 @@ pub fn open_tab(app: &mut SolveApp, session: Session) -> Result<(), String> {
         return Err(format!("at most {MAX_OPEN} designs can be open"));
     }
     let at = app.docs.active + 1;
+    let opened = session.path.clone();
     app.docs.slots.insert(at, Some(DocSlot::new(session)));
+    if let Some(path) = &opened {
+        crate::file_tree::reload_opened(app, path);
+    }
     crate::agent_chat::follow_new_tab(app, |app| switch(app, at));
     app.fit_view();
     Ok(())
@@ -554,6 +581,9 @@ pub fn adopt(app: &mut SolveApp, session: Session) {
         crate::design_properties::close_object(app);
         crate::sketch_attachment_ui::clear(app);
         app.session.replace_design(session);
+        if let Some(path) = app.session.path.clone() {
+            crate::file_tree::reload_opened(app, &path);
+        }
         reset_chat(app);
         // The blank design's record of its links goes with it; the new one's start now.
         app.docs.link_stamps.clear();
@@ -681,6 +711,11 @@ pub fn close(app: &mut SolveApp, i: usize, force: bool) {
     if i >= n {
         return;
     }
+    let closed_path = if i == app.docs.active || app.docs.slots.is_empty() {
+        app.session.path.clone()
+    } else {
+        app.docs.slots.get(i).and_then(Option::as_ref).and_then(|slot| slot.session.path.clone())
+    };
     if !force && dirty(app, i) {
         app.docs.closing = Some(i);
         return;
@@ -711,6 +746,9 @@ pub fn close(app: &mut SolveApp, i: usize, force: bool) {
         app.docs = Documents::default();
         app.edit_in_place = Default::default();
         app.home.open = true;
+        if let Some(path) = closed_path {
+            crate::file_tree::forget_reload(app, &path);
+        }
         return;
     }
     if i == app.docs.active {
@@ -726,6 +764,9 @@ pub fn close(app: &mut SolveApp, i: usize, force: bool) {
     }
     if app.docs.active > i {
         app.docs.active -= 1;
+    }
+    if let Some(path) = closed_path {
+        crate::file_tree::forget_reload(app, &path);
     }
 }
 
@@ -800,9 +841,8 @@ fn batch_step(app: &mut SolveApp) {
 /// design with unsaved changes, then sets `app.quit_requested` for the host to close the window.
 /// Cancel, or a Save that didn't save, stays open.
 pub fn request_quit(app: &mut SolveApp) {
-    if app.file_picker_busy() {
-        return;
-    }
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::tickets::goal_quit_intent(app);
     if app.docs.quitting.is_none() {
         app.docs.quitting = Some(Vec::new());
     }
@@ -810,9 +850,11 @@ pub fn request_quit(app: &mut SolveApp) {
 }
 
 /// Ask about the next design with unsaved changes, or quit when none is left.
-fn quit_step(app: &mut SolveApp) {
+pub(crate) fn quit_step(app: &mut SolveApp) {
     let Some(skip) = app.docs.quitting.clone() else { return };
-    if app.docs.closing.is_some() {
+    if app.docs.closing.is_some() || app.file_picker_busy() || crate::save_job::record_busy(app)
+        || crate::tickets::confirmed_change_pending(app)
+    {
         return;
     }
     match (0..app.docs.count()).find(|i| !skip.contains(i) && dirty(app, *i)) {
@@ -827,6 +869,9 @@ fn quit_step(app: &mut SolveApp) {
                 app.session.mark_saved();
             }
             app.docs.quitting = None;
+            if crate::tickets::work_items_publication_busy(app) {
+                log::warn!("The window closed before the publication result could be verified. Check project history and recovery when the checkout is readable.");
+            }
             app.quit_requested = true;
             // The next launch reopens the designs saved to a file (#5542).
             let sessions: Vec<&solidcraft_engine::Session> = match app.docs.slots.is_empty() {

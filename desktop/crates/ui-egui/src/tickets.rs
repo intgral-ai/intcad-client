@@ -14,8 +14,10 @@
 //!
 //! Experiment (branch `experiment/part-tickets`, 2026-11-26): the demo of the part-ticket loop.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
 use std::sync::Arc;
 
 #[cfg_attr(target_arch = "wasm32", allow(unused_imports))]
@@ -27,9 +29,160 @@ use crate::SolveApp;
 // which order right-to-left text themselves: reading order, never egui's display order (#122).
 use crate::i18n::{format_reading as trf, tr_reading as tr};
 
+#[cfg(not(target_arch = "wasm32"))]
+mod goal;
+#[cfg(not(target_arch = "wasm32"))]
+mod contribution;
+#[cfg(not(target_arch = "wasm32"))]
+mod snapshot;
+#[cfg(not(target_arch = "wasm32"))]
+mod work_items_record;
+#[cfg(not(target_arch = "wasm32"))]
+mod work_items_read;
+
+/// The exact desktop process and arguments that open a started contribution copy. The design path
+/// is the only argument: a normal desktop window, not the restricted third-result editor.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContributionLaunch {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub current_dir: PathBuf,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ContributionLaunch {
+    pub fn from_environment(design: &Path, directory: &Path) -> Result<Self, String> {
+        let program = std::env::current_exe()
+            .map_err(|error| format!("could not find the desktop executable: {error}"))?;
+        // Windows may hand the app a verbatim `\\?\` path; a child process and the page show the
+        // ordinary spelling. The check above used the canonical path for containment.
+        let design = native_display_path(design);
+        let design = design
+            .to_str()
+            .ok_or("the contribution design path is not UTF-8")?
+            .to_string();
+        Ok(Self { program, args: vec![design], current_dir: native_display_path(directory) })
+    }
+
+    /// The command that opens the copy: the desktop binary with the design path only, in its own
+    /// process group, with every control-port and storage override removed. A spawned window is
+    /// a normal desktop, not a second endpoint for this window's control channel or profile.
+    pub fn spawn_command(&self) -> std::process::Command {
+        let mut command = std::process::Command::new(&self.program);
+        command.args(&self.args)
+            .current_dir(&self.current_dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .env_remove("CONTROL_PORT")
+            .env_remove("SOLIDCRAFT_CONTROL_PORT")
+            .env_remove("SOLIDCRAFT_CONTROL_DIR")
+            .env_remove("SOLIDCRAFT_CONTROL_TOKEN")
+            .env_remove("SOLIDCRAFT_SETTINGS_DIR")
+            .env_remove("SOLIDCRAFT_RECOVERY_DIR");
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+            const DETACHED_PROCESS: u32 = 0x0000_0008;
+            command.creation_flags(CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS);
+        }
+        command
+    }
+
+    /// Start the copy in its own process group and do not wait for it.
+    pub fn spawn(&self) -> Result<(), String> {
+        self.spawn_command()
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| format!("could not open the contribution in a new window: {error}"))
+    }
+}
+
+/// The Windows canonical path without its verbatim prefix, in the one spelling Git and the page
+/// share; unchanged elsewhere. A form that only the verbatim API can name stays as it is here.
+#[cfg(not(target_arch = "wasm32"))]
+fn native_display_path(path: &Path) -> PathBuf {
+    intcad_project::path::plain_path_or_self(path)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct WorkItemsPicture {
+    context: String,
+    comparison: String,
+    result: std::sync::mpsc::Receiver<Result<intcad_project::work_items::panel::ComparisonPicture, String>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+enum HistoryCompletion {
+    Targets(intcad_project::work_items::panel::HistoryTargetsCompletion),
+    Scan(intcad_project::work_items::panel::HistoryCompletion),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl HistoryCompletion {
+    fn apply(self, panel: &mut intcad_project::work_items::panel::Panel) {
+        match self {
+            Self::Targets(result) => { panel.complete_history_targets(result); }
+            Self::Scan(result) => { panel.complete_history(result); }
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct WorkItemsHistory {
+    thread: std::thread::JoinHandle<()>,
+    result: std::sync::mpsc::Receiver<HistoryCompletion>,
+    unavailable: HistoryCompletion,
+}
+
 /// What the host keeps between frames for a Tickets view.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(PartialEq)]
+struct PageOwner {
+    root: Option<PathBuf>,
+    checkout: Option<WorkItemsRootKey>,
+    design: Option<String>,
+    session: u64,
+    writer: Option<crate::account::RecordWriter>,
+}
+
 #[derive(Default)]
 pub struct State {
+    #[cfg(not(target_arch = "wasm32"))]
+    page_owner: Option<PageOwner>,
+    #[cfg(not(target_arch = "wasm32"))]
+    page_activation: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    write_refusals: Vec<serde_json::Value>,
+    #[cfg(not(target_arch = "wasm32"))]
+    work_items: intcad_project::work_items::panel::Panel,
+    #[cfg(not(target_arch = "wasm32"))]
+    work_items_picture: Option<WorkItemsPicture>,
+    #[cfg(not(target_arch = "wasm32"))]
+    work_items_history: Option<WorkItemsHistory>,
+    #[cfg(not(target_arch = "wasm32"))]
+    work_items_goal: goal::State,
+    #[cfg(not(target_arch = "wasm32"))]
+    work_items_contribution: contribution::State,
+    #[cfg(not(target_arch = "wasm32"))]
+    work_items_snapshot: snapshot::State,
+    /// The open copy's header and the selected item's contribution rows, read on a worker.
+    #[cfg(not(target_arch = "wasm32"))]
+    work_items_read: work_items_read::State,
+    /// Saved changes not recorded yet, and the recovery banner's read-only inspection.
+    #[cfg(not(target_arch = "wasm32"))]
+    work_items_record: work_items_record::State,
+    #[cfg(not(target_arch = "wasm32"))]
+    third_editor: Option<intcad_project::work_items::panel::ThirdEditorProcess>,
+    #[cfg(not(target_arch = "wasm32"))]
+    third_retained: Option<String>,
     /// Current native host state, populated by `pass_host` from preferences and account.
     pub(crate) host: tickets::Host,
     /// The project's tickets, by number, as last read.
@@ -50,6 +203,12 @@ pub struct State {
     events: Vec<Event>,
     /// Why the tickets could not be read or a button's step was refused.
     pub error: Option<String>,
+    /// Why the last version-history setup attempt failed, kept beside the setup banner.
+    work_items_setup_error: Option<intcad_project::work_items::PageError>,
+    /// Files a checked-out delivery or undo installed, keyed by the checkout that admitted the
+    /// write. An unseen checkout keeps its entry until its design reload is complete.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pending_reloads: BTreeMap<PathBuf, PendingReload>,
     /// A refusal the page says in the person's words (`{kind, …}`), alongside the store's `error`.
     pub refusal: Option<serde_json::Value>,
     /// The project folder the tickets were read from.
@@ -69,7 +228,7 @@ pub struct State {
     /// The tickets whose 3D picture the app has tried to take, so a failed try is not repeated
     /// every frame.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    viewed: Vec<String>,
+    viewed: BTreeSet<String>,
     /// The model's selection as parts when the view was last told it: a change sets `filter`.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     picked: Vec<tickets::Part>,
@@ -82,7 +241,7 @@ pub struct State {
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     views: Vec<(String, String)>,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    views_tried: Vec<(String, String)>,
+    views_tried: BTreeSet<(String, String)>,
     /// The picture attachments of the tickets, by path: the key they are served by and their bytes.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pictures: BTreeMap<String, (String, Arc<Vec<u8>>)>,
@@ -110,7 +269,7 @@ pub struct State {
     turn_bodies: Option<Arc<solidcraft_engine::doc::ModelState>>,
     /// The goals whose round picture the app has tried to take.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    round_pictures_tried: Vec<String>,
+    round_pictures_tried: BTreeSet<String>,
     /// The recent designs and the open project the user's projects were last found from, and those
     /// projects ([`pass_host`]).
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -133,6 +292,14 @@ pub fn set_host(app: &mut SolveApp, available: bool) {
 /// the picture viewer, and comes back where it was when the ticket closes or goes back to the rail.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn open_large(app: &SolveApp) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.tickets.work_items.has_open_comparison()
+        && app.shell.right_rail_panel.is_some()
+        && crate::right_rail::open(app) == Some(crate::right_rail::Item::Tickets)
+        && app.tickets.web_host == Some(true)
+    {
+        return true;
+    }
     app.tickets.expanded && (app.tickets.selected.is_some() || app.tickets.goal.is_some())
 }
 
@@ -145,6 +312,11 @@ pub(crate) fn open_large(app: &SolveApp) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn placement(app: &mut SolveApp, ctx: &egui::Context) -> Option<egui::Rect> {
     let (rect, layer) = app.tickets.web_place.take()?;
+    if crate::app_modal_open(app) || crate::dialogs_save_mesh::popup_open(ctx)
+        || crate::ui_kit::web_view_hidden(ctx, rect)
+    {
+        return None;
+    }
     if open_large(app) {
         let window = ctx.content_rect();
         // The rail begins under the application bar: so does the ticket opened large.
@@ -171,14 +343,942 @@ pub fn placement(app: &mut SolveApp, ctx: &egui::Context) -> Option<egui::Rect> 
 
 /// The folder of the open design's project, if it is in one.
 pub fn root(app: &mut SolveApp) -> Option<PathBuf> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let current = work_items_record::sync_open_roots(app);
+        let previous = std::mem::replace(&mut app.tickets.root, current);
+        if previous.as_deref() != app.tickets.root.as_deref() {
+            app.tickets.viewed.clear();
+            app.tickets.views_tried.clear();
+            app.tickets.round_pictures_tried.clear();
+        }
+    }
     if app.tickets.path != app.session.path {
         app.tickets.path = app.session.path.clone();
-        app.tickets.root = app.session.path.as_deref().and_then(|path| intcad_project::project::Project::locate(std::path::Path::new(path)));
+        #[cfg(target_arch = "wasm32")]
+        {
+            app.tickets.root = app.session.path.as_deref().and_then(|path| intcad_project::project::Project::locate(std::path::Path::new(path)));
+        }
         app.tickets.seen = None;
         app.tickets.last_states = None;
         app.tickets.started_bodies.clear();
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let owner = PageOwner {
+            root: app.tickets.root.clone(),
+            checkout: work_items_record::readable_checkout(app).cloned(),
+            design: app.session.path.clone(),
+            session: app.session.uid,
+            writer: app.account.record_writer(),
+        };
+        if app.tickets.page_owner.as_ref() != Some(&owner) {
+            app.tickets.page_owner = Some(owner);
+            app.tickets.page_activation = app.tickets.page_activation.wrapping_add(1);
+        }
+    }
     app.tickets.root.clone()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn page_activation(app: &mut SolveApp) -> u64 {
+    root(app);
+    app.tickets.page_activation
+}
+
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_page_activation(app: &mut SolveApp) -> String {
+    page_activation(app).to_string()
+}
+
+/// Before a write, prove the captured checkout still exists even between identity probes.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn verify_page_activation(app: &mut SolveApp, activation: u64) -> bool {
+    page_activation(app) == activation && work_items_record::verify_shown_checkout(app)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const STALE_PAGE: &str = "the Tickets project changed; open it again";
+
+/// A project was made, or its version history was initialized: detect the project and read the
+/// Work Items view again in this same session, without reopening the design.
+pub fn project_changed(app: &mut SolveApp) {
+    app.tickets.path = None;
+    app.tickets.root = None;
+    #[cfg(not(target_arch = "wasm32"))]
+    work_items_record::rediscover_checkout(app);
+    app.tickets.work_items_setup_error = None;
+    reset_project_view(app);
+}
+
+fn reset_project_view(app: &mut SolveApp) {
+    app.tickets.seen = None;
+    app.tickets.last_states = None;
+    app.tickets.started_bodies.clear();
+    #[cfg(not(target_arch = "wasm32"))]
+    app.tickets.work_items.observe(None);
+    #[cfg(not(target_arch = "wasm32"))]
+    work_items_record::read_again(app);
+}
+
+/// A version-history setup attempt finished: keep `error` beside the setup banner and re-read the
+/// repository, so the page shows the state the attempt left (a repository made but no baseline)
+/// instead of the state before it started. `None` is a success.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn work_items_setup_changed(app: &mut SolveApp, error: Option<intcad_project::work_items::PageError>) {
+    project_changed(app);
+    app.tickets.work_items_setup_error = error;
+}
+
+/// The repository identity was saved: clear a comparison's identity refusal without closing it,
+/// but only in the project whose identity was saved.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn work_items_identity_saved(app: &mut SolveApp, root: &std::path::Path) {
+    let context = app.tickets.work_items.context();
+    app.tickets.work_items.clear_comparison_identity(root, &context);
+}
+
+/// Invalidate the saved-changes scan for a read or refused request.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn work_items_record_read_again(app: &mut SolveApp) {
+    work_items_record::read_again(app);
+}
+
+/// Report a write-shaped result through the one typed recovery entry point.
+#[cfg(not(target_arch = "wasm32"))]
+pub use work_items_record::{AccountEpoch, WriteReport};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use work_items_record::account_epoch as work_items_account_epoch;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use work_items_record::RootKey as WorkItemsRootKey;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_items_readable_checkout(app: &SolveApp) -> Option<&WorkItemsRootKey> {
+    work_items_record::readable_checkout(app)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_items_verify_checkout(app: &mut SolveApp, checkout: &WorkItemsRootKey) -> bool {
+    matches!(work_items_record::verify_checkout(app, checkout), work_items_record::Identity::Current)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_items_checkout_was_replaced(app: &mut SolveApp, checkout: &WorkItemsRootKey) -> bool {
+    matches!(work_items_record::verify_checkout(app, checkout), work_items_record::Identity::Different(_))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_items_checkout_changed_error() -> intcad_project::work_items::PageError {
+    work_items_record::changed_checkout()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_items_checkout_owner_reason(app: &SolveApp, checkout: &WorkItemsRootKey) -> Option<String> {
+    work_items_record::checkout_owner_reason(app, checkout)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn work_items_record_write_finished(app: &mut SolveApp, report: WriteReport) {
+    work_items_record::write_finished(app, report);
+}
+
+/// Exercise notice wording independently of Git's ability to produce a particular result.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_write_notice(app: &mut SolveApp, operation: &str, outcome: &str) {
+    test_write_notice_for_target(app, operation, outcome, "refs/heads/main");
+}
+
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_write_notice_for_target(app: &mut SolveApp, operation: &str, outcome: &str, target: &str) {
+    use work_items_record::{NoticeOperation, NoticeOutcome, WriteNotice};
+    let operation = match operation {
+        "deliver" => NoticeOperation::Delivered,
+        "undo" => NoticeOperation::DeliveryUndone,
+        "restore" => NoticeOperation::FileRestored,
+        _ => unreachable!("test notice operation"),
+    };
+    let outcome = match outcome {
+        "recorded" => NoticeOutcome::Recorded,
+        "uncertain" => NoticeOutcome::Uncertain,
+        "needs_recovery" => NoticeOutcome::NeedsRecovery,
+        _ => unreachable!("test notice outcome"),
+    };
+    let root = root(app).unwrap();
+    let notice = WriteNotice {
+        operation, outcome, item: "goal".into(), item_name: Some("Example item".into()),
+        paths: Vec::new(), file: Some("models/Box.sc".into()), actor: Some("Alice".into()),
+        at: 1, commit: "test-commit".into(), receipt_path: "receipt".into(),
+        target: target.into(), error: None,
+    };
+    work_items_record::test_submit_notice(app, &root, notice);
+}
+
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_request_project_open(app: &mut SolveApp, root: &Path) -> bool {
+    work_items_record::test_request_project_open(app, root)
+}
+
+/// Read the saved-changes banner again for host tests without clearing pending decisions.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn work_items_record_refreshed(app: &mut SolveApp) {
+    work_items_record::read_again(app);
+}
+
+/// Run exactly one saved-changes scan for host tests, even without a Work Items snapshot.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn work_items_record_ticked(app: &mut SolveApp) {
+    work_items_record::tick(app);
+}
+
+/// Apply the native account-transition revocation for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_account_changed(app: &mut SolveApp) {
+    goal_account_changed(app);
+}
+
+/// Make the next admitted publication worker fail to spawn for `root`.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_fail_next_publication_spawn(root: &std::path::Path) {
+    goal::test_fail_next_publication_spawn(&root.to_path_buf());
+}
+
+
+/// Run one saved-changes tick with no Work Items snapshot, as a transient frame does.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_no_snapshot_record_tick(app: &mut SolveApp) {
+    app.tickets.work_items.observe(None);
+    work_items_record::tick(app);
+}
+
+/// Seed both pending archive decisions for an archive already listed by the banner.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_set_pending_archive_decisions(app: &mut SolveApp, action: &str) {
+    work_items_record::test_set_pending_archive_decisions(app, action);
+}
+
+/// The tracked saved modifications the last banner scan listed, for host tests.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn work_items_unrecorded(app: &SolveApp) -> Vec<String> {
+    work_items_record::unrecorded(app).to_vec()
+}
+
+/// The recovery directories the last banner scan found, for host tests.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn work_items_manual_directories(app: &SolveApp) -> Vec<String> {
+    work_items_record::manual_directories(app).to_vec()
+}
+
+/// Whether the project is known but has no repository at its root yet, so version history can be
+/// started from the Tickets view.
+pub fn setup_available(app: &mut SolveApp) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        root(app);
+        work_items_record::checkout_path(app).is_some_and(|root| !root.join(".git").exists())
+    }
+    #[cfg(target_arch = "wasm32")]
+    root(app).is_some_and(|root| !root.join(".git").exists())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn observe_work_items(app: &mut SolveApp) {
+    let root = root(app);
+    work_items_record::poll_identities(app, None);
+    app.tickets.work_items.observe(root.as_deref());
+    // A closed selection discards its completion, but not the occupied slot.
+    if app.tickets.work_items_history.as_ref().is_some_and(|worker| worker.thread.is_finished())
+        && let Some(worker) = app.tickets.work_items_history.take()
+    {
+        worker.result.try_recv().unwrap_or(worker.unavailable).apply(&mut app.tickets.work_items);
+    }
+    // The job owns only immutable Git pins. The current native context is
+    // checked after observing the live checkout and before displaying anything.
+    if let Some(picture) = &app.tickets.work_items_picture {
+        use std::sync::mpsc::TryRecvError;
+        let result = match picture.result.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("the geometry preview worker stopped".into()),
+        };
+        let _ = app.tickets.work_items.complete_preview(&picture.context, &picture.comparison, result);
+        app.tickets.work_items_picture = None;
+    }
+    work_items_record::tick(app);
+    contribution::observe(app);
+}
+
+/// The Tickets WebView lifecycle, independently of the Assistant's page.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn goal_page_reset(app: &mut SolveApp, ready: bool) {
+    goal::reset(&mut app.tickets, ready);
+    contribution::reset(&mut app.tickets, ready);
+}
+
+/// Explicit account transitions revoke even if the new sign-in has the same label.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn goal_account_changed(app: &mut SolveApp) {
+    goal::account_changed(&mut app.tickets);
+    contribution::account_changed(&mut app.tickets);
+    // A write admission earned by one account must not resolve a journal under another.
+    work_items_record::account_changed(app);
+    crate::save_job::clear_record_state(app);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn goal_visibility(app: &mut SolveApp, visible: bool) {
+    goal::visibility(app, visible);
+    contribution::visibility(app, visible);
+}
+
+/// Revoke reviews as soon as Quit is asked for, keeping only a confirmed change that Quit awaits.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn goal_quit_intent(app: &mut SolveApp) {
+    if !confirmed_change_pending(app) {
+        goal::invalidate(&mut app.tickets);
+    }
+    contribution::quit_intent(&mut app.tickets);
+}
+
+/// Whether a detached Tickets review result is ready for the native owner.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn goal_completion_ready(app: &SolveApp) -> bool {
+    app.tickets.work_items_goal.completion_ready()
+}
+
+/// Whether an owner-admitted publication still owns the affected design.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_items_publication_busy(app: &SolveApp) -> bool {
+    work_items_record::unsettled_writes(app).any(|(_, kind)| {
+        matches!(kind, work_items_record::WriteOwner::Publication(_) | work_items_record::WriteOwner::Report(_))
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn work_items_publication_busy(_app: &SolveApp) -> bool { false }
+
+/// Quit waits from confirmation through the write, not for later checkout verification.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn confirmed_change_pending(app: &SolveApp) -> bool {
+    app.tickets.work_items_goal.confirmed_change_checkout().is_some()
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn confirmed_change_pending(_app: &SolveApp) -> bool { false }
+
+/// Whether any Tickets review or publication worker occupies the slot, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn goal_busy(app: &SolveApp) -> bool {
+    app.tickets.work_items_goal.busy()
+}
+
+/// Whether an owner-admitted publication worker is running, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn goal_publishing(app: &SolveApp) -> bool {
+    work_items_record::unsettled_writes(app).any(|(_, kind)| matches!(kind, work_items_record::WriteOwner::Publication(_)))
+}
+
+/// Poll every record/recovery worker from the always-run frame path, not only the Tickets frame.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn poll_record_background(app: &mut SolveApp, ctx: &egui::Context) {
+    work_items_record::poll_identities(app, Some(ctx));
+    work_items_record::poll_background(app);
+    if app.docs.quitting.is_some() && confirmed_change_pending(app) {
+        goal::poll_protected(app, ctx);
+    }
+    settle_pending_reloads(app);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use goal::{cancelled_delivery_message, dismiss_cancelled_delivery};
+
+/// Whether the page's Recover action is running on a worker, for the host and tests.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn work_items_recovery_busy(app: &SolveApp) -> bool {
+    work_items_record::recovery_busy(app)
+}
+
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_recovery_worker_running(app: &SolveApp) -> bool {
+    work_items_record::test_recovery_worker_running(app)
+}
+
+/// A checkout path key: existing roots are canonical, so equal checkouts share one entry.
+#[cfg(not(target_arch = "wasm32"))]
+fn canonical_root(root: &std::path::Path) -> PathBuf {
+    std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())
+}
+
+/// Whether two roots name the same checkout, tolerating a resolved or unresolved spelling.
+#[cfg(not(target_arch = "wasm32"))]
+fn roots_match(a: &std::path::Path, b: &std::path::Path) -> bool {
+    intcad_project::path::relative_within(a, b).is_some()
+        || intcad_project::path::relative_within(b, a).is_some()
+}
+
+/// A checkout's installed files and the session identities that must reload before a save may
+/// trust those designs again.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[derive(Clone)]
+pub(crate) struct PendingReload {
+    pub(crate) paths: Vec<String>,
+    /// Path to the open session's uid when the write was admitted.
+    pub(crate) sessions: BTreeMap<String, u64>,
+    /// Designs whose automatic reopen already failed; they stay guarded until the person acts.
+    pub(crate) attempted: std::collections::BTreeSet<String>,
+    /// Designs whose automatic reopen failed too and whose manual reopen was already asked for.
+    pub(crate) reported: std::collections::BTreeSet<String>,
+    /// Pre-install reads still running for this checkout; their completion is not install 2.
+    pub(crate) stale: std::collections::BTreeSet<String>,
+}
+
+impl State {
+    /// Queue a checkout's installed files for a reload, replacing the sessions that predate
+    /// this install and clearing an earlier Keep for the same checkout.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn queue_reload_paths(
+        &mut self, root: &std::path::Path, paths: Vec<String>, sessions: BTreeMap<String, u64>,
+        stale: std::collections::BTreeSet<String>,
+    ) {
+        let root = canonical_root(root);
+        let entry = self.pending_reloads.entry(root).or_insert_with(|| PendingReload {
+            paths: Vec::new(),
+            sessions: BTreeMap::new(),
+            attempted: std::collections::BTreeSet::new(),
+            reported: std::collections::BTreeSet::new(),
+            stale: std::collections::BTreeSet::new(),
+        });
+        entry.sessions = sessions;
+        entry.stale.extend(stale);
+        for path in paths {
+            entry.attempted.remove(&path);
+            entry.reported.remove(&path);
+            if !entry.paths.contains(&path) {
+                entry.paths.push(path);
+            }
+        }
+    }
+}
+
+/// Queue installed design paths for the checkout that admitted the write, remembering which
+/// open sessions predate the install and which reads were already running before it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn queue_reload_paths(app: &mut SolveApp, root: &std::path::Path, paths: Vec<String>) {
+    queue_installed_reload(app, root, paths, true);
+}
+
+/// An archived save replaces only the listed files, unlike a checkout-wide publication.
+#[cfg(not(target_arch = "wasm32"))]
+fn queue_archive_reload_paths(app: &mut SolveApp, root: &std::path::Path, paths: Vec<String>) {
+    queue_installed_reload(app, root, paths, false);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn queue_installed_reload(app: &mut SolveApp, root: &std::path::Path, paths: Vec<String>, include_siblings: bool) {
+    if paths.is_empty() {
+        return;
+    }
+    let key = canonical_root(root);
+    let previous = app.tickets.pending_reloads.get(&key).cloned();
+    let installed: Vec<_> = paths.iter().map(|path| root.join(path)).collect();
+    let installed_at = |path: &str| {
+        installed.iter().any(|file| crate::documents::same_path(&file.to_string_lossy(), path))
+    };
+    let mut sessions: BTreeMap<String, u64> = crate::documents::open_sessions(app).into_iter()
+        .filter_map(|session| {
+            let path = session.path.clone()?;
+            (intcad_project::path::relative_within(std::path::Path::new(&path), root).is_some()
+                && (include_siblings || installed_at(&path))).then_some((path, session.uid))
+        })
+        .collect();
+    if let Some(entry) = previous {
+        // A tab the pre-install load already closed is still an admitted session for install 2.
+        for (path, uid) in entry.sessions {
+            sessions.entry(path).or_insert(uid);
+        }
+    }
+    // Only a read that could reopen a design this install owns is stale. An unrelated read (or
+    // an insert or export) must neither be marked stale nor cancelled by the admission.
+    let owned = |path: &str| {
+        sessions.keys().any(|open| crate::documents::same_path(open, path))
+            || installed_at(path)
+    };
+    let reloads: std::collections::BTreeSet<String> = app.file_load.reload_paths().map(str::to_string).collect();
+    let busy: Vec<String> = app.file_load.busy_paths()
+        .filter(|path| intcad_project::path::relative_within(std::path::Path::new(path), root).is_some())
+        .map(str::to_string)
+        .collect();
+    let busy_total = app.file_load.busy_paths().count();
+    let stale: std::collections::BTreeSet<String> = app.file_load.reload_paths()
+        .filter(|path| intcad_project::path::relative_within(std::path::Path::new(path), root).is_some() && owned(path))
+        .map(str::to_string)
+        .collect();
+    // A pre-install read is superseded only when every active read is one this install owns.
+    let cancel = !busy.is_empty()
+        && busy.len() == busy_total
+        && busy.iter().all(|path| reloads.contains(path) && owned(path));
+    crate::file_tree::admit_reload_install(app, root, cancel);
+    app.tickets.queue_reload_paths(root, paths, sessions, stale);
+}
+
+/// Whether a save would write a design that a publication, recovery or its queued reload owns.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_items_save_blocked(app: &SolveApp, command: &str, params: &serde_json::Value) -> bool {
+    work_items_save_block_reason(app, command, params).is_some()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_items_save_block_reason(app: &SolveApp, command: &str, params: &serde_json::Value) -> Option<&'static str> {
+    let explicit = params.get("path").and_then(serde_json::Value::as_str).filter(|path| !path.trim().is_empty());
+    let target = if command == "file.save_as" {
+        explicit
+    } else {
+        explicit.or(app.session.path.as_deref())
+    }.map(std::path::Path::new);
+    let reserved = |path: &std::path::Path| {
+        intcad_project::project::Project::locate(path).is_some_and(|root| {
+            path.strip_prefix(root).is_ok_and(intcad_project::work_items::action::is_work_items_data_path)
+        })
+    };
+    if target.is_some_and(|path| {
+        reserved(path) || intcad_project::path::canonical_with_missing(path).as_deref().is_some_and(reserved)
+    }) {
+        return Some("ui.work_items_save_project_records");
+    }
+    // The two conditions are independent: another checkout's writer must not mask a reload that
+    // still owns this save's destination.
+    if let Some((_, reason)) = work_items_record::paused_recovery_save_holds(app).find(|(checkout, _)| {
+        target.is_some_and(|path| intcad_project::path::relative_within(path, checkout).is_some())
+    }) {
+        return Some(reason);
+    }
+    active_save_owner_reason(app, target)
+}
+
+/// Before the picker there is no destination to check. Only an owner of the
+/// open design can block choosing one; check the chosen path on return.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn save_as_picker_block_reason(app: &SolveApp) -> Option<&'static str> {
+    active_save_owner_reason(app, app.session.path.as_deref().map(std::path::Path::new))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn save_as_picker_block_reason(_app: &SolveApp) -> Option<&'static str> { None }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn active_save_owner_reason(app: &SolveApp, target: Option<&std::path::Path>) -> Option<&'static str> {
+    let owners = || work_items_record::unsettled_writes(app).map(|(checkout, _)| checkout)
+        .chain(app.tickets.work_items_goal.confirmed_change_checkout())
+        .filter(|checkout| {
+            let active_destination = target.is_none()
+                || target == app.session.path.as_deref().map(std::path::Path::new);
+            (active_destination && app.tickets.root.as_ref().is_some_and(|project| roots_match(project, checkout)))
+                || target.is_some_and(|path| intcad_project::path::relative_within(path, checkout).is_some())
+        });
+    let unreadable = owners().any(|checkout| work_items_record::unverified(app, checkout));
+    if unreadable || (pending_reload_owns(app, target)
+        && work_items_record::unverified_reload_destination(app, target))
+    {
+        return Some("ui.work_items_owner_operation_unreadable");
+    }
+    (owners().next().is_some() || pending_reload_owns(app, target))
+        .then_some("ui.work_items_owner_operation_save")
+}
+
+/// Whether a queued design reload covers the project this save would write.
+#[cfg(not(target_arch = "wasm32"))]
+fn pending_reload_owns(app: &SolveApp, target: Option<&std::path::Path>) -> bool {
+    if app.tickets.pending_reloads.is_empty() {
+        return false;
+    }
+    if let Some(path) = target {
+        return app.tickets.pending_reloads.keys().any(|checkout| {
+            intcad_project::path::relative_within(path, checkout).is_some()
+        });
+    }
+    let target_project = app.tickets.root.as_ref().or(app.file_tree.root.as_ref());
+    let Some(target_project) = target_project else { return false };
+    let target_project = canonical_root(target_project);
+    app.tickets.pending_reloads.contains_key(&target_project)
+        || app.tickets.pending_reloads.keys().any(|root| roots_match(root, &target_project))
+}
+
+/// Whether a direct UI model edit would change a design that a running publication or recovery
+/// owns. Background navigation and discard actions are never blocked by this.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_items_edit_blocked(app: &SolveApp) -> bool {
+    app.session.path.as_deref().is_some_and(|path| {
+        work_items_edit_blocked_path(app, std::path::Path::new(path))
+    })
+}
+
+/// Whether an edit or file write at this exact destination is under an owner or pending reload.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_items_edit_blocked_path(app: &SolveApp, path: &std::path::Path) -> bool {
+    work_items_record::unsettled_writes(app).any(|(checkout, _)| {
+        intcad_project::path::relative_within(path, checkout).is_some()
+    }) || pending_reload_owns(app, Some(path))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn work_items_edit_blocked(_app: &SolveApp) -> bool { false }
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn work_items_edit_blocked_path(_app: &SolveApp, _path: &std::path::Path) -> bool { false }
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn work_items_save_blocked(
+    _app: &SolveApp, _command: &str, _params: &serde_json::Value,
+) -> bool { false }
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn work_items_save_block_reason(_app: &SolveApp, _command: &str, _params: &serde_json::Value) -> Option<&'static str> { None }
+
+#[cfg(target_arch = "wasm32")]
+pub fn work_items_recovery_busy(_app: &SolveApp) -> bool { false }
+
+/// Stall the next recovery worker before it runs, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_stall_next_recovery_worker() -> std::sync::mpsc::Sender<()> {
+    work_items_record::test_gate()
+}
+
+/// Start the page's recovery worker directly, for a host test of final admission.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_start_recovery_worker(app: &mut SolveApp, ctx: &egui::Context) -> Result<(), String> {
+    work_items_record::test_start_recovery(app, ctx)
+}
+
+/// Start the page's lock-recovery worker directly.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_start_lock_worker(app: &mut SolveApp, ctx: &egui::Context) -> Result<(), String> {
+    work_items_record::test_start_lock(app, ctx)
+}
+
+/// Make the next recovery worker return these outcomes for its checkout.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_set_recovery_worker_outcomes(root: &std::path::Path, outcomes: Vec<intcad_project::work_items::Recovery>) {
+    work_items_record::test_set_recovery_outcomes(root, outcomes);
+}
+
+/// Make the next lock-recovery worker return these outcomes for its checkout.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_set_lock_worker_outcomes(root: &std::path::Path, outcomes: Vec<intcad_project::work_items::Recovery>) {
+    work_items_record::test_set_lock_outcomes(root, outcomes);
+}
+
+/// Set the saved-changes banner's error for a host test.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_set_record_error(app: &mut SolveApp, error: intcad_project::work_items::PageError) {
+    app.tickets.work_items_record.error = Some(error);
+}
+
+/// Make the running Inspect job look older than its deadline, for a host test.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_age_inspect_worker(app: &mut SolveApp) {
+    work_items_record::test_age_inspect(app);
+}
+
+/// The checkouts with a reconciled publication whose design reload is still pending.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_pending_reload_roots(app: &SolveApp) -> Vec<std::path::PathBuf> {
+    app.tickets.pending_reloads.keys().cloned().collect()
+}
+
+/// Make the next recovery worker stop with an error, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_fail_next_recovery_worker() {
+    work_items_record::test_fail_next();
+}
+
+/// Stall the next Inspect worker before it runs, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_stall_next_inspect_worker() -> std::sync::mpsc::Sender<()> {
+    work_items_record::test_inspect_gate()
+}
+
+/// Whether the page's Inspect action is running on a worker, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn work_items_inspect_busy(app: &SolveApp) -> bool {
+    work_items_record::inspect_busy(app)
+}
+
+/// Whether the page's lock Recover action is running on a worker, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn work_items_lock_busy(app: &SolveApp) -> bool {
+    work_items_record::lock_busy(app)
+}
+
+/// Whether a contribution/checkout read is running on a worker, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn work_items_read_busy(app: &SolveApp) -> bool {
+    app.tickets.work_items_read.busy()
+}
+
+/// Stall the next contribution read worker before it runs, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_stall_next_contribution_read(root: &std::path::Path) -> std::sync::mpsc::Sender<()> {
+    work_items_read::test_gate(root)
+}
+
+/// Make the next contribution read worker report its typed read-only failure, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_fail_next_contribution_read(root: &std::path::Path) {
+    intcad_project::work_items::panel::test_fail_next_contribution_read(root);
+}
+
+/// Reset the test count of started Work Items read workers for this checkout.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_reset_work_items_read_starts(root: &std::path::Path) {
+    work_items_read::test_reset_starts(root);
+}
+
+/// How many Work Items read workers this checkout has started, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_work_items_read_starts(root: &std::path::Path) -> usize {
+    work_items_read::test_starts(root)
+}
+
+/// Record an uncertain goal decision for this checkout, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_mark_goal_uncertain(app: &mut SolveApp, item: &str) {
+    app.tickets.work_items.test_mark_goal_uncertain(item);
+}
+
+/// Whether this checkout still holds an uncertain goal decision, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_goal_held(app: &SolveApp, item: &str) -> bool {
+    app.tickets.work_items.test_goal_held(item)
+}
+
+/// Whether a named checkout still holds an uncertain goal decision, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_goal_held_at(app: &SolveApp, root: &std::path::Path, item: &str) -> bool {
+    app.tickets.work_items.test_goal_held_at(root, item)
+}
+
+/// Report the next real goal publication as unverifiable, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_force_next_goal_publication_uncertain(root: &std::path::Path) {
+    intcad_project::work_items::panel::test_force_next_goal_publication_uncertain(root);
+}
+
+/// Report the next real delivery-change publication as unverifiable, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_force_next_delivery_change_uncertain(root: &std::path::Path) {
+    intcad_project::work_items::panel::test_force_next_delivery_change_uncertain(root);
+}
+
+/// Report the next real delivery-change publication as needing recovery, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_force_next_delivery_change_needs_recovery(root: &std::path::Path) {
+    intcad_project::work_items::panel::test_force_next_delivery_change_needs_recovery(root);
+}
+
+/// Whether a checkout still holds an uncertain delivery change for `target`, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_delivery_change_held(app: &SolveApp, root: &std::path::Path, target: &str) -> bool {
+    app.tickets.work_items.test_delivery_change_held(root, target)
+}
+
+/// Make the next admitted publication worker stop without a result, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_panic_next_publication_worker(root: &std::path::Path) {
+    let root = root.to_owned();
+    goal::test_panic_next_publication(&root);
+}
+
+/// Whether a reconciled publication is waiting for its queued design reload.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_reload_pending(app: &SolveApp) -> bool {
+    !app.tickets.pending_reloads.is_empty()
+}
+
+/// Run the file tree's direct dirty-design copy route, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_file_tree_save_copies(app: &mut SolveApp, paths: &[std::path::PathBuf]) -> Result<usize, String> {
+    crate::file_tree::save_copies(app, paths)
+}
+
+/// Stall this fixture's next Tickets goal or publication worker before it runs.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_stall_next_tickets_worker(app: &mut SolveApp) -> std::sync::mpsc::Sender<()> {
+    goal::test_gate(&mut app.tickets.work_items_goal)
+}
+
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_stall_next_contribution_start(app: &mut SolveApp) -> std::sync::mpsc::Sender<()> {
+    let (release, gate) = std::sync::mpsc::channel();
+    assert!(app.tickets.work_items_contribution.test_start_gate.replace(gate).is_none());
+    release
+}
+
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_after_publication_writer_check(app: &mut SolveApp, callback: impl FnOnce() + Send + 'static) {
+    assert!(app.tickets.work_items_goal.test_after_writer_check.replace(Box::new(callback)).is_none());
+}
+
+/// Whether a detached contribution plan or start is ready for the native owner.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn contribution_completion_ready(app: &SolveApp) -> bool {
+    app.tickets.work_items_contribution.completion_ready()
+}
+
+/// Poll workers while the app is not painting. Only revoked results can be reaped here.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn poll_goal(app: &mut SolveApp, ctx: &egui::Context) {
+    goal::poll(app, ctx, false);
+    contribution::poll(app, ctx, false);
+}
+
+/// Only this post-layout WebView path may finish a live review request.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn goal_frame(app: &mut SolveApp, ctx: &egui::Context, visible: bool, inbox_settled: bool) {
+    goal::visibility(app, visible);
+    contribution::visibility(app, visible);
+    goal::poll(app, ctx, inbox_settled && !ctx.will_discard());
+    contribution::poll(app, ctx, inbox_settled && !ctx.will_discard());
+}
+
+/// Reap Tickets workers and scratch editors even when Tickets is hidden.
+/// Switching the checkout never imports or removes an old editor result.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn poll_background(app: &mut SolveApp, ctx: &egui::Context) {
+    use intcad_project::work_items::panel::ThirdEditorStatus;
+    // The contribution/header read also finishes while Tickets is hidden.
+    work_items_record::poll_identities(app, Some(ctx));
+    work_items_read::poll(app, ctx);
+    // An owner-admitted publication is reaped here even on the Assistant or Home page.
+    goal::poll_protected(app, ctx);
+    if app.tickets.third_editor.is_none() && app.tickets.work_items_history.is_none()
+        && !app.tickets.work_items_contribution.busy()
+    {
+        return;
+    }
+    observe_work_items(app);
+    contribution::poll_hidden(app);
+    if app.tickets.work_items_history.is_some() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    }
+    if let Some(editor) = &mut app.tickets.third_editor {
+        let current = app.tickets.work_items.comparison_matches(editor.context(), Some(editor.comparison()));
+        if !current {
+            app.tickets.third_retained = Some(editor.file().display().to_string());
+        }
+        match editor.status() {
+            Ok(ThirdEditorStatus::Running) | Err(_) => ctx.request_repaint_after(std::time::Duration::from_millis(250)),
+            Ok(_) if !current => app.tickets.third_editor = None,
+            Ok(_) => {}
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn start_work_items_history(state: &mut State, context: &str, item: &str, pin: Option<(&str, &str)>) -> Result<(), String> {
+    if state.work_items_history.is_some() || state.work_items.has_open_comparison() {
+        return Err("another Tickets inspection is already running".into());
+    }
+    let (send, result) = std::sync::mpsc::channel();
+    let builder = std::thread::Builder::new().name("work-item-history".into());
+    let (thread, unavailable) = match pin {
+        Some((target, tip)) => {
+            let job = state.work_items.begin_history(context, item, target, tip)?;
+            let unavailable = HistoryCompletion::Scan(job.request().clone().unavailable());
+            (builder.spawn(move || { let _ = send.send(HistoryCompletion::Scan(job.run())); }), unavailable)
+        }
+        None => {
+            let job = state.work_items.begin_history_targets(context, item)?;
+            let unavailable = HistoryCompletion::Targets(job.request().clone().unavailable());
+            (builder.spawn(move || { let _ = send.send(HistoryCompletion::Targets(job.run())); }), unavailable)
+        }
+    };
+    match thread {
+        Ok(thread) => state.work_items_history = Some(WorkItemsHistory { thread, result, unavailable }),
+        Err(_) => unavailable.apply(&mut state.work_items),
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn begin_third_editor(app: &mut SolveApp, ctx: &egui::Context, context: &str, id: &str, path: &str, stage: u8) -> Result<(), String> {
+    use intcad_project::work_items::panel::ThirdEditorProcess;
+    if app.tickets.third_editor.is_some() || !app.account.is_installed() {
+        return Err("finish the existing editor and sign in before editing a third result".into());
+    }
+    pass_host(app);
+    let panel = &mut app.tickets.work_items;
+    let file = panel.begin_third_edit(&app.tickets.host, context, id, path, stage)?;
+    let launch = (|| {
+        let storage = panel.third_editor_storage(context, id)?;
+        let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+        file.to_str().ok_or("the editor model path is not UTF-8")?;
+        storage.to_str().ok_or("the editor storage path is not UTF-8")?;
+        std::process::Command::new(exe).arg("--work-item-editor").arg(&file).arg(&storage)
+            .current_dir(file.parent().ok_or("the editor has no worktree")?)
+            .env("SOLIDCRAFT_SETTINGS_DIR", &storage)
+            .env("SOLIDCRAFT_RECOVERY_DIR", storage.join("recovery"))
+            .spawn().map_err(|error| format!("could not start the third-result editor: {error}"))
+    })();
+    match launch {
+        Ok(child) => {
+            app.tickets.third_editor = Some(ThirdEditorProcess::track(child, context, id, file));
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            Ok(())
+        }
+        Err(error) => {
+            if let Err(cleanup) = panel.cancel_third_edit(context, id) {
+                app.tickets.third_retained = Some(file.display().to_string());
+                return Err(format!("{error}; {cleanup}"));
+            }
+            Err(error)
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn finish_third_editor(app: &mut SolveApp, context: &str, id: &str, import: bool) -> Result<(), String> {
+    if !app.tickets.work_items.comparison_matches(context, Some(id)) {
+        return Err("the third-result comparison is no longer current".into());
+    }
+    app.tickets.third_editor.as_mut().ok_or("there is no running or saved third-result editor")?
+        .require_exit(context, id, import)?;
+    if import {
+        if !app.account.is_installed() {
+            return Err("sign in with the initiating account before importing".into());
+        }
+        pass_host(app);
+        app.tickets.work_items.accept_third_edit(&app.tickets.host, context, id)?;
+    } else {
+        app.tickets.work_items.cancel_third_edit(context, id)?;
+    }
+    app.tickets.third_editor = None;
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn start_work_items_picture(app: &mut SolveApp, ctx: &egui::Context, context: &str, id: &str, path: &str, stage: u8) -> Result<(), String> {
+    if app.tickets.work_items_picture.is_some() {
+        return Err("a geometry preview is already running".into());
+    }
+    let job = app.tickets.work_items.begin_preview(context, id, path, stage)?;
+    let (send, result) = std::sync::mpsc::channel();
+    let ctx = ctx.clone();
+    match std::thread::Builder::new().name("work-item-preview".into()).spawn(move || {
+        struct Repaint(egui::Context);
+        impl Drop for Repaint {
+            fn drop(&mut self) { self.0.request_repaint(); }
+        }
+        // Declare the repaint guard before the sender, so even a panic wakes
+        // the host after disconnecting the receiver.
+        let _repaint = Repaint(ctx);
+        let send = send;
+        let _ = send.send(job.render());
+    }) {
+        Ok(_) => {
+            app.tickets.work_items_picture = Some(WorkItemsPicture { context: context.into(), comparison: id.into(), result });
+            Ok(())
+        }
+        Err(error) => app.tickets.work_items.complete_preview(context, id, Err(error.to_string())),
+    }
 }
 
 /// Read the tickets again when the store was written or the project changed.
@@ -911,7 +2011,7 @@ pub(crate) fn changed_parts(
 /// gets the parts its work changed and the design file recorded ([`tickets::record_parts`]); and a
 /// ticket that reached done has the design saved when it has a file.
 #[cfg(not(target_arch = "wasm32"))]
-fn follow_moves(app: &mut SolveApp, root: &std::path::Path) {
+fn follow_moves(app: &mut SolveApp, root: &std::path::Path, writer: &crate::account::RecordWriter) {
     let now: Vec<(String, TicketState, bool)> =
         app.tickets.tickets.iter().filter(|t| !t.deleted).map(|t| (t.id.clone(), t.state, t.worker == Some(tickets::Worker::Assistant))).collect();
     let Some(before) = app.tickets.last_states.replace(now.clone()) else { return };
@@ -929,7 +2029,9 @@ fn follow_moves(app: &mut SolveApp, root: &std::path::Path) {
             if let Some(base) = base {
                 let parts = changed_parts(&base, &app.session.model.state(), &app.session.doc);
                 let design = app.session.path.as_deref().and_then(|path| tickets::relative_design(root, std::path::Path::new(path)));
-                if let Err(error) = tickets::record_parts(root, id, &parts, design.as_deref()) {
+                if !writer.may_start() {
+                    page_sign_in_refusal(app);
+                } else if let Err(error) = tickets::record_parts(root, id, &parts, design.as_deref()) {
                     log::warn!("the parts {id} changed were not recorded: {error}");
                 }
             }
@@ -937,66 +2039,599 @@ fn follow_moves(app: &mut SolveApp, root: &std::path::Path) {
         closed |= *state == TicketState::Done && earlier.is_some_and(|(was, _)| was != TicketState::Done);
     }
     if closed {
-        save_on_close(app);
+        save_on_close(app, writer.clone());
     }
 }
 
 /// A ticket reached done: the design is saved when it has a file and unsaved changes, unless it is
 /// read-only or changed on disk since it was opened (then the person decides, as for any save).
 #[cfg(not(target_arch = "wasm32"))]
-fn save_on_close(app: &mut SolveApp) {
+fn save_on_close(app: &mut SolveApp, writer: crate::account::RecordWriter) {
     if app.session.path.is_none() || !app.session.is_dirty() || app.session.read_only || app.session.disk_changed() {
         return;
     }
-    crate::save_job::start(app, "file.save", serde_json::json!({}));
+    crate::save_job::start_for_ticket_closure(app, writer);
 }
 
 /// A goal's round closed with no picture: the app takes one of the whole design, once per round.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn attach_round_pictures(app: &mut SolveApp, picture: impl Fn(&SolveApp) -> Result<Vec<u8>, String>) {
+fn attach_round_pictures(app: &mut SolveApp, writer: &crate::account::RecordWriter, mut picture: impl FnMut(&mut SolveApp) -> Result<Vec<u8>, String>) {
     let Some(root) = root(app) else { return };
     refresh(app);
-    let wanted: Vec<String> = app.tickets.rounds_wanted.iter().filter(|goal| !app.tickets.round_pictures_tried.contains(goal)).cloned().collect();
-    for goal in wanted {
+    for goal in app.tickets.rounds_wanted.clone() {
         if app.tickets.round_pictures_tried.contains(&goal) {
             continue;
         }
-        app.tickets.round_pictures_tried.push(goal.clone());
-        match picture(app).and_then(|png| tickets::attach_round_picture(&root, &goal, &png).map_err(|error| error.to_string())) {
+        let Some(captured) = capture_for_writer(app, writer, &mut picture) else { return };
+        app.tickets.round_pictures_tried.insert(goal.clone());
+        match captured.and_then(|png| tickets::attach_round_picture(&root, &goal, &png).map_err(|error| error.to_string())) {
             Ok(_) => refresh(app),
             Err(error) => log::warn!("the picture of {goal}'s round was not taken: {error}"),
         }
     }
 }
 
+/// Whether a design edit is still being applied, queued or open in a dialog. Its in-memory
+/// change may not have reached `Session::is_dirty` yet, so a delivery that reloads the design
+/// would lose it. Conservative on purpose: a pending command or an open feature dialog counts.
+#[cfg(not(target_arch = "wasm32"))]
+fn edit_in_flight(app: &SolveApp) -> bool {
+    // A dialog counts only when it is bound to the active design and can change it. Pickers
+    // (chat context), export and view-only dialogs do not.
+    let dialog_edits_design = |dialog: &crate::dialogs::Dialog| !matches!(
+        dialog.kind,
+        crate::dialogs::Kind::ChatContext
+            | crate::dialogs::Kind::SaveMesh(_)
+            | crate::dialogs::Kind::ViewNavigator(_)
+            | crate::dialogs::Kind::ViewDxf { .. }
+    );
+    app.applying.is_some()
+        || app.editing_state.is_some()
+        || app.pending_feature_edit.is_some()
+        || app.dialog.as_ref().is_some_and(dialog_edits_design)
+        || app.params.is_some()
+        || app.design_properties.is_some()
+        || app.start_after_roll.is_some()
+        || app.deferred.is_some()
+        || !app.deferred_queue.is_empty()
+        || app.delete_check.is_some()
+}
+
+/// The active design's path relative to `root`, or its display name for an unsaved design.
+#[cfg(not(target_arch = "wasm32"))]
+fn editing_file(app: &SolveApp, root: &std::path::Path) -> Option<String> {
+    match app.session.path.as_deref() {
+        Some(path) => intcad_project::path::relative_within(std::path::Path::new(path), root)
+            .map(|relative| relative.display().to_string()),
+        None => Some(app.session.doc.name.clone()),
+    }
+}
+
+/// Why a checked-out delivery, undo or restore must wait: a save or load is writing, an edit is
+/// still being applied or queued, or an open design in that checkout has unsaved edits. The
+/// caller turns this into its normal refusal; confirmation routes call it again just before
+/// publishing so an edit that began after the review opened still stops the write.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub(crate) fn session_update_blocker(app: &SolveApp, root: &std::path::Path, target: &str) -> Option<String> {
+    session_update_blocker_error(app, root, target).map(|error| error.details().to_string())
+}
+
+/// The typed form of the same guard, so the page can show a closed-set summary that names one
+/// design file where the guard already knows it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn session_update_blocker_error(
+    app: &SolveApp,
+    root: &std::path::Path,
+    target: &str,
+) -> Option<intcad_project::work_items::PageError> {
+    use intcad_project::work_items::{PageError, RefusalReason};
+    // One root-pinned command under a one-second deadline. A failed read is not evidence that
+    // the target is unrelated; detached or unborn HEAD is.
+    let current = match intcad_project::work_items::Git::checkout_symbolic_ref(root) {
+        Ok(Some(current)) => current,
+        Ok(None) => return None,
+        Err(error) => return Some(PageError::of_git_read(&error)),
+    };
+    if current != target {
+        return None;
+    }
+    if crate::save_job::save_in_progress_within(app, root)
+        || crate::save_job::record_busy(app)
+        || app.file_load.busy_paths().any(|path| {
+            intcad_project::path::relative_within(std::path::Path::new(path), root).is_some()
+        })
+    {
+        return Some(PageError::refused(RefusalReason::WaitForSave, trf("ui.work_items_session_busy", &[])));
+    }
+    if edit_in_flight(app)
+        && let Some(path) = editing_file(app, root)
+    {
+        let path = path.to_string();
+        let detail = trf("ui.work_items_session_editing", &[("path", &format!("\u{2068}{path}\u{2069}"))]);
+        return Some(PageError::refused_file(RefusalReason::FinishEditing, &path, detail));
+    }
+    for session in crate::documents::open_sessions(app) {
+        let Some(path) = session.path.as_deref() else { continue };
+        let Some(relative) = intcad_project::path::relative_within(std::path::Path::new(path), root) else { continue };
+        if session.is_dirty() {
+            let path = relative.display().to_string();
+            let detail = trf("ui.work_items_session_dirty", &[("path", &format!("\u{2068}{path}\u{2069}"))]);
+            return Some(PageError::refused_file(RefusalReason::SaveOrDiscardChanges, &path, detail));
+        }
+    }
+    None
+}
+
+/// Clear the neutral reload state once the automatic attempt brought the design back itself.
+#[cfg(not(target_arch = "wasm32"))]
+fn clear_reload_retry_status(app: &mut SolveApp) {
+    if app.status.as_ref().is_some_and(|(text, _, _)| text == &trf("ui.work_items_reload_retrying", &[])) {
+        app.status = None;
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn reload_after_delivery_entry(app: &mut SolveApp, root: &std::path::Path, entry: &mut PendingReload) {
+    let edit_pending = edit_in_flight(app);
+    let editing = app.session.path.clone();
+    let open: Vec<(String, bool, u64)> = crate::documents::open_sessions(app)
+        .into_iter()
+        .filter_map(|session| session.path.clone().map(|path| {
+            let pending_edit = edit_pending && editing.as_deref()
+                .is_some_and(|editing| crate::documents::same_path(editing, &path));
+            (path, session.is_dirty() || pending_edit, session.uid)
+        }))
+        .collect();
+    let mut still_open = std::collections::BTreeSet::new();
+    for (path, dirty, uid) in open {
+        if intcad_project::path::relative_within(std::path::Path::new(&path), root).is_none() {
+            continue;
+        }
+        still_open.insert(path.clone());
+        if crate::file_tree::reload_kept(app, &path)
+            || crate::file_tree::reload_queued(app, &path)
+            || app.file_load.busy_paths().any(|busy| crate::documents::same_path(busy, &path))
+        {
+            continue;
+        }
+        // A read that began before install 2 can only produce the previous file. When it has
+        // finished, force exactly one reload even if its uid differs from the old admission.
+        let stale = entry.stale.iter().any(|stale| crate::documents::same_path(stale, &path));
+        if stale {
+            entry.stale.retain(|stale| !crate::documents::same_path(stale, &path));
+            entry.sessions.insert(path.clone(), uid);
+        }
+        if !stale {
+            // Only the session admitted with this install needs a reload. A clean sibling that
+            // already got its new uid must not be closed and reopened on every tick.
+            if entry.sessions.get(&path).is_some_and(|admitted| *admitted != uid) {
+                // A failed automatic attempt that reopened the design is settled here; its
+                // neutral retrying state must not outlive the successful result.
+                if entry.attempted.remove(&path) {
+                    clear_reload_retry_status(app);
+                }
+                continue;
+            }
+            if entry.sessions.get(&path).is_none() {
+                // Opened after the install: it already read the installed bytes.
+                continue;
+            }
+        }
+        if std::path::Path::new(&path).is_file() {
+            crate::file_tree::reload(app, &path, dirty);
+        } else if dirty {
+            crate::file_tree::reload_removed(app, &path, true);
+        } else {
+            crate::documents::close_paths(app, std::slice::from_ref(&path));
+        }
+    }
+    // A tab the reload closed disappeared. If the person did not close it, try once to reopen
+    // the installed file; a second failure keeps the guard and asks for an explicit reopen.
+    for path in entry.paths.clone() {
+        let full = if std::path::Path::new(&path).is_absolute() {
+            path.clone()
+        } else {
+            root.join(&path).to_string_lossy().into_owned()
+        };
+        // A pre-install read is still producing the previous file: do not retire its stale mark
+        // yet, or its late result could pass for install 2. Wait for the read to finish.
+        if app.file_load.busy_paths().any(|busy| crate::documents::same_path(busy, &full)) {
+            continue;
+        }
+        // Recovery supplies paths relative to the admitted checkout, while sessions are keyed
+        // by their absolute open path.
+        let stale = entry.stale.iter().any(|stale| crate::documents::same_path(stale, &full));
+        if stale {
+            entry.stale.retain(|stale| !crate::documents::same_path(stale, &full));
+            if !std::path::Path::new(&full).is_file() {
+                // The install removed this design; there is no stale model left to reopen.
+                entry.sessions.remove(&full);
+                continue;
+            }
+            // Sentinel uid: settlement waits until the reopened session has a different uid.
+            entry.sessions.entry(full.clone()).or_insert(u64::MAX);
+        }
+        let admitted = entry.sessions.keys().any(|open| crate::documents::same_path(open, &full));
+        let explicitly_closed = crate::file_tree::reload_was_closed(app, &full)
+            && !crate::file_tree::reload_was_automatic(app, &full);
+        if explicitly_closed {
+            continue;
+        }
+        if crate::file_tree::reload_was_automatic(app, &full) {
+            crate::file_tree::clear_automatic_close(app, &full);
+        }
+        if !admitted
+            || still_open.iter().any(|open| crate::documents::same_path(open, &full))
+            || crate::file_tree::reload_kept(app, &full)
+            || crate::file_tree::reload_queued(app, &full)
+            || app.file_load.busy_paths().any(|busy| crate::documents::same_path(busy, &full))
+            || !std::path::Path::new(&full).is_file()
+        {
+            continue;
+        }
+        if entry.attempted.contains(&path) {
+            // The one automatic reopen failed too: only now ask the person to reopen by hand,
+            // once, while the guard stays until they do.
+            if entry.reported.insert(path.clone()) {
+                app.set_status(trf("ui.work_items_reload_failed", &[]), true);
+            }
+            continue;
+        }
+        entry.attempted.insert(path.clone());
+        app.set_status(trf("ui.work_items_reload_retrying", &[]), false);
+        crate::file_load::begin(app, &full, false);
+    }
+    // A read that ended without an admitted session cannot be the previous bytes of a design
+    // this install has to reload. Keeping its mark would pin the guard and block every save.
+    entry.stale.retain(|stale| {
+        entry.sessions.keys().any(|open| crate::documents::same_path(open, stale))
+            || app.file_load.busy_paths().any(|busy| crate::documents::same_path(busy, stale))
+    });
+}
+
+/// Run the production pending-reload pump for the current checkout.
+#[cfg(not(target_arch = "wasm32"))]
+fn pump_current_pending_reload(app: &mut SolveApp) {
+    if app.tickets.pending_reloads.is_empty() {
+        return;
+    }
+    let key = match root(app) {
+        Some(_) => work_items_record::readable_checkout(app).and_then(|checkout| {
+            app.tickets.pending_reloads.keys().find(|path| checkout.matches_path_spelling(path)).cloned()
+        }),
+        // With no open design, a single pending checkout can still finish its one automatic
+        // reopen; several roots wait for an explicit choice to avoid opening another project.
+        None if app.tickets.pending_reloads.len() == 1 => app.tickets.pending_reloads.keys().next().cloned(),
+        None => None,
+    };
+    let Some(key) = key else { return };
+    if work_items_record::unverified_reload_root(app, &key) {
+        return;
+    }
+    if let Some(mut entry) = app.tickets.pending_reloads.get(&key).cloned() {
+        reload_after_delivery_entry(app, &key, &mut entry);
+        if let Some(current) = app.tickets.pending_reloads.get_mut(&key) {
+            current.attempted = entry.attempted;
+            current.reported = entry.reported;
+            current.sessions = entry.sessions;
+            current.stale = entry.stale;
+        }
+    }
+    settle_pending_reloads(app);
+}
+
+/// Whether every open design in `root` already reflects the installed bytes, or its person
+/// explicitly kept their edits. A reload prompt, a load in flight or a differing file keeps it.
+#[cfg(not(target_arch = "wasm32"))]
+fn reload_settled_for_root(app: &SolveApp, root: &std::path::Path, entry: &PendingReload) -> bool {
+    if !entry.stale.is_empty() {
+        return false;
+    }
+    if app.file_load.busy_paths().any(|busy| {
+        intcad_project::path::relative_within(std::path::Path::new(busy), root).is_some()
+    }) {
+        return false;
+    }
+    let open: BTreeMap<String, u64> = crate::documents::open_sessions(app).into_iter()
+        .filter_map(|session| {
+            let path = session.path.clone()?;
+            intcad_project::path::relative_within(std::path::Path::new(&path), root)
+                .map(|_| (path, session.uid))
+        })
+        .collect();
+    for (path, admitted_uid) in &entry.sessions {
+        if crate::file_tree::reload_kept(app, path) {
+            continue;
+        }
+        match open.get(path) {
+            // An admitted session that is still open is only settled by its reload (a new
+            // session) or the person's explicit Keep.
+            Some(uid) if uid == admitted_uid => return false,
+            Some(_) => {}
+            // A close the person chose can only excuse a tab that is absent. It never excuses
+            // the stale model of a design that is still open.
+            None if crate::file_tree::reload_was_closed(app, path)
+                && !crate::file_tree::reload_was_automatic(app, path) => {}
+            // Absence is not success: a reload that closed the tab and failed stays guarded
+            // until the person explicitly closes or reopens the design.
+            None => return false,
+        }
+    }
+    true
+}
+
+/// Drop pending reloads that no longer guard a stale open design. A checkout with no open design
+/// needs no reload, and a kept dirty design was a person's explicit decision.
+#[cfg(not(target_arch = "wasm32"))]
+fn settle_pending_reloads(app: &mut SolveApp) {
+    let roots: Vec<(PathBuf, PendingReload)> = app.tickets.pending_reloads.iter()
+        .map(|(root, entry)| (root.clone(), PendingReload {
+            paths: entry.paths.clone(), sessions: entry.sessions.clone(),
+            attempted: entry.attempted.clone(), reported: entry.reported.clone(),
+            stale: entry.stale.clone(),
+        }))
+        .collect();
+    for (root, entry) in roots {
+        if !work_items_record::unverified_reload_root(app, &root) && reload_settled_for_root(app, &root, &entry) {
+            app.tickets.pending_reloads.remove(&root);
+        }
+    }
+}
+
+/// Queue the same guarded reload for the host tests (for the active checkout).
+#[cfg(feature = "test-support")]
+pub fn test_reload_after_delivery(app: &mut SolveApp, paths: &[String]) {
+    if let Some(root) = root(app) {
+        let key = canonical_root(&root);
+        if let Some(entry) = app.tickets.pending_reloads.get_mut(&key) {
+            // A repeated test call describes the same install, not a new admission.
+            for path in paths {
+                if !entry.paths.contains(path) {
+                    entry.paths.push(path.clone());
+                }
+            }
+        } else {
+            queue_reload_paths(app, &root, paths.to_vec());
+        }
+        pump_current_pending_reload(app);
+    }
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_reload_queue(app: &SolveApp) -> Vec<(String, bool)> {
+    crate::file_tree::reload_queue(app).into_iter().map(|request| (request.path, request.missing)).collect()
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_answer_reload(app: &mut SolveApp, discard: bool) {
+    crate::file_tree::answer_reload(app, discard);
+}
+
+/// Whether the person's explicit-close marker is set for this design, for host tests.
+#[cfg(feature = "test-support")]
+pub fn test_reload_closed(app: &SolveApp, path: &str) -> bool {
+    crate::file_tree::reload_was_closed(app, path)
+}
+
+/// Leave the same explicit-close marker a tab close does, without closing the tab, for host
+/// tests of the settle rule.
+#[cfg(feature = "test-support")]
+pub fn test_mark_reload_closed(app: &mut SolveApp, path: &str) {
+    app.file_tree.reload_closed.insert(path.to_string());
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_discard_reload_modal(app: &mut SolveApp) {
+    app.file_tree.modal = Some(crate::file_tree::Modal::DiscardReload);
+}
+
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_session_update_blocker(app: &SolveApp, root: &std::path::Path, target: &str) -> Option<String> {
+    session_update_blocker(app, root, target)
+}
+
+/// Run the checkout probe and report its Git spawns, for a host test of the owner budget.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_checkout_probe_spawns(app: &SolveApp, root: &std::path::Path, target: &str) -> (Option<String>, usize) {
+    intcad_project::work_items::test_reset_git_spawn_count();
+    let blocker = session_update_blocker(app, root, target);
+    (blocker, intcad_project::work_items::test_git_spawn_count())
+}
+
+/// Open a design path through the Files panel, for a host test of reload recovery.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_open_design(app: &mut SolveApp, path: &std::path::Path) {
+    crate::file_tree::open_path(app, path);
+}
+
+/// Whether a design path is under a running owner or pending reload, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_edit_blocked_path(app: &SolveApp, path: &std::path::Path) -> bool {
+    work_items_edit_blocked_path(app, path)
+}
+
+/// Hold the next real file load after its worker starts, for a mixed-root queue test.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_hold_next_file_load(
+    app: &mut SolveApp,
+) -> (
+    std::sync::mpsc::Receiver<std::thread::ThreadId>,
+    std::sync::mpsc::Sender<()>,
+) {
+    let (started_tx, started) = std::sync::mpsc::channel();
+    let (release, release_rx) = std::sync::mpsc::channel();
+    app.file_load.worker_gate = Some((started_tx, release_rx));
+    (started, release)
+}
+
+/// Hold the next real file load after its worker computes the result, before the window gets it.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_hold_next_file_load_result(
+    app: &mut SolveApp,
+) -> (
+    std::sync::mpsc::Receiver<std::thread::ThreadId>,
+    std::sync::mpsc::Sender<()>,
+) {
+    let (computed_tx, computed) = std::sync::mpsc::channel();
+    let (release, release_rx) = std::sync::mpsc::channel();
+    app.file_load.result_gate = Some((computed_tx, release_rx));
+    (computed, release)
+}
+
+/// Whether the save gate would refuse this command, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_save_blocked(app: &SolveApp, command: &str, params: &serde_json::Value) -> bool {
+    work_items_save_blocked(app, command, params)
+}
+
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_reload_modal_open(app: &SolveApp) -> bool {
+    matches!(app.file_tree.modal, Some(crate::file_tree::Modal::DiscardReload))
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_clear_file_tree_modal(app: &mut SolveApp) {
+    app.file_tree.modal = None;
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_pending_recovery(app: &mut SolveApp, outcomes: Vec<intcad_project::work_items::Recovery>) {
+    app.tickets.work_items_record.test_recovery = Some(outcomes);
+    work_items_record::read_again(app);
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_recovery_pending(app: &SolveApp) -> bool {
+    app.tickets.work_items_record.test_recovery.is_some()
+}
+
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_write_recovery_admitted(app: &SolveApp) -> bool {
+    work_items_record::test_write_recovery_admitted(app)
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_set_file_tree_root(app: &mut SolveApp, root: Option<std::path::PathBuf>) {
+    app.file_tree.set_root(root);
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_file_load_busy(app: &mut SolveApp, path: Option<&str>) {
+    app.file_load.test_busy_path = path.map(str::to_string);
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_web_placements_at(app: &mut SolveApp, ctx: &egui::Context, assistant: egui::Rect, tickets: egui::Rect) -> (Option<egui::Rect>, Option<egui::Rect>) {
+    let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::new("test-web"));
+    app.agent_chat.web_place = Some((assistant, layer));
+    app.tickets.web_place = Some((tickets, layer));
+    (crate::agent_chat::web::placement(app, ctx), placement(app, ctx))
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_web_placements(app: &mut SolveApp, ctx: &egui::Context) -> (Option<egui::Rect>, Option<egui::Rect>) {
+    let rect = ctx.content_rect();
+    let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::new("test-web"));
+    app.agent_chat.web_place = Some((rect, layer));
+    app.tickets.web_place = Some((rect, layer));
+    (crate::agent_chat::web::placement(app, ctx), placement(app, ctx))
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_age_recovery_wait(app: &mut SolveApp) {
+    work_items_record::test_age_recovery_wait(app);
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_recovery_page(app: &SolveApp) -> serde_json::Value {
+    work_items_record::page(app)
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_apply_recovery(app: &mut SolveApp, outcomes: Vec<intcad_project::work_items::Recovery>) {
+    let (notice, paths) = work_items_record::apply_recovery(&mut app.tickets.work_items_record, outcomes);
+    app.tickets.work_items_record.recovered = notice;
+    if !paths.is_empty()
+        && let Some(root) = root(app)
+    {
+        queue_reload_paths(app, &root, paths);
+    }
+}
+
+/// Queue recovery-installed paths for an explicit checkout, for host tests with two projects.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_apply_recovery_for_root(
+    app: &mut SolveApp, root: &std::path::Path, outcomes: Vec<intcad_project::work_items::Recovery>,
+) {
+    let (notice, paths) = work_items_record::apply_recovery(&mut app.tickets.work_items_record, outcomes);
+    app.tickets.work_items_record.recovered = notice;
+    queue_reload_paths(app, root, paths);
+}
+
 /// Each frame: the tickets read again when the store was written, and the pictures of the 3D view
 /// the agent asked for taken.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn tick(app: &mut SolveApp) {
+    tick_with_picture(app, |app, whole_design| {
+        if whole_design {
+            crate::control::whole_design_png(app, VIEW_PICTURE.0, VIEW_PICTURE.1)
+        } else {
+            crate::control::view_png(app, VIEW_PICTURE.0, VIEW_PICTURE.1)
+        }
+    });
+}
+
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_tick_with_picture(app: &mut SolveApp, mut picture: impl FnMut(&mut SolveApp) -> Result<Vec<u8>, String>) {
+    tick_with_picture(app, |app, _| picture(app));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn tick_with_picture(app: &mut SolveApp, mut picture: impl FnMut(&mut SolveApp, bool) -> Result<Vec<u8>, String>) {
+    pump_current_pending_reload(app);
+    observe_work_items(app);
+    if app.tickets.work_items.snapshot().is_some() {
+        return; // Do not run legacy automation for the read-only Work Items view.
+    }
     let Some(root) = root(app) else { return };
     refresh(app);
+    if !crate::save_job::signed_in_writer(app) {
+        return;
+    }
+    let Some(writer) = app.account.record_writer() else { return };
     // Moves are looked for only when the store was read again.
     if app.tickets.followed != Some(app.tickets.reads) {
         app.tickets.followed = Some(app.tickets.reads);
-        follow_moves(app, &root);
+        follow_moves(app, &root, &writer);
     }
-    attach_wanted_view(app, |app| crate::control::view_png(app, VIEW_PICTURE.0, VIEW_PICTURE.1));
-    attach_comment_views(app, |app| crate::control::view_png(app, VIEW_PICTURE.0, VIEW_PICTURE.1));
-    attach_round_pictures(app, |app| crate::control::whole_design_png(app, VIEW_PICTURE.0, VIEW_PICTURE.1));
+    attach_wanted_view(app, &writer, |app| picture(app, false));
+    attach_comment_views(app, &writer, |app| picture(app, false));
+    attach_round_pictures(app, &writer, |app| picture(app, true));
 }
 
 #[cfg(target_arch = "wasm32")]
 pub fn tick(_app: &mut SolveApp) {}
 
+/// Work Items writes are native-only; the wasm shell keeps the baseline form compiling.
+#[cfg(target_arch = "wasm32")]
+pub fn work_items_setup_changed(_app: &mut SolveApp, _error: Option<intcad_project::work_items::PageError>) {}
+
+#[cfg(target_arch = "wasm32")]
+pub fn work_items_identity_saved(_app: &mut SolveApp, _root: &std::path::Path) {}
+
+#[cfg(target_arch = "wasm32")]
+pub fn work_items_record_read_again(_app: &mut SolveApp) {}
+
 /// The agent asked, drafting a ticket, for a picture of the 3D view: `picture` takes it as the view
 /// is now, once per ticket (a picture that cannot be taken is not tried again every frame), and the
 /// store attaches it under the project's `attachments/`.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn attach_wanted_view(app: &mut SolveApp, picture: impl FnOnce(&SolveApp) -> Result<Vec<u8>, String>) {
+fn attach_wanted_view(app: &mut SolveApp, writer: &crate::account::RecordWriter, picture: impl FnOnce(&mut SolveApp) -> Result<Vec<u8>, String>) {
     let wanted = app.tickets.tickets.iter().find(|t| t.wants_view && !t.deleted && !app.tickets.viewed.contains(&t.id)).map(|t| t.id.clone());
     let Some(id) = wanted else { return };
-    app.tickets.viewed.push(id.clone());
-    match picture(app) {
+    let Some(captured) = capture_for_writer(app, writer, picture) else { return };
+    app.tickets.viewed.insert(id.clone());
+    match captured {
         Ok(png) => {
             apply(app, |root| tickets::attach_view(root, &id, &png));
         }
@@ -1007,6 +2642,18 @@ pub(crate) fn attach_wanted_view(app: &mut SolveApp, picture: impl FnOnce(&Solve
 /// The size of the 3D view's picture a ticket gets, in pixels.
 #[cfg(not(target_arch = "wasm32"))]
 const VIEW_PICTURE: (u32, u32) = (1280, 800);
+
+#[cfg(not(target_arch = "wasm32"))]
+fn notice_history_available(app: &SolveApp, item: &str) -> bool {
+    let state = &app.tickets;
+    state.work_items.can_open_item(&state.work_items.context(), item)
+        && !state.work_items_goal.blocking_review()
+        && !state.work_items_snapshot.open()
+        && !state.work_items_snapshot.busy()
+        && !state.work_items_contribution.busy()
+        && state.work_items_history.is_none()
+        && state.third_editor.is_none()
+}
 
 /// The tickets view's state as JSON (`TicketsState` in packages/assistant-web/src/host.ts): the
 /// project's tickets as the store keeps them, with what the store says of each (why it cannot be
@@ -1019,7 +2666,79 @@ pub fn page_state(app: &mut SolveApp) -> String {
     let _language = crate::i18n::scope(&app.preferences.language);
     // For the Tickets page, a web view: reading order, for whatever this words on the way (#122).
     let _words = crate::i18n::reading_order();
+    let read_only = !crate::save_job::signed_in_writer(app);
+    let account_entry = crate::account::account_entry_shown(app);
+    if !read_only && app.tickets.refusal.as_ref().is_some_and(|refusal| refusal["kind"] == "sign_in_to_make_changes") {
+        app.tickets.refusal = None;
+    }
+    observe_work_items(app);
+    if app.tickets.work_items_snapshot.open() {
+        goal::observe(app);
+    }
+    let notice = work_items_record::notice_page(app);
+    let owner_reason = work_items_record::owner_reason(app);
+    let third_editor = app.tickets.third_editor.as_mut()
+        .filter(|editor| app.tickets.work_items.comparison_matches(editor.context(), Some(editor.comparison())))
+        .map(|editor| editor.status().unwrap_or(intcad_project::work_items::panel::ThirdEditorStatus::Running));
+    if let Some(work_items) = app.tickets.work_items.snapshot() {
+        let mut work_items = serde_json::to_value(work_items).expect("serializable Work Items snapshot");
+        let context = app.tickets.work_items.context();
+        app.tickets.write_refusals.retain(|refusal| {
+            refusal["context"] == context
+                && refusal["request"].as_str().is_some_and(|request| {
+                    !app.tickets.work_items.has_form_receipt(request)
+                })
+        });
+        if work_items["checkout"].is_object() {
+            work_items["checkout"]["root"] = serde_json::json!(work_items_record::checkout_path(app));
+        }
+        let goal = &app.tickets.work_items_goal;
+        let contribution = &app.tickets.work_items_contribution;
+        let mut state = serde_json::json!({
+            "view": "tickets", "project": true, "dark": crate::theme::is_dark(),
+            "language": app.preferences.language, "strings": page_strings(),
+            "workItemsContext": app.tickets.work_items.context(),
+            "workItemsSetupError": app.tickets.work_items_setup_error,
+            "ticketPanelReadOnly": read_only,
+            "ticketActivation": app.tickets.page_activation.to_string(),
+            "ticketWriteRefusals": app.tickets.write_refusals,
+            "workItemsCanComment": !read_only && app.tickets.host.enabled && work_items_record::readable_checkout(app).is_some(),
+            "workItemsAccountEntry": account_entry,
+            "workItemsOwned": owner_reason.is_some(),
+            "workItemsOwnerReason": owner_reason,
+            "workItemsUnrecorded": work_items_record::page(app),
+            "workItemsNotice": notice.first,
+            "workItemsAdditionalNotices": notice.additional,
+            "workItemsRecordedNotice": notice.recorded,
+            "expanded": app.tickets.work_items.has_open_comparison(),
+            "workItemsThirdEditor": third_editor, "workItemsThirdRetained": app.tickets.third_retained,
+            "workItemsThirdBusy": app.tickets.third_editor.is_some(),
+            "workItemsHistoryBusy": app.tickets.work_items_history.is_some(),
+            "workItemsGoalPage": goal.page(),
+            "workItemsGoalBusy": goal.busy() || work_items_publication_busy(app),
+            "workItemsGoal": goal.reply(false),
+            "workItemsGoalUncertain": goal.uncertain(&work_items),
+            "workItemsContributionPage": contribution.page(),
+            "workItemsContributionPlan": contribution.plan(),
+            "workItemsContribution": contribution.started(),
+            "workItemsContributionOpenError": contribution.open_error(),
+            "workItemsDeliveryChange": goal.reply(true),
+            "workItemsDeliveryHold": goal.delivery_hold(&work_items),
+            "workItemsSnapshot": app.tickets.work_items_snapshot.reply(),
+            "workItemsSnapshotRefusals": app.tickets.work_items_snapshot.refusals(),
+            "workItemsSnapshotRefusalOverflow": app.tickets.work_items_snapshot.refusal_overflow(),
+            "workItemsSnapshotBusy": app.tickets.work_items_snapshot.busy(),
+            "answered": app.tickets.answered.iter().map(|(n, ask, ok)| serde_json::json!({"n": n, "ask": ask, "ok": ok})).collect::<Vec<_>>(),
+            "workItems": work_items, "tickets": [], "selected": null, "record": [], "error": null,
+            "refusal": app.tickets.refusal,
+        });
+        localize_page_errors(&mut state, &app.preferences.language);
+        // Record actions depend on the open design as well as the error classification.
+        state["workItemsRecord"] = serde_json::json!(crate::save_job::record_page(app));
+        return state.to_string();
+    }
     let project = root(app).is_some();
+    let work_items_setup = setup_available(app);
     refresh(app);
     if app.tickets.selected.as_ref().is_some_and(|id| !app.tickets.tickets.iter().any(|ticket| &ticket.id == id)) {
         app.tickets.selected = None;
@@ -1049,8 +2768,21 @@ pub fn page_state(app: &mut SolveApp) -> String {
     let tickets = &app.tickets;
     let file = |path: &String| attachment(path, &tickets.pictures);
     let names = Names::of(&tickets.events);
-    serde_json::json!({
+    let state = serde_json::json!({
         "view": "tickets",
+        "ticketPanelReadOnly": read_only,
+        "ticketActivation": tickets.page_activation.to_string(),
+        "workItemsAccountEntry": account_entry,
+        "workItemsContext": tickets.work_items.context(),
+        "workItemsOwned": owner_reason.is_some(),
+        "workItemsOwnerReason": owner_reason,
+        "workItemsAccountEntry": crate::account::account_entry_shown(app),
+        "workItemsNotice": notice.first,
+        "workItemsAdditionalNotices": notice.additional,
+        "workItemsRecordedNotice": notice.recorded,
+        "workItemsThirdRetained": tickets.third_retained,
+        "workItemsSetup": work_items_setup,
+        "workItemsSetupError": tickets.work_items_setup_error,
         "dark": crate::theme::is_dark(),
         "language": app.preferences.language,
         "strings": page_strings(),
@@ -1071,8 +2803,78 @@ pub fn page_state(app: &mut SolveApp) -> String {
         "adding": tickets.adding.iter().map(file).collect::<Vec<_>>(),
         "commenting": tickets.commenting.iter().map(file).collect::<Vec<_>>(),
         "assistant": assistant,
-    })
-    .to_string()
+    });
+    page_json(state, &app.preferences.language)
+}
+
+/// Fill every typed page error with the summary and next step in the page's language.
+fn page_json(mut state: serde_json::Value, language: &str) -> String {
+    localize_page_errors(&mut state, language);
+    state.to_string()
+}
+
+#[cfg(feature = "test-support")]
+pub fn localize_for_test(value: &mut serde_json::Value, language: &str) {
+    localize_page_errors(value, language);
+}
+
+pub(crate) fn page_error_summary(reason: intcad_project::work_items::RefusalReason) -> Option<String> {
+    use intcad_project::work_items::RefusalReason;
+    match reason {
+        RefusalReason::SavedDesignName => Some(crate::i18n::format_reading("ui.work_items_saved_design_name", &[])),
+        RefusalReason::PublishOpenTask => Some(crate::i18n::format_reading("ui.work_items_publish_open_task", &[])),
+        _ => None,
+    }
+}
+
+fn localize_page_errors(value: &mut serde_json::Value, language: &str) {
+    match value {
+        serde_json::Value::Object(map) => {
+            if let Some(code) = map.get("situation").and_then(serde_json::Value::as_str)
+                && map.contains_key("details")
+                && let Some(situation) = intcad_project::work_items::Situation::from_code(code)
+            {
+                let zh = language.starts_with("zh");
+                let refusal = map.get("refusal").and_then(serde_json::Value::as_str)
+                    .and_then(intcad_project::work_items::RefusalReason::from_code);
+                let file = map.get("file").and_then(serde_json::Value::as_str)
+                    .and_then(intcad_project::work_items::FileName::new);
+                let (summary_en, summary_zh, next_en, next_zh, action) = if let Some(reason) = refusal {
+                    let (summary_en, summary_zh) = reason.summary();
+                    let (next_en, next_zh) = reason.next();
+                    (summary_en, summary_zh, next_en, next_zh, reason.action())
+                } else {
+                    let (summary_en, summary_zh) = situation.summary();
+                    let (next_en, next_zh) = situation.next();
+                    (summary_en, summary_zh, next_en, next_zh, situation.action())
+                };
+                let summary = if zh { summary_zh } else { summary_en };
+                let summary = summary.replace("{file}", &file.as_ref().map_or_else(
+                    || if zh { "此文件" } else { "this file" }.to_string(),
+                    |file| format!("\u{2068}{}\u{2069}", file.as_str()),
+                ));
+                let _language = crate::i18n::scope(language);
+                let summary = refusal.and_then(page_error_summary).unwrap_or(summary);
+                // Never trust a summary, next step, action or file supplied by the page state.
+                map.insert("summary".into(), serde_json::Value::from(summary));
+                map.insert("next".into(), serde_json::Value::from(if zh { next_zh } else { next_en }));
+                map.insert("action".into(), serde_json::Value::from(action.code()));
+                match file {
+                    Some(file) => { map.insert("file".into(), serde_json::Value::from(file.as_str())); }
+                    None => { map.remove("file"); }
+                }
+            }
+            for child in map.values_mut() {
+                localize_page_errors(child, language);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for child in items {
+                localize_page_errors(child, language);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// A file of the project as the page reads one (`TicketAttachment` in host.ts): its path, its
@@ -1276,6 +3078,78 @@ const MAX_SENT_LINES: usize = 64;
 /// The most a message from the tickets view may hold.
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+/// The Work Items technical details the page may put on the clipboard in one message.
+const MAX_COPY_CHARS: usize = 64 * 1024;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(PartialEq, Eq)]
+enum PageMessageAccess { Read, Write }
+
+/// Classify at the request boundary, including the delegated handlers. An unclassified
+/// message has no signed-out access. Cancels may remove only the tracked scratch for
+/// the current comparison/editor; the scratch validators still check ownership.
+#[cfg(not(target_arch = "wasm32"))]
+fn page_message_access(kind: &str) -> Option<PageMessageAccess> {
+    match kind {
+        "copy" | "ticket_work_items_sign_in" | "ticket_work_items_notice_dismiss"
+        | "ticket_open" | "ticket_goal_open" | "ticket_close" | "ticket_expand"
+        | "ticket_collapse" | "ticket_filter_clear" | "ticket_attachment" | "ticket_show_parts"
+        // These three only send chat prompts. Assistant execution has its own write guard.
+        | "ticket_goal_round" | "ticket_run_all" | "ticket_ask_draft"
+        | "ticket_work_items_open" | "ticket_work_items_close" | "ticket_work_items_refresh"
+        | "ticket_work_items_read_retry" | "ticket_work_items_history_targets"
+        | "ticket_work_items_history_read" | "ticket_work_items_history_close"
+        | "ticket_work_items_snapshot_open" | "ticket_work_items_snapshot_model" | "ticket_work_items_snapshot_close"
+        | "ticket_work_items_result_open" | "ticket_work_items_result_model" | "ticket_work_items_result_close"
+        | "ticket_work_items_compare_preview" | "ticket_work_items_compare_choose"
+        | "ticket_work_items_compare_cancel" | "ticket_work_items_third_cancel"
+        | "ticket_work_items_contribution_plan" | "ticket_work_items_contribution_open"
+        | "ticket_work_items_goal_review" | "ticket_work_items_goal_history" | "ticket_work_items_goal_close"
+        | "ticket_work_items_delivery_change_preview" | "ticket_work_items_delivery_change_close"
+        | "ticket_work_items_record_inspect" => Some(PageMessageAccess::Read),
+        "ticket_confirm" | "ticket_decline" | "ticket_start" | "ticket_work_myself"
+        | "ticket_done" | "ticket_set_state" | "ticket_delete" | "ticket_purge" | "ticket_void"
+        | "ticket_goal_void" | "ticket_goal_restore" | "ticket_restore" | "ticket_create"
+        | "ticket_edit" | "ticket_waits" | "ticket_assign_parts" | "ticket_attach"
+        | "ticket_comment" | "ticket_comment_attach"
+        // These forms can write after confirmation; opening them is a write action.
+        | "ticket_work_items_setup" | "ticket_work_items_identity"
+        | "ticket_work_items_create" | "ticket_work_items_edit" | "ticket_work_items_comment"
+        | "ticket_work_items_requirement_add" | "ticket_work_items_compare" | "ticket_work_items_compare_prepare"
+        | "ticket_work_items_compare_publish" | "ticket_work_items_delivery_open" | "ticket_work_items_delivery_confirm"
+        | "ticket_work_items_third_open" | "ticket_work_items_third_import"
+        | "ticket_work_items_contribution_start" | "ticket_work_items_goal_confirm"
+        | "ticket_work_items_delivery_change_confirm" | "ticket_work_items_record_retry" | "ticket_work_items_record_now"
+        | "ticket_work_items_recovery_run" | "ticket_work_items_lock_recover" | "ticket_work_items_recovery_force"
+        | "ticket_work_items_recovery_restore" | "ticket_work_items_recovery_keep"
+        | "ticket_work_items_recovery_discard" => Some(PageMessageAccess::Write),
+        _ => None,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn page_sign_in_refusal(app: &mut SolveApp) -> String {
+    app.tickets.error = None;
+    app.tickets.refusal = Some(serde_json::json!({"kind": "sign_in_to_make_changes"}));
+    crate::i18n::format_reading("ui.tickets_sign_in_to_change", &[])
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn refuse_page_form(app: &mut SolveApp, kind: &str, action: &serde_json::Value, code: &str) {
+    if matches!(kind, "ticket_work_items_comment" | "ticket_work_items_create" | "ticket_work_items_edit" | "ticket_work_items_requirement_add")
+        && let (Some(request), Some(context)) = (action["request"].as_str(), action["context"].as_str())
+        && context == app.tickets.work_items.context()
+        && request.len() <= 128
+        && !app.tickets.work_items.has_form_receipt(request)
+    {
+        let receipts = &mut app.tickets.write_refusals;
+        receipts.retain(|reply| reply["request"] != request || reply["type"] != kind || reply["context"] != context);
+        if receipts.len() >= 32 {
+            receipts.remove(0);
+        }
+        receipts.push(serde_json::json!({ "type": kind, "request": request, "context": context, "code": code }));
+    }
+}
 
 /// One message from the tickets view's own web view, as JSON. Only the tickets view's requests are
 /// taken here ([`act`]); the Assistant's view has no way to them (its `web::act` refuses them).
@@ -1294,9 +3168,465 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
     let action: serde_json::Value = serde_json::from_str(message).map_err(|error| format!("not JSON: {error}"))?;
     let ask = action.get("ask").and_then(serde_json::Value::as_u64);
     let kind = action.get("type").and_then(serde_json::Value::as_str).ok_or("no type")?;
+    let access = page_message_access(kind);
+    if access != Some(PageMessageAccess::Read) && !crate::save_job::signed_in_writer(app) {
+        refuse_page_form(app, kind, &action, "sign_in_to_make_changes");
+        answer(app, (n, ask, false));
+        ctx.request_repaint();
+        return Err(page_sign_in_refusal(app));
+    }
+    if access.is_none() {
+        answer(app, (n, ask, false));
+        ctx.request_repaint();
+        return Err(format!("unknown action {kind}"));
+    }
+    let write = access == Some(PageMessageAccess::Write);
+    let needs_activation = write || (kind.starts_with("ticket_") && !kind.starts_with("ticket_work_items_"));
+    if needs_activation && !action["activation"].as_str().and_then(|value| value.parse::<u64>().ok()).is_some_and(|activation| {
+        if write {
+            verify_page_activation(app, activation)
+        } else {
+            page_activation(app) == activation
+        }
+    }) {
+        refuse_page_form(app, kind, &action, "stale_session");
+        answer(app, (n, ask, false));
+        ctx.request_repaint();
+        return Err(STALE_PAGE.into());
+    }
+    // The notice's Sign in action leads to the one account entry: the title-bar panel. It never
+    // starts sign-in from a page-originated message; only the panel's own trusted press may.
+    if kind == "ticket_work_items_sign_in" {
+        crate::account::request_account_panel(ctx);
+        return Ok(());
+    }
+    // The Tickets page's Copy control uses the same egui clipboard command as the Assistant.
+    if kind == "copy" {
+        let body = action.get("text").and_then(serde_json::Value::as_str).ok_or("copy: no text")?;
+        let body: String = body.chars().take(MAX_COPY_CHARS).collect();
+        ctx.copy_text(body);
+        return Ok(());
+    }
+    // The terminal write notice is local text; dismissing it is not a write or a recovery, so
+    // it is allowed while signed out and never clears a pending decision.
+    if kind == "ticket_work_items_notice_dismiss" {
+        if !work_items_record::verify_shown_checkout(app) {
+            return Ok(());
+        }
+        observe_work_items(app);
+        let context = action.get("context").and_then(serde_json::Value::as_str).unwrap_or_default();
+        if app.tickets.work_items.context() == context {
+            work_items_record::dismiss_notice(app, &action);
+        }
+        ctx.request_repaint();
+        return Ok(());
+    }
+    let review = goal::Operation::from_wire(kind);
+    if review.is_none() && (kind.starts_with("ticket_work_items_goal_") || kind.starts_with("ticket_work_items_delivery_change_")) {
+        return Err("unknown Tickets review action".into());
+    }
+    if !write && kind.starts_with("ticket_work_items_") && !work_items_record::verify_shown_checkout(app) {
+        answer(app, (n, ask, false));
+        ctx.request_repaint();
+        return Err("the project checkout could not be verified; check it again".into());
+    }
+    if work_items_record::owner_gated(kind)
+        && let Some(reason) = work_items_record::owner_reason(app)
+    {
+        // Refuse before dispatch can invalidate the review owned by the running publication.
+        answer(app, (n, ask, false));
+        ctx.request_repaint();
+        return Err(reason);
+    }
+    if let Some(operation) = contribution::Operation::from_wire(kind) {
+        let result = contribution::receive(app, ctx, operation, &action);
+        ctx.request_repaint();
+        return result;
+    }
+    observe_work_items(app);
+    if let Some(operation) = review {
+        let result = goal::receive(app, ctx, operation, &action);
+        answer(app, (n, ask, result.is_ok()));
+        ctx.request_repaint();
+        return result;
+    }
+    if kind.starts_with("ticket_work_items_snapshot_") || kind.starts_with("ticket_work_items_result_") {
+        let result = snapshot::receive(app, ctx, action);
+        ctx.request_repaint();
+        return result;
+    }
+    if (app.tickets.work_items_goal.busy() || app.tickets.work_items_snapshot.busy())
+        && matches!(kind, "ticket_work_items_history_targets" | "ticket_work_items_history_read"
+            | "ticket_work_items_compare" | "ticket_work_items_delivery_open")
+    {
+        answer(app, (n, ask, false));
+        ctx.request_repaint();
+        return Err("a Tickets review is still running".into());
+    }
+    // Old controls have their own receipts. Do not swallow a queued write;
+    // revoke review authority before handling it instead.
+    if kind.starts_with("ticket_work_items_") && kind != "ticket_work_items_refresh"
+        && action.get("context").and_then(serde_json::Value::as_str) == Some(app.tickets.work_items.context().as_str())
+    {
+        goal::invalidate(&mut app.tickets);
+    }
     app.tickets.error = None;
     app.tickets.refusal = None;
-    let done = if kind.starts_with("ticket_") { act(app, ctx, kind, &action) } else { Err(format!("unknown action {kind}")) };
+    let done = match kind {
+        "ticket_work_items_history_targets" | "ticket_work_items_history_read" | "ticket_work_items_history_close" => {
+            let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
+            let context = field("context");
+            if kind == "ticket_work_items_history_close" {
+                app.tickets.work_items.close_history(context);
+                Ok(())
+            } else {
+                let pin = (kind == "ticket_work_items_history_read").then(|| (field("target"), field("tip")));
+                start_work_items_history(&mut app.tickets, context, field("item"), pin)
+            }
+        }
+        "ticket_work_items_delivery_open" | "ticket_work_items_delivery_confirm" => {
+            use intcad_project::work_items::panel::{ComparisonDeliveryOutcome, ComparisonFailure};
+            use work_items_record::{NoticeOperation, NoticeOutcome, NoticeSubject, WriteReport, write_finished};
+            let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
+            let context = field("context");
+            let opening = kind == "ticket_work_items_delivery_open";
+            let id = field("comparison");
+            let account = work_items_record::account_epoch(app);
+            let attempt_root = app.tickets.work_items.comparison_root(context, id).map(WorkItemsRootKey::new);
+            let target = if opening {
+                field("target").to_string()
+            } else {
+                app.tickets.work_items.comparison_target_checked_out(context, id).unwrap_or_default()
+            };
+            let blocked = if target.is_empty() {
+                None
+            } else {
+                root(app).and_then(|root| session_update_blocker_error(app, &root, &target))
+            };
+            let response_current = app.tickets.work_items.comparison_matches(context, (!opening).then_some(id));
+            let mut failure = None;
+            let mut blocked_error = None;
+            let mut recorded_root = None;
+            let mut subject = None;
+            let mut completed = None;
+            let result = if let Some(blocker) = blocked {
+                let details = blocker.details().to_string();
+                blocked_error = Some(blocker);
+                Err(details)
+            } else if app.account.is_installed() {
+                pass_host(app);
+                if !opening {
+                    subject = app.tickets.work_items.comparison_item(context, id).map(|item| {
+                        NoticeSubject::capture(&app.tickets, NoticeOperation::Delivered, item.to_owned(), None)
+                    });
+                }
+                let host = &app.tickets.host;
+                let panel = &mut app.tickets.work_items;
+                if opening {
+                    match panel.start_delivery(host, context, field("target"), field("targetTip")) {
+                        Ok(()) => Ok(()),
+                        Err(error) => {
+                            let details = error.details().to_string();
+                            failure = Some(ComparisonFailure::from_page(error));
+                            Err(details)
+                        }
+                    }
+                } else {
+                    let outcome = panel.confirm_delivery_outcome(host, context, id, field("targetTip"), field("tree"));
+                    let result = match &outcome {
+                        Ok(ComparisonDeliveryOutcome::Recorded { root }) => {
+                            recorded_root = Some(root.clone());
+                            Ok(())
+                        }
+                        Ok(ComparisonDeliveryOutcome::Replayed) => Ok(()),
+                        Err(refused) => {
+                            let details = refused.error.details().to_string();
+                            failure = Some(refused.clone());
+                            Err(details)
+                        }
+                    };
+                    completed = Some(outcome);
+                    result
+                }
+            } else {
+                Err("sign in to review a formal delivery".into())
+            };
+            let notice = if let Some(subject) = subject {
+                if recorded_root.is_some() {
+                    app.tickets.work_items.comparison_delivery(context, id).map(|delivery| {
+                        subject.finish(NoticeOutcome::Recorded,
+                            delivery.target, delivery.commit, delivery.receipt, delivery.paths, None)
+                    })
+                } else {
+                    failure.as_ref().and_then(|failure| {
+                        failure.delivery_attempt.as_ref().map(|delivery| {
+                            subject.finish(NoticeOutcome::Uncertain, delivery.target.clone(),
+                                delivery.commit.clone(), delivery.receipt.clone(), Vec::new(), Some(failure.error.clone()))
+                        })
+                    })
+                }
+            } else {
+                None
+            };
+            if response_current {
+                if failure.is_some() {
+                    app.tickets.work_items.comparison_refused(context, failure);
+                } else {
+                    app.tickets.work_items.comparison_error(context, blocked_error.or_else(|| {
+                        result.as_ref().err().cloned().map(|message| intcad_project::work_items::PageError::refused(
+                            intcad_project::work_items::RefusalReason::SignIn, message,
+                        ))
+                    }));
+                }
+            }
+            if let Some(root) = recorded_root
+                && let Some(paths) = app.tickets.work_items.delivered_paths_in_window(context, id)
+            {
+                queue_reload_paths(app, &root, paths);
+            }
+            if let (Some(root), Some(outcome)) = (attempt_root, completed) {
+                write_finished(app, WriteReport::comparison(root, &outcome, account, notice));
+            } else if !opening {
+                work_items_record::read_again(app);
+            }
+            result
+        }
+        "ticket_work_items_third_open" | "ticket_work_items_third_import" | "ticket_work_items_third_cancel" => {
+            let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
+            let context = field("context");
+            let id = field("comparison");
+            let result = if kind == "ticket_work_items_third_open" {
+                let stage = action.get("stage").and_then(serde_json::Value::as_u64)
+                    .and_then(|value| u8::try_from(value).ok()).unwrap_or_default();
+                begin_third_editor(app, ctx, context, id, field("path"), stage)
+            } else {
+                finish_third_editor(app, context, id, kind == "ticket_work_items_third_import")
+            };
+            if app.tickets.work_items.comparison_matches(context, Some(id)) {
+                app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned().map(|message| intcad_project::work_items::PageError::refused(intcad_project::work_items::RefusalReason::TryAgain, message)));
+            }
+            result
+        }
+        "ticket_work_items_compare_preview" => {
+            let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
+            let context = field("context");
+            let id = field("comparison");
+            let stage = action.get("stage").and_then(serde_json::Value::as_u64)
+                .and_then(|value| u8::try_from(value).ok()).unwrap_or_default();
+            let result = start_work_items_picture(app, ctx, context, id, field("path"), stage);
+            if let Err(error) = &result
+                && app.tickets.work_items.comparison_matches(context, Some(id))
+            {
+                app.tickets.work_items.comparison_error(context, Some(intcad_project::work_items::PageError::unknown(error.clone())));
+            }
+            result
+        }
+        "ticket_work_items_compare" | "ticket_work_items_compare_choose"
+        | "ticket_work_items_compare_prepare" | "ticket_work_items_compare_publish" | "ticket_work_items_compare_cancel" => {
+            let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
+            let context = field("context");
+            let id = field("comparison");
+            let account = work_items_record::account_epoch(app);
+            let blocked = if matches!(kind, "ticket_work_items_compare_prepare" | "ticket_work_items_compare_publish") {
+                app.tickets.work_items.comparison_target_checked_out(context, id)
+                    .and_then(|target| root(app).and_then(|root| session_update_blocker_error(app, &root, &target)))
+            } else {
+                None
+            };
+            let response_current = app.tickets.work_items.comparison_matches(context,
+                (kind != "ticket_work_items_compare").then_some(id));
+            let mut failure = None;
+            let mut blocked_error = None;
+            let mut typed_error = None;
+            let mut wrote = None;
+            let result = if let Some(blocker) = blocked {
+                let details = blocker.details().to_string();
+                blocked_error = Some(blocker);
+                Err(details)
+            } else if kind == "ticket_work_items_compare_cancel" {
+                app.tickets.work_items.cancel_comparison(context, id).map_err(|error| {
+                    let details = error.details().to_string();
+                    typed_error = Some(error);
+                    details
+                })
+            } else if app.account.is_installed() {
+                pass_host(app);
+                let panel = &mut app.tickets.work_items;
+                let host = &app.tickets.host;
+                match kind {
+                    "ticket_work_items_compare" => match panel.start_comparison(host, context, field("source"), field("tip")) {
+                        Ok(()) => Ok(()),
+                        Err(error) => {
+                            let details = error.details().to_string();
+                            failure = Some(intcad_project::work_items::panel::ComparisonFailure::from_page(error));
+                            Err(details)
+                        }
+                    },
+                    "ticket_work_items_compare_choose" => panel.choose_comparison(host, context, id, field("path"), field("choice"))
+                        .map_err(|error| {
+                            let details = error.details().to_string();
+                            typed_error = Some(error);
+                            details
+                        }),
+                    "ticket_work_items_compare_publish" => match panel.publish_comparison_outcome(host, context, id, field("candidate")) {
+                        Ok(root) => {
+                            wrote = root;
+                            Ok(())
+                        }
+                        Err(refused) => {
+                            let details = refused.error.details().to_string();
+                            failure = Some(refused);
+                            Err(details)
+                        }
+                    },
+                    _ => match panel.prepare_comparison_failure(host, context, id) {
+                        Ok(()) => Ok(()),
+                        Err(refused) => {
+                            let details = refused.error.details().to_string();
+                            failure = Some(refused);
+                            Err(details)
+                        }
+                    },
+                }
+            } else {
+                Err("sign in to prepare a local comparison".into())
+            };
+            if response_current {
+                if failure.is_some() {
+                    app.tickets.work_items.comparison_refused(context, failure);
+                } else {
+                    app.tickets.work_items.comparison_error(context, typed_error.or(blocked_error).or_else(|| {
+                        result.as_ref().err().cloned().map(|message| intcad_project::work_items::PageError::refused(
+                            intcad_project::work_items::RefusalReason::TryAgain, message,
+                        ))
+                    }));
+                }
+            }
+            work_items_record::report_new_notice_only_write(app, wrote, account);
+            result
+        }
+        "ticket_work_items_record_retry" | "ticket_work_items_record_now"
+        | "ticket_work_items_record_inspect" | "ticket_work_items_recovery_run" | "ticket_work_items_lock_recover"
+        | "ticket_work_items_recovery_force"
+        | "ticket_work_items_recovery_restore" | "ticket_work_items_recovery_keep"
+        | "ticket_work_items_recovery_discard" => {
+            work_items_record::receive(app, ctx, kind, &action)
+        }
+        "ticket_work_items_create" | "ticket_work_items_edit" => {
+            let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
+            let context = field("context");
+            if app.tickets.work_items.snapshot().is_none() || app.tickets.work_items.context() != context {
+                return Ok(()); // Delayed IPC from a different activation.
+            }
+            let account = work_items_record::account_epoch(app);
+            let signed_in_host = app.account.is_installed();
+            if signed_in_host {
+                pass_host(app);
+            }
+            // The browser/test host must never substitute an identity for an absent native port.
+            let unavailable = tickets::Host::default();
+            let host = if signed_in_host { &app.tickets.host } else { &unavailable };
+            let panel = &mut app.tickets.work_items;
+            let draft = action.get("draft").cloned().unwrap_or_default();
+            let outcome = if kind == "ticket_work_items_create" {
+                serde_json::from_value(draft).map(|draft| panel.submit_create_outcome(host, context, field("request"), draft))
+            } else {
+                serde_json::from_value(draft).map(|draft| panel.submit_edit_outcome(host, context, field("request"), draft))
+            }.map_err(|error| format!("invalid Work Item definition draft: {error}"))?;
+            work_items_record::report_new_notice_only_write(app, outcome, account);
+            Ok(())
+        }
+        "ticket_work_items_requirement_add" => {
+            let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
+            let context = field("context");
+            if app.tickets.work_items.snapshot().is_none() || app.tickets.work_items.context() != context {
+                return Ok(()); // Delayed IPC from a different activation.
+            }
+            let account = work_items_record::account_epoch(app);
+            let signed_in_host = app.account.is_installed();
+            if signed_in_host {
+                pass_host(app);
+            }
+            let unavailable = tickets::Host::default();
+            let host = if signed_in_host { &app.tickets.host } else { &unavailable };
+            let panel = &mut app.tickets.work_items;
+            let draft = action.get("draft").cloned().unwrap_or_default();
+            let outcome = serde_json::from_value(draft)
+                .map(|draft| panel.submit_requirement_outcome(host, context, field("request"), draft))
+                .map_err(|error| format!("invalid Work Item requirement draft: {error}"))?;
+            work_items_record::report_new_notice_only_write(app, outcome, account);
+            Ok(())
+        }
+        "ticket_work_items_comment" if app.account.is_installed() => {
+            // Re-read the native signed-in identity at dispatch. No account,
+            // ref, or file path is accepted from the embedded page.
+            pass_host(app);
+            let account = work_items_record::account_epoch(app);
+            let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
+            let outcome = app.tickets.work_items.submit_comment_outcome(&app.tickets.host, field("context"), field("id"),
+                field("tip"), field("request"), field("text"));
+            work_items_record::report_new_notice_only_write(app, outcome, account);
+            Ok(())
+        }
+        "ticket_work_items_setup" => {
+            let Some(root) = crate::tickets::root(app) else {
+                return Err("the open design is not in a project".into());
+            };
+            crate::new_project_baseline::open_from_tickets(app, &root, false);
+            Ok(())
+        }
+        // The view offers "Set Git name and email" when a Work Items write or a save record is
+        // refused for a missing identity. It opens the same baseline form; on a repository that
+        // already has a baseline the form writes `user.name` and `user.email` locally only.
+        "ticket_work_items_identity" => {
+            let Some(root) = crate::tickets::root(app) else {
+                return Err("the open design is not in a project".into());
+            };
+            crate::new_project_baseline::open_from_tickets(app, &root, true);
+            Ok(())
+        }
+        "ticket_work_items_open" | "ticket_work_items_refresh" | "ticket_work_items_close" => {
+            let context = action.get("context").and_then(serde_json::Value::as_str).unwrap_or_default();
+            let accepted = match kind {
+                "ticket_work_items_open" => action.get("id").and_then(serde_json::Value::as_str)
+                    .is_some_and(|id| app.tickets.work_items.open(context, id)),
+                "ticket_work_items_refresh" => {
+                    // The legacy board and the unavailable view have no Work Items snapshot.
+                    // Refresh is still a real read there: reread the tickets and the saved-changes
+                    // banner. A snapshot keeps its pinned comparison open, only rereading the rest.
+                    if app.tickets.work_items.snapshot().is_none() {
+                        app.tickets.seen = None;
+                        refresh(app);
+                        work_items_record::read_again(app);
+                        true
+                    } else if app.tickets.work_items.refresh(context) {
+                        snapshot::dismiss(&mut app.tickets);
+                        goal::after_refresh(&mut app.tickets);
+                        contribution::after_refresh(&mut app.tickets);
+                        work_items_record::read_again(app);
+                        true
+                    } else {
+                        // A stale context or an open comparison refuses the full reread. It is
+                        // still a rejected read retry: do not invalidate the banner scan or
+                        // dismiss a pending decision, and never let it admit recovery.
+                        false
+                    }
+                }
+                _ => app.tickets.work_items.close(context),
+            };
+            accepted.then_some(()).ok_or_else(|| "the Work Items selection is no longer current".into())
+        }
+        "ticket_work_items_read_retry" => {
+            let context = action.get("context").and_then(serde_json::Value::as_str).unwrap_or_default();
+            let comparison = action.get("comparison").and_then(serde_json::Value::as_str).unwrap_or_default();
+            app.tickets.work_items.retry_read(context, comparison).map_err(|error| error.details().to_string())
+        }
+        _ if app.tickets.work_items.snapshot().is_some() => Err("the Work Items view is read-only".into()),
+        _ if kind.starts_with("ticket_") => act(app, ctx, kind, &action),
+        _ => Err(format!("unknown action {kind}")),
+    };
+    // Open, refresh and close have just changed the read request; start the latest one now.
+    work_items_read::poll(app, ctx);
     answer(app, (n, ask, done.is_ok() && app.tickets.error.is_none()));
     ctx.request_repaint();
     done
@@ -1570,11 +3900,33 @@ enum Target {
 /// ticket being created (`None`).
 #[cfg(not(target_arch = "wasm32"))]
 fn attach(app: &mut SolveApp, to: Option<Target>) {
+    let Some(writer) = app.account.record_writer() else {
+        page_sign_in_refusal(app);
+        return;
+    };
+    let activation = page_activation(app);
     app.pick_file(
         tr("ui.tickets_attachments"),
         &["pdf", "png", "jpg", "jpeg", "gif", "webp", "step", "stp", "dxf", "txt", "md"],
         move |app, path| {
             let (Some(path), Some(root)) = (path, root(app)) else { return };
+            if !crate::save_job::signed_in_writer(app) || !writer.may_start() {
+                page_sign_in_refusal(app);
+                return;
+            }
+            if !verify_page_activation(app, activation) {
+                app.tickets.error = Some(STALE_PAGE.into());
+                return;
+            }
+            let comment = match to {
+                Some(Target::Ticket(id)) => {
+                    let by = app.tickets.host.person();
+                    apply(app, |root| tickets::attach_file(root, &id, std::path::Path::new(&path), &by));
+                    return;
+                }
+                Some(Target::Comment(id)) => Some(id),
+                None => None,
+            };
             let taken = match tickets::take_in(&root, std::path::Path::new(&path)) {
                 Ok(taken) => taken,
                 Err(error) => {
@@ -1582,29 +3934,20 @@ fn attach(app: &mut SolveApp, to: Option<Target>) {
                     return;
                 }
             };
-            let id = match to {
+            match comment {
                 None => {
                     if !app.tickets.adding.contains(&taken) {
                         app.tickets.adding.push(taken);
                     }
                     read_pictures(&mut app.tickets, &root);
-                    return;
                 }
-                Some(Target::Comment(id)) => {
+                Some(id) => {
                     // Only while that ticket is still the open one: its box is where the file goes.
                     if app.tickets.selected.as_ref() == Some(&id) {
                         take_for_comment(app, &root, taken);
                     }
-                    return;
                 }
-                Some(Target::Ticket(id)) => id,
-            };
-            let Ok(ticket) = tickets::load(&root, &id) else { return };
-            let mut files = ticket.attachments.clone();
-            if !files.contains(&taken) {
-                files.push(taken);
             }
-            edit(app, &id, ticket.revision, tickets::Edit { attachments: Some(files), ..tickets::Edit::default() });
         },
     );
 }
@@ -1628,26 +3971,54 @@ fn take_for_comment(app: &mut SolveApp, root: &std::path::Path, taken: String) {
 /// `attachments/` and added to the comment being written on ticket `id`.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn comment_view_now(app: &mut SolveApp, id: &str, picture: impl FnOnce(&SolveApp) -> Result<Vec<u8>, String>) {
+    if !crate::save_job::signed_in_writer(app) {
+        page_sign_in_refusal(app);
+        return;
+    }
+    let Some(writer) = app.account.record_writer() else { return };
     let Some(root) = root(app) else { return };
-    let stored = picture(app).and_then(|png| tickets::store_view(&root, id, &png).map_err(|error| error.to_string()));
+    let stored = picture(app).and_then(|png| {
+        check_attachment_writer(app, &writer)?;
+        tickets::store_view(&root, id, &png).map_err(|error| error.to_string())
+    });
     match stored {
         Ok(path) => take_for_comment(app, &root, path),
-        Err(error) => app.tickets.error = Some(error),
+        Err(error) if writer.may_start() => app.tickets.error = Some(error),
+        Err(_) => {}
     }
 }
 
 /// The agent asked, with a comment or with "finished", for a picture of the 3D view: `picture`
 /// takes it as the view is now, once per line, and the store adds it to that line.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn attach_comment_views(app: &mut SolveApp, picture: impl FnOnce(&SolveApp) -> Result<Vec<u8>, String>) {
+fn attach_comment_views(app: &mut SolveApp, writer: &crate::account::RecordWriter, picture: impl FnOnce(&mut SolveApp) -> Result<Vec<u8>, String>) {
     let Some(wanted) = app.tickets.views.iter().find(|line| !app.tickets.views_tried.contains(line)).cloned() else { return };
-    app.tickets.views_tried.push(wanted.clone());
     let Some(root) = root(app) else { return };
+    let Some(captured) = capture_for_writer(app, writer, picture) else { return };
+    app.tickets.views_tried.insert(wanted.clone());
     let (id, at) = wanted;
-    match picture(app).and_then(|png| tickets::comment_view(&root, &id, &at, &png).map_err(|error| error.to_string())) {
+    match captured.and_then(|png| tickets::comment_view(&root, &id, &at, &png).map_err(|error| error.to_string())) {
         Ok(_) => refresh(app),
         Err(error) => log::warn!("the 3D view's picture for a line of {id} was not added: {error}"),
     }
+}
+
+/// A revoked capture leaves the stored request pending for the next live writer.
+#[cfg(not(target_arch = "wasm32"))]
+fn capture_for_writer(
+    app: &mut SolveApp, writer: &crate::account::RecordWriter, picture: impl FnOnce(&mut SolveApp) -> Result<Vec<u8>, String>,
+) -> Option<Result<Vec<u8>, String>> {
+    if !writer.may_start() {
+        return None;
+    }
+    let captured = picture(app);
+    check_attachment_writer(app, writer).ok()?;
+    Some(captured)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn check_attachment_writer(app: &mut SolveApp, writer: &crate::account::RecordWriter) -> Result<(), String> {
+    writer.may_start().then_some(()).ok_or_else(|| page_sign_in_refusal(app))
 }
 
 /// Open an attachment the view names: only a path one of the live tickets carries. A picture opens
@@ -1748,6 +4119,389 @@ fn show_parts(app: &mut SolveApp, id: &str) {
 #[cfg(not(target_arch = "wasm32"))]
 fn page_strings() -> serde_json::Map<String, serde_json::Value> {
     [
+        ("ticketsSignInToChange", "ui.tickets_sign_in_to_change"),
+        ("ticketsSignInAction", "account.prompt_sign_in"),
+        ("ticketsProjectChanged", "ui.tickets_project_changed"),
+        ("workItemsRecoverySignInWait", "ui.work_items_recovery_sign_in_wait"),
+        ("workItemsTitle", "ui.work_items_title"),
+        ("workItemsNoticeTitle", "ui.work_items_notice_title"),
+        ("workItemsNoticeDelivered", "ui.work_items_notice_delivered"),
+        ("workItemsNoticeUndone", "ui.work_items_notice_undone"),
+        ("workItemsNoticeRestored", "ui.work_items_notice_restored"),
+        ("workItemsNoticeRecorded", "ui.work_items_notice_recorded"),
+        ("workItemsNoticeUncertain", "ui.work_items_notice_uncertain"),
+        ("workItemsNoticeNeedsRecovery", "ui.work_items_notice_needs_recovery"),
+        ("workItemsNoticeBy", "ui.work_items_notice_by"),
+        ("workItemsNoticeYou", "ui.work_items_notice_you"),
+        ("workItemsNoticeHistory", "ui.work_items_notice_history"),
+        ("workItemsNoticeDismiss", "ui.work_items_notice_dismiss"),
+        ("workItemsNoticeRecover", "ui.work_items_notice_recover"),
+        ("workItemsNoticeProject", "ui.work_items_notice_project"),
+        ("workItemsCopyRegion", "ui.work_items_copy_region"),
+        ("workItemsCopyEditingContribution", "ui.work_items_copy_editing_contribution"),
+        ("workItemsCopyEditingUnnamed", "ui.work_items_copy_editing_unnamed"),
+        ("workItemsCopyEditingResult", "ui.work_items_copy_editing_result"),
+        ("workItemsCopyEditingBranch", "ui.work_items_copy_editing_branch"),
+        ("workItemsCopyDetached", "ui.work_items_copy_detached"),
+        ("workItemsCopyReading", "ui.work_items_copy_reading"),
+        ("workItemsContributionUnnamed", "ui.work_items_contribution_unnamed"),
+        ("workItemsContributionBy", "ui.work_items_contribution_by"),
+        ("workItemsContributionReading", "ui.work_items_contribution_reading"),
+        ("workItemsContributionStart", "ui.work_items_contribution_start"),
+        ("workItemsContributionHeading", "ui.work_items_contribution_heading"),
+        ("workItemsContributionLabel", "ui.work_items_contribution_label"),
+        ("workItemsContributionLabelHint", "ui.work_items_contribution_label_hint"),
+        ("workItemsContributionFolder", "ui.work_items_contribution_folder"),
+        ("workItemsContributionFolderHint", "ui.work_items_contribution_folder_hint"),
+        ("workItemsContributionCreate", "ui.work_items_contribution_create"),
+        ("workItemsContributionCheck", "ui.work_items_contribution_check"),
+        ("workItemsContributionCancel", "ui.work_items_contribution_cancel"),
+        ("workItemsContributionPlanning", "ui.work_items_contribution_planning"),
+        ("workItemsContributionStarting", "ui.work_items_contribution_starting"),
+        ("workItemsContributionStarted", "ui.work_items_contribution_started"),
+        ("workItemsContributionOpen", "ui.work_items_contribution_open"),
+        ("workItemsContributionInWindow", "ui.work_items_contribution_in_window"),
+        ("workItemsContributionStale", "ui.work_items_contribution_stale"),
+        ("workItemsContributionRefused", "ui.work_items_contribution_refused"),
+        ("workItemsSetupAction", "ui.work_items_setup_action"),
+        ("workItemsSetupHint", "ui.work_items_setup_hint"),
+        ("workItemsRecordRecording", "ui.work_items_record_recording"),
+        ("workItemsRecordRecorded", "ui.work_items_record_recorded_plain"),
+        ("workItemsRecordNoChange", "ui.work_items_record_no_change"),
+        ("workItemsRecordCheckSettled", "ui.work_items_record_check_settled"),
+        ("workItemsRecordSuperseded", "ui.work_items_record_superseded"),
+        ("workItemsRecordSupersededSaveAgain", "ui.work_items_record_superseded_save_again"),
+        ("workItemsRecordNotRecorded", "ui.work_items_record_not_recorded_plain"),
+        ("workItemsRecordRetry", "ui.work_items_record_retry"),
+        ("workItemsRecordIdentity", "ui.work_items_record_identity"),
+        ("workItemsRecordUnrecordedTitle", "ui.work_items_record_unrecorded_title"),
+        ("workItemsRecordUnrecordedHint", "ui.work_items_record_unrecorded_hint_plain"),
+        ("workItemsRecordNow", "ui.work_items_record_now"),
+        ("workItemsRecordInspect", "ui.work_items_record_inspect"),
+        ("workItemsRecordInspectClose", "ui.work_items_record_inspect_close"),
+        ("workItemsRecordBase", "ui.work_items_record_base"),
+        ("workItemsRecordCurrent", "ui.work_items_record_current"),
+        ("workItemsRecordManual", "ui.work_items_record_manual"),
+        ("workItemsRecordRecoveryError", "ui.work_items_record_recovery_error"),
+        ("workItemsRecoveryCompleted", "ui.work_items_recovery_completed"),
+        ("workItemsRecoveryUndone", "ui.work_items_recovery_undone"),
+        ("workItemsRecoveryWaiting", "ui.work_items_recovery_waiting"),
+        ("workItemsRecoveryForce", "ui.work_items_recovery_force"),
+        ("workItemsRecoveryForceWarning", "ui.work_items_recovery_force_warning"),
+        ("workItemsRecoveryRestore", "ui.work_items_recovery_restore"),
+        ("workItemsRecoveryKeep", "ui.work_items_recovery_keep"),
+        ("workItemsRecoveryKept", "ui.work_items_recovery_kept"),
+        ("workItemsPublishOpenTask", "ui.work_items_publish_open_task"),
+        ("workItemsRecoveryReplace", "ui.work_items_recovery_replace"),
+        ("workItemsRecoveryDiffer", "ui.work_items_recovery_differ"),
+        ("workItemsRecoveryManualOnly", "ui.work_items_recovery_manual_only"),
+        ("workItemsRecoveryRunning", "ui.work_items_recovery_running"),
+        ("workItemsRecoveryDiscard", "ui.work_items_recovery_discard"),
+        ("workItemsRecoveryDiscardConfirm", "ui.work_items_recovery_discard_confirm"),
+        ("workItemsRecoveryDiscardAction", "ui.work_items_recovery_discard_action"),
+        ("workItemsRecoveryDiscardCancel", "ui.work_items_recovery_discard_cancel"),
+        ("workItemsRecordSignIn", "ui.work_items_record_sign_in"),
+        ("workItemsRecordSignInSummary", "ui.work_items_record_sign_in_summary"),
+        ("workItemsRecordSignInNext", "ui.work_items_record_sign_in_next"),
+        ("workItemsSignInUnavailable", "ui.work_items_sign_in_unavailable"),
+        ("workItemsLockNotice", "ui.work_items_lock_notice"),
+        ("workItemsLockRecover", "ui.work_items_lock_recover"),
+        ("workItemsSessionEditing", "ui.work_items_session_editing"),
+        ("workItemsTechnicalDetails", "ui.work_items_technical_details"),
+        ("workItemsTechnicalCopy", "ui.work_items_technical_copy"),
+        ("workItemsErrorIncomplete", "ui.work_items_error_incomplete"),
+        ("workItemsErrorIncompleteNext", "ui.work_items_error_incomplete_next"),
+        ("workItemsErrorLegacyWrite", "ui.work_items_error_legacy_write"),
+        ("workItemsErrorLegacyWriteNext", "ui.work_items_error_legacy_write_next"),
+        ("workItemsRetryRead", "ui.work_items_retry_read"),
+        ("workItemsNew", "ui.work_items_new"),
+        ("workItemsEdit", "ui.work_items_edit"),
+        ("workItemsCreate", "ui.work_items_create"),
+        ("workItemsSave", "ui.work_items_save"),
+        ("workItemsKind", "ui.work_items_kind"),
+        ("workItemsKindGoal", "ui.work_items_kind_goal"),
+        ("workItemsKindTicket", "ui.work_items_kind_ticket"),
+        ("workItemsKindRequirement", "ui.work_items_kind_requirement"),
+        ("workItemsKindDecision", "ui.work_items_kind_decision"),
+        ("workItemsDescription", "ui.work_items_description"),
+        ("workItemsBase", "ui.work_items_base"),
+        ("workItemsEditTarget", "ui.work_items_edit_target"),
+        ("workItemsUpdatedPin", "ui.work_items_updated_pin"),
+        ("workItemsUseUpdated", "ui.work_items_use_updated"),
+        ("workItemsDefStale", "ui.work_items_def_stale"),
+        ("workItemsDefExclusive", "ui.work_items_def_exclusive_plain"),
+        ("workItemsDefRecording", "ui.work_items_def_recording"),
+        ("workItemsDefRecorded", "ui.work_items_def_recorded"),
+        ("workItemsDefAdmission", "ui.work_items_def_admission"),
+        ("workItemsDefRefused", "ui.work_items_def_refused"),
+        ("workItemsDefUncertain", "ui.work_items_def_uncertain_plain"),
+        ("workItemsDefMissingReceipt", "ui.work_items_def_missing_receipt_plain"),
+        ("workItemsDefNativeDetail", "ui.work_items_def_native_detail"),
+        ("workItemsDefRetainedDraft", "ui.work_items_def_retained_draft"),
+        ("workItemsRefresh", "ui.work_items_refresh"),
+        ("workItemsReadOnly", "ui.work_items_read_only"),
+        ("workItemsEmpty", "ui.work_items_empty"),
+        ("workItemsNoProject", "ui.work_items_no_project"),
+        ("workItemsFieldTitle", "ui.work_items_field_title"),
+        ("workItemsActivity", "ui.work_items_activity"),
+        ("workItemsComment", "ui.work_items_comment"),
+        ("workItemsCancel", "ui.work_items_cancel"),
+        ("workItemsRepair", "ui.work_items_repair"),
+        ("workItemsDivergent", "ui.work_items_divergent"),
+        ("workItemsLocations", "ui.work_items_locations"),
+        ("workItemsUnverified", "ui.work_items_unverified"),
+        ("workItemsSubmitComment", "ui.work_items_submit_comment"),
+        ("workItemsCommentStale", "ui.work_items_comment_stale"),
+        ("workItemsCommentRecorded", "ui.work_items_comment_recorded"),
+        ("workItemsCommentRecording", "ui.work_items_comment_recording"),
+        ("workItemsCommentRecovery", "ui.work_items_comment_recovery"),
+        ("workItemsCommentUncertain", "ui.work_items_comment_uncertain_plain"),
+        ("workItemsOrphanDraft", "ui.work_items_orphan_draft"),
+        ("workItemsCopyDraft", "ui.work_items_copy_draft"),
+        ("workItemsCompare", "ui.work_items_compare"),
+        ("workItemsAncestor", "ui.work_items_ancestor"),
+        ("workItemsCurrent", "ui.work_items_current"),
+        ("workItemsIncoming", "ui.work_items_incoming"),
+        ("workItemsKeepCurrent", "ui.work_items_keep_current"),
+        ("workItemsTakeIncoming", "ui.work_items_take_incoming"),
+        ("workItemsUnresolved", "ui.work_items_unresolved"),
+        ("workItemsFileAbsent", "ui.work_items_file_absent"),
+        ("workItemsPrepare", "ui.work_items_prepare"),
+        ("workItemsCandidate", "ui.work_items_candidate_plain"),
+        ("workItemsPublishTask", "ui.work_items_publish_task"),
+        ("workItemsTaskPublished", "ui.work_items_task_published_plain"),
+        ("workItemsPublishScope", "ui.work_items_publish_scope_plain"),
+        ("workItemsCloseComparison", "ui.work_items_close_comparison"),
+        ("workItemsDeliveryTarget", "ui.work_items_delivery_target"),
+        ("workItemsDeliveryOpenInWindow", "ui.work_items_delivery_open_in_window"),
+        ("workItemsDeliveryWindowUpdate", "ui.work_items_delivery_window_update_plain"),
+        ("workItemsDeliverySource", "ui.work_items_delivery_source_plain"),
+        ("workItemsDeliveryOpen", "ui.work_items_delivery_open"),
+        ("workItemsDeliveryHeading", "ui.work_items_delivery_heading"),
+        ("workItemsDeliveryPrepare", "ui.work_items_delivery_prepare"),
+        ("workItemsDeliveryFrozen", "ui.work_items_delivery_frozen"),
+        ("workItemsDeliveryScope", "ui.work_items_delivery_scope_plain"),
+        ("workItemsDeliveryConfirm", "ui.work_items_delivery_confirm"),
+        ("workItemsDeliveryRecorded", "ui.work_items_delivery_recorded_plain"),
+        ("workItemsDeliveryBlocked", "ui.work_items_delivery_blocked"),
+        ("workItemsDeliveryNoChanges", "ui.work_items_delivery_no_changes"),
+        ("workItemsDeliveryModels", "ui.work_items_delivery_models"),
+        ("workItemsDeliveryValidated", "ui.work_items_delivery_validated"),
+        ("workItemsHistoryOpen", "ui.work_items_history_open"),
+        ("workItemsHistoryClose", "ui.work_items_history_close"),
+        ("workItemsHistoryScope", "ui.work_items_history_scope"),
+        ("workItemsHistoryBranch", "ui.work_items_history_branch"),
+        ("workItemsHistoryChoose", "ui.work_items_history_choose"),
+        ("workItemsHistoryReload", "ui.work_items_history_reload"),
+        ("workItemsHistoryInspect", "ui.work_items_history_inspect"),
+        ("workItemsHistoryTargetsPending", "ui.work_items_history_targets_pending_plain"),
+        ("workItemsHistoryTargetsLimited", "ui.work_items_history_targets_limited_plain"),
+        ("workItemsHistoryTargetsUnavailable", "ui.work_items_history_targets_unavailable_plain"),
+        ("workItemsHistoryTargetsEmpty", "ui.work_items_history_targets_empty_plain"),
+        ("workItemsHistoryPending", "ui.work_items_history_pending"),
+        ("workItemsHistoryStale", "ui.work_items_history_stale_plain"),
+        ("workItemsHistoryLimited", "ui.work_items_history_limited"),
+        ("workItemsHistoryIncomplete", "ui.work_items_history_incomplete"),
+        ("workItemsHistoryEmpty", "ui.work_items_history_empty_plain"),
+        ("workItemsHistoryCommit", "ui.work_items_history_commit"),
+        ("workItemsHistoryPath", "ui.work_items_history_path"),
+        ("workItemsHistoryActor", "ui.work_items_history_actor"),
+        ("workItemsHistoryTarget", "ui.work_items_history_target"),
+        ("workItemsHistorySource", "ui.work_items_history_source"),
+        ("workItemsHistoryCandidate", "ui.work_items_history_candidate"),
+        ("workItemsHistoryDecision", "ui.work_items_history_decision"),
+        ("workItemsHistoryPresent", "ui.work_items_history_present"),
+        ("workItemsHistoryAbsent", "ui.work_items_history_absent"),
+        ("workItemsHistoryUndone", "ui.work_items_history_undone"),
+        ("workItemsHistoryNotUndone", "ui.work_items_history_not_undone"),
+        ("workItemsSnapshotOpen", "ui.work_items_snapshot_open"),
+        ("workItemsSnapshotHeading", "ui.work_items_snapshot_heading"),
+        ("workItemsSnapshotClose", "ui.work_items_snapshot_close"),
+        ("workItemsSnapshotScope", "ui.work_items_snapshot_scope"),
+        ("workItemsSnapshotCommit", "ui.work_items_snapshot_commit"),
+        ("workItemsSnapshotModel", "ui.work_items_snapshot_model"),
+        ("workItemsSnapshotChoose", "ui.work_items_snapshot_choose"),
+        ("workItemsSnapshotPath", "ui.work_items_snapshot_path"),
+        ("workItemsSnapshotPicture", "ui.work_items_snapshot_picture"),
+        ("workItemsSnapshotReading", "ui.work_items_snapshot_reading"),
+        ("workItemsSnapshotBuilding", "ui.work_items_snapshot_building"),
+        ("workItemsSnapshotReady", "ui.work_items_snapshot_ready"),
+        ("workItemsSnapshotEmpty", "ui.work_items_snapshot_empty"),
+        ("workItemsSnapshotStale", "ui.work_items_snapshot_stale"),
+        ("workItemsSnapshotBusy", "ui.work_items_snapshot_busy"),
+        ("workItemsSnapshotLimited", "ui.work_items_snapshot_limited"),
+        ("workItemsSnapshotIncomplete", "ui.work_items_snapshot_incomplete"),
+        ("workItemsSnapshotUnsupported", "ui.work_items_snapshot_unsupported"),
+        ("workItemsSnapshotRefused", "ui.work_items_snapshot_refused"),
+        ("workItemsSnapshotRequestLimit", "ui.work_items_snapshot_request_limit"),
+        ("workItemsSnapshotRenderFailed", "ui.work_items_snapshot_render_failed"),
+        ("workItemsSnapshotDefinition", "ui.work_items_snapshot_definition"),
+        ("workItemsSnapshotActivity", "ui.work_items_snapshot_activity"),
+        ("workItemsSnapshotNoActivity", "ui.work_items_snapshot_no_activity"),
+        ("workItemsSnapshotNotices", "ui.work_items_snapshot_notices"),
+        ("workItemsSnapshotNoticesOverflow", "ui.work_items_snapshot_notices_overflow"),
+        ("workItemsSnapshotJsonBlobSize", "ui.work_items_snapshot_json_blob_size"),
+        ("workItemsSnapshotJsonParserLimit", "ui.work_items_snapshot_json_parser_limit"),
+        ("workItemsSnapshotJsonUnreadable", "ui.work_items_snapshot_json_unreadable"),
+        ("workItemsResultInspect", "ui.work_items_result_inspect"),
+        ("workItemsResultHeading", "ui.work_items_result_heading"),
+        ("workItemsResultClose", "ui.work_items_result_close"),
+        ("workItemsResultScope", "ui.work_items_result_scope"),
+        ("workItemsResultOperation", "ui.work_items_result_operation"),
+        ("workItemsResultUndo", "ui.work_items_result_undo"),
+        ("workItemsResultPartial", "ui.work_items_result_partial"),
+        ("workItemsResultRestorePath", "ui.work_items_result_restore_path"),
+        ("workItemsResultRestoreVersion", "ui.work_items_result_restore_version"),
+        ("workItemsResultVersionDelivery", "ui.work_items_result_version_delivery"),
+        ("workItemsResultVersionParent", "ui.work_items_result_version_parent"),
+        ("workItemsResultParent", "ui.work_items_result_parent"),
+        ("workItemsResultCommit", "ui.work_items_result_commit"),
+        ("workItemsResultChangedPaths", "ui.work_items_result_changed_paths"),
+        ("workItemsResultEvidence", "ui.work_items_result_evidence"),
+        ("workItemsResultEvidenceOverflow", "ui.work_items_result_evidence_overflow"),
+        ("workItemsResultNoEvidence", "ui.work_items_result_no_evidence"),
+        ("workItemsResultActorNote", "ui.work_items_result_actor_note"),
+        ("workItemsResultDefinitionAbsent", "ui.work_items_result_definition_absent_plain"),
+        ("workItemsResultDefinitionAbsentRestore", "ui.work_items_result_definition_absent_restore_plain"),
+        ("workItemsResultDefinition", "ui.work_items_result_definition"),
+        ("workItemsResultActivity", "ui.work_items_result_activity"),
+        ("workItemsResultNoActivity", "ui.work_items_result_no_activity"),
+        ("workItemsResultCheckClaim", "ui.work_items_result_check_claim"),
+        ("workItemsResultClosureClaim", "ui.work_items_result_closure_claim"),
+        ("workItemsResultRecomputedPass", "ui.work_items_result_recomputed_pass"),
+        ("workItemsResultRecomputedMiss", "ui.work_items_result_recomputed_miss"),
+        ("workItemsResultRecomputedUnmeasured", "ui.work_items_result_recomputed_unmeasured"),
+        ("workItemsResultEvidenceStale", "ui.work_items_result_evidence_stale"),
+        ("workItemsResultEvidenceUnverified", "ui.work_items_result_evidence_unverified"),
+        ("workItemsResultReading", "ui.work_items_result_reading"),
+        ("workItemsResultBuilding", "ui.work_items_result_building"),
+        ("workItemsResultReady", "ui.work_items_result_ready"),
+        ("workItemsResultEmpty", "ui.work_items_result_empty"),
+        ("workItemsResultStale", "ui.work_items_result_stale"),
+        ("workItemsResultBusy", "ui.work_items_result_busy"),
+        ("workItemsResultLimited", "ui.work_items_result_limited"),
+        ("workItemsResultIncomplete", "ui.work_items_result_incomplete"),
+        ("workItemsResultUnsupported", "ui.work_items_result_unsupported"),
+        ("workItemsResultRefused", "ui.work_items_result_refused"),
+        ("workItemsResultRequestLimit", "ui.work_items_result_request_limit"),
+        ("workItemsResultRenderFailed", "ui.work_items_result_render_failed"),
+        ("workItemsResultModel", "ui.work_items_result_model"),
+        ("workItemsResultChoose", "ui.work_items_result_choose"),
+        ("workItemsResultPath", "ui.work_items_result_path"),
+        ("workItemsChangeUndo", "ui.work_items_change_undo"),
+        ("workItemsChangeRestore", "ui.work_items_change_restore"),
+        ("workItemsChangeClose", "ui.work_items_change_close"),
+        ("workItemsChangePreviewRestore", "ui.work_items_change_preview_restore"),
+        ("workItemsChangeConfirmUndo", "ui.work_items_change_confirm_undo"),
+        ("workItemsChangeConfirmRestore", "ui.work_items_change_confirm_restore"),
+        ("workItemsChangeUndoScope", "ui.work_items_change_undo_scope_plain"),
+        ("workItemsChangeWindowUpdate", "ui.work_items_change_window_update_plain"),
+        ("workItemsChangeRestoreScope", "ui.work_items_change_restore_scope"),
+        ("workItemsChangeRestoreWriteScope", "ui.work_items_change_restore_write_scope_plain"),
+        ("workItemsChangeVersion", "ui.work_items_change_version"),
+        ("workItemsChangeChooseVersion", "ui.work_items_change_choose_version"),
+        ("workItemsChangeDeliveryVersion", "ui.work_items_change_delivery_version"),
+        ("workItemsChangeParentVersion", "ui.work_items_change_parent_version"),
+        ("workItemsChangePath", "ui.work_items_change_path"),
+        ("workItemsChangePathTooLong", "ui.work_items_change_path_too_long"),
+        ("workItemsChangeTip", "ui.work_items_change_tip"),
+        ("workItemsChangeParents", "ui.work_items_change_parents"),
+        ("workItemsChangeParent", "ui.work_items_change_parent"),
+        ("workItemsChangeMainline", "ui.work_items_change_mainline"),
+        ("workItemsChangeChooseMainline", "ui.work_items_change_choose_mainline"),
+        ("workItemsChangeExclusive", "ui.work_items_change_exclusive_plain"),
+        ("workItemsChangeReading", "ui.work_items_change_reading"),
+        ("workItemsChangeReady", "ui.work_items_change_ready"),
+        ("workItemsChangePreparing", "ui.work_items_change_preparing"),
+        ("workItemsChangeRecorded", "ui.work_items_change_recorded_plain"),
+        ("workItemsChangeCommit", "ui.work_items_change_commit"),
+        ("workItemsChangeNoChange", "ui.work_items_change_no_change"),
+        ("workItemsChangeConflict", "ui.work_items_change_conflict"),
+        ("workItemsChangeStale", "ui.work_items_change_stale_plain"),
+        ("workItemsChangeLimited", "ui.work_items_change_limited"),
+        ("workItemsChangeRefused", "ui.work_items_change_refused"),
+        ("workItemsChangeUncertain", "ui.work_items_change_uncertain_plain"),
+        ("workItemsChangeCheckout", "ui.work_items_change_checkout"),
+        ("workItemsChangeDetached", "ui.work_items_change_detached_plain"),
+        ("workItemsChangeCheckoutTip", "ui.work_items_change_checkout_tip"),
+        ("workItemsChangePaths", "ui.work_items_change_paths"),
+        ("workItemsChangeBefore", "ui.work_items_change_before"),
+        ("workItemsChangeAfter", "ui.work_items_change_after"),
+        ("workItemsChangeActualSource", "ui.work_items_change_actual_source"),
+        ("workItemsGoalReview", "ui.work_items_goal_review"),
+        ("workItemsGoalHeading", "ui.work_items_goal_heading"),
+        ("workItemsGoalClose", "ui.work_items_goal_close"),
+        ("workItemsGoalConfirm", "ui.work_items_goal_confirm"),
+        ("workItemsGoalHistory", "ui.work_items_goal_history"),
+        ("workItemsGoalHistoryHeading", "ui.work_items_goal_history_heading"),
+        ("workItemsGoalHistoryClose", "ui.work_items_goal_history_close"),
+        ("workItemsGoalReading", "ui.work_items_goal_reading"),
+        ("workItemsGoalConfirming", "ui.work_items_goal_confirming"),
+        ("workItemsGoalHistoryReading", "ui.work_items_goal_history_reading_plain"),
+        ("workItemsGoalPass", "ui.work_items_goal_pass"),
+        ("workItemsGoalMiss", "ui.work_items_goal_miss"),
+        ("workItemsGoalUncovered", "ui.work_items_goal_uncovered"),
+        ("workItemsGoalStale", "ui.work_items_goal_stale"),
+        ("workItemsGoalRefused", "ui.work_items_goal_refused"),
+        ("workItemsGoalRecorded", "ui.work_items_goal_recorded"),
+        ("workItemsGoalUncertain", "ui.work_items_goal_uncertain_plain"),
+        ("workItemsGoalHistoryEmpty", "ui.work_items_goal_history_empty_plain"),
+        ("workItemsGoalHistoryFailed", "ui.work_items_goal_history_failed"),
+        ("workItemsGoalHistoryStale", "ui.work_items_goal_history_stale_plain"),
+        ("workItemsGoalScope", "ui.work_items_goal_scope"),
+        ("workItemsGoalProcedure", "ui.work_items_goal_procedure_plain"),
+        ("workItemsGoalReference", "ui.work_items_goal_reference"),
+        ("workItemsGoalTip", "ui.work_items_goal_tip"),
+        ("workItemsGoalTree", "ui.work_items_goal_tree"),
+        ("workItemsGoalActor", "ui.work_items_goal_actor"),
+        ("workItemsGoalActorUnverified", "ui.work_items_goal_actor_unverified"),
+        ("workItemsGoalModel", "ui.work_items_goal_model"),
+        ("workItemsGoalRequirement", "ui.work_items_goal_requirement"),
+        ("workItemsGoalBlob", "ui.work_items_goal_blob"),
+        ("workItemsGoalSelection", "ui.work_items_goal_selection"),
+        ("workItemsGoalMethod", "ui.work_items_goal_method"),
+        ("workItemsGoalVersion", "ui.work_items_goal_version"),
+        ("workItemsGoalUnits", "ui.work_items_goal_units"),
+        ("workItemsGoalMeasured", "ui.work_items_goal_measured"),
+        ("workItemsGoalMaximum", "ui.work_items_goal_maximum"),
+        ("workItemsGoalCommit", "ui.work_items_goal_commit"),
+        ("workItemsGoalCheckPath", "ui.work_items_goal_check_path"),
+        ("workItemsGoalClosurePath", "ui.work_items_goal_closure_path"),
+        ("workItemsGoalHistoricalCheck", "ui.work_items_goal_historical_check"),
+        ("workItemsGoalApplicable", "ui.work_items_goal_applicable"),
+        ("workItemsGoalNotApplicable", "ui.work_items_goal_not_applicable"),
+        ("workItemsGoalPresent", "ui.work_items_goal_present"),
+        ("workItemsGoalAbsent", "ui.work_items_goal_absent"),
+        ("workItemsGoalRefresh", "ui.work_items_goal_refresh"),
+        ("workItemsGoalCurrentTip", "ui.work_items_goal_current_tip"),
+        ("workItemsRequirementAdd", "ui.work_items_requirement_add"),
+        ("workItemsRequirementHeading", "ui.work_items_requirement_heading"),
+        ("workItemsRequirementTitle", "ui.work_items_requirement_title"),
+        ("workItemsRequirementPath", "ui.work_items_requirement_path"),
+        ("workItemsRequirementPathHint", "ui.work_items_requirement_path_hint"),
+        ("workItemsRequirementMaximum", "ui.work_items_requirement_maximum"),
+        ("workItemsRequirementMaximumHint", "ui.work_items_requirement_maximum_hint"),
+        ("workItemsRequirementCreate", "ui.work_items_requirement_create"),
+        ("workItemsRequirementCancel", "ui.work_items_requirement_cancel"),
+        ("workItemsRequirementRecording", "ui.work_items_requirement_recording"),
+        ("workItemsRequirementRecorded", "ui.work_items_requirement_recorded"),
+        ("workItemsRequirementStale", "ui.work_items_requirement_stale"),
+        ("workItemsRequirementRefused", "ui.work_items_requirement_refused"),
+        ("workItemsRequirementUncertain", "ui.work_items_requirement_uncertain"),
+        ("workItemsRequirementUnavailable", "ui.work_items_requirement_unavailable"),
+        ("workItemsRequirementRequires", "ui.work_items_requirement_requires"),
+        ("workItemsNoConflicts", "ui.work_items_no_conflicts"),
+        ("workItemsPreviewGeometry", "ui.work_items_preview_geometry"),
+        ("workItemsPreviewUnavailable", "ui.work_items_preview_unavailable_plain"),
+        ("workItemsPreviewPending", "ui.work_items_preview_pending"),
+        ("workItemsThirdOpen", "ui.work_items_third_open"),
+        ("workItemsThirdImport", "ui.work_items_third_import"),
+        ("workItemsThirdCancel", "ui.work_items_third_cancel"),
+        ("workItemsThirdRunning", "ui.work_items_third_running"),
+        ("workItemsThirdReady", "ui.work_items_third_ready"),
+        ("workItemsThirdFailed", "ui.work_items_third_failed"),
+        ("workItemsThirdRetained", "ui.work_items_third_retained"),
+        ("workItemsThirdChoice", "ui.work_items_third_choice"),
         ("title", "ui.tickets_title"),
         ("newTicket", "ui.tickets_new"),
         ("empty", "ui.tickets_empty"),
@@ -1895,3 +4649,30 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "tickets_e2e.rs"]
 mod e2e;
+
+#[cfg(test)]
+mod localizer_tests {
+    use serde_json::json;
+
+    #[test]
+    fn a_forged_summary_next_action_and_file_are_overwritten_from_typed_codes() {
+        let mut state = json!({
+            "error": {
+                "situation": "refused",
+                "refusal": "save_or_discard_changes",
+                "details": "raw git -c core.hooksPath=/tmp/x add -- Box.sc",
+                "summary": "forged summary",
+                "next": "forged next",
+                "action": "recover",
+                "file": "C:\\x\\evil\u{202E}.sc"
+            }
+        });
+        super::localize_page_errors(&mut state, "en");
+        let error = &state["error"];
+        assert_eq!(error["summary"], "Your changes to \u{2068}evil.sc\u{2069} have not been saved.");
+        assert_eq!(error["next"], "Save or discard them, then try again.");
+        assert_eq!(error["action"], "none");
+        assert_eq!(error["file"], "evil.sc");
+        assert!(error["summary"].as_str().unwrap().find("forged").is_none());
+    }
+}

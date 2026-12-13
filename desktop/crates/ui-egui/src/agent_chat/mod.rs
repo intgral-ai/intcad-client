@@ -1329,7 +1329,7 @@ enum Outcome {
 
 /// The AI features are on (the master switch in Settings → AI) and this is the desktop app.
 pub fn shown(app: &SolveApp) -> bool {
-    app.preferences.ai_features && cfg!(not(target_arch = "wasm32"))
+    app.work_item_editor.is_none() && app.preferences.ai_features && cfg!(not(target_arch = "wasm32"))
 }
 
 /// The Assistant button in the application bar is shown (honours the existing preference).
@@ -2854,6 +2854,10 @@ fn approve_with(app: &mut SolveApp, id: u64, allow: bool, why: &str) {
 /// Run an admitted request of the agent's: on the turn's copy of the design while its changes are
 /// previewed ([`review`]), otherwise in the window's queue, as the control channel runs requests.
 fn hand_over(app: &mut SolveApp, mut req: ControlRequest) {
+    if let Some(reply) = crate::control::hold_record_write(app, &mut req) {
+        let _ = req.reply.send(reply);
+        return;
+    }
     if review::running(&app.agent_chat) {
         match review::route(&req.method, &req.params) {
             Some(true) => {
@@ -2861,6 +2865,7 @@ fn hand_over(app: &mut SolveApp, mut req: ControlRequest) {
                 // on Accept, outside any typed admission/commit path. Controlled entries are
                 // refused here pending Task 8/9; ordinary GUI preview cad still runs.
                 if !crate::control::free_entry(req.entry) {
+                    crate::control::release_unstarted(app, &mut req);
                     let _ = req.reply.send(crate::control::async_controlled_refusal(&req).unwrap_or_else(|| json!({"ok":false,"error":"refused"})));
                     return;
                 }
@@ -2872,6 +2877,7 @@ fn hand_over(app: &mut SolveApp, mut req: ControlRequest) {
                 return;
             }
             None => {
+                crate::control::release_unstarted(app, &mut req);
                 let _ = req.reply.send(review::refusal());
                 return;
             }
@@ -2883,6 +2889,7 @@ fn hand_over(app: &mut SolveApp, mut req: ControlRequest) {
             #[cfg(not(target_arch = "wasm32"))]
             if req.entry() == intcad_entitlement::EntryCategory::GuiBridgeMcp
                 && req.helper.is_none()
+                && req.admission.is_none()
                 && app.commit_account.as_ref().is_some_and(|account| account.bridge_journal().is_some())
             {
                 crate::control::queue_bridge_admission(app, req);
@@ -2897,9 +2904,23 @@ fn hand_over(app: &mut SolveApp, mut req: ControlRequest) {
             app.control_held.push_back(req);
         }
         Err(error) => {
+            crate::control::release_unstarted_with(app, &mut req, error.release_code());
             let _ = req.reply.send(crate::execution_guard::refusal_json(&error));
         }
     }
+}
+
+/// Host tests: start the turn on a copy of the design and hand one request to the preview route
+/// exactly as [`hand_over`] does while the preview runs.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn test_preview_hand_over(app: &mut SolveApp, mut req: ControlRequest) {
+    if req.chat_turn.is_none() {
+        req.chat_turn = Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)));
+    }
+    app.agent_chat.force_preview = true;
+    review::begin(app);
+    hand_over(app, req);
 }
 
 /// Recognise only explicit English edit requests; informational questions stay quiet.

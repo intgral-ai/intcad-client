@@ -1,0 +1,218 @@
+import { RefreshCw } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Button } from '@/ds/components/Button';
+import { Notice } from '@/ds/components/Notice';
+import { Textarea } from '@/ds/components/Textarea';
+import { ask, lastTickets, post, ticketWriteRefusal } from '../host';
+import type { TicketsState, WorkItemDefinitionKind, WorkItemDefinitionPin, WorkItemDefinitionReceipt, WorkItemsSnapshot } from '../host';
+import { DefinitionNotice } from './WorkItemDefinitionMessages';
+import { GitIdentity } from './GitIdentity';
+
+type Recorded = Extract<WorkItemDefinitionReceipt, { status: 'recorded' }>;
+export type DefinitionEditor = { pin: WorkItemDefinitionPin } & (
+  | { operation: 'create' }
+  | { operation: 'edit'; item: string; title: string; description: string }
+);
+
+type Version = {
+  pin: WorkItemDefinitionPin;
+  definition?: { item: string; title: string; description: string };
+};
+
+function currentVersion(view: WorkItemsSnapshot, editor: DefinitionEditor): Version | null {
+  if (editor.operation === 'create') return view.createBase ? { pin: view.createBase } : null;
+  const detail = view.detail;
+  if (detail?.id !== editor.item || !detail.editTarget || detail.definition?.id !== editor.item) return null;
+  return { pin: detail.editTarget, definition: {
+    item: detail.id, title: detail.definition.title, description: detail.definition.description ?? '',
+  } };
+}
+
+function samePin(a: WorkItemDefinitionPin, b?: WorkItemDefinitionPin | null) {
+  return a.reference === b?.reference && a.tip === b?.tip;
+}
+
+function sameVersion(a: Version, b: Version | null) {
+  return samePin(a.pin, b?.pin) && a.definition?.item === b?.definition?.item
+    && a.definition?.title === b?.definition?.title && a.definition?.description === b?.definition?.description;
+}
+
+function Pin({ pin, label }: { pin: WorkItemDefinitionPin; label: string }) {
+  return <dl className="space-y-1 rounded-md border border-border p-2">
+    <dt className="text-xs font-medium">{label}</dt>
+    <dd className="break-all font-mono text-xs">{pin.reference}</dd>
+    <dd className="break-all font-mono text-xs text-muted-foreground">{pin.tip}</dd>
+  </dl>;
+}
+
+export function WorkItemDefinitionForm({ editor, view, words, visible, canWrite, onClose, writeRefusals, onLocked }: {
+  editor: DefinitionEditor; view: WorkItemsSnapshot; words: TicketsState['strings']; canWrite: boolean;
+  visible: boolean;
+  onClose: (receipt?: Recorded) => void;
+  writeRefusals?: TicketsState['ticketWriteRefusals'];
+  /** Whether the form holds a write whose outcome is unknown; the page keeps its draft then. */
+  onLocked: (locked: boolean) => void;
+}) {
+  const { context } = view;
+  const { operation } = editor;
+  const [pin, setPin] = useState(editor.pin);
+  const [title, setTitle] = useState(editor.operation === 'edit' ? editor.title : '');
+  const [description, setDescription] = useState(editor.operation === 'edit' ? editor.description : '');
+  const [kind, setKind] = useState<WorkItemDefinitionKind>('ticket');
+  const [reviewRequired, requireReview] = useState(false);
+  const [reviewed, setReviewed] = useState<Version | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [request, setRequest] = useState<string | null>(null);
+  const submittedRead = useRef<number | undefined>(undefined);
+  const [timedOut, setTimedOut] = useState(false);
+  const [lastReply, setLastReply] = useState<WorkItemDefinitionReceipt | null>(null);
+  const titleInput = useRef<HTMLInputElement>(null);
+  const live = currentVersion(view, editor);
+  const received = view.definitionReceipt;
+  const matched = received?.request === request && received.operation === operation ? received : null;
+  const denied = ticketWriteRefusal(writeRefusals, operation === 'create' ? 'ticket_work_items_create' : 'ticket_work_items_edit', context, request, words);
+  const reply = matched ?? (denied && request
+    ? { request, operation, status: 'refused' as const, error: denied, identity: false } : lastReply);
+  const waiting = request !== null && !reply && !timedOut;
+  const missingReceipt = request !== null && !reply && timedOut;
+  const uncertain = reply?.status === 'uncertain' || missingReceipt;
+  const locked = waiting || uncertain;
+  const reread = submittedRead.current !== undefined && view.readVersion !== undefined
+    && view.readVersion > submittedRead.current;
+  const pinMoved = !samePin(pin, live?.pin);
+  const livePinMoved = live !== null && pinMoved;
+  const stale = reviewRequired || pinMoved || reply?.status === 'stale';
+  const writable = canWrite && !view.definitionAdmissionError && !view.comparison;
+  const baseline = live?.definition;
+  const changed = operation === 'create' || !baseline || title.trim() !== baseline.title || description !== baseline.description;
+  const ready = writable && !locked && !refreshing && !stale && changed && !!title.trim();
+  const reviewOutdated = reviewed !== null && !sameVersion(reviewed, live);
+  const candidate = stale && !reviewOutdated ? reviewed : null;
+
+  useEffect(() => { if (visible) titleInput.current?.focus(); }, [visible]);
+  useLayoutEffect(() => {
+    onLocked(locked);
+  }, [onLocked, locked]);
+  useEffect(() => {
+    if (matched) setLastReply(matched);
+  }, [matched]);
+  useEffect(() => {
+    if (reply?.status === 'recorded') onClose(reply);
+  }, [reply, onClose]);
+  useEffect(() => {
+    if (!request || !reread || !(waiting || uncertain)) return;
+    setRequest(null);
+    setTimedOut(false);
+    setLastReply(null);
+  }, [request, reread, waiting, uncertain]);
+  useEffect(() => {
+    if (livePinMoved || reply?.status === 'stale') requireReview(true);
+    if (reviewOutdated) setReviewed(null);
+  }, [livePinMoved, reply?.status, reviewOutdated]);
+  useEffect(() => {
+    if (!request) return;
+    const timer = window.setTimeout(() => setTimedOut(true), 10_000);
+    return () => window.clearTimeout(timer);
+  }, [request]);
+
+  const refresh = () => {
+    setRefreshing(true);
+    setReviewed(null);
+    ask({ type: 'ticket_work_items_refresh', context }, ok => {
+      setRefreshing(false);
+      const refreshed = lastTickets()?.workItems;
+      if (ok && refreshed?.context === context && !refreshed.comparison) {
+        setReviewed(currentVersion(refreshed, editor));
+      }
+    });
+  };
+  const useUpdated = () => {
+    if (!candidate || locked || refreshing || !writable) return;
+    setPin(candidate.pin);
+    setReviewed(null);
+    requireReview(false);
+    setRequest(null);
+    setLastReply(null);
+    titleInput.current?.focus();
+  };
+  const submit = () => {
+    if (!ready) return;
+    const next = `definition-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    submittedRead.current = view.readVersion;
+    setReviewed(null);
+    setRequest(next);
+    setLastReply(null);
+    setTimedOut(false);
+    const text = { title, description };
+    if (editor.operation === 'create') {
+      post({ type: 'ticket_work_items_create', context, request: next, draft: { base: pin, kind, ...text } });
+    } else {
+      post({ type: 'ticket_work_items_edit', context, request: next, draft: { item: editor.item, target: pin, ...text } });
+    }
+  };
+  const kinds = {
+    goal: words.workItemsKindGoal, ticket: words.workItemsKindTicket,
+    requirement: words.workItemsKindRequirement, decision: words.workItemsKindDecision,
+  };
+  return (
+    <form className="space-y-3 rounded-lg border border-border bg-card p-3" aria-labelledby="work-item-definition-heading"
+      onSubmit={event => { event.preventDefault(); submit(); }}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 id="work-item-definition-heading" className="text-sm font-semibold">{operation === 'create' ? words.workItemsNew : words.workItemsEdit}</h2>
+        <Button type="button" size="sm" variant="ghost" icon={<RefreshCw />} disabled={waiting || refreshing || !!view.comparison} onClick={refresh}>{words.workItemsRefresh}</Button>
+      </div>
+      <Notice variant="warning"><Notice.Message>{words.workItemsDefExclusive}</Notice.Message></Notice>
+      {editor.operation === 'edit' && <p className="break-all font-mono text-xs">{editor.item}</p>}
+      <Pin pin={pin} label={operation === 'create' ? words.workItemsBase : words.workItemsEditTarget} />
+      {stale && !locked && <p role="alert" className="text-sm">{words.workItemsDefStale}</p>}
+      {!locked && candidate && <section aria-label={words.workItemsUpdatedPin} className="space-y-2">
+        <Pin pin={candidate.pin} label={words.workItemsUpdatedPin} />
+        {candidate.definition && <dl className="space-y-1 rounded-md border border-border p-2 text-sm">
+          <dt className="font-medium">{words.workItemsFieldTitle}</dt>
+          <dd className="whitespace-pre-wrap break-words">{candidate.definition.title}</dd>
+          <dt className="font-medium">{words.workItemsDescription}</dt>
+          <dd className="whitespace-pre-wrap break-words">{candidate.definition.description || '—'}</dd>
+        </dl>}
+      </section>}
+      {waiting && <p role="status" className="text-sm">{words.workItemsDefRecording}</p>}
+      {missingReceipt && <DefinitionNotice words={words} summary="workItemsDefMissingReceipt" />}
+      {reply?.status === 'uncertain' && <DefinitionNotice words={words} context={view.context} summary="workItemsDefUncertain" detail={reply.error} />}
+      {reply?.status === 'refused' && <div className="space-y-2">
+        <DefinitionNotice words={words} context={view.context} summary="workItemsDefRefused" detail={reply.error} />
+        {reply.identity && <GitIdentity context={view.context} words={words} />}
+      </div>}
+      {operation === 'create' && <div className="space-y-1">
+        <label htmlFor="work-item-kind" className="block text-sm font-medium">{words.workItemsKind}</label>
+        <select id="work-item-kind" value={kind} disabled={locked}
+          className="w-full rounded border border-border bg-background px-2 py-1 text-sm"
+          onChange={event => { const value = event.target.value as WorkItemDefinitionKind; if (Object.hasOwn(kinds, value)) setKind(value); }}>
+          {Object.entries(kinds).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select>
+      </div>}
+      <fieldset className="min-w-0 space-y-2">
+        <legend className="text-sm font-semibold">{words.workItemsDefRetainedDraft}</legend>
+        <div className="space-y-1">
+          <label htmlFor="work-item-title" className="block text-sm font-medium">{words.workItemsFieldTitle}</label>
+          <input ref={titleInput} id="work-item-title" value={title} readOnly={locked} maxLength={200} required
+            className="w-full rounded border border-border bg-background px-2 py-1 text-sm focus-visible:outline-2 focus-visible:outline-border-focus"
+            onChange={event => setTitle(event.target.value)} />
+        </div>
+        <div className="space-y-1">
+          <label htmlFor="work-item-description" className="block text-sm font-medium">{words.workItemsDescription}</label>
+          <Textarea id="work-item-description" value={description} readOnly={locked} rows={4} maxLength={8000}
+            onChange={event => setDescription(event.target.value)} />
+        </div>
+      </fieldset>
+      <div className="flex flex-wrap gap-2">
+        {uncertain && <Button type="button" size="sm" variant="ghost" onClick={() => post({ type: 'copy', text: `${title}\n\n${description}` })}>
+          {words.workItemsCopyDraft}
+        </Button>}
+        {!locked && candidate && <Button type="button" size="sm" variant="ghost" disabled={!writable || refreshing} onClick={useUpdated}>
+          {words.workItemsUseUpdated}
+        </Button>}
+        <Button type="submit" size="sm" variant="primary" disabled={!ready}>{operation === 'create' ? words.workItemsCreate : words.workItemsSave}</Button>
+        <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => onClose()}>{words.workItemsCancel}</Button>
+      </div>
+    </form>
+  );
+}

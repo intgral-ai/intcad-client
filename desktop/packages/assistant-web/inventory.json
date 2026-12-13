@@ -254,9 +254,22 @@
     "src/host.ts",
     "src/main.tsx",
     "src/tickets/Board.tsx",
+    "src/tickets/ErrorNotice.tsx",
+    "src/tickets/GitIdentity.tsx",
     "src/tickets/GoalView.tsx",
+    "src/tickets/ReadOnlyNotice.tsx",
     "src/tickets/TicketView.tsx",
     "src/tickets/View.tsx",
+    "src/tickets/WorkItemDefinitionForm.tsx",
+    "src/tickets/WorkItemDefinitionMessages.tsx",
+    "src/tickets/WorkItemRequirementForm.tsx",
+    "src/tickets/WorkItemsComparisonView.tsx",
+    "src/tickets/WorkItemsDeliveryChangeView.tsx",
+    "src/tickets/WorkItemsGoalView.tsx",
+    "src/tickets/WorkItemsHistoryView.tsx",
+    "src/tickets/WorkItemsNotice.tsx",
+    "src/tickets/WorkItemsSnapshotView.tsx",
+    "src/tickets/WorkItemsView.tsx",
     "src/tickets/icons.tsx",
     "src/tickets/parts.tsx",
     "src/tickets/shared.ts",
@@ -857,7 +870,7 @@
       "name": "lucide-react",
       "version": "1.67.0",
       "licence": "ISC",
-      "modulesInScript": 69,
+      "modulesInScript": 70,
       "licenceFiles": [
         "LICENSE"
       ]
@@ -1532,16 +1545,16 @@
       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
     },
     "assistant.js": {
-      "bytes": 1867037,
-      "sha256": "5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae"
+      "bytes": 1977380,
+      "sha256": "d7aa2857b3262503c867c1a66e10d51c97d9494aa08e721a29bd178cb317393d"
     },
     "index.html": {
       "bytes": 822,
       "sha256": "5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98"
     },
     "style.css": {
-      "bytes": 367326,
-      "sha256": "b42a7a7a50e020bcf5a41004a98e98c56ab3b95b46c62c0d8172b01b28531ebc"
+      "bytes": 367843,
+      "sha256": "3ad48a586268d6ebf00b1bc376b338237763c817164fb94fdc34486ef71c98d5"
     }
   }
 }

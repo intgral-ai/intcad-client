@@ -205,6 +205,7 @@ mod navigation_bar_view;
 pub use navigation::WebWheelGestures;
 pub mod network_prompt;
 pub mod new_project;
+pub mod new_project_baseline;
 pub mod op_auto;
 pub mod open_elsewhere;
 pub(crate) mod open_meshing;
@@ -340,6 +341,7 @@ mod viewport_status_fixture;
 pub mod workspace;
 
 use std::sync::mpsc::Receiver;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -471,6 +473,10 @@ pub struct Services {
     /// Open a document with the program the system has for it (the Assistant's file cards);
     /// `None` when the host cannot.
     pub open_file: Option<Box<dyn Fn(&str)>>,
+    /// Open a started contribution copy in a new desktop window. The launch is the exact process
+    /// and working directory; the host tests replace the spawn to capture it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub launch_contribution: Option<Box<dyn Fn(&crate::tickets::ContributionLaunch) -> Result<(), String>>>,
     /// Where the host reads the anti-aliasing preference at start (a small JSON file).
     pub graphics_path: Option<String>,
     /// Linux: the window system this run uses, `wayland` or `x11` (Preferences shows it, #3083).
@@ -539,6 +545,26 @@ pub(crate) enum EscapeOwner {
     Overlay,
 }
 
+/// Whether an application modal is open over the window. Native web views are child windows on
+/// Windows and GTK widgets on Linux; both draw over egui, so they must be hidden while a modal
+/// asks its question.
+pub fn app_modal_open(app: &SolveApp) -> bool {
+    app.docs.closing.is_some()
+        || app.docs.quitting.is_some()
+        || app.docs.batch.is_some()
+        || app.file_tree.modal.is_some()
+        || app.disk_prompt
+        || !app.lock_prompts.is_empty()
+        || app.network_prompt.is_some()
+        || app.recovery_discard_all
+        || app.tree.capture_prompt.is_some()
+        || app.new_project_baseline.is_some()
+        || app.new_project.is_some()
+        || app.project_settings.is_some()
+        // The command dialog takes input for the whole window.
+        || app.dialog.is_some()
+}
+
 pub struct SolveApp {
     /// Common panel foundation, internal opt-in; stays on the app across document tabs.
     pub(crate) panel_runtime: Option<panel_runtime::AppPanelRuntime>,
@@ -553,6 +579,8 @@ pub struct SolveApp {
     /// ribbon, browser, timeline and properties stay, and the host reads and replaces the
     /// design through `document.export` / `document.import`.
     pub embed_editor: bool,
+    /// A separate desktop editor whose only open/save target is its scratch model.
+    pub(crate) work_item_editor: Option<String>,
     pub session: Session,
     pub ui: UiState,
     pub(crate) shell: shell::State,
@@ -583,6 +611,8 @@ pub struct SolveApp {
     pub(crate) easyprint: easyprint_ui::State,
     /// A Save or Save As being written on a worker (see [`save_job`]).
     saving: Option<save_job::Saving>,
+    /// The saved design being recorded as a Work Items version, and the last outcome.
+    pub(crate) save_record: save_job::RecordState,
     pub viewport: viewport::ViewportState,
     pub render_workspace: render_workspace::State,
     pub tool: Option<tools::Tool>,
@@ -813,7 +843,7 @@ pub struct SolveApp {
     /// Intcad product account and available-credit UI; no port is installed by default.
     pub account: account::State,
     /// Host-injected billing authority for controlled entries; `None` fails closed.
-    pub(crate) billing: Option<Box<dyn intcad_entitlement::BillingPort + Send>>,
+    pub(crate) billing: Option<(Arc<()>, Box<dyn intcad_entitlement::BillingPort + Send>)>,
     /// Host-injected durable operation journal shared by Review and Control. The desktop
     /// composition root installs the real ledger.
     pub(crate) review_store: Option<Box<dyn intcad_entitlement::OperationStore + Send>>,
@@ -824,6 +854,8 @@ pub struct SolveApp {
     pub(crate) commit_scope: Option<intcad_entitlement::AuthenticatedHostScope>,
     /// The host's current account status for revocation checks at scheduling and commit.
     pub(crate) commit_account: Option<Box<dyn intcad_entitlement::AccountService + Send>>,
+    /// Instance identity for the account-backed billing adapter.
+    commit_billing_identity: Arc<()>,
     /// The host's monotonic clock, re-read at the actual commit point (never a request's creation
     /// time). `None` keeps controlled commits closed.
     pub(crate) commit_clock: Option<Box<dyn intcad_entitlement::MonotonicClock + Send>>,
@@ -832,6 +864,8 @@ pub struct SolveApp {
     pub(crate) pending_settlements: Vec<crate::control::SettlementNotice>,
     /// The New Project window, when open.
     pub new_project: Option<new_project::NewProject>,
+    /// The Work Items baseline preview after a project is made, when open.
+    pub new_project_baseline: Option<new_project_baseline::Baseline>,
     /// The Project Settings window, when open.
     pub project_settings: Option<project_settings::ProjectSettings>,
     /// The Assistant's DFM check card and the finding the viewport marks.
@@ -886,6 +920,7 @@ impl SolveApp {
         solidcraft_engine::slicer_files::clean_old();
         let tree = browser::TreeState::for_session(session.uid);
         let mut app = SolveApp {
+            work_item_editor: None,
             panel_runtime: None,
             viewport_status: Default::default(),
             blur: Default::default(),
@@ -907,6 +942,7 @@ impl SolveApp {
             slicer_wait: None,
             easyprint: Default::default(),
             saving: None,
+            save_record: Default::default(),
             viewport: viewport::ViewportState::default(),
             render_workspace,
             tool: None,
@@ -1027,9 +1063,11 @@ impl SolveApp {
             budget: intcad_entitlement::BudgetTable::unverified_default(),
             commit_scope: None,
             commit_account: None,
+            commit_billing_identity: Arc::new(()),
             commit_clock: None,
             pending_settlements: Vec::new(),
             new_project: None,
+            new_project_baseline: None,
             project_settings: None,
             dfm_chat: dfm_chat::State::default(),
             dfm_review: dfm_review::State::default(),
@@ -1057,7 +1095,7 @@ impl SolveApp {
         billing: Box<dyn intcad_entitlement::BillingPort + Send>,
         budget: intcad_entitlement::BudgetTable,
     ) {
-        self.billing = Some(billing);
+        self.billing = Some((Arc::new(()), billing));
         self.install_budget(budget);
     }
 
@@ -1099,7 +1137,14 @@ impl SolveApp {
                 scope, clock, account,
             )));
         }
-        self.billing.as_mut().map(|billing| crate::billing_adapter::BillingSource::Installed(billing.as_mut()))
+        self.billing.as_mut().map(|(_, billing)| crate::billing_adapter::BillingSource::Installed(billing.as_mut()))
+    }
+
+    pub(crate) fn billing_source_identity(&self) -> Option<&Arc<()>> {
+        if let Some((identity, _)) = &self.billing {
+            return Some(identity);
+        }
+        self.has_commit_authority().then_some(&self.commit_billing_identity)
     }
 
     /// Install the host's current authenticated identity, account status and monotonic clock for
@@ -1114,6 +1159,7 @@ impl SolveApp {
     ) {
         self.commit_scope = Some(scope);
         self.commit_account = Some(account);
+        self.commit_billing_identity = Arc::new(());
         self.commit_clock = Some(clock);
     }
 
@@ -1133,12 +1179,26 @@ impl SolveApp {
 
     /// Close the current account session's authority without touching work already committed.
     ///
-    /// Sign-out, an account switch and app exit call this: new controlled work is refused, queued
+    /// Sign-out and account switches call this: new controlled work is refused, queued
     /// admissions become stale, and results admitted by the old session cannot commit. Settlement
     /// recovery stays behind under its original operation id; nothing is rerun.
     pub fn end_controlled_session(&mut self) {
+        self.revoke_controlled_session();
+        crate::save_job::clear_record_state(self);
+    }
+
+    fn revoke_controlled_session(&mut self) {
         self.clear_commit_authority();
         crate::execution_guard::invalidate_context(self);
+    }
+
+    /// Stop desktop intake and release unused admissions while their original authority is live.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn end_desktop_controlled_session(&mut self) {
+        self.control_rx = None;
+        control::release_on_exit(self);
+        // The window still drains records for Saves it already admitted.
+        self.revoke_controlled_session();
     }
 
     /// Apply an account lifecycle event raised by the injected port, outside a frame.
@@ -1148,6 +1208,8 @@ impl SolveApp {
     pub fn drain_account_lifecycle(&mut self) {
         if self.account.take_lifecycle_event().is_some() {
             self.end_controlled_session();
+            #[cfg(not(target_arch = "wasm32"))]
+            tickets::goal_account_changed(self);
         }
     }
 
@@ -1419,16 +1481,86 @@ impl SolveApp {
         self
     }
 
+    /// Bind the isolated desktop process before opening its only document.
+    pub fn bind_work_item_editor(&mut self, path: String) {
+        self.work_item_editor = Some(path);
+        self.preferences.ai_features = false;
+        self.preferences.part_tickets = false;
+        if self.preferences.right_rail_open == "tickets" {
+            self.preferences.right_rail_open.clear();
+        }
+        self.preferences.right_rail = false;
+    }
+
+    pub(crate) fn work_item_editor_scope(&self) -> Option<solidcraft_engine::io::vfs::PathScope> {
+        self.work_item_editor.as_deref().map(|path| {
+            solidcraft_engine::io::vfs::PathScope::new(std::path::Path::new(path).parent().map(std::path::Path::to_path_buf))
+        })
+    }
+
+    pub(crate) fn guard_work_item_save(&self, command: &str, params: &mut Value) -> Result<(), String> {
+        let Some(path) = self.work_item_editor.as_deref() else { return Ok(()) };
+        if command != "file.save" || self.session.path.as_deref() != Some(path)
+            || params.get("path").is_some_and(|value| value.as_str() != Some(path))
+            || !std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
+            || !(params.is_object() || params.is_null())
+        {
+            return Err("the third-result editor can only save its assigned scratch model".into());
+        }
+        params["cache"] = false.into();
+        params["preview"] = false.into();
+        Ok(())
+    }
+
     /// Run a command programmatically (JSON parameters, no dialogs).
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        let command = execution_guard::RunnerCommand::checked(id).map_err(|error| execution_guard::refusal_message(&error))?;
+        self.run_checked(command, params)
+    }
+
+    pub(crate) fn run_requested(&mut self, command: execution_guard::RequestedCommand<'_>, params: Value) -> Result<Value, String> {
+        let command = command.checked().map_err(|error| execution_guard::refusal_message(&error))?;
+        self.run_checked(command, params)
+    }
+
+    fn run_checked(&mut self, command: execution_guard::RunnerCommand<'_>, params: Value) -> Result<Value, String> {
         // One spelling for every caller (menus, control channel, tests): the comparisons below
         // and the engine execute the registered id, whatever case the caller used.
-        let id = solidcraft_engine::resolve_command_id(id).unwrap_or(id);
+        let id = solidcraft_engine::resolve_command_id(command.id()).unwrap_or(command.id());
+        if let Some(path) = self.work_item_editor.as_deref() {
+            let mut params = params;
+            if id.starts_with("file.") {
+                self.guard_work_item_save(id, &mut params)?;
+            }
+            if id == "doc.open" && params.get("path").and_then(Value::as_str) != Some(path) {
+                return Err("the third-result editor can only open its assigned scratch model".into());
+            }
+            let scope = self.work_item_editor_scope();
+            return solidcraft_engine::io::vfs::scoped(scope, || self.run_resolved(command, params));
+        }
+        self.run_resolved(command, params)
+    }
+
+    fn run_resolved(&mut self, command: execution_guard::RunnerCommand<'_>, params: Value) -> Result<Value, String> {
+        let id = solidcraft_engine::resolve_command_id(command.id()).unwrap_or(command.id());
         if solidcraft_engine::panels::commands::is_command(id) {
             return self.run_panel_command(id, &params).map_err(solidcraft_engine::panels::commands::error_text);
         }
-        if self.file_load.busy() || self.file_picker.is_some() || self.saving.is_some() {
+        let save = matches!(id, "file.save" | "file.save_as");
+        let navigation = matches!(id, "doc.open" | "doc.close");
+        if save {
+            if let Some(reason) = crate::tickets::work_items_save_block_reason(self, id, &params) {
+                return Err(crate::i18n::format(reason, &[]));
+            }
+        }
+        if self.file_load.busy() || self.file_picker.is_some() || self.saving.is_some()
+            || (!save && !navigation
+                && (crate::tickets::work_items_publication_busy(self) || crate::tickets::work_items_recovery_busy(self)))
+        {
             return Err("a file operation is in progress".into());
+        }
+        if !save && !navigation && crate::tickets::work_items_edit_blocked(self) {
+            return Err(crate::i18n::format("ui.work_items_owner_operation_edit", &[]));
         }
         // The editor's own marker moves come through here, so only Undo, Redo and Play close it.
         if matches!(id, "edit.undo" | "edit.redo" | "timeline.play") {
@@ -1851,6 +1983,10 @@ impl SolveApp {
     }
 
     fn start_with_variant_memory(&mut self, id: &str, remember_variant: bool, opener: Option<egui::Rect>, section_edit: bool) {
+        if let Err(error) = execution_guard::RunnerCommand::checked(id) {
+            self.set_status(execution_guard::refusal_message(&error), true);
+            return;
+        }
         // A tool can be started outside the frame's scope (a direct `start`, a shortcut in
         // `logic`): build its hint in the user's language, not the thread default.
         let _language = crate::i18n::scope(&self.preferences.language);
@@ -3179,12 +3315,16 @@ impl SolveApp {
         render_workspace::tick(self, ctx);
         file_load::tick(self, ctx);
         save_job::tick(self, false);
+        save_job::tick_record(self, false);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::tickets::poll_record_background(self, ctx);
+        documents::quit_step(self);
         edit_in_place::tick(self);
         let typing = ctx.egui_wants_keyboard_input();
         if ctx.input(|i| i.pointer.button_clicked(egui::PointerButton::Extra1) || (i.key_pressed(egui::Key::BrowserBack) && !typing)) {
             edit_in_place::back(self);
         }
-        if self.saving.is_some() || self.edit_in_place.refreshing() {
+        if self.saving.is_some() || self.save_record.busy() || self.edit_in_place.refreshing() {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
         open_meshing::tick(self, ctx);
@@ -3612,6 +3752,7 @@ impl SolveApp {
         stand_up::show(self, ui.ctx());
         prefs_notice::show(self, ui.ctx());
         new_project::show(self, ui.ctx());
+        new_project_baseline::show(self, ui.ctx());
         project_settings::show(self, ui.ctx());
         context_menu::show(self, ui.ctx());
         mouse_gesture::show(self, ui.ctx());
@@ -3656,28 +3797,31 @@ impl SolveApp {
             // directly, past `SolveApp::run`'s guard, so without the save here it changed the
             // design the save was taken up for (#6003).
             let waits =
-                self.file_load.busy() || self.file_picker.is_some() || self.saving.is_some() || self.control_job.is_some() || self.agent.busy();
+                self.file_load.busy() || self.file_picker.is_some() || self.saving.is_some()
+                || self.control_job.is_some() || self.agent.busy()
+                || crate::tickets::work_items_publication_busy(self)
+                || crate::tickets::work_items_recovery_busy(self)
+                || crate::tickets::work_items_edit_blocked(self);
             // A screenshot waiting for an opened design to be meshed holds what came after it.
             let shot_waits = open_meshing::active(self) && self.control_held.front().is_some_and(|r| r.method == "ui.screenshot");
             // Held requests go first, in order, once nothing makes them wait.
             let held = if waits || shot_waits { None } else { self.control_held.pop_front() };
             let Some(mut req) = held.or_else(|| rx.as_ref().and_then(|rx| rx.try_recv().ok())) else { break };
             if req.refuse_cancelled_chat() {
+                control::release_unstarted(self, &mut req);
+                continue;
+            }
+            if let Some(reply) = control::hold_record_write(self, &mut req) {
+                let _ = req.reply.send(reply);
                 continue;
             }
             if let Err(error) = execution_guard::admit(self, &mut req) {
                 let _ = req.reply.send(execution_guard::refusal_json(&error));
+                control::release_unstarted_with(self, &mut req, error.release_code());
                 continue;
             }
-            if shot_waits {
-                if self.control_held.len() < MAX_HELD {
-                    self.control_held.push_back(req);
-                } else {
-                    let _ = req.reply.send(json!({"ok": false, "error": "a file operation is in progress"}));
-                }
-                continue;
-            }
-            if (waits && control_job::changes_the_design(&req.method))
+            if shot_waits
+                || (waits && control_job::changes_the_design(&req.method))
                 || (self.file_picker_busy() && matches!(req.method.as_str(), "ui.file" | "ui.home"))
                 // A screenshot shows the whole design: it waits until an opened one is meshed.
                 || (open_meshing::active(self) && req.method == "ui.screenshot")
@@ -3685,6 +3829,7 @@ impl SolveApp {
                 if self.control_held.len() < MAX_HELD {
                     self.control_held.push_back(req);
                 } else {
+                    control::release_unstarted(self, &mut req);
                     let _ = req.reply.send(json!({"ok": false, "error": "a file operation is in progress"}));
                 }
                 continue;

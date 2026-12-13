@@ -866,11 +866,29 @@ pub fn load_goal(root: &Path, id: &str) -> Result<Goal, TicketError> {
 /// The design file at `path`, relative to the project folder `root` with `/` between names, when
 /// it is a file inside that folder.
 pub fn relative_design(root: &Path, path: &Path) -> Option<String> {
+    let root = crate::path::plain_path(root).ok()?;
+    let path = crate::path::plain_path(path).ok()?;
     if !path.is_file() {
         return None;
     }
-    let inside = path.strip_prefix(root).ok()?;
-    Some(inside.components().map(|name| name.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
+    #[cfg(windows)]
+    {
+        // Windows compares folder and file names case-insensitively, like `same_path` and
+        // `path_within`; the candidate keeps the spelling the person opened.
+        windows_relative_design(&root.to_string_lossy(), &path.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        let inside = path.strip_prefix(&root).ok()?;
+        Some(inside.components().map(|name| name.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
+    }
+}
+
+/// The Windows relative rule used by [`relative_design`], split out so it is testable on every
+/// platform.
+#[cfg(any(windows, test))]
+fn windows_relative_design(root: &str, path: &str) -> Option<String> {
+    crate::path::windows_relative_text(path, root)
 }
 
 /// How far `goal` is among `tickets`.
@@ -890,6 +908,7 @@ pub fn count_own(account: &str, roots: &[PathBuf]) -> usize {
     let mut count = 0;
     for root in roots {
         let real = fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+        let real = crate::path::plain_path_or_self(&real);
         if seen.contains(&real) {
             continue;
         }
@@ -1005,7 +1024,46 @@ impl Line {
 }
 
 /// Write the ticket, then its record line. The line names the revision the ticket now has.
+fn begin_legacy_write(root: &Path) -> Result<Option<crate::work_items::lock::Lock>, TicketError> {
+    use crate::work_items::{Git, lock::Lock, migrate};
+    let refused = |error: &dyn std::fmt::Display| TicketError::Refused(format!("could not check the legacy Tickets writer: {error}"));
+    // A non-Git project still uses the original store. A project with a Git marker
+    // must never fall back to legacy writes after an error opening that repository.
+    match fs::symlink_metadata(root.join(".git")) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(refused(&error)),
+    }
+    let git = Git::open(root).map_err(|error| refused(&error))?.exact_local_objects();
+    if vfs::current_scope().is_some() {
+        check_store_path(root, git.git_dir(), false)?;
+        // Before creating anything, check each existing ancestor and the first
+        // missing child. The scope API requires that a new path's parent exists.
+        let state = git.private_read_path("");
+        let dir = git.private_read_path("lock");
+        check_store_path(root, &state, false)?;
+        if state.is_dir() {
+            check_store_path(root, &dir, false)?;
+            if dir.is_dir() {
+                for name in ["writer.guard", "writer.lock"] {
+                    check_store_path(root, &dir.join(name), true)?;
+                }
+            }
+        }
+    }
+    let lock = Lock::acquire(&git).map_err(|error| refused(&error))?;
+    if migrate::legacy_cutover(&git).map_err(|error| refused(&error))? {
+        return Err(TicketError::Refused("legacy Tickets are read-only after Work Items migration; use the versioned task instead".into()));
+    }
+    Ok(Some(lock))
+}
+
 fn commit(root: &Path, ticket: &Ticket, from: Option<State>, line: Line) -> Result<(), TicketError> {
+    let _writer = begin_legacy_write(root)?;
+    commit_locked(root, ticket, from, line)
+}
+
+fn commit_locked(root: &Path, ticket: &Ticket, from: Option<State>, line: Line) -> Result<(), TicketError> {
     check_event_destination(root)?;
     write(root, &ticket.uid, ticket)?;
     let mut event = line.event(&ticket.updated, &ticket.id, &ticket.uid, ticket.revision);
@@ -1018,6 +1076,11 @@ fn commit(root: &Path, ticket: &Ticket, from: Option<State>, line: Line) -> Resu
 
 /// Write the goal, then its record line.
 fn commit_goal(root: &Path, goal: &Goal, from: Option<GoalState>, line: Line) -> Result<(), TicketError> {
+    let _writer = begin_legacy_write(root)?;
+    commit_goal_locked(root, goal, from, line)
+}
+
+fn commit_goal_locked(root: &Path, goal: &Goal, from: Option<GoalState>, line: Line) -> Result<(), TicketError> {
     check_event_destination(root)?;
     write(root, &goal.uid, goal)?;
     let mut event = line.event(&goal.updated, &goal.id, &goal.uid, goal.revision);
@@ -1151,6 +1214,12 @@ fn project_rule(root: &Path, path: &str, allow_apps: bool) -> Result<PathBuf, Ru
     let (Ok(real), Ok(base)) = (fs::canonicalize(&full), fs::canonicalize(root)) else {
         return Err(Rule::Unreadable);
     };
+    let (Ok(real), Ok(base)) = (
+        crate::path::plain_path(&real).map_err(|_| Rule::Unreadable),
+        crate::path::plain_path(&base).map_err(|_| Rule::Unreadable),
+    ) else {
+        return Err(Rule::Unreadable);
+    };
     if !real.starts_with(&base) || (!allow_apps && real.starts_with(base.join(super::FOLDER))) {
         return Err(Rule::Outside);
     }
@@ -1184,19 +1253,35 @@ fn file_name(name: &str) -> String {
     format!("{}{extension}", if stem.trim().is_empty() { "attachment" } else { stem.trim() })
 }
 
-/// Write `bytes` as a new file under the project's `attachments/`, named after `name`: `name`, or
-/// `stem-2.ext` and on while that is taken, so no file there is ever overwritten. Its path as a
-/// ticket keeps it.
-fn store_file(root: &Path, name: &str, bytes: &[u8]) -> Result<String, TicketError> {
-    store_in(root, ATTACHMENTS, name, bytes)
-}
-
-/// Write `bytes` as a new file under `<project>/<folder>` (`folder`: names joined by `/`), as
-/// [`store_file`] does under `attachments/`; its path in the project.
-fn store_in(root: &Path, folder: &str, name: &str, bytes: &[u8]) -> Result<String, TicketError> {
+/// Write bytes to a new project file, adding a numeric suffix if the name is already taken.
+fn store_in_locked(root: &Path, folder: &str, name: &str, bytes: &[u8]) -> Result<String, TicketError> {
     let name = file_name(name);
-    let dir = folder.split('/').fold(root.to_path_buf(), |dir, part| dir.join(part));
-    fs::create_dir_all(&dir).map_err(|error| io(&dir, &error))?;
+    let base = fs::canonicalize(root).map_err(|error| io(root, &error))?;
+    let base = crate::path::plain_path(&base)
+        .map_err(|error| TicketError::Refused(error.to_string()))?;
+    let mut dir = base.clone();
+    // Check each parent before creating the next directory. A symlink or junction
+    // may resolve outside the project even when the final file does not exist yet.
+    for part in folder.split('/') {
+        let child = dir.join(part);
+        check_store_path(root, &child, false)?;
+        match fs::symlink_metadata(&child) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&child).map_err(|error| io(&child, &error))?;
+            }
+            Err(error) => return Err(io(&child, &error)),
+        }
+        dir = fs::canonicalize(&child).map_err(|error| io(&child, &error))?;
+        dir = crate::path::plain_path(&dir)
+            .map_err(|error| TicketError::Refused(error.to_string()))?;
+        if !dir.starts_with(&base) || (folder == ATTACHMENTS && dir.starts_with(base.join(super::FOLDER))) {
+            return Err(TicketError::Refused(format!("{folder}/ resolves outside the project's allowed attachment folders")));
+        }
+        if !dir.is_dir() {
+            return Err(TicketError::Refused(format!("{folder}/ is not a directory")));
+        }
+    }
     let (stem, extension) = match name.rsplit_once('.') {
         Some((stem, extension)) if !stem.is_empty() => (stem.to_string(), format!(".{extension}")),
         _ => (name.clone(), String::new()),
@@ -1204,6 +1289,7 @@ fn store_in(root: &Path, folder: &str, name: &str, bytes: &[u8]) -> Result<Strin
     for n in 1..=1000 {
         let candidate = if n == 1 { name.clone() } else { format!("{stem}-{n}{extension}") };
         let path = dir.join(&candidate);
+        check_store_path(root, &path, false)?;
         if fs::symlink_metadata(&path).is_ok() {
             continue;
         }
@@ -1227,12 +1313,27 @@ pub const ROUNDS: &str = "rounds";
 /// is; any other is copied under the project's `attachments/` with a name of its own, never into
 /// `.intcad/`. The path a ticket keeps for it, to pass to [`create`] or [`edit`].
 pub fn take_in(root: &Path, source: &Path) -> Result<String, TicketError> {
+    take_in_with(root, source, |name, bytes| {
+        let _writer = begin_legacy_write(root)?;
+        store_in_locked(root, ATTACHMENTS, name, bytes)
+    })
+}
+
+fn take_in_with(
+    root: &Path,
+    source: &Path,
+    copy: impl FnOnce(&str, &[u8]) -> Result<String, TicketError>,
+) -> Result<String, TicketError> {
     let meta = fs::metadata(source).map_err(|error| io(source, &error))?;
     if !meta.is_file() {
         return Err(TicketError::Invalid(format!("{}: only a file can be attached", source.display())));
     }
     let base = fs::canonicalize(root).map_err(|error| io(root, &error))?;
+    let base = crate::path::plain_path(&base)
+        .map_err(|error| TicketError::Refused(error.to_string()))?;
     let real = fs::canonicalize(source).map_err(|error| io(source, &error))?;
+    let real = crate::path::plain_path(&real)
+        .map_err(|error| TicketError::Refused(error.to_string()))?;
     if let Ok(inside) = real.strip_prefix(&base) {
         let names: Vec<String> = inside.components().map(|name| name.as_os_str().to_string_lossy().into_owned()).collect();
         if !names.first().is_some_and(|name| apps_folder(name)) {
@@ -1244,7 +1345,7 @@ pub fn take_in(root: &Path, source: &Path) -> Result<String, TicketError> {
     }
     let bytes = fs::read(&real).map_err(|error| io(&real, &error))?;
     let name = real.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    store_file(root, &name, &bytes)
+    copy(&name, &bytes)
 }
 
 /// The tickets `id` waits for, checked: each exists, is not deleted, is not `id`, is named once,
@@ -1322,12 +1423,21 @@ fn next_number(root: &Path, filed: Option<u32>, prefix: &str) -> Result<u32, Tic
 /// What a person sees when making a ticket with nobody signed in.
 pub const SIGN_IN: &str = "sign in to make tickets: every ticket keeps who made it (tickets can be read without signing in)";
 
+/// Person-authored changes need an account. App-owned bookkeeping and the explicit
+/// CLI Assistant paths retain their own authority and rules.
+fn signed_in_person(by: &Who) -> Result<(), TicketError> {
+    if by.kind == Actor::Person && by.account.trim().is_empty() {
+        return Err(TicketError::Refused("sign in to make changes to tickets and goals".into()));
+    }
+    Ok(())
+}
+
 /// Refused unless `by` is a signed-in person or a signed-in person's Assistant.
 fn may_make(by: &Who) -> Result<(), TicketError> {
     if by.kind == Actor::App {
         return Err(TicketError::Refused("tickets and goals are made by a person or the Assistant".into()));
     }
-    if by.account.is_empty() {
+    if by.account.trim().is_empty() {
         return Err(TicketError::Refused(SIGN_IN.into()));
     }
     Ok(())
@@ -1368,6 +1478,8 @@ fn count_for_scoped_quota(account: &str, roots: &[PathBuf]) -> Result<usize, Tic
     for root in roots {
         let base = if root.as_os_str().is_empty() { Path::new(".") } else { root };
         let base = base.canonicalize().map_err(|error| io(base, &error))?;
+        let base = crate::path::plain_path(&base)
+            .map_err(|error| TicketError::Refused(error.to_string()))?;
         if seen.contains(&base) {
             continue;
         }
@@ -1483,11 +1595,22 @@ fn new_ticket(root: &Path, draft: Draft, by: &Who, limit: &Limit, state: State, 
 fn step(
     root: &Path,
     id: &str,
+    line: Line,
+    seen: Option<u64>,
+    change: impl FnOnce(&mut Ticket, &mut Line) -> Result<(), TicketError>,
+) -> Result<Ticket, TicketError> {
+    signed_in_person(&line.by)?;
+    let _writer = begin_legacy_write(root)?;
+    step_locked(root, load(root, id)?, line, seen, change)
+}
+
+fn step_locked(
+    root: &Path,
+    mut ticket: Ticket,
     mut line: Line,
     seen: Option<u64>,
     change: impl FnOnce(&mut Ticket, &mut Line) -> Result<(), TicketError>,
 ) -> Result<Ticket, TicketError> {
-    let mut ticket = load(root, id)?;
     if let Some(seen) = seen {
         unchanged(&ticket, seen)?;
     }
@@ -1499,7 +1622,7 @@ fn step(
     ticket.missing = missing(root, &ticket.attachments);
     ticket.revision = ticket.revision.saturating_add(1);
     ticket.updated = now();
-    commit(root, &ticket, Some(from), line)?;
+    commit_locked(root, &ticket, Some(from), line)?;
     Ok(ticket)
 }
 
@@ -1520,7 +1643,7 @@ fn not_app(by: &Who) -> Result<(), TicketError> {
     if by.kind == Actor::App {
         return Err(TicketError::Refused("a ticket is changed by a person or the Assistant".into()));
     }
-    Ok(())
+    signed_in_person(by)
 }
 
 /// Who may move a ticket from one state to another. This is the one place the rule lives: every
@@ -1622,7 +1745,7 @@ fn person_only(by: &Who, what: &str) -> Result<(), TicketError> {
     if by.kind != Actor::Person {
         return Err(TicketError::Refused(format!("only a person {what}; the Assistant voids a ticket instead, with the reason")));
     }
-    Ok(())
+    signed_in_person(by)
 }
 
 /// The sub-tickets of `id` that are not deleted: they go to 已删除 with it.
@@ -1693,6 +1816,7 @@ pub fn purge(root: &Path, id: &str, seen: u64, by: &Who) -> Result<Vec<String>, 
             Ok(())
         })?;
     }
+    let _writer = begin_legacy_write(root)?;
     for gone in &gone {
         let path = folder(root).join(format!("{}.json", gone.uid));
         if !uid_ok(&gone.uid) {
@@ -2114,6 +2238,8 @@ fn comment_files(root: &Path, paths: &[String]) -> Result<Vec<String>, TicketErr
 /// a person's save made on that revision is still taken. `view`: the agent asks the app to add a
 /// picture of the 3D view to it ([`comment_view`]).
 pub fn comment(root: &Path, id: &str, by: &Who, text: &str, files: &[String], view: bool) -> Result<Event, TicketError> {
+    signed_in_person(by)?;
+    let _writer = begin_legacy_write(root)?;
     if by.kind == Actor::App {
         return Err(TicketError::Refused("a comment is written by a person or the Assistant".into()));
     }
@@ -2144,11 +2270,16 @@ pub fn comment(root: &Path, id: &str, by: &Who, text: &str, files: &[String], vi
 /// Save a picture of the 3D view (`png`, as the host rendered it) under `attachments/` as
 /// `<id>-view.png` (or the next free name), for a comment being written; its path in the project.
 pub fn store_view(root: &Path, id: &str, png: &[u8]) -> Result<String, TicketError> {
+    let _writer = begin_legacy_write(root)?;
+    store_view_locked(root, id, png)
+}
+
+fn store_view_locked(root: &Path, id: &str, png: &[u8]) -> Result<String, TicketError> {
     if png.len() as u64 > MAX_ATTACHMENT_BYTES || png.is_empty() {
         return Err(TicketError::Invalid("the picture is empty or too large".into()));
     }
     let ticket = load(root, id)?;
-    store_file(root, &format!("{}-view.png", ticket.id), png)
+    store_in_locked(root, ATTACHMENTS, &format!("{}-view.png", ticket.id), png)
 }
 
 /// The lines whose picture of the 3D view the agent asked for and the app has not added yet, as
@@ -2171,11 +2302,15 @@ pub fn views_wanted(root: &Path, ticket: Option<&str>) -> Result<Vec<(String, St
 /// `attachments/`, recorded as a `comment_view` line that names that line, which a reader shows
 /// with it. Like a comment, it leaves the ticket's revision as it is.
 pub fn comment_view(root: &Path, id: &str, at: &str, png: &[u8]) -> Result<Event, TicketError> {
+    let _writer = begin_legacy_write(root)?;
     let ticket = load(root, id)?;
     if !views_wanted(root, Some(id))?.iter().any(|(_, wanted)| wanted == at) {
         return Err(TicketError::Refused(format!("no line of {id} at {at} waits for a picture")));
     }
-    let path = store_view(root, id, png)?;
+    check_event_destination(root)?;
+    let path = store_view_locked(root, id, png)?;
+    #[cfg(test)]
+    compound_write_tests::probe(root);
     let mut line = Line::new(&Who::app(), "comment_view").note(Some(at.to_string()));
     line.attachments = vec![path];
     let event = line.event(&now(), &ticket.id, &ticket.uid, ticket.revision);
@@ -2236,6 +2371,7 @@ pub fn attach_view(root: &Path, id: &str, png: &[u8]) -> Result<Ticket, TicketEr
     if png.len() as u64 > MAX_ATTACHMENT_BYTES || png.is_empty() {
         return Err(TicketError::Invalid("the picture is empty or too large".into()));
     }
+    let _writer = begin_legacy_write(root)?;
     let ticket = load(root, id)?;
     if ticket.deleted {
         return Err(TicketError::Refused(format!("{id} is deleted: restore it first")));
@@ -2243,12 +2379,50 @@ pub fn attach_view(root: &Path, id: &str, png: &[u8]) -> Result<Ticket, TicketEr
     if ticket.attachments.len() >= MAX_ATTACHMENTS {
         return Err(TicketError::Refused(format!("{id} carries {MAX_ATTACHMENTS} attachments already")));
     }
-    let path = store_file(root, &format!("{id}-view.png"), png)?;
-    step(root, id, Line::new(&Who::app(), "view_attached").note(Some(path.clone())), None, |ticket, _| {
+    check_event_destination(root)?;
+    let path = store_in_locked(root, ATTACHMENTS, &format!("{id}-view.png"), png)?;
+    #[cfg(test)]
+    compound_write_tests::probe(root);
+    step_locked(root, ticket, Line::new(&Who::app(), "view_attached").note(Some(path.clone())), None, |ticket, _| {
         if !ticket.attachments.contains(&path) {
             ticket.attachments.push(path);
         }
         ticket.wants_view = false;
+        Ok(())
+    })
+}
+
+/// Attach a picked file to an existing ticket as one legacy write, including any copy.
+pub fn attach_file(root: &Path, id: &str, source: &Path, by: &Who) -> Result<Ticket, TicketError> {
+    if by.kind != Actor::Person {
+        return Err(TicketError::Refused("only a person changes a ticket's attachments".into()));
+    }
+    signed_in_person(by)?;
+    let _writer = begin_legacy_write(root)?;
+    let ticket = load(root, id)?;
+    if ticket.deleted {
+        return Err(TicketError::Refused(format!("{id} is deleted: restore it first")));
+    }
+    let check_capacity = || {
+        if ticket.attachments.len() >= MAX_ATTACHMENTS {
+            return Err(TicketError::Refused(format!("{id} carries {MAX_ATTACHMENTS} attachments already")));
+        }
+        check_event_destination(root)
+    };
+    let path = take_in_with(root, source, |name, bytes| {
+        check_capacity()?;
+        let path = store_in_locked(root, ATTACHMENTS, name, bytes)?;
+        #[cfg(test)]
+        compound_write_tests::probe(root);
+        Ok(path)
+    })?;
+    let path = project_file(root, &path, "attachment")?;
+    if ticket.attachments.contains(&path) {
+        return Ok(ticket);
+    }
+    check_capacity()?;
+    step_locked(root, ticket, Line::new(by, "edited"), None, |ticket, _| {
+        ticket.attachments.push(path);
         Ok(())
     })
 }
@@ -2302,14 +2476,19 @@ pub fn create_goal(root: &Path, goal: NewGoal, by: &Who) -> Result<Goal, TicketE
 
 /// Load a goal, change it, write it and record the step, as [`step`] does for a ticket.
 fn goal_step(root: &Path, id: &str, line: Line, change: impl FnOnce(&mut Goal) -> Result<(), TicketError>) -> Result<Goal, TicketError> {
+    signed_in_person(&line.by)?;
     not_app(&line.by)?;
-    let mut goal = load_goal(root, id)?;
+    let _writer = begin_legacy_write(root)?;
+    goal_step_locked(root, load_goal(root, id)?, line, change)
+}
+
+fn goal_step_locked(root: &Path, mut goal: Goal, line: Line, change: impl FnOnce(&mut Goal) -> Result<(), TicketError>) -> Result<Goal, TicketError> {
     let from = goal.state;
     change(&mut goal)?;
     goal.missing = missing(root, &goal.attachments);
     goal.revision = goal.revision.saturating_add(1);
     goal.updated = now();
-    commit_goal(root, &goal, Some(from), line)?;
+    commit_goal_locked(root, &goal, Some(from), line)?;
     Ok(goal)
 }
 
@@ -2321,6 +2500,7 @@ fn goal_refused(goal: &Goal, what: &str) -> TicketError {
 /// Assistant. A closed goal opens again only by a new round ([`new_round`]); a goal closes only by
 /// [`close_goal`]; a move out of void restores it.
 pub fn goal_state(root: &Path, id: &str, to: GoalState, text: Option<&str>, by: &Who) -> Result<Goal, TicketError> {
+    signed_in_person(by)?;
     let text = match to {
         GoalState::Closed => {
             return Err(TicketError::Invalid(format!("{id} closes with action close and a measured value for each of its checks")));
@@ -2370,6 +2550,7 @@ pub fn restore_goal(root: &Path, id: &str, by: &Who) -> Result<Goal, TicketError
 /// Change a goal's title, request, checks or linked files, by a person or the Assistant; the
 /// Assistant gives `why` (required). A save that changes nothing writes nothing.
 pub fn edit_goal(root: &Path, id: &str, edit: GoalEdit, why: Option<&str>, by: &Who) -> Result<Goal, TicketError> {
+    signed_in_person(by)?;
     let why = match by.kind {
         Actor::Agent => Some(said(why, "text", SAY_EDITED)?),
         _ => note(why.map(str::to_string))?,
@@ -2411,6 +2592,7 @@ pub fn edit_goal(root: &Path, id: &str, edit: GoalEdit, why: Option<&str>, by: &
 /// `.intcad/rounds/` ([`rounds_folder`]).
 pub fn close_goal(root: &Path, id: &str, close: Close, by: &Who) -> Result<Goal, TicketError> {
     not_app(by)?;
+    let _writer = begin_legacy_write(root)?;
     let goal = load_goal(root, id)?;
     if !matches!(goal.state, GoalState::Open | GoalState::Blocked) {
         return Err(goal_refused(&goal, "only an open or blocked goal closes"));
@@ -2459,6 +2641,7 @@ pub fn close_goal(root: &Path, id: &str, close: Close, by: &Who) -> Result<Goal,
     let picture = close.picture.as_deref().map(|picture| project_file(root, picture, "picture")).transpose()?;
     let text = note(close.text)?;
     let number = goal.rounds.last().map(|round| round.number).unwrap_or(1);
+    check_event_destination(root)?;
     let design = match close.design.as_deref() {
         Some(design) => {
             let design = project_file(root, design, "design")?;
@@ -2475,12 +2658,16 @@ pub fn close_goal(root: &Path, id: &str, close: Close, by: &Who) -> Result<Goal,
                 None => fs::read(&source).map_err(|error| io(&source, &error))?,
             };
             let name = design.rsplit('/').next().unwrap_or("design");
-            Some(store_in(root, &rounds_folder(), &format!("{id}-round-{number}-{name}"), &bytes)?)
+            Some(store_in_locked(root, &rounds_folder(), &format!("{id}-round-{number}-{name}"), &bytes)?)
         }
         None => None,
     };
+    #[cfg(test)]
+    if design.is_some() {
+        compound_write_tests::probe(root);
+    }
     let at = now();
-    goal_step(root, id, Line::new(by, "closed").note(text), move |goal| {
+    goal_step_locked(root, goal, Line::new(by, "closed").note(text), move |goal| {
         if goal.rounds.is_empty() {
             goal.rounds.push(Round { number, request: None, opened: at.clone(), closed: None, results: Vec::new(), picture: None, design: None });
         }
@@ -2536,11 +2723,15 @@ pub fn attach_round_picture(root: &Path, id: &str, png: &[u8]) -> Result<Goal, T
     if png.len() as u64 > MAX_ATTACHMENT_BYTES || png.is_empty() {
         return Err(TicketError::Invalid("the picture is empty or too large".into()));
     }
+    let _writer = begin_legacy_write(root)?;
     let goal = load_goal(root, id)?;
     let Some(round) = goal.rounds.last().filter(|round| round.closed.is_some() && round.picture.is_none()) else {
         return Err(goal_refused(&goal, "no closed round waits for a picture"));
     };
-    let path = store_in(root, &rounds_folder(), &format!("{id}-round-{}.png", round.number), png)?;
+    check_event_destination(root)?;
+    let path = store_in_locked(root, &rounds_folder(), &format!("{id}-round-{}.png", round.number), png)?;
+    #[cfg(test)]
+    compound_write_tests::probe(root);
     let mut goal = goal;
     if let Some(round) = goal.rounds.last_mut() {
         round.picture = Some(path.clone());
@@ -2548,6 +2739,95 @@ pub fn attach_round_picture(root: &Path, id: &str, png: &[u8]) -> Result<Goal, T
     goal.revision = goal.revision.saturating_add(1);
     goal.updated = now();
     let from = goal.state;
-    commit_goal(root, &goal, Some(from), Line::new(&Who::app(), "round_picture").note(Some(path)))?;
+    commit_goal_locked(root, &goal, Some(from), Line::new(&Who::app(), "round_picture").note(Some(path)))?;
     Ok(goal)
+}
+
+#[cfg(test)]
+mod compound_write_tests {
+    use super::*;
+    use crate::work_items::{Git, lock::{Lock, LockError}, test_support::scratch_repo};
+
+    thread_local! { static PROBE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+    #[test]
+    fn relative_design_uses_the_shared_case_insensitive_windows_rule() {
+        assert_eq!(windows_relative_design(r"C:\Repo", r"c:\repo\Part.sc").as_deref(), Some("Part.sc"));
+        assert_eq!(windows_relative_design(r"\\?\C:\Repo", r"C:\Repo\Nested\Part.sc").as_deref(), Some("Nested/Part.sc"));
+        assert_eq!(windows_relative_design(r"\\server\share", r"\\SERVER\Share\Part.sc").as_deref(), Some("Part.sc"));
+        assert_eq!(windows_relative_design(r"C:\Repo", r"C:\Repository\Part.sc"), None);
+    }
+
+    pub(super) fn probe(root: &Path) {
+        PROBE.with(|remaining| {
+            if remaining.get() > 0 {
+                assert!(matches!(Lock::acquire(&Git::open(root).unwrap()), Err(LockError::Busy { .. })),
+                    "a second writer must not enter between the attachment and the record");
+                remaining.set(remaining.get() - 1);
+            }
+        });
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn picked_file_refuses_an_external_attachment_directory_before_copying() {
+        let root = scratch_repo();
+        let external = scratch_repo();
+        let outside = external.join("outside");
+        fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join(ATTACHMENTS)).unwrap();
+        let source = external.join("picked.txt");
+        fs::write(&source, b"picked file").unwrap();
+        let person = Person { account: "fixture".into(), name: "Pat".into() };
+        let human = Who::of(Actor::Person, Some(&person));
+        let ticket = create(&root, Draft { title: "Bracket".into(), ..Default::default() },
+            &human, &Limit::default()).unwrap();
+        let history = fs::read(folder(&root).join(EVENTS)).unwrap();
+        let error = attach_file(&root, &ticket.id, &source, &human).unwrap_err();
+        assert!(error.to_string().contains("outside the project"), "{error}");
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+        assert_eq!(load(&root, &ticket.id).unwrap().revision, ticket.revision);
+        assert_eq!(fs::read(folder(&root).join(EVENTS)).unwrap(), history);
+    }
+
+    #[test]
+    fn compound_legacy_writes_hold_one_guard_across_attachment_and_record() {
+        let root = scratch_repo();
+        let person = Person { account: "fixture".into(), name: "Pat".into() };
+        let human = Who::of(Actor::Person, Some(&person));
+        let agent = Who::of(Actor::Agent, Some(&person));
+        let ticket = draft(&root, Draft { title: "Bracket".into(), view: true, ..Default::default() },
+            &agent, &Limit::default()).unwrap();
+        assert!(ticket.wants_view);
+        let request = comment(&root, &ticket.id, &agent, "Show the part", &[], true).unwrap();
+        let goal = create_goal(&root, NewGoal { title: "Release".into(), request: "Review the part".into(),
+            ..Default::default() }, &human).unwrap();
+        fs::write(root.join("model.sc"), b"fixture design").unwrap();
+        let external = scratch_repo();
+        let picked = external.join("picked.txt");
+        fs::write(&picked, b"picked file").unwrap();
+        PROBE.with(|remaining| remaining.set(5));
+        let picture = comment_view(&root, &ticket.id, &request.at, b"comment picture").unwrap();
+        let closed = close_goal(&root, &goal.id, Close { design: Some("model.sc".into()), ..Default::default() }, &human).unwrap();
+        let pictured = attach_round_picture(&root, &goal.id, b"round picture").unwrap();
+        let drafted = attach_view(&root, &ticket.id, b"draft picture").unwrap();
+        assert!(!drafted.wants_view);
+        assert!(!load(&root, &ticket.id).unwrap().wants_view);
+        let attached = attach_file(&root, &ticket.id, &picked, &human).unwrap();
+        PROBE.with(|remaining| assert_eq!(remaining.get(), 0));
+        assert_eq!(load(&root, &ticket.id).unwrap().attachments, attached.attachments);
+        let history = events(&root, Some(&ticket.id)).unwrap();
+        assert_eq!(history.last().unwrap().action, "edited");
+        assert_eq!(history.last().unwrap().revision, attached.revision);
+        assert!(history.iter().any(|event| event.action == "view_attached"));
+        for (path, bytes) in [
+            (&picture.attachments[0], b"comment picture".as_slice()),
+            (closed.rounds[0].design.as_ref().unwrap(), b"fixture design".as_slice()),
+            (pictured.rounds[0].picture.as_ref().unwrap(), b"round picture".as_slice()),
+            (&drafted.attachments[0], b"draft picture".as_slice()),
+            (&attached.attachments[1], b"picked file".as_slice()),
+        ] {
+            assert_eq!(fs::read(root.join(path)).unwrap(), bytes);
+        }
+    }
 }

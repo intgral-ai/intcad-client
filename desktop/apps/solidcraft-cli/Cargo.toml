@@ -26,6 +26,7 @@ profile = ["solidcraft-engine/profile"]
 intcad-agent-setup = { workspace = true }
 intcad-client-dfm = { workspace = true } # private queue identity and overlap check only
 intcad-entitlement = { workspace = true }
+intcad-project = { workspace = true }
 intcad-render-provider = { workspace = true, optional = true }
 solidcore-record = { workspace = true }
 solidcraft-engine = { workspace = true }

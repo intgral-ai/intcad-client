@@ -508,6 +508,9 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
             }
         });
     });
+    if let Some(response) = &response {
+        crate::ui_kit::note_surface(ctx, response.response.rect, false);
+    }
     app.viewport.palette_rect = response.map(|r| r.response.rect.expand(frame.stroke.width));
     if let Some(rect) = app.viewport.palette_rect {
         crate::scenario::publish_rect("sketch_palette:outer", rect);

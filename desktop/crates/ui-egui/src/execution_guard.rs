@@ -5,10 +5,15 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+use intcad_entitlement::RefusalCode;
 use serde_json::{Value, json};
 use solidcraft_engine::DocumentStamp;
 
 use crate::{ControlRequest, SolveApp, control};
+
+/// What the assistant relays when it may not change a ticket, goal or Work Item.
+pub(crate) const SIGN_IN_TO_CHANGE: &str =
+    "sign in to change tickets: the Assistant changes tickets, goals and Work Items only while someone is signed in to Intcad; reading them needs no sign-in";
 
 pub(crate) enum GuardRefusal {
     InvalidRequest {
@@ -28,9 +33,24 @@ pub(crate) enum GuardRefusal {
     Forbidden {
         command: String,
     },
+    /// A ticket, goal or Work Items write asked for by the assistant while nobody is signed in.
+    SignInRequired {
+        command: String,
+    },
     Cancelled {
         operation: String,
     },
+}
+
+impl GuardRefusal {
+    /// The billing reason for releasing an admission this refusal stopped before dispatch: the
+    /// account refusal it reports, or an unstarted local refusal for everything else.
+    pub(crate) fn release_code(&self) -> RefusalCode {
+        match self {
+            Self::SignInRequired { .. } => RefusalCode::AuthRequired,
+            _ => RefusalCode::UnsafeToStart,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -87,6 +107,7 @@ pub(crate) fn refusal_json(error: &GuardRefusal) -> Value {
             ("UNSUPPORTED_CAPABILITY", "This execution path does not support guarded requests.", json!({"capability":capability}))
         }
         GuardRefusal::Forbidden { command } => ("FORBIDDEN", "This setting can only be changed in the app.", json!({"command":command})),
+        GuardRefusal::SignInRequired { command } => (RefusalCode::AuthRequired.as_str(), SIGN_IN_TO_CHANGE, json!({"command":command})),
         GuardRefusal::Cancelled { operation } => {
             ("CANCELLED", "not run: the agent chat turn ended or its document tab was left", json!({"operation":operation}))
         }
@@ -161,6 +182,110 @@ fn assistant_ui_only(method: &str, envelope: &Value) -> Option<&'static str> {
         "engine.batch" => scan_batch(envelope, 0),
         _ => None,
     }
+}
+
+/// A command that writes the project's tickets, goals or Work Items: every Client `ticket.*`,
+/// `goal.*` and `work_item.*` command but the project's explicit read list
+/// ([`intcad_project::command::RECORD_COMMANDS`]), in any spelling dispatch resolves. Unknown ids
+/// in those areas are writes.
+fn record_write(raw: &str) -> Option<String> {
+    intcad_project::command::record_write(raw)
+        .or_else(|| solidcraft_engine::resolve_command_id(raw).and_then(intcad_project::command::record_write))
+}
+
+/// A name from a request. No wire argument or caller can turn it into a trusted exception.
+pub(crate) struct RequestedCommand<'a>(pub(crate) &'a str);
+
+/// The desktop runner's checked command, whether its caller is a request or in-process code.
+/// No caller can construct one without the record hold; a future project executor must require
+/// reviewed window authority itself before it can accept a record write.
+pub(crate) struct RunnerCommand<'a> {
+    raw: &'a str,
+}
+
+impl<'a> RunnerCommand<'a> {
+    pub(crate) fn checked(raw: &'a str) -> Result<Self, GuardRefusal> {
+        match record_write(raw) {
+            Some(capability) => Err(GuardRefusal::Unsupported { capability }),
+            None => Ok(Self { raw }),
+        }
+    }
+
+    pub(crate) fn id(&self) -> &'a str {
+        self.raw
+    }
+}
+
+impl<'a> RequestedCommand<'a> {
+    pub(crate) fn checked(self) -> Result<RunnerCommand<'a>, GuardRefusal> {
+        RunnerCommand::checked(self.0)
+    }
+
+    pub(crate) fn execute(self, session: &mut solidcraft_engine::Session, params: &Value) -> Result<Value, String> {
+        let command = self.checked().map_err(|error| refusal_message(&error))?;
+        session.execute(command.id(), params).map_err(|error| error.to_string())
+    }
+}
+
+pub(crate) fn refusal_message(error: &GuardRefusal) -> String {
+    refusal_json(error)["error"].as_str().unwrap_or("This command was refused.").to_string()
+}
+
+pub(crate) fn check_runner_script(script: &Value) -> Result<(), GuardRefusal> {
+    match first_record_write("engine.script", script, 0) {
+        Some(capability) => Err(GuardRefusal::Unsupported { capability }),
+        None => Ok(()),
+    }
+}
+
+/// Deeper than this, a request's wrappers are not followed and the request counts as a write.
+const MAX_RECORD_DEPTH: usize = 32;
+
+/// The first ticket, goal or Work Items write in a request: the command itself, the steps of
+/// `engine.batch` and `engine.script`, and execute and batch wrappers nested in any spelling, as
+/// dispatch reads their command ids. Past [`MAX_RECORD_DEPTH`]: `command nesting`, so a deeper
+/// request cannot hide one.
+fn first_record_write(method: &str, envelope: &Value, depth: usize) -> Option<String> {
+    if depth > MAX_RECORD_DEPTH {
+        return Some("command nesting".into());
+    }
+    if let Some(id) = record_write(method) {
+        return Some(id);
+    }
+    match method.trim().to_ascii_lowercase().as_str() {
+        "ui.start" => envelope.get("command").and_then(Value::as_str).and_then(record_write),
+        "engine.execute" | "command" | "execute" => {
+            let id = control::execute_command(envelope)?;
+            first_record_write(id, envelope.get("params").unwrap_or(&Value::Null), depth + 1)
+        }
+        "engine.batch" | "batch" | "engine.script" | "script" => {
+            let steps = envelope.as_array().or_else(|| envelope.get("commands")?.as_array())?;
+            steps.iter().find_map(|step| first_record_write(control::batch_step_command(step)?, step.get("params").unwrap_or(&Value::Null), depth + 1))
+        }
+        _ => None,
+    }
+}
+
+/// The assistant writes tickets, goals and Work Items only while someone is signed in to Intcad,
+/// by the Work Items panel's account rule ([`crate::save_job::signed_in_writer`]). Reads and
+/// requests without a chat turn (a person's own panel actions, the control channel) pass.
+fn check_assistant_record_write(app: &mut SolveApp, req: &ControlRequest) -> Result<(), GuardRefusal> {
+    if req.chat_turn.is_none() {
+        return Ok(());
+    }
+    match first_record_write(&req.method, &req.params, 0) {
+        Some(command) if !crate::save_job::signed_in_writer(app) => Err(GuardRefusal::SignInRequired { command }),
+        _ => Ok(()),
+    }
+}
+
+/// Hold every record write at the desktop command door, regardless of its origin.
+/// A future project executor must independently require reviewed window-bound authority;
+/// it must not rely on its callers to enforce this hold.
+pub(crate) fn record_dispatch_refusal(app: &mut SolveApp, req: &ControlRequest) -> Option<GuardRefusal> {
+    let capability = first_record_write(&req.method, &req.params, 0)?;
+    // Preserve the Assistant's sign-in refusal and the existing guarded-request checks.
+    Some(check_application(app, req).err().unwrap_or(GuardRefusal::Unsupported { capability }))
 }
 
 fn check_step(step: &Value, raw: Option<&str>) -> Result<(), GuardRefusal> {
@@ -306,6 +431,8 @@ pub(crate) fn check_application(app: &mut SolveApp, req: &ControlRequest) -> Res
     {
         return Err(GuardRefusal::Forbidden { command: command.into() });
     }
+    // Before the unguarded return below, so a request without `expectedDocument` is held too.
+    check_assistant_record_write(app, req)?;
     let expected = match &req.guarded {
         Some(admission) => admission.expected.clone(),
         None => match parse_expected_document(&req.params)? {

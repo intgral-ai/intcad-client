@@ -1,0 +1,1076 @@
+//! Project initialization, item creation, discovery and reading.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+
+use super::action::{self, ActionError};
+use super::format::{self, Event, FormatError, Item, KINDS, Link};
+use super::git::{self, Git, GitError, Version};
+use super::lock;
+
+/// Why the store refused an operation.
+#[derive(Debug)]
+pub enum StoreError {
+    /// The folder is not a project or has an ambiguous repository root.
+    NotAProject(String),
+    /// Git could not be used, or a Git command failed.
+    Git(GitError),
+    /// A definition or event is malformed.
+    Format(FormatError),
+    /// More than one tip has the same id, and none was chosen.
+    Ambiguous { id: String, tips: Vec<String> },
+    /// The named item or branch does not exist.
+    Missing(String),
+    /// The caller's expected revision no longer matches the branch.
+    Conflict {
+        ref_name: String,
+        expected: String,
+        found: String,
+    },
+    /// An action could not be recorded.
+    Action(ActionError),
+    /// Another writer holds the project lock.
+    Lock(lock::LockError),
+    /// A file could not be read or written.
+    Io(String),
+    /// The `git` executable could not be started at all (usually it is not installed).
+    GitMissing(String),
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotAProject(message) => write!(f, "{message}"),
+            Self::Git(error) => write!(f, "{error}"),
+            Self::Format(error) => write!(f, "{error}"),
+            Self::Ambiguous { id, tips } => write!(
+                f,
+                "`{id}` has different tips ({}); inspect the refs and choose one explicitly",
+                tips.join(", ")
+            ),
+            Self::Missing(id) => write!(f, "`{id}` does not exist as a Work Item definition"),
+            Self::Conflict {
+                ref_name,
+                expected,
+                found,
+            } => write!(
+                f,
+                "`{ref_name}` moved from {expected} to {found}; reload the item before recording"
+            ),
+            Self::Action(error) => write!(f, "{error}"),
+            Self::Lock(error) => write!(f, "{error}"),
+            Self::Io(message) => write!(f, "{message}"),
+            Self::GitMissing(message) => write!(f, "{message}; install Git to use versioned Work Items"),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+impl StoreError {
+    /// Whether the refusal comes from Git having no author identity.
+    pub fn is_identity(&self) -> bool {
+        match self {
+            Self::Git(error) => error.is_identity(),
+            Self::Action(error) => error.is_identity(),
+            _ => false,
+        }
+    }
+}
+
+impl From<GitError> for StoreError {
+    fn from(error: GitError) -> Self {
+        Self::Git(error)
+    }
+}
+
+fn init_git_version() -> Result<Version, StoreError> {
+    match git::version().and_then(git::require_version) {
+        Err(GitError::Unavailable(message)) => Err(StoreError::GitMissing(message)),
+        result => result.map_err(StoreError::from),
+    }
+}
+impl From<FormatError> for StoreError {
+    fn from(error: FormatError) -> Self {
+        Self::Format(error)
+    }
+}
+impl From<ActionError> for StoreError {
+    fn from(error: ActionError) -> Self {
+        Self::Action(error)
+    }
+}
+impl From<lock::LockError> for StoreError {
+    fn from(error: lock::LockError) -> Self {
+        Self::Lock(error)
+    }
+}
+
+/// What a caller may create. Unknown extension members are preserved.
+#[derive(Clone, Debug, Default)]
+pub struct CreateDraft {
+    pub kind: String,
+    pub title: String,
+    pub key: Option<String>,
+    pub description: String,
+    pub links: Vec<Link>,
+    pub extra: Map<String, Value>,
+}
+
+/// An item definition now committed on its task branch.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Created {
+    pub item: Item,
+    pub branch: String,
+    pub commit: String,
+    pub tree: String,
+}
+
+/// Where one definition was found.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Found {
+    pub ref_name: String,
+    pub tip: String,
+    pub source: Source,
+    pub item: Option<Item>,
+    pub error: Option<String>,
+    /// The typed situation that belongs with `error`; `Changed` when there is none.
+    pub error_situation: super::Situation,
+}
+
+/// A local or fetched ref.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Source {
+    Local,
+    Remote(String),
+}
+
+/// One item id and every tip that claims it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Discovery {
+    pub id: String,
+    pub found: Vec<Found>,
+}
+
+impl Discovery {
+    /// The tips, deduplicated by object id.
+    pub fn tips(&self) -> Vec<String> {
+        let mut seen = BTreeSet::new();
+        let mut tips = Vec::new();
+        for found in &self.found {
+            if seen.insert(found.tip.clone()) {
+                tips.push(found.tip.clone());
+            }
+        }
+        tips
+    }
+    /// Whether two locations hold different definitions for this id.
+    pub fn divergent(&self) -> bool {
+        self.tips().len() > 1
+    }
+    /// The errors reported at any tip.
+    pub fn errors(&self) -> Vec<String> {
+        self.found
+            .iter()
+            .filter_map(|found| found.error.clone())
+            .collect()
+    }
+}
+
+/// The proposed initialization, shown before anything is written.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct InitPlan {
+    pub root: PathBuf,
+    pub create_repository: bool,
+    /// Whether confirmation writes a baseline commit. This is a root commit in an unborn
+    /// repository, and a "project files" commit on top of HEAD when an existing repository
+    /// already has history but not this project's files.
+    pub create_baseline: bool,
+    pub tracked_files: usize,
+    /// Changes already in the work tree that must be inspected or committed first.
+    pub pending: Vec<String>,
+    pub exclusions: Vec<String>,
+    /// The exact baseline files, with their byte digests and Git modes. In an unborn
+    /// repository this is the whole root commit; with existing history it is only the project
+    /// files that are untracked or differ from HEAD.
+    pub baseline_files: BTreeMap<String, BaselineFile>,
+    pub target_ref: Option<String>,
+    additional_paths: Vec<String>,
+    observed_head: Option<String>,
+}
+
+impl InitPlan {
+    /// Whether the baseline commit goes on top of an existing HEAD instead of being rootless.
+    pub fn project_files_commit(&self) -> bool {
+        self.create_baseline && self.observed_head.is_some()
+    }
+
+    /// The commit the preview read HEAD at, for the folded Technical details. `None` in an
+    /// unborn repository.
+    pub fn observed_head(&self) -> Option<&str> {
+        self.observed_head.as_deref()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct BaselineFile {
+    pub sha256: String,
+    pub mode: String,
+    /// For a tracked file that differs from HEAD, the digest of the bytes HEAD holds. `None` for
+    /// a new file or an unborn baseline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_sha256: Option<String>,
+}
+
+impl InitPlan {
+    /// A confirmation for this project, file set and revision, not a write permission.
+    pub fn confirmation(&self) -> Result<String, StoreError> {
+        let bytes = serde_json::to_vec(self).map_err(|error| StoreError::Io(error.to_string()))?;
+        Ok(init_digest(&bytes))
+    }
+}
+
+/// A commit's relation to a Work Items ref.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Commit {
+    pub ref_name: String,
+    pub commit: String,
+    pub tree: String,
+    pub recorded: bool,
+}
+
+/// A Work Items store over one repository. Cheap to reopen; no index is cached.
+#[derive(Debug)]
+pub struct WorkItems {
+    git: Git,
+}
+
+impl WorkItems {
+    /// Open a project that has `.intcad/` and whose root is the repository root.
+    pub fn open(root: &Path) -> Result<Self, StoreError> {
+        let project = crate::project::Project::open(root)
+            .map_err(|error| StoreError::NotAProject(error.to_string()))?;
+        let root = project.root();
+        let git = Git::open(root)?;
+        Ok(Self { git })
+    }
+
+    /// Open a project and give every later read one bounded Git handle. Background readers use
+    /// this so a hung command ends with a typed error instead of holding the owner slot forever.
+    pub fn open_bounded(root: &Path, until: std::time::Instant, commands: usize) -> Result<Self, StoreError> {
+        let project = crate::project::Project::open(root)
+            .map_err(|error| StoreError::NotAProject(error.to_string()))?;
+        let git = Git::open_bounded(project.root(), until, commands)?;
+        Ok(Self { git })
+    }
+
+    /// The repository this store reads.
+    pub fn git(&self) -> &Git {
+        &self.git
+    }
+
+    pub(super) fn exact_local_reads(self) -> Result<Self, StoreError> {
+        let git = self.git.exact_local_objects();
+        if git.is_partial_clone()? {
+            return Err(StoreError::NotAProject("read-only discovery requires a complete local repository, not a partial clone".into()));
+        }
+        Ok(Self { git })
+    }
+    /// The project root.
+    pub fn root(&self) -> &Path {
+        self.git.root()
+    }
+
+    /// What initialization would create. Nothing is written.
+    pub fn plan_init(root: &Path) -> Result<InitPlan, StoreError> {
+        Self::plan_init_with_paths(root, &[])
+    }
+
+    /// Preview the project manifest's files and explicit additional dependency paths.
+    pub fn plan_init_with_paths(root: &Path, additional_paths: &[String]) -> Result<InitPlan, StoreError> {
+        let project = crate::project::Project::open(root)
+            .map_err(|error| StoreError::NotAProject(error.to_string()))?;
+        let root = std::fs::canonicalize(project.root()).map_err(|error| StoreError::Io(error.to_string()))?;
+        let root = crate::path::plain_path(&root)
+            .map_err(|error| StoreError::NotAProject(error.to_string()))?;
+        let version = init_git_version()?;
+        let output = crate::path::git_command_in(&root)
+            .map_err(|error| StoreError::NotAProject(error.to_string()))?
+            .args(["rev-parse", "--show-toplevel"])
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env("LC_ALL", "C")
+            .output()
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    StoreError::GitMissing(format!("could not run `git`: {error}"))
+                } else {
+                    StoreError::NotAProject(format!("could not run `git`: {error}"))
+                }
+            })?;
+        let create_repository = if output.status.success() {
+            let toplevel = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+            let toplevel = std::fs::canonicalize(&toplevel)
+                .ok()
+                .and_then(|path| crate::path::plain_path(&path).ok())
+                .unwrap_or(toplevel);
+            if toplevel != root {
+                return Err(StoreError::NotAProject(format!(
+                    "the project is inside another Git repository rooted at `{}`",
+                    toplevel.display()
+                )));
+            }
+            false
+        } else {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if !stderr.contains("not a git repository") {
+                return Err(StoreError::NotAProject(format!(
+                    "`git rev-parse` failed: {}",
+                    stderr.trim()
+                )));
+            }
+            true
+        };
+        let mut observed_head = None;
+        let mut target_ref = create_repository.then(|| "refs/heads/main".to_string());
+        let mut tracked_files = 0;
+        let mut pending = Vec::new();
+        let mut existing_git = None;
+        if !create_repository {
+            let git = Git::open_with_version(&root, version)?;
+            let head = if git.has_head()? { Some(git.resolve("HEAD")?) } else { None };
+            target_ref = match git.text(&["symbolic-ref", "--quiet", "HEAD"]) {
+                Ok(target) => Some(target),
+                Err(_) if head.is_some() => None,
+                Err(error) => return Err(error.into()),
+            };
+            tracked_files = git.text(&["ls-files", "-z"])?.split_terminator('\0').count();
+            pending = git.blocking_status()?
+                .into_iter().map(|entry| format!("{} {}", entry.code, entry.path)).collect();
+            observed_head = head;
+            existing_git = Some(git);
+        }
+        let additional_paths: Vec<String> = additional_paths.iter().cloned().collect::<BTreeSet<_>>().into_iter().collect();
+        let (create_baseline, baseline_files) = if let Some(head) = observed_head.as_deref() {
+            // Existing history: include exactly the project baseline files that are untracked
+            // or differ from HEAD. Committing them is what makes Work Items writes possible;
+            // every other dirty path stays out of the commit (and blocks confirmation).
+            if !additional_paths.is_empty() {
+                return Err(StoreError::NotAProject("an existing baseline cannot be extended by initialization".into()));
+            }
+            let git = existing_git.as_ref().expect("an existing repository has a Git handle");
+            let mut files = BTreeMap::new();
+            for path in baseline_paths(&root, &project, &[])? {
+                let (mut file, bytes) = init_file(&root, &path)?;
+                let blob = git.hash_blob(&bytes)?;
+                let tracked = git.tree_entry(head, &path)?;
+                let same = matches!(
+                    &tracked,
+                    Some((mode, object)) if mode == &file.mode && object == &blob
+                );
+                if !same {
+                    file.old_sha256 = git.blob(head, &path)?.as_deref().map(init_digest);
+                    files.insert(path, file);
+                }
+            }
+            if files.is_empty() && !init_index_matches(git, head)? {
+                return Err(GitError::OtherChanges("the index does not match the existing project history".into()).into());
+            }
+            (!files.is_empty(), files)
+        } else {
+            let files = baseline_paths(&root, &project, &additional_paths)?.into_iter()
+                .map(|path| init_file(&root, &path).map(|(file, _)| (path, file)))
+                .collect::<Result<_, _>>()?;
+            (true, files)
+        };
+        let exclusions = vec![
+            ".intcad/cache/ (local cache, never committed)".to_string(),
+            "draft staging and recovery journals under .git/intcad-work-items/".to_string(),
+            "Files not named in the baseline preview are excluded. Select additional project dependencies explicitly.".to_string(),
+        ];
+        Ok(InitPlan {
+            root,
+            create_repository,
+            create_baseline,
+            tracked_files,
+            pending,
+            exclusions,
+            baseline_files,
+            target_ref,
+            additional_paths,
+            observed_head,
+        })
+    }
+
+    /// Whether Git can name an author and committer for this project now, from its repository,
+    /// user or system configuration. An unborn repository has no local configuration to read yet.
+    pub fn identity_available(root: &Path) -> Result<bool, StoreError> {
+        let root = crate::path::plain_path(root)
+            .map_err(|error| StoreError::NotAProject(error.to_string()))?;
+        // Inside a repository, ask the same command path every writer uses: the answer must not
+        // differ from what `Git::require_identity` will decide when the person confirms.
+        match Git::open(&root) {
+            Ok(git) => return Ok(git.require_identity().is_ok()),
+            Err(GitError::Unavailable(message)) => return Err(StoreError::GitMissing(message)),
+            Err(error @ (GitError::TooOld { .. } | GitError::VersionUnknown(_))) => return Err(error.into()),
+            Err(_) => {}
+        }
+        for name in ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"] {
+            let output = crate::path::git_command_in(&root)
+                .map_err(|error| StoreError::NotAProject(error.to_string()))?
+                .args(["var", name])
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env("LC_ALL", "C")
+                .output()
+                .map_err(|error| {
+                    if error.kind() == std::io::ErrorKind::NotFound {
+                        StoreError::GitMissing(format!("could not run `git`: {error}"))
+                    } else {
+                        StoreError::NotAProject(format!("could not run `git`: {error}"))
+                    }
+                })?;
+            if !output.status.success() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Write the repository-local author identity without touching a branch, HEAD or any
+    /// project file. Used by the desktop's "Set Git name and email" form, including on a
+    /// detached HEAD. In a linked worktree `git config --local` writes the shared repository
+    /// configuration, which is the identity every checkout of this repository uses.
+    pub fn set_local_identity(root: &Path, name: &str, email: &str) -> Result<(), StoreError> {
+        let git = Git::open(root)?;
+        let _guard = lock::Lock::acquire(&git)?;
+        git.set_local_identity(name, email)?;
+        Ok(())
+    }
+
+    /// Apply a previewed initialization. A repository is made at the project root; a baseline
+    /// commit is written before any task branch exists.
+    pub fn apply_init(plan: &InitPlan) -> Result<Self, StoreError> {
+        Self::apply_init_with_identity(plan, None)
+    }
+
+    /// Apply a previewed initialization, optionally writing a name and email into the
+    /// repository's local configuration first. Global Git configuration is never changed.
+    pub fn apply_init_with_identity(
+        plan: &InitPlan,
+        identity: Option<(&str, &str)>,
+    ) -> Result<Self, StoreError> {
+        if &Self::plan_init_with_paths(&plan.root, &plan.additional_paths)? != plan {
+            return Err(StoreError::NotAProject("the project changed after the preview; review a new initialization plan".into()));
+        }
+        // Check at the write boundary as well as at the start of read-only revalidation.
+        let version = init_git_version()?;
+        if plan.create_repository {
+            let output = crate::path::git_command_in(&plan.root)
+                .map_err(|error| StoreError::Io(error.to_string()))?
+                .args(["-c", "init.templateDir=", "init", "-q"])
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env("LC_ALL", "C")
+                .output()
+                .map_err(|error| StoreError::Io(format!("could not run `git init`: {error}")))?;
+            if !output.status.success() {
+                return Err(StoreError::Io(format!(
+                    "`git init` failed: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                )));
+            }
+        }
+        let git = Git::open_with_version(&plan.root, version)?;
+        let _guard = lock::Lock::acquire(&git)?;
+        action::require_checkout_idle(&git, action::CheckoutAdmission::HoldingLock)?;
+        if plan.create_repository && !git.has_head()? {
+            git.text(&["symbolic-ref", "HEAD", "refs/heads/main"])?;
+        }
+        if let Some((name, email)) = identity {
+            git.set_local_identity(name, email)?;
+        }
+        let unsafe_configuration = git.unsafe_configuration()?;
+        if !unsafe_configuration.is_empty() {
+            return Err(StoreError::Action(ActionError::UnsafeConfiguration(
+                unsafe_configuration,
+            )));
+        }
+        git.identity()?;
+        let head = if git.has_head()? { Some(git.resolve("HEAD")?) } else { None };
+        if head != plan.observed_head {
+            return Err(StoreError::NotAProject("the project baseline moved after the preview".into()));
+        }
+        if plan.create_baseline {
+            let mut selected = Vec::with_capacity(plan.baseline_files.len());
+            for (path, reviewed) in &plan.baseline_files {
+                let (file, bytes) = init_file(&plan.root, path)?;
+                // The old digest describes HEAD, not the work-tree bytes; compare the bytes and
+                // mode that are about to be committed.
+                if file.sha256 != reviewed.sha256 || file.mode != reviewed.mode {
+                    return Err(StoreError::NotAProject(format!("`{path}` changed after the preview")));
+                }
+                selected.push((path.clone(), file.mode, git.write_blob(&bytes)?));
+            }
+            let branch = git.text(&["symbolic-ref", "--quiet", "HEAD"])?;
+            if plan.target_ref.as_deref() != Some(branch.as_str()) {
+                return Err(StoreError::NotAProject("the target branch changed after the preview".into()));
+            }
+            let (tree, message, old, staged_baseline) = if let Some(parent) = head.as_deref() {
+                // Existing history: commit exactly the previewed project files on top of HEAD.
+                // Anything else dirty in the repository refuses with the list; no other path is
+                // ever part of this commit.
+                let tree = git.tree_with_base(parent, &selected)?;
+                let staged_baseline = init_index_matches(&git, &tree)?;
+                let status = git.blocking_status().map_err(|error| GitError::CheckoutRead(error.to_string()))?;
+                let unexpected: Vec<_> = status
+                    .into_iter()
+                    .filter(|entry| {
+                        !plan.baseline_files.contains_key(&entry.path)
+                            || !(matches!(entry.code.as_str(), " M" | "??")
+                                || staged_baseline && matches!(entry.code.as_str(), "M " | "A "))
+                    })
+                    .collect();
+                if !unexpected.is_empty() {
+                    return Err(StoreError::Action(super::action::dirty_action(&git, unexpected)));
+                }
+                (tree, "Commit the project files\n", Some(parent.to_string()), staged_baseline)
+            } else {
+                let tree = git.baseline_tree(&selected)?;
+                let staged_baseline = init_index_matches(&git, &tree)?;
+                let status = git.status()?;
+                if status.iter().any(|entry| !(entry.code == "??" || staged_baseline && entry.code == "A "))
+                    || !staged_baseline && !git.text(&["ls-files", "-z"])?.is_empty()
+                {
+                    return Err(StoreError::NotAProject("the index already contains staged files; commit or review them before initializing Work Items".into()));
+                }
+                (tree, "Initialize the project baseline\n", None, staged_baseline)
+            };
+            let commit = git.commit_object(&tree, old.as_slice(), message)?;
+            // Install and verify the index before advertising the baseline in history.
+            if !staged_baseline {
+                git.text_without_hooks(&["read-tree", &tree])?;
+            }
+            if !init_index_matches(&git, &tree)? {
+                return Err(GitError::OtherChanges("the index does not match the reviewed project baseline".into()).into());
+            }
+            let update = super::git::RefUpdate {
+                name: branch,
+                old: old.clone().unwrap_or_else(|| "0".repeat(commit.len())),
+                new: commit,
+            };
+            if let Err((error, unchanged)) = action::update_ref_checked(&git, &update) {
+                if unchanged && !staged_baseline {
+                    rollback_setup_index(&git, old.as_deref(), &selected).map_err(|restore| {
+                        ActionError::Verification(format!("setup failed ({error}) and its index entries could not be restored ({restore})"))
+                    })?;
+                }
+                return Err(error.into());
+            }
+        } else if identity.is_none() {
+            // A bare no-op confirmation keeps the old refusal for a dirty existing repository;
+            // the identity-only form must be usable precisely when a write is refused for a
+            // missing name and email, so writing the identity does not demand a clean tree.
+            let dirty = git.blocking_status().map_err(|error| GitError::CheckoutRead(error.to_string()))?;
+            if !dirty.is_empty() {
+                return Err(StoreError::Action(super::action::dirty_action(&git, dirty)));
+            }
+        }
+        Ok(Self { git })
+    }
+
+    /// Check ref names only; this does not need objects in a partial clone.
+    pub(super) fn has_task_refs(&self) -> Result<bool, StoreError> {
+        Ok(self.git.refs(&["refs/heads/task", "refs/remotes"])?.iter()
+            .any(|(name, _)| task_ref_parts(name).is_some_and(|(_, id)| !id.is_empty())))
+    }
+
+    /// Create one definition and its task branch in a single commit. The ref must not exist.
+    pub fn create(&self, draft: CreateDraft) -> Result<Created, StoreError> {
+        if !KINDS.contains(&draft.kind.as_str()) {
+            return Err(StoreError::NotAProject(format!(
+                "`{}` is not a Work Item kind; use goal, ticket, requirement or decision",
+                draft.kind
+            )));
+        }
+        let title = draft.title.trim().to_string();
+        if title.is_empty() {
+            return Err(StoreError::NotAProject("an item needs a title".into()));
+        }
+        let id = format::new_id();
+        let discoveries = self.discover()?;
+        let taken: Vec<String> = discoveries
+            .iter()
+            .filter_map(|discovery| {
+                discovery
+                    .found
+                    .iter()
+                    .find_map(|found| found.item.as_ref().and_then(|item| item.key.clone()))
+            })
+            .collect();
+        let key = Some(
+            draft
+                .key
+                .filter(|key| !key.trim().is_empty())
+                .unwrap_or_else(|| format::next_key(&draft.kind, &taken)),
+        );
+        let mut item = Item::new(id.clone(), &draft.kind, title.clone());
+        item.key = key;
+        item.description = draft.description;
+        item.links = draft.links;
+        item.extra = draft.extra;
+        item.validate()?;
+        let bytes = format::item_bytes(&item)?;
+        let ref_name = task_ref(&id);
+        if self.git.ref_target(&ref_name)?.is_some() {
+            return Err(StoreError::Action(ActionError::Verification(format!(
+                "`{ref_name}` already exists"
+            ))));
+        }
+        let message = format!(
+            "Work Items: create {} {}: {}\n",
+            item.kind,
+            item.key.as_deref().unwrap_or(&id),
+            title
+        );
+        let result = action::commit_on_ref(
+            &self.git,
+            &ref_name,
+            Some("HEAD"),
+            &[(Item::path(&id), Some(bytes))],
+            &message,
+            true,
+        )?;
+        Ok(Created {
+            item,
+            branch: ref_name,
+            commit: result.commit,
+            tree: result.tree,
+        })
+    }
+
+    /// Every item id under local and fetched task refs, with every tip that claims it.
+    pub fn discover(&self) -> Result<Vec<Discovery>, StoreError> {
+        let refs = self.git.refs(&["refs/heads/task", "refs/remotes"])?;
+        let mut by_id: BTreeMap<String, Vec<Found>> = BTreeMap::new();
+        for (name, tip) in refs {
+            let Some((source, id)) = task_ref_parts(&name) else {
+                continue;
+            };
+            if id.is_empty() {
+                continue;
+            }
+            let found = self.read_definition(&name, &tip, &id, source);
+            by_id.entry(id).or_default().push(found);
+        }
+        Ok(by_id
+            .into_iter()
+            .map(|(id, found)| Discovery { id, found })
+            .collect())
+    }
+
+    fn read_definition(&self, ref_name: &str, tip: &str, id: &str, source: Source) -> Found {
+        let path = Item::path(id);
+        match self.git.blob(tip, &path) {
+            Ok(None) => Found {
+                ref_name: ref_name.into(),
+                tip: tip.into(),
+                source,
+                item: None,
+                error: Some(format!("no definition at `{path}`")),
+                error_situation: super::Situation::ProjectUnusable,
+            },
+            Ok(Some(bytes)) => match format::parse_item(&bytes) {
+                Ok(item) if item.id == id => Found {
+                    ref_name: ref_name.into(),
+                    tip: tip.into(),
+                    source,
+                    item: Some(item),
+                    error: None,
+                    error_situation: super::Situation::Changed,
+                },
+                Ok(item) => Found {
+                    ref_name: ref_name.into(),
+                    tip: tip.into(),
+                    source,
+                    item: None,
+                    error: Some(format!(
+                        "the definition's id `{}` does not match the ref's `{id}`",
+                        item.id
+                    )),
+                    error_situation: super::Situation::ProjectUnusable,
+                },
+                Err(error) => Found {
+                    ref_name: ref_name.into(),
+                    tip: tip.into(),
+                    source,
+                    item: None,
+                    error: Some(error.to_string()),
+                    error_situation: super::Situation::ProjectUnusable,
+                },
+            },
+            Err(error) => Found {
+                ref_name: ref_name.into(),
+                tip: tip.into(),
+                source,
+                item: None,
+                error: Some(error.to_string()),
+                error_situation: super::Situation::of_git_read(&error),
+            },
+        }
+    }
+
+    /// One item, when its tips agree. Different tips are an explicit error, not a silent choice.
+    pub fn load(&self, id: &str) -> Result<Found, StoreError> {
+        format::safe_id(id)?;
+        let discoveries = self.discover()?;
+        let Some(discovery) = discoveries.into_iter().find(|discovery| discovery.id == id) else {
+            return Err(StoreError::Missing(id.into()));
+        };
+        if discovery.divergent() {
+            return Err(StoreError::Ambiguous {
+                id: id.into(),
+                tips: discovery.tips(),
+            });
+        }
+        let Some(found) = discovery
+            .found
+            .iter()
+            .find(|found| found.item.is_some())
+            .cloned()
+        else {
+            return Err(StoreError::Format(FormatError::Missing(
+                "item",
+                discovery.errors().join("; "),
+            )));
+        };
+        Ok(found)
+    }
+
+    /// Read one definition at an explicit ref tip without checking the work tree out.
+    pub fn load_at(&self, id: &str, tip: &str) -> Result<Item, StoreError> {
+        format::safe_id(id)?;
+        let path = Item::path(id);
+        let bytes = self
+            .git
+            .blob(tip, &path)?
+            .ok_or_else(|| StoreError::Missing(format!("{id} at {tip}")))?;
+        let item = format::parse_item(&bytes)?;
+        if item.id != id {
+            return Err(StoreError::Format(FormatError::Missing(
+                "id",
+                format!("{} does not match {id}", item.id),
+            )));
+        }
+        Ok(item)
+    }
+
+    /// The events at the local task tip, sorted by their file name.
+    pub fn events(&self, id: &str) -> Result<Vec<Event>, StoreError> {
+        format::safe_id(id)?;
+        let ref_name = task_ref(id);
+        let Some(tip) = self.git.ref_target(&ref_name)? else {
+            return Err(StoreError::Missing(id.into()));
+        };
+        self.events_at(id, &tip)
+    }
+
+    /// The events at one tip.
+    pub fn events_at(&self, id: &str, tip: &str) -> Result<Vec<Event>, StoreError> {
+        format::safe_id(id)?;
+        let dir = Item::event_dir(id);
+        let output = self
+            .git
+            .output(&["ls-tree", "-r", "--name-only", tip, "--", &dir])?;
+        if !output.status.success() {
+            return Err(StoreError::Missing(format!("{id} at {tip}")));
+        }
+        let mut events = Vec::new();
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            if line.is_empty() {
+                continue;
+            }
+            let bytes = self
+                .git
+                .blob(tip, line)?
+                .ok_or_else(|| StoreError::Missing(line.into()))?;
+            let event = format::parse_event(&bytes)?;
+            events.push(event);
+        }
+        Ok(events)
+    }
+
+    /// Append one event to the item's task branch. When `action` is supplied, the event's file
+    /// name is that action id, so a duplicate callback cannot add a second completion.
+    pub fn comment(
+        &self,
+        id: &str,
+        actor: &str,
+        text: &str,
+        action: Option<&str>,
+    ) -> Result<Commit, StoreError> {
+        format::safe_id(id)?;
+        let ref_name = task_ref(id);
+        let Some(tip) = self.git.ref_target(&ref_name)? else {
+            return Err(StoreError::Missing(id.into()));
+        };
+        let event_id = match action {
+            Some(action) => {
+                format::safe_id(action)?;
+                action.to_string()
+            }
+            None => format::new_id(),
+        };
+        let path = Item::event_path(id, &event_id);
+        if action.is_some() && self.git.blob(&tip, &path)?.is_some() {
+            return Ok(Commit {
+                ref_name,
+                commit: tip.clone(),
+                tree: self.git.commit_tree(&tip)?,
+                recorded: false,
+            });
+        }
+        let event = Event::new("comment", actor.into(), Some(text.into()));
+        let bytes = format::event_bytes(&event)?;
+        let message = format!("Work Items: comment on {id}\n");
+        let result = action::commit_on_ref(
+            &self.git,
+            &ref_name,
+            None,
+            &[(path, Some(bytes))],
+            &message,
+            false,
+        )?;
+        Ok(Commit {
+            ref_name,
+            commit: result.commit,
+            tree: result.tree,
+            recorded: result.recorded,
+        })
+    }
+
+    /// Replace one definition on its task branch, refusing when the caller's seen tip is stale.
+    pub fn edit(
+        &self,
+        item: &Item,
+        seen: Option<&str>,
+        why: Option<&str>,
+    ) -> Result<Commit, StoreError> {
+        item.validate()?;
+        let ref_name = task_ref(&item.id);
+        // The test pause sits where a caller's seen tip is already stale: before the lock.
+        #[cfg(any(test, feature = "test-support"))]
+        test_before_edit_commit();
+        let lock = lock::Lock::acquire(&self.git)?;
+        let Some(tip) = self.git.ref_target(&ref_name)? else {
+            return Err(StoreError::Missing(item.id.clone()));
+        };
+        if let Some(seen) = seen
+            && seen != tip
+        {
+            return Err(StoreError::Conflict {
+                ref_name,
+                expected: seen.into(),
+                found: tip,
+            });
+        }
+        let bytes = format::item_bytes(item)?;
+        let message = match why {
+            Some(why) if !why.trim().is_empty() => format!(
+                "Work Items: edit {}: {}\n\n{}",
+                item.id,
+                item.title,
+                why.trim()
+            ),
+            _ => format!("Work Items: edit {}: {}\n", item.id, item.title),
+        };
+        let result = action::commit_on_ref_held(
+            &self.git,
+            &lock,
+            &ref_name,
+            None,
+            &[(Item::path(&item.id), Some(bytes))],
+            &message,
+            false,
+        )?;
+        Ok(Commit {
+            ref_name,
+            commit: result.commit,
+            tree: result.tree,
+            recorded: result.recorded,
+        })
+    }
+
+    /// `refs/heads/task/<id>` for a new or existing item.
+    pub fn task_ref_for(id: &str) -> String {
+        task_ref(id)
+    }
+
+    /// Finish every unfinished action journal; safe to call at open.
+    pub fn recover(&self) -> Result<Vec<action::Recovery>, StoreError> {
+        action::recover(&self.git).map_err(StoreError::Action)
+    }
+}
+
+fn task_ref(id: &str) -> String {
+    format!("refs/heads/task/{id}")
+}
+
+pub(super) fn task_ref_parts(name: &str) -> Option<(Source, String)> {
+    if let Some(id) = name.strip_prefix("refs/heads/task/") {
+        return Some((Source::Local, id.to_string()));
+    }
+    let rest = name.strip_prefix("refs/remotes/")?;
+    let (remote, id) = rest.split_once("/task/")?;
+    if remote.is_empty() {
+        return None;
+    }
+    Some((Source::Remote(remote.to_string()), id.to_string()))
+}
+
+fn init_index_matches(git: &Git, tree: &str) -> Result<bool, GitError> {
+    let output = git.output(&["diff-index", "--cached", "--quiet", "--ignore-submodules=none", tree, "--"])?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(GitError::CheckoutRead(String::from_utf8_lossy(&output.stderr).trim().to_string())),
+    }
+}
+
+fn rollback_setup_index(
+    git: &Git, old: Option<&str>, selected: &[(String, String, String)],
+) -> Result<(), ActionError> {
+    for (path, mode, object) in selected {
+        if !action::staged_entry(git, path)?.is_some_and(|(found_mode, found_object, stage)| {
+            stage == 0 && found_mode == *mode && found_object == *object
+        }) {
+            // An outside tool may have staged something else since setup installed its tree.
+            continue;
+        }
+        let before = match old {
+            Some(base) => git.tree_entry(base, path)?,
+            None => None,
+        };
+        if let Some((mode, object)) = before {
+            git.text_without_hooks(&["update-index", "--add", "--cacheinfo", &mode, &object, path])?;
+        } else {
+            git.text_without_hooks(&["update-index", "--force-remove", "--", path])?;
+        }
+    }
+    Ok(())
+}
+
+fn baseline_paths(root: &Path, project: &crate::project::Project, extra: &[String]) -> Result<BTreeSet<String>, StoreError> {
+    let mut paths = BTreeSet::from([".intcad/project.toml".into(), ".intcad/ci.toml".into()]);
+    paths.extend(project.manifest().designs.iter().cloned());
+    if !project.ci().data.file.is_empty() {
+        paths.insert(project.ci().data.file.clone());
+    }
+    for path in [".intcad/.gitignore", ".intcad/critical.toml", ".intcad/tickets.toml", "requirements.md", "design-intent.md"] {
+        match std::fs::symlink_metadata(root.join(path)) {
+            Ok(_) => { paths.insert(path.into()); }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(StoreError::Io(format!("could not inspect `{path}`: {error}"))),
+        }
+    }
+    paths.extend(extra.iter().cloned());
+    Ok(paths)
+}
+
+fn init_file(root: &Path, path: &str) -> Result<(BaselineFile, Vec<u8>), StoreError> {
+    action::safe_path(path)?;
+    let normalized = path.to_ascii_lowercase();
+    if [".intcad/cache", "cache"].iter().any(|cache| normalized == *cache || normalized.strip_prefix(cache).is_some_and(|tail| tail.starts_with('/')))
+    {
+        return Err(StoreError::NotAProject(format!("`{path}` cannot be selected for the project baseline")));
+    }
+    let mut file = root.to_path_buf();
+    let mut parts = Path::new(path).components().peekable();
+    while let Some(part) = parts.next() {
+        let std::path::Component::Normal(name) = part else {
+            return Err(StoreError::NotAProject(format!("`{path}` is not a project-relative file")));
+        };
+        file.push(name);
+        let meta = std::fs::symlink_metadata(&file)
+            .map_err(|error| StoreError::Io(format!("could not read `{path}`: {error}")))?;
+        let directory = parts.peek().is_some();
+        if (directory && !meta.is_dir()) || (!directory && !meta.is_file()) {
+            return Err(StoreError::NotAProject(format!("`{path}` must name a regular file inside the project, not a link")));
+        }
+        if directory {
+            if marker_exists(&file.join(".git"))?
+                || marker_exists(&file.join(".intcad/project.toml"))?
+                || (marker_exists(&file.join("HEAD"))? && marker_exists(&file.join("objects"))?)
+            {
+                return Err(StoreError::NotAProject(format!("`{path}` crosses a nested repository or project")));
+            }
+        } else {
+            #[cfg(unix)]
+            let executable = {
+                use std::os::unix::fs::PermissionsExt;
+                meta.permissions().mode() & 0o100 != 0
+            };
+            #[cfg(not(unix))]
+            let executable = false;
+            let mode = if executable { "100755" } else { "100644" }.into();
+            const MAX_BASELINE_BYTES: u64 = 64 * 1024 * 1024;
+            let cap = if solidcraft_io::is_design_path(path) {
+                solidcraft_io::limits::Kind::Design.limit()
+            } else {
+                MAX_BASELINE_BYTES
+            };
+            let bytes = action::read_contained_worktree_file(root, &file, Some(cap))
+                .map_err(|error| {
+                    let text = error.to_string();
+                    if text.contains("larger than") {
+                        StoreError::NotAProject(format!(
+                            "`{path}` is larger than the {} MiB baseline limit",
+                            cap / (1024 * 1024)
+                        ))
+                    } else {
+                        StoreError::Io(format!("could not read `{path}`: {text}"))
+                    }
+                })?;
+            return Ok((BaselineFile { sha256: init_digest(&bytes), mode, old_sha256: None }, bytes));
+        }
+    }
+    Err(StoreError::NotAProject(format!("`{path}` does not name a regular file")))
+}
+
+fn marker_exists(path: &Path) -> Result<bool, StoreError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(StoreError::Io(format!("could not check `{}`: {error}", path.display()))),
+    }
+}
+
+fn init_digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+// Host tests: run one closure after a caller supplied a seen tip and before an edit takes the
+// writer lock, so a competing commit can be placed deterministically in the gap.
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static TEST_BEFORE_EDIT_COMMIT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn set_test_before_edit_commit(hook: Box<dyn FnOnce()>) {
+    TEST_BEFORE_EDIT_COMMIT.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn test_before_edit_commit() {
+    if let Some(hook) = TEST_BEFORE_EDIT_COMMIT.with(|slot| slot.borrow_mut().take()) {
+        hook();
+    }
+}

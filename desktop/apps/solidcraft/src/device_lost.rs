@@ -109,7 +109,7 @@ pub fn restart(software: bool, lost_at: u64, reason: &str) {
 /// chain of a lost device busy-waits forever, which left the old window frozen at 100% of a core
 /// beside the new one (#9044). Should the exit itself get stuck in a library's exit handler, the
 /// process is aborted after [`END_GRACE`].
-pub fn end() -> ! {
+pub fn end(exit_code: i32) -> ! {
     let watchdog = std::thread::Builder::new().name("solidcraft-exit".into()).spawn(|| {
         std::thread::sleep(END_GRACE);
         solidcraft_engine::note!("SolidCraft graphics: still closing after the device was lost; aborting");
@@ -118,7 +118,7 @@ pub fn end() -> ! {
     if let Err(e) = watchdog {
         log::warn!("graphics: no exit watchdog: {e}");
     }
-    std::process::exit(0)
+    std::process::exit(exit_code)
 }
 
 #[cfg(test)]

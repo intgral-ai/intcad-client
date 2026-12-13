@@ -1,0 +1,279 @@
+import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
+import { Button } from '@/ds/components/Button';
+import { post } from '../host';
+import type {
+  TicketsState, WorkItemsDeliveryChange, WorkItemsDeliveryPreview, WorkItemsDeliveryResult, WorkItemsError, WorkItemsHistoryReceipt,
+} from '../host';
+import { ErrorNotice } from './ErrorNotice';
+import { snapshotRequestId, WorkItemsSnapshotView } from './WorkItemsSnapshotView';
+import { GitIdentity } from './GitIdentity';
+import type { ResultAttempt } from './WorkItemsSnapshotView';
+
+type Words = TicketsState['strings'];
+type Version = Extract<WorkItemsDeliveryChange, { operation: 'restore' }>['version'];
+type Attempt =
+  | { request: string; operation: 'delivery_preview'; change: WorkItemsDeliveryChange }
+  | { request: string; operation: 'delivery_confirm'; review: WorkItemsDeliveryPreview };
+type InspectionRetired = { kind: 'stale' | 'request_limit' } | { kind: 'refused'; error: WorkItemsError | null };
+
+const fieldClass = 'w-full rounded border border-border bg-background px-2 py-1 text-sm focus-visible:outline-2 focus-visible:outline-border-focus';
+const pathEncoder = new TextEncoder();
+// Match the native literal restore path limit, which counts UTF-8 bytes.
+const MAX_RESTORE_PATH_BYTES = 1024;
+
+export function WorkItemsDeliveryChangeView({ context, page, generation, item, target, tip, receipt, operation, openInWindow,
+  busy, words, nativeReply, snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy, onClose, onPinExpired }: {
+  context: string; page: string; generation: string; item: string; target: string; tip: string; openInWindow: boolean;
+  receipt: WorkItemsHistoryReceipt; operation: WorkItemsDeliveryChange['operation']; busy: boolean; words: Words;
+  nativeReply: TicketsState['workItemsDeliveryChange'];
+  snapshotReply: TicketsState['workItemsSnapshot']; snapshotRefusals: TicketsState['workItemsSnapshotRefusals'];
+  snapshotRefusalOverflow: boolean; snapshotBusy: boolean;
+  onClose: () => void; onPinExpired: () => void;
+}) {
+  const [attempt, setAttempt] = useState<Attempt | null>(null);
+  const [inspection, setInspection] = useState<ResultAttempt | null>(null);
+  const [inspectionRetired, setInspectionRetired] = useState<InspectionRetired | null>(null);
+  const requestInFlight = useRef(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const status = useRef<HTMLDivElement>(null);
+  const inspectButton = useRef<HTMLButtonElement>(null);
+  const returnToInspect = useRef(false);
+  const pathErrorId = useId();
+  const [version, setVersion] = useState<Version | ''>('');
+  const [path, setPath] = useState('');
+  const [mainline, setMainline] = useState('');
+  const [exclusive, setExclusive] = useState(false);
+  const undo = operation === 'undo';
+  const reply = attempt && nativeReply?.request === attempt.request && nativeReply.operation === attempt.operation
+    && nativeReply.context === context && nativeReply.item === item && nativeReply.tip === tip ? nativeReply : null;
+  const result = reply?.status === 'delivery_result' ? reply.result : null;
+  const evidence = reply?.status === 'delivery_ready' ? reply.review : attempt?.operation === 'delivery_confirm' ? attempt.review : null;
+  const review = evidence?.context === context && evidence.generation === generation && evidence.item === item
+    && evidence.target === target && evidence.tip === tip && evidence.commit === receipt.commit && evidence.receiptPath === receipt.path
+    && evidence.operation === operation ? evidence : null;
+  const requested = attempt?.operation === 'delivery_preview' ? attempt.change : null;
+  const exactVersion = requested?.operation !== 'restore' || (review?.operation === 'restore'
+    && review.path === requested.path && review.version === requested.version
+    && review.sourceCommit === (requested.version === 'delivery' ? receipt.commit : receipt.target));
+  const mergeUndo = undo && review?.parents.length === 2;
+  const targetParent = mergeUndo ? review.parents[0] : undefined;
+  const pending = attempt !== null && (!reply || reply.status === 'pending');
+  const ready = reply?.status === 'delivery_ready' && !!review && exactVersion;
+  const failed = reply?.status === 'failed' ? reply.error : reply?.status === 'delivery_ready' && (!review || !exactVersion) ? '' : null;
+  const invalidPin = result?.status === 'stale' || result?.status === 'recorded' || result?.status === 'recorded_needs_recovery';
+  const recordedCommit = result?.status === 'recorded' ? result.commit : null;
+  const inspectionRefusal = inspection && snapshotRefusals?.find(refusal =>
+    refusal.page === inspection.page && (refusal.kind ?? 'snapshot') === 'result' && refusal.request === inspection.request);
+  const inspectionReply = inspection && snapshotReply?.page === inspection.page && snapshotReply.request === inspection.request
+    && snapshotReply.kind === 'result' ? snapshotReply : null;
+  const retiredKind: InspectionRetired['kind'] | null = inspectionRefusal?.status === 'stale'
+      || inspectionReply?.status === 'stale' ? 'stale'
+    : inspectionRefusal?.status === 'request_limit' ? 'request_limit'
+    : inspectionRefusal?.status === 'refused' ? 'refused'
+    : inspectionReply?.status === 'refused' ? 'refused' : null;
+  const retiredError = inspectionRefusal?.status === 'refused' ? inspectionRefusal.error
+    : inspectionReply?.status === 'refused' ? inspectionReply.error : null;
+  const pathTooLong = pathEncoder.encode(path).length > MAX_RESTORE_PATH_BYTES;
+  const canPreviewRestore = !!version && path.length > 0 && !pathTooLong && !busy;
+
+  const preview = useCallback((change: WorkItemsDeliveryChange) => {
+    if (requestInFlight.current) return;
+    requestInFlight.current = true;
+    const request = requestId();
+    setAttempt({ request, operation: 'delivery_preview', change });
+    post({ type: 'ticket_work_items_delivery_change_preview', page, context, item, tip, request, generation, target,
+      commit: receipt.commit, receiptPath: receipt.path, change });
+  }, [page, context, item, tip, generation, target, receipt.commit, receipt.path]);
+
+  useLayoutEffect(() => {
+    heading.current?.focus();
+    if (undo) preview({ operation: 'undo' });
+  }, [undo, preview]);
+  useLayoutEffect(() => {
+    if (invalidPin) onPinExpired();
+  }, [invalidPin, onPinExpired]);
+  useLayoutEffect(() => {
+    if (ready || result?.status || failed !== null) status.current?.focus();
+  }, [ready, result?.status, failed]);
+  useLayoutEffect(() => {
+    if (!retiredKind) return;
+    setInspectionRetired(retiredKind === 'refused' ? { kind: 'refused', error: retiredError } : { kind: retiredKind });
+  }, [retiredKind, retiredError]);
+  useLayoutEffect(() => {
+    setInspectionRetired(null);
+  }, [recordedCommit]);
+  useLayoutEffect(() => {
+    if (inspection || !returnToInspect.current) return;
+    const button = inspectButton.current;
+    if (button && !button.disabled) button.focus();
+    else status.current?.focus();
+    returnToInspect.current = false;
+  }, [inspection, snapshotBusy, inspectionRetired]);
+
+  const close = () => {
+    if (attempt) post({ type: 'ticket_work_items_delivery_change_close', page, context, item, tip, request: attempt.request });
+    onClose();
+  };
+  const canConfirm = ready && !busy && exclusive && (!mergeUndo || (targetParent?.number === 1 && mainline === '1'));
+  const confirm = () => {
+    if (!canConfirm || !review || attempt?.operation !== 'delivery_preview') return;
+    const request = requestId();
+    status.current?.focus();
+    setAttempt({ request, operation: 'delivery_confirm', review });
+    post({ type: 'ticket_work_items_delivery_change_confirm', page, context, item, tip, request, review: review.id,
+      mainline: mergeUndo ? 1 : undefined, exclusive: true });
+  };
+  const inspect = () => {
+    if (result?.status !== 'recorded' || snapshotBusy || inspectionRetired) return;
+    const next = { kind: 'result' as const, page, request: snapshotRequestId(), context, generation, commit: result.commit };
+    setInspection(next);
+    post({ type: 'ticket_work_items_result_open', page: next.page, context: next.context,
+      generation: next.generation, commit: next.commit, request: next.request });
+  };
+  if (inspection) return <WorkItemsSnapshotView key={inspection.request} attempt={inspection} busy={snapshotBusy}
+    words={words} nativeReply={snapshotReply} refusals={snapshotRefusals} refusalOverflow={snapshotRefusalOverflow}
+    onClose={() => {
+      post({ type: 'ticket_work_items_result_close', page: inspection.page, context: inspection.context, result: inspection.request });
+      returnToInspect.current = true;
+      setInspection(null);
+    }} />;
+  return (
+    <section className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4" aria-labelledby="work-item-delivery-review">
+      <h1 id="work-item-delivery-review" ref={heading} tabIndex={-1}
+        className="text-lg font-semibold focus-visible:outline-2 focus-visible:outline-border-focus">
+        {undo ? words.workItemsChangeUndo : words.workItemsChangeRestore}
+      </h1>
+      <div className="space-y-2 text-sm">
+        <p>{undo ? words.workItemsChangeUndoScope : words.workItemsChangeRestoreScope}</p>
+        {!undo && <p>{words.workItemsChangeRestoreWriteScope}</p>}
+        {openInWindow && <p role="status">{words.workItemsChangeWindowUpdate}</p>}
+        {/* Keep the live region mounted before the first update and through each result. */}
+        <div ref={status} tabIndex={-1} role="status" className="space-y-2 focus-visible:outline-2 focus-visible:outline-border-focus">
+          {pending && <p>{attempt?.operation === 'delivery_confirm' ? words.workItemsChangePreparing : words.workItemsChangeReading}</p>}
+          {ready && <p>{words.workItemsChangeReady}</p>}
+          {result && <DeliveryResult result={result} words={words} context={context} />}
+          {failed !== null && <><p>{words.workItemsChangeRefused}</p>{failed && <ErrorNotice error={failed} words={words} context={context} />}</>}
+        </div>
+      </div>
+      {recordedCommit && <div className="space-y-1">
+        <Button ref={inspectButton} size="sm" variant="secondary" disabled={snapshotBusy || !!inspectionRetired} onClick={inspect}>
+          {words.workItemsResultInspect}
+        </Button>
+        {snapshotBusy && <p role="status" className="text-sm">{words.workItemsResultBusy}</p>}
+        {inspectionRetired?.kind === 'stale' && <p role="status" className="text-sm">{words.workItemsResultStale}</p>}
+        {inspectionRetired?.kind === 'request_limit' && <p role="status" className="text-sm">{words.workItemsResultRequestLimit}</p>}
+        {inspectionRetired?.kind === 'refused' && <>
+          <p role="status" className="text-sm">{words.workItemsResultRefused}</p>
+          {inspectionRetired.error && <ErrorNotice error={inspectionRetired.error} words={words} role="status" context={context} />}
+        </>}
+      </div>}
+      <dl className="space-y-2 text-xs">
+        <Pin label={words.workItemsHistoryBranch} value={target} />
+        <Pin label={words.workItemsChangeTip} value={tip} />
+        <Pin label={words.workItemsHistoryCommit} value={receipt.commit} />
+        <Pin label={words.workItemsHistoryPath} value={receipt.path} />
+        {review && <>
+          <Pin label={words.workItemsGoalActor} value={review.actor} />
+          <Pin label={words.workItemsChangeCheckout} value={review.checkoutRef ?? words.workItemsChangeDetached} />
+          <Pin label={words.workItemsChangeCheckoutTip} value={review.checkoutTip} />
+          {review.sourceCommit !== null && <Pin label={words.workItemsChangeActualSource} value={review.sourceCommit} />}
+        </>}
+      </dl>
+      {!undo && !attempt && <form className="space-y-3" onSubmit={event => {
+        event.preventDefault();
+        if (!canPreviewRestore || !version) return;
+        // The focused input or submit button is about to unmount.
+        status.current?.focus();
+        preview({ operation: 'restore', version, path });
+      }}>
+        <label className="block space-y-1 text-sm">
+          <span>{words.workItemsChangeVersion}</span>
+          <select className={fieldClass} value={version} onChange={event => {
+            const value = event.target.value;
+            setVersion(value === 'delivery' || value === 'target_parent' ? value : '');
+          }}>
+            <option value="">{words.workItemsChangeChooseVersion}</option>
+            <option value="delivery">{words.workItemsChangeDeliveryVersion}: {receipt.commit}</option>
+            <option value="target_parent">{words.workItemsChangeParentVersion}: {receipt.target}</option>
+          </select>
+        </label>
+        <label className="block space-y-1 text-sm">
+          <span>{words.workItemsChangePath}</span>
+          <input className={fieldClass} value={path} spellCheck={false} aria-invalid={pathTooLong || undefined}
+            aria-describedby={pathTooLong ? pathErrorId : undefined} onChange={event => setPath(event.target.value)} />
+        </label>
+        <div aria-live="polite" className="text-sm">
+          {pathTooLong && <p id={pathErrorId}>{words.workItemsChangePathTooLong}</p>}
+        </div>
+        <Button type="submit" size="sm" disabled={!canPreviewRestore}>{words.workItemsChangePreviewRestore}</Button>
+      </form>}
+      {review && <>
+        <div className="space-y-2 text-xs">
+          <h2 className="font-medium">{words.workItemsChangeParents}</h2>
+          <ol className="space-y-1">
+            {review.parents.map(parent => <li key={parent.number}>
+              {words.workItemsChangeParent} {parent.number}: <code className="break-all">{parent.commit}</code>
+            </li>)}
+          </ol>
+        </div>
+        <div className="space-y-2 text-xs">
+          <h2 className="font-medium">{words.workItemsChangePaths}</h2>
+          <ul className="space-y-2">
+            {review.paths.map(entry => <li key={entry.path} className="rounded border border-border p-2">
+              <p className="break-all whitespace-pre-wrap font-mono">{entry.path}</p>
+              <dl className="space-y-1">
+                <Pin label={words.workItemsChangeBefore} value={entry.before ? `${entry.before.mode} ${entry.before.object}` : words.workItemsFileAbsent} />
+                <Pin label={words.workItemsChangeAfter} value={entry.after ? `${entry.after.mode} ${entry.after.object}` : words.workItemsFileAbsent} />
+              </dl>
+            </li>)}
+          </ul>
+        </div>
+      </>}
+      {ready && <>
+        {targetParent && <label className="block space-y-1 text-sm">
+          <span>{words.workItemsChangeMainline}</span>
+          <select className={fieldClass} value={mainline} onChange={event => setMainline(event.target.value)}>
+            <option value="">{words.workItemsChangeChooseMainline}</option>
+            <option value="1">{words.workItemsChangeParent} 1: {targetParent.commit}</option>
+          </select>
+        </label>}
+        <label className="flex items-start gap-2 text-sm">
+          <input type="checkbox" className="mt-1" checked={exclusive} onChange={event => setExclusive(event.target.checked)} />
+          {words.workItemsChangeExclusive}
+        </label>
+        <Button size="sm" variant="primary" disabled={!canConfirm} onClick={confirm}>
+          {undo ? words.workItemsChangeConfirmUndo : words.workItemsChangeConfirmRestore}
+        </Button>
+      </>}
+      <Button size="sm" variant="ghost" onClick={close}>{words.workItemsChangeClose}</Button>
+    </section>
+  );
+}
+
+function Pin({ label, value }: { label: string; value: string }) {
+  return <div><dt className="font-medium">{label}</dt><dd className="break-all whitespace-pre-wrap font-mono">{value}</dd></div>;
+}
+
+export function DeliveryResult({ result, words, context }: { result: WorkItemsDeliveryResult; words: Words; context: string }) {
+  const message = {
+    recorded: words.workItemsChangeRecorded, no_change: words.workItemsChangeNoChange, conflict: words.workItemsChangeConflict,
+    stale: words.workItemsChangeStale, limited: words.workItemsChangeLimited, refused: words.workItemsChangeRefused,
+    uncertain: words.workItemsChangeUncertain, recorded_needs_recovery: words.workItemsErrorIncomplete,
+  }[result.status];
+  return <>
+    <p>{message}</p>
+    {(result.status === 'uncertain' || result.status === 'recorded' || result.status === 'recorded_needs_recovery') && <dl className="space-y-2 text-xs">
+      <Pin label={words.workItemsHistoryBranch} value={result.target} />
+      <Pin label={words.workItemsChangeCommit} value={result.commit} />
+    </dl>}
+    {result.status === 'conflict' && <ul>{result.paths.map(path => <li className="break-all whitespace-pre-wrap font-mono" key={path}>{path}</li>)}</ul>}
+    {(result.status === 'uncertain' || result.status === 'refused' || result.status === 'recorded_needs_recovery')
+      && <ErrorNotice error={result.error} words={words} context={context} />}
+    {result.status === 'refused' && result.identity && <GitIdentity context={context} words={words} />}
+  </>;
+}
+
+// The ask counter resets on WebView reload; review actions never reuse it.
+function requestId() {
+  return Array.from(crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16).padStart(8, '0')).join('');
+}

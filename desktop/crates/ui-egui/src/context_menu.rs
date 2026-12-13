@@ -2527,6 +2527,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                 menu_frame(ui, |ui| seen.push(level_rows(ui, &list, 0, key_row, path.first().copied(), leaving == Some(0), &mut picked)));
             }
         });
+    crate::ui_kit::note_surface(ctx, resp.response.rect, false);
     inside |= resp.response.contains_pointer() || resp.response.rect.contains(pointer.unwrap_or(Pos2::ZERO));
     let mut leftward = false;
     for (depth, rows) in levels.iter().copied().enumerate().skip(1) {

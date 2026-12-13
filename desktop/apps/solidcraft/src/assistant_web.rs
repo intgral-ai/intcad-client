@@ -228,6 +228,10 @@ fn start_gtk() -> bool {
 #[cfg(all(target_os = "linux", test))]
 static GTK_STARTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// Whether [`start_gtk_now`] selected core device events through GDK's own API, for the test.
+#[cfg(all(target_os = "linux", test))]
+static CORE_DEVICE_EVENTS_SELECTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// [`start_gtk`]'s one start.
 #[cfg(target_os = "linux")]
 fn start_gtk_now() -> bool {
@@ -236,6 +240,14 @@ fn start_gtk_now() -> bool {
     // In a Wayland session the app's window is an XWayland one, and GDK left to choose opens the
     // Wayland display. The view is a child of the app's X11 window, on the X11 display.
     gtk::gdk::set_allowed_backends("x11");
+    // Ordinary core pointer and keyboard events, before any display opens. XI2-emulated button
+    // 4/5 wheel events from remote desktops are not forwarded by GDK's XI2 path into the embedded
+    // WebKitGTK child; core events deliver them. This is GDK's public opt-in, not a process
+    // environment switch. Tradeoff: with multidevice disabled GDK exposes only core devices, so
+    // separate XI2 touch and pen devices are not available to the web view either.
+    gtk::gdk::DeviceManager::disable_multidevice();
+    #[cfg(test)]
+    CORE_DEVICE_EVENTS_SELECTED.store(true, std::sync::atomic::Ordering::SeqCst);
     // GTK would set the process to the user's locale; the app reads and writes numbers in C's.
     gtk::disable_setlocale();
     match gtk::init() {
@@ -487,6 +499,9 @@ impl AssistantWeb {
                 Drag::Dropped(paths) => web::dropped(solve, paths),
             }
         }
+        if self.page == Page::Tickets {
+            solidcraft_ui_egui::tickets::poll_goal(solve, ctx);
+        }
         self.tell(solve);
     }
 
@@ -572,6 +587,22 @@ impl AssistantWeb {
                 };
                 ctx.request_repaint_after(wait);
             }
+        }
+        self.finish_goal_frame(solve, ctx);
+    }
+
+    fn finish_goal_frame(&mut self, solve: &mut SolveApp, ctx: &egui::Context) {
+        if self.page == Page::Tickets {
+            // Placement and the final GTK turn can queue a reload or Tickets
+            // action after logic drained IPC. Let logic handle it first.
+            let inbox_settled = !self.inbox.borrow().iter().any(|message| {
+                serde_json::from_str::<serde_json::Value>(message).ok().is_some_and(|value| {
+                    value["type"].as_str().is_some_and(|kind| {
+                        matches!(kind, "ready" | "tickets-page-loading") || kind.starts_with("ticket_work_items_")
+                    })
+                })
+            });
+            solidcraft_ui_egui::tickets::goal_frame(solve, ctx, self.shown, inbox_settled);
         }
     }
 
@@ -687,11 +718,18 @@ impl AssistantWeb {
             // The page (re)started: it knows nothing yet.
             Some("ready") => {
                 self.told.clear();
+                if self.page == Page::Tickets {
+                    solidcraft_ui_egui::tickets::goal_page_reset(solve, true);
+                }
                 #[cfg(target_os = "linux")]
                 {
                     self.gtk_shape = None;
                     self.applied_shape = None;
                 }
+            }
+            Some("tickets-page-loading") if self.page == Page::Tickets => {
+                solidcraft_ui_egui::tickets::goal_page_reset(solve, false);
+                self.told.clear();
             }
             #[cfg(target_os = "linux")]
             Some("painted-footprint") => {
@@ -815,6 +853,16 @@ impl AssistantWeb {
                 inbox.borrow_mut().push(message.into_body());
                 repaint.request_repaint();
             });
+        let builder = if self.page == Page::Tickets {
+            let inbox = self.inbox.clone();
+            let repaint = ctx.clone();
+            builder.with_on_page_load_handler(move |event, _url| {
+                if matches!(event, wry::PageLoadEvent::Started) {
+                    inbox.borrow_mut().push(r#"{"type":"tickets-page-loading"}"#.into());
+                    repaint.request_repaint();
+                }
+            })
+        } else { builder };
         // See-through outside what the page draws, where a view can be: the page rounds its own
         // corners, and the panel's frame (its border and shadow) shows around them.
         let builder = if SEE_THROUGH { builder.with_transparent(true) } else { builder.with_background_color(opaque(backing)) };
@@ -1216,14 +1264,46 @@ fn opaque(colour: egui::Color32) -> wry::RGBA {
 }
 
 #[cfg(test)]
+#[path = "../../../crates/project/tests/common/mod.rs"]
+mod test_support;
+
+#[cfg(test)]
+#[path = "assistant_web/goal_tests.rs"]
+mod goal_tests;
+
+#[cfg(test)]
+#[path = "assistant_web/new_project_tests.rs"]
+mod new_project_tests;
+
+#[cfg(test)]
+#[path = "assistant_web/work_items_record_tests.rs"]
+mod work_items_record_tests;
+#[cfg(test)]
+#[path = "assistant_web/work_items_contribution_tests.rs"]
+mod work_items_contribution_tests;
+#[cfg(test)]
+#[path = "assistant_web/work_items_read_tests.rs"]
+mod work_items_read_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Both web views (the Assistant's and the Tickets panel's) start GTK; the process may start it
-    /// only once. A second start called `gtk::disable_setlocale` after `gtk::init` and panicked
-    /// (#128). Without a display GTK cannot start, and the count shows the second call did not try
-    /// again; under a display (`xvfb-run`) GTK starts for real. This is the only test that starts
-    /// GTK: it does so on its own test thread, which GTK then takes as its main thread.
+    /// Core device events are selected through GDK's API before GTK starts; the process
+    /// environment is not a switch and is never mutated. GDK then exposes only core pointer and
+    /// keyboard devices: XI2 touch and pen devices are not separate GDK devices (the documented
+    /// tradeoff for wheel buttons from XI2-emulating remote desktops).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn core_device_events_are_selected_through_the_gtk_api_without_environment_mutation() {
+        let previous = std::env::var_os("GDK_CORE_DEVICE_EVENTS");
+        let _ = super::start_gtk();
+        assert!(super::CORE_DEVICE_EVENTS_SELECTED.load(std::sync::atomic::Ordering::SeqCst),
+            "GTK started without selecting core device events");
+        assert_eq!(std::env::var_os("GDK_CORE_DEVICE_EVENTS"), previous,
+            "GTK start mutated the process environment");
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn gtk_starts_once_for_both_web_views() {

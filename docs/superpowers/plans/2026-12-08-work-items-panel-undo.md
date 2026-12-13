@@ -1,0 +1,11 @@
+# Native delivery undo and one-file restore implementation plan
+
+> For agentic workers: use subagent-driven development and test-driven development, with independent task and final reviews.
+
+**Goal:** Add the targeted #98 Case 11 gap to the existing Tickets delivery history, per accepted Docs `c84f637`. Undoing a delivery and restoring one file are distinct operations.
+
+**Design:** Only work from a verified receipt and an explicit direct local target and displayed tip. The preview is bounded and read-only, and binds the active checkout, history selection, account, exact receipt and operation. Show numbered parents of the delivery and require explicit parent 1 for merge undo. Restore uses an explicitly selected exact version from that receipt (delivery commit or its target parent) and one literal regular-file path; this is not undo. Both publish only to an unchecked-out target and require exclusive repository editing access. No arbitrary merge revert, remote writes, conflict editor, worktree synchronization, history viewer checkout, or Assistant/MCP writes.
+
+- [x] **Native:** Real Git red/green coverage for read-only pins/preview, full undo retaining later unrelated changes and visible verified receipt history, one-file restore preserving unrelated changes and not marking undo, stale/moved/aliased checked-out targets, conflicts/no-op, file-directory collisions, account/context change and replay. Use the already verified native history without rescanning or creating scratch before confirmation. Worker preparation cannot publish, and the native owner uses bounded expected-old publication. Shared undo verification allows an omitted path only if its mode/object or absence already equals mainline. Independent review passed: 16 focused tests and 191 full project tests passed, 8 ignored.
+- [ ] **Tickets:** Add distinct focused read-only previews and affirmative actions to verified history, show full pins and text outcomes incl stale, conflict/no-op/uncertain; cancel revoked or late requests before publication. EN/ZH, browser and native host regressions, regenerate the pinned bundle.
+- [ ] **Delivery:** Independent native, Tickets and final reviews, exact project/desktop/MCP/bundle/browser/attribution evidence, draft push and #98 update. #99 signed-in real-window acceptance and final Docs revision remain separate.

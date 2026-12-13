@@ -50,7 +50,7 @@
 use solidcraft_engine::geom::prelude::*;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -103,6 +103,8 @@ pub struct ControlRequest {
     /// the scope the host can prove at the commit point, so an account or session switch drops
     /// the old operation's result. `None` for free entries.
     pub(crate) admission_scope: Option<AuthenticatedHostScope>,
+    /// Identity of the installed port that took the non-bridge admission.
+    admission_billing: Option<Arc<()>>,
     /// Set by the host at the actual dispatch boundary, never from wire fields. A false value
     /// proves that no step of this logical operation has started, so a pre-dispatch refusal may
     /// release its held admission exactly once.
@@ -188,34 +190,19 @@ fn exact_screenshot_view(params: &Value) -> bool {
     matches!(object.get("view").and_then(Value::as_str), Some("front" | "back" | "top" | "bottom" | "left" | "right" | "iso" | "home" | "fit"))
 }
 
-/// The part tickets' commands each ticket tool runs (`solidcraft_mcp` ticket tools), with the
-/// `goal.update` actions it may take: `engine.execute` of exactly these, never a batch. They write
-/// the project's ticket files and no design, and cost no credit (decided 2026-11-29).
+/// The two part-ticket read helpers send exactly these commands, never a batch.
 fn ticket_tool_command(helper: &str, params: &Value) -> bool {
     let command = params.get("command").and_then(Value::as_str).unwrap_or_default();
-    let action = params.pointer("/params/action").and_then(Value::as_str).unwrap_or_default();
-    match helper {
-        "ticket_list" => command == "ticket.list",
-        "ticket_get" => command == "ticket.inspect",
-        "ticket_save" => matches!(command, "ticket.create" | "ticket.edit" | "goal.create") || (command == "goal.update" && action == "edit"),
-        "ticket_move" => matches!((command, action), ("ticket.update" | "goal.update", "state")),
-        "ticket_comment" => matches!((command, action), ("ticket.update" | "goal.update", "comment")),
-        "goal_close" => command == "goal.update" && action == "close",
-        "goal_round" => command == "goal.update" && action == "round",
-        _ => false,
-    }
+    matches!((helper, command), ("ticket_list", "ticket.list") | ("ticket_get", "ticket.inspect"))
+        && intcad_project::command::record_write(command).is_none()
 }
 
-/// A part-ticket command sent alone on the control port (`engine.execute`, not a batch): free like
-/// the ticket tools that run it.
-fn ticket_command(method: &str, params: &Value) -> bool {
+/// Preserve the no-credit entry for the two standalone part-ticket reads.
+fn standalone_ticket_read(method: &str, params: &Value) -> bool {
     method == "engine.execute"
-        && matches!(
-            params.get("command").and_then(Value::as_str),
-            Some(
-                "ticket.list" | "ticket.inspect" | "ticket.create" | "ticket.draft" | "ticket.edit" | "ticket.update" | "goal.create" | "goal.update"
-            )
-        )
+        && params.get("command").and_then(Value::as_str).is_some_and(|command| {
+            matches!(command, "ticket.list" | "ticket.inspect") && intcad_project::command::record_write(command).is_none()
+        })
 }
 
 /// The exact host-selected methods a published MCP free helper or resource read may use.
@@ -323,6 +310,7 @@ impl ControlRequest {
             operation,
             admission: None,
             admission_scope: None,
+            admission_billing: None,
             work_started: std::sync::Arc::new(AtomicBool::new(false)),
             local_no_effect: std::sync::Arc::new(AtomicBool::new(false)),
             local_unknown_effect: std::sync::Arc::new(AtomicBool::new(false)),
@@ -379,6 +367,7 @@ impl ControlRequest {
             operation,
             admission: None,
             admission_scope: Some(trusted.scope().clone()),
+            admission_billing: None,
             work_started: std::sync::Arc::new(AtomicBool::new(false)),
             local_no_effect: std::sync::Arc::new(AtomicBool::new(false)),
             local_unknown_effect: std::sync::Arc::new(AtomicBool::new(false)),
@@ -411,6 +400,7 @@ impl ControlRequest {
             operation: None,
             admission: None,
             admission_scope: None,
+            admission_billing: None,
             work_started: std::sync::Arc::new(AtomicBool::new(false)),
             local_no_effect: std::sync::Arc::new(AtomicBool::new(false)),
             local_unknown_effect: std::sync::Arc::new(AtomicBool::new(false)),
@@ -468,6 +458,7 @@ impl ControlRequest {
             operation: None,
             admission: None,
             admission_scope: None,
+            admission_billing: None,
             work_started: std::sync::Arc::new(AtomicBool::new(false)),
             local_no_effect: std::sync::Arc::new(AtomicBool::new(false)),
             local_unknown_effect: std::sync::Arc::new(AtomicBool::new(false)),
@@ -491,6 +482,15 @@ impl ControlRequest {
         self.trusted.as_ref()
     }
 
+    /// The same request tied to the agent chat turn whose validity is `active`, as the chat's tool
+    /// endpoint and its bridge tie theirs (host tests). A turn only adds the chat's checks; the
+    /// host sets it, request parameters never do.
+    #[doc(hidden)]
+    pub fn in_chat_turn(mut self, active: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.chat_turn = Some(active);
+        self
+    }
+
     pub(crate) fn refuse_cancelled_chat(&self) -> bool {
         if chat_turn_cancelled(self.chat_turn.as_deref()) {
             let _ = self.reply.send(cancelled_request_response(&self.method, &self.params, self.guarded.is_some()));
@@ -506,13 +506,13 @@ impl ControlRequest {
 /// Fields are private so no module can invent an origin, operation, admission or host context.
 /// The only constructor takes an already-classified request, and [`reissue`] consumes the value
 /// once. A later caller cannot re-issue an arbitrary entry or grant.
-#[derive(Clone)]
 pub(crate) struct Reissue {
     bridge_effect: Option<BridgeEffect>,
     entry: EntryCategory,
     operation: Option<OperationId>,
     admission: Option<Admission>,
     admission_scope: Option<AuthenticatedHostScope>,
+    admission_billing: Option<Arc<()>>,
     work_started: std::sync::Arc<AtomicBool>,
     local_no_effect: std::sync::Arc<AtomicBool>,
     local_unknown_effect: std::sync::Arc<AtomicBool>,
@@ -523,12 +523,13 @@ pub(crate) struct Reissue {
 }
 
 impl Reissue {
-    pub(crate) fn from_request(req: &ControlRequest) -> Self {
+    pub(crate) fn from_request(req: &mut ControlRequest) -> Self {
         Self {
             entry: req.entry,
             operation: req.operation.clone(),
-            admission: req.admission.clone(),
-            admission_scope: req.admission_scope.clone(),
+            admission: req.admission.take(),
+            admission_scope: req.admission_scope.take(),
+            admission_billing: req.admission_billing.take(),
             work_started: req.work_started.clone(),
             local_no_effect: req.local_no_effect.clone(),
             local_unknown_effect: req.local_unknown_effect.clone(),
@@ -538,6 +539,10 @@ impl Reissue {
             helper: req.helper.clone(),
             bridge_effect: req.bridge_effect.clone(),
         }
+    }
+
+    pub(crate) fn has_started(&self) -> bool {
+        self.work_started.load(Ordering::Relaxed)
     }
 }
 
@@ -551,6 +556,7 @@ pub(crate) fn reissue(parts: Reissue, method: impl Into<String>, params: Value) 
         operation,
         admission,
         admission_scope,
+        admission_billing,
         work_started,
         local_no_effect,
         local_unknown_effect,
@@ -573,6 +579,7 @@ pub(crate) fn reissue(parts: Reissue, method: impl Into<String>, params: Value) 
         operation,
         admission,
         admission_scope,
+        admission_billing,
         work_started,
         local_no_effect,
         local_unknown_effect,
@@ -617,7 +624,7 @@ impl BillingPort for NoAuthorityBilling {
 /// A free human/web entry is allowed and never touches the budget or billing port. An
 /// unclassified entry is refused with `CapabilityDenied` even for a navigation method. A direct
 /// control or external-UI-automation protocol/navigation/render method is free, and so is a
-/// part-ticket command sent alone (decided 2026-11-29); every other Intcad
+/// standalone part-ticket read; every other Intcad
 /// logical operation, including a read-only MCP/Mastra tool, needs a verified safe-stop bound,
 /// a host-minted operation and a server-issued grant from the host's [`BillingPort`]; the local
 /// port never turns a balance check into authority.
@@ -643,8 +650,7 @@ pub fn admit_control_request(req: &ControlRequest, budget: &BudgetTable, billing
     if matches!(req.entry, EntryCategory::DirectControl | EntryCategory::ExternalUiAutomation) && auxiliary_method(&req.method) {
         return Admission::Allowed;
     }
-    // The part tickets cost no credit on the control port either (decided 2026-11-29).
-    if matches!(req.entry, EntryCategory::DirectControl | EntryCategory::ExternalUiAutomation) && ticket_command(&req.method, &req.params) {
+    if matches!(req.entry, EntryCategory::DirectControl | EntryCategory::ExternalUiAutomation) && standalone_ticket_read(&req.method, &req.params) {
         return Admission::Allowed;
     }
     if let Some(refusal) = async_native_refusal(req) {
@@ -736,30 +742,11 @@ fn begin_registered_bridge(
 /// keeps it; later shared dispatch resolves the stored value instead of billing again. A refusal
 /// is never stored and is sent to the caller by the seam that took it.
 pub(crate) fn admit_once(app: &mut SolveApp, req: &mut ControlRequest) -> Result<Admission, Refusal> {
-    if let Some(refusal) = entry_refusal(req) {
+    if let Some(refusal) = predispatch_refusal(req) {
+        release_unstarted_with(app, req, refusal.code);
         return Err(refusal);
-    }
-    if let Some(refusal) = async_native_refusal(req) {
-        return Err(refusal);
-    }
-    if let Some(refusal) = controlled_multi_step_refusal(req) {
-        return Err(refusal);
-    }
-    if let Some(refusal) = controlled_capture_refusal(req) {
-        return Err(refusal);
-    }
-    // A host-minted context with an already expired window must not be dispatched, even if a
-    // request was held for a while. The actual durable commit deadline remains Task 9's gate;
-    // this is the admission-side check the host can prove now.
-    if let (Some(deadline), Some(now)) = (req.deadline.as_ref(), req.now)
-        && deadline.remaining(now).is_none()
-    {
-        return Err(Refusal::new(RefusalCode::UnsafeToStart, "the forwarded authorization window has passed"));
     }
     if let Some(admission) = req.admission.clone() {
-        if let Some(refusal) = admission_binding_refusal(req, &admission) {
-            return Err(refusal);
-        }
         if req.admission_scope.is_none()
             && let Some(trusted) = req.trusted.as_ref()
         {
@@ -788,19 +775,39 @@ pub(crate) fn admit_once(app: &mut SolveApp, req: &mut ControlRequest) -> Result
         Admission::Refused(refusal) => Err(refusal),
         admission => {
             // Bind this admission to the scope the host can prove now, before the gate reads it.
-            req.admission_scope = app.commit_scope.clone();
+            bind_billing_source(app, req, &admission);
+            req.admission = Some(admission.clone());
             if let Some(refusal) = authority_refusal(app, req, &admission) {
                 // Nothing has been dispatched for a fresh admission, so this is positive no-effect
                 // evidence and the just-taken hold can be released.
-                req.admission_scope = None;
-                release_admission(app, &admission, refusal.code);
+                release_unstarted_with(app, req, refusal.code);
                 return Err(refusal);
             }
-            req.admission = Some(admission.clone());
             register_control_renewal(app, req, &admission);
             Ok(admission)
         }
     }
+}
+
+fn bind_billing_source(app: &SolveApp, req: &mut ControlRequest, admission: &Admission) {
+    if matches!(admission, Admission::NewlyAdmitted { .. }) {
+        req.admission_scope = app.commit_scope.clone();
+        req.admission_billing = app.billing_source_identity().cloned();
+    }
+}
+
+fn same_billing_authority(app: &SolveApp, scope: Option<&AuthenticatedHostScope>, source: Option<&Arc<()>>) -> bool {
+    scope.is_some_and(|scope| scope.is_provable() && app.commit_scope.as_ref() == Some(scope))
+        && source.zip(app.billing_source_identity()).is_some_and(|(original, installed)| Arc::ptr_eq(original, installed))
+}
+
+fn log_unavailable_release(app: &SolveApp, operation: &OperationId, capability: &str) {
+    let (event, outcome) = if app.billing_source_identity().is_some() {
+        (BillingEvent::Deferred, "AuthUnavailable")
+    } else {
+        (BillingEvent::Unreleased, "no_source")
+    };
+    solidcraft_engine::note!("{}", billing_log_line(event, operation, capability, outcome));
 }
 
 fn register_control_renewal(app: &mut SolveApp, req: &ControlRequest, admission: &Admission) {
@@ -817,27 +824,96 @@ fn register_control_renewal(app: &mut SolveApp, req: &ControlRequest, admission:
 /// Release a just-taken, never-dispatched admission. Only call this when there is positive
 /// evidence that no effect occurred (for example, admission itself refused before any step).
 /// A release transport failure is kept as recovery work instead of silently discarded.
-fn release_admission(app: &mut SolveApp, admission: &Admission, reason: RefusalCode) {
-    if let Admission::NewlyAdmitted { operation, .. } = admission {
-        app.account.control_finished(operation);
-    }
-    if let Admission::NewlyAdmitted { operation, grant } = admission {
-        let capability = grant.capability().wire();
-        let Some(mut source) = app.billing_source() else {
-            // No billing source: nothing is released here and the server expires the hold.
-            solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Unreleased, operation, capability, "no_source"));
-            return;
-        };
-        match source.port().release(operation, reason) {
-            Ok(()) => solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Released, operation, capability, &format!("{reason:?}"))),
-            Err(refusal) => {
-                solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Deferred, operation, capability, &format!("{:?}", refusal.code)));
-                app.pending_settlements.push(SettlementNotice {
-                    operation: operation.clone(),
-                    kind: SettlementNoticeKind::TransportFailed { action: SettlementAction::Release(reason), code: refusal.code },
-                });
-            }
+fn release_admission(
+    app: &mut SolveApp,
+    admission: Admission,
+    scope: Option<AuthenticatedHostScope>,
+    source: Option<Arc<()>>,
+    reason: RefusalCode,
+) {
+    let Some((operation, capability)) = release_operation(app, admission, scope, source) else { return };
+    let Some(mut billing) = app.billing_source() else {
+        solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Unreleased, &operation, capability, "no_source"));
+        return;
+    };
+    match billing.port().release(&operation, reason) {
+        Ok(()) => solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Released, &operation, capability, &format!("{reason:?}"))),
+        Err(refusal) => {
+            solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Deferred, &operation, capability, &format!("{:?}", refusal.code)));
+            app.pending_settlements.push(SettlementNotice {
+                operation,
+                kind: SettlementNoticeKind::TransportFailed { action: SettlementAction::Release(reason), code: refusal.code },
+            });
         }
+    }
+}
+
+/// Stop renewal and authorize a release only against the captured original source.
+fn release_operation(
+    app: &mut SolveApp,
+    admission: Admission,
+    scope: Option<AuthenticatedHostScope>,
+    source: Option<Arc<()>>,
+) -> Option<(OperationId, &'static str)> {
+    let Admission::NewlyAdmitted { operation, grant } = admission else { return None };
+    let capability = grant.capability().wire();
+    app.account.control_finished(&operation);
+    if !same_billing_authority(app, scope.as_ref(), source.as_ref()) {
+        log_unavailable_release(app, &operation, capability);
+        return None;
+    }
+    Some((operation, capability))
+}
+
+struct UnstartedAdmission {
+    admission: Admission,
+    scope: Option<AuthenticatedHostScope>,
+    source: Option<Arc<()>>,
+}
+
+impl UnstartedAdmission {
+    fn take_from(
+        started: bool,
+        bridge_owned: bool,
+        admission: &mut Option<Admission>,
+        scope: &mut Option<AuthenticatedHostScope>,
+        source: &mut Option<Arc<()>>,
+    ) -> Option<Self> {
+        if started {
+            return None;
+        }
+        let admission = admission.take();
+        let scope = scope.take();
+        let source = source.take();
+        // The bridge worker owns its journaled settlement.
+        if bridge_owned {
+            return None;
+        }
+        Some(Self { admission: admission?, scope, source })
+    }
+
+    fn request(req: &mut ControlRequest) -> Option<Self> {
+        Self::take_from(
+            req.work_started.load(Ordering::Relaxed),
+            req.bridge_effect.is_some(),
+            &mut req.admission,
+            &mut req.admission_scope,
+            &mut req.admission_billing,
+        )
+    }
+
+    fn reissue(reissue: &mut Reissue) -> Option<Self> {
+        Self::take_from(
+            reissue.has_started(),
+            reissue.bridge_effect.is_some(),
+            &mut reissue.admission,
+            &mut reissue.admission_scope,
+            &mut reissue.admission_billing,
+        )
+    }
+
+    fn release(self, app: &mut SolveApp, reason: RefusalCode) {
+        release_admission(app, self.admission, self.scope, self.source, reason);
     }
 }
 
@@ -850,31 +926,235 @@ pub(crate) fn release_unstarted(app: &mut SolveApp, req: &mut ControlRequest) {
 }
 
 pub(crate) fn release_unstarted_with(app: &mut SolveApp, req: &mut ControlRequest, reason: RefusalCode) {
-    if req.work_started.load(Ordering::Relaxed) {
-        return;
-    }
-    let admission = req.admission.take();
-    req.admission_scope = None;
-    if req.bridge_effect.is_some() {
-        // The worker owns settlement for the admitted bridge request.
-        return;
-    }
-    if let Some(admission) = admission {
-        release_admission(app, &admission, reason);
+    if let Some(admission) = UnstartedAdmission::request(req) {
+        admission.release(app, reason);
     }
 }
 
 pub(crate) fn release_reissue_unstarted(app: &mut SolveApp, reissue: &mut Reissue, reason: RefusalCode) {
-    if reissue.work_started.load(Ordering::Relaxed) {
+    if let Some(admission) = UnstartedAdmission::reissue(reissue) {
+        admission.release(app, reason);
+    }
+}
+
+/// A normal exit has stopped intake. Move any matching original billing source to one worker
+/// and wait at most this long for settlement, even if an in-flight transport call blocks.
+#[cfg(not(target_arch = "wasm32"))]
+const EXIT_RELEASE_WAIT: Duration = Duration::from_millis(500);
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn release_on_exit(app: &mut SolveApp) {
+    let mut admissions = Vec::new();
+    for mut req in std::mem::take(&mut app.control_held) {
+        if req.work_started.load(Ordering::Relaxed) {
+            app.control_held.push_back(req);
+        } else {
+            admissions.extend(UnstartedAdmission::request(&mut req));
+            // Dropping an unstarted bridge request wakes its own settlement worker.
+        }
+    }
+    if let Some(mut req) = app.take_unstarted_ahead_on_exit() {
+        admissions.extend(UnstartedAdmission::request(&mut req));
+    }
+    if let Some(mut reissue) = app.agent.take_unstarted_on_exit() {
+        admissions.extend(UnstartedAdmission::reissue(&mut reissue));
+    }
+    let mut remaining: std::collections::VecDeque<_> =
+        admissions.into_iter().filter_map(|hold| release_operation(app, hold.admission, hold.scope, hold.source)).collect();
+    if remaining.is_empty() {
         return;
     }
-    let admission = reissue.admission.take();
-    reissue.admission_scope = None;
-    if reissue.bridge_effect.is_some() {
-        return;
+
+    // The scope/instance check above used the installed source. Take that exact source, never
+    // look up another from the worker, and leave the sign-out path entirely independent.
+    type Release = Box<dyn FnMut(&OperationId) -> Result<(), Refusal> + Send>;
+    let mut release: Release = if let Some((_, mut billing)) = app.billing.take() {
+        Box::new(move |operation| billing.release(operation, RefusalCode::UnsafeToStart))
+    } else {
+        let Some((scope, mut account, clock)) =
+            app.commit_scope.clone().zip(app.commit_account.take()).zip(app.commit_clock.take()).map(|((scope, account), clock)| (scope, account, clock))
+        else {
+            for (operation, capability) in remaining {
+                solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Unreleased, &operation, capability, "no_source"));
+            }
+            return;
+        };
+        Box::new(move |operation| {
+            crate::billing_adapter::CommitAuthorityBilling::new(&scope, clock.as_ref(), account.as_mut())
+                .release(operation, RefusalCode::UnsafeToStart)
+        })
+    };
+    let deadline = std::time::Instant::now() + EXIT_RELEASE_WAIT;
+    let queued = remaining.clone();
+    let (done, results) = std::sync::mpsc::channel();
+    let started = std::thread::Builder::new().name("control-exit-release".into()).spawn(move || {
+        for (operation, capability) in queued {
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            match release(&operation) {
+                Ok(()) => solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Released, &operation, capability, "UnsafeToStart")),
+                Err(refusal) => solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Deferred, &operation, capability, &format!("{:?}", refusal.code))),
+            }
+            if done.send(()).is_err() {
+                break;
+            }
+        }
+    });
+    if started.is_ok() {
+        while !remaining.is_empty() {
+            let wait = deadline.saturating_duration_since(std::time::Instant::now());
+            let Ok(()) = results.recv_timeout(wait) else { break };
+            remaining.pop_front().expect("each reply removes one queued release");
+        }
     }
-    if let Some(admission) = admission {
-        release_admission(app, &admission, reason);
+    // The in-flight call may finish later with its original credentials, but cannot keep this
+    // window waiting or start another call after the deadline.
+    for (operation, _) in remaining {
+        log::warn!("control: exit release for operation {} was not confirmed within the shutdown bound", operation.as_str());
+    }
+}
+
+pub(crate) fn hold_record_write(app: &mut SolveApp, req: &mut ControlRequest) -> Option<ControlResponse> {
+    let refusal = crate::execution_guard::record_dispatch_refusal(app, req)?;
+    req.local_no_effect.store(true, Ordering::Relaxed);
+    release_unstarted_with(app, req, refusal.release_code());
+    Some(crate::execution_guard::refusal_json(&refusal))
+}
+
+/// Host tests: build one in-app Assistant request and, when `admitted`, take exactly the
+/// admission `agent_chat::hand_over` takes after an approval; then hold it in the window's
+/// queue as a file operation does.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn test_hold_chat_request(
+    app: &mut SolveApp,
+    method: impl Into<String>,
+    params: Value,
+    admitted: bool,
+) -> (std::sync::mpsc::Receiver<ControlResponse>, std::sync::Arc<AtomicBool>) {
+    let (mut req, rx) = ControlRequest::trusted_mastra(method, params);
+    let turn = std::sync::Arc::new(AtomicBool::new(true));
+    req.chat_turn = Some(std::sync::Arc::clone(&turn));
+    if admitted {
+        crate::execution_guard::admit(app, &mut req)
+            .unwrap_or_else(|error| panic!("the held request must be admitted: {}", crate::execution_guard::refusal_json(&error)));
+        admit_once(app, &mut req).unwrap_or_else(|refusal| panic!("the held request must take its admission: {}", refusal.message));
+    }
+    app.control_held.push_back(req);
+    (rx, turn)
+}
+
+/// Host fixtures for exercising disposal of requests that already own a grant.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod disposal_test {
+    use super::*;
+
+    pub fn admit(app: &mut SolveApp, req: &mut ControlRequest) -> Result<Admission, Refusal> {
+        admit_once(app, req)
+    }
+
+    pub fn started(req: &ControlRequest) {
+        req.work_started.store(true, Ordering::Relaxed);
+    }
+
+    pub fn entry_mismatch(req: &mut ControlRequest) {
+        req.entry = EntryCategory::Unknown;
+    }
+
+    pub fn expired(req: &mut ControlRequest) {
+        let start = MonotonicInstant::from_millis(0);
+        req.deadline = Some(ConservativeDeadline::new(start, Duration::from_secs(1)));
+        req.now = Some(MonotonicInstant::from_millis(2000));
+    }
+
+    pub fn wrong_operation(req: &mut ControlRequest) {
+        req.operation = mint_operation();
+    }
+
+    pub fn has_admission(req: &ControlRequest) -> bool {
+        req.admission.is_some()
+    }
+
+    pub fn release(app: &mut SolveApp, req: &mut ControlRequest) {
+        release_unstarted(app, req);
+    }
+
+    pub fn overflow(app: &mut SolveApp, req: ControlRequest, screenshot: bool) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.control_rx = Some(rx);
+        if screenshot {
+            crate::open_meshing::start(app, None);
+        } else {
+            app.pick_open(|_, _| {});
+        }
+        let method = if screenshot { "ui.screenshot" } else { "document.inspect" };
+        for _ in 0..256 {
+            app.control_held.push_back(ControlRequest::trusted_gui(method, json!({})).0);
+        }
+        tx.send(req).unwrap_or_else(|_| panic!("the test control receiver is installed"));
+        app.drain_control(&egui::Context::default());
+    }
+
+    pub fn offload(app: &mut SolveApp, req: ControlRequest) {
+        assert!(app.offload_control(&egui::Context::default(), req).is_none());
+    }
+
+    pub fn copy_or_load(app: &mut SolveApp, req: ControlRequest, copy: bool) {
+        if copy {
+            app.apply_off_thread = Some(Duration::from_secs(1));
+            offload(app, req);
+        } else {
+            assert!(crate::file_load::control(app, req).is_none());
+        }
+    }
+
+    pub fn exit_with_held(app: &mut SolveApp, requests: impl IntoIterator<Item = ControlRequest>) {
+        app.control_held.extend(requests);
+        app.end_desktop_controlled_session();
+    }
+
+    pub fn exit_with_worker(app: &mut SolveApp, req: ControlRequest, cursor: bool) {
+        if cursor {
+            crate::agent_cursor::test_stage_exit_cursor(app, req);
+        } else {
+            crate::control_job::test_stage_ahead(app, req);
+        }
+        exit_with_held(app, []);
+    }
+
+    pub fn substituted_step(app: &mut SolveApp, method: &str, replacement: &str) -> Value {
+        let mut envelope = json!({"commands":[{"command":"solid.box","params":{"length":2,"width":3,"height":4}}]});
+        let checked = envelope["commands"].as_array().unwrap();
+        assert!(solidcraft_engine::batch_preflight::check(checked, app.session.param_check, &[]).is_none());
+        envelope["commands"][0]["command"] = replacement.into();
+        if method == "engine.batch" {
+            let steps = envelope["commands"].as_array().unwrap();
+            return json!({"ok":true,"result":run_document_steps(app, steps, &envelope, execute, SolveApp::run, CheckpointPolicy::Required)});
+        }
+        let (req, _) = ControlRequest::trusted_gui(method, envelope.clone());
+        let Outcome::Done(reply) = dispatch(app, &egui::Context::default(), method, &envelope, false, &req, &Admission::Allowed) else {
+            panic!("expected a command reply");
+        };
+        reply
+    }
+
+    pub fn poll_ahead(app: &mut SolveApp, req: ControlRequest) {
+        crate::control_job::test_poll_ahead(app, req);
+    }
+
+    pub fn queued(app: &mut SolveApp, req: ControlRequest) {
+        app.control_held.push_back(req);
+        app.drain_control(&egui::Context::default());
+    }
+
+    pub fn cancel_reissue(app: &mut SolveApp, req: ControlRequest) {
+        let mut req = req;
+        let mut reissue = Reissue::from_request(&mut req);
+        release_unstarted(app, &mut req);
+        release_reissue_unstarted(app, &mut reissue, RefusalCode::UnsafeToStart);
+        release_reissue_unstarted(app, &mut reissue, RefusalCode::UnsafeToStart);
     }
 }
 
@@ -971,6 +1251,14 @@ fn admission_binding_refusal(req: &ControlRequest, admission: &Admission) -> Opt
         Admission::Allowed | Admission::AlreadyExists { .. } => None,
         Admission::Refused(refusal) => Some(refusal.clone()),
     }
+}
+
+fn predispatch_refusal(req: &ControlRequest) -> Option<Refusal> {
+    entry_refusal(req)
+        .or_else(|| async_native_refusal(req))
+        .or_else(|| controlled_multi_step_refusal(req))
+        .or_else(|| controlled_capture_refusal(req))
+        .or_else(|| req.admission.as_ref().and_then(|admission| admission_binding_refusal(req, admission)))
 }
 
 /// Whether the admission carries authority to run the operation now. `AlreadyExists` is status,
@@ -1421,6 +1709,9 @@ fn authority_refusal_with(app: &SolveApp, req: &ControlRequest, admission: &Admi
         }
         None => {}
     }
+    if req.bridge_effect.is_none() && !same_billing_authority(app, req.admission_scope.as_ref(), req.admission_billing.as_ref()) {
+        return Some(Refusal::new(RefusalCode::AuthRequired, "the operation's admitting billing authority is no longer installed"));
+    }
     let availability = match account.status() {
         Ok(availability) => availability,
         Err(_) => return Some(Refusal::new(RefusalCode::AuthUnavailable, "the current account status is unavailable")),
@@ -1565,6 +1856,7 @@ pub struct SettlementNotice {
 /// failures are returned as explicit recovery notices instead of silently succeeding.
 fn settle_result(
     app: &mut SolveApp,
+    req: &ControlRequest,
     admission: &Admission,
     decision: CommitDecision,
     host_no_effect: bool,
@@ -1575,6 +1867,12 @@ fn settle_result(
     let capability = grant.capability().wire();
     let evidence = result_evidence(out, host_no_effect, host_unknown);
     let action = settlement_for(evidence);
+    if matches!(action, SettlementAction::Release(_))
+        && !same_billing_authority(app, req.admission_scope.as_ref(), req.admission_billing.as_ref())
+    {
+        log_unavailable_release(app, operation, capability);
+        return Some(SettlementNotice { operation: operation.clone(), kind: SettlementNoticeKind::Deferred { evidence } });
+    }
     if let CommitDecision::Drop { code } = decision
         && let SettlementAction::Commit(_) = action
     {
@@ -1897,12 +2195,13 @@ fn key_from(name: &str) -> Option<egui::Key> {
 /// Run one command as `engine.execute` does: through `app.run`, then the first-body fit and the
 /// camera the command asked for.
 fn execute(app: &mut SolveApp, id: &str, params: Value) -> Result<Value, String> {
+    let checked = crate::execution_guard::RequestedCommand(id).checked().map_err(|error| crate::execution_guard::refusal_message(&error))?;
     // One spelling, as the engine resolves it: the id compared below (`engine.commands`,
     // `view.pick`) and the command that runs are the registered one.
     let id = solidcraft_engine::resolve_command_id(id).unwrap_or(id);
     if solidcraft_engine::panels::commands::is_command(id) {
         // No first-body meshing, camera-follow or fit tail for application layout.
-        return app.run(id, params);
+        return app.run_checked(checked, params);
     }
     // User bindings live in the UI. A bridged agent needs the same key the menus show,
     // including null for a cleared binding; the standalone engine keeps its defaults.
@@ -1923,7 +2222,7 @@ fn execute(app: &mut SolveApp, id: &str, params: Value) -> Result<Value, String>
     if id == "view.pick" {
         return crate::view_pick::pick_command(app, &params);
     }
-    let r = app.run(id, params);
+    let r = app.run_checked(checked, params);
     // Update Links in a part edited in place reads the assembly around it too, as its button does.
     if r.is_ok() && is_command(Some(id), "component.update_links") && app.edit_in_place.active.is_some() {
         crate::edit_in_place::refresh(app);
@@ -2174,6 +2473,11 @@ fn batch(app: &mut SolveApp, p: &Value, guarded: bool, req: &ControlRequest, adm
                     "atomic mixed document/layout batches are unavailable; use rollback:false or separate transactions",
                 )));
             }
+            for id in steps.iter().filter_map(command) {
+                if let Err(error) = crate::execution_guard::RequestedCommand(id).checked() {
+                    return Outcome::Done(crate::execution_guard::refusal_json(&error));
+                }
+            }
             return wrap(app.run_panel_batch(steps).map_err(solidcraft_engine::panels::commands::error_text));
         }
         // Explicit sequential mode has per-command atomicity and no document
@@ -2298,22 +2602,17 @@ fn camera_rgba(app: &SolveApp, cam: &Camera, w: u32, h: u32) -> Result<Vec<u8>, 
 pub fn handle(app: &mut SolveApp, ctx: &egui::Context, req: &mut ControlRequest) -> Outcome {
     req.local_no_effect.store(false, Ordering::Relaxed);
     req.local_unknown_effect.store(false, Ordering::Relaxed);
+    // Apply the window's record hold before any classified entry can seek a billing grant.
+    if (free_entry(req.entry) || entry_capability(req.entry).is_some())
+        && !chat_turn_cancelled(req.chat_turn.as_deref())
+        && let Some(reply) = hold_record_write(app, req)
+    {
+        return Outcome::Done(reply);
+    }
     // The trusted entry is classified before any method, parameter or command dispatch. Free
     // human and browser entries pass; an unclassified entry is refused without touching the
     // design, and a controlled entry needs host authority before it can dispatch.
-    if let Some(refusal) = entry_refusal(req) {
-        release_unstarted_with(app, req, refusal.code);
-        return admission_refusal(&refusal);
-    }
-    if let Some(refusal) = async_native_refusal(req) {
-        release_unstarted_with(app, req, refusal.code);
-        return admission_refusal(&refusal);
-    }
-    if let Some(refusal) = controlled_multi_step_refusal(req) {
-        release_unstarted_with(app, req, refusal.code);
-        return admission_refusal(&refusal);
-    }
-    if let Some(refusal) = controlled_capture_refusal(req) {
+    if let Some(refusal) = predispatch_refusal(req) {
         release_unstarted_with(app, req, refusal.code);
         return admission_refusal(&refusal);
     }
@@ -2340,7 +2639,9 @@ pub fn handle(app: &mut SolveApp, ctx: &egui::Context, req: &mut ControlRequest)
                 }
                 return admission_refusal(&refusal);
             }
-            admit_for_app(app, req)
+            let admission = admit_for_app(app, req);
+            bind_billing_source(app, req, &admission);
+            admission
         }
     };
     if let Admission::Refused(refusal) = &admission {
@@ -2357,7 +2658,7 @@ pub fn handle(app: &mut SolveApp, ctx: &egui::Context, req: &mut ControlRequest)
             release_unstarted_with(app, req, refusal.code);
         } else {
             // This fallback admitted the request here but never stored it; nothing ran.
-            release_admission(app, &admission, refusal.code);
+            release_admission(app, admission, req.admission_scope.take(), req.admission_billing.take(), refusal.code);
         }
         return admission_refusal(&refusal);
     }
@@ -2396,7 +2697,7 @@ pub fn handle(app: &mut SolveApp, ctx: &egui::Context, req: &mut ControlRequest)
             _ => None,
         }
     } else {
-        settle_result(app, &admission, decision, no_effect, unknown, &out)
+        settle_result(app, req, &admission, decision, no_effect, unknown, &out)
     };
     if !decision.allowed() {
         let CommitDecision::Drop { code } = decision else { return out };
@@ -2663,15 +2964,9 @@ fn dispatch(app: &mut SolveApp, ctx: &egui::Context, method: &str, p: &Value, gu
         }
         "engine.execute" | "command" => {
             let Some(id) = execute_command(p) else { return err("missing `command`") };
-            if let Some(spec) = intcad_project::command::find(id)
-                && matches!(spec.id, "ticket.create" | "ticket.draft")
-            {
-                // Hold this route until the ticket store enforces containment at
-                // the actual file opens, not just during request preflight.
+            if let Err(error) = crate::execution_guard::RequestedCommand(id).checked() {
                 req.local_no_effect.store(true, Ordering::Relaxed);
-                return Outcome::Done(crate::execution_guard::refusal_json(&crate::execution_guard::GuardRefusal::Unsupported {
-                    capability: spec.id.into(),
-                }));
+                return Outcome::Done(crate::execution_guard::refusal_json(&error));
             }
             wrap(execute(app, id, p.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}))))
         }
@@ -2695,6 +2990,10 @@ fn dispatch(app: &mut SolveApp, ctx: &egui::Context, method: &str, p: &Value, gu
             ok(json!(app.ui.agent_cursor))
         }
         "engine.script" => {
+            if let Err(error) = crate::execution_guard::check_runner_script(p) {
+                req.local_no_effect.store(true, Ordering::Relaxed);
+                return Outcome::Done(crate::execution_guard::refusal_json(&error));
+            }
             let steps = p.as_array().or_else(|| p.get("commands").and_then(Value::as_array));
             if let Some(c) = steps.and_then(|steps| steps.iter().find_map(switches_design)) {
                 return err(format!("engine.script unavailable: {c} switches to another design (send it on its own)"));
@@ -2724,6 +3023,14 @@ fn dispatch(app: &mut SolveApp, ctx: &egui::Context, method: &str, p: &Value, gu
                 return ok(json!(results));
             }
             let mut replaced = false;
+            // The immutable script is checked above. Keep the check on the actual Engine step
+            // as well, including steps the native script runner resolves itself.
+            let previous = app.session.command_check();
+            let downstream = previous.clone();
+            app.session.set_command_check(Some(Arc::new(move |id, params, session| {
+                crate::execution_guard::RequestedCommand(id).checked().map_err(|error| crate::execution_guard::refusal_message(&error))?;
+                downstream.as_ref().map_or(Ok(()), |check| check(id, params, session))
+            })));
             let r = app
                 .session
                 .run_script_each(p, &mut |i, _| {
@@ -2732,6 +3039,7 @@ fn dispatch(app: &mut SolveApp, ctx: &egui::Context, method: &str, p: &Value, gu
                 })
                 .map(|v| json!(v))
                 .map_err(|e| e.to_string());
+            app.session.set_command_check(previous);
             // A successful replacement still happened if a later script step failed.
             if replaced {
                 crate::documents::reset_chat(app);
@@ -2916,6 +3224,10 @@ fn dispatch(app: &mut SolveApp, ctx: &egui::Context, method: &str, p: &Value, gu
         }
         "ui.start" => {
             let Some(id) = s("command") else { return err("missing `command`") };
+            if let Err(error) = crate::execution_guard::RequestedCommand(id).checked() {
+                req.local_no_effect.store(true, Ordering::Relaxed);
+                return Outcome::Done(crate::execution_guard::refusal_json(&error));
+            }
             // `params`: what the dialog opens on. Refused: nothing starts, or the dialog closes.
             let params = p.get("params").filter(|v| !v.is_null());
             if params.is_some() && id != "joint.drive" && id != "motion.study" {
@@ -4303,7 +4615,7 @@ mod tests {
         let (mut req, _rx) = ControlRequest::trusted_control("engine.execute", json!({"command":"solid.box","params":{}}));
         assert!(matches!(admit_once(&mut app, &mut req), Ok(Admission::NewlyAdmitted { .. })));
         assert_eq!(admits.load(Ordering::Relaxed), 1);
-        let parts = Reissue::from_request(&req);
+        let parts = Reissue::from_request(&mut req);
         let (mut reissued, _rx) = reissue(parts, "engine.execute", json!({"command":"solid.box","params":{}}));
         assert!(matches!(admit_once(&mut app, &mut reissued), Ok(Admission::NewlyAdmitted { .. })));
         assert_eq!(admits.load(Ordering::Relaxed), 1, "a resumption keeps the first admission");
@@ -4403,24 +4715,27 @@ mod tests {
         assert_eq!(billing.admits, 1);
     }
 
-    /// A part-ticket command sent alone on the control port costs no credit, like the ticket tools
-    /// that run it (decided 2026-11-29); in a batch, or any other command, it is billed.
+    /// A standalone part-ticket read keeps its no-credit classification.
     #[test]
-    fn a_ticket_command_alone_on_the_control_port_is_free() {
+    fn a_ticket_read_alone_on_the_control_port_is_free() {
         let mut billing = CountingBilling::default();
-        for command in ["ticket.list", "ticket.inspect", "ticket.create", "ticket.edit", "ticket.update", "goal.create", "goal.update"] {
+        for command in ["ticket.list", "ticket.inspect"] {
             let (req, _rx) = ControlRequest::trusted_control("engine.execute", json!({"command": command, "params": {}}));
             assert!(matches!(admit_control_request(&req, &verified_budget(), &mut billing), Admission::Allowed), "{command}");
             let (req, _rx) = ControlRequest::trusted_external_ui("engine.execute", json!({"command": command, "params": {}}));
             assert!(matches!(admit_control_request(&req, &verified_budget(), &mut billing), Admission::Allowed), "{command}");
         }
         assert_eq!(billing.admits, 0);
-        let batch = json!({"steps": [{"command": "ticket.list", "params": {}}]});
-        for (method, params) in [("engine.batch", batch), ("engine.execute", json!({"command": "solid.box", "params": {}}))] {
+        let batch = json!({"commands": [{"command": "ticket.list", "params": {}}]});
+        for (method, params) in [
+            ("engine.batch", batch),
+            ("engine.execute", json!({"command": "solid.box", "params": {}})),
+            ("engine.execute", json!({"command": "ticket.update", "params": {}})),
+        ] {
             let (req, _rx) = ControlRequest::trusted_control(method, params);
             assert!(matches!(admit_control_request(&req, &verified_budget(), &mut billing), Admission::NewlyAdmitted { .. }), "{method}");
         }
-        assert_eq!(billing.admits, 2);
+        assert_eq!(billing.admits, 3);
     }
 
     #[test]
@@ -4935,7 +5250,7 @@ mod tests {
         let out = Outcome::Done(json!({"ok": true, "result": {}}));
         let decision = commit_decision(&app, &req, &admission, &out);
         assert_eq!(decision, CommitDecision::Drop { code: RefusalCode::AccountDisabled });
-        settle_result(&mut app, &admission, decision, false, false, &out);
+        settle_result(&mut app, &req, &admission, decision, false, false, &out);
         assert_eq!(bodies(&app), 0, "a result observed after revocation writes no state");
         assert_eq!(commits.load(Ordering::Relaxed), 0, "a dropped result is never charged as an applied effect");
         assert_eq!(releases.load(Ordering::Relaxed), 0, "a dropped effect has no positive no-effect proof, so its hold stays");
@@ -4951,11 +5266,11 @@ mod tests {
         let applied = Outcome::Done(json!({"ok": true, "result": {}}));
         assert!(commit_decision(&app, &req, &admission, &applied).allowed());
         let decision = commit_decision(&app, &req, &admission, &applied);
-        settle_result(&mut app, &admission, decision, false, false, &applied);
+        settle_result(&mut app, &req, &admission, decision, false, false, &applied);
         assert_eq!(commits.load(Ordering::Relaxed), 1);
         authority.revoke();
         let decision = commit_decision(&app, &req, &admission, &applied);
-        settle_result(&mut app, &admission, decision, false, false, &applied);
+        settle_result(&mut app, &req, &admission, decision, false, false, &applied);
         assert_eq!(commits.load(Ordering::Relaxed), 1, "a committed operation keeps its one settlement after revocation");
     }
 
@@ -4982,7 +5297,7 @@ mod tests {
         let out = Outcome::Done(json!({"ok": true, "result": {}}));
         let decision = commit_decision(&app, &req, &admission, &out);
         assert_eq!(decision, CommitDecision::Drop { code: RefusalCode::AuthRequired });
-        settle_result(&mut app, &admission, decision, false, false, &out);
+        settle_result(&mut app, &req, &admission, decision, false, false, &out);
         assert_eq!(commits.load(Ordering::Relaxed), 0, "another account's result is never written or charged");
     }
 
@@ -5000,7 +5315,7 @@ mod tests {
         ] {
             let decision = commit_decision(&app, &req, &admission, &out);
             assert!(decision.allowed(), "a local refusal that ran no command keeps its authorization");
-            settle_result(&mut app, &admission, decision, true, false, &out);
+            settle_result(&mut app, &req, &admission, decision, true, false, &out);
         }
         assert_eq!(releases.load(Ordering::Relaxed), 2, "both proven no-effect results release their holds");
         assert_eq!(commits.load(Ordering::Relaxed), 0, "a proven no-effect result is never charged");
@@ -5013,7 +5328,7 @@ mod tests {
         let admission = admit_once(&mut app, &mut req).expect("admitted");
         let out = Outcome::Done(json!({"ok": false, "error": "not run: stale document", "errorDetails": {"code": "STALE_DOCUMENT"}}));
         assert_eq!(result_evidence(&out, false, false), ResultEvidence::Unknown, "a payload string is not host proof");
-        settle_result(&mut app, &admission, CommitDecision::Allow, false, false, &out);
+        settle_result(&mut app, &req, &admission, CommitDecision::Allow, false, false, &out);
         assert_eq!(commits.load(Ordering::Relaxed), 1, "an unproven failure finalizes as unknown");
         assert_eq!(releases.load(Ordering::Relaxed), 0, "a payload string never releases the hold");
     }
@@ -5030,7 +5345,8 @@ mod tests {
         );
         let admission = Admission::NewlyAdmitted { operation, grant };
         let out = Outcome::Done(json!({"ok": true, "result": {}}));
-        settle_result(&mut app, &admission, CommitDecision::Drop { code: RefusalCode::OperationFinalized }, false, false, &out);
+        let (req, _) = ControlRequest::trusted_control("engine.execute", json!({}));
+        settle_result(&mut app, &req, &admission, CommitDecision::Drop { code: RefusalCode::OperationFinalized }, false, false, &out);
         assert_eq!(commits.load(Ordering::Relaxed), 0, "a terminal operation is not charged");
         assert_eq!(releases.load(Ordering::Relaxed), 0, "a terminal operation is not released");
         assert!(app.pending_settlements.is_empty(), "a terminal Drop is not a recovery deferred to the host");
@@ -5048,7 +5364,8 @@ mod tests {
         );
         let admission = Admission::NewlyAdmitted { operation, grant };
         let out = Outcome::Done(json!({"ok": true, "result": {}}));
-        settle_result(&mut app, &admission, CommitDecision::Allow, false, false, &out);
+        let (req, _) = ControlRequest::trusted_control("engine.execute", json!({}));
+        settle_result(&mut app, &req, &admission, CommitDecision::Allow, false, false, &out);
         assert_eq!(commits.load(Ordering::Relaxed), 0, "a charged operation is never charged again");
         assert_eq!(releases.load(Ordering::Relaxed), 0, "a terminal operation is never released again");
         assert!(app.pending_settlements.is_empty(), "there is nothing to recover");
@@ -5077,7 +5394,7 @@ mod tests {
             ControlRequest::trusted_control("engine.execute", json!({"command":"solid.box","params":{"length":10,"width":10,"height":10}}));
         let admission = admit_once(&mut app, &mut req).expect("admitted");
         let out = Outcome::Done(json!({"ok": false, "error": "not run: local validation refused"}));
-        settle_result(&mut app, &admission, CommitDecision::Allow, true, false, &out);
+        settle_result(&mut app, &req, &admission, CommitDecision::Allow, true, false, &out);
         assert_eq!(releases.load(Ordering::Relaxed), 1, "the release was attempted once");
         assert_eq!(app.pending_settlements.len(), 1);
         assert!(matches!(app.pending_settlements[0].kind, SettlementNoticeKind::TransportFailed { action: SettlementAction::Release(_), .. }));
@@ -5093,7 +5410,7 @@ mod tests {
         let out = Outcome::Done(json!({"ok": true, "result": {}}));
         let decision = commit_decision(&app, &req, &admission, &out);
         assert_eq!(decision, CommitDecision::Drop { code: RefusalCode::AccountDisabled });
-        settle_result(&mut app, &admission, decision, false, false, &out);
+        settle_result(&mut app, &req, &admission, decision, false, false, &out);
         assert_eq!(commits.load(Ordering::Relaxed), 0, "a late effect is not charged under lost authority");
         assert_eq!(releases.load(Ordering::Relaxed), 0, "a retained effect is not released");
         assert_eq!(bodies(&app), 0, "settlement never reruns the engineering operation");
@@ -5215,7 +5532,7 @@ mod tests {
         let (mut req, _rx) =
             ControlRequest::trusted_control("engine.execute", json!({"command":"solid.box","params":{"length":10,"width":10,"height":10}}));
         admit_once(&mut app, &mut req).expect("admitted");
-        let mut reissue = Reissue::from_request(&req);
+        let mut reissue = Reissue::from_request(&mut req);
         release_reissue_unstarted(&mut app, &mut reissue, RefusalCode::UnsafeToStart);
         assert_eq!(releases.load(Ordering::Relaxed), 1);
         assert!(reissue.admission.is_none(), "the unstarted reissue consumes its admission");
@@ -5224,7 +5541,7 @@ mod tests {
             ControlRequest::trusted_control("engine.execute", json!({"command":"solid.box","params":{"length":10,"width":10,"height":10}}));
         admit_once(&mut app, &mut req).expect("admitted");
         req.work_started.store(true, Ordering::Relaxed);
-        let mut reissue = Reissue::from_request(&req);
+        let mut reissue = Reissue::from_request(&mut req);
         release_reissue_unstarted(&mut app, &mut reissue, RefusalCode::UnsafeToStart);
         assert_eq!(releases.load(Ordering::Relaxed), 1, "started work keeps its hold");
         assert!(reissue.admission.is_some());
@@ -5255,7 +5572,7 @@ mod tests {
         let decision = commit_decision(&app, &req, &admission, &out);
         assert_eq!(decision, CommitDecision::Drop { code: RefusalCode::AuthRequired });
         let before = other.operation_lookups();
-        settle_result(&mut app, &admission, decision, false, false, &out);
+        settle_result(&mut app, &req, &admission, decision, false, false, &out);
         assert_eq!(other.operation_lookups(), before, "the deferred disposition is recorded before any new-account lookup");
         assert_eq!(commits.load(Ordering::Relaxed), 0);
         assert_eq!(releases.load(Ordering::Relaxed), 0);
@@ -5271,7 +5588,7 @@ mod tests {
         let out = Outcome::Done(json!({"ok": false, "error": "the worker disconnected mid-command"}));
         assert_eq!(result_evidence(&out, false, false), ResultEvidence::Unknown);
         let decision = commit_decision(&app, &req, &admission, &out);
-        settle_result(&mut app, &admission, decision, false, false, &out);
+        settle_result(&mut app, &req, &admission, decision, false, false, &out);
         assert_eq!(commits.load(Ordering::Relaxed), 1, "the unknown outcome is finalized under its original id");
         assert_eq!(releases.load(Ordering::Relaxed), 0, "an unknown outcome is not a no-charge release");
         assert_eq!(bodies(&app), 0, "finalizing an unknown result never reruns the engineering operation");
