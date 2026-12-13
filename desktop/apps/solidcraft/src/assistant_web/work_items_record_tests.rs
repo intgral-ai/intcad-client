@@ -4945,6 +4945,15 @@ fn window_work_inbox_scopes_reviewed_waiver_and_refuses_moved_choice() {
 
 #[test]
 fn window_work_inbox_retries_transient_waiver_evidence_error() {
+    check_inbox_waiver_evidence(false);
+}
+
+#[test]
+fn window_work_inbox_budget_refuses_unchecked_waiver_history() {
+    check_inbox_waiver_evidence(true);
+}
+
+fn check_inbox_waiver_evidence(exceed_cap: bool) {
     use intcad_project::work_items::{integrate::Integration, kinds};
     use ui::tickets::work_items_inbox::{HumanAction, HumanResponse, ResponseError, apply_human, test_fail_next_inbox_git_read};
 
@@ -4967,12 +4976,39 @@ fn window_work_inbox_retries_transient_waiver_evidence_error() {
     store.choose_decision(&person, &decision.item.id, &decision.commit, "reviewed", "This result is acceptable",
         Some(kinds::Waiver { candidate_tree: review.tree, requirements: vec![waived.clone()] }),
     ).unwrap();
+    if exceed_cap {
+        use std::{io::Write, process::{Command, Stdio}};
+        use intcad_project::work_items::format::Item;
+        let reference = WorkItems::task_ref_for(&decision.item.id);
+        let tip = store.load(&decision.item.id).unwrap().tip;
+        let path = Item::path(&decision.item.id);
+        let original = store.git().blob(&tip, &path).unwrap().unwrap();
+        let mut changed: Value = serde_json::from_slice(&original).unwrap();
+        changed["title"] = "Alternate historical wording".into();
+        let blobs = [store.git().write_blob(&original).unwrap(), store.git().write_blob(&serde_json::to_vec(&changed).unwrap()).unwrap()];
+        let mut import = Command::new("git").args(["fast-import", "--quiet"])
+            .current_dir(&host.root).stdin(Stdio::piped()).spawn().unwrap();
+        {
+            let mut input = import.stdin.take().unwrap();
+            for index in 0..1025 {
+                writeln!(input, "commit {reference}\ncommitter Fixture <fixture@example.invalid> 1735689600 +0000\ndata 1\nx").unwrap();
+                if index == 0 {
+                    writeln!(input, "from {tip}").unwrap();
+                }
+                writeln!(input, "M 100644 {} {path}\n", blobs[(index + 1) % 2]).unwrap();
+            }
+        }
+        assert!(import.wait().unwrap().success());
+    }
     let refs = host.git_text(&["for-each-ref"]);
 
     // The waiver's provenance walk is the first use of this option in the inbox worker.
-    test_fail_next_inbox_git_read(&mut host.app, "--no-show-signature");
+    if !exceed_cap {
+        test_fail_next_inbox_git_read(&mut host.app, "--no-show-signature");
+    }
     let incomplete = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
     assert!(incomplete["readNotice"].as_str().is_some_and(|notice| notice.contains("Could not read everything")), "{incomplete}");
+    assert_eq!(incomplete["readLimited"], exceed_cap);
     let response = |inbox: &Value, goal: &str, item: &str, action| {
         let row = inbox["requests"].as_array().unwrap().iter().find(|row| row["item"] == item && row["goal"] == goal).unwrap();
         HumanResponse {
@@ -4985,6 +5021,9 @@ fn window_work_inbox_retries_transient_waiver_evidence_error() {
     assert_eq!(apply_human(&mut host.app, response(&incomplete, &ready_goal, &ready_decision, HumanAction::Choose {
         alternative: "absent".into(), reason: "Check eligibility without recording".into(), waive: None,
     })), Err(ResponseError::Changed));
+    if exceed_cap {
+        return;
+    }
     let recovered = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["readNotice"].is_null());
     assert_eq!(host.git_text(&["for-each-ref"]), refs);
     let goal = recovered["goals"].as_array().unwrap().iter().find(|goal| goal["goal"] == affected_goal).unwrap();
@@ -4992,6 +5031,62 @@ fn window_work_inbox_retries_transient_waiver_evidence_error() {
     apply_human(&mut host.app, confirm(&recovered)).unwrap();
     let recorded = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["lastResponse"]["item"] == *pending);
     assert!(recorded["lastResponse"]["error"].is_null(), "{recorded}");
+}
+
+#[test]
+fn window_work_inbox_retries_frozen_closure_review_io() {
+    use intcad_project::work_items::{integrate::Integration, panel};
+    use ui::tickets::work_items_inbox::{HumanAction, HumanResponse, ResponseError, apply_human};
+
+    let mut host = Host::new("inbox-closure-review-io");
+    let goal = inbox_goal(&host, "Recorded closure");
+    let store = WorkItems::open(&host.root).unwrap();
+    let person = Actor::human("alice").unwrap();
+    host.git_text(&["branch", "alternate"]);
+    let mut integration = Integration::start(&host.root, &WorkItems::task_ref_for(&goal), "refs/heads/main").unwrap();
+    let review = integration.finish_review(Some(&goal), &person, "Review goal").unwrap();
+    drop(integration);
+    let closed = panel::close_goal(&host.root, &person, &goal, &review.review).unwrap();
+    let directory = store.git().git_dir().join("intcad-work-items/reviews");
+    let saved = directory.with_extension("fixture-saved");
+    std::fs::rename(&directory, &saved).unwrap();
+    std::fs::write(&directory, "fixture: a regular file where the directory belongs").unwrap();
+    let refs = host.git_text(&["for-each-ref"]);
+    let incomplete = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
+    assert!(incomplete["readNotice"].is_string(), "{incomplete}");
+    assert_eq!(incomplete["goals"][0]["unknown"], true);
+    let respond = |inbox: &Value| HumanResponse {
+        generation: inbox["generation"].as_u64().unwrap(), item: goal.clone(), goal: goal.clone(),
+        seen: closed.commit.clone(), action: HumanAction::SetTarget { name: "alternate".into() },
+    };
+    assert_eq!(apply_human(&mut host.app, respond(&incomplete)), Err(ResponseError::Unavailable));
+    std::fs::remove_file(&directory).unwrap();
+    std::fs::rename(&saved, &directory).unwrap();
+    let recovered = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["readNotice"].is_null());
+    assert_eq!(host.git_text(&["for-each-ref"]), refs);
+    assert_eq!(recovered["goals"][0]["outcome"]["kind"], "closed");
+    apply_human(&mut host.app, respond(&recovered)).unwrap();
+    let changed = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["lastResponse"]["item"] == goal);
+    assert!(changed["lastResponse"]["error"].is_null(), "{changed}");
+}
+
+#[test]
+fn window_work_inbox_refuses_malformed_present_history_events() {
+    use intcad_project::work_items::format::Item;
+    for destination in [false, true] {
+        let mut host = Host::new("inbox-malformed-history");
+        let goal = inbox_goal(&host, "Goal with unreadable activity");
+        let store = WorkItems::open(&host.root).unwrap();
+        let reference = if destination { "refs/heads/main".into() } else { WorkItems::task_ref_for(&goal) };
+        let tip = host.git_text(&["rev-parse", &reference]);
+        let path = Item::event_path(&goal, "present-but-malformed");
+        let tree = store.git().tree_from(Some(&tip), &[(path, Some(b"{invalid json".to_vec()))]).unwrap();
+        let commit = store.git().commit_object(&tree, &[tip], "Malformed present activity").unwrap();
+        host.git_text(&["update-ref", &reference, &commit]);
+        let inbox = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
+        assert!(inbox["readNotice"].is_string(), "destination={destination}: {inbox}");
+        assert_eq!(inbox["goals"][0]["satisfied"], false);
+    }
 }
 
 #[test]
