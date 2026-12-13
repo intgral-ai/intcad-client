@@ -225,6 +225,7 @@ fn messages_and_open_pickers_do_not_follow_the_active_project() {
     assert!(h.app.file_picker_busy());
 
     h.app.session.path = Some(second.design.to_string_lossy().into_owned());
+    let first_before = project_evidence(&first.root);
     without_project_changes(&second, || {
         let comment = json!({"type":"ticket_comment", "activation":activation, "id":"T-1", "text":"A's comment"});
         assert_eq!(receive(&mut h, comment).unwrap_err(), "the Tickets project changed; open it again");
@@ -233,6 +234,7 @@ fn messages_and_open_pickers_do_not_follow_the_active_project() {
         assert!(h.app.new_project_baseline.is_none());
         h.app.logic(&h.ctx);
     });
+    assert_eq!(project_evidence(&first.root), first_before);
 }
 
 #[test]
