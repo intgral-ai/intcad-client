@@ -345,7 +345,7 @@ struct ProjectEvidence {
     symbolic_head: String,
 }
 
-fn project_evidence(project: &ProjectFixture) -> ProjectEvidence {
+fn project_evidence(root: &Path) -> ProjectEvidence {
     fn walk(root: &Path, dir: &Path, files: &mut BTreeMap<String, Vec<u8>>) {
         let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().collect::<Result<_, _>>().unwrap();
         entries.sort_by_key(std::fs::DirEntry::file_name);
@@ -365,8 +365,8 @@ fn project_evidence(project: &ProjectFixture) -> ProjectEvidence {
         }
     }
     let mut files = BTreeMap::new();
-    walk(&project.root, &project.root, &mut files);
-    let git = project.root.join(".git");
+    walk(root, root, &mut files);
+    let git = root.join(".git");
     let mut private_files = BTreeMap::new();
     for name in ["index", "config"] {
         let path = git.join(name);
@@ -382,20 +382,23 @@ fn project_evidence(project: &ProjectFixture) -> ProjectEvidence {
     ProjectEvidence {
         files,
         private_hashes: private_files.into_iter().map(|(path, bytes)| (path, intcad_project::work_items::test_sha256(&bytes))).collect(),
-        refs: git_text(&project.root, &["for-each-ref", "--format=%(refname) %(objectname)"]),
-        status: git_text(&project.root, &["--no-optional-locks", "status", "--porcelain"]),
-        head: git_text(&project.root, &["rev-parse", "HEAD"]).trim().to_string(),
-        symbolic_head: git_text(&project.root, &["symbolic-ref", "HEAD"]).trim().to_string(),
+        refs: git_text(root, &["for-each-ref", "--format=%(refname) %(objectname)"]),
+        status: git_text(root, &["--no-optional-locks", "status", "--porcelain"]),
+        head: git_text(root, &["rev-parse", "HEAD"]).trim().to_string(),
+        symbolic_head: git_text(root, &["symbolic-ref", "HEAD"]).trim().to_string(),
     }
 }
 
 #[track_caller]
 fn without_project_changes<T>(project: &ProjectFixture, request: impl FnOnce() -> T) -> T {
-    let before = project_evidence(project);
+    let before = project_evidence(&project.root);
     let result = request();
-    assert_eq!(project_evidence(project), before, "a command request changed the project");
+    assert_eq!(project_evidence(&project.root), before, "a command request changed the project");
     result
 }
+
+#[path = "tickets_signed_out_tests.rs"]
+mod tickets_signed_out_tests;
 
 /// Every record write the project's command registry classifies as one, with parameters it
 /// could run with: (canonical id, spelling sent, params).
