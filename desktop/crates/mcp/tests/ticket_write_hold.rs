@@ -1,4 +1,8 @@
-use serde_json::json;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::time::Duration;
+
+use serde_json::{Value, json};
 use solidcraft_mcp::{Auto, Backend, GuardedCallError, Headless, Remote};
 
 #[test]
@@ -110,17 +114,40 @@ fn bare_script_wrappers_are_held() {
 }
 
 #[test]
-fn reads_and_non_record_prefixes_are_not_held() {
+fn record_reads_return_the_peers_results() {
+    let calls = [
+        ("command", json!({"id":"ticket.list","params":{}}), json!({"tickets":[{"id":"T-1","title":"Bracket"}],"goals":[]})),
+        ("engine.execute", json!({"command":"work_item.history","params":{"item":"item"}}), json!({"receipts":[]})),
+        ("engine.execute", json!({"command":"work_item.gate","params":{"goal":"G-1"}}), json!({"ready":false,"unmet":["signoff"]})),
+        ("engine.execute", json!({"command":"work_item.open_decisions","params":{}}), json!({"decisions":[]})),
+    ];
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut backend = Remote::connect_with_token(&listener.local_addr().unwrap().to_string(), Some("read-test-token")).unwrap();
+    let peer_calls = calls.clone();
+    let peer = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        for (method, params, result) in peer_calls {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["method"], method);
+            assert_eq!(request["params"], params);
+            writeln!(stream, "{}", json!({"id":request["id"],"ok":true,"result":result})).unwrap();
+        }
+    });
+    for (method, params, expected) in calls {
+        assert_eq!(backend.call(method, params).unwrap(), expected);
+    }
+    peer.join().unwrap();
+}
+
+#[test]
+fn non_record_prefixes_keep_their_dispatch_result() {
     let mut backend = Headless::default();
-    for (method, params) in [
-        ("command", json!({"id":"ticket.list","params":{}})),
-        ("engine.execute", json!({"command":"work_item.history","params":{"item":"item"}})),
-        ("engine.execute", json!({"command":"work_item.gate","params":{"goal":"G-1"}})),
-        ("engine.execute", json!({"command":"work_item.open_decisions","params":{}})),
-        ("command", json!({"id":"project.archive","params":{}})),
-        ("command", json!({"id":"tickets.archive","params":{}})),
-    ] {
-        let reply = backend.call(method, params.clone()).unwrap_err();
-        assert!(!reply.contains("ticket writes are not available"), "{method} {params}: {reply}");
+    for id in ["project.archive", "tickets.archive"] {
+        let reply = backend.call("command", json!({"command":id,"params":{}})).unwrap_err();
+        assert_eq!(reply, format!("unknown command `{id}`"));
     }
 }
