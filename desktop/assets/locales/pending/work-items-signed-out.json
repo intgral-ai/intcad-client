@@ -1,0 +1,8 @@
+{
+  "en": {
+    "ui.tickets_sign_in_to_change": "Sign in to make changes"
+  },
+  "zh": {
+    "ui.tickets_sign_in_to_change": "登录后才能修改"
+  }
+}

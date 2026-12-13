@@ -465,6 +465,7 @@ export interface TicketEvent {
 /** The names of the tickets view's words: the list `page_strings` sends in crates/ui-egui/src/tickets.rs. */
 // prettier-ignore
 export type TicketStringKey =
+  | 'ticketsSignInToChange'
   | 'title' | 'newTicket' | 'empty' | 'noProject' | 'previous' | 'next' | 'more'
   | 'stateDraft' | 'stateConfirmed' | 'stateInProgress' | 'stateWaiting' | 'stateDone' | 'stateBlocked'
   | 'properties' | 'part' | 'noPart'
@@ -999,6 +1000,8 @@ export interface TicketsState {
   workItemsCanComment?: boolean;
   workItemsOwned?: boolean;
   workItemsOwnerReason?: string | null;
+  /** Live host account state, shared by both Tickets surfaces. */
+  ticketPanelReadOnly?: boolean;
   /** This build shows the title-bar account entry, so a page Sign in action can lead there. */
   workItemsAccountEntry?: boolean;
   /** The last saved-design record job, when it belongs to the open checkout. */
@@ -1048,6 +1051,7 @@ export interface TicketsState {
     | { kind: 'waits'; ids: string[] }
     | { kind: 'busy'; id: string }
     | { kind: 'offline' }
+    | { kind: 'sign_in_to_make_changes' }
     | null;
   /** The open ticket or goal is shown large over the window: the app has widened this view to the window. */
   expanded?: boolean;

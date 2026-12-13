@@ -323,12 +323,10 @@ fn tickets_requirement_host_refuses_signed_out_stale_extra_fields_and_has_no_oth
         }
         json!({"type": "ticket_work_items_requirement_add", "context": context, "request": "requirement-1", "draft": draft})
     };
-    assert!(signed_out.send(payload(target.clone(), None)).is_ok());
-    let refused = signed_out.state()["workItems"]["requirementReceipt"].clone();
-    assert_eq!(refused["status"], "refused", "{refused}");
-    assert!(refused["error"]["details"].as_str().unwrap().contains("sign in"));
-    assert_eq!(refused["error"]["situation"], "refused", "{refused}");
-    assert_eq!(refused["error"]["refusal"], "sign_in", "{refused}");
+    assert_eq!(signed_out.send(payload(target.clone(), None)).unwrap_err(), "Sign in to make changes");
+    let refused = signed_out.state();
+    assert!(refused["workItems"]["requirementReceipt"].is_null(), "{refused}");
+    assert_eq!(refused["refusal"], json!({"kind":"sign_in_to_make_changes"}));
 
     let mut goal = Goal::bare();
     let state = goal.state();

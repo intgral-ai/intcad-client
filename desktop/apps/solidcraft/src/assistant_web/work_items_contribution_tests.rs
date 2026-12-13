@@ -384,7 +384,7 @@ fn contribution_is_refused_when_signed_out_or_the_page_is_stale() {
         "type": "ticket_work_items_contribution_start", "page": page, "context": context,
         "item": signed_out.item, "label": "Alice", "directory": "/tmp/elsewhere", "tip": tip, "request": "start-out",
     }));
-    assert!(error.unwrap_err().contains("sign in"), "a signed-out start is refused");
+    assert_eq!(error.unwrap_err(), "Sign in to make changes", "a signed-out start is refused");
 
     let mut host = Contribution::new(true);
     let (context, page, _tip) = host.plan("Alice", "plan-stale");

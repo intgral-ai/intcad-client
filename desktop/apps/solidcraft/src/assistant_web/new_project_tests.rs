@@ -62,6 +62,11 @@ impl Host {
         serde_json::from_str(&ui::tickets::page_state(&mut self.app)).unwrap()
     }
 
+    fn open_tickets_form(&mut self, kind: &str) {
+        crate::assistant_ticket_writes_tests::sign_in_fixture(&mut self.app);
+        ui::tickets::receive(&mut self.app, &self.ctx, &json!({"type":kind}).to_string()).unwrap();
+    }
+
     /// Draw the real desktop content, so a window's own action dispatch runs.
     fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
         self.frame_at(egui::vec2(1400.0, 1000.0), events)
@@ -812,7 +817,7 @@ fn a_failed_baseline_keeps_the_setup_banner_and_disables_new_work_item() {
     // the private state path cannot be made (the failure the page must recover from).
     assert!(git(&root, &["init", "-q", "-b", "main"]).status.success());
     std::fs::write(root.join(".git").join("intcad-work-items"), b"blocked").unwrap();
-    ui::tickets::receive(&mut host.app, &egui::Context::default(), r#"{"type":"ticket_work_items_setup"}"#).unwrap();
+    host.open_tickets_form("ticket_work_items_setup");
     enter_identity(host.app.new_project_baseline.as_mut().expect("the setup step opens"));
 
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
@@ -861,7 +866,7 @@ fn new_project_set_identity_action_opens_the_same_form() {
     let mut host = Host::new();
     let root = host.project("SetIdentity");
     ui::tickets::project_changed(&mut host.app);
-    ui::tickets::receive(&mut host.app, &egui::Context::default(), r#"{"type":"ticket_work_items_identity"}"#).unwrap();
+    host.open_tickets_form("ticket_work_items_identity");
     let baseline = host.app.new_project_baseline.as_ref().expect("the identity form opens");
     assert_eq!(std::fs::canonicalize(&baseline.root).unwrap(), std::fs::canonicalize(&root).unwrap());
 }
@@ -916,7 +921,7 @@ fn new_project_identity_existing_baseline_child() {
     }
 
     ui::tickets::project_changed(&mut host.app);
-    ui::tickets::receive(&mut host.app, &egui::Context::default(), r#"{"type":"ticket_work_items_identity"}"#).unwrap();
+    host.open_tickets_form("ticket_work_items_identity");
     let mut baseline = host.app.new_project_baseline.take().expect("the set-identity action opens the form");
     assert!(baseline.needs_identity, "an existing baseline still offers the identity form");
     assert!(!baseline.has_work(), "there is no repository or baseline to create");
@@ -2001,7 +2006,7 @@ fn finish_reopened_history(host: &mut Host, language: &str, root: &Path) {
     let page = host.state();
     assert_eq!(page["workItems"]["baselineMissing"], true);
     assert!(page["workItemsSetupError"].is_null(), "the old process's transient error is gone");
-    ui::tickets::receive(&mut host.app, &host.ctx, r#"{"type":"ticket_work_items_setup"}"#).unwrap();
+    host.open_tickets_form("ticket_work_items_setup");
     enter_identity(host.app.new_project_baseline.as_mut().unwrap());
     let size = egui::vec2(1400.0, 1000.0);
     let (summary, next) = if language == "zh" {
@@ -2580,7 +2585,7 @@ fn new_project_not_now_keeps_the_project_and_the_view_can_start_history_later() 
 
     let state = host.state();
     assert_eq!(state["workItemsSetup"], Value::Bool(true), "Tickets offers version history");
-    ui::tickets::receive(&mut host.app, &egui::Context::default(), r#"{"type":"ticket_work_items_setup"}"#).unwrap();
+    host.open_tickets_form("ticket_work_items_setup");
     let baseline = host.app.new_project_baseline.as_mut().expect("the setup step opens");
     enter_identity(baseline);
     baseline.confirm().unwrap();
@@ -2603,7 +2608,7 @@ fn new_project_repository_without_a_baseline_offers_setup_in_the_view() {
     assert_eq!(state["workItems"]["baselineMissing"], Value::Bool(true), "the Work Items view names the missing baseline");
     assert!(state["workItemsSetup"].is_null(), "the setup entry lives in the Work Items view here");
 
-    ui::tickets::receive(&mut host.app, &egui::Context::default(), r#"{"type":"ticket_work_items_setup"}"#).unwrap();
+    host.open_tickets_form("ticket_work_items_setup");
     let baseline = host.app.new_project_baseline.as_mut().expect("the setup step opens");
     assert!(!baseline.plan.as_ref().unwrap().create_repository);
     assert!(baseline.plan.as_ref().unwrap().create_baseline);
@@ -2706,7 +2711,7 @@ fn new_project_identity_mode_child() {
         assert!(git(&root, &["config", "--unset", key]).status.success());
     }
     ui::tickets::project_changed(&mut host.app);
-    ui::tickets::receive(&mut host.app, &egui::Context::default(), r#"{"type":"ticket_work_items_identity"}"#).unwrap();
+    host.open_tickets_form("ticket_work_items_identity");
     let mut baseline = host.app.new_project_baseline.take().expect("the identity form opens");
     assert!(baseline.needs_identity);
     baseline.name = "Local Person".into();
@@ -2723,7 +2728,7 @@ fn new_project_identity_mode_child() {
     let no_repo = host.project("NoRepoIdentity");
     assert!(!no_repo.join(".git").exists());
     ui::tickets::project_changed(&mut host.app);
-    ui::tickets::receive(&mut host.app, &egui::Context::default(), r#"{"type":"ticket_work_items_identity"}"#).unwrap();
+    host.open_tickets_form("ticket_work_items_identity");
     let mut baseline = host.app.new_project_baseline.take().expect("the identity form opens");
     assert!(baseline.needs_identity);
     assert!(!baseline.ready(), "the form cannot confirm without a repository");

@@ -83,6 +83,10 @@ fn install(app: &mut ui::SolveApp, who: Who) {
     app.account = ui::account::State::with_port(Box::new(Account { view, lifecycle: None }));
 }
 
+pub(super) fn sign_in_fixture(app: &mut ui::SolveApp) {
+    install(app, Who::SignedIn);
+}
+
 fn app(who: Who) -> Harness {
     let mut h = Harness::new();
     install(&mut h.app, who);

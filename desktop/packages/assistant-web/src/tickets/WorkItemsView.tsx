@@ -18,6 +18,7 @@ import { ErrorNotice, WorkItemsOwned } from './ErrorNotice';
 import type { WorkItemsError } from '../host';
 import { CheckoutNote, Filled } from './parts';
 import { GitIdentity } from './GitIdentity';
+import { ReadOnlyNotice } from './ReadOnlyNotice';
 import { DefinitionNotice } from './WorkItemDefinitionMessages';
 
 /** The localized "by {author}" line with only the person's name isolated in a `<bdi>`. */
@@ -36,6 +37,7 @@ export function WorkItemsUnavailable({ state }: { state: TicketsState }) {
         <h1 className="min-w-0 truncate text-sm font-semibold">{words.workItemsTitle}</h1>
         <Button size="sm" variant="default" icon={<Plus />} disabled>{words.workItemsNew}</Button>
       </header>
+      <ReadOnlyNotice state={state} />
       {state.workItemsSetupError && (
         <div className="shrink-0 border-b border-border bg-card px-3 py-2 text-destructive-foreground">
           <ErrorNotice error={state.workItemsSetupError} words={words} context={state.workItemsContext ?? undefined} />
@@ -48,7 +50,7 @@ export function WorkItemsUnavailable({ state }: { state: TicketsState }) {
       {state.workItemsSetup && (
         <div role="status" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-2">
           <p className="min-w-0 flex-1 text-xs text-muted-foreground">{words.workItemsSetupHint}</p>
-          <Button size="sm" disabled={state.workItemsOwned} onClick={() => ask({ type: 'ticket_work_items_setup' })}>
+          <Button size="sm" disabled={state.workItemsOwned || state.ticketPanelReadOnly} onClick={() => ask({ type: 'ticket_work_items_setup' })}>
             {words.workItemsSetupAction}
           </Button>
         </div>
@@ -63,11 +65,12 @@ export function WorkItemsUnavailable({ state }: { state: TicketsState }) {
   );
 }
 
-export function WorkItemsView({ view, words, canComment, setupError, historyBusy: scanBusy, answers, thirdEditor, thirdBusy, thirdRetained,
+export function WorkItemsView({ view, words, canComment, readOnlyNotice, setupError, historyBusy: scanBusy, answers, thirdEditor, thirdBusy, thirdRetained,
   goalPage, goalBusy, goalReply, goalUncertain, deliveryReply, deliveryHold, snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy,
   contributionPage, contributionPlan, contribution, contributionOpenError, record, unrecorded,
   notice, additionalNotices, recordedNotice, language }: {
   view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean; setupError?: WorkItemsError | null;
+  readOnlyNotice?: React.ReactNode;
   historyBusy: boolean;
   answers: TicketsState['answered'];
   thirdEditor?: WorkItemsThirdEditor | null; thirdBusy?: boolean; thirdRetained?: string | null;
@@ -192,6 +195,10 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
     setEditor(null);
   }, [editor]);
   const reply = submitted?.request === view.comment?.request ? view.comment : null;
+  useEffect(() => {
+    // The host can refuse at the page door after sign-out, before a comment receipt exists.
+    if (!canComment && submitted && !reply) setSubmitted(null);
+  }, [canComment, submitted, reply]);
   const waiting = submitted !== null && !reply;
   const commentBlocksDefinition = waiting || refreshing || reply?.status === 'uncertain' || comparisonPending || goalBlocks;
   const openDefinition = (next: DefinitionEditor) => {
@@ -375,6 +382,7 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
           {words.workItemsRefresh}
         </Button>}
       </header>
+      {readOnlyNotice}
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
         <WorkItemsNotices notice={notice} additional={additionalNotices} recorded={recordedNotice}
           words={words} context={context} language={language}
@@ -741,7 +749,7 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
             </section>}
             {((canComment && tip) || draft) && <form className="space-y-2 rounded-lg border border-border bg-card p-3" onSubmit={event => { event.preventDefault(); submit(); }}>
               <label htmlFor="work-item-comment" className="block text-sm font-medium">{words.workItemsComment}</label>
-              <Textarea id="work-item-comment" value={draft} disabled={waiting} rows={3} maxLength={4000}
+              <Textarea id="work-item-comment" value={draft} readOnly={!canComment} disabled={waiting} rows={3} maxLength={4000}
                 onChange={event => updateDraft(detail.id, event.target.value)} />
               {waiting && <p role="status" className="text-sm">{words.workItemsCommentRecording}</p>}
               {reply?.status === 'stale' && <p role="alert" className="text-sm">{words.workItemsCommentStale}</p>}

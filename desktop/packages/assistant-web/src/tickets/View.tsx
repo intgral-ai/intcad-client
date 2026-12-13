@@ -15,12 +15,13 @@ import { TicketView } from './TicketView';
 import { AccountEntry, LegacyErrorNotice, WorkItemsOwned, WorkItemsCanWrite } from './ErrorNotice';
 import { WorkItemsUnavailable, WorkItemsView } from './WorkItemsView';
 import { WorkItemsNotices } from './WorkItemsNotice';
+import { ReadOnlyNotice } from './ReadOnlyNotice';
 import { Button } from '@/ds/components/Button';
 import { Dialog, DialogAction, DialogBody, DialogCancel, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/ds/components/Dialog';
 import { Field, FieldLabel } from '@/ds/components/Field';
 import { Input } from '@/ds/components/Input';
 import { Textarea } from '@/ds/components/Textarea';
-import { Toaster } from '@/ds/components/Toaster';
+import { Toaster, toast } from '@/ds/components/Toaster';
 
 /** A new ticket, a person's own: title, description, requirement lines, the parts (the model's selection to start with) and files. */
 function NewTicket({ state, parent, tickets, onClose }: { state: TicketsState; parent: string | null; tickets: Full[]; onClose: () => void }) {
@@ -125,6 +126,7 @@ function TicketsContent({ state }: { state: TicketsState }) {
     <WorkItemsCanWrite.Provider value={state.workItemsCanComment === true}>
     <WorkItemsOwned.Provider value={state.workItemsOwned === true}>
     <WorkItemsView key={state.workItems.context} view={state.workItems} words={state.strings} canComment={state.workItemsCanComment === true}
+      readOnlyNotice={<ReadOnlyNotice state={state} />}
       setupError={state.workItemsSetupError}
       historyBusy={state.workItemsHistoryBusy === true} answers={state.answered}
       goalPage={state.workItemsGoalPage} goalBusy={state.workItemsGoalBusy === true}
@@ -147,7 +149,7 @@ function TicketsContent({ state }: { state: TicketsState }) {
   const legacy = state.tickets.length > 0 || (state.goals?.length ?? 0) > 0;
   return <AccountEntry.Provider value={state.workItemsAccountEntry !== false}>
     <WorkItemsOwned.Provider value={state.workItemsOwned === true}>
-    <WorkItemsCanWrite.Provider value={state.workItemsCanComment === true}>
+    <WorkItemsCanWrite.Provider value={!state.ticketPanelReadOnly}>
       {legacy ? <LegacyTickets key={state.workItemsContext} state={state} /> : <WorkItemsUnavailable state={state} />}
     </WorkItemsCanWrite.Provider>
     </WorkItemsOwned.Provider>
@@ -157,6 +159,10 @@ function TicketsContent({ state }: { state: TicketsState }) {
 function LegacyTickets({ state }: { state: TicketsState }) {
   // `undefined`: no form; `null`: a new top ticket; an id: a new sub-ticket of that ticket.
   const [creating, setCreating] = useState<string | null | undefined>(undefined);
+  useLayoutEffect(() => {
+    // A toast from the previous account can contain a Restore action.
+    if (state.ticketPanelReadOnly) toast.dismiss();
+  }, [state.ticketPanelReadOnly]);
   const tickets = state.tickets.map(full);
   const ticket = state.selected ? tickets.find(candidate => candidate.id === state.selected) : undefined;
   const goal = !ticket && state.goal ? state.goals?.find(candidate => candidate.id === state.goal) : undefined;
@@ -164,6 +170,7 @@ function LegacyTickets({ state }: { state: TicketsState }) {
   return (
     // Large, the page lies over the app's own window, which the dimmed surround lets through.
     <div className={`flex h-dvh flex-col overflow-hidden text-foreground ${large ? '' : 'bg-background'}`}>
+      {!large && <ReadOnlyNotice state={state} />}
       {state.workItemsNotice && <div className="shrink-0 px-4 pt-3">
         <WorkItemsNotices notice={state.workItemsNotice} additional={state.workItemsAdditionalNotices}
           recorded={state.workItemsRecordedNotice} words={state.strings}
@@ -172,7 +179,7 @@ function LegacyTickets({ state }: { state: TicketsState }) {
       {state.workItemsSetup && (
         <div role="status" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-2">
           <p className="min-w-0 flex-1 text-xs text-muted-foreground">{state.strings.workItemsSetupHint}</p>
-          <Button size="sm" disabled={state.workItemsOwned} onClick={() => ask({ type: 'ticket_work_items_setup' })}>
+          <Button size="sm" disabled={state.workItemsOwned || state.ticketPanelReadOnly} onClick={() => ask({ type: 'ticket_work_items_setup' })}>
             {state.strings.workItemsSetupAction}
           </Button>
         </div>
@@ -189,7 +196,7 @@ function LegacyTickets({ state }: { state: TicketsState }) {
           <Board state={state} tickets={tickets} onNew={() => setCreating(null)} />
         )}
       </div>
-      {creating !== undefined && <NewTicket state={state} parent={creating} tickets={tickets} onClose={() => setCreating(undefined)} />}
+      {!state.ticketPanelReadOnly && creating !== undefined && <NewTicket state={state} parent={creating} tickets={tickets} onClose={() => setCreating(undefined)} />}
       <Toaster theme={state.dark ? 'dark' : 'light'} position="bottom-center" />
     </div>
   );
