@@ -566,50 +566,53 @@ pub struct ReviewedWaiver {
     pub requirements: Vec<String>,
 }
 
-pub fn recorded_waivers(
+fn recorded_waivers(
     git: &Git,
     tasks: &[LocalTask],
     candidate_tree: Option<&str>,
 ) -> Result<Vec<ReviewedWaiver>, CheckError> {
-    let mut waivers = Vec::new();
-    for task in tasks {
-        let (Some(item), Some(bytes)) = (&task.item, &task.bytes) else {
-            continue;
-        };
+    waiver_reads(git, tasks, candidate_tree).map(|(_, result)| result).collect()
+}
+
+/// Read each waiver with its source decision, so a partial inbox can refuse
+/// the related goals without dropping evidence already verified for others.
+pub fn waiver_reads<'a>(
+    git: &'a Git,
+    tasks: &'a [LocalTask],
+    candidate_tree: Option<&'a str>,
+) -> impl Iterator<Item = (&'a Item, Result<ReviewedWaiver, CheckError>)> {
+    tasks.iter().filter_map(move |task| {
+        let item = task.item.as_ref()?;
         if item.kind != "decision" {
-            continue;
+            return None;
         }
-        let Ok(spec) = kinds::decision(bytes) else {
-            continue;
-        };
-        let Some(choice) = spec.choice else {
-            continue;
-        };
-        let Some(waiver) = choice.waiver.as_ref() else {
-            continue;
-        };
+        let spec = kinds::decision(task.bytes.as_deref()?).ok()?;
+        let choice = spec.choice?;
+        let waiver = choice.waiver.as_ref()?;
         if candidate_tree.is_some_and(|tree| waiver.candidate_tree != tree) {
-            continue;
+            return None;
         }
         let path = Item::path(&task.id);
-        if !choice_is_person_made(git, &task.tip, &path, &task.id, &choice, MAX_HISTORY)? {
-            continue;
+        match choice_is_person_made(git, &task.tip, &path, &task.id, &choice, MAX_HISTORY) {
+            Ok(true) => {}
+            Ok(false) => return None,
+            Err(error) => return Some((item, Err(error))),
         }
         let requirements: Vec<_> = waiver.requirements.iter().filter(|requirement|
             item.links.iter().any(|link| link.rel == "resolves" && &link.id == *requirement)
         ).cloned().collect();
-        if !requirements.is_empty() {
-            let alternative = spec.alternatives.iter().find(|alternative| alternative.id == choice.alternative);
-            waivers.push(ReviewedWaiver {
-                decision: task.id.clone(),
-                review: alternative.and_then(|alternative| alternative.review.clone()),
-                candidate: alternative.and_then(|alternative| alternative.candidate.clone()),
-                candidate_tree: waiver.candidate_tree.clone(),
-                requirements,
-            });
+        if requirements.is_empty() {
+            return None;
         }
-    }
-    Ok(waivers)
+        let alternative = spec.alternatives.iter().find(|alternative| alternative.id == choice.alternative);
+        Some((item, Ok(ReviewedWaiver {
+            decision: task.id.clone(),
+            review: alternative.and_then(|alternative| alternative.review.clone()),
+            candidate: alternative.and_then(|alternative| alternative.candidate.clone()),
+            candidate_tree: waiver.candidate_tree.clone(),
+            requirements,
+        })))
+    })
 }
 
 /// One path-changing commit and the exact mode/blob after the change.

@@ -48,7 +48,7 @@ pub struct GoalProgress {
     pub target_choices: Vec<DeliveryTarget>,
     pub outcome: Option<RecordedOutcome>,
     #[serde(skip)]
-    write_ready: bool,
+    incomplete: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -197,7 +197,7 @@ pub fn test_final_probe_timeout(app: &mut SolveApp, ctx: &egui::Context) {
     send.send(Ok(Some(Projection {
         refs: state.refs.clone().expect("the fixture needs a completed projection"),
         goals: state.snapshot.goals.iter().map(|goal| GoalProgress {
-            write_ready: false, ..goal.clone()
+            incomplete: true, ..goal.clone()
         }).collect(),
         requests: state.snapshot.requests.clone(),
         unknown: state.snapshot.unknown,
@@ -282,7 +282,7 @@ fn read_failed(state: &mut State, limited: bool) {
     state.snapshot.read_notice = Some(crate::i18n::tr_reading("ui.work_items_inbox_incomplete").into());
     suppress_success(&mut state.snapshot);
     for goal in &mut state.snapshot.goals {
-        goal.write_ready = false;
+        goal.incomplete = true;
     }
     state.refs = None;
 }
@@ -329,7 +329,7 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
                             if !data.goals.iter().any(|goal| goal.goal == previous.goal)
                                 && data.refs.iter().any(|(name, _)| name == &WorkItems::task_ref_for(&previous.goal))
                             {
-                                data.goals.push(GoalProgress { write_ready: false, ..previous.clone() });
+                                data.goals.push(GoalProgress { incomplete: true, ..previous.clone() });
                                 data.requests.extend(state.snapshot.requests.iter().filter(|request| request.goal == previous.goal).cloned());
                             }
                         }
@@ -343,7 +343,7 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
                     #[cfg(feature = "test-support")]
                     { state.snapshot.test_spawn_count = data.spawn_count; }
                     if data.incomplete {
-                        for goal in state.snapshot.goals.iter_mut().filter(|goal| goal.unknown || !goal.write_ready) {
+                        for goal in state.snapshot.goals.iter_mut().filter(|goal| goal.unknown || goal.incomplete) {
                             suppress_goal_success(goal);
                         }
                     }
@@ -422,17 +422,21 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
             }
         }
     }
-    let (waivers, unknown_waivers) = match gate::recorded_waivers(git, &tasks, None) {
-        Ok(waivers) => (waivers, false),
-        Err(error) => {
-            limited |= matches!(error, CheckError::Git(GitError::ReadLimited));
-            (Vec::new(), true)
+    let mut waivers = Vec::new();
+    let mut incomplete_waivers = BTreeSet::new();
+    for (decision, result) in gate::waiver_reads(git, &tasks, None) {
+        match result {
+            Ok(waiver) => waivers.push(waiver),
+            Err(error) => {
+                limited |= matches!(error, CheckError::Git(GitError::ReadLimited));
+                incomplete_waivers.extend(decision.links.iter().filter(|link| link.rel == "resolves").map(|link| &link.id));
+            }
         }
-    };
+    }
     let mut goals = Vec::new();
     let mut requests = Vec::new();
     let mut unknown = false;
-    let mut incomplete = unknown_waivers || !incomplete_history.is_empty() || tasks.iter().any(|task| task.item.is_none());
+    let mut incomplete = !incomplete_waivers.is_empty() || !incomplete_history.is_empty() || tasks.iter().any(|task| task.item.is_none());
     for found in tasks.iter().filter(|found| found.item.as_ref().is_some_and(|item| item.kind == "goal")) {
         let item = found.item.as_ref().expect("local goal");
         let goal_spec = found.bytes.as_deref().and_then(|bytes| kinds::goal(bytes).ok());
@@ -448,19 +452,21 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
             }
         };
         let unreadable_items = gate.as_ref().is_some_and(|gate| !gate.unreadable_items.is_empty());
-        let mut goal_unknown = unknown_waivers || !incomplete_history.is_empty() || goal_spec.is_none()
-            || unreadable_items || gate.as_ref().is_none_or(|gate| !gate.current);
+        let mut goal_unknown = !incomplete_history.is_empty() || unreadable_items;
         // Historical outcomes can be incomplete on another destination without making
         // this goal's exact request revision or its own destination unreadable.
-        let mut write_ready = !destinations_limited && goal_spec.is_some()
-            && gate.as_ref().is_some_and(|gate| gate.current)
-            && target.as_ref().is_none_or(|target| !incomplete_history.contains(&target.tip));
+        let mut goal_incomplete = destinations_limited || goal_spec.is_none()
+            || gate.as_ref().is_none_or(|gate| !gate.current)
+            || target.as_ref().is_some_and(|target| incomplete_history.contains(&target.tip));
         let mut outstanding = false;
         let linked: Vec<_> = tasks.iter().filter_map(|found| found.item.as_ref())
             .filter(|child| child.kind == "ticket" && child.links.iter().any(|link| link.rel == "parent" && link.id == item.id))
             .map(|child| child.id.clone()).collect();
         let mut related: BTreeSet<_> = linked.iter().cloned().collect();
         related.insert(item.id.clone());
+        if let Some(report) = &gate {
+            related.extend(report.unintegrated_tickets.iter().cloned());
+        }
         let mut requirements = Vec::new();
         for link in item.links.iter().filter(|link| link.rel == "requires") {
             related.insert(link.id.clone());
@@ -486,8 +492,8 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
                 waiver = None;
                 requests.push(request(item, found, req, RequestKind::Confirm, Vec::new()));
             }
-            goal_unknown |= definition.is_none() || verdict == Verdict::Unknown;
-            write_ready &= definition.is_some();
+            goal_unknown |= verdict == Verdict::Unknown;
+            goal_incomplete |= definition.is_none();
             let measurement = evidence.and_then(|(_, _, check)| check.as_ref());
             let confirmed = definition.as_ref().map(|(_, _, spec)| spec.state == kinds::RequirementState::Confirmed);
             let constraint = definition.as_ref().map(|(_, _, spec)| match &spec.constraint {
@@ -512,10 +518,12 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
             {
                 requests.push(request(item, decision, decision_item, RequestKind::Choose, spec.alternatives));
             } else {
-                goal_unknown = true;
-                write_ready = false;
+                goal_incomplete = true;
             }
         }
+        goal_incomplete |= related.iter().any(|id| {
+            incomplete_waivers.contains(id) || items.get(id.as_str()).is_some_and(|task| task.item.is_none())
+        });
         if goal_spec.is_some() && target.is_none() && !destinations_limited {
             requests.push(request(item, found, item, RequestKind::SetTarget, Vec::new()));
         }
@@ -523,8 +531,7 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
             Ok(outcome) => outcome,
             Err(error) => {
                 limited |= matches!(error, CheckError::Git(GitError::ReadLimited));
-                goal_unknown = true;
-                write_ready = false;
+                goal_incomplete = true;
                 None
             }
         };
@@ -533,17 +540,19 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
             .and_then(|branch| branch.strip_prefix("work/").or_else(|| branch.strip_prefix("task/")))
             .and_then(|part| part.split('/').next())
             .filter(|id| linked.iter().any(|ticket| ticket == id)).map(str::to_owned);
+        goal_unknown |= goal_incomplete;
         let satisfied = !outstanding && !goal_unknown && target.is_some() && gate.as_ref().is_some_and(|gate| gate.satisfied);
         let candidate_tree = gate.as_ref().filter(|gate| gate.current).map(|gate| gate.candidate_tree.clone());
         let reviewed_waivers = waivers.iter().filter(|waiver| {
             requirements.iter().any(|requirement| waiver.requirements.contains(&requirement.item))
         }).cloned().collect();
         unknown |= goal_unknown;
-        incomplete |= !write_ready || unreadable_items;
+        incomplete |= goal_incomplete || unreadable_items;
         goals.push(GoalProgress {
             goal: item.id.clone(), seen: found.tip.clone(), title: item.title.clone(), description: item.description.clone(),
             session, current_ticket, requirements, open_tickets: gate.map_or(linked, |gate| gate.unintegrated_tickets),
-            satisfied, unknown: goal_unknown, candidate_tree, reviewed_waivers, target, target_choices: targets.clone(), outcome, write_ready,
+            satisfied, unknown: goal_unknown, candidate_tree, reviewed_waivers, target, target_choices: targets.clone(), outcome,
+            incomplete: goal_incomplete,
         });
     }
     match git.refs(&patterns) {
@@ -552,7 +561,7 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
         Err(error) => {
             limited |= matches!(error, GitError::ReadLimited);
             incomplete = true;
-            for goal in &mut goals { goal.write_ready = false; }
+            for goal in &mut goals { goal.incomplete = true; }
         }
     }
     Ok(Some(Projection {
@@ -628,7 +637,7 @@ pub fn apply_human(app: &mut SolveApp, response: HumanResponse) -> Result<(), Re
     }
     if state.snapshot.generation != response.generation { return Err(ResponseError::Changed) }
     let goal = state.snapshot.goals.iter().find(|goal| goal.goal == response.goal).ok_or(ResponseError::Changed)?.clone();
-    if !open && !goal.write_ready { return Err(ResponseError::Unavailable) }
+    if !open && goal.incomplete { return Err(ResponseError::Unavailable) }
     let request = state.snapshot.requests.iter().find(|request| {
         request.item == response.item && request.seen == response.seen && request.goal == response.goal
     }).cloned();
