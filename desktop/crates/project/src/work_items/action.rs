@@ -1255,24 +1255,14 @@ pub fn safe_path(path: &str) -> Result<(), ActionError> {
     // something other than one literal file component.
     let refuse = || ActionError::Path(path.into());
     if path.is_empty()
-        || path.ends_with('/')
-        || path.contains('\\')
-        || path.chars().any(char::is_control)
-        || (cfg!(windows) && path.contains(':'))
+        || path.len() > 1024
+        || path.split('/').count() > 32
+        || path.chars().any(|c| c.is_control() || matches!(c, '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*'))
     {
         return Err(refuse());
     }
-    let mut any = false;
     for component in path.split('/') {
         if component.is_empty() || component == "." || component == ".." {
-            return Err(refuse());
-        }
-        // A drive-like component (`X:`) is a prefix on Windows even when this build runs on
-        // Unix. `a:b.sc` is a valid Unix file name and is not a drive prefix.
-        if component.len() == 2
-            && component.as_bytes()[0].is_ascii_alphabetic()
-            && component.as_bytes()[1] == b':'
-        {
             return Err(refuse());
         }
         // Windows strips trailing dots and spaces when resolving a name, so compare the trimmed
@@ -1283,6 +1273,7 @@ pub fn safe_path(path: &str) -> Result<(), ActionError> {
             || trimmed == "."
             || trimmed == ".."
             || trimmed.eq_ignore_ascii_case(".git")
+            || trimmed.eq_ignore_ascii_case("git~1")
         {
             return Err(refuse());
         }
@@ -1300,10 +1291,6 @@ pub fn safe_path(path: &str) -> Result<(), ActionError> {
         if reserved {
             return Err(refuse());
         }
-        any = true;
-    }
-    if !any {
-        return Err(refuse());
     }
     Ok(())
 }

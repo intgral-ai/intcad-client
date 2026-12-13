@@ -985,9 +985,7 @@ fn baseline_paths(root: &Path, project: &crate::project::Project, extra: &[Strin
 fn init_file(root: &Path, path: &str) -> Result<(BaselineFile, Vec<u8>), StoreError> {
     action::safe_path(path)?;
     let normalized = path.to_ascii_lowercase();
-    if path.contains(':')
-        || normalized.split('/').any(|component| component.is_empty() || component == "." || component == ".." || component == ".git")
-        || [".intcad/cache", "cache"].iter().any(|cache| normalized == *cache || normalized.strip_prefix(cache).is_some_and(|tail| tail.starts_with('/')))
+    if [".intcad/cache", "cache"].iter().any(|cache| normalized == *cache || normalized.strip_prefix(cache).is_some_and(|tail| tail.starts_with('/')))
     {
         return Err(StoreError::NotAProject(format!("`{path}` cannot be selected for the project baseline")));
     }

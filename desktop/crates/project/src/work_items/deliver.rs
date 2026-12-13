@@ -269,6 +269,9 @@ fn deliver_with_review_tracked(
         });
     }
     let frozen = read_review(&git, confirm, &target_ref)?;
+    for path in super::action::checkout_write_set(&git, &target_tip, &frozen.tree)? {
+        safe_path(&path)?;
+    }
     if let Some(shown) = shown {
         if shown != &frozen || frozen.source_ref != format!("refs/heads/task/{}", confirm.item) {
             return Err(DeliveryError::Invalid("the stored review does not match the delivery candidate shown in Tickets".into()));

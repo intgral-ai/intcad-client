@@ -489,49 +489,18 @@ fn preview(git: &Git, request: &Request) -> Result<Review, DeliveryChangeOutcome
     Ok(Review { view })
 }
 
-fn safe_path(path: &str) -> Result<(), GitError> {
-    let valid = path.len() <= 1024
-        && path.split('/').count() <= 32
-        && path.split('/').all(|component| {
-            let leaf = component
-                .split('.')
-                .next()
-                .unwrap_or_default()
-                .to_ascii_uppercase();
-            !component.is_empty()
-                && !matches!(component, "." | "..")
-                && !component.eq_ignore_ascii_case(".git")
-                && !component.eq_ignore_ascii_case("git~1")
-                && !component.ends_with(['.', ' '])
-                && !matches!(leaf.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-                && !["COM", "LPT"].iter().any(|prefix| {
-                    leaf.strip_prefix(prefix).is_some_and(|tail| {
-                        matches!(
-                            tail,
-                            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-                        )
-                    })
-                })
-                && !component
-                    .chars()
-                    .any(|c| c.is_control() || "\\:<>\"|?*".contains(c))
-        });
-    if !valid {
-        return Err(invalid(
-            "the selected path is not a supported literal file path",
-        ));
-    }
-    Ok(())
+fn safe_path(path: &str) -> Result<(), DeliveryChangeOutcome> {
+    action::safe_path(path).map_err(|error| refused(super::RefusalReason::InvalidInput, error.to_string()))
 }
 
 fn is_regular(file: &DeliveryFile) -> bool {
     matches!(file.mode.as_str(), "100644" | "100755")
 }
 
-fn safe_regular_change(entry: &DeliveryPathChange) -> Result<(), GitError> {
+fn safe_regular_change(entry: &DeliveryPathChange) -> Result<(), DeliveryChangeOutcome> {
     safe_path(&entry.path)?;
     if !entry.before.iter().chain(&entry.after).all(is_regular) {
-        return Err(invalid(format!("`{}` is not a regular file", entry.path)));
+        return Err(invalid(format!("`{}` is not a regular file", entry.path)).into());
     }
     Ok(())
 }
