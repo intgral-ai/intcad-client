@@ -278,6 +278,77 @@ fn panel_delegate_changed_account_cannot_retry_the_recorded_goal() {
 }
 
 #[test]
+fn panel_delegate_pending_is_read_only_for_the_next_account() {
+    for written in [false, true] {
+        let mut fixture = Goal::bare();
+        let mut draft = json!({"type":"ticket_work_items_delegate_goal","context":fixture.state()["workItemsContext"],
+            "request":"earlier","draft":{"description":"Pending goal","design":if written { "Box.sc" } else { "Missing.sc" },"requirements":[]}});
+        fixture.send(draft.clone()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        if written {
+            while fixture.git.text(&["for-each-ref", "refs/heads/task"]).unwrap().lines().count() < 2 {
+                assert!(Instant::now() < deadline, "the original write did not reach the repository");
+                std::thread::yield_now();
+            }
+        }
+        fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
+        loop {
+            fixture.app.logic(&fixture.ctx);
+            ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+            if fixture.state()["workItemsOwned"] != true { break }
+            assert!(Instant::now() < deadline, "the original write did not settle");
+            std::thread::yield_now();
+        }
+        let state = fixture.state();
+        assert_eq!(state["workItems"]["delegatedDefinitionPending"], "earlier",
+            "panel_delegate_pending: preserve Alice's unresolved request across account switch");
+        draft["context"] = state["workItemsContext"].clone();
+        draft["draft"]["design"] = json!("Box.sc");
+        assert!(fixture.send(draft.clone()).is_err());
+        draft["request"] = json!("fresh");
+        assert!(fixture.send(draft.clone()).is_err());
+        fixture.send(json!({"type":"ticket_work_items_delegate_goal_check","context":state["workItemsContext"],"request":"earlier"})).unwrap();
+        loop {
+            fixture.app.logic(&fixture.ctx);
+            ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+            let state = fixture.state();
+            if state["workItems"]["delegatedDefinitionPending"].is_null() {
+                assert_eq!(state["workItems"]["definitionReceipt"]["status"], if written { "recorded" } else { "absent" });
+                break;
+            }
+            assert!(Instant::now() < deadline, "the original write did not reconcile");
+            std::thread::yield_now();
+        }
+        assert_eq!(fixture.git.text(&["for-each-ref", "refs/heads/task"]).unwrap().lines().count(), if written { 2 } else { 1 });
+        assert!(!fixture.app.agent_chat.open);
+    }
+}
+
+#[test]
+fn panel_delegate_explains_existing_conversation_on_both_attempts() {
+    let mut fixture = Goal::bare();
+    fixture.app.agent_chat.input = "Unsent message".into();
+    let receipt = delegate(&mut fixture);
+    let action = open_assistant_action(&mut fixture, receipt["item"].as_str().unwrap(), None);
+    for _ in 0..2 {
+        fixture.send(action.clone()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            fixture.app.logic(&fixture.ctx);
+            ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+            let state = fixture.state();
+            if let Some(notice) = state["workItemsHandoffNotice"].as_str() {
+                assert!(notice.contains("already has a conversation") && notice.contains("start a new conversation"), "{notice}");
+                break;
+            }
+            assert!(Instant::now() < deadline, "panel_delegate: the existing conversation needs an explanation and next step");
+            std::thread::yield_now();
+        }
+    }
+    assert_eq!(fixture.app.agent_chat.input, "Unsent message");
+}
+
+#[test]
 fn panel_delegate_closing_the_owning_tab_releases_the_binding() {
     let mut fixture = Goal::bare();
     ui::work_items_session::bind(&mut fixture.app, "goal").unwrap();
