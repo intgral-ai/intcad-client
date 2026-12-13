@@ -1299,20 +1299,11 @@ fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
     ).unwrap();
     let receipt_only = deliver::history(&repo.path, item, "refs/heads/main", &restored.commit).unwrap();
     assert!(receipt_only.receipts[0].present && receipt_only.receipts[0].undone);
-    let candidate = integrate::Integration::start(&repo.path, "work/alice", "main").unwrap()
-        .finish_review(Some(item), "review an already reachable source\n").unwrap();
-    assert_eq!(candidate.parents, std::slice::from_ref(&restored.commit));
-    let repeated = Confirm {
-        review: candidate.review,
-        item: item.into(),
-        source: stale.source,
-        target_ref: "refs/heads/main".into(),
-        target: restored.commit.clone(),
-        candidate: candidate.tree,
-    };
-    let error = deliver::deliver(&repo.path, &repeated, "alice", "approved").unwrap_err();
-    assert!(error.to_string().contains("delivered before"), "{error}");
-    assert_eq!(git.resolve("HEAD").unwrap(), restored.commit);
+    let error = integrate::Integration::start(&repo.path, "work/alice", "main").unwrap()
+        .finish_review(Some(item), "review an already reachable source\n").unwrap_err();
+    assert_eq!(work_items::Situation::from(&error).code(), "delivery_undone", "{error}");
+    assert!(error.to_string().contains("delivery was undone"), "{error}");
+    assert_eq!(git.resolve("HEAD").unwrap(), restored.commit, "the refused review wrote nothing");
     let _ = (repo, json!({}));
 }
 
