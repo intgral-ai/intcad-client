@@ -11,6 +11,8 @@ static COUNTER: AtomicU32 = AtomicU32::new(0);
 pub struct Temp(PathBuf);
 
 impl Temp {
+    /// Create a fresh directory and return the guard that removes it. Bind the guard for as
+    /// long as its path is used: `Temp::new(..).join(..)` drops it at the end of that statement.
     pub fn new(label: &str) -> Self {
         let unique = format!(
             "intcad-work-items-{label}-{}-{}-{}",
