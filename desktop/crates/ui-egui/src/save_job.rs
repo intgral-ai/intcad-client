@@ -546,9 +546,24 @@ pub fn test_record_worker_hooks(before: impl FnOnce() + Send + 'static, after: i
 /// Poll the record worker from the owner thread (`wait`: block until the running and queued
 /// jobs finish).
 pub fn tick_record(app: &mut SolveApp, wait: bool) {
+    tick_record_until(app, wait, None);
+}
+
+/// Finish the final Save and give its record (and any earlier record) a bounded shutdown wait.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn finish_on_exit(app: &mut SolveApp) {
+    tick(app, true);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    tick_record_until(app, true, Some(deadline));
+    if app.save_record.busy() {
+        log::warn!("the saved design's local record was still running when the window closed");
+    }
+}
+
+fn tick_record_until(app: &mut SolveApp, wait: bool, deadline: Option<std::time::Instant>) {
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (app, wait);
+        let _ = (app, wait, deadline);
     }
     #[cfg(not(target_arch = "wasm32"))]
     loop {
@@ -563,7 +578,13 @@ pub fn tick_record(app: &mut SolveApp, wait: bool) {
                 }
                 return;
             };
-            if wait {
+            if let Some(deadline) = deadline {
+                match run.result.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+                    Ok(reply) => Ok(reply),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(std::sync::mpsc::RecvError),
+                }
+            } else if wait {
                 run.result.recv()
             } else {
                 match run.result.try_recv() {
