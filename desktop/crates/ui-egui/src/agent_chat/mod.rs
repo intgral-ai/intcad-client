@@ -2932,9 +2932,12 @@ pub(crate) fn record_sign_in_notice(app: &mut SolveApp) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn record_contribution_not_opened(app: &mut SolveApp, turn: Option<&Arc<std::sync::atomic::AtomicBool>>) {
+pub(crate) fn record_contribution_not_opened(app: &mut SolveApp, turn: Option<&Arc<std::sync::atomic::AtomicBool>>) -> bool {
     if turn.is_some_and(|active| app.agent_chat.turn.as_ref().is_some_and(|turn| Arc::ptr_eq(active, &turn.active))) {
         app.agent_chat.notice(Phrase::id("ui.window_work_contribution_created_not_opened"), false);
+        true
+    } else {
+        false
     }
 }
 

@@ -498,6 +498,8 @@ fn window_work_tab_switch_keeps_the_created_contribution_in_its_original_design(
     assert!(shows_design_notice(&mut fixture, notice), "A did not display how to open its contribution");
     fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
     assert!(!shows_design_notice(&mut fixture, notice), "Bob saw Alice's contribution result");
+    fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("alice")));
+    assert!(shows_design_notice(&mut fixture, notice), "Alice lost the contribution result after changing accounts");
 }
 
 #[test]

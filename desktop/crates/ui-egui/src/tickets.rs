@@ -749,7 +749,7 @@ pub(crate) fn finish_window_delivery(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use goal::{cancelled_delivery_message, dismiss_cancelled_delivery, record_cancelled_work_approval};
+pub(crate) use goal::{design_notice_message, dismiss_design_notice, record_cancelled_work_approval, record_work_contribution_notice};
 
 /// Whether the page's Recover action is running on a worker, for the host and tests.
 #[cfg(not(target_arch = "wasm32"))]

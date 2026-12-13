@@ -77,6 +77,22 @@ pub(super) struct State {
     uncertain: BTreeMap<(RootKey, String), Uncertain>,
     delivery_holds: BTreeMap<(RootKey, String), DeliveryChangeOutcome>,
     cancelled_delivery: BTreeMap<(RootKey, String), CancelledDelivery>,
+    window_design_notices: BTreeMap<(RootKey, String, String), BTreeSet<WindowDesignNotice>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum WindowDesignNotice {
+    ContributionCreated,
+    UnapprovedRequest,
+}
+
+impl WindowDesignNotice {
+    fn message(self) -> &'static str {
+        match self {
+            Self::ContributionCreated => "ui.window_work_contribution_created_not_opened",
+            Self::UnapprovedRequest => "ui.window_work_action_unapproved_tab_switched",
+        }
+    }
 }
 
 struct CancelledDelivery {
@@ -152,6 +168,7 @@ impl State {
     pub(super) fn clear_checkout_holds(&mut self, checkout: &RootKey) {
         self.clear_delivery_holds(checkout);
         self.cancelled_delivery.retain(|(key, _), _| key != checkout);
+        self.window_design_notices.retain(|(key, _, _), _| key != checkout);
         self.uncertain.retain(|(held, _), _| held != checkout);
         self.deferred_publications.retain(|result| &result.checkout != checkout);
     }
@@ -283,17 +300,26 @@ fn invalidate_from_design(state: &mut super::State, current: Option<&str>) {
     state.work_items_goal.accepted.clear();
 }
 
-pub(crate) fn cancelled_delivery_message(app: &mut SolveApp) -> Option<&'static str> {
-    let account = app.account.record_writer_account();
-    let results = &mut app.tickets.work_items_goal.cancelled_delivery;
-    results.retain(|_, result| Some(result.account.as_str()) == account);
-    let design = app.session.path.as_deref()?;
-    if app.home.open || !results.keys().any(|(_, path)| path == design) {
+pub(crate) fn design_notice_message(app: &mut SolveApp) -> Option<&'static str> {
+    let account = app.account.record_writer_account().map(str::to_owned);
+    let goal = &mut app.tickets.work_items_goal;
+    goal.cancelled_delivery.retain(|_, result| Some(result.account.as_str()) == account.as_deref());
+    let account = account?;
+    let design = app.session.path.clone()?;
+    if app.home.open || !(goal.cancelled_delivery.keys().any(|(_, path)| path == &design)
+        || goal.window_design_notices.keys().any(|(_, path, owner)| path == &design && owner == &account))
+    {
         return None;
     }
     root(app);
     let checkout = super::work_items_record::readable_checkout(app)?.clone();
-    let result = app.tickets.work_items_goal.cancelled_delivery.get(&(checkout, app.session.path.clone()?))?;
+    let goal = &app.tickets.work_items_goal;
+    if let Some(notice) = goal.window_design_notices.get(&(checkout.clone(), design.clone(), account))
+        .and_then(|notices| notices.first())
+    {
+        return Some(notice.message());
+    }
+    let result = goal.cancelled_delivery.get(&(checkout, design))?;
     Some(if result.switched_design {
         "ui.work_items_confirmed_change_tab_switched"
     } else {
@@ -305,15 +331,35 @@ pub(crate) fn record_cancelled_work_approval(
     app: &mut SolveApp, checkout: RootKey, design: String, account: String,
 ) {
     if app.account.record_writer_account() == Some(account.as_str()) {
-        app.tickets.work_items_goal.cancelled_delivery.insert(
-            (checkout, design), CancelledDelivery { account, switched_design: true },
-        );
+        app.tickets.work_items_goal.window_design_notices.entry((checkout, design, account))
+            .or_default().insert(WindowDesignNotice::UnapprovedRequest);
     }
 }
 
-pub(crate) fn dismiss_cancelled_delivery(app: &mut SolveApp) {
+pub(crate) fn record_work_contribution_notice(
+    app: &mut SolveApp, checkout: RootKey, design: String, account: String,
+) {
+    app.tickets.work_items_goal.window_design_notices.entry((checkout, design, account))
+        .or_default().insert(WindowDesignNotice::ContributionCreated);
+}
+
+pub(crate) fn dismiss_design_notice(app: &mut SolveApp, message: &str) {
     if let (Some(checkout), Some(design)) = (super::work_items_record::readable_checkout(app).cloned(), app.session.path.clone()) {
-        app.tickets.work_items_goal.cancelled_delivery.remove(&(checkout, design));
+        let goal = &mut app.tickets.work_items_goal;
+        if let Some(account) = app.account.record_writer_account() {
+            let scope = (checkout.clone(), design.clone(), account.to_owned());
+            if let Some(notices) = goal.window_design_notices.get_mut(&scope) {
+                let contained = notices.iter().any(|notice| notice.message() == message);
+                notices.retain(|notice| notice.message() != message);
+                if notices.is_empty() {
+                    goal.window_design_notices.remove(&scope);
+                }
+                if contained {
+                    return;
+                }
+            }
+        }
+        goal.cancelled_delivery.remove(&(checkout, design));
     }
 }
 
@@ -327,6 +373,10 @@ pub(super) fn reset(state: &mut super::State, ready: bool) {
 /// worker reply and snapshot receipt view is revoked exactly as before.
 fn account_transition(state: &mut super::State) {
     state.work_items_goal.cancelled_delivery.clear();
+    state.work_items_goal.window_design_notices.retain(|_, notices| {
+        notices.remove(&WindowDesignNotice::UnapprovedRequest);
+        !notices.is_empty()
+    });
     let context = state.work_items.context();
     state.work_items.cancel_goal_review(&context);
     state.work_items.cancel_delivery_change(&context);

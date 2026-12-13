@@ -126,6 +126,7 @@ pub enum Reason {
     WaitForDecision,
     IntegrationRequired,
     GateBlocked,
+    RequirementConfirmationRequired,
     Dirty,
     Unverified,
 }
@@ -171,6 +172,10 @@ impl WorkFailure {
                 "ui.window_work_action_integrate_ticket",
             ),
             Reason::GateBlocked => ("GATE_BLOCKED", "ui.window_work_action_gate_blocked"),
+            Reason::RequirementConfirmationRequired => (
+                "REQUIREMENT_CONFIRMATION_REQUIRED",
+                "ui.window_work_action_requirement_confirmation_required",
+            ),
             Reason::Dirty => ("SAVE_OR_DISCARD", "ui.window_work_action_save_or_discard"),
             Reason::Unverified => ("RESULT_UNVERIFIED", "ui.window_work_action_unverified"),
         };
@@ -211,6 +216,7 @@ struct Worker {
     writes: bool,
     kind: Kind,
     delivery: Option<crate::tickets::WindowDeliveryNotice>,
+    contribution_origin: Option<(crate::tickets::WorkItemsRootKey, String)>,
     result: mpsc::Receiver<Result<Outcome, WorkFailure>>,
     reply: Option<control::WindowWorkCompletion>,
 }
@@ -507,6 +513,14 @@ fn start_with_effect(
     let document = app.session.document_stamp();
     let (send, result) = mpsc::channel();
     let (writes, kind) = (action.writes(), action.kind());
+    let contribution_origin = if kind == Kind::StartContribution {
+        app.session
+            .path
+            .clone()
+            .map(|design| (copy.clone(), design))
+    } else {
+        None
+    };
     std::thread::Builder::new()
         .name("window-work".into())
         .spawn(move || {
@@ -537,6 +551,7 @@ fn start_with_effect(
         writes,
         kind,
         delivery,
+        contribution_origin,
         result,
         reply: None,
     });
@@ -769,6 +784,9 @@ fn execute(
                         unintegrated_tickets,
                     });
                 }
+                if gate["confirmedRequirements"].as_u64() == Some(0) {
+                    return Err(WorkFailure::new(Reason::RequirementConfirmationRequired));
+                }
                 params.insert("goal".into(), json!(goal));
             }
             params.insert("review".into(), json!(review.id));
@@ -877,6 +895,7 @@ fn check_complete(kind: Kind, value: &Value) -> Result<(), WorkFailure> {
             ids(value, "unintegratedTickets")?;
             !value["current"].is_boolean()
                 || !value["satisfied"].is_boolean()
+                || value["confirmedRequirements"].as_u64().is_none()
                 || !rows("unreadableItems")?.is_empty()
                 || rows("requirements")?
                     .iter()
@@ -950,8 +969,15 @@ pub(crate) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
             if opened {
                 Ok(json!({}))
             } else {
-                if current {
-                    crate::agent_chat::record_contribution_not_opened(app, worker.turn.as_ref());
+                let shown_in_chat = current
+                    && crate::agent_chat::record_contribution_not_opened(app, worker.turn.as_ref());
+                if !shown_in_chat && let Some((checkout, design)) = worker.contribution_origin {
+                    crate::tickets::record_work_contribution_notice(
+                        app,
+                        checkout,
+                        design,
+                        worker.lease.actor().account.clone(),
+                    );
                 }
                 let message = crate::i18n::Locale::for_language(&app.preferences.language)
                     .format("ui.window_work_contribution_created_not_opened", &[]);
@@ -1017,7 +1043,8 @@ fn chat_result(kind: Kind, value: Value) -> Value {
                 json!({"id":row["id"], "verdict":row["verdict"], "decision":row["decision"]})
             ).collect();
             json!({"current":value["current"], "satisfied":value["satisfied"], "openDecisions":value["openDecisions"],
-                "unintegratedTickets":value["unintegratedTickets"], "requirements":requirements})
+                "unintegratedTickets":value["unintegratedTickets"], "requirements":requirements,
+                "confirmedRequirements":value["confirmedRequirements"]})
         }
         Kind::History => json!({"receipts":value["receipts"].as_array().map(Vec::len)}),
         _ => json!({"recorded":value["recorded"]}),
