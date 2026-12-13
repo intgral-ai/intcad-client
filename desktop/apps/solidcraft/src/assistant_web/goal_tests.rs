@@ -4799,6 +4799,88 @@ fn an_old_account_warning_for_the_same_target_still_shows_overflow() {
 }
 
 #[test]
+fn tickets_confirmed_undo_preparation_blocks_ctrl_s() {
+    check_shortcut_during_undo_preparation(false);
+}
+
+#[test]
+fn tickets_confirmed_undo_preparation_blocks_ctrl_shift_s() {
+    check_shortcut_during_undo_preparation(true);
+}
+
+fn check_shortcut_during_undo_preparation(shift: bool) {
+    let mut fixture = Goal::new();
+    let (delivery, _, base, delivered) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    let history = open_goal_history(&mut fixture, &delivery);
+    let preview = delivery_preview(&mut fixture, &history);
+    let preparation = park_delivery_confirmation(&mut fixture, preview);
+    fixture.app.services.pick_save = Some(Box::new(|_, _| Box::pin(std::future::pending())));
+    let modifiers = egui::Modifiers { command: true, ctrl: true, shift, ..Default::default() };
+    let key = |pressed| egui::Event::Key {
+        key: egui::Key::S, physical_key: None, pressed, repeat: false, modifiers,
+    };
+    // Finish a clean input frame after the synthetic load ticks before sending the chord.
+    fixture.frame(vec![], false, |_| {});
+    let raw = egui::RawInput {
+        events: vec![key(true), key(false)],
+        ..Default::default()
+    };
+    fixture.app.status = None;
+    let mut output = fixture.ctx.run_ui(raw, |panel| fixture.app.logic(panel.ctx()));
+    output.textures_delta.clear();
+    assert!(!fixture.app.file_picker_busy(), "the shortcut started a save or opened a picker during preparation");
+    assert_eq!(fixture.app.status.as_ref().map(|(text, _, error)| (text.as_str(), *error)),
+        Some(("Wait for the recording to finish before saving this design.", true)));
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), delivery);
+    assert_eq!(std::fs::read(fixture.root.join("Box.sc")).unwrap(), delivered);
+
+    preparation.send(()).unwrap();
+    fixture.settle();
+    settle_delivery_reload(&mut fixture);
+    assert_ne!(fixture.git.resolve(DELIVERY_REF).unwrap(), delivery);
+    assert_design_matches(&fixture, &base);
+    assert!(!fixture.app.file_picker_busy() && !ui::save_job::record_busy(&fixture.app));
+    assert!(ui::save_job::record_status(&fixture.app).is_none(), "no save was admitted, so no record failure or Retry may remain");
+}
+
+fn park_delivery_confirmation(fixture: &mut Goal, preview: Value) -> std::sync::mpsc::Sender<()> {
+    fixture.post(preview.clone());
+    fixture.settle();
+    let state = fixture.state();
+    assert_eq!(state["workItemsDeliveryChange"]["status"], "delivery_ready", "{state}");
+    let preparation = ui::tickets::test_stall_next_tickets_worker(&mut fixture.app);
+    fixture.post(delivery_confirm(&preview, &state["workItemsDeliveryChange"]["review"]));
+    assert_eq!(fixture.state()["workItemsDeliveryChange"]["status"], "pending");
+    assert!(!ui::tickets::goal_publishing(&fixture.app), "publication has not been admitted");
+    preparation
+}
+
+#[test]
+fn tickets_caption_quit_retains_a_restore_still_in_preparation() {
+    let mut fixture = Goal::new();
+    let (delivery, _, base, _) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    let history = open_goal_history(&mut fixture, &delivery);
+    let preview = restore_preview(&mut fixture, &history);
+    let preparation = park_delivery_confirmation(&mut fixture, preview);
+    let ctx = fixture.ctx.clone();
+    fixture.frame(vec![], false, |app| ui::titlebar::window_action(app, &ctx, "close").unwrap());
+    assert!(!fixture.app.quit_requested, "Quit dropped a confirmed restore still in preparation");
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), delivery);
+    preparation.send(()).unwrap();
+    let until = Instant::now() + Duration::from_secs(20);
+    while !fixture.app.quit_requested {
+        fixture.app.logic(&fixture.ctx);
+        fixture.frame(vec![], false, |_| {});
+        assert!(Instant::now() < until, "Quit did not resume after the restore");
+        std::thread::yield_now();
+    }
+    assert_ne!(fixture.git.resolve(DELIVERY_REF).unwrap(), delivery, "the confirmed restore was lost");
+    assert_eq!(std::fs::read(fixture.root.join("Box.sc")).unwrap(), base);
+}
+
+#[test]
 fn saving_during_a_work_items_write_or_its_reload_says_why_it_is_refused() {
     let mut fixture = Goal::with_branches(&[]);
     let (delivery, _receipt, _base, _delivered) = deliver_checked_out_change(&mut fixture);
