@@ -3847,6 +3847,57 @@ fn tickets_undo_notice_replaces_the_delivery_notice_after_the_reload() {
 }
 
 #[test]
+fn tickets_delivery_review_after_undo_names_the_real_remedies() {
+    for language in ["en", "zh"] {
+        let (summary, next) = if language == "zh" {
+            (
+                "此任务的交付已被撤销，且任务此后没有更改。",
+                "请更改任务后重新审查，或从任务历史中恢复已交付的文件。",
+            )
+        } else {
+            (
+                "This task's delivery was undone and the task has not changed since.",
+                "Change the task and review it again, or restore the delivered files from the task's history.",
+            )
+        };
+        let mut fixture = Goal::with_branches(&[]);
+        fixture.app.preferences.language = language.into();
+        let (delivery, _receipt, _base, _delivered) = deliver_checked_out_change(&mut fixture);
+        settle_delivery_reload(&mut fixture);
+        let history = open_goal_history(&mut fixture, &delivery);
+        let preview = delivery_preview(&mut fixture, &history);
+        confirm_delivery_change(&mut fixture, preview);
+        settle_delivery_reload(&mut fixture);
+        let undo_tip = fixture.git.resolve(DELIVERY_REF).unwrap();
+        assert_ne!(undo_tip, delivery, "{language}: the delivery was not undone");
+
+        // The same unchanged task cannot be reviewed and delivered again. The refusal names
+        // the two routes that exist; it offers no action the host would reject.
+        open_goal_page(&mut fixture);
+        let context = fixture.state()["workItemsContext"].as_str().unwrap().to_string();
+        let error = fixture.send(json!({
+            "type": "ticket_work_items_delivery_open", "context": context,
+            "target": DELIVERY_REF, "targetTip": undo_tip,
+        })).unwrap_err();
+        assert!(error.contains("delivery was undone"), "{language}: {error}");
+        let state = fixture.state();
+        assert!(state["workItems"]["comparison"].is_null(), "{language}: a refused review was opened: {state}");
+        let error = &state["workItems"]["comparisonError"];
+        assert_eq!(error["situation"], "delivery_undone", "{language}: {state}");
+        assert_eq!(error["action"], "none", "{language}: {state}");
+        assert_eq!(error["summary"], summary, "{language}: {state}");
+        assert_eq!(error["next"], next, "{language}: {state}");
+        let details = error["details"].as_str().unwrap_or_else(|| panic!("{language}: {state}"));
+        assert!(details.contains("delivery was undone"), "{language}: {details}");
+        assert!(details.contains(&fixture.tip), "{language}: the refused source is in details: {details}");
+
+        // Changing the task makes the journey work again: review the changed task and deliver.
+        let (another, _receipt, _base, _delivered) = deliver_checked_out_change(&mut fixture);
+        assert_ne!(another, delivery, "{language}: the changed task did not deliver again");
+    }
+}
+
+#[test]
 fn tickets_restore_notice_survives_the_reload_and_replaces_the_delivery_notice() {
     let mut fixture = Goal::with_branches(&[]);
     let uid = fixture.app.session.uid;

@@ -990,6 +990,27 @@ mod delivery_tests {
     }
 
     #[test]
+    fn an_undone_delivery_refuses_a_new_review_without_a_candidate() {
+        let (root, git, confirm, parent) = fixture();
+        let delivery = deliver(&root, &confirm, "reported-actor", "approved").unwrap();
+        let undo = revert(&root, "refs/heads/main", &delivery.commit, Some(1)).unwrap();
+        let candidates = git.refs(&["refs/intcad/candidates"]).unwrap();
+        let task = WorkItems::task_ref_for(&confirm.item);
+
+        let mut integration = integrate::Integration::start(&root, &task, "main").unwrap();
+        let error = integration.finish_review(Some(&confirm.item), "review\n").unwrap_err();
+        assert_eq!(
+            crate::work_items::Situation::from(&error).code(),
+            "delivery_undone",
+            "{error:?}"
+        );
+        assert!(error.to_string().contains("delivery was undone"), "{error}");
+        assert_eq!(git.refs(&["refs/intcad/candidates"]).unwrap(), candidates, "the refused review wrote a candidate");
+        assert_eq!(git.resolve("refs/heads/main").unwrap(), undo, "the refused review moved the target");
+        let _ = std::fs::remove_dir_all(parent);
+    }
+
+    #[test]
     fn a_checked_out_delivery_refuses_saved_changes_without_publishing() {
         let (root, git, confirm, parent) = fixture();
         let base = git.resolve("refs/heads/main").unwrap();
