@@ -97,8 +97,13 @@ fn panel_delegate_retry_does_not_duplicate_goal() {
     let unrelated = ui::work_items_session::bind(&mut fixture.app, "unrelated").unwrap();
     let first = delegate(&mut fixture);
     assert_eq!(first["status"], "recorded", "{first}");
-    WorkItems::open(&fixture.root).unwrap()
-        .comment(first["goal"].as_str().unwrap(), &Actor::human("bob").unwrap(), "I can review the finish.", None).unwrap();
+    let store = WorkItems::open(&fixture.root).unwrap();
+    let id = first["goal"].as_str().unwrap();
+    store.comment(id, &Actor::human("bob").unwrap(), "I can review the finish.", None).unwrap();
+    let found = store.load(id).unwrap();
+    let mut goal = found.item.unwrap();
+    goal.title = "Improve the bracket and its finish".into();
+    store.edit_as(&Actor::human("alice").unwrap(), &goal, Some(&found.tip), None).unwrap();
     let refs = fixture.git.text(&["show-ref"]).unwrap();
     assert!(!fixture.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })));
     ui::work_items_session::end(&mut fixture.app, &unrelated).unwrap();

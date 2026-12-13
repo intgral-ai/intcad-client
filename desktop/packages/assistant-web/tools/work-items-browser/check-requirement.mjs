@@ -30,6 +30,22 @@ await fixture(async function newGoalHasNoKindPicker(page, push, language) {
   console.log(`newGoalHasNoKindPicker (${language}): passed`);
 });
 
+await fixture(async function delegatedGoalEditorFoldsTechnicalDetails(page, push, language) {
+  const zh = language === 'zh';
+  const goal = { goal: 'private-goal', designPath: 'Box.sc', title: 'Delegated bracket', requirements: [], tasks: [] };
+  const pin = { reference: 'refs/heads/task/private-goal', tip: 'private-hash' };
+  await push({
+    workItemsInbox: { loaded: true, goals: [goal], requests: [] },
+    workItems: { context: '1', items: [], error: null,
+      detail: { id: goal.goal, definition: { id: goal.goal, title: goal.title, kind: 'goal' }, editTarget: pin, locations: [pin], events: [] } },
+  });
+  await page.getByText(zh ? '自己动手' : 'Do it myself', { exact: true }).click();
+  await page.getByRole('button', { name: zh ? '编辑定义' : 'Edit definition', exact: true }).click();
+  const form = page.locator('form').filter({ has: page.locator('#work-item-title') });
+  assert.equal(await form.getByText('private-hash', { exact: true }).filter({ visible: true }).count(), 0,
+    'delegatedGoalEditorFoldsTechnicalDetails: the saved revision is not shown as ordinary text');
+});
+
 await fixture(async function standaloneRequirement(page, push, language) {
   const zh = language === 'zh';
   const goal = { goal: 'goal', title: 'Goal with typed requirements', description: '', requirements: [], tasks: [] };

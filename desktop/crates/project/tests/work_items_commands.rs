@@ -58,6 +58,26 @@ fn panel_delegate_standalone_requirement_reuses_the_record_and_carries_exact_edi
 }
 
 #[test]
+fn panel_delegate_standalone_requirement_retry_tolerates_a_goal_comment() {
+    use intcad_project::work_items::{Actor, CreateDraft, WorkItems, kinds};
+    let (root, _) = project();
+    let store = WorkItems::open(&root).unwrap();
+    let actor = Actor::human("alice").unwrap();
+    let goal = store.create_as(&actor, CreateDraft { kind: "goal".into(), title: "Bracket".into(), ..Default::default() }).unwrap();
+    let copy = Temp::new("requirement-link-held");
+    let path = copy.to_str().unwrap();
+    store.git().text(&["worktree", "add", path, &format!("task/{}", goal.item.id)]).unwrap();
+    let submit = || store.create_panel_requirement(&actor, "standalone", &goal.item.id, &goal.commit, "Keep the finish", kinds::Constraint::Manual);
+    assert!(submit().is_err());
+    store.git().text(&["worktree", "remove", path]).unwrap();
+    store.comment(&goal.item.id, &Actor::human("bob").unwrap(), "I can check it.", None).unwrap();
+    let requirement = submit().expect("a comment does not change the goal definition being edited");
+    let tip = store.load(&goal.item.id).unwrap();
+    assert_eq!(tip.item.unwrap().links[0].id, requirement);
+    assert_eq!(store.discover_local().unwrap().len(), 2);
+}
+
+#[test]
 #[ignore = "subprocess fixture owned by the editor exit regression"]
 fn third_editor_child_waits_for_eof() {
     std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink()).unwrap();
