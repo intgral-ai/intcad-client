@@ -273,6 +273,7 @@ pub fn test_set_pending_archive_decisions(app: &mut SolveApp, action: &str) {
 #[derive(Default)]
 pub struct State {
     scanned: Option<String>,
+    scanned_without_writer: bool,
     pub paths: Vec<String>,
     /// Directories `recover` preserved because neither the old nor the new state could be proven.
     pub manual: Vec<String>,
@@ -1113,7 +1114,10 @@ pub fn tick(app: &mut SolveApp) {
             state.deferred_root = Some(root.clone());
         }
         // A normal save on the already-scanned checkout must not show a wait at all.
-        let can_resume = writer && (state.project_open.contains(&root) || state.pending_recovery.contains(&root));
+        // Only the writer transition overrides a completed scan. In particular, an explicit
+        // recovery failure pins its error to the scanned checkout, even if it earned admission.
+        let can_resume = writer && state.scanned_without_writer
+            && (state.project_open.contains(&root) || state.pending_recovery.contains(&root));
         if state.scanned.as_deref() == Some(key.as_str()) && !can_resume {
             state.wait = None;
             return;
@@ -1159,6 +1163,7 @@ pub fn tick(app: &mut SolveApp) {
     let project_open = writer && app.tickets.work_items_record.project_open.remove(&root);
     let pending_recovery = app.tickets.work_items_record.pending_recovery.contains(&root);
     app.tickets.work_items_record.scanned = Some(key);
+    app.tickets.work_items_record.scanned_without_writer = !writer;
     // A read rescan keeps pending restore/discard decisions. They are cleared only when the
     // scan is invalidated by a write or a project change, and are revalidated below otherwise.
     app.tickets.work_items_record.inspect = None;
@@ -1771,6 +1776,7 @@ fn settle_recovery(app: &mut SolveApp, settlement: RecoverySettlement) {
                 let state = &mut app.tickets.work_items_record;
                 state.error = Some(error);
                 state.scanned = Some(key);
+                state.scanned_without_writer = false;
             } else {
                 app.tickets.work_items_record.owner_errors.insert(root, error);
             }
@@ -1971,6 +1977,7 @@ fn poll_inspect(app: &mut SolveApp) {
             state.inspect = shown;
             // The worker already reread this checkout; do not rescan it on the next frame.
             state.scanned = Some(key);
+            state.scanned_without_writer = false;
         }
         Ok(_) => {}
         Err(error) => {
