@@ -184,24 +184,12 @@ fn assistant_ui_only(method: &str, envelope: &Value) -> Option<&'static str> {
     }
 }
 
-/// Ticket, goal and Work Items commands that only read: the assistant runs them signed in or not.
-const RECORD_READS: &[&str] = &[
-    "ticket.list",
-    "ticket.inspect",
-    "work_item.list",
-    "work_item.inspect",
-    "work_item.history",
-    "work_item.verify_volume",
-    "work_item.init_preview",
-    "work_item.migrate_preview",
-];
-
 /// A command that writes the project's tickets, goals or Work Items: every Client `ticket.*`,
-/// `goal.*` and `work_item.*` command but [`RECORD_READS`], in any spelling the Client resolves.
-fn record_write(raw: &str) -> Option<&'static str> {
-    let id = intcad_project::command::find(raw)?.id;
-    let area = id.split('.').next().unwrap_or_default();
-    (matches!(area, "ticket" | "goal" | "work_item") && !RECORD_READS.contains(&id)).then_some(id)
+/// `goal.*` and `work_item.*` command but the project's explicit read list
+/// ([`intcad_project::command::RECORD_COMMANDS`]), in any spelling dispatch resolves. Unknown ids
+/// in those areas are writes.
+fn record_write(raw: &str) -> Option<String> {
+    intcad_project::command::record_write(raw)
 }
 
 /// Deeper than this, a request's wrappers are not followed and the request counts as a write.
@@ -211,9 +199,9 @@ const MAX_RECORD_DEPTH: usize = 32;
 /// `engine.batch` and `engine.script`, and execute and batch wrappers nested in any spelling, as
 /// dispatch reads their command ids. Past [`MAX_RECORD_DEPTH`]: `command nesting`, so a deeper
 /// request cannot hide one.
-fn first_record_write(method: &str, envelope: &Value, depth: usize) -> Option<&'static str> {
+fn first_record_write(method: &str, envelope: &Value, depth: usize) -> Option<String> {
     if depth > MAX_RECORD_DEPTH {
-        return Some("command nesting");
+        return Some("command nesting".into());
     }
     if let Some(id) = record_write(method) {
         return Some(id);
@@ -239,7 +227,7 @@ pub(crate) fn check_assistant_record_write(app: &mut SolveApp, req: &ControlRequ
         return Ok(());
     }
     match first_record_write(&req.method, &req.params, 0) {
-        Some(command) if !crate::save_job::signed_in_writer(app) => Err(GuardRefusal::SignInRequired { command: command.into() }),
+        Some(command) if !crate::save_job::signed_in_writer(app) => Err(GuardRefusal::SignInRequired { command }),
         _ => Ok(()),
     }
 }
