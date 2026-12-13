@@ -36,7 +36,7 @@ fn output(stderr: &str) -> Output {
     Output { status, stdout: Vec::new(), stderr: stderr.as_bytes().to_vec() }
 }
 
-fn assert_closed(error: &PageError, label: &str) {
+fn assert_words_closed(error: &PageError, label: &str) {
     let dynamic = dynamic();
     for zh in [false, true] {
         let (summary, next) = error.localized(zh);
@@ -46,9 +46,20 @@ fn assert_closed(error: &PageError, label: &str) {
         }
         assert!(!summary.contains(&dynamic), "{label}: summary leaked the error value: {summary}");
     }
-    if error.details().contains("git -c") {
-        assert!(error.details().contains("fatal:"), "{label}: details lost stderr: {}", error.details());
+}
+
+/// A case constructed with the injected text keeps every marker in details.
+fn assert_closed(error: &PageError, label: &str) {
+    assert_words_closed(error, label);
+    let details = error.details();
+    for marker in markers() {
+        assert!(details.contains(marker), "{label}: details lost {marker:?}: {details}");
     }
+}
+
+/// A case that has no original text (a typed read limit or an empty snapshot refusal).
+fn assert_closed_empty(error: &PageError, label: &str) {
+    assert_words_closed(error, label);
 }
 
 #[test]
@@ -321,9 +332,10 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
         GitError::Failed { command: text.clone(), status: Some(1), stderr: text.clone() },
         GitError::Identity(text.clone()), GitError::UnrecordedChanges(text.clone()),
         GitError::OtherChanges(text.clone()), GitError::UnfinishedChanges(text.clone()),
-        GitError::Repository(text.clone()), GitError::OutsideRepository(text.clone()), GitError::ReadLimited,
+        GitError::Repository(text.clone()), GitError::OutsideRepository(text.clone()),
     ];
     for error in &git_all { assert_closed(&PageError::of_git(error), "git"); }
+    assert_closed_empty(&PageError::of_git(&GitError::ReadLimited), "git-read-limited");
     fn git_exhaustive(error: &GitError) {
         match error {
             GitError::Unavailable(_) | GitError::Busy { .. } | GitError::Failed { .. }
@@ -349,22 +361,29 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
     }
     for error in &lock_all { lock_exhaustive(error); }
 
-    let format_all = vec![
-        FormatError::Json(serde_json::from_str::<serde_json::Value>("{").unwrap_err()),
+    let format_text = vec![
         FormatError::Missing("item", text.clone()),
-        FormatError::NewerVersion { found: 2, supported: 1 },
         FormatError::UnsafeId(text.clone()),
     ];
-    for error in &format_all { assert_closed(&PageError::of_store(&StoreError::Format(match error {
-        FormatError::Json(e) => FormatError::Json(serde_json::from_str::<serde_json::Value>(&e.to_string()).unwrap_err()),
+    for error in &format_text { assert_closed(&PageError::of_store(&StoreError::Format(match error {
         FormatError::Missing(a, b) => FormatError::Missing(a, b.clone()),
-        FormatError::NewerVersion { found, supported } => FormatError::NewerVersion { found: *found, supported: *supported },
         FormatError::UnsafeId(id) => FormatError::UnsafeId(id.clone()),
+        _ => unreachable!(),
     })), "format"); }
+    let format_empty = vec![
+        FormatError::Json(serde_json::from_str::<serde_json::Value>("{").unwrap_err()),
+        FormatError::NewerVersion { found: 2, supported: 1 },
+    ];
+    for error in &format_empty { assert_closed_empty(&PageError::of_store(&StoreError::Format(match error {
+        FormatError::Json(e) => FormatError::Json(serde_json::from_str::<serde_json::Value>(&e.to_string()).unwrap_err()),
+        FormatError::NewerVersion { found, supported } => FormatError::NewerVersion { found: *found, supported: *supported },
+        _ => unreachable!(),
+    })), "format-empty"); }
     fn format_exhaustive(error: &FormatError) {
         match error { FormatError::Json(_) | FormatError::Missing(_, _) | FormatError::NewerVersion { .. } | FormatError::UnsafeId(_) => {} }
     }
-    for error in &format_all { format_exhaustive(error); }
+    for error in &format_text { format_exhaustive(error); }
+    for error in &format_empty { format_exhaustive(error); }
 
     let store_all = vec![
         StoreError::NotAProject(text.clone()), StoreError::Git(GitError::Repository(text.clone())),
@@ -404,18 +423,23 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
         assert!(error.details().contains("2.25.9") && error.details().contains("2.26.0"));
     }
 
-    let action_all = vec![
+    let action_text = vec![
         ActionError::Git(GitError::Failed { command: text.clone(), status: Some(1), stderr: text.clone() }),
         ActionError::Lock(LockError::Busy { pid: None, path: text.clone().into() }),
-        ActionError::UnsafeConfiguration(vec![text.clone()]), ActionError::Dirty(Vec::new()),
-        ActionError::OtherChanges(Vec::new()), ActionError::UnfinishedChanges(Vec::new()),
+        ActionError::UnsafeConfiguration(vec![text.clone()]),
         ActionError::Identity(text.clone()), ActionError::Path(text.clone()), ActionError::UnsafeFile(text.clone()),
         ActionError::UnsupportedCheckout(text.clone()), ActionError::Io(text.clone()),
         ActionError::Verification(text.clone()),
         ActionError::Refused { reason: RefusalReason::TryAgain, message: text.clone() },
         ActionError::Format(FormatError::UnsafeId(text.clone())),
     ];
-    for error in &action_all { assert_closed(&PageError::of_action(error), "action"); }
+    for error in &action_text { assert_closed(&PageError::of_action(error), "action"); }
+    let action_empty = vec![
+        ActionError::Dirty(Vec::new()), ActionError::OtherChanges(Vec::new()),
+        ActionError::UnfinishedChanges(Vec::new()),
+    ];
+    for error in &action_empty { assert_closed_empty(&PageError::of_action(error), "action-empty"); }
+    let action_all: Vec<ActionError> = action_text.into_iter().chain(action_empty).collect();
     fn action_exhaustive(error: &ActionError) {
         match error {
             ActionError::Git(_) | ActionError::Lock(_) | ActionError::UnsafeConfiguration(_) | ActionError::Dirty(_)
@@ -484,8 +508,9 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
     }
     for error in &check_all { check_exhaustive(error); }
 
+    assert_closed_empty(&PageError::of_delivery_snapshot(&DeliverySnapshotError::Stale), "snapshot-stale");
+    assert_closed_empty(&PageError::of_delivery_snapshot(&DeliverySnapshotError::Busy), "snapshot-busy");
     let snapshot_all = vec![
-        DeliverySnapshotError::Stale, DeliverySnapshotError::Busy,
         DeliverySnapshotError::Limited { error: PageError::new(Situation::Slow, text.clone()) },
         DeliverySnapshotError::Incomplete { error: PageError::incomplete(text.clone()) },
         DeliverySnapshotError::Unsupported { error: PageError::new(Situation::ProjectUnusable, text.clone()) },
