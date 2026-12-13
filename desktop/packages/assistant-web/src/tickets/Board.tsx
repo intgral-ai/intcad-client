@@ -109,7 +109,7 @@ function Line({ ticket, ctx, indent, fold }: { ticket: Full; ctx: Ctx; indent: n
           {count && <span className="shrink-0 rounded-full border border-border px-1.5 text-xs text-muted-foreground tabular-nums">{count}</span>}
           {!proposing && <Tail ticket={ticket} ctx={ctx} />}
         </button>
-        {proposing && <DraftButtons ticket={ticket} ctx={ctx} />}
+        {proposing && !ctx.state.ticketPanelReadOnly && <DraftButtons ticket={ticket} ctx={ctx} />}
       </div>
       {ticket.state === 'blocked' && ticket.blocked && (
         <p className="-mt-1 pr-4 pb-2.5 text-xs leading-snug break-words text-muted-foreground" style={{ paddingLeft: pad + 28 }}>
@@ -211,16 +211,16 @@ function SetAside({ state, tickets, onBack }: { state: TicketsState; tickets: Fu
             </Bar>
             {goals.map(goal => (
               <AsideLine key={goal.id} id={goal.id} title={goal.title} why={goal.void ?? null} icon={<GoalIcon className="size-3.5 text-muted-foreground" aria-hidden />}>
-                <Button size="sm" onClick={() => ask({ type: 'ticket_goal_restore', id: goal.id })}>
+                {!state.ticketPanelReadOnly && <Button size="sm" onClick={() => ask({ type: 'ticket_goal_restore', id: goal.id })}>
                   {words.restore}
-                </Button>
+                </Button>}
               </AsideLine>
             ))}
             {voided.map(ticket => (
               <AsideLine key={ticket.id} id={ticket.id} title={ticket.title} why={ticket.void ?? null} icon={<StateMark state="void" />}>
-                <Button size="sm" onClick={() => ask({ type: 'ticket_restore', id: ticket.id })}>
+                {!state.ticketPanelReadOnly && <Button size="sm" onClick={() => ask({ type: 'ticket_restore', id: ticket.id })}>
                   {words.restore}
-                </Button>
+                </Button>}
               </AsideLine>
             ))}
           </section>
@@ -232,7 +232,7 @@ function SetAside({ state, tickets, onBack }: { state: TicketsState; tickets: Fu
               <span className="text-muted-foreground">{deleted.length}</span>
             </Bar>
             {deleted.map(ticket => (
-              <DeletedLine key={ticket.id} ticket={ticket} tickets={tickets} words={words} />
+              <DeletedLine key={ticket.id} ticket={ticket} tickets={tickets} words={words} readOnly={state.ticketPanelReadOnly} />
             ))}
           </section>
         )}
@@ -255,17 +255,17 @@ function AsideLine({ id, title, why, icon, children }: { id: string; title: stri
   );
 }
 
-function DeletedLine({ ticket, tickets, words }: { ticket: Full; tickets: Full[]; words: Words }) {
+function DeletedLine({ ticket, tickets, words, readOnly }: { ticket: Full; tickets: Full[]; words: Words; readOnly?: boolean }) {
   const purge = usePurge(ticket, tickets, words);
   return (
     <AsideLine id={ticket.id} title={ticket.title} why={null} icon={<StateMark state={ticket.state} />}>
-      <Button size="sm" onClick={() => ask({ type: 'ticket_restore', id: ticket.id })}>
+      {!readOnly && <><Button size="sm" onClick={() => ask({ type: 'ticket_restore', id: ticket.id })}>
         {words.restore}
       </Button>
       <Button size="icon-sm" variant="ghost" aria-label={words.deleteForever} tooltip={words.deleteForever} onClick={purge.run}>
         <Trash2 />
       </Button>
-      {purge.dialog}
+      {purge.dialog}</>}
     </AsideLine>
   );
 }
@@ -311,7 +311,7 @@ export function Board({ state, tickets, onNew }: { state: TicketsState; tickets:
               </DropdownMenu.Item>
             </DropdownMenu.Content>
           </DropdownMenu>
-          <Button size="sm" icon={<Plus />} onClick={onNew} disabled={!state.project}>
+          <Button size="sm" icon={<Plus />} onClick={onNew} disabled={!state.project || state.ticketPanelReadOnly}>
             {words.newTicket}
           </Button>
         </div>
@@ -340,7 +340,7 @@ export function Board({ state, tickets, onNew }: { state: TicketsState; tickets:
                   <Button size="sm" icon={<Sparkles />} onClick={() => ask({ type: 'ticket_ask_draft' })}>
                     {words.askDraft}
                   </Button>
-                  <Button size="sm" icon={<Plus />} onClick={onNew}>
+                  <Button size="sm" icon={<Plus />} onClick={onNew} disabled={state.ticketPanelReadOnly}>
                     {words.newTicket}
                   </Button>
                 </div>
