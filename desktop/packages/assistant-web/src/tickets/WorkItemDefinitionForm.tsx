@@ -1,5 +1,5 @@
 import { RefreshCw } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button } from '@/ds/components/Button';
 import { Notice } from '@/ds/components/Notice';
 import { Textarea } from '@/ds/components/Textarea';
@@ -45,12 +45,12 @@ function Pin({ pin, label }: { pin: WorkItemDefinitionPin; label: string }) {
   </dl>;
 }
 
-export function WorkItemDefinitionForm({ editor, view, words, canWrite, onClose, writeRefusals, onUncertain }: {
+export function WorkItemDefinitionForm({ editor, view, words, canWrite, onClose, writeRefusals, onLocked }: {
   editor: DefinitionEditor; view: WorkItemsSnapshot; words: TicketsState['strings']; canWrite: boolean;
   onClose: (receipt?: Recorded) => void;
   writeRefusals?: TicketsState['ticketWriteRefusals'];
   /** Whether the form holds a write whose outcome is unknown; the page keeps its draft then. */
-  onUncertain?: (uncertain: boolean) => void;
+  onLocked: (locked: boolean) => void;
 }) {
   const { context } = view;
   const { operation } = editor;
@@ -88,9 +88,9 @@ export function WorkItemDefinitionForm({ editor, view, words, canWrite, onClose,
   const candidate = stale && !reviewOutdated ? reviewed : null;
 
   useEffect(() => { titleInput.current?.focus(); }, []);
-  useEffect(() => {
-    onUncertain?.(uncertain);
-  }, [onUncertain, uncertain]);
+  useLayoutEffect(() => {
+    onLocked(locked);
+  }, [onLocked, locked]);
   useEffect(() => {
     if (matched) setLastReply(matched);
   }, [matched]);

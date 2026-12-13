@@ -205,7 +205,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   const [refreshing, setRefreshing] = useState(false);
   const [editor, setEditor] = useState<DefinitionEditor | null>(null);
   // A create/edit whose receipt has not settled: the page must not discard its draft and request.
-  const [definitionUncertain, setDefinitionUncertain] = useState(false);
+  const [definitionLocked, setDefinitionLocked] = useState(false);
   const [recorded, setRecorded] = useState<Extract<WorkItemDefinitionReceipt, { status: 'recorded' }> | null>(null);
   const newDefinition = useRef<HTMLElement>(null);
   const editDefinition = useRef<HTMLElement>(null);
@@ -215,7 +215,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   const closeDefinition = useCallback((receipt?: Extract<WorkItemDefinitionReceipt, { status: 'recorded' }>) => {
     returnFromDefinition.current = receipt ? 'recorded' : editor?.operation ?? null;
     setRecorded(receipt ?? null);
-    setDefinitionUncertain(false);
+    setDefinitionLocked(false);
     setEditor(null);
   }, [editor]);
   const deniedComment = submitted && ticketWriteRefusal(writeRefusals, 'ticket_work_items_comment', context, submitted.request, words);
@@ -233,7 +233,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
     // Settle that matching request now, without changing any comment draft.
     if (reply) setSubmitted(null);
     setRecorded(null);
-    setDefinitionUncertain(false);
+    setDefinitionLocked(false);
     setEditor(next);
   };
   const tip = detail?.definition && detail.locations.find(location => location.reference === `refs/heads/task/${detail.id}`)?.tip;
@@ -404,12 +404,12 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   return (
     <div className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background text-foreground">
       <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-3">
-        {(detail && !editor) || (editor && !definitionUncertain) ? (
+        {(detail && !editor) || (editor && !definitionLocked) ? (
           <Button size="sm" variant="ghost" icon={<ChevronLeft />}
             disabled={waiting || (!editor && (reply?.status === 'uncertain' || comparisonPending || inGoal))}
             onClick={() => {
               // The form replaces the item page; its header leaves it, except while the form
-              // holds an unknown definition write and the page must keep that draft and request.
+              // holds an unsettled definition write and the page must keep that draft and request.
               if (editor) { closeDefinition(); return; }
               setSubmitted(null);
               post({ type: 'ticket_work_items_close', context });
@@ -543,7 +543,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
         )}
         {view.definitionAdmissionError && <DefinitionNotice words={words} context={view.context} summary="workItemsDefAdmission" detail={view.definitionAdmissionError} />}
         {editor ? <WorkItemDefinitionForm editor={editor} view={view} words={words} canWrite={canWrite && !owned} writeRefusals={writeRefusals}
-          onUncertain={setDefinitionUncertain} onClose={closeDefinition} /> : <>
+          onLocked={setDefinitionLocked} onClose={closeDefinition} /> : <>
         {recorded && <div role="status" className="mb-3 space-y-1 text-sm">
           <p>{words.workItemsDefRecorded}</p>
           <p className="break-all font-mono text-xs">{recorded.item}</p>
