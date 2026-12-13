@@ -76,6 +76,12 @@ pub(super) struct State {
     // same desktop session. History is read-only and never lifts the hold.
     uncertain: BTreeMap<(RootKey, String), Uncertain>,
     delivery_holds: BTreeMap<(RootKey, String), DeliveryChangeOutcome>,
+    cancelled_delivery: BTreeMap<(RootKey, String), CancelledDelivery>,
+}
+
+struct CancelledDelivery {
+    account: String,
+    switched_design: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -145,8 +151,13 @@ impl State {
 
     pub(super) fn clear_checkout_holds(&mut self, checkout: &RootKey) {
         self.clear_delivery_holds(checkout);
+        self.cancelled_delivery.retain(|(key, _), _| key != checkout);
         self.uncertain.retain(|(held, _), _| held != checkout);
         self.deferred_publications.retain(|result| &result.checkout != checkout);
+    }
+
+    pub(super) fn publication_worker_pending(&self) -> bool {
+        self.worker.as_ref().is_some_and(|worker| worker.protected)
     }
 
     pub(super) fn deferred_checkouts(&self) -> impl Iterator<Item = &RootKey> {
@@ -247,10 +258,53 @@ fn dismiss(state: &mut super::State) {
 }
 
 pub(super) fn invalidate(state: &mut super::State) {
+    invalidate_from_design(state, None);
+}
+
+fn invalidate_from_design(state: &mut super::State, current: Option<&str>) {
+    let goal = &mut state.work_items_goal;
+    // The page may go away between confirmation and admission. Revoke the
+    // decision as before, but keep the result with the design that was shown.
+    if let Some(worker) = goal.worker.as_ref()
+        && !worker.protected
+        && worker.request.operation == Operation::DeliveryConfirm
+        && goal.reply.as_ref().is_some_and(|reply|
+            reply.request == worker.request && matches!(reply.outcome, Outcome::Pending))
+        && let Some(root) = worker.root.clone()
+        && let Some(live) = goal.live.as_ref()
+        && let (Some(design), Some(account)) = (live.design.clone(), live.actor.clone())
+    {
+        let switched_design = current.is_some_and(|path| path != design);
+        goal.cancelled_delivery.insert((root, design), CancelledDelivery { account, switched_design });
+    }
     dismiss(state);
     snapshot::invalidate(state);
     state.work_items_goal.epoch = state.work_items_goal.epoch.checked_add(1).expect("Tickets page generations exhausted");
     state.work_items_goal.accepted.clear();
+}
+
+pub(crate) fn cancelled_delivery_message(app: &mut SolveApp) -> Option<&'static str> {
+    let account = app.account.record_writer_account();
+    let results = &mut app.tickets.work_items_goal.cancelled_delivery;
+    results.retain(|_, result| Some(result.account.as_str()) == account);
+    let design = app.session.path.as_deref()?;
+    if app.home.open || !results.keys().any(|(_, path)| path == design) {
+        return None;
+    }
+    root(app);
+    let checkout = super::work_items_record::readable_checkout(app)?.clone();
+    let result = app.tickets.work_items_goal.cancelled_delivery.get(&(checkout, app.session.path.clone()?))?;
+    Some(if result.switched_design {
+        "ui.work_items_confirmed_change_tab_switched"
+    } else {
+        "ui.work_items_confirmed_change_review_closed"
+    })
+}
+
+pub(crate) fn dismiss_cancelled_delivery(app: &mut SolveApp) {
+    if let (Some(checkout), Some(design)) = (super::work_items_record::readable_checkout(app).cloned(), app.session.path.clone()) {
+        app.tickets.work_items_goal.cancelled_delivery.remove(&(checkout, design));
+    }
 }
 
 pub(super) fn reset(state: &mut super::State, ready: bool) {
@@ -262,6 +316,7 @@ pub(super) fn reset(state: &mut super::State, ready: bool) {
 /// any open result inspection. Every actionable review, confirmation, pending
 /// worker reply and snapshot receipt view is revoked exactly as before.
 fn account_transition(state: &mut super::State) {
+    state.work_items_goal.cancelled_delivery.clear();
     let context = state.work_items.context();
     state.work_items.cancel_goal_review(&context);
     state.work_items.cancel_delivery_change(&context);
@@ -338,7 +393,7 @@ pub(super) fn observe(app: &mut SolveApp) {
         if account_only {
             account_transition(&mut app.tickets);
         } else {
-            invalidate(&mut app.tickets);
+            invalidate_from_design(&mut app.tickets, live.design.as_deref());
         }
         app.tickets.work_items_goal.live = Some(live);
         app.tickets.work_items_goal.checkout = super::work_items_record::readable_checkout(app).cloned();
@@ -376,7 +431,7 @@ fn pin_is_selected(state: &super::State, request: &Request) -> bool {
 pub(super) fn visibility(app: &mut SolveApp, shown: bool) {
     let was_visible = std::mem::replace(&mut app.tickets.work_items_goal.visible, shown);
     if was_visible && !visible(app) {
-        invalidate(&mut app.tickets);
+        invalidate_from_design(&mut app.tickets, app.session.path.as_deref());
     }
 }
 
@@ -420,7 +475,7 @@ pub(super) fn poll_protected(app: &mut SolveApp, ctx: &egui::Context) {
 pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context, frame_settled: bool) {
     let shown = visible(app) && !closing(app, ctx);
     if !shown && app.tickets.work_items_goal.reply.is_some() {
-        invalidate(&mut app.tickets);
+        invalidate_from_design(&mut app.tickets, app.session.path.as_deref());
     }
     if shown || app.tickets.work_items_goal.busy() || app.tickets.work_items_snapshot.busy() {
         observe(app);
@@ -955,6 +1010,9 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
                 Value::Number(value) if value.as_u64() == Some(1) => Some(1),
                 _ => return Err("invalid delivery mainline".into()),
             };
+            if let (Some(root), Some(design)) = (state.work_items_goal.checkout.clone(), app.session.path.clone()) {
+                state.work_items_goal.cancelled_delivery.remove(&(root, design));
+            }
             match state.work_items.begin_delivery_change_confirmation(
                 &host, &request.context, field("review"), mainline, action["exclusive"].as_bool() == Some(true),
             ) {

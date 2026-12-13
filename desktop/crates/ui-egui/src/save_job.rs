@@ -596,10 +596,10 @@ pub fn tick(app: &mut SolveApp, wait: bool) {
         match outcome {
             Some((copy, Ok(_), capture)) => {
                 adopt_saved_copy(app, session_uid, &copy);
+                after_work_save(app, capture, work);
                 if session_uid == app.session.uid {
                     crate::documents::saved_for_close(app);
                 }
-                after_work_save(app, capture, work);
             }
             Some((_, Err(SaveError::WriterGone), _)) => work.finish(app, WorkSaveResult::Refused("ui.tickets_sign_in_to_change")),
             Some((_, Err(SaveError::CopyChanged), _)) => work.finish(app, WorkSaveResult::Refused("ui.window_work_save_context_changed")),
@@ -641,12 +641,14 @@ pub fn tick(app: &mut SolveApp, wait: bool) {
     }
     if session_uid == app.session.uid {
         app.finish_command(command, &r);
-        crate::documents::saved_for_close(app);
     } else {
         finish_background_save(app, session_uid, command, &r);
     }
     if r.is_ok() {
         after_save(app, capture);
+    }
+    if session_uid == app.session.uid {
+        crate::documents::saved_for_close(app);
     }
 }
 

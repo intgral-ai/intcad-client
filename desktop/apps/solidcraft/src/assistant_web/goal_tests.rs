@@ -266,7 +266,7 @@ impl Goal {
         (path, reference, start)
     }
 
-    fn frame(&mut self, events: Vec<egui::Event>, os_close: bool, action: impl FnOnce(&mut SolveApp)) {
+    fn frame(&mut self, events: Vec<egui::Event>, os_close: bool, action: impl FnOnce(&mut SolveApp)) -> egui::FullOutput {
         let mut input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400., 1000.))),
             events, ..Default::default() };
         if os_close {
@@ -283,6 +283,7 @@ impl Goal {
             self.web.finish_goal_frame(&mut self.app, panel.ctx());
         });
         output.textures_delta.clear();
+        output
     }
 }
 
@@ -4006,6 +4007,166 @@ fn tickets_delivery_notice_survives_the_open_design_reload() {
     assert_eq!(notice["receiptPath"], receipt, "{state}");
     assert_eq!(notice["paths"], json!(["Box.sc"]), "{state}");
     assert!(notice["at"].as_u64().is_some(), "the notice records when it happened: {state}");
+    for language in ["en", "zh"] {
+        fixture.app.preferences.language = language.into();
+        let notice = fixture.state()["workItemsNotice"].clone();
+        assert!(notice["headline"].as_str().unwrap().contains("Box.sc"), "{language}: {notice}");
+        if language == "zh" {
+            let item = notice["itemName"].as_str().unwrap();
+            assert_eq!(notice["headline"], format!("对 {item} 的更改已确认并交付到此项目。涉及的设计：Box.sc。"));
+        }
+    }
+}
+
+fn cancelled_restore() -> (Goal, usize, usize, Temp, String) {
+    let mut fixture = Goal::with_branches(&[]);
+    let path_a = fixture.root.join("Box.sc");
+    let (delivery, _, _, delivered) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    let (root_b, uid_b, _owner_b) = open_second_project(&mut fixture.app);
+    close_and_reopen_by_dialog(&mut fixture, &path_a);
+    let history = open_goal_history(&mut fixture, &delivery);
+    let preview = restore_preview(&mut fixture, &history);
+    fixture.post(preview.clone());
+    fixture.settle();
+    let review = fixture.state()["workItemsDeliveryChange"]["review"].clone();
+    let preparation = ui::tickets::test_stall_next_tickets_worker(&mut fixture.app);
+    fixture.post(delivery_confirm(&preview, &review));
+    assert_eq!(fixture.state()["workItemsDeliveryChange"]["status"], "pending");
+    assert!(!ui::tickets::goal_publishing(&fixture.app));
+
+    let b = ui::documents::open_sessions(&fixture.app).iter().position(|session| session.uid == uid_b).unwrap();
+    ui::documents::switch(&mut fixture.app, b);
+    fixture.web.logic(&mut fixture.app, &fixture.ctx);
+    fixture.web.finish_goal_frame(&mut fixture.app, &fixture.ctx);
+    preparation.send(()).unwrap();
+    fixture.settle();
+    let state_b = fixture.state();
+    assert!(fixture.app.session.path.as_deref().unwrap().starts_with(root_b.to_str().unwrap()));
+    assert!(state_b["workItemsUnrecorded"]["error"].is_null(), "{state_b}");
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), delivery);
+    assert_eq!(std::fs::read(&path_a).unwrap(), delivered);
+
+    let a = ui::documents::open_sessions(&fixture.app).iter()
+        .position(|session| session.path.as_deref() == path_a.to_str()).unwrap();
+    fixture.app.status = None;
+    (fixture, a, b, _owner_b, delivery)
+}
+
+fn shows_cancelled_restore(fixture: &mut Goal) -> bool {
+    fn contains_notice(shape: &egui::Shape) -> bool {
+        match shape {
+            egui::Shape::Text(text) => text.galley.text().contains("Switching designs stopped the confirmed change."),
+            egui::Shape::Vec(shapes) => shapes.iter().any(contains_notice),
+            _ => false,
+        }
+    }
+    ui::scenario::clear_handles();
+    fixture.app.logic(&fixture.ctx);
+    fixture.frame(vec![], false, |_| {}).shapes.iter().any(|shape| contains_notice(&shape.shape))
+}
+
+#[test]
+fn tickets_restore_confirmation_leaves_a_result_when_its_project_tab_changes() {
+    let (mut fixture, a, b, _owner_b, _) = cancelled_restore();
+    fixture.app.preferences.right_rail_open = "files".into();
+    ui::documents::switch(&mut fixture.app, a);
+    assert!(shows_cancelled_restore(&mut fixture), "A had no native result with Files open");
+    ui::documents::switch(&mut fixture.app, b);
+    assert!(!shows_cancelled_restore(&mut fixture), "B showed A's cancellation");
+    ui::documents::switch(&mut fixture.app, a);
+    fixture.app.preferences.right_rail_open = "tickets".into();
+    assert!(shows_cancelled_restore(&mut fixture), "A had no native result with Tickets open");
+    assert!(fixture.state()["workItemsUnrecorded"]["error"].is_null(), "do not show the generic failure as well");
+}
+
+#[test]
+fn tickets_cancelled_restore_clears_on_account_switch() {
+    for visible in [false, true] {
+        let (mut fixture, a, _, _owner_b, _) = cancelled_restore();
+        if visible {
+            ui::documents::switch(&mut fixture.app, a);
+            assert!(shows_cancelled_restore(&mut fixture));
+        }
+        fixture.app.account = ui::account::State::with_port(Box::new(Account::lifecycle(
+            "bob", ui::account::LifecycleEvent::AccountSwitched,
+        )));
+        fixture.app.drain_account_lifecycle();
+        ui::documents::switch(&mut fixture.app, a);
+        assert!(!shows_cancelled_restore(&mut fixture), "Bob saw Alice's cancellation (visible={visible})");
+        fixture.app.account = ui::account::State::with_port(Box::new(Account::lifecycle(
+            "alice", ui::account::LifecycleEvent::AccountSwitched,
+        )));
+        fixture.app.drain_account_lifecycle();
+        assert!(!shows_cancelled_restore(&mut fixture), "the old notice came back with Alice (visible={visible})");
+    }
+}
+
+#[test]
+fn tickets_cancelled_restore_clears_on_reconfirmation() {
+    let (mut fixture, a, _, _owner_b, delivery) = cancelled_restore();
+    ui::documents::switch(&mut fixture.app, a);
+    assert!(shows_cancelled_restore(&mut fixture));
+    let history = open_goal_history(&mut fixture, &delivery);
+    let preview = restore_preview(&mut fixture, &history);
+    fixture.post(preview.clone());
+    fixture.settle();
+    let review = fixture.state()["workItemsDeliveryChange"]["review"].clone();
+    assert!(shows_cancelled_restore(&mut fixture), "reopening the review cleared the notice before confirmation");
+    let preparation = ui::tickets::test_stall_next_tickets_worker(&mut fixture.app);
+    fixture.post(delivery_confirm(&preview, &review));
+    assert_eq!(fixture.state()["workItemsDeliveryChange"]["status"], "pending");
+    assert!(!shows_cancelled_restore(&mut fixture), "confirmation left the old notice visible");
+    preparation.send(()).unwrap();
+    fixture.settle();
+}
+
+#[test]
+fn tickets_cancelled_restore_stays_dismissed_across_tabs() {
+    let (mut fixture, a, b, _owner_b, _) = cancelled_restore();
+    ui::documents::switch(&mut fixture.app, a);
+    assert!(shows_cancelled_restore(&mut fixture));
+    let pos = ui::scenario::handle_at("toast:cancelled_delivery:close")
+        .or_else(|| ui::scenario::handle_at("toast:status:close")).expect("the notice has a close button");
+    for pressed in [true, false] {
+        fixture.frame(vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+            pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+        }], false, |_| {});
+    }
+    assert!(!shows_cancelled_restore(&mut fixture), "the close button did not dismiss the notice");
+    ui::documents::switch(&mut fixture.app, b);
+    ui::documents::switch(&mut fixture.app, a);
+    assert!(!shows_cancelled_restore(&mut fixture), "the dismissed notice came back");
+}
+
+#[test]
+fn tickets_caption_quit_waits_for_an_admitted_restore_but_not_for_checkout_verification() {
+    for unreadable in [false, true] {
+        let mut fixture = Goal::new();
+        let (delivery, _, base, _) = deliver_checked_out_change(&mut fixture);
+        settle_delivery_reload(&mut fixture);
+        let history = open_goal_history(&mut fixture, &delivery);
+        let preview = restore_preview(&mut fixture, &history);
+        prepare_notice_change(&mut fixture, preview);
+        let release = fixture.park_after_publication_writer_check();
+        fixture.app.preferences.right_rail_open = "files".into();
+        ui::titlebar::window_action(&mut fixture.app, &fixture.ctx, "close").unwrap();
+        fixture.app.logic(&fixture.ctx);
+        assert!(!fixture.app.quit_requested, "Quit interrupted an admitted restore");
+        release.send(()).unwrap();
+        fixture.ready();
+        let manifest = fixture.root.join(".intcad/project.toml");
+        if unreadable {
+            std::fs::write(&manifest, b"[incomplete").unwrap();
+        }
+        fixture.app.logic(&fixture.ctx);
+        assert!(fixture.app.quit_requested, "Quit did not resume after the publication worker ended");
+        assert_ne!(fixture.git.resolve(DELIVERY_REF).unwrap(), delivery);
+        assert_eq!(std::fs::read(fixture.root.join("Box.sc")).unwrap(), base);
+        if unreadable {
+            assert!(ui::tickets::goal_publishing(&fixture.app), "the result should still await checkout verification");
+        }
+    }
 }
 
 #[test]
@@ -4228,7 +4389,7 @@ fn the_host_words_each_notice_operation_and_outcome_in_en_and_zh() {
              "The change may have been recorded, but the app could not verify what changed. Check and recover before trying again.",
              "The change was recorded, but this project's files may not be complete. Check and recover before continuing."]),
         ("zh",
-            ["已确认的 Example item 更改已交付到此项目。", "已撤销对 Example item 的交付。", "已为 Example item 恢复 Box.sc 的较早版本。"],
+            ["对 Example item 的更改已确认并交付到此项目。", "已撤销对 Example item 的交付。", "已为 Example item 恢复 Box.sc 的较早版本。"],
             ["向 Example item 交付更改。", "撤销对 Example item 的交付。", "为 Example item 恢复 Box.sc。"],
             ["已记录到此项目的历史中。",
              "更改可能已被记录，但应用无法确认更改了什么。重试前请检查并恢复。",
@@ -4674,7 +4835,7 @@ fn saving_during_a_work_items_write_or_its_reload_says_why_it_is_refused() {
             events: vec![key(modifiers, true), key(modifiers, false)],
             ..Default::default()
         };
-        let mut output = fixture.ctx.run_ui(raw, |panel| ui::toolbar::shortcuts(&mut fixture.app, panel.ctx()));
+        let mut output = fixture.ctx.run_ui(raw, |panel| fixture.app.logic(panel.ctx()));
         output.textures_delta.clear();
     };
     fixture.app.status = None;
@@ -4686,6 +4847,15 @@ fn saving_during_a_work_items_write_or_its_reload_says_why_it_is_refused() {
     assert_eq!(fixture.app.status.as_ref().map(|(text, _, error)| (text.as_str(), *error)), Some((expected.as_str(), true)),
         "the Save As button during recording was refused silently: {:?}", fixture.app.status);
     assert!(!fixture.app.file_picker_busy(), "the refused Save As opened a picker");
+    // The preceding load used a synthetic owner tick, outside an egui frame.
+    // Give keyboard arbitration a settled frame before testing the shortcut.
+    let mut output = fixture.ctx.run_ui(egui::RawInput::default(), |panel| fixture.app.logic(panel.ctx()));
+    output.textures_delta.clear();
+    fixture.app.status = None;
+    press(&mut fixture, ctrl_shift_s);
+    assert_eq!(fixture.app.status.as_ref().map(|(text, _, error)| (text.as_str(), *error)), Some((expected.as_str(), true)),
+        "Ctrl+Shift+S during recording was refused silently: {:?}", fixture.app.status);
+    assert!(!fixture.app.file_picker_busy(), "the refused shortcut opened a picker");
 
     // Hold the reload that the publication queues, as a real window shows while its design reloads.
     let (started, release) = ui::tickets::test_hold_next_file_load(&mut fixture.app);
@@ -5599,6 +5769,32 @@ fn check_deferred_delivery_change(undo: bool, newer_receipt: bool, save_copy: bo
         }
     }
     if save_copy {
+        let opened = std::rc::Rc::new(std::cell::Cell::new(0));
+        let calls = opened.clone();
+        fixture.app.services.pick_save = Some(Box::new(move |_, _| {
+            calls.set(calls.get() + 1);
+            Box::pin(std::future::pending())
+        }));
+        fixture.app.status = None;
+        // Ctrl+Shift+S calls the same Save As entry after keyboard focus arbitration.
+        ui::toolbar::test_save_as_action(&mut fixture.app);
+        assert_eq!(opened.get(), 0, "Save As opened a picker during the held restore");
+        assert!(!fixture.app.file_picker_busy());
+        assert!(fixture.app.status.as_ref().is_some_and(|(text, _, error)| *error && text.contains("cannot be read")), "{:?}", fixture.app.status);
+        let uid_a = fixture.app.session.uid;
+        let (_, _, _owner_b) = open_second_project(&mut fixture.app);
+        fixture.state(); // Observe B as the current project before opening its picker.
+        let path = inside.to_string_lossy().into_owned();
+        fixture.app.services.pick_save = Some(Box::new(move |_, _| Box::pin(std::future::ready(Some(path.clone())))));
+        fixture.app.status = None;
+        ui::toolbar::test_save_as_action(&mut fixture.app);
+        assert!(fixture.app.file_picker_busy(), "B should be able to open the picker");
+        fixture.app.logic(&fixture.ctx);
+        assert!(!fixture.app.file_picker_busy(), "the returned path should have been refused immediately");
+        assert!(!inside.exists(), "the picker wrote into A's held checkout");
+        assert!(fixture.app.status.as_ref().is_some_and(|(text, _, error)| *error && text.contains("cannot be read")));
+        let a = ui::documents::open_sessions(&fixture.app).iter().position(|session| session.uid == uid_a).unwrap();
+        ui::documents::switch(&mut fixture.app, a);
         let installed = std::fs::read(fixture.root.join("Box.sc")).unwrap();
         assert!(ui::save_job::start(&mut fixture.app, "file.save_as", json!({"path": outside})));
         ui::save_job::tick(&mut fixture.app, true);

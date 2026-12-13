@@ -960,14 +960,10 @@ fn save_as_with_extension(app: &mut SolveApp, extension: &str) {
 }
 
 fn save_as_named(app: &mut SolveApp, name: &str, extension: &str) {
-    if let Some(reason) = crate::tickets::work_items_save_block_reason(app, "file.save_as", &json!({})) {
+    if let Some(reason) = crate::tickets::save_as_picker_block_reason(app) {
         app.set_status(crate::i18n::format(reason, &[]), true);
-        // The picker itself writes nothing. During an unreadable-project wait it
-        // can offer a copy elsewhere; the chosen destination is checked on return.
-        if reason != "ui.work_items_owner_operation_unreadable" {
-            crate::documents::saved_for_close(app);
-            return;
-        }
+        crate::documents::saved_for_close(app);
+        return;
     }
     let name = format!("{name}.{extension}");
     app.pick_save(&name, &[solidcraft_engine::io::DESIGN_EXT, "json"], |app, path| {

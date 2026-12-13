@@ -1412,6 +1412,31 @@ fn record_quit_keeps_the_save_queued_behind_a_running_record() {
 }
 
 #[test]
+fn work_items_caption_quit_during_save_resumes_after_its_record() {
+    let mut host = Host::new("quit-during-save");
+    let base = host.count();
+    let (finish_save, save_parked) = std::sync::mpsc::channel();
+    let (finish_record, record_parked) = std::sync::mpsc::channel();
+    ui::save_job::test_before_save(move || { let _ = save_parked.recv(); });
+    ui::save_job::test_record_worker_hooks(move || { let _ = record_parked.recv(); }, || {});
+    host.change_design();
+    assert!(ui::save_job::start(&mut host.app, "file.save", json!({})));
+    assert!(host.app.file_picker_busy(), "the file save should be outstanding");
+    ui::titlebar::window_action(&mut host.app, &host.ctx, "close").unwrap();
+    assert!(!host.app.quit_requested);
+    finish_save.send(()).unwrap();
+    ui::save_job::tick(&mut host.app, true);
+    assert!(ui::save_job::record_busy(&host.app));
+    host.app.logic(&host.ctx);
+    assert!(!host.app.quit_requested, "Quit ran before recording finished");
+    finish_record.send(()).unwrap();
+    host.wait_record();
+    host.app.logic(&host.ctx);
+    assert_eq!(host.count(), base + 1);
+    assert!(host.app.quit_requested, "the caption Quit was lost while the file save was pending");
+}
+
+#[test]
 fn record_quit_finishes_a_pending_save_or_an_already_running_record() {
     for save_already_finished in [false, true] {
         let mut host = Host::new("quit-record");
@@ -2728,6 +2753,34 @@ fn design_bytes(diameter: f64) -> Vec<u8> {
     let mut session = Session::default();
     session.execute("solid.sphere", &json!({"diameter": diameter})).unwrap();
     solidcraft_engine::io::write_design_container(&session.doc).unwrap()
+}
+
+#[test]
+fn work_items_save_as_picker_can_copy_out_of_a_paused_recovery_or_reserved_folder() {
+    for paused in [true, false] {
+        let mut host = Host::signed_out(if paused { "picker-paused" } else { "picker-reserved" });
+        if paused {
+            adoption_journal(&host, "pickercopy", &design_bytes(6.0));
+            host.app.logic(&host.ctx);
+            assert_eq!(host.state()["workItemsUnrecorded"]["waitingForWriter"], true);
+        } else {
+            let folder = host.root.join(intcad_project::work_items::migrate::RECEIPT_DIR);
+            std::fs::create_dir_all(&folder).unwrap();
+            let path = folder.join("Box.sc");
+            std::fs::copy(&host.design, &path).unwrap();
+            host.app.session.path = Some(path.to_string_lossy().into_owned());
+        }
+        assert!(ui::tickets::test_save_blocked(&host.app, "file.save", &json!({})));
+        let outside_owner = Temp::new("picker-copy-destination");
+        let outside = outside_owner.join("Copy.sc");
+        let path = outside.to_string_lossy().into_owned();
+        host.app.services.pick_save = Some(Box::new(move |_, _| Box::pin(std::future::ready(Some(path.clone())))));
+        ui::toolbar::test_save_as_action(&mut host.app);
+        assert!(host.app.file_picker_busy(), "Save As did not offer an outside copy (paused={paused}): {:?}", host.app.status);
+        host.app.logic(&host.ctx);
+        ui::save_job::tick(&mut host.app, true);
+        assert!(outside.is_file(), "outside copy not saved (paused={paused}): {:?}", host.app.status);
+    }
 }
 
 #[test]

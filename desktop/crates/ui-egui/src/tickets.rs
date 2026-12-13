@@ -661,6 +661,16 @@ pub(crate) fn work_items_publication_busy(app: &SolveApp) -> bool {
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn work_items_publication_busy(_app: &SolveApp) -> bool { false }
 
+/// Quit waits for the worker, not for a deferred result whose checkout is unreadable.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn publication_worker_pending(app: &SolveApp) -> bool {
+    app.tickets.work_items_goal.publication_worker_pending()
+        || app.tickets.work_items_inbox.writing_checkout().is_some()
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn publication_worker_pending(_app: &SolveApp) -> bool { false }
+
 /// Whether any Tickets review or publication worker occupies the slot, for host tests.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub fn goal_busy(app: &SolveApp) -> bool {
@@ -678,8 +688,19 @@ pub fn goal_publishing(app: &SolveApp) -> bool {
 pub(crate) fn poll_record_background(app: &mut SolveApp, ctx: &egui::Context) {
     work_items_record::poll_identities(app, Some(ctx));
     work_items_record::poll_background(app);
+    if app.docs.quitting.is_some() {
+        if app.tickets.work_items_goal.publication_worker_pending() {
+            goal::poll_protected(app, ctx);
+        }
+        if app.tickets.work_items_inbox.writing_checkout().is_some() {
+            work_items_inbox::poll(app, ctx);
+        }
+    }
     settle_pending_reloads(app);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use goal::{cancelled_delivery_message, dismiss_cancelled_delivery};
 
 /// Whether the page's Recover action is running on a worker, for the host and tests.
 #[cfg(not(target_arch = "wasm32"))]
@@ -837,6 +858,21 @@ pub(crate) fn work_items_save_block_reason(app: &SolveApp, command: &str, params
     }) {
         return Some(reason);
     }
+    active_save_owner_reason(app, target)
+}
+
+/// Before the picker there is no destination to check. Only an owner of the
+/// open design can block choosing one; check the chosen path on return.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn save_as_picker_block_reason(app: &SolveApp) -> Option<&'static str> {
+    active_save_owner_reason(app, app.session.path.as_deref().map(std::path::Path::new))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn save_as_picker_block_reason(_app: &SolveApp) -> Option<&'static str> { None }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn active_save_owner_reason(app: &SolveApp, target: Option<&std::path::Path>) -> Option<&'static str> {
     let owners = || work_items_record::unsettled_writes(app).filter(|(checkout, _)| {
         let active_destination = target.is_none()
             || target == app.session.path.as_deref().map(std::path::Path::new);
