@@ -1400,15 +1400,27 @@ fn write_adoption_archive(root: &std::path::Path, action: &str, files: &[(&str, 
 }
 
 fn publication_archive(host: &mut Host, action: &str) -> String {
-    let git = intcad_project::work_items::Git::open(&host.root).unwrap();
+    let path = write_publication_archive(&host.root, action, true);
+    // The archive was written outside the scan that listed the previous archives.
+    ui::tickets::work_items_record_refreshed(&mut host.app);
+    let state = host.state();
+    assert!(state["workItemsUnrecorded"]["recoveryArchives"].as_array().unwrap().iter()
+        .any(|archive| archive["action"] == action), "{}", state["workItemsUnrecorded"]);
+    path
+}
+
+fn write_publication_archive(root: &std::path::Path, action: &str, installed: bool) -> String {
+    let git = intcad_project::work_items::Git::open(root).unwrap();
     let old = git.resolve("HEAD").unwrap();
     let path = ".intcad/work-items/abc/item.json".to_string();
     let item = b"{\n  \"v\": 1,\n  \"id\": \"abc\"\n}\n";
     let tree = git.tree_from(Some(&old), &[(path.clone(), Some(item.to_vec()))]).unwrap();
     let new = git.commit_object(&tree, &[old.clone()], "candidate\n").unwrap();
-    git.text(&["read-tree", &new]).unwrap();
-    std::fs::create_dir_all(host.root.join(".intcad/work-items/abc")).unwrap();
-    std::fs::write(host.root.join(&path), String::from_utf8(item.to_vec()).unwrap().replace('\n', "\r\n")).unwrap();
+    if installed {
+        git.text(&["read-tree", &new]).unwrap();
+        std::fs::create_dir_all(root.join(".intcad/work-items/abc")).unwrap();
+        std::fs::write(root.join(&path), String::from_utf8(item.to_vec()).unwrap().replace('\n', "\r\n")).unwrap();
+    }
     let journal = json!({
         "kind": "install",
         "action": action,
@@ -1434,11 +1446,6 @@ fn publication_archive(host: &mut Host, action: &str) -> String {
     let directory = git.private(&format!("recovery/{action}")).unwrap();
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(directory.join("action.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
-    // The archive was written outside the scan that listed the previous archives.
-    ui::tickets::work_items_record_refreshed(&mut host.app);
-    let state = host.state();
-    assert!(state["workItemsUnrecorded"]["recoveryArchives"].as_array().unwrap().iter()
-        .any(|archive| archive["action"] == action), "{state}");
     path
 }
 
@@ -1982,16 +1989,22 @@ fn pending_decisions_are_not_offered_or_acted_on_for_another_root() {
 fn a_record_in_root_b_does_not_drop_root_as_decisions() {
     let mut host = Host::new("record-cross-root");
     let saved = design_bytes(7.0);
-    let worktree = design_bytes(8.0);
+    let worktree = std::fs::read(&host.design).unwrap();
     let base = design_bytes(9.0);
     adoption_archive(&mut host, "recordcross", &[("Box.sc", &saved, &worktree, Some(&base))]);
-    ui::tickets::test_set_pending_archive_decisions(&mut host.app, "recordcross");
+    write_publication_archive(&host.root, "recorddiscarda", false);
+    let context = host.context();
+    host.send_archive(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"recordcross"})).unwrap();
+    host.send_archive(json!({"type":"ticket_work_items_recovery_discard","context":context,"action":"recorddiscarda"})).unwrap();
     assert!(host.state()["workItemsUnrecorded"]["restoreConfirm"].is_array());
+    assert_eq!(host.state()["workItemsUnrecorded"]["discardConfirm"]["action"], "recorddiscarda");
     let (root_b, _) = open_second_project(&mut host.app);
     let bytes_b = std::fs::read(root_b.join("Box.sc")).unwrap();
     write_adoption_archive(&root_b, "recordcrossb", &[("Box.sc", &saved, &bytes_b, Some(&base))]);
+    write_publication_archive(&root_b, "recorddiscardb", false);
     let context = host.state()["workItemsContext"].as_str().unwrap().to_string();
-    ui::tickets::test_set_pending_archive_decisions(&mut host.app, "recordcrossb");
+    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"recordcrossb","root":root_b})).unwrap();
+    host.send(json!({"type":"ticket_work_items_recovery_discard","context":context,"action":"recorddiscardb","root":root_b})).unwrap();
     let git_b = intcad_project::work_items::Git::open(&root_b).unwrap();
     let tip_b = git_b.resolve("HEAD").unwrap();
     let tip_a = host.head();
@@ -2000,7 +2013,7 @@ fn a_record_in_root_b_does_not_drop_root_as_decisions() {
     for _ in 0..3 { host.app.logic(&host.ctx); }
     let b = host.state();
     assert!(b["workItemsUnrecorded"]["restoreConfirm"].is_array(), "{b}");
-    assert!(b["workItemsUnrecorded"]["discardConfirm"].is_object(), "{b}");
+    assert_eq!(b["workItemsUnrecorded"]["discardConfirm"]["action"], "recorddiscardb");
     // A landed record in B clears only B's decisions; A's prompts must survive.
     host.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
     let design_b = host.app.session.path.clone().expect("B design");
@@ -2015,7 +2028,7 @@ fn a_record_in_root_b_does_not_drop_root_as_decisions() {
     let a = host.state();
     assert!(a["workItemsUnrecorded"]["restoreConfirm"].is_array(),
         "a record in B dropped A's restore decision: {a}");
-    assert!(a["workItemsUnrecorded"]["discardConfirm"].is_object(), "{a}");
+    assert_eq!(a["workItemsUnrecorded"]["discardConfirm"]["action"], "recorddiscarda");
     assert_eq!(host.head(), tip_a);
     assert_eq!(std::fs::read(&host.design).unwrap(), worktree);
     std::fs::remove_dir_all(root_b).unwrap();
