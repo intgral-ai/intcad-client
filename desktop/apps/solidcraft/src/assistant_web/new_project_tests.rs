@@ -1119,9 +1119,11 @@ fn tickets_setup_waits_for_another_write_and_returns() {
     host.app.run("solid.box", json!({"length": 2, "width": 3, "height": 4})).unwrap();
     std::fs::write(&design, solidcraft_engine::io::write_design(&host.app.session.doc)).unwrap();
     ui::tickets::tick(&mut host.app);
-    let context = host.state()["workItemsContext"].as_str().expect("the project context").to_owned();
+    let state = host.state();
+    let context = state["workItemsContext"].as_str().expect("the project context").to_owned();
     let gate = ui::tickets::test_stall_next_recovery_worker();
-    ui::tickets::receive(&mut host.app, &host.ctx, &json!({"type":"ticket_work_items_recovery_run","context":context}).to_string()).unwrap();
+    ui::tickets::receive(&mut host.app, &host.ctx, &json!({"type":"ticket_work_items_recovery_run","context":context,
+        "activation":state["ticketActivation"]}).to_string()).unwrap();
     let reason = host.state()["workItemsOwnerReason"].as_str().expect("the owner reason").to_owned();
 
     ui::new_project_baseline::open_from_tickets(&mut host.app, &root, false);
