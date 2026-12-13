@@ -385,8 +385,8 @@ impl eframe::App for App {
         }
         // The agent chat's agent and everything it started end with the app.
         solidcraft_ui_egui::agent_chat::shutdown(&mut self.solve);
-        // A save still being written ends before the app does.
-        solidcraft_ui_egui::save_job::tick(&mut self.solve, true);
+        // Finish the final Save, including the local record it starts.
+        solidcraft_ui_egui::save_job::finish_on_exit(&mut self.solve);
         // Pictures still being drawn off the window thread (Home cards, file previews) end
         // before the GPU is torn down: one drawn while the process exits can crash the driver.
         if !solidcraft_engine::capture::close(std::time::Duration::from_secs(5)) {

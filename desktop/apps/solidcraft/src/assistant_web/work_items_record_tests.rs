@@ -1136,6 +1136,37 @@ fn record_quit_drains_the_save_and_its_record_on_the_exit_path() {
 }
 
 #[test]
+fn record_quit_finishes_a_pending_save_or_an_already_running_record() {
+    for save_already_finished in [false, true] {
+        let mut host = Host::new("quit-record");
+        host.context();
+        let base = host.count();
+        host.change_design();
+        assert!(ui::save_job::start(&mut host.app, "file.save", json!({})));
+        if save_already_finished {
+            ui::save_job::tick(&mut host.app, true);
+            assert!(ui::save_job::record_busy(&host.app));
+        }
+        ui::save_job::finish_on_exit(&mut host.app);
+        assert!(!ui::save_job::record_busy(&host.app));
+        assert_eq!(host.count(), base + 1);
+        assert_eq!(host.show_bytes(&format!("HEAD:{}", host.relative())), std::fs::read(&host.design).unwrap());
+        // Reopen through the normal loading path with no record/recovery state from the old window.
+        host.app = SolveApp::new(Session::default(), Default::default());
+        host.app.open_path_async(&host.design.to_string_lossy());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !host.app.file_load.idle() {
+            host.app.logic(&host.ctx);
+            assert!(Instant::now() < deadline, "the saved design did not reopen");
+            std::thread::yield_now();
+        }
+        assert_eq!(host.app.session.path.as_deref(), host.design.to_str());
+        assert_eq!(host.state()["workItemsUnrecorded"]["paths"], json!([]));
+        assert_eq!(host.count(), base + 1);
+    }
+}
+
+#[test]
 fn record_ctrl_s_save_commits_the_saved_design_without_touching_the_document() {
     let mut host = Host::new("ctrl-s");
     let base = host.count();
