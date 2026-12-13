@@ -76,11 +76,11 @@ pub(super) struct State {
     // same desktop session. History is read-only and never lifts the hold.
     uncertain: BTreeMap<(RootKey, String), Uncertain>,
     delivery_holds: BTreeMap<(RootKey, String), DeliveryChangeOutcome>,
-    cancelled_delivery: BTreeMap<RootKey, CancelledDelivery>,
+    cancelled_delivery: BTreeMap<(RootKey, String), CancelledDelivery>,
 }
 
 struct CancelledDelivery {
-    design: String,
+    account: String,
     switched_design: bool,
 }
 
@@ -151,7 +151,7 @@ impl State {
 
     pub(super) fn clear_checkout_holds(&mut self, checkout: &RootKey) {
         self.clear_delivery_holds(checkout);
-        self.cancelled_delivery.remove(checkout);
+        self.cancelled_delivery.retain(|(root, _), _| root != checkout);
         self.uncertain.retain(|(held, _), _| held != checkout);
         self.deferred_publications.retain(|result| &result.checkout != checkout);
     }
@@ -271,10 +271,11 @@ fn invalidate_from_design(state: &mut super::State, current: Option<&str>) {
         && goal.reply.as_ref().is_some_and(|reply|
             reply.request == worker.request && matches!(reply.outcome, Outcome::Pending))
         && let Some(root) = worker.root.clone()
-        && let Some(design) = goal.live.as_ref().and_then(|live| live.design.clone())
+        && let Some(live) = goal.live.as_ref()
+        && let (Some(design), Some(account)) = (live.design.clone(), live.actor.clone())
     {
         let switched_design = current.is_some_and(|path| path != design);
-        goal.cancelled_delivery.insert(root, CancelledDelivery { design, switched_design });
+        goal.cancelled_delivery.insert((root, design), CancelledDelivery { account, switched_design });
     }
     dismiss(state);
     snapshot::invalidate(state);
@@ -282,25 +283,27 @@ fn invalidate_from_design(state: &mut super::State, current: Option<&str>) {
     state.work_items_goal.accepted.clear();
 }
 
-pub(super) fn poll_cancelled_delivery(app: &mut SolveApp) {
-    if app.home.open || !app.tickets.work_items_goal.cancelled_delivery.values()
-        .any(|result| Some(result.design.as_str()) == app.session.path.as_deref())
-    {
-        return;
+pub(crate) fn cancelled_delivery_message(app: &mut SolveApp) -> Option<&'static str> {
+    let account = app.account.record_writer_account();
+    let results = &mut app.tickets.work_items_goal.cancelled_delivery;
+    results.retain(|_, result| Some(result.account.as_str()) == account);
+    let design = app.session.path.as_deref()?;
+    if app.home.open || !results.keys().any(|(_, path)| path == design) {
+        return None;
     }
     root(app);
-    let Some(checkout) = super::work_items_record::readable_checkout(app).cloned() else { return };
-    let results = &mut app.tickets.work_items_goal.cancelled_delivery;
-    if let Some(result) = results.get(&checkout)
-        && Some(result.design.as_str()) == app.session.path.as_deref()
-    {
-        let message = if result.switched_design {
-            "ui.work_items_confirmed_change_tab_switched"
-        } else {
-            "ui.work_items_confirmed_change_review_closed"
-        };
-        results.remove(&checkout);
-        app.set_status(crate::i18n::format(message, &[]), true);
+    let checkout = super::work_items_record::readable_checkout(app)?.clone();
+    let result = app.tickets.work_items_goal.cancelled_delivery.get(&(checkout, app.session.path.clone()?))?;
+    Some(if result.switched_design {
+        "ui.work_items_confirmed_change_tab_switched"
+    } else {
+        "ui.work_items_confirmed_change_review_closed"
+    })
+}
+
+pub(crate) fn dismiss_cancelled_delivery(app: &mut SolveApp) {
+    if let (Some(checkout), Some(design)) = (super::work_items_record::readable_checkout(app).cloned(), app.session.path.clone()) {
+        app.tickets.work_items_goal.cancelled_delivery.remove(&(checkout, design));
     }
 }
 
@@ -313,6 +316,7 @@ pub(super) fn reset(state: &mut super::State, ready: bool) {
 /// any open result inspection. Every actionable review, confirmation, pending
 /// worker reply and snapshot receipt view is revoked exactly as before.
 fn account_transition(state: &mut super::State) {
+    state.work_items_goal.cancelled_delivery.clear();
     let context = state.work_items.context();
     state.work_items.cancel_goal_review(&context);
     state.work_items.cancel_delivery_change(&context);
@@ -343,9 +347,6 @@ pub(super) fn account_changed(state: &mut super::State) {
 /// Refresh is allowed with a displayed review. Keep its old evidence but
 /// permanently revoke confirmation when Refresh observes a different pin.
 pub(super) fn after_refresh(state: &mut super::State) {
-    if let Some(root) = &state.work_items_goal.checkout {
-        state.work_items_goal.cancelled_delivery.remove(root);
-    }
     let Some(reply) = &state.work_items_goal.reply else { return };
     if reply.request.delivery() {
         invalidate(state);
@@ -1009,13 +1010,13 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
                 Value::Number(value) if value.as_u64() == Some(1) => Some(1),
                 _ => return Err("invalid delivery mainline".into()),
             };
+            if let (Some(root), Some(design)) = (state.work_items_goal.checkout.clone(), app.session.path.clone()) {
+                state.work_items_goal.cancelled_delivery.remove(&(root, design));
+            }
             match state.work_items.begin_delivery_change_confirmation(
                 &host, &request.context, field("review"), mainline, action["exclusive"].as_bool() == Some(true),
             ) {
                 Ok(job) => {
-                    if let Some(root) = &state.work_items_goal.checkout {
-                        state.work_items_goal.cancelled_delivery.remove(root);
-                    }
                     spawn(state, request, ctx, || checked_write(writer, || {}, |check| Completion::DeliveryConfirm(job.run_checked(check))));
                     return Ok(());
                 }

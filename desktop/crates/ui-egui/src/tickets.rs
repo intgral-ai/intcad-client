@@ -685,8 +685,10 @@ pub(crate) fn poll_record_background(app: &mut SolveApp, ctx: &egui::Context) {
         goal::poll_protected(app, ctx);
     }
     settle_pending_reloads(app);
-    goal::poll_cancelled_delivery(app);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use goal::{cancelled_delivery_message, dismiss_cancelled_delivery};
 
 /// Whether the page's Recover action is running on a worker, for the host and tests.
 #[cfg(not(target_arch = "wasm32"))]

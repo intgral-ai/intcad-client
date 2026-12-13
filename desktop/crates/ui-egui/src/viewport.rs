@@ -5754,6 +5754,22 @@ pub(crate) fn transient_messages(app: &mut SolveApp, ui: &egui::Ui, viewport: Re
         obstacles.push(r);
         free.max.y = r.top() - t.space_8;
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(message) = crate::tickets::cancelled_delivery_message(app)
+        && let Some(toast) = paint_toast_ext(
+            ui, free, crate::i18n::format(message, &[]), ToastLead::Dot(true), &[],
+            ToastExtras { close: Some("toast:cancelled_delivery:close"), ..Default::default() },
+        )
+    {
+        let r = toast.rect;
+        obstacles.push(r);
+        free.max.y = r.top() - t.space_8;
+        shown.push(r);
+        if toast.closed {
+            crate::tickets::dismiss_cancelled_delivery(app);
+            ui.ctx().request_repaint();
+        }
+    }
     if let Some((msg, at, error)) = app.status.clone() {
         let shown_ms = crate::now_ms() - at;
         if shown_ms < STATUS_TOAST_MS {
