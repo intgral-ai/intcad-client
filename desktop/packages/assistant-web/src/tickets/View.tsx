@@ -118,6 +118,9 @@ export function Tickets({ state }: { state: TicketsState }) {
       {state.workItemsOwnerReason}
     </p>}
     <div className="min-h-0 flex-1 [&>*]:h-full"><TicketsContent state={state} /></div>
+    {/* One notification boundary for every Tickets surface: list, detail, history, comparison and
+        the no-project state. A dropped queued edit can be explained wherever the person lands. */}
+    <Toaster theme={state.dark ? 'dark' : 'light'} position="bottom-center" />
   </div>;
 }
 
@@ -154,7 +157,6 @@ function TicketsContent({ state }: { state: TicketsState }) {
     <WorkItemsCanWrite.Provider value={!state.ticketPanelReadOnly}>
       {legacy ? <>
         <LegacyTickets key={state.workItemsContext} state={state} />
-        <Toaster theme={state.dark ? 'dark' : 'light'} position="bottom-center" />
       </> : <WorkItemsUnavailable state={state} />}
     </WorkItemsCanWrite.Provider>
     </WorkItemsOwned.Provider>

@@ -29,10 +29,32 @@ export function WorkItemRequirementForm({ view, pin, words, canWrite, onClose, w
     : denied && request ? { request, status: 'refused', error: denied, identity: false } : null;
   const waiting = request !== null && !reply && !timedOut;
   const missingReceipt = request !== null && !reply && timedOut;
+  // A missed receipt keeps the submission locked. A later read of the same goal version shows
+  // nothing was written, so the draft can be sent again; a moved version may already hold it.
+  const timedOutView = useRef<WorkItemsSnapshot | null>(null);
+  const timedOutPin = useRef<string | null>(null);
+  useEffect(() => {
+    if (!missingReceipt) {
+      timedOutView.current = null;
+      timedOutPin.current = null;
+      return;
+    }
+    if (timedOutView.current === null) {
+      timedOutView.current = view;
+      timedOutPin.current = pin.tip;
+    }
+  }, [missingReceipt, view, pin.tip]);
+  useEffect(() => {
+    if (!missingReceipt || timedOutView.current === null || view === timedOutView.current) return;
+    if (pin.tip === timedOutPin.current) {
+      setRequest(null);
+      setTimedOut(false);
+    }
+  }, [missingReceipt, view, pin.tip]);
   const max = Number(maximum);
   const validMax = Number.isFinite(max) && max > 0 && max <= MAX_VOLUME_MM3;
   const retryable = reply?.status === 'refused' || reply?.status === 'stale';
-  const ready = canWrite && !waiting && (!reply || retryable) && !!title.trim() && !!path && validMax;
+  const ready = canWrite && !waiting && !missingReceipt && (!reply || retryable) && !!title.trim() && !!path && validMax;
   useEffect(() => { titleInput.current?.focus(); }, []);
   useEffect(() => {
     if (!request) return;
