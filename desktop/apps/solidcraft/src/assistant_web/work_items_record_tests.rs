@@ -1090,6 +1090,67 @@ fn record_checkout_change_keeps_the_refresh_control() {
 }
 
 #[test]
+fn panel_save_failure_explains_and_recovers() {
+    let mut host = Host::new("panel-save-retry");
+    let count = host.count();
+    let before = std::fs::read(&host.design).unwrap();
+    host.change_design();
+    ui::save_job::test_fail_record_spawn();
+    host.save("file.save", json!({}));
+    let saved = std::fs::read(&host.design).unwrap();
+    assert_ne!(saved, before);
+    assert_eq!(host.count(), count);
+    let state = host.state();
+    let record = &state["workItemsRecord"];
+    assert_eq!(record["status"], "notRecorded", "{record}");
+    assert!(record["commit"].is_null(), "{record}");
+    assert_eq!(record["reason"]["action"], "retry", "{record}");
+    host.send(json!({"type":"ticket_work_items_record_retry","context":state["workItemsContext"]})).unwrap();
+    host.wait_record();
+    assert_eq!(host.count(), count + 1);
+    assert_eq!(host.show_bytes("HEAD:Box.sc"), saved);
+    assert_eq!(host.state()["workItemsRecord"]["status"], "recorded");
+    assert_eq!(record["fileOutcome"], "saved", "file result is independent of recording: {record}");
+}
+
+#[test]
+fn panel_save_failure_reports_disk_failure_without_claiming_rollback() {
+    let mut host = Host::new("panel-save-disk-failed");
+    let before = host.head();
+    host.change_design();
+    // A directory at the file destination makes the actual disk replacement fail.
+    let design = host.design.clone();
+    ui::save_job::test_before_save(move || {
+        std::fs::remove_file(&design).unwrap();
+        std::fs::create_dir(&design).unwrap();
+    });
+    host.save("file.save", json!({}));
+    assert!(host.design.is_dir());
+    assert!(host.app.session.is_dirty());
+    assert_eq!(host.head(), before);
+    let record = &host.state()["workItemsRecord"];
+    assert_eq!(record["status"], "unverified", "disk failure must be visible: {record}");
+    assert_eq!(record["fileOutcome"], "unverified", "{record}");
+    assert_eq!(record["reason"]["summary"], "We couldn't verify what changed.");
+    assert_eq!(record["reason"]["action"], "refresh");
+}
+
+#[test]
+fn panel_save_failure_does_not_guess_after_record_worker_loss() {
+    let mut host = Host::new("panel-save-lost-reply");
+    let count = host.count();
+    host.change_design();
+    ui::save_job::test_record_worker_hooks(|| {}, || panic!("drop the record reply after publication"));
+    host.save("file.save", json!({}));
+    assert_eq!(host.count(), count + 1, "the missing reply does not mean nothing changed");
+    let record = &host.state()["workItemsRecord"];
+    assert_eq!(record["status"], "unverified", "{record}");
+    assert_eq!(record["fileOutcome"], "saved", "{record}");
+    assert_eq!(record["reason"]["summary"], "We couldn't verify what changed.");
+    assert_eq!(record["reason"]["action"], "recover");
+}
+
+#[test]
 fn record_spawn_failure_is_a_retryable_saved_design() {
     let mut host = Host::new("record-spawn");
     let head = host.head();

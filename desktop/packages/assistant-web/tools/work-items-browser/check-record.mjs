@@ -1,0 +1,102 @@
+// Run the shipped panel against simulated native IPC. Only the native host is mocked.
+import assert from 'node:assert/strict';
+import { readdir, readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
+
+const { chromium } = createRequire(import.meta.url)(process.env.WORK_ITEMS_PLAYWRIGHT);
+const dist = resolve(process.argv[2]);
+const locales = resolve(dist, '../../../assets/locales');
+const pending = resolve(locales, 'pending');
+const catalogFiles = (await readdir(pending)).filter(file => /^work-items-.*\.json$/.test(file));
+const catalogs = await Promise.all(catalogFiles.map(async file =>
+  JSON.parse(await readFile(resolve(pending, file), 'utf8'))));
+
+async function words(language) {
+  const base = JSON.parse(await readFile(resolve(locales, `${language}.json`), 'utf8'));
+  return Object.fromEntries(Object.entries(Object.assign(base, ...catalogs.map(catalog => catalog[language])))
+    .filter(([key]) => key.startsWith('ui.'))
+    .map(([key, value]) => [key.slice(3).replace(/_plain$/, '').replace(/_([a-z])/g, (_, letter) => letter.toUpperCase()), value]));
+}
+
+const server = createServer(async (request, response) => {
+  try {
+    const path = request.url === '/' ? 'index.html' : request.url.slice(1);
+    const type = { html: 'text/html', js: 'text/javascript', css: 'text/css' }[path.split('.').pop()];
+    response.setHeader('Content-Type', type ?? 'application/octet-stream');
+    response.end(await readFile(resolve(dist, path)));
+  } catch {
+    response.writeHead(404).end();
+  }
+});
+await new Promise(done => server.listen(0, '127.0.0.1', done));
+
+async function saveFailureOffersOneAction(browser, language) {
+  const strings = await words(language);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  try {
+    await page.addInitScript(() => {
+      window.messages = [];
+      window.ipc = { postMessage: message => window.messages.push(JSON.parse(message)) };
+    });
+    await page.goto(`http://127.0.0.1:${server.address().port}`);
+    await page.waitForFunction(() => !!window.__assistantHost);
+    const details = "fatal: Unable to create '/tmp/project/.git/index.lock': File exists";
+    const zh = language === 'zh';
+    const state = {
+      view: 'tickets', project: true, dark: false, language, strings,
+      workItemsCanComment: true, workItemsContext: '1',
+      workItems: { context: '1', items: [], detail: null, error: null },
+      tickets: [], selected: null, record: [], error: null,
+      workItemsUnrecorded: { paths: ['Box.sc'], manual: [], inspect: null },
+      workItemsRecord: {
+        status: 'notRecorded', fileOutcome: 'saved', path: 'Box.sc', retryable: true, identity: false,
+        reason: {
+          situation: 'not_recorded', action: 'retry', details,
+          summary: zh ? '文件已保存，但尚未记录为版本。' : 'Your file is saved. It has not been recorded as a version yet.',
+          next: zh ? '请使用“重试”来记录。' : 'Use Retry to record it.',
+        },
+      },
+    };
+    await page.evaluate(value => window.__assistantHost.state(value), state);
+    const notice = page.locator('[data-work-items-record]');
+    const retry = notice.getByRole('button', { name: strings.workItemsRecordRetry, exact: true });
+    await retry.waitFor();
+    assert.equal(await page.getByRole('button', { name: strings.workItemsRecordNow, exact: true }).count(), 0,
+      `saveFailureOffersOneAction (${language}): Retry is the only primary recording action`);
+    assert.equal(await notice.getByText(zh ? '文件已保存。' : 'Your file was saved.', { exact: true }).count(), 1);
+    assert.equal(await notice.getByText(zh ? '尚未记录为版本。' : 'No version was recorded.', { exact: true }).count(), 1);
+    assert.ok(!(await page.locator('body').innerText()).includes('/tmp/project'));
+    assert.ok(!(await page.locator('body').innerText()).includes('Box.sc'));
+    const disclosure = notice.getByRole('button', { name: strings.workItemsTechnicalDetails, exact: true });
+    assert.equal(await disclosure.getAttribute('aria-expanded'), 'false');
+    await disclosure.press('Enter');
+    await notice.getByText(details, { exact: true }).waitFor();
+    await notice.getByRole('button', { name: strings.workItemsTechnicalCopy, exact: true }).press('Enter');
+    await disclosure.press('Space');
+    assert.equal(await notice.getByText(details, { exact: true }).count(), 0);
+    await retry.press('Enter');
+    const messages = await page.evaluate(() => window.messages);
+    assert.ok(messages.some(message => message.type === 'copy' && message.text === details));
+    assert.ok(messages.some(message => message.type === 'ticket_work_items_record_retry' && message.context === '1'));
+    console.log(`saveFailureOffersOneAction (${language}): passed`);
+  } finally {
+    await page.close();
+  }
+}
+
+try {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM });
+  try {
+    const results = await Promise.allSettled(['en', 'zh'].map(language => saveFailureOffersOneAction(browser, language)));
+    const failures = results.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
+    for (const failure of failures) console.error(failure);
+    if (failures.length > 0) process.exitCode = 1;
+  } finally {
+    await browser.close();
+  }
+} finally {
+  server.close();
+}
