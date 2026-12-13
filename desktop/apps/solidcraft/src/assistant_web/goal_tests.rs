@@ -4050,7 +4050,8 @@ fn tickets_restore_confirmation_leaves_a_result_when_its_project_tab_changes() {
     ui::tickets::tick(&mut fixture.app);
     let state = fixture.state();
     let error = &state["workItemsUnrecorded"]["error"];
-    assert_eq!(error["action"], "refresh", "the abandoned restore had no visible result: {error}");
+    assert_eq!(error["action"], "retry_read", "the abandoned restore had no visible result: {error}");
+    assert_eq!(error["situation"], "unknown", "the result must say this did not change anything: {error}");
 }
 
 #[test]
@@ -5650,16 +5651,20 @@ fn check_deferred_delivery_change(undo: bool, newer_receipt: bool, save_copy: bo
             calls.set(calls.get() + 1);
             Box::pin(std::future::pending())
         }));
-        let mut frame = fixture.ctx.run_ui(egui::RawInput {
-            events: vec![egui::Event::Key {
-                key: egui::Key::S, physical_key: None, pressed: true, repeat: false,
-                modifiers: egui::Modifiers { command: true, ctrl: true, shift: true, ..Default::default() },
-            }],
+        fixture.app.status = None;
+        let modifiers = egui::Modifiers { command: true, ctrl: true, shift: true, ..Default::default() };
+        let key = |pressed| egui::Event::Key {
+            key: egui::Key::S, physical_key: None, pressed, repeat: false, modifiers,
+        };
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1000.0))),
+            events: vec![key(true), key(false)],
             ..Default::default()
-        }, |ui| ui::toolbar::shortcuts(&mut fixture.app, ui.ctx()));
-        frame.textures_delta.clear();
+        };
+        let _ = fixture.ctx.run_ui(raw, |panel| ui::toolbar::shortcuts(&mut fixture.app, panel.ctx()));
         assert_eq!(opened.get(), 0, "Ctrl+Shift+S opened Save As during the held restore");
         assert!(!fixture.app.file_picker_busy());
+        assert!(fixture.app.status.as_ref().is_some_and(|(text, _, error)| *error && text.contains("cannot be read")));
         let installed = std::fs::read(fixture.root.join("Box.sc")).unwrap();
         assert!(ui::save_job::start(&mut fixture.app, "file.save_as", json!({"path": outside})));
         ui::save_job::tick(&mut fixture.app, true);
