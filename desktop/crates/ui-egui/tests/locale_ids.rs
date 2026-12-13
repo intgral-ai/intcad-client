@@ -122,6 +122,82 @@ const REQUIRED: &[&str] = &["en", "ar", "he", "ja", "vi", "zh"];
 
 type Catalog = BTreeMap<String, String>;
 
+/// Failure, waiting and next-step words that must stay plain. Static labels and evidence rows
+/// of the normal views are listed separately as deferred to the new panel.
+const PLAIN_FAILURE_KEYS: &[&str] = &[
+    "ui.work_items_def_exclusive", "ui.work_items_def_uncertain", "ui.work_items_def_missing_receipt",
+    "ui.work_items_goal_uncertain", "ui.work_items_goal_history_reading", "ui.work_items_goal_history_empty",
+    "ui.work_items_goal_history_stale", "ui.work_items_goal_procedure",
+    "ui.work_items_history_targets_pending", "ui.work_items_history_targets_limited",
+    "ui.work_items_history_targets_unavailable", "ui.work_items_history_targets_empty",
+    "ui.work_items_history_stale", "ui.work_items_history_empty",
+    "ui.work_items_change_stale", "ui.work_items_change_uncertain", "ui.work_items_change_recorded",
+    "ui.work_items_change_undo_scope", "ui.work_items_change_window_update",
+    "ui.work_items_change_restore_write_scope", "ui.work_items_change_exclusive", "ui.work_items_change_detached",
+    "ui.work_items_comment_uncertain", "ui.work_items_candidate", "ui.work_items_publish_scope",
+    "ui.work_items_task_published", "ui.work_items_delivery_source", "ui.work_items_delivery_window_update",
+    "ui.work_items_delivery_scope", "ui.work_items_delivery_recorded",
+    "ui.work_items_record_recorded", "ui.work_items_record_unrecorded_hint",
+];
+
+/// Static labels and evidence fields of the normal views, deferred to the new panel. They are
+/// not failure, refusal, waiting or next-step messages.
+const DEFERRED_KEYS: &[&str] = &[
+    "ui.work_items_copy_editing_branch", "ui.work_items_copy_detached", "ui.work_items_copy_editing_contribution",
+    "ui.work_items_copy_editing_result", "ui.work_items_copy_editing_unnamed", "ui.work_items_copy_region",
+    "ui.work_items_goal_reference", "ui.work_items_goal_tip", "ui.work_items_goal_commit",
+    "ui.work_items_goal_present", "ui.work_items_goal_absent", "ui.work_items_goal_current_tip",
+    "ui.work_items_goal_scope", "ui.work_items_history_scope", "ui.work_items_history_branch",
+    "ui.work_items_history_choose", "ui.work_items_history_reload", "ui.work_items_history_inspect",
+    "ui.work_items_history_commit", "ui.work_items_history_target", "ui.work_items_history_source",
+    "ui.work_items_history_present", "ui.work_items_history_absent", "ui.work_items_history_path",
+    "ui.work_items_history_actor", "ui.work_items_history_candidate", "ui.work_items_history_decision",
+    "ui.work_items_change_delivery_version", "ui.work_items_change_tip", "ui.work_items_change_commit",
+    "ui.work_items_change_before", "ui.work_items_change_after", "ui.work_items_change_parent",
+    "ui.work_items_change_parents", "ui.work_items_change_paths", "ui.work_items_change_actual_source",
+    "ui.work_items_change_checkout", "ui.work_items_change_checkout_tip", "ui.work_items_record_base",
+    "ui.work_items_record_current", "ui.work_items_locations", "ui.work_items_delivery_target",
+    "ui.work_items_snapshot_scope", "ui.work_items_snapshot_commit", "ui.work_items_result_scope",
+    "ui.work_items_result_commit", "ui.work_items_result_definition", "ui.work_items_result_activity",
+    "ui.work_items_result_no_activity", "ui.work_items_result_model", "ui.work_items_result_path",
+];
+
+/// Words that name Git or its data outside the folded Technical details.
+fn git_word(text: &str) -> Option<&'static str> {
+    let lower = text.to_ascii_lowercase();
+    for word in ["branch", "commit", "checkout", "worktree", "detached", "repository", "hash", "parent", "merge", "rebase", "index", "stage", "blob"] {
+        if lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|part| part == word) {
+            return Some(word);
+        }
+    }
+    for word in ["分支", "引用", "顶端", "检出", "工作树", "分离头", "仓库", "哈希", "父提交", "合并", "变基", "暂存", "对象"] {
+        if text.contains(word) {
+            return Some(word);
+        }
+    }
+    if lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|part| part == "ref" || part == "tip" || part == "pin" || part == "head") {
+        return Some("ref/tip/pin/head");
+    }
+    None
+}
+
+#[test]
+fn failure_words_stay_plain_and_deferred_keys_are_explicit() {
+    let catalogs = [("en", merged("en")), ("zh", merged("zh"))];
+    for key in PLAIN_FAILURE_KEYS {
+        for (language, catalog) in &catalogs {
+            let value = catalog.get(*key).unwrap_or_else(|| panic!("{language}: missing {key}"));
+            if let Some(word) = git_word(value) {
+                panic!("{language}: {key} names Git as {word:?}: {value}");
+            }
+        }
+    }
+    for key in DEFERRED_KEYS {
+        assert!(!PLAIN_FAILURE_KEYS.contains(key), "{key} is both in scope and deferred");
+        eprintln!("deferred to the new panel: {key}");
+    }
+}
+
 /// The catalogs as the build merged them: each `assets/locales/<id>.json` plus every
 /// `assets/locales/pending/*.json` overlay. These are the bytes the application embeds.
 fn merged(locale: &str) -> Catalog {
