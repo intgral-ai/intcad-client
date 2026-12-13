@@ -16,7 +16,7 @@ use super::{
 // We read each acknowledgement while stdin is still open. Git 2.34.0's
 // release notes record the update-ref --stdin flush/deadlock fix. One-shot
 // writers and readers don't need this feature-specific floor.
-const MIN_TRANSACTION_GIT: Version = Version(2, 34, 0);
+pub const MIN_TRANSACTION_GIT: Version = Version(2, 34, 0);
 
 /// The largest whole-design volume a person may type, in mm³ (a cubic metre is
 /// 1e9 mm³). The Engine measures millimetres; a larger bound is a typo, not a check.

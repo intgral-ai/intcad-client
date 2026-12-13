@@ -260,12 +260,15 @@ fn incomplete_and_unknown_words_state_the_right_write_position() {
 fn every_of_mapping_is_driven_over_every_source_variant() {
     use intcad_project::work_items::deliver::DeliveryError;
     use intcad_project::work_items::format::FormatError;
+    use intcad_project::work_items::git::Version;
     use intcad_project::work_items::integrate::IntegrationError;
     use intcad_project::work_items::lock::LockError;
 
     let text = dynamic();
+    let (found, required) = (Version(2, 25, 9), Version(2, 26, 0));
     let git_all = vec![
         GitError::Unavailable(text.clone()), GitError::Busy { command: text.clone(), status: Some(1), stderr: text.clone() },
+        GitError::TooOld { found, required },
         GitError::Failed { command: text.clone(), status: Some(1), stderr: text.clone() },
         GitError::Identity(text.clone()), GitError::Repository(text.clone()),
         GitError::OutsideRepository(text.clone()), GitError::ReadLimited,
@@ -275,7 +278,7 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
         match error {
             GitError::Unavailable(_) | GitError::Busy { .. } | GitError::Failed { .. }
             | GitError::Identity(_) | GitError::Repository(_) | GitError::OutsideRepository(_)
-            | GitError::ReadLimited => {}
+            | GitError::ReadLimited | GitError::TooOld { .. } => {}
         }
     }
     for error in &git_all { git_exhaustive(error); }
@@ -317,17 +320,38 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
         StoreError::Format(FormatError::UnsafeId(text.clone())), StoreError::Ambiguous { id: text.clone(), tips: vec![text.clone()] },
         StoreError::Missing(text.clone()), StoreError::Conflict { ref_name: text.clone(), expected: text.clone(), found: text.clone() },
         StoreError::Action(ActionError::Io(text.clone())), StoreError::Lock(LockError::Io { path: text.clone().into(), message: text.clone() }),
-        StoreError::Io(text.clone()), StoreError::GitMissing(text.clone()),
+        StoreError::Io(text.clone()), StoreError::GitMissing(text.clone()), StoreError::GitTooOld { found, required },
     ];
     for error in &store_all { assert_closed(&PageError::of_store(error), "store"); }
     fn store_exhaustive(error: &StoreError) {
         match error {
             StoreError::NotAProject(_) | StoreError::Git(_) | StoreError::Format(_) | StoreError::Ambiguous { .. }
             | StoreError::Missing(_) | StoreError::Conflict { .. } | StoreError::Action(_) | StoreError::Lock(_)
-            | StoreError::Io(_) | StoreError::GitMissing(_) => {}
+            | StoreError::Io(_) | StoreError::GitMissing(_) | StoreError::GitTooOld { .. } => {}
         }
     }
     for error in &store_all { store_exhaustive(error); }
+    let git = GitError::TooOld { found, required };
+    let store = StoreError::GitTooOld { found, required };
+    for error in [
+        PageError::of_git(&git),
+        PageError::of_git_read(&git),
+        PageError::of_store(&store),
+        PageError::of_store_read(&store),
+    ] {
+        assert_closed(&error, "old Git");
+        assert_eq!(error.situation(), Situation::GitTooOld);
+        assert_eq!(error.action(), Action::None);
+        assert_eq!(error.localized(false), (
+            "The installed Git is too old.".into(),
+            "Install a newer version of Git, then restart IntCAD.".into(),
+        ));
+        assert_eq!(error.localized(true), (
+            "已安装的 Git 版本过旧。".into(),
+            "请安装较新版本的 Git，然后重启 IntCAD。".into(),
+        ));
+        assert!(error.details().contains("2.25.9") && error.details().contains("2.26.0"));
+    }
 
     let action_all = vec![
         ActionError::Git(GitError::Failed { command: text.clone(), status: Some(1), stderr: text.clone() }),

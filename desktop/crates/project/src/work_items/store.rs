@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 use super::action::{self, ActionError};
 use super::format::{self, Event, FormatError, Item, KINDS, Link};
-use super::git::{Git, GitError};
+use super::git::{self, Git, GitError, Version};
 use super::lock;
 
 /// Why the store refused an operation.
@@ -40,6 +40,8 @@ pub enum StoreError {
     Io(String),
     /// The `git` executable could not be started at all (usually it is not installed).
     GitMissing(String),
+    /// The installed Git is older than the operation requires.
+    GitTooOld { found: Version, required: Version },
 }
 
 impl fmt::Display for StoreError {
@@ -66,6 +68,7 @@ impl fmt::Display for StoreError {
             Self::Lock(error) => write!(f, "{error}"),
             Self::Io(message) => write!(f, "{message}"),
             Self::GitMissing(message) => write!(f, "{message}; install Git to use versioned Work Items"),
+            Self::GitTooOld { found, required } => GitError::TooOld { found: *found, required: *required }.fmt(f),
         }
     }
 }
@@ -85,7 +88,17 @@ impl StoreError {
 
 impl From<GitError> for StoreError {
     fn from(error: GitError) -> Self {
-        Self::Git(error)
+        match error {
+            GitError::TooOld { found, required } => Self::GitTooOld { found, required },
+            error => Self::Git(error),
+        }
+    }
+}
+
+fn init_git_version() -> Result<Version, StoreError> {
+    match git::version().and_then(git::require_version) {
+        Err(GitError::Unavailable(message)) => Err(StoreError::GitMissing(message)),
+        result => result.map_err(StoreError::from),
     }
 }
 impl From<FormatError> for StoreError {
@@ -285,6 +298,7 @@ impl WorkItems {
         let root = std::fs::canonicalize(project.root()).map_err(|error| StoreError::Io(error.to_string()))?;
         let root = crate::path::plain_path(&root)
             .map_err(|error| StoreError::NotAProject(error.to_string()))?;
+        let version = init_git_version()?;
         let output = crate::path::git_command_in(&root)
             .map_err(|error| StoreError::NotAProject(error.to_string()))?
             .args(["rev-parse", "--show-toplevel"])
@@ -328,7 +342,7 @@ impl WorkItems {
         let mut pending = Vec::new();
         let mut existing_git = None;
         if !create_repository {
-            let git = Git::open(&root)?;
+            let git = Git::open_with_version(&root, version)?;
             let head = if git.has_head()? { Some(git.resolve("HEAD")?) } else { None };
             target_ref = match git.text(&["symbolic-ref", "--quiet", "HEAD"]) {
                 Ok(target) => Some(target),
@@ -397,8 +411,11 @@ impl WorkItems {
             .map_err(|error| StoreError::NotAProject(error.to_string()))?;
         // Inside a repository, ask the same command path every writer uses: the answer must not
         // differ from what `Git::require_identity` will decide when the person confirms.
-        if let Ok(git) = Git::open(&root) {
-            return Ok(git.require_identity().is_ok());
+        match Git::open(&root) {
+            Ok(git) => return Ok(git.require_identity().is_ok()),
+            Err(GitError::Unavailable(message)) => return Err(StoreError::GitMissing(message)),
+            Err(error @ GitError::TooOld { .. }) => return Err(error.into()),
+            Err(_) => {}
         }
         for name in ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"] {
             let output = crate::path::git_command_in(&root)
@@ -448,6 +465,8 @@ impl WorkItems {
         if &Self::plan_init_with_paths(&plan.root, &plan.additional_paths)? != plan {
             return Err(StoreError::NotAProject("the project changed after the preview; review a new initialization plan".into()));
         }
+        // Check at the write boundary as well as at the start of read-only revalidation.
+        let version = init_git_version()?;
         if plan.create_repository {
             let output = crate::path::git_command_in(&plan.root)
                 .map_err(|error| StoreError::Io(error.to_string()))?
@@ -464,7 +483,7 @@ impl WorkItems {
                 )));
             }
         }
-        let git = Git::open(&plan.root)?;
+        let git = Git::open_with_version(&plan.root, version)?;
         let _guard = lock::Lock::acquire(&git)?;
         if plan.create_repository && !git.has_head()? {
             git.text(&["symbolic-ref", "HEAD", "refs/heads/main"])?;
