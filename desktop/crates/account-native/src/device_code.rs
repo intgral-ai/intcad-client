@@ -23,7 +23,7 @@ use crate::credentials::{
 use crate::display_email::display_email;
 use crate::form::form_encode;
 use crate::http::Secret;
-use crate::token_expiry::access_token_expiry_unix;
+use crate::token_expiry::access_token_lifetime;
 
 /// WorkOS CLI Auth device authorization endpoint (`POST`).
 pub const WORKOS_DEVICE_AUTHORIZATION_URL: &str = "https://api.workos.com/user_management/authorize/device";
@@ -466,15 +466,17 @@ fn optional_uri(value: &Value, field: &str) -> Result<Option<String>, Refusal> {
 }
 
 /// The access-token expiry in Unix seconds: the server's `expires_in` when it is a valid
-/// 1..=3600 seconds lifetime, or the access token's JWT `exp` claim if the
+/// 1..=3600 seconds lifetime, or the access token's bounded JWT lifetime if the
 /// field is absent. A present but malformed lifetime is a protocol error.
 fn token_expiry_seconds(value: &Value, access_token: &str) -> Result<u64, Refusal> {
-    if value.get("expires_in").is_some() {
-        let seconds = required_seconds(value, "expires_in")?.as_secs();
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|elapsed| elapsed.as_secs()).unwrap_or(0);
-        return Ok(now.saturating_add(seconds));
-    }
-    access_token_expiry_unix(access_token).ok_or_else(|| auth_unavailable("the sign-in service returned a token without a usable lifetime"))
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|elapsed| elapsed.as_secs()).unwrap_or(0);
+    let lifetime = if value.get("expires_in").is_some() {
+        Some(required_seconds(value, "expires_in")?.as_secs())
+    } else {
+        access_token_lifetime(access_token, now)
+    };
+    lifetime.and_then(|seconds| now.checked_add(seconds))
+        .ok_or_else(|| auth_unavailable("the sign-in service returned a token without a usable lifetime"))
 }
 
 fn required_seconds(value: &Value, field: &str) -> Result<Duration, Refusal> {
@@ -484,4 +486,24 @@ fn required_seconds(value: &Value, field: &str) -> Result<Duration, Refusal> {
         .filter(|seconds| (1..=3600).contains(seconds))
         .map(Duration::from_secs)
         .ok_or_else(|| auth_unavailable("the sign-in service returned an invalid lifetime"))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_token_anchors_the_server_lifetime_to_the_local_clock() {
+        // exp=22900, iat=22600: the clock offset must not matter.
+        let token = "h.eyJleHAiOjIyOTAwLCJpYXQiOjIyNjAwfQ.s";
+        for (value, seconds) in [(serde_json::json!({}), 300), (serde_json::json!({"expires_in": 90}), 90)] {
+            let before = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+            let expiry = token_expiry_seconds(&value, token).unwrap();
+            let after = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+            assert!((before + seconds..=after + seconds).contains(&expiry));
+        }
+        assert!(token_expiry_seconds(&serde_json::json!({"expires_in": 0}), token).is_err());
+        assert!(token_expiry_seconds(&serde_json::json!({}), "h.eyJleHAiOjEwMDB9.s").is_err());
+    }
 }

@@ -77,6 +77,8 @@ pub enum SignInState {
     Failed,
     Recovering,
     PendingVerification,
+    /// Automatic checks stopped. The saved identity is retained for an explicit retry.
+    RecoveryFailed,
     IdentityExpired,
     /// Configured desktop account storage is inaccessible. Explain it without offering actions.
     StorageUnavailable,
@@ -497,10 +499,9 @@ impl Default for AccountView {
 
 /// Adopt a view produced by the host. A sign-in that completes here is the one event the window
 /// announces, and the panel keeps its confirmation until it closes or a new attempt starts. A
-/// restored or re-verified saved sign-in (`Recovering`/`PendingVerification`) is not a new
-/// sign-in and shows no confirmation.
+/// restored or re-verified saved sign-in, including a retry, shows no confirmation.
 fn adopt_view(current: &mut AccountView, event: &mut bool, confirmation: &mut Confirmation, next: AccountView) {
-    if next.signed_in && !current.signed_in && !current.sign_in_state.recovering() {
+    if next.signed_in && !current.signed_in && !current.sign_in_state.recovering() && current.sign_in_state != SignInState::RecoveryFailed {
         *event = true;
         *confirmation = Confirmation::Pending;
     }
