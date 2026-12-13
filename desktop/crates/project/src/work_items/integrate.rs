@@ -1288,7 +1288,6 @@ mod tests {
         );
         git.text(&["config", "--local", "--unset", "filter.scratch.clean"]).unwrap();
         require_safe_scratch_config(&root).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     pub(super) fn plant_admin_symlink(admin: &Path) -> Result<(), IntegrationError> {
@@ -1307,8 +1306,9 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn conflicting_repo(label: &str) -> (PathBuf, Git) {
-        let root = crate::work_items::test_support::scratch_repo().keep();
+    fn conflicting_repo(label: &str) -> (PathBuf, Git, crate::work_items::test_support::Temp) {
+        let owner = crate::work_items::test_support::scratch_repo();
+        let root = owner.to_path_buf();
         let git = Git::open(&root).unwrap();
         std::fs::write(root.join("first.txt"), b"base\n").unwrap();
         git.text(&["add", "--", "first.txt"]).unwrap();
@@ -1320,14 +1320,14 @@ mod tests {
         std::fs::write(root.join("first.txt"), b"current\n").unwrap();
         git.text(&["commit", "-qam", "current"]).unwrap();
         let _ = label;
-        (root, git)
+        (root, git, owner)
     }
 
     #[cfg(unix)]
     #[test]
     fn integration_start_refuses_a_symlink_at_the_owner_marker() {
-        let (root, _git) = conflicting_repo("integration-owner-symlink");
-        let outside = crate::work_items::test_support::Temp::new("integration-owner-outside").keep();
+        let (root, _git, _owner) = conflicting_repo("integration-owner-symlink");
+        let outside = crate::work_items::test_support::Temp::new("integration-owner-outside");
         std::fs::create_dir_all(&outside).unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "work_items::integrate::tests::integration_start_symlink_child"])
@@ -1343,8 +1343,6 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
-        std::fs::remove_dir_all(&outside).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
@@ -1363,7 +1361,7 @@ mod tests {
         let root = crate::work_items::test_support::scratch_repo();
         let git = Git::open(&root).unwrap();
         let admin = git.private("worktrees/admin-fixture").unwrap();
-        let outside = crate::work_items::test_support::Temp::new("admin-outside").keep();
+        let outside = crate::work_items::test_support::Temp::new("admin-outside");
         std::fs::create_dir_all(&outside).unwrap();
         for (name, replace) in [
             ("intcad-integration-owner", false),
@@ -1383,8 +1381,6 @@ mod tests {
             );
             std::fs::remove_file(&target).unwrap();
         }
-        std::fs::remove_dir_all(&outside).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1410,7 +1406,6 @@ mod tests {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         write_owned_file(&git, &admin, "state", b"two", true).unwrap();
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(windows)]
