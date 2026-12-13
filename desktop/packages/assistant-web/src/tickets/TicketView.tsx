@@ -12,13 +12,14 @@ import { Feed, Files, Person, Prop, Reason } from './parts';
 import { fill, lines, MAX_COMMENT, MAX_TEXT, MAX_TITLE, moment, names, refusalText, stateWord, subCount, subsOf, walkOrder, whyNotAssistant, whyNotDone } from './shared';
 import type { Full, Words } from './shared';
 import { save, useAccept, useDelete, usePurge, useVoid } from './steps';
+import { LegacyErrorNotice } from './ErrorNotice';
+import { ReadOnlyNotice } from './ReadOnlyNotice';
 import { Badge } from '@/ds/components/Badge';
 import { Breadcrumb, Crumb } from '@/ds/components/Breadcrumb';
 import { Button } from '@/ds/components/Button';
 import { Dialog, DialogContent, DialogTitle } from '@/ds/components/Dialog';
 import { DropdownMenu } from '@/ds/components/DropdownMenu';
 import { Input } from '@/ds/components/Input';
-import { Notice } from '@/ds/components/Notice';
 import { Textarea } from '@/ds/components/Textarea';
 import { toast } from '@/ds/components/Toaster';
 
@@ -42,7 +43,7 @@ function reminder({ ticket, words, state }: View) {
 }
 
 /** Save one field; the others are not sent and stay as they are. */
-function saveField(id: string, change: { title: string } | { text: string } | { requirements: string[] }, then: (ok: boolean) => void) {
+function saveField(id: string, change: { title: string } | { text: string } | { requirements: string[] }, then: (ok?: boolean) => void) {
   if ('title' in change && !change.title.trim()) return then(false);
   save(id, latest => ({ type: 'ticket_edit', id: latest.id, revision: latest.revision, ...change }), then);
 }
@@ -52,10 +53,11 @@ function saveField(id: string, change: { title: string } | { text: string } | { 
  * it was. What was typed stays shown until the host has taken it, and a refused save reopens the
  * editor with it, so nothing typed is lost.
  */
-function InPlace({ value, label, multiline, empty, onSave, children }: { value: string; label: string; multiline?: boolean; empty?: string; onSave: (typed: string, then: (ok: boolean) => void) => void; children: ReactNode }) {
+function InPlace({ value, label, multiline, empty, readOnly, onSave, children }: { value: string; label: string; multiline?: boolean; empty?: string; readOnly?: boolean; onSave: (typed: string, then: (ok?: boolean) => void) => void; children: ReactNode }) {
   const [typing, setTyping] = useState<string | null>(null);
   const [sent, setSent] = useState<string | null>(null);
   const begin = () => setTyping(sent ?? value);
+  if (readOnly) return <>{children}</>;
   if (typing === null) {
     return (
       <div role="button" tabIndex={0} aria-label={label} onClick={begin} onKeyDown={event => event.key === 'Enter' && begin()} className="-mx-2 cursor-text rounded-md px-2 py-0.5 hover:bg-fill-subtle focus-visible:bg-fill-subtle focus-visible:outline-none">
@@ -70,7 +72,7 @@ function InPlace({ value, label, multiline, empty, onSave, children }: { value: 
     setSent(typed);
     onSave(typed, ok => {
       setSent(null);
-      if (!ok) setTyping(typed);
+      if (ok === false) setTyping(typed);
     });
   };
   const keys = (event: KeyboardEvent) => {
@@ -93,11 +95,11 @@ function StatePicker(view: View) {
   const notDone = ticket.state === 'done' ? null : whyNotDone(ticket, words);
   const note = reminder(view);
   const move = (to: TicketStateName, reason?: string) => ask({ type: 'ticket_set_state', id: ticket.id, revision: ticket.revision, to, ...(reason ? { reason } : {}) });
-  if (ticket.state === 'void') {
+  if (ticket.state === 'void' || view.state.ticketPanelReadOnly) {
     return (
       <span className="inline-flex items-center gap-1.5">
-        <StateMark state="void" />
-        {stateWord(words, 'void')}
+        <StateMark state={ticket.state} />
+        {stateWord(words, ticket.state)}
       </span>
     );
   }
@@ -207,9 +209,9 @@ function Properties(view: View) {
           </Chip>
         ))}
         {!ticket.parts.length && <span className="text-muted-foreground">{words.noPart}</span>}
-        <Button variant="ghost" size="icon-sm" aria-label={words.assign} tooltip={picked ? words.assign : words.selectFirst} disabled={!picked} onClick={assign}>
+        {!state.ticketPanelReadOnly && <Button variant="ghost" size="icon-sm" aria-label={words.assign} tooltip={picked ? words.assign : words.selectFirst} disabled={!picked} onClick={assign}>
           <Plus />
-        </Button>
+        </Button>}
         {ticket.design && <span className="w-full text-xs text-muted-foreground">{fill(words.inDesign, { file: ticket.design.split('/').pop() ?? ticket.design })}</span>}
       </Prop>
       <Prop label={words.waitsFor}>
@@ -222,7 +224,7 @@ function Properties(view: View) {
             </Chip>
           );
         })}
-        <DropdownMenu>
+        {!state.ticketPanelReadOnly && <DropdownMenu>
           <DropdownMenu.Trigger variant="ghost" size="icon-sm" aria-label={words.setWaits} tooltip={words.setWaits}>
             <Plus />
           </DropdownMenu.Trigger>
@@ -235,7 +237,7 @@ function Properties(view: View) {
               </DropdownMenu.CheckboxItem>
             ))}
           </DropdownMenu.Content>
-        </DropdownMenu>
+        </DropdownMenu>}
       </Prop>
       {/* Once done it names who did it; until then who works it. */}
       <Prop label={done ? words.doneBy : words.worker}>
@@ -250,6 +252,7 @@ function Buttons(view: View) {
   const { ticket, tickets, words, state } = view;
   const accept = useAccept(ticket, tickets, words);
   const decline = useDelete(ticket, tickets, words, 'ticket_decline');
+  if (state.ticketPanelReadOnly) return null;
   let row: ReactNode = null;
   let why: string | null = null;
   if (ticket.state === 'draft') {
@@ -309,7 +312,7 @@ function CommentBox({ ticket, state, words }: View) {
   const files = (state.commenting ?? []).filter(file => !dropped.includes(file.path));
   const empty = !text.trim() && !files.length;
   const send = () => {
-    if (empty || sending) return;
+    if (state.ticketPanelReadOnly || empty || sending) return;
     setSending(true);
     ask({ type: 'ticket_comment', id: ticket.id, text: text.trim(), attachments: files.map(file => file.path) }, ok => {
       setSending(false);
@@ -319,6 +322,7 @@ function CommentBox({ ticket, state, words }: View) {
       }
     });
   };
+  if (state.ticketPanelReadOnly && empty) return null;
   return (
     <div className="mt-3 flex flex-col gap-2 rounded-lg border border-border bg-card p-3" data-ticket={ticket.id}>
       {files.length > 0 && (
@@ -337,6 +341,7 @@ function CommentBox({ ticket, state, words }: View) {
       )}
       <textarea
         value={text}
+        readOnly={state.ticketPanelReadOnly}
         onChange={event => setText(event.target.value)}
         onKeyDown={event => event.key === 'Enter' && (event.metaKey || event.ctrlKey) && send()}
         aria-label={words.comment}
@@ -346,7 +351,7 @@ function CommentBox({ ticket, state, words }: View) {
         className="w-full resize-none bg-transparent text-sm outline-none placeholder:text-muted-foreground"
       />
       <div className="flex items-center justify-between">
-        <DropdownMenu>
+        {!state.ticketPanelReadOnly && <DropdownMenu>
           <DropdownMenu.Trigger variant="ghost" size="icon-sm" aria-label={words.attach} tooltip={words.attach} className="-ml-1.5">
             <Plus />
           </DropdownMenu.Trigger>
@@ -360,8 +365,8 @@ function CommentBox({ ticket, state, words }: View) {
               {words.attachViewNow}
             </DropdownMenu.Item>
           </DropdownMenu.Content>
-        </DropdownMenu>
-        <Button size="sm" onClick={send} disabled={sending || empty}>
+        </DropdownMenu>}
+        <Button size="sm" onClick={send} disabled={state.ticketPanelReadOnly || sending || empty}>
           {words.comment}
         </Button>
       </div>
@@ -386,11 +391,9 @@ function Content({ view, narrow, onAddSub }: { view: View; narrow: boolean; onAd
   return (
     <>
       {state.error && (
-        <Notice variant="destructive" className="mb-4">
-          <Notice.Message>{refusalText(state)}</Notice.Message>
-        </Notice>
+        <div className="mb-4"><LegacyErrorNotice text={refusalText(state)} words={words} context={state.workItemsContext ?? undefined} /></div>
       )}
-      <InPlace value={ticket.title} label={words.fieldTitle} onSave={(title, then) => saveField(ticket.id, { title }, then)}>
+      <InPlace readOnly={state.ticketPanelReadOnly} value={ticket.title} label={words.fieldTitle} onSave={(title, then) => saveField(ticket.id, { title }, then)}>
         <h1 className="text-xl leading-tight font-semibold break-words whitespace-pre-wrap sm:text-2xl">{ticket.title}</h1>
       </InPlace>
       <Buttons {...view} />
@@ -400,13 +403,14 @@ function Content({ view, narrow, onAddSub }: { view: View; narrow: boolean; onAd
         </div>
       )}
       <div className="mt-6">
-        <InPlace value={ticket.text} multiline label={words.fieldText} empty={words.addText} onSave={(text, then) => saveField(ticket.id, { text }, then)}>
+        <InPlace readOnly={state.ticketPanelReadOnly} value={ticket.text} multiline label={words.fieldText} empty={words.addText} onSave={(text, then) => saveField(ticket.id, { text }, then)}>
           <p className="text-sm leading-relaxed break-words whitespace-pre-wrap">{ticket.text}</p>
         </InPlace>
       </div>
       <section className="mt-8" aria-label={words.requirements}>
         <Heading label={words.requirements} count={ticket.requirements.length} />
         <InPlace
+          readOnly={state.ticketPanelReadOnly}
           value={ticket.requirements.join('\n')}
           multiline
           label={words.requirements}
@@ -430,9 +434,9 @@ function Content({ view, narrow, onAddSub }: { view: View; narrow: boolean; onAd
       <section className="mt-8" aria-label={words.files}>
         <Heading label={words.files} count={ticket.attachments.length} />
         <Files files={ticket.attachments} words={words}>
-          <Button size="sm" variant="ghost" icon={<Paperclip />} onClick={() => ask({ type: 'ticket_attach', id: ticket.id })}>
+          {!state.ticketPanelReadOnly && <Button size="sm" variant="ghost" icon={<Paperclip />} onClick={() => ask({ type: 'ticket_attach', id: ticket.id })}>
             {words.linkFile}
-          </Button>
+          </Button>}
         </Files>
       </section>
       {!ticket.parent && (
@@ -450,9 +454,9 @@ function Content({ view, narrow, onAddSub }: { view: View; narrow: boolean; onAd
               ))}
             </div>
           )}
-          <Button size="sm" variant="ghost" icon={<Plus />} className="mt-1 -ml-2" onClick={onAddSub}>
+          {!state.ticketPanelReadOnly && <Button size="sm" variant="ghost" icon={<Plus />} className="mt-1 -ml-2" onClick={onAddSub}>
             {words.addSub}
-          </Button>
+          </Button>}
         </section>
       )}
       <section className="mt-10" aria-label={words.activity}>
@@ -513,7 +517,7 @@ function Top({ view, large }: { view: View; large: boolean }) {
             <Maximize2 />
           </Button>
         )}
-        <DropdownMenu>
+        {!state.ticketPanelReadOnly && <DropdownMenu>
           <DropdownMenu.Trigger variant="ghost" size="icon-sm" aria-label={words.more} tooltip={words.more}>
             <Ellipsis />
           </DropdownMenu.Trigger>
@@ -533,11 +537,9 @@ function Top({ view, large }: { view: View; large: boolean }) {
               {words.deleteForever}
             </DropdownMenu.Item>
           </DropdownMenu.Content>
-        </DropdownMenu>
+        </DropdownMenu>}
       </div>
-      {voiding.dialog}
-      {removing.dialog}
-      {purging.dialog}
+      {!state.ticketPanelReadOnly && <>{voiding.dialog}{removing.dialog}{purging.dialog}</>}
     </header>
   );
 }
@@ -552,6 +554,7 @@ export function TicketView({ state, ticket, tickets, large, onAddSub }: { state:
         <DialogContent size="xl" showCloseButton={false} initialFocus={body} className="h-[calc(100dvh-4rem)] max-w-5xl overflow-hidden p-0">
           <DialogTitle className="sr-only">{ticket.title}</DialogTitle>
           <Top view={view} large />
+          <ReadOnlyNotice state={state} />
           <div className="flex min-h-0 flex-1">
             <div ref={body} tabIndex={-1} className="min-h-0 min-w-0 flex-1 overflow-y-auto outline-none">
               <article className="mx-auto max-w-3xl px-10 py-8">

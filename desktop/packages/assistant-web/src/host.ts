@@ -465,6 +465,7 @@ export interface TicketEvent {
 /** The names of the tickets view's words: the list `page_strings` sends in crates/ui-egui/src/tickets.rs. */
 // prettier-ignore
 export type TicketStringKey =
+  | 'ticketsSignInToChange' | 'ticketsSignInAction' | 'ticketsProjectChanged' | 'workItemsRecoverySignInWait'
   | 'title' | 'newTicket' | 'empty' | 'noProject' | 'previous' | 'next' | 'more'
   | 'stateDraft' | 'stateConfirmed' | 'stateInProgress' | 'stateWaiting' | 'stateDone' | 'stateBlocked'
   | 'properties' | 'part' | 'noPart'
@@ -493,15 +494,17 @@ export type TicketStringKey =
   | 'workItemsFieldTitle' | 'workItemsActivity' | 'workItemsComment' | 'workItemsCancel'
   | 'workItemsSetupAction' | 'workItemsSetupHint'
   | 'workItemsRecordRecording' | 'workItemsRecordRecorded' | 'workItemsRecordNoChange' | 'workItemsRecordSuperseded'
+  | 'workItemsRecordSupersededSaveAgain'
   | 'workItemsRecordNotRecorded' | 'workItemsRecordRetry' | 'workItemsRecordIdentity'
   | 'workItemsRecordUnrecordedTitle' | 'workItemsRecordUnrecordedHint' | 'workItemsRecordNow'
-  | 'workItemsRecordInspect' | 'workItemsRecordInspectClose' | 'workItemsRecordBase' | 'workItemsRecordCurrent'
-  | 'workItemsRecordManual' | 'workItemsRecordRecoveryError' | 'workItemsRecordSignIn'
-  | 'workItemsRecoveryCompleted' | 'workItemsRecoveryUndone'
+  | 'workItemsRecordInspect' | 'workItemsRecordInspectClose' | 'workItemsRecordBase' | 'workItemsRecordCurrent' | 'workItemsRecordCheckSettled'
+  | 'workItemsRecordManual' | 'workItemsRecordRecoveryError' | 'workItemsRecordSignIn' | 'workItemsRecordSignInSummary' | 'workItemsRecordSignInNext'
+  | 'workItemsSignInUnavailable'
+  | 'workItemsRecoveryCompleted' | 'workItemsRecoveryUndone' | 'workItemsRecoveryRunning'
   | 'workItemsRecoveryWaiting' | 'workItemsRecoveryForce' | 'workItemsRecoveryForceWarning'
-  | 'workItemsRecoveryRestore' | 'workItemsRecoveryKeep'
+  | 'workItemsRecoveryRestore' | 'workItemsRecoveryKeep' | 'workItemsRecoveryKept' | 'workItemsPublishOpenTask'
   | 'workItemsRecoveryReplace' | 'workItemsRecoveryDiffer' | 'workItemsRecoveryManualOnly'
-  | 'workItemsLockNotice' | 'workItemsLockRecover'
+  | 'workItemsLockNotice' | 'workItemsLockRecover' | 'workItemsTechnicalDetails' | 'workItemsTechnicalCopy' | 'workItemsErrorIncomplete' | 'workItemsErrorIncompleteNext' | 'workItemsErrorLegacyWrite' | 'workItemsErrorLegacyWriteNext' | 'workItemsRetryRead'
   | 'workItemsNew' | 'workItemsEdit' | 'workItemsCreate' | 'workItemsSave' | 'workItemsDescription'
   | 'workItemsKind' | 'workItemsKindGoal' | 'workItemsKindTicket' | 'workItemsKindRequirement' | 'workItemsKindDecision'
   | 'workItemsBase' | 'workItemsEditTarget' | 'workItemsUpdatedPin' | 'workItemsUseUpdated'
@@ -545,9 +548,9 @@ type WorkItemsSnapshotString = `workItemsSnapshot${'Open' | 'Heading' | 'Close' 
   | 'JsonBlobSize' | 'JsonParserLimit' | 'JsonUnreadable'}`;
 
 type WorkItemsCopyString = `workItemsCopy${'Region' | 'EditingContribution' | 'EditingUnnamed' | 'EditingResult'
-  | 'EditingBranch' | 'Detached'}`;
+  | 'EditingBranch' | 'Detached' | 'Reading'}`;
 
-type WorkItemsContributionString = `workItemsContribution${'Unnamed' | 'By' | 'InWindow'}`;
+type WorkItemsContributionString = `workItemsContribution${'Unnamed' | 'By' | 'InWindow' | 'Reading'}`;
 
 type WorkItemsContributionFormString = `workItemsContribution${'Start' | 'Heading' | 'Label' | 'LabelHint'
   | 'Folder' | 'FolderHint' | 'Create' | 'Check' | 'Cancel' | 'Planning' | 'Starting' | 'Started' | 'Open' | 'Stale' | 'Refused'}`;
@@ -574,34 +577,80 @@ type WorkItemsGoalString = `workItemsGoal${'Review' | 'Heading' | 'Close' | 'Con
 
 export type WorkItemsThirdEditor = 'running' | 'ready' | 'failed';
 
+/** One Work Items page error: the typed situation, the plain summary and next step, and the
+ * original technical text behind the disclosure. */
+export interface WorkItemsError {
+  situation: 'busy' | 'foreign_changes' | 'git_missing' | 'git_too_old' | 'git_version_unknown' | 'not_recorded' | 'unrecorded_changes'
+    | 'other_project_changes' | 'unfinished_project' | 'delivery_undone' | 'changed' | 'checkout_read'
+    | 'project_unusable' | 'identity' | 'slow' | 'interrupted' | 'incomplete' | 'refused' | 'unknown';
+  action: 'recover' | 'retry' | 'retry_read' | 'refresh' | 'record_now' | 'sign_in' | 'identity' | 'none';
+  summary: string;
+  next: string;
+  details: string;
+  refusal?: string;
+}
+
 /** The Work Items page's record status: the latest save adoption attempt for the open checkout. */
 export type WorkItemsRecord =
   | { status: 'recording'; path?: string | null }
-  | { status: 'recorded'; path?: string | null; commit: string; shortCommit: string; warning?: string | null }
-  | { status: 'noChange' | 'superseded'; path?: string | null }
-  | { status: 'notRecorded'; path?: string | null; reason: string; retryable: boolean; identity: boolean };
+  | { status: 'recorded'; path?: string | null; commit: string; shortCommit: string; warning?: WorkItemsError | null }
+  | { status: 'recordedIncomplete'; path?: string | null; warning: WorkItemsError }
+  | { status: 'unverified'; path?: string | null; reason: WorkItemsError }
+  | { status: 'noChange' | 'superseded' | 'checkSettled'; path?: string | null }
+  | { status: 'notRecorded'; path?: string | null; reason: WorkItemsError; retryable: boolean; identity: boolean };
+
+/** The terminal result of one Work Items write, kept by the host across the design reload that
+ * destroys the view state. `recorded` is success; the other outcomes keep their retry hold. */
+export interface WorkItemsWriteNotice {
+  root: string;
+  title?: string;
+  moreUnverified?: string;
+  headline: string;
+  summary: string;
+  primaryAction: 'history' | 'recover' | null;
+  operation: 'delivered' | 'delivery_undone' | 'file_restored';
+  outcome: 'recorded' | 'uncertain' | 'needs_recovery';
+  item: string;
+  itemName?: string | null;
+  paths: string[];
+  file?: string | null;
+  actor?: string | null;
+  at: number;
+  commit: string;
+  receiptPath: string;
+  target: string;
+  error?: WorkItemsError | null;
+}
 
 /** The saved-changes banner: tracked modifications `record_current` may adopt, plus recovery notes. */
 export interface WorkItemsUnrecorded {
   paths: string[];
+  canRecord?: boolean;
+  waitingForWriter?: boolean;
   manual: string[];
   inspect?: { path: string; base: string | null; current: string | null }[] | null;
-  error?: string | null;
+  error?: WorkItemsError | null;
   /** A live or interrupted writer lock; staleness is decided natively, never by the page. */
-  lock?: { pid: number | null; error: string | null } | null;
+  lock?: { pid: number | null; error: WorkItemsError | null } | null;
   /** Checked-out publications an interrupted recovery finished and/or restored. */
   recovered?: { completed: boolean; undone: boolean } | null;
   /** A recovery scan waiting for this checkout's save, record job or file load. */
   recoveryWait?: { waiting: boolean; canForce: boolean } | null;
-  /** Adoption archives a person can restore or keep. */
-  recoveryArchives?: { action: string; files: { path: string; sha256: string }[];
+  /** The native Recover action is running on a worker. */
+  recoveryRunning?: boolean;
+  /** Adoption archives a person can restore or keep, and unfinished deliveries to discard. */
+  recoveryArchives?: { action: string; kind?: 'adoption' | 'publication'; files: { path: string; sha256: string }[];
+    decisions: ('keep' | 'restore' | 'discard')[];
     manualOnly: boolean; manual?: { path: string; reason: string }[] }[] | null;
+  keptArchive?: string | null;
   /** A differing current file waiting for explicit replacement confirmation. */
   restoreConfirm?: { action: string; path: string; currentSize: number | null; currentSha256: string | null;
     savedSize: number; savedSha256: string }[] | null;
+  /** An unfinished delivery waiting for explicit discard confirmation. */
+  discardConfirm?: { action: string; paths: string[] } | null;
 }
 
-interface WorkItemLocation { reference: string; tip: string; error: string | null }
+interface WorkItemLocation { reference: string; tip: string; error: WorkItemsError | null }
 
 export interface WorkItemDefinitionPin { reference: string; tip: string }
 export interface WorkItemsGoalCheck {
@@ -616,7 +665,7 @@ export interface WorkItemsGoalReview extends WorkItemDefinitionPin {
   check: WorkItemsGoalCheck | null; maxMm3: number | null; canConfirm: boolean; reasons: string[];
 }
 export interface WorkItemsGoalReceipt { reference: string; commit: string; checkPath: string; closurePath: string }
-export interface WorkItemsGoalUncertain { receipt: WorkItemsGoalReceipt; error: string }
+export interface WorkItemsGoalUncertain { receipt: WorkItemsGoalReceipt; error: WorkItemsError }
 export interface WorkItemsGoalClosure extends Omit<WorkItemsGoalReceipt, 'reference'> {
   candidate: string; tree: string; actor: string; actorProvenance: 'reported_unverified';
   check: WorkItemsGoalCheck; maxMm3: number; present: boolean; applicable: boolean;
@@ -624,12 +673,12 @@ export interface WorkItemsGoalClosure extends Omit<WorkItemsGoalReceipt, 'refere
 type WorkItemsGoalRequest = { request: string; context: string; item: string; tip: string };
 export type WorkItemsGoalReply = WorkItemsGoalRequest & { operation: 'review' | 'confirm' | 'history' } & (
   | { status: 'pending' | 'stale' }
-  | { status: 'failed'; error: string }
+  | { status: 'failed'; error: WorkItemsError }
   | { status: 'ready'; review: WorkItemsGoalReview; stale?: boolean }
   | { status: 'history'; closures: WorkItemsGoalClosure[] }
   | { status: 'publication'; publication: { status: 'recorded'; receipt: WorkItemsGoalReceipt }
       | ({ status: 'uncertain' } & WorkItemsGoalUncertain)
-      | { status: 'refused'; error: string; identity: boolean } | { status: 'stale' } }
+      | { status: 'refused'; error: WorkItemsError; identity: boolean } | { status: 'stale' } }
 );
 type WorkItemsGoalAction = WorkItemsGoalRequest & { page: string } & (
   | { type: 'ticket_work_items_goal_review' | 'ticket_work_items_goal_history' | 'ticket_work_items_goal_close' }
@@ -646,16 +695,17 @@ export type WorkItemsDeliveryPreview = WorkItemsDeliveryChange & {
   checkoutRef: string | null; checkoutTip: string;
   paths: { path: string; before: WorkItemsDeliveryFile | null; after: WorkItemsDeliveryFile | null }[];
 };
-export type WorkItemsDeliveryHold = { target: string; commit: string; error: string };
+export type WorkItemsDeliveryHold = { target: string; commit: string; error: WorkItemsError };
 export type WorkItemsDeliveryResult =
   | { status: 'recorded'; target: string; commit: string }
   | { status: 'no_change' | 'stale' | 'limited' }
   | { status: 'conflict'; paths: string[] }
-  | { status: 'refused'; error: string; identity: boolean }
-  | ({ status: 'uncertain' } & WorkItemsDeliveryHold);
+  | { status: 'refused'; error: WorkItemsError; identity: boolean }
+  | ({ status: 'uncertain' } & WorkItemsDeliveryHold)
+  | ({ status: 'recorded_needs_recovery'; error: WorkItemsError } & WorkItemsDeliveryHold);
 export type WorkItemsDeliveryChangeReply = WorkItemsGoalRequest & { operation: 'delivery_preview' | 'delivery_confirm' } & (
   | { status: 'pending' }
-  | { status: 'failed'; error: string }
+  | { status: 'failed'; error: WorkItemsError }
   | { status: 'delivery_ready'; review: WorkItemsDeliveryPreview }
   | { status: 'delivery_result'; result: WorkItemsDeliveryResult }
 );
@@ -672,7 +722,7 @@ export type DeliveredResultRequest = {
 } & ({ operation: 'undo' } | { operation: 'restore'; version: 'delivery' | 'target_parent'; path: string });
 export type DeliveredModel = { path: string; mode: string; object: string };
 type DeliveredSnapshotError = { status: 'stale' | 'busy' } |
-  { status: 'limited' | 'incomplete' | 'unsupported' | 'refused'; error: string };
+  { status: 'limited' | 'incomplete' | 'unsupported' | 'refused'; error: WorkItemsError };
 export type DeliveredSnapshotRefusal = { page: string; request: string; kind?: 'snapshot' | 'result'; snapshot: string | null } &
   (DeliveredSnapshotError | { status: 'request_limit' });
 type DeliveredModelPin = { id: string; model: DeliveredModel } & (
@@ -680,7 +730,7 @@ type DeliveredModelPin = { id: string; model: DeliveredModel } & (
 type DeliveredModelReply = { request: string; pin: DeliveredModelPin } & (
   | { status: 'pending' }
   | { status: 'ready'; png: string }
-  | { status: 'render_failed'; error: string }
+  | { status: 'render_failed'; error: WorkItemsError }
   | DeliveredSnapshotError
 );
 interface DeliveredSnapshotView {
@@ -764,17 +814,17 @@ interface WorkItemDefinitionText { title: string; description: string }
 interface WorkItemPublication { item: string; reference: string; commit: string }
 export type WorkItemDefinitionReceipt = { request: string; operation: 'create' | 'edit' } & (
   | ({ status: 'recorded' } & WorkItemPublication)
-  | ({ status: 'uncertain'; error: string } & WorkItemPublication)
+  | ({ status: 'uncertain'; error: WorkItemsError } & WorkItemPublication)
   | { status: 'stale' }
-  | { status: 'refused'; error: string; identity: boolean }
+  | { status: 'refused'; error: WorkItemsError; identity: boolean }
 );
 
 /** One goal's typed volume requirement write: the same receipt protocol as a definition. */
 export type WorkItemRequirementReceipt = { request: string } & (
   | { status: 'recorded'; item: string; requirement: string; reference: string; commit: string }
-  | { status: 'uncertain'; item: string; requirement: string; reference: string; commit: string; error: string }
+  | { status: 'uncertain'; item: string; requirement: string; reference: string; commit: string; error: WorkItemsError }
   | { status: 'stale' }
-  | { status: 'refused'; error: string; identity: boolean }
+  | { status: 'refused'; error: WorkItemsError; identity: boolean }
 );
 
 /** A contribution row: the person label and latest author travel with the branch. */
@@ -814,7 +864,7 @@ export type WorkItemsContributionPlanReply = { request: string; item: string } &
   | { status: 'pending' }
   | { status: 'ready'; plan: WorkItemsContributionPlan }
   | { status: 'stale' }
-  | { status: 'refused'; error: string; identity: boolean }
+  | { status: 'refused'; error: WorkItemsError; identity: boolean }
 );
 
 /** The branch, start commit and normal project checkout a start created. */
@@ -829,10 +879,11 @@ export type WorkItemsContributionReply = { request: string; item: string } & (
   | { status: 'pending' }
   | { status: 'started' } & WorkItemsContributionStarted
   | { status: 'stale' }
-  | { status: 'refused'; error: string; identity: boolean }
+  | { status: 'refused'; error: WorkItemsError; identity: boolean }
 );
 
 export interface WorkItemsSnapshot {
+  readVersion?: number;
   context: string;
   /** The project is a Git repository without a commit yet: its baseline is missing. */
   baselineMissing?: boolean;
@@ -841,32 +892,42 @@ export interface WorkItemsSnapshot {
     id: string;
     editTarget?: WorkItemDefinitionPin | null;
     requirementModels?: string[];
-    requirementError?: string | null;
+    requirementError?: WorkItemsError | null;
     volumeRequirement?: { id: string; title: string; path: string; maxMm3: number } | null;
     definition: { id: string; key?: string; title: string; description?: string; kind: string; links?: { rel: string; id: string }[] } | null;
     events: { type: string; actor: string; text?: string; provenance?: string }[];
     locations: WorkItemLocation[];
     contributions?: WorkItemsContribution[];
+    /** The contribution scan is still on a worker; known rows may stay but are not current. */
+    contributionsPending?: boolean;
+    /** Why the scan failed or reached its read budget; the page shows a read-only retry notice. */
+    contributionsError?: WorkItemsError | null;
     deliveryTargets?: { reference: string; tip: string; open?: boolean }[];
     historyTargets?: WorkItemsHistoryTargets;
-    error: string | null;
+    /** A failed optional probe; the definition, pin and locations stay usable. */
+    probeError?: WorkItemsError | null;
+    error: WorkItemsError | null;
   } | null;
-  error: string | null;
+  error: WorkItemsError | null;
   createBase?: WorkItemDefinitionPin | null;
-  definitionAdmissionError?: string | null;
+  definitionAdmissionError?: WorkItemsError | null;
   definitionReceipt?: WorkItemDefinitionReceipt | null;
   requirementReceipt?: WorkItemRequirementReceipt | null;
   comparison?: WorkItemsComparison | null;
-  comparisonError?: string | null;
+  comparisonError?: WorkItemsError | null;
   /** The same refusal is a missing Git author identity; the page offers the one identity form. */
   comparisonIdentity?: boolean;
   history?: WorkItemsHistory | null;
   checkout?: WorkItemsCheckout | null;
+  /** The open copy's header read is still on a worker. */
+  checkoutPending?: boolean;
+  /** Why the header read failed or reached its read budget. */
+  checkoutError?: WorkItemsError | null;
   comment?: ({ request: string; item?: string } & (
     | { status: 'recorded'; commit: string; needs_recovery: boolean }
     | { status: 'stale' }
-    | { status: 'refused'; error: string; identity: boolean }
-    | { status: 'uncertain'; error: string }
+    | { status: 'refused'; error: WorkItemsError; identity: boolean }
+    | { status: 'uncertain'; error: WorkItemsError }
   )) | null;
 }
 
@@ -883,7 +944,7 @@ export interface WorkItemsComparison {
   choicesLocked: boolean;
   preview?: { path: string; stage: number; revision: string; object: string; png: string } | null;
   previewPending?: boolean;
-  previewError?: string | null;
+  previewError?: WorkItemsError | null;
   candidate: { commit: string; tree: string; files?: WorkItemsReviewFile[] | null; models?: WorkItemsReviewFile[] | null } | null;
   published?: boolean;
   formalDelivery?: boolean;
@@ -907,6 +968,7 @@ type WorkItemsPanelAction = (
   | { type: 'ticket_work_items_history_close'; context: string }
   | { type: 'ticket_work_items_open'; context: string; id: string }
   | { type: 'ticket_work_items_refresh' | 'ticket_work_items_close'; context: string }
+  | { type: 'ticket_work_items_read_retry'; context: string; comparison: string }
   | { type: 'ticket_work_items_create'; context: string; request: string; draft: WorkItemDefinitionText & { base: WorkItemDefinitionPin; kind: WorkItemDefinitionKind } }
   | { type: 'ticket_work_items_edit'; context: string; request: string; draft: WorkItemDefinitionText & { item: string; target: WorkItemDefinitionPin } }
   | { type: 'ticket_work_items_comment'; context: string; id: string; tip: string; request: string; text: string }
@@ -923,6 +985,8 @@ type WorkItemsPanelAction = (
   /** Record routes accept only the signed-in native host (the `workItemsCanComment` rule); they are IPC names, never Engine commands. */
   | { type: 'ticket_work_items_record_retry' | 'ticket_work_items_record_now' | 'ticket_work_items_record_inspect'
       | 'ticket_work_items_lock_recover' | 'ticket_work_items_identity'; context: string }
+  /** Local dismissal of the open project's terminal write result; it is not a write or a recovery. */
+  | { type: 'ticket_work_items_notice_dismiss'; context: string; root: string; commit: string; at: number }
 ) & { ask?: number };
 
 export interface TicketsState {
@@ -935,14 +999,27 @@ export interface TicketsState {
   project: boolean;
   /** The project is known but has no repository at its root yet. */
   workItemsSetup?: boolean;
-  workItemsSetupError?: string | null;
+  workItemsSetupError?: WorkItemsError | null;
   workItems?: WorkItemsSnapshot;
   workItemsContext?: string;
   workItemsCanComment?: boolean;
+  workItemsOwned?: boolean;
+  workItemsOwnerReason?: string | null;
+  /** Live host account state, shared by both Tickets surfaces. */
+  ticketPanelReadOnly?: boolean;
+  ticketActivation?: string;
+  ticketWriteRefusals?: TicketWriteRefusal[];
+  /** This build shows the title-bar account entry, so a page Sign in action can lead there. */
+  workItemsAccountEntry?: boolean;
   /** The last saved-design record job, when it belongs to the open checkout. */
   workItemsRecord?: WorkItemsRecord | null;
   /** Saved tracked changes left in the checkout without a record. */
   workItemsUnrecorded?: WorkItemsUnrecorded | null;
+  /** The open project's last terminal write result, above the list/detail until dismissed or
+   * replaced. A project never shows another project's result. */
+  workItemsNotice?: WorkItemsWriteNotice | null;
+  workItemsAdditionalNotices?: WorkItemsWriteNotice[];
+  workItemsRecordedNotice?: WorkItemsWriteNotice | null;
   workItemsHistoryBusy?: boolean;
   workItemsGoalPage?: string | null;
   workItemsGoalBusy?: boolean;
@@ -952,7 +1029,7 @@ export interface TicketsState {
   workItemsContributionPage?: string | null;
   workItemsContributionPlan?: WorkItemsContributionPlanReply | null;
   workItemsContribution?: WorkItemsContributionReply | null;
-  workItemsContributionOpenError?: string | null;
+  workItemsContributionOpenError?: WorkItemsError | null;
   workItemsDeliveryChange?: WorkItemsDeliveryChangeReply | null;
   workItemsDeliveryHold?: WorkItemsDeliveryHold | null;
   workItemsSnapshot?: DeliveredViewReply | null;
@@ -981,6 +1058,7 @@ export interface TicketsState {
     | { kind: 'waits'; ids: string[] }
     | { kind: 'busy'; id: string }
     | { kind: 'offline' }
+    | { kind: 'sign_in_to_make_changes' }
     | null;
   /** The open ticket or goal is shown large over the window: the app has widened this view to the window. */
   expanded?: boolean;
@@ -996,6 +1074,21 @@ export interface TicketsState {
   assistant?: boolean;
   /** The view's latest requests as the host answered them: the host's count, the page's own number (`ask`) and whether the step was taken. Several: the page may send more than one between two states. */
   answered?: { n: number; ask: number | null; ok: boolean }[];
+}
+
+export interface TicketWriteRefusal {
+  type: 'ticket_work_items_comment' | 'ticket_work_items_create' | 'ticket_work_items_edit' | 'ticket_work_items_requirement_add';
+  context: string;
+  request: string;
+  code: 'sign_in_to_make_changes' | 'stale_session';
+}
+
+export function ticketWriteRefusal(refusals: TicketWriteRefusal[] | undefined, type: TicketWriteRefusal['type'],
+  context: string, request: string | null, words: TicketsState['strings']): WorkItemsError | null {
+  const refusal = refusals?.find(reply => reply.context === context && reply.type === type && reply.request === request);
+  if (!refusal) return null;
+  const summary = refusal.code === 'stale_session' ? words.ticketsProjectChanged : words.ticketsSignInToChange;
+  return { situation: 'refused', action: 'none', summary, next: '', details: '' };
 }
 
 /** What the host pushes: the Assistant's state, or the tickets view's. */
@@ -1053,7 +1146,8 @@ export function pictureUrl(key: string) {
 }
 
 export function post(action: Action | TicketAction | WorkItemsPanelAction) {
-  window.ipc?.postMessage(JSON.stringify(action));
+  const activation = action.type.startsWith('ticket_') ? latest?.ticketActivation : undefined;
+  window.ipc?.postMessage(JSON.stringify(activation === undefined ? action : { ...action, activation }));
 }
 
 export type TicketRequest = { ask: number; after: number };
@@ -1093,6 +1187,15 @@ export function ask(action: TicketAction | WorkItemsHistoryAsk | WorkItemsCompar
 
 /** The tickets view's state as the host last pushed it. */
 export const lastTickets = () => latest;
+
+/** Bind a deferred page callback before it can look up state or post in another activation. */
+export function withinTicketActivation<Args extends unknown[]>(run: (...args: Args) => void, stale?: () => void) {
+  const activation = latest?.ticketActivation;
+  return (...args: Args) => {
+    if (latest?.ticketActivation === activation) run(...args);
+    else stale?.();
+  };
+}
 
 /** Each state the host pushes: kept, and each request it answers that still waits is told how it went. */
 export function hear(state: TicketsState) {

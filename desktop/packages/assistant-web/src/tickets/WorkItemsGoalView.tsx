@@ -3,9 +3,10 @@ import { Button } from '@/ds/components/Button';
 import { post } from '../host';
 import { GitIdentity } from './GitIdentity';
 import type {
-  TicketsState, WorkItemDefinitionPin, WorkItemsGoalCheck, WorkItemsGoalClosure, WorkItemsGoalReceipt,
+  TicketsState, WorkItemDefinitionPin, WorkItemsError, WorkItemsGoalCheck, WorkItemsGoalClosure, WorkItemsGoalReceipt,
   WorkItemsGoalReview, WorkItemsGoalUncertain,
 } from '../host';
+import { ErrorNotice } from './ErrorNotice';
 
 type Words = TicketsState['strings'];
 type Sheet = {
@@ -80,12 +81,20 @@ export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, b
       page, context, item, request, tip: pin.tip });
   };
   const mayConfirm = !!(reply?.status === 'ready' && review?.canConfirm && review.check?.result === 'pass'
-    && signedIn && !uncertain && !stale && !busy);
+    && signedIn && !uncertain && !stale && !busy && !blocked);
   const confirm = () => {
     if (!mayConfirm || !review) return;
     const request = requestId();
     setSheet({ request, tip: review.tip, operation: 'confirm', review });
     post({ type: 'ticket_work_items_goal_confirm', page, context, item, request, tip: review.tip, tree: review.tree, review: review.id });
+  };
+  const retrySheet = () => {
+    if (!sheet || sheet.operation === 'confirm') return;
+    const request = requestId();
+    setSheet({ request, tip: sheet.tip, operation: sheet.operation });
+    setActive(true);
+    post({ type: sheet.operation === 'review' ? 'ticket_work_items_goal_review' : 'ticket_work_items_goal_history',
+      page, context, item, request, tip: sheet.tip });
   };
   const close = () => {
     if (!sheet) return;
@@ -102,7 +111,7 @@ export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, b
       <Button ref={historyButton} size="sm" variant="ghost" disabled={!pin || blocked || busy}
         onClick={() => start('history')}>{words.workItemsGoalHistory}</Button>
     </div>
-    {uncertain && <Uncertain value={uncertain} words={words} />}
+    {uncertain && <Uncertain value={uncertain} words={words} context={context} />}
   </div>;
 
   const title = history ? words.workItemsGoalHistoryHeading : words.workItemsGoalHeading;
@@ -116,12 +125,13 @@ export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, b
         <p>{history ? words.workItemsGoalHistoryStale : words.workItemsGoalStale}</p>
         {pin && pin.tip !== sheet.tip && <Facts entries={[[words.workItemsGoalCurrentTip, pin.tip]]} />}
       </div>}
-      {reply?.status === 'failed' && <Diagnostic words={words} error={reply.error} history={history} />}
+      {reply?.status === 'failed' && <Diagnostic words={words} context={context} error={reply.error} history={history}
+        retry={sheet && sheet.operation !== 'confirm' ? { run: retrySheet } : null} />}
       {publication?.status === 'refused' && <div className="space-y-2">
-        <Diagnostic words={words} error={publication.error} />
+        <Diagnostic words={words} context={context} error={publication.error} retry={null} />
         {publication.identity && <GitIdentity context={context} words={words} />}
       </div>}
-      {!history && uncertain && <Uncertain value={uncertain} words={words} />}
+      {!history && uncertain && <Uncertain value={uncertain} words={words} context={context} />}
       {publication?.status === 'recorded' && <div role="status">
         <p>{words.workItemsGoalRecorded}</p>
         <Receipt value={publication.receipt} words={words} />
@@ -174,18 +184,18 @@ function Receipt({ value, words }: { value: WorkItemsGoalReceipt; words: Words }
     [words.workItemsGoalCheckPath, value.checkPath], [words.workItemsGoalClosurePath, value.closurePath]]} />;
 }
 
-function Diagnostic({ words, error, history }: { words: Words; error: string; history?: boolean }) {
+function Diagnostic({ words, context, error, history, retry }: { words: Words; context: string; error: WorkItemsError; history?: boolean; retry?: { run: () => void } | null }) {
   return <div role="alert">
     <p>{history ? words.workItemsGoalHistoryFailed : words.workItemsGoalRefused}</p>
-    <p className="break-words text-xs">{words.workItemsDefNativeDetail}: {error}</p>
+    <ErrorNotice error={error} words={words} context={context} retry={retry} />
   </div>;
 }
 
-function Uncertain({ value, words }: { value: WorkItemsGoalUncertain; words: Words }) {
+function Uncertain({ value, words, context }: { value: WorkItemsGoalUncertain; words: Words; context: string }) {
   return <div role="alert" className="space-y-1 text-sm">
     <p>{words.workItemsGoalUncertain}</p>
     <Receipt value={value.receipt} words={words} />
-    <p className="break-words text-xs">{words.workItemsDefNativeDetail}: {value.error}</p>
+    <ErrorNotice error={value.error} words={words} context={context} />
   </div>;
 }
 

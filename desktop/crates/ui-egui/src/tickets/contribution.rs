@@ -16,15 +16,19 @@ use intcad_project::work_items::contribution::{
     ContributionStarted,
 };
 use intcad_project::work_items::panel::{ContributionPlanOutcome, ContributionStartOutcome};
+use intcad_project::work_items::{PageError, RefusalReason};
 use serde::Serialize;
 use serde_json::Value;
 
 use super::{SolveApp, pass_host, root, tickets};
+use super::work_items_record::{AccountEpoch, RootKey};
 
 const MAX_REQUESTS_PER_GENERATION: usize = 512;
 
 #[derive(Default)]
 pub(super) struct State {
+    #[cfg(feature = "test-support")]
+    pub(super) test_start_gate: Option<mpsc::Receiver<()>>,
     epoch: u64,
     ready: bool,
     visible: bool,
@@ -34,7 +38,7 @@ pub(super) struct State {
     plan: Option<PlanReply>,
     started: Option<StartReply>,
     /// Why the last Open request could not launch the window; the page shows it beside the form.
-    open_error: Option<String>,
+    open_error: Option<PageError>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -60,6 +64,7 @@ struct Request {
 enum Completion {
     Plan(ContributionPlanCompletion),
     Start(ContributionStartCompletion),
+    WriterRevoked,
 }
 
 struct Worker {
@@ -67,6 +72,7 @@ struct Worker {
     result: mpsc::Receiver<Completion>,
     epoch: u64,
     request: Request,
+    write: Option<(RootKey, AccountEpoch)>,
 }
 
 /// The plan the page is waiting for, or the last one it may show.
@@ -76,7 +82,7 @@ pub(super) enum PlanReply {
     Pending { request: String, item: String },
     Ready { request: String, item: String, plan: ContributionPlan },
     Stale { request: String, item: String },
-    Refused { request: String, item: String, error: String, identity: bool },
+    Refused { request: String, item: String, error: PageError, identity: bool },
 }
 
 /// The start result the page may show. Only a Started receipt can be opened.
@@ -91,7 +97,7 @@ pub(super) enum StartReply {
         started: ContributionStarted,
     },
     Stale { request: String, item: String },
-    Refused { request: String, item: String, error: String, identity: bool },
+    Refused { request: String, item: String, error: PageError, identity: bool },
 }
 
 impl State {
@@ -115,7 +121,7 @@ impl State {
         self.started.as_ref()
     }
 
-    pub(super) fn open_error(&self) -> Option<&String> {
+    pub(super) fn open_error(&self) -> Option<&PageError> {
         self.open_error.as_ref()
     }
 }
@@ -225,7 +231,7 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context, frame_settled: bool)
         return;
     }
     let worker = contribution.worker.take().expect("observed contribution worker");
-    complete(&mut app.tickets, worker);
+    complete(app, worker);
     ctx.request_repaint();
 }
 
@@ -233,47 +239,72 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context, frame_settled: bool)
 /// completion is imported while its page generation and checkout are still current, so a
 /// started copy's Open button is there when the page is shown again. A revoked result is dropped.
 pub(super) fn poll_hidden(app: &mut SolveApp) {
-    let (worker, current) = {
+    let worker = {
         let contribution = &mut app.tickets.work_items_contribution;
         let Some(worker) = &contribution.worker else { return };
         if !worker.thread.is_finished() {
             return;
         }
-        let current = contribution.ready && contribution.epoch == worker.epoch;
-        (contribution.worker.take().expect("observed contribution worker"), current)
+        contribution.worker.take().expect("observed contribution worker")
     };
-    let context = worker.request.context.clone();
-    if current {
-        complete(&mut app.tickets, worker);
-    } else {
-        app.tickets.work_items.cancel_contribution(&context);
-    }
+    complete(app, worker);
     app.tickets.work_items_contribution.open_error = None;
 }
 
-fn complete(state: &mut super::State, worker: Worker) {
+fn complete(app: &mut SolveApp, worker: Worker) {
+    let result = worker.result.try_recv();
+    if matches!(result, Ok(Completion::WriterRevoked)) {
+        let same_checkout = worker.write.as_ref().is_some_and(|(root, _)| {
+            super::work_items_record::readable_checkout(app) == Some(root)
+        });
+        let state = &mut app.tickets;
+        state.work_items.cancel_contribution(&worker.request.context);
+        let contribution = &mut state.work_items_contribution;
+        if contribution.ready && same_checkout && state.work_items.context() == worker.request.context
+            && (worker.epoch == contribution.epoch || app.account.record_writer_account().is_none())
+        {
+            contribution.started = Some(StartReply::Refused {
+                request: worker.request.request, item: worker.request.item,
+                error: PageError::refused(RefusalReason::SignIn, "sign in to start a Work Item contribution"),
+                identity: false,
+            });
+        }
+        return;
+    }
+    if let Some((root, account)) = worker.write {
+        use super::work_items_record::{WriteReport, write_finished};
+        let reply = match &result {
+            Ok(Completion::Start(completion)) => Ok(completion),
+            Err(error) => Err(*error),
+            Ok(_) => unreachable!("start worker returned an unexpected completion"),
+        };
+        write_finished(app, WriteReport::contribution(root, reply, account));
+    }
+    let state = &mut app.tickets;
     let current = state.work_items_contribution.ready
         && state.work_items_contribution.epoch == worker.epoch;
     if !current {
+        state.work_items.cancel_contribution(&worker.request.context);
         return;
     }
-    let Ok(completion) = worker.result.try_recv() else {
+    let Ok(completion) = result else {
         state.work_items.cancel_contribution(&worker.request.context);
         match worker.request.kind {
             Kind::Plan => state.work_items_contribution.plan = Some(PlanReply::Refused {
                 request: worker.request.request,
                 item: worker.request.item,
-                error: "the contribution worker stopped".into(), identity: false,
+                error: PageError::incomplete("the contribution worker stopped"), identity: false,
             }),
             Kind::Start => state.work_items_contribution.started = Some(StartReply::Refused {
                 request: worker.request.request,
                 item: worker.request.item,
-                error: "the contribution worker stopped".into(), identity: false,
+                error: PageError::incomplete("the contribution worker stopped"), identity: false,
             }),
         }
         return;
     };
     match completion {
+        Completion::WriterRevoked => unreachable!("writer refusal was handled before write reporting"),
         Completion::Plan(completion) => {
             let request = worker.request.request;
             let item = worker.request.item;
@@ -303,6 +334,7 @@ fn spawn(
     request: Request,
     ctx: &egui::Context,
     run: impl FnOnce() -> Completion + Send + 'static,
+    write: Option<(RootKey, AccountEpoch)>,
 ) {
     let (send, result) = mpsc::channel();
     let repaint = ctx.clone();
@@ -312,17 +344,17 @@ fn spawn(
     });
     let epoch = state.work_items_contribution.epoch;
     match thread {
-        Ok(thread) => state.work_items_contribution.worker = Some(Worker { thread, result, epoch, request }),
+        Ok(thread) => state.work_items_contribution.worker = Some(Worker { thread, result, epoch, request, write }),
         Err(_) => {
             state.work_items.cancel_contribution(&request.context);
             match request.kind {
                 Kind::Plan => state.work_items_contribution.plan = Some(PlanReply::Refused {
                     request: request.request, item: request.item,
-                    error: "the contribution worker could not start".into(), identity: false,
+                    error: PageError::unknown("the contribution worker could not start"), identity: false,
                 }),
                 Kind::Start => state.work_items_contribution.started = Some(StartReply::Refused {
                     request: request.request, item: request.item,
-                    error: "the contribution worker could not start".into(), identity: false,
+                    error: PageError::unknown("the contribution worker could not start"), identity: false,
                 }),
             }
         }
@@ -391,12 +423,12 @@ pub(super) fn receive(
             || app.tickets.work_items.has_open_comparison() || app.tickets.work_items_history.is_some();
         if busy {
             let error = "another Tickets operation is running".to_string();
-            refuse_reply(&mut app.tickets.work_items_contribution, operation, request, item, &error);
+            refuse_reply(&mut app.tickets.work_items_contribution, operation, request, item, RefusalReason::WaitForOperation, &error);
             return Err(error);
         }
         if app.tickets.work_items_contribution.accepted.len() == MAX_REQUESTS_PER_GENERATION {
             let error = "Tickets contribution request limit reached; close and reopen Tickets".to_string();
-            refuse_reply(&mut app.tickets.work_items_contribution, operation, request, item, &error);
+            refuse_reply(&mut app.tickets.work_items_contribution, operation, request, item, RefusalReason::TryAgain, &error);
             return Err(error);
         }
         app.tickets.work_items_contribution.accepted.insert(request.to_string());
@@ -411,10 +443,11 @@ pub(super) fn receive(
             ) {
                 Ok(job) => job,
                 Err(error) => {
+                    let message = error.details().to_string();
                     app.tickets.work_items_contribution.plan = Some(PlanReply::Refused {
-                        request: request.into(), item: item.into(), error: error.clone(), identity: false,
+                        request: request.into(), item: item.into(), error, identity: false,
                     });
-                    return Err(error);
+                    return Err(message);
                 }
             };
             app.tickets.work_items_contribution.plan = Some(PlanReply::Pending {
@@ -423,7 +456,7 @@ pub(super) fn receive(
             let request = Request {
                 context: context.into(), item: item.into(), request: request.into(), kind: Kind::Plan,
             };
-            spawn(&mut app.tickets, request, ctx, move || Completion::Plan(job.run()));
+            spawn(&mut app.tickets, request, ctx, move || Completion::Plan(job.run()), None);
             Ok(())
         }
         Operation::Start => {
@@ -434,10 +467,11 @@ pub(super) fn receive(
             ) {
                 Ok(job) => job,
                 Err(error) => {
+                    let message = error.details().to_string();
                     app.tickets.work_items_contribution.started = Some(StartReply::Refused {
-                        request: request.into(), item: item.into(), error: error.clone(), identity: false,
+                        request: request.into(), item: item.into(), error, identity: false,
                     });
-                    return Err(error);
+                    return Err(message);
                 }
             };
             app.tickets.work_items_contribution.started = Some(StartReply::Pending {
@@ -446,7 +480,33 @@ pub(super) fn receive(
             let request = Request {
                 context: context.into(), item: item.into(), request: request.into(), kind: Kind::Start,
             };
-            spawn(&mut app.tickets, request, ctx, move || Completion::Start(job.run()));
+            let checkout = super::work_items_record::readable_checkout(app).cloned()
+                .ok_or("the project checkout could not be verified")?;
+            let write = (checkout.clone(), super::work_items_record::account_epoch(app));
+            let writer = app.account.record_writer();
+            #[cfg(feature = "test-support")]
+            let gate = app.tickets.work_items_contribution.test_start_gate.take();
+            spawn(&mut app.tickets, request, ctx, move || {
+                let admitted = std::cell::Cell::new(None);
+                #[cfg(feature = "test-support")]
+                let gate = std::cell::Cell::new(gate);
+                let result = job.run_verified(|path| {
+                    if !checkout.verifies_opened(path) {
+                        return false;
+                    }
+                    // The first verification is just before the writer lock. The
+                    // second keeps checking checkout identity without revoking admission.
+                    if let Some(admitted) = admitted.get() {
+                        return admitted;
+                    }
+                    #[cfg(feature = "test-support")]
+                    if let Some(gate) = gate.take() { let _ = gate.recv(); }
+                    let allowed = writer.as_ref().is_some_and(|writer| writer.may_start());
+                    admitted.set(Some(allowed));
+                    allowed
+                });
+                if admitted.get() == Some(false) { Completion::WriterRevoked } else { Completion::Start(result) }
+            }, Some(write));
             Ok(())
         }
         Operation::Open => {
@@ -469,7 +529,7 @@ pub(super) fn receive(
                 }
             })();
             if let Err(error) = &result {
-                app.tickets.work_items_contribution.open_error = Some(error.clone());
+                app.tickets.work_items_contribution.open_error = Some(PageError::unknown(error.clone()));
             }
             result
         }
@@ -477,13 +537,13 @@ pub(super) fn receive(
 }
 
 /// A busy or over-limit request still gets a page reply, so the form cannot wait forever.
-fn refuse_reply(state: &mut State, operation: Operation, request: &str, item: &str, error: &str) {
+fn refuse_reply(state: &mut State, operation: Operation, request: &str, item: &str, reason: RefusalReason, error: &str) {
     match operation {
         Operation::Plan => state.plan = Some(PlanReply::Refused {
-            request: request.into(), item: item.into(), error: error.into(), identity: false,
+            request: request.into(), item: item.into(), error: PageError::refused(reason, error), identity: false,
         }),
         Operation::Start => state.started = Some(StartReply::Refused {
-            request: request.into(), item: item.into(), error: error.into(), identity: false,
+            request: request.into(), item: item.into(), error: PageError::refused(reason, error), identity: false,
         }),
         Operation::Open => {}
     }

@@ -29,6 +29,9 @@ pub enum IntegrationError {
     Unresolved(Vec<String>),
     /// The choice or path is not valid for this integration.
     Invalid(String),
+    Refused { reason: super::RefusalReason, message: String },
+    /// This exact task was delivered to the target and that delivery is still undone.
+    DeliveryUndone { source: String, target: String },
     /// Files could not be read or written.
     Io(String),
 }
@@ -49,6 +52,11 @@ impl fmt::Display for IntegrationError {
                 paths.join(", ")
             ),
             Self::Invalid(message) => write!(f, "{message}"),
+            Self::Refused { message, .. } => write!(f, "{message}"),
+            Self::DeliveryUndone { source, target } => write!(
+                f,
+                "this task's delivery was undone for {source} to {target}; change the task and review it again, or restore the delivered files from its history"
+            ),
             Self::Io(message) => write!(f, "{message}"),
         }
     }
@@ -78,11 +86,40 @@ impl From<LockError> for IntegrationError {
 }
 impl From<ActionError> for IntegrationError {
     fn from(error: ActionError) -> Self {
+        // A dirty checkout is a refusal before any write, not an I/O failure. Keep the typed
+        // class so the page can name only a control that resolves it.
+        let carrier = match &error {
+            ActionError::Dirty(_) => Some(GitError::UnrecordedChanges(error.to_string())),
+            ActionError::OtherChanges(_) => Some(GitError::OtherChanges(error.to_string())),
+            ActionError::UnfinishedChanges(_) => Some(GitError::UnfinishedChanges(error.to_string())),
+            _ => None,
+        };
+        if let Some(error) = carrier {
+            return Self::Git(error);
+        }
         match error {
             ActionError::Git(error) => Self::Git(error),
             ActionError::Lock(error) => Self::Lock(error),
             ActionError::Path(path) => Self::Invalid(format!("`{path}` is not a safe path")),
+            ActionError::Refused { reason, message } => Self::Refused { reason, message },
             other => Self::Io(other.to_string()),
+        }
+    }
+}
+
+impl From<super::deliver::DeliveryError> for IntegrationError {
+    fn from(error: super::deliver::DeliveryError) -> Self {
+        use super::deliver::DeliveryError;
+        match error {
+            DeliveryError::Git(error) => Self::Git(error),
+            DeliveryError::Lock(error) => Self::Lock(error),
+            DeliveryError::Invalid(message) => Self::Invalid(message),
+            DeliveryError::Undone { source, target } => Self::DeliveryUndone { source, target },
+            DeliveryError::Io(message) => Self::Io(message),
+            DeliveryError::Unresolved(paths) => Self::Unresolved(paths),
+            other @ (DeliveryError::MissingCandidate(_) | DeliveryError::Stale { .. }) => {
+                Self::Invalid(other.to_string())
+            }
         }
     }
 }
@@ -692,6 +729,15 @@ impl Integration {
             .map_err(|refusal| IntegrationError::Invalid(refusal.to_string()))?;
         self.bind_review_item(item)?;
         let admin = self.verify_before_edit()?;
+        if let Some(item) = item
+            && super::deliver::prior_delivery(&self.git, item, &self.target, &self.target_tip, &self.source_tip)?
+                == Some(super::deliver::PriorDelivery::Undone)
+        {
+            return Err(IntegrationError::DeliveryUndone {
+                source: self.source_tip.clone(),
+                target: self.target.clone(),
+            });
+        }
         let item = self.item.as_deref();
         if let Some(item) = item {
             format::safe_id(item).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
@@ -1570,7 +1616,6 @@ mod tests {
         );
         git.text(&["config", "--local", "--unset", "filter.scratch.clean"]).unwrap();
         require_safe_scratch_config(&root).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     pub(super) fn plant_admin_symlink(admin: &Path) -> Result<(), IntegrationError> {
@@ -1589,8 +1634,9 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn conflicting_repo(label: &str) -> (PathBuf, Git) {
-        let root = crate::work_items::test_support::scratch_repo();
+    fn conflicting_repo(label: &str) -> (crate::work_items::test_support::Temp, PathBuf, Git) {
+        let owner = crate::work_items::test_support::scratch_repo();
+        let root = owner.to_path_buf();
         let git = Git::open(&root).unwrap();
         std::fs::write(root.join("first.txt"), b"base\n").unwrap();
         git.text(&["add", "--", "first.txt"]).unwrap();
@@ -1602,14 +1648,14 @@ mod tests {
         std::fs::write(root.join("first.txt"), b"current\n").unwrap();
         git.text(&["commit", "-qam", "current"]).unwrap();
         let _ = label;
-        (root, git)
+        (owner, root, git)
     }
 
     #[cfg(unix)]
     #[test]
     fn integration_start_refuses_a_symlink_at_the_owner_marker() {
-        let (root, _git) = conflicting_repo("integration-owner-symlink");
-        let outside = crate::work_items::test_support::Temp::new("integration-owner-outside").keep();
+        let (_owner, root, _git) = conflicting_repo("integration-owner-symlink");
+        let outside = crate::work_items::test_support::Temp::new("integration-owner-outside");
         std::fs::create_dir_all(&outside).unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "work_items::integrate::tests::integration_start_symlink_child"])
@@ -1625,8 +1671,6 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
-        std::fs::remove_dir_all(&outside).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
@@ -1645,7 +1689,7 @@ mod tests {
         let root = crate::work_items::test_support::scratch_repo();
         let git = Git::open(&root).unwrap();
         let admin = git.private("worktrees/admin-fixture").unwrap();
-        let outside = crate::work_items::test_support::Temp::new("admin-outside").keep();
+        let outside = crate::work_items::test_support::Temp::new("admin-outside");
         std::fs::create_dir_all(&outside).unwrap();
         for (name, replace) in [
             ("intcad-integration-owner", false),
@@ -1665,8 +1709,6 @@ mod tests {
             );
             std::fs::remove_file(&target).unwrap();
         }
-        std::fs::remove_dir_all(&outside).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1692,7 +1734,6 @@ mod tests {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         write_owned_file(&git, &admin, "state", b"two", true).unwrap();
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(windows)]

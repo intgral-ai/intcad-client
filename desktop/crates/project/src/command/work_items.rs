@@ -13,9 +13,9 @@ use crate::work_items::kinds::{
     self, Constraint, DecisionSpec, GoalSpec, RequirementSpec, RequirementState,
 };
 use crate::work_items::gate::{GateReport, RequirementVerdict};
-use crate::work_items::{self, Actor, CreateDraft, Item, Link, WorkItems};
+use crate::work_items::{self, Actor, CreateDraft, GitError, Item, Link, StoreError, WorkItems};
 use solidcraft_engine::params::{bad, str_};
-use solidcraft_engine::{Result, Session};
+use solidcraft_engine::{EngineError, Result, Session};
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("work_item.list", "Work Items", |s, host, p| list(s, host, p))
@@ -524,7 +524,7 @@ fn inspect(s: &Session, host: &Host, p: &Value) -> Result<Value> {
         .load(id)
         .map_err(|error| bad("work_item.inspect", error.to_string()))?;
     let mut events = store
-        .events(id)
+        .events_at(id, &found.tip)
         .map_err(|error| bad("work_item.inspect", error.to_string()))?;
     for event in &mut events {
         work_items::check::label_git_check(event);
@@ -726,7 +726,7 @@ fn edit(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 fn init_preview(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     let root = root(s, host, p, "work_item.init_preview")?;
     let plan = WorkItems::plan_init_with_paths(&root, &init_paths(p, "work_item.init_preview")?)
-        .map_err(|error| bad("work_item.init_preview", error.to_string()))?;
+        .map_err(|error| init_error("work_item.init_preview", error))?;
     let confirmation = plan.confirmation().map_err(|error| bad("work_item.init_preview", error.to_string()))?;
     reply(json!({
         "root": plan.root.display().to_string(), "createRepository": plan.create_repository,
@@ -740,14 +740,24 @@ fn init(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     let root = root(s, host, p, "work_item.init")?;
     let expected = str_(p, "confirmation").ok_or_else(|| bad("work_item.init", "review work_item.init_preview first and supply its confirmation"))?;
     let plan = WorkItems::plan_init_with_paths(&root, &init_paths(p, "work_item.init")?)
-        .map_err(|error| bad("work_item.init", error.to_string()))?;
+        .map_err(|error| init_error("work_item.init", error))?;
     let actual = plan.confirmation().map_err(|error| bad("work_item.init", error.to_string()))?;
     if expected != actual {
         return Err(bad("work_item.init", "the preview no longer matches; review a new initialization plan"));
     }
-    let store = WorkItems::apply_init(&plan).map_err(|error| bad("work_item.init", error.to_string()))?;
+    let store = WorkItems::apply_init(&plan).map_err(|error| init_error("work_item.init", error))?;
     let commit = store.git().resolve("HEAD").map_err(|error| bad("work_item.init", error.to_string()))?;
     reply(json!({"root": root.display().to_string(), "createRepository": plan.create_repository, "commit": commit}), "work_item.init")
+}
+
+fn init_error(cmd: &str, error: StoreError) -> EngineError {
+    if matches!(error, StoreError::Git(GitError::TooOld { .. })) {
+        return EngineError::Refused {
+            cmd: cmd.into(),
+            reason: format!("{error}. Install a newer version of Git, then restart IntCAD."),
+        };
+    }
+    bad(cmd, error.to_string())
 }
 
 fn init_paths(p: &Value, command: &str) -> Result<Vec<String>> {
@@ -1452,7 +1462,8 @@ fn recover(s: &Session, host: &Host, p: &Value) -> Result<Value> {
         .recover()
         .map_err(|error| bad("work_item.recover", error.to_string()))?;
     let listed: Vec<Value> = outcomes.iter().map(|outcome| match outcome {
-        work_items::action::Recovery::Cleaned(action) => json!({"action": action, "outcome": "cleaned"}),
+        work_items::action::Recovery::Cleaned(action)
+        | work_items::action::Recovery::AdoptionRecorded { action, .. } => json!({"action": action, "outcome": "cleaned"}),
         work_items::action::Recovery::OriginalIntact(action) => json!({"action": action, "outcome": "original_intact"}),
         work_items::action::Recovery::PublicationCompleted { action, paths } => json!({"action": action, "outcome": "publication_completed", "paths": paths}),
         work_items::action::Recovery::PublicationRestored { action, paths } => json!({"action": action, "outcome": "publication_restored", "paths": paths}),

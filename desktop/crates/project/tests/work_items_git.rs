@@ -1,9 +1,11 @@
 //! Git-backed Work Items: creation, discovery, recording, migration, integration and delivery.
 
+mod common;
+
+use common::Temp;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use intcad_project::project;
 use intcad_project::work_items::{
@@ -12,29 +14,16 @@ use intcad_project::work_items::{
 };
 use serde_json::json;
 
-static COUNTER: AtomicU32 = AtomicU32::new(0);
-
 struct Repo {
-    path: PathBuf,
+    path: Temp,
 }
 
 impl Repo {
     fn new(label: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "intcad-wi-{label}-{}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos(),
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&path).unwrap();
-        let repo = Self { path };
+        let repo = Self { path: Temp::new(label) };
         repo.run(&["init", "-q", "-b", "main", "."]);
         repo.run(&["config", "user.name", "IntCAD Test"]);
         repo.run(&["config", "user.email", "test@example.invalid"]);
-        // Before the first commit, so no detached automatic maintenance races `Drop`'s removal.
         repo.run(&["config", "gc.auto", "0"]);
         repo.run(&["config", "maintenance.auto", "false"]);
         std::fs::write(repo.path.join("README.md"), b"# Synthetic project\n").unwrap();
@@ -83,12 +72,6 @@ impl Repo {
         self.run(&["add", "-A"]);
         self.run(&["commit", "-q", "-m", message]);
         self.run(&["rev-parse", "HEAD"])
-    }
-}
-
-impl Drop for Repo {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
     }
 }
 
@@ -603,7 +586,7 @@ fn a_dirty_work_tree_stops_before_mutation_but_runtime_cache_does_not() {
     let (repo, git) = project("dirty");
     repo.write("uncommitted.txt", b"mine");
     let error = action::Writer::begin(&git).unwrap_err();
-    assert!(matches!(error, action::ActionError::Dirty(_)), "{error}");
+    assert!(matches!(error, action::ActionError::OtherChanges(_)), "an untracked note is not a saved change Record now can record: {error}");
     std::fs::remove_file(repo.path.join("uncommitted.txt")).unwrap();
     repo.write(".intcad/cache/temp.bin", b"cache");
     let writer = action::Writer::begin(&git);
@@ -860,13 +843,12 @@ fn a_comment_is_one_event_file_and_a_duplicate_action_adds_nothing() {
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].kind, "comment");
     assert_eq!(events[0].actor, "alice");
-    let changed = store.load(&id).unwrap().item.unwrap();
+    store.load(&id).unwrap().item.unwrap();
     let tree = git.commit_tree(&first.commit).unwrap();
     assert_eq!(
         git.blob(&tree, &Item::path(&id)).unwrap().unwrap(),
         format::item_bytes(&created.item).unwrap()
     );
-    let _ = (changed, _repo);
 }
 
 #[test]
@@ -2409,15 +2391,11 @@ fn legacy_import_accepts_a_symlinked_project_root() {
     let id = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
     repo.write(&format!(".intcad/tickets/{id}.json"), json!({"uid": id, "id": "T-1", "title": "Linked root"}).to_string().as_bytes());
     repo.commit_all("legacy store");
-    let alias = std::env::temp_dir().join(format!(
-        "intcad-project-alias-{}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
+    let owner = Temp::new("project-alias");
+    let alias = owner.join("alias");
     std::os::unix::fs::symlink(&repo.path, &alias).unwrap();
     let report = migrate::import(&alias, &human()).unwrap();
     assert_eq!(report.items, 1);
-    std::fs::remove_file(&alias).unwrap();
 }
 
 #[test]
@@ -2438,12 +2416,7 @@ fn initialization_refuses_an_oversized_baseline_file() {
 fn legacy_import_refuses_a_symlinked_legacy_record_and_reads_nothing_outside() {
     let (repo, git) = project("import-symlink-record");
     let id = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
-    let outside = std::env::temp_dir().join(format!(
-        "intcad-legacy-outside-{}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&outside).unwrap();
+    let outside = Temp::new("legacy-outside");
     let outside_file = outside.join("record.json");
     std::fs::write(&outside_file, json!({"uid": id, "id": "T-1", "title": "Outside"}).to_string()).unwrap();
     let legacy = repo.path.join(format!(".intcad/tickets/{id}.json"));
@@ -2459,7 +2432,6 @@ fn legacy_import_refuses_a_symlinked_legacy_record_and_reads_nothing_outside() {
     );
     assert_eq!(git.resolve("HEAD").unwrap(), head);
     assert!(git.text(&["for-each-ref", "refs/heads/task"]).unwrap().is_empty());
-    std::fs::remove_dir_all(&outside).unwrap();
 }
 
 #[test]
@@ -2470,7 +2442,7 @@ fn legacy_import_refuses_a_fifo_legacy_record_without_blocking() {
     let legacy = repo.path.join(format!(".intcad/tickets/{id}.json"));
     std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
     assert!(Command::new("mkfifo").arg(&legacy).status().unwrap().success());
-    let root = repo.path.clone();
+    let root = repo.path.to_path_buf();
     let (send, receive) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = send.send(migrate::import(&root, &human()));
@@ -2610,11 +2582,10 @@ fn integration_resume_refuses_external_changes() {
                 let admin = scratch.join(pointer.trim().strip_prefix("gitdir: ").unwrap());
                 match case {
                     "common-dir" => {
-                        let (other, other_git) = project("foreign-common-dir");
+                        let (_other, other_git) = project("foreign-common-dir");
                         std::fs::write(admin.join("commondir"), format!("{}\n", other_git.git_dir().display())).unwrap();
                         assert!(integrate::Integration::resume(&repo.path, &id).is_err(), "{case}");
                         assert!(scratch.join("first.txt").is_file());
-                        drop(other);
                         continue;
                     }
                     "merge-head" => std::fs::write(admin.join("MERGE_HEAD"), format!("{target}\n")).unwrap(),
@@ -2723,12 +2694,7 @@ fn integration_third_choice_replaces_a_hard_link_without_changing_the_other_name
     let (repo, _git, _source, _target) = resumable_conflicts("integration-third-hardlink");
     let mut integration = integrate::Integration::start(&repo.path, "incoming", "main").unwrap();
     let scratch = integration.worktree().to_path_buf();
-    let outside = std::env::temp_dir().join(format!(
-        "intcad-third-outside-{}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&outside).unwrap();
+    let outside = Temp::new("third-outside");
     let conflict = scratch.join("first.txt");
     let original = std::fs::read(&conflict).unwrap();
     let outside_file = outside.join("first.txt");
@@ -2739,7 +2705,6 @@ fn integration_third_choice_replaces_a_hard_link_without_changing_the_other_name
     integration.resolve("first.txt", integrate::Choice::Third(b"third\n".to_vec())).unwrap();
     assert_eq!(std::fs::read(&outside_file).unwrap(), original, "the other hard link keeps the original bytes");
     assert_eq!(std::fs::read(&conflict).unwrap(), b"third\n");
-    std::fs::remove_dir_all(&outside).unwrap();
 }
 
 #[cfg(unix)]
@@ -2988,28 +2953,16 @@ fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
     ).unwrap();
     let receipt_only = deliver::history(&repo.path, item, "refs/heads/main", &restored.commit).unwrap();
     assert!(receipt_only.receipts[0].present && receipt_only.receipts[0].undone);
-    let candidate = integrate::Integration::start(&repo.path, "work/alice", "main").unwrap()
-        .finish_review(Some(item), &human(), "review an already reachable source\n").unwrap();
-    assert_eq!(candidate.parents, std::slice::from_ref(&restored.commit));
-    let repeated = Confirm {
-        review: candidate.review,
-        item: item.into(),
-        source: stale.source,
-        target_ref: "refs/heads/main".into(),
-        target: restored.commit.clone(),
-        candidate: candidate.tree,
-    };
-    let error = deliver::deliver(&repo.path, &repeated, &human(), "approved").unwrap_err();
-    assert!(error.to_string().contains("delivered before"), "{error}");
-    assert_eq!(git.resolve("HEAD").unwrap(), restored.commit);
-    let _ = (repo, json!({}));
+    let error = integrate::Integration::start(&repo.path, "work/alice", "main").unwrap()
+        .finish_review(Some(item), &human(), "review an already reachable source\n").unwrap_err();
+    assert_eq!(work_items::Situation::from(&error).code(), "delivery_undone", "{error}");
+    assert!(error.to_string().contains("delivery was undone"), "{error}");
+    assert_eq!(git.resolve("HEAD").unwrap(), restored.commit, "the refused review wrote nothing");
 }
 
 #[test]
 fn initialization_creates_a_repository_and_baseline_only_after_the_plan() {
-    let temp = std::env::temp_dir().join(format!("intcad-wi-init-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&temp);
-    std::fs::create_dir_all(&temp).unwrap();
+    let temp = Temp::new("init");
     let made = project::create(&temp, "Bracket", "Bracket").unwrap();
     let root = made.project.root().to_path_buf();
     let plan = WorkItems::plan_init(&root).unwrap();
@@ -3046,7 +2999,6 @@ fn initialization_creates_a_repository_and_baseline_only_after_the_plan() {
     assert_eq!(git.text(&["status", "--porcelain"]).unwrap(), "");
     let created = store.create_as(&human(), item_draft("goal", "First round")).unwrap();
     assert!(git.ref_target(&created.branch).unwrap().is_some());
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -3170,12 +3122,7 @@ fn file_object(repo: &Repo, path: &str) -> String {
 
 #[test]
 fn project_creation_and_attachment_refuse_an_existing_intcad_project_root_without_git() {
-    let parent = std::env::temp_dir().join(format!(
-        "intcad-intcad-nested-{}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&parent).unwrap();
+    let parent = Temp::new("intcad-nested");
     let outer = project::create(&parent, "Outer", "Outer").unwrap();
     let outer_root = outer.project.root().to_path_buf();
     let error = project::create(&outer_root, "Inner", "Inner").unwrap_err();
@@ -3190,22 +3137,15 @@ fn project_creation_and_attachment_refuse_an_existing_intcad_project_root_withou
     assert!(error.to_string().contains("already inside a project"), "{error}");
     assert!(!designs.join(".intcad").exists());
     assert_eq!(std::fs::read(&design).unwrap(), b"design\n");
-    std::fs::remove_dir_all(&parent).unwrap();
 }
 
 #[test]
 fn create_saved_removes_the_project_when_the_save_fails() {
-    let parent = std::env::temp_dir().join(format!(
-        "intcad-create-saved-{}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&parent).unwrap();
+    let parent = Temp::new("create-saved");
     let error = project::create_saved(&parent, "Broken", "Broken", |_| Err("the design disk is full".into()))
         .unwrap_err();
     assert!(error.to_string().contains("the design disk is full"), "{error}");
     assert!(!parent.join("Broken").exists(), "a failed save must leave no partial project");
-    std::fs::remove_dir_all(&parent).unwrap();
 }
 
 #[cfg(unix)]
@@ -3224,12 +3164,7 @@ fn create_saved_reports_a_cleanup_failure_instead_of_hiding_it() {
     if running_as_root() {
         return;
     }
-    let parent = std::env::temp_dir().join(format!(
-        "intcad-create-saved-cleanup-{}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&parent).unwrap();
+    let parent = Temp::new("create-saved-cleanup");
     let error = project::create_saved(&parent, "Stuck", "Stuck", |design| {
         let root = design.parent().expect("the design is inside the project");
         std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o555)).unwrap();
@@ -3242,20 +3177,13 @@ fn create_saved_reports_a_cleanup_failure_instead_of_hiding_it() {
     let root = parent.join("Stuck");
     assert!(root.exists());
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::fs::remove_dir_all(&root).unwrap();
-    std::fs::remove_dir_all(&parent).unwrap();
 }
 
 #[cfg(unix)]
 #[test]
 fn initialization_refuses_a_symlinked_or_fifo_baseline_file() {
     let repo = unborn_project("init-baseline-symlink");
-    let outside = std::env::temp_dir().join(format!(
-        "intcad-baseline-outside-{}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&outside).unwrap();
+    let outside = Temp::new("baseline-outside");
     let outside_file = outside.join("requirements.md");
     std::fs::write(&outside_file, b"outside requirements\n").unwrap();
     std::fs::remove_file(repo.path.join("requirements.md")).unwrap();
@@ -3263,13 +3191,12 @@ fn initialization_refuses_a_symlinked_or_fifo_baseline_file() {
     let error = WorkItems::plan_init(&repo.path).unwrap_err();
     assert!(error.to_string().contains("link") || error.to_string().contains("regular"), "{error}");
     assert_eq!(std::fs::read(&outside_file).unwrap(), b"outside requirements\n");
-    std::fs::remove_dir_all(&outside).unwrap();
 
     let repo = unborn_project("init-baseline-fifo");
     std::fs::remove_file(repo.path.join("requirements.md")).unwrap();
     assert!(Command::new("mkfifo").arg(repo.path.join("requirements.md")).status().unwrap().success());
     let (send, receive) = std::sync::mpsc::channel();
-    let path = repo.path.clone();
+    let path = repo.path.to_path_buf();
     std::thread::spawn(move || {
         let _ = send.send(WorkItems::plan_init(&path));
     });
@@ -3367,13 +3294,13 @@ fn a_project_inside_another_repository_is_refused_as_ambiguous() {
     let repo = Repo::new("nested");
     // Creation inside this repository is refused now; an older checkout can still present the
     // shape, so build the project outside and move it in before planning.
-    let building = repo.path.parent().unwrap().join(format!("intcad-wi-nested-build-{}", repo.path.file_name().unwrap().to_string_lossy()));
-    std::fs::create_dir_all(&building).unwrap();
+    let owner = Temp::new("nested-build");
+    let building = owner.join("build");
+    std::fs::create_dir(&building).unwrap();
     let made = project::create(&building, "Bracket", "Bracket").unwrap();
     let inner = repo.path.join("designs");
     std::fs::create_dir_all(&inner).unwrap();
     std::fs::rename(made.project.root(), inner.join("inner")).unwrap();
-    std::fs::remove_dir_all(&building).unwrap();
     let made_root = inner.join("inner");
     let error = WorkItems::plan_init(&made_root).unwrap_err();
     assert!(
@@ -3438,12 +3365,8 @@ fn named_branches_round_trip_over_a_standard_remote_without_forcing() {
     let store = open_store(&git);
     let created = store.create_as(&human(), item_draft("ticket", "Portable")).unwrap();
     let id = created.item.id.clone();
-    let remote = std::env::temp_dir().join(format!(
-        "intcad-wi-remote-{}-{}",
-        std::process::id(),
-        format::new_id()
-    ));
-    let _ = std::fs::remove_dir_all(&remote);
+    let transport = Temp::new("transport");
+    let remote = transport.join("remote");
     let bare = std::process::Command::new("git")
         .args([
             "init",
@@ -3466,12 +3389,7 @@ fn named_branches_round_trip_over_a_standard_remote_without_forcing() {
     };
     let report = work_items::transport::publish(&repo.path, &human(), &spec).unwrap();
     assert!(report.rejected.is_empty(), "{:?}", report.rejected);
-    let clone = std::env::temp_dir().join(format!(
-        "intcad-wi-clone-{}-{}",
-        std::process::id(),
-        format::new_id()
-    ));
-    let _ = std::fs::remove_dir_all(&clone);
+    let clone = transport.join("clone");
     let cloned = std::process::Command::new("git")
         .args([
             "clone",
@@ -3554,7 +3472,6 @@ fn named_branches_round_trip_over_a_standard_remote_without_forcing() {
         local,
         "a rejection does not rewrite local commits"
     );
-    let _ = (repo, clone);
 }
 
 #[test]
@@ -3712,4 +3629,75 @@ fn runtime_paths_are_never_committed_by_an_action() {
     let error = writer.commit("cache", &[(".intcad/cache/temp.bin".into(), Some(b"cache".to_vec()))]).unwrap_err();
     assert!(error.to_string().contains("runtime state"), "{error}");
     assert!(!repo.path.join(".intcad/cache/temp.bin").exists(), "nothing is installed before the refusal");
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn an_edit_rechecks_the_seen_tip_under_the_writer_lock() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let (_repo, git) = project("edit-seen-race");
+    let store = open_store(&git);
+    let created = store.create(item_draft("ticket", "Race")).unwrap();
+    let id = created.item.id.clone();
+    let reference = format!("refs/heads/task/{id}");
+    let seen = git.resolve(&reference).unwrap();
+    let mut stale = store.load(&id).unwrap().item.unwrap();
+    stale.title = "Stale writer".into();
+    let mut competing = store.load(&id).unwrap().item.unwrap();
+    competing.title = "Competing writer".into();
+    let competing_store = open_store(&git);
+    let competing_tip: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let recorded = Rc::clone(&competing_tip);
+    let base = seen.clone();
+    store::set_test_before_edit_commit(Box::new(move || {
+        let commit = competing_store.edit(&competing, Some(&base), None).unwrap();
+        assert!(commit.recorded);
+        *recorded.borrow_mut() = Some(commit.commit);
+    }));
+
+    let error = store.edit(&stale, Some(&seen), None).unwrap_err();
+    assert!(matches!(error, store::StoreError::Conflict { .. }), "{error}");
+    let tip = competing_tip.borrow().clone().expect("the competing writer committed");
+    assert_eq!(git.ref_target(&reference).unwrap(), Some(tip));
+    assert_eq!(store.load(&id).unwrap().item.unwrap().title, "Competing writer");
+}
+
+/// A directory guard is only useful while it is bound. `Temp::new(..)` inherits `Path` through
+/// `Deref`, so a one-line `Temp::new(..).join(..)` would remove the folder before the test uses
+/// the path. Keep guards in a local (or a struct field) and check the whole test tree here.
+#[test]
+fn scratch_directory_guards_are_bound_before_their_paths_are_used() {
+    fn rust_files(dir: &Path, files: &mut Vec<PathBuf>) {
+        let entries = std::fs::read_dir(dir).unwrap_or_else(|error| panic!("read {}: {error}", dir.display()));
+        for entry in entries {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                rust_files(&path, files);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                files.push(path);
+            }
+        }
+    }
+
+    let desktop = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    rust_files(&desktop.join("crates/project"), &mut files);
+    rust_files(&desktop.join("apps/solidcraft/src"), &mut files);
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap();
+        for (index, line) in text.lines().enumerate() {
+            if line.trim_start().starts_with("//") { continue; }
+            let Some(at) = line.find("Temp::new(") else { continue };
+            let tail = &line[at..];
+            let end = tail.find(';').unwrap_or(tail.len());
+            let expression = &tail[..end];
+            assert!(
+                !expression.contains(".join(") && !expression.contains(".to_path_buf()"),
+                "{}:{} creates a scratch directory without binding its guard: {}",
+                file.display(), index + 1, line.trim()
+            );
+        }
+    }
 }

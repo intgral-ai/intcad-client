@@ -15,12 +15,13 @@ type Scan = { status: 'starting'; request: TicketRequest; previous?: string }
   | { status: 'unavailable' };
 
 export function WorkItemsHistoryView({ view, item, busy, words, answers, page, reviewBusy, signedIn, nativeReply, nativeHold,
-  snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy, onClose }: {
+  snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy, onClose, accessNotices }: {
   view: WorkItemsSnapshot; item: string; busy: boolean; words: Words; answers: TicketsState['answered']; onClose: () => void;
   page: TicketsState['workItemsGoalPage']; reviewBusy: boolean; signedIn: boolean;
   nativeReply: TicketsState['workItemsDeliveryChange']; nativeHold: TicketsState['workItemsDeliveryHold'];
   snapshotReply: TicketsState['workItemsSnapshot']; snapshotRefusals: TicketsState['workItemsSnapshotRefusals'];
   snapshotRefusalOverflow: boolean; snapshotBusy: boolean;
+  accessNotices?: React.ReactNode;
 }) {
   const { context } = view;
   const heading = useRef<HTMLHeadingElement>(null);
@@ -139,10 +140,11 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, page, r
     : history?.status === 'empty' ? words.workItemsHistoryEmpty : null;
   return (
     <div className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background text-foreground">
+      {accessNotices}
       {!activeSnapshot && <header className="flex h-12 shrink-0 items-center border-b border-border px-3">
         <Button size="sm" variant="ghost" icon={<ChevronLeft />} onClick={onClose}>{words.workItemsHistoryClose}</Button>
       </header>}
-      {!activeSnapshot && <div className="px-4 pt-3"><CheckoutNote checkout={view.checkout} words={words} /></div>}
+      {!activeSnapshot && <div className="px-4 pt-3"><CheckoutNote checkout={view.checkout} words={words} pending={view.checkoutPending} error={view.checkoutError} context={context} /></div>}
       {activeSnapshot ? <WorkItemsSnapshotView key={activeSnapshot.request} attempt={activeSnapshot}
         busy={snapshotBusy} words={words} nativeReply={snapshotReply} refusals={snapshotRefusals}
         refusalOverflow={snapshotRefusalOverflow} onClose={() => {

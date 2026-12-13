@@ -20,6 +20,7 @@ fn catalog(locale: &str) -> BTreeMap<String, String> {
         "ar" => include_str!(concat!(env!("OUT_DIR"), "/locales/ar.json")),
         "he" => include_str!(concat!(env!("OUT_DIR"), "/locales/he.json")),
         "en" => include_str!(concat!(env!("OUT_DIR"), "/locales/en.json")),
+        "zh" => include_str!(concat!(env!("OUT_DIR"), "/locales/zh.json")),
         other => panic!("no merged catalog wired for {other}"),
     };
     serde_json::from_str(text).unwrap()
@@ -58,8 +59,8 @@ const WORK_ITEMS_WORDS: &[(&str, &str)] = &[
     ("workItemsSnapshotReading", "ui.work_items_snapshot_reading"),
     ("workItemsDeliveryHeading", "ui.work_items_delivery_heading"),
     ("workItemsDeliveryOpenInWindow", "ui.work_items_delivery_open_in_window"),
-    ("workItemsDeliveryWindowUpdate", "ui.work_items_delivery_window_update"),
-    ("workItemsChangeWindowUpdate", "ui.work_items_change_window_update"),
+    ("workItemsDeliveryWindowUpdate", "ui.work_items_delivery_window_update_plain"),
+    ("workItemsChangeWindowUpdate", "ui.work_items_change_window_update_plain"),
     ("workItemsGoalReading", "ui.work_items_goal_reading"),
     ("workItemsChangeReading", "ui.work_items_change_reading"),
     ("workItemsResultReading", "ui.work_items_result_reading"),
@@ -69,6 +70,9 @@ const WORK_ITEMS_WORDS: &[(&str, &str)] = &[
     ("workItemsRecordUnrecordedTitle", "ui.work_items_record_unrecorded_title"),
     ("workItemsRecordNow", "ui.work_items_record_now"),
     ("workItemsRecordSignIn", "ui.work_items_record_sign_in"),
+    ("workItemsRecordSignInSummary", "ui.work_items_record_sign_in_summary"),
+    ("workItemsRecordSignInNext", "ui.work_items_record_sign_in_next"),
+    ("workItemsRecoveryRunning", "ui.work_items_recovery_running"),
     ("workItemsRecoveryCompleted", "ui.work_items_recovery_completed"),
     ("workItemsRecoveryUndone", "ui.work_items_recovery_undone"),
     ("workItemsRecoveryWaiting", "ui.work_items_recovery_waiting"),
@@ -76,10 +80,22 @@ const WORK_ITEMS_WORDS: &[(&str, &str)] = &[
     ("workItemsRecoveryForceWarning", "ui.work_items_recovery_force_warning"),
     ("workItemsRecoveryRestore", "ui.work_items_recovery_restore"),
     ("workItemsRecoveryManualOnly", "ui.work_items_recovery_manual_only"),
+    ("workItemsRecoveryDiscard", "ui.work_items_recovery_discard"),
+    ("workItemsRecoveryDiscardConfirm", "ui.work_items_recovery_discard_confirm"),
+    ("workItemsRecoveryDiscardAction", "ui.work_items_recovery_discard_action"),
+    ("workItemsRecoveryDiscardCancel", "ui.work_items_recovery_discard_cancel"),
     ("workItemsRecoveryReplace", "ui.work_items_recovery_replace"),
     ("workItemsRecoveryDiffer", "ui.work_items_recovery_differ"),
     ("workItemsRecoveryKeep", "ui.work_items_recovery_keep"),
     ("workItemsLockRecover", "ui.work_items_lock_recover"),
+    ("workItemsSessionEditing", "ui.work_items_session_editing"),
+    ("workItemsTechnicalDetails", "ui.work_items_technical_details"),
+    ("workItemsTechnicalCopy", "ui.work_items_technical_copy"),
+    ("workItemsErrorIncomplete", "ui.work_items_error_incomplete"),
+    ("workItemsErrorIncompleteNext", "ui.work_items_error_incomplete_next"),
+    ("workItemsErrorLegacyWrite", "ui.work_items_error_legacy_write"),
+    ("workItemsErrorLegacyWriteNext", "ui.work_items_error_legacy_write_next"),
+    ("workItemsRetryRead", "ui.work_items_retry_read"),
     ("workItemsCopyRegion", "ui.work_items_copy_region"),
     ("workItemsCopyDetached", "ui.work_items_copy_detached"),
     ("workItemsContributionHeading", "ui.work_items_contribution_heading"),
@@ -88,6 +104,21 @@ const WORK_ITEMS_WORDS: &[(&str, &str)] = &[
     ("workItemsRequirementHeading", "ui.work_items_requirement_heading"),
     ("workItemsRequirementUncertain", "ui.work_items_requirement_uncertain"),
     ("workItemsSetupAction", "ui.work_items_setup_action"),
+    // The terminal write notice (#99 cases 10/11): delivered, delivery undone and file restored,
+    // recorded/uncertain/needing recovery, and its one primary action and dismiss control.
+    ("workItemsNoticeTitle", "ui.work_items_notice_title"),
+    ("workItemsNoticeDelivered", "ui.work_items_notice_delivered"),
+    ("workItemsNoticeUndone", "ui.work_items_notice_undone"),
+    ("workItemsNoticeRestored", "ui.work_items_notice_restored"),
+    ("workItemsNoticeRecorded", "ui.work_items_notice_recorded"),
+    ("workItemsNoticeUncertain", "ui.work_items_notice_uncertain"),
+    ("workItemsNoticeNeedsRecovery", "ui.work_items_notice_needs_recovery"),
+    ("workItemsNoticeBy", "ui.work_items_notice_by"),
+    ("workItemsNoticeYou", "ui.work_items_notice_you"),
+    ("workItemsNoticeHistory", "ui.work_items_notice_history"),
+    ("workItemsNoticeDismiss", "ui.work_items_notice_dismiss"),
+    ("workItemsNoticeRecover", "ui.work_items_notice_recover"),
+    ("workItemsNoticeProject", "ui.work_items_notice_project"),
 ];
 
 #[test]
@@ -106,6 +137,30 @@ fn the_work_items_page_gets_its_words_in_reading_order() {
         for (key, id) in [("whyOffline", "ui.tickets_why_offline"), ("standalone", "ui.tickets_standalone")] {
             assert_ne!(words.text(id), catalog[id], "{locale}: {id} reads the same in both orders");
             assert_eq!(state["strings"][key].as_str(), Some(catalog[id].as_str()), "{locale}: {key} ({id})");
+        }
+    }
+}
+
+/// The terminal write notice's own words are defined in English and Chinese, and the page gets
+/// exactly those texts: the notice never shows a raw message id in either language.
+#[test]
+fn the_work_items_notice_words_are_defined_in_english_and_chinese() {
+    for locale in ["en", "zh"] {
+        let catalog = catalog(locale);
+        let state: Value = serde_json::from_str(&solidcraft_ui_egui::tickets::page_state(&mut app(locale))).unwrap();
+        for key in [
+            "workItemsNoticeTitle", "workItemsNoticeDelivered", "workItemsNoticeUndone",
+            "workItemsNoticeRestored", "workItemsNoticeRecorded", "workItemsNoticeUncertain",
+            "workItemsNoticeNeedsRecovery", "workItemsNoticeBy", "workItemsNoticeYou",
+            "workItemsNoticeHistory", "workItemsNoticeDismiss", "workItemsNoticeRecover",
+            "workItemsNoticeProject",
+        ] {
+            let id = WORK_ITEMS_WORDS.iter().find(|(name, _)| *name == key)
+                .map(|(_, id)| *id).unwrap_or_else(|| panic!("{key} is not in WORK_ITEMS_WORDS"));
+            let shown = state["strings"][key].as_str()
+                .unwrap_or_else(|| panic!("{locale}: {key} is missing from the page state: {state}"));
+            assert_eq!(shown, catalog[id], "{locale}: {key} ({id})");
+            assert!(!shown.trim().is_empty(), "{locale}: {key} is empty");
         }
     }
 }
@@ -316,7 +371,9 @@ fn the_tickets_actions_send_the_assistant_reading_order() {
         let mut app = self::app(locale);
         let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         solidcraft_ui_egui::agent_chat::install_test_backend(&mut app, Box::new(Recorder(asked.clone())));
-        solidcraft_ui_egui::tickets::receive(&mut app, &ctx, r#"{"type": "ticket_ask_draft"}"#).unwrap();
+        let state: serde_json::Value = serde_json::from_str(&solidcraft_ui_egui::tickets::page_state(&mut app)).unwrap();
+        let action = serde_json::json!({"type": "ticket_ask_draft", "activation": state["ticketActivation"]});
+        solidcraft_ui_egui::tickets::receive(&mut app, &ctx, &action.to_string()).unwrap();
         let sent = asked.lock().unwrap().clone();
         assert!(sent.iter().any(|text| text.contains(&catalog["ui.tickets_ask_draft_message"])), "{locale}: ask draft sent {sent:?}");
     }

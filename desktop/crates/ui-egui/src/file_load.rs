@@ -224,11 +224,14 @@ pub struct FileLoad {
     #[cfg(feature = "test-support")]
     pub test_busy_path: Option<String>,
     /// Tests: the next load waits before this feature until cancelled.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub hold_at: Option<usize>,
     /// Tests: report the worker thread, then wait for the window's explicit release.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub worker_gate: Option<(Sender<std::thread::ThreadId>, Receiver<()>)>,
+    /// Tests: report the computed result, then wait for the window's explicit release.
+    #[cfg(any(test, feature = "test-support"))]
+    pub result_gate: Option<(Sender<std::thread::ThreadId>, Receiver<()>)>,
 }
 
 impl FileLoad {
@@ -248,6 +251,19 @@ impl FileLoad {
         let paths = paths.chain(self.test_busy_path.iter().map(String::as_str));
         paths
     }
+    /// The paths of running and queued reads that can open a design tab again. An insert or an
+    /// export does not replace a design's bytes, so a new install must not treat it as stale.
+    pub fn reload_paths(&self) -> impl Iterator<Item = &str> {
+        let paths = self.running.iter()
+            .filter(|running| matches!(running.request.kind, Kind::Open | Kind::Recover { .. }))
+            .map(|running| running.request.path.as_str())
+            .chain(self.queued.iter()
+                .filter(|request| matches!(request.kind, Kind::Open | Kind::Recover { .. }))
+                .map(|request| request.path.as_str()));
+        #[cfg(feature = "test-support")]
+        let paths = paths.chain(self.test_busy_path.iter().map(String::as_str));
+        paths
+    }
     /// The running load's progress: (features rebuilt, timeline length).
     pub fn features(&self) -> Option<(usize, usize)> {
         self.running.as_ref().map(Running::features)
@@ -258,6 +274,10 @@ impl FileLoad {
     }
     /// Signal cancellation, release the import slot and drop queued requests.
     pub fn cancel(&mut self) {
+        #[cfg(feature = "test-support")]
+        {
+            self.test_busy_path = None;
+        }
         if let Some(r) = &self.running {
             r.progress.cancel();
         }
@@ -396,6 +416,7 @@ pub fn control(app: &mut SolveApp, mut req: crate::control::ControlRequest) -> O
     // Also defend direct callers: unsupported guarded routes must never consume the request
     // into a loader that cannot preserve its original document precondition.
     if let Err(error) = crate::execution_guard::admit(app, &mut req) {
+        crate::control::release_unstarted_with(app, &mut req, error.release_code());
         let _ = req.reply.send(crate::execution_guard::refusal_json(&error));
         return None;
     }
@@ -429,6 +450,7 @@ pub fn control(app: &mut SolveApp, mut req: crate::control::ControlRequest) -> O
     let scope = match crate::control::request_scope(app, &req.params) {
         Ok(scope) => scope,
         Err(e) => {
+            crate::control::release_unstarted(app, &mut req);
             let _ = req.reply.send(json!({"ok": false, "error": e}));
             return None;
         }
@@ -440,8 +462,12 @@ pub fn control(app: &mut SolveApp, mut req: crate::control::ControlRequest) -> O
         options.remove("path");
         options.retain(|_, v| !v.is_null());
     }
+    let path = path.to_string();
+    // The loader queue owns only free file operations and replies. Never transfer a billing
+    // admission into it; a bridge request still has its own settlement owner.
+    crate::control::release_unstarted(app, &mut req);
     let request = Request {
-        path: path.into(),
+        path,
         kind,
         reply: Some(req.reply.clone()),
         scope,
@@ -564,10 +590,12 @@ fn start(app: &mut SolveApp) {
         partial_rx
     });
     let worker_finished = finished;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let worker_gate = app.file_load.worker_gate.take();
+    #[cfg(any(test, feature = "test-support"))]
+    let result_gate = app.file_load.result_gate.take();
     let spawned = std::thread::Builder::new().name("file-load".into()).spawn(move || {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some((started, release)) = worker_gate {
             let _ = started.send(std::thread::current().id());
             if release.recv_timeout(std::time::Duration::from_secs(60)).is_err() {
@@ -599,6 +627,15 @@ fn start(app: &mut SolveApp) {
             })
         }))
         .unwrap_or_else(|_| Err("the file operation failed; the current design is unchanged".into()));
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some((computed, release)) = result_gate {
+            let _ = computed.send(std::thread::current().id());
+            if release.recv_timeout(std::time::Duration::from_secs(60)).is_err() {
+                worker_finished.store(true, Ordering::Relaxed);
+                let _ = tx.send(Err("test file worker result was not released".into()));
+                return;
+            }
+        }
         worker_finished.store(true, Ordering::Relaxed);
         let _ = tx.send(result);
     });

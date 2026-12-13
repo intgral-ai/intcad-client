@@ -13,10 +13,6 @@ pub(crate) const SUBMENU_CLOSE_DELAY: f64 = 0.3;
 /// person clicks inside it. Other menus keep egui's close-on-click default.
 pub(crate) const KEEP_OPEN_ON_CLICK: egui::PopupCloseBehavior = egui::PopupCloseBehavior::CloseOnClickOutside;
 
-fn keep_open_marker() -> egui::Id {
-    egui::Id::new("sc_keep_open_menu")
-}
-
 impl Menu {
     pub(crate) fn context<R>(response: &Response, add: impl FnOnce(&mut Ui) -> R) -> Option<egui::InnerResponse<R>> {
         Container::new(&response.ctx, Surface::Popup).context_menu(response).frame(Self::frame()).show(add)
@@ -24,16 +20,6 @@ impl Menu {
 
     pub(crate) fn button<R>(ui: &mut Ui, label: impl Into<egui::WidgetText>, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<Option<R>> {
         Self::button_with_policy(ui, label, add, false)
-    }
-
-    /// A menu row whose popup must remain open while its contents are used. The account entry
-    /// uses this so copy feedback and the manual address survive the click that reveals them.
-    pub(crate) fn button_keep_open<R>(
-        ui: &mut Ui,
-        label: impl Into<egui::WidgetText>,
-        add: impl FnOnce(&mut Ui) -> R,
-    ) -> egui::InnerResponse<Option<R>> {
-        Self::button_with_policy(ui, label, add, true)
     }
 
     fn button_with_policy<R>(
@@ -140,29 +126,10 @@ impl Menu {
             {
                 ui.ctx().set_sublayer(ui.layer_id(), layer);
             }
-            Self::mark_keep_open(ui.ctx(), child.map(|(rect, _)| rect));
         }
         let response = egui::InnerResponse { response, inner: popup.map(|r| r.inner) };
         ui.set_style(previous);
         response
-    }
-
-    fn mark_keep_open(ctx: &egui::Context, child_rect: Option<Rect>) {
-        let pass = ctx.cumulative_pass_nr();
-        ctx.data_mut(|data| data.insert_temp(keep_open_marker(), (pass, child_rect)));
-    }
-
-    /// A click inside the keep-open child popup in this pass. Parent menus that close on an outside
-    /// click must stay open only for that interaction; a previous pass's response or a click
-    /// elsewhere never suppresses dismissal or an explicit File action.
-    pub(crate) fn keeps_parent_open(ctx: &egui::Context) -> bool {
-        let pass = ctx.cumulative_pass_nr();
-        let marker = ctx.data(|data| data.get_temp::<(u64, Option<Rect>)>(keep_open_marker()));
-        let Some(rect) = marker.filter(|(marked, _)| *marked == pass).and_then(|(_, rect)| rect) else {
-            return false;
-        };
-        let click = ctx.input(|i| i.pointer.any_click().then(|| i.pointer.interact_pos()).flatten());
-        click.is_some_and(|at| rect.contains(at))
     }
 
     /// Hovering a row opens its flyout, like the context menu's. The open flyout stays while the

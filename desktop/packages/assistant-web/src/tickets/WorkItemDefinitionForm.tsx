@@ -1,9 +1,9 @@
 import { RefreshCw } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button } from '@/ds/components/Button';
 import { Notice } from '@/ds/components/Notice';
 import { Textarea } from '@/ds/components/Textarea';
-import { ask, lastTickets, post } from '../host';
+import { ask, lastTickets, post, ticketWriteRefusal } from '../host';
 import type { TicketsState, WorkItemDefinitionKind, WorkItemDefinitionPin, WorkItemDefinitionReceipt, WorkItemsSnapshot } from '../host';
 import { DefinitionNotice } from './WorkItemDefinitionMessages';
 import { GitIdentity } from './GitIdentity';
@@ -45,9 +45,13 @@ function Pin({ pin, label }: { pin: WorkItemDefinitionPin; label: string }) {
   </dl>;
 }
 
-export function WorkItemDefinitionForm({ editor, view, words, canWrite, onClose }: {
+export function WorkItemDefinitionForm({ editor, view, words, visible, canWrite, onClose, writeRefusals, onLocked }: {
   editor: DefinitionEditor; view: WorkItemsSnapshot; words: TicketsState['strings']; canWrite: boolean;
+  visible: boolean;
   onClose: (receipt?: Recorded) => void;
+  writeRefusals?: TicketsState['ticketWriteRefusals'];
+  /** Whether the form holds a write whose outcome is unknown; the page keeps its draft then. */
+  onLocked: (locked: boolean) => void;
 }) {
   const { context } = view;
   const { operation } = editor;
@@ -59,18 +63,24 @@ export function WorkItemDefinitionForm({ editor, view, words, canWrite, onClose 
   const [reviewed, setReviewed] = useState<Version | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [request, setRequest] = useState<string | null>(null);
+  const submittedRead = useRef<number | undefined>(undefined);
   const [timedOut, setTimedOut] = useState(false);
   const [lastReply, setLastReply] = useState<WorkItemDefinitionReceipt | null>(null);
   const titleInput = useRef<HTMLInputElement>(null);
   const live = currentVersion(view, editor);
   const received = view.definitionReceipt;
   const matched = received?.request === request && received.operation === operation ? received : null;
-  const reply = matched ?? lastReply;
+  const denied = ticketWriteRefusal(writeRefusals, operation === 'create' ? 'ticket_work_items_create' : 'ticket_work_items_edit', context, request, words);
+  const reply = matched ?? (denied && request
+    ? { request, operation, status: 'refused' as const, error: denied, identity: false } : lastReply);
   const waiting = request !== null && !reply && !timedOut;
   const missingReceipt = request !== null && !reply && timedOut;
   const uncertain = reply?.status === 'uncertain' || missingReceipt;
   const locked = waiting || uncertain;
+  const reread = submittedRead.current !== undefined && view.readVersion !== undefined
+    && view.readVersion > submittedRead.current;
   const pinMoved = !samePin(pin, live?.pin);
+  const livePinMoved = live !== null && pinMoved;
   const stale = reviewRequired || pinMoved || reply?.status === 'stale';
   const writable = canWrite && !view.definitionAdmissionError && !view.comparison;
   const baseline = live?.definition;
@@ -79,7 +89,10 @@ export function WorkItemDefinitionForm({ editor, view, words, canWrite, onClose 
   const reviewOutdated = reviewed !== null && !sameVersion(reviewed, live);
   const candidate = stale && !reviewOutdated ? reviewed : null;
 
-  useEffect(() => { titleInput.current?.focus(); }, []);
+  useEffect(() => { if (visible) titleInput.current?.focus(); }, [visible]);
+  useLayoutEffect(() => {
+    onLocked(locked);
+  }, [onLocked, locked]);
   useEffect(() => {
     if (matched) setLastReply(matched);
   }, [matched]);
@@ -87,9 +100,15 @@ export function WorkItemDefinitionForm({ editor, view, words, canWrite, onClose 
     if (reply?.status === 'recorded') onClose(reply);
   }, [reply, onClose]);
   useEffect(() => {
-    if (pinMoved || reply?.status === 'stale') requireReview(true);
+    if (!request || !reread || !(waiting || uncertain)) return;
+    setRequest(null);
+    setTimedOut(false);
+    setLastReply(null);
+  }, [request, reread, waiting, uncertain]);
+  useEffect(() => {
+    if (livePinMoved || reply?.status === 'stale') requireReview(true);
     if (reviewOutdated) setReviewed(null);
-  }, [pinMoved, reply?.status, reviewOutdated]);
+  }, [livePinMoved, reply?.status, reviewOutdated]);
   useEffect(() => {
     if (!request) return;
     const timer = window.setTimeout(() => setTimedOut(true), 10_000);
@@ -119,6 +138,7 @@ export function WorkItemDefinitionForm({ editor, view, words, canWrite, onClose 
   const submit = () => {
     if (!ready) return;
     const next = `definition-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    submittedRead.current = view.readVersion;
     setReviewed(null);
     setRequest(next);
     setLastReply(null);
@@ -156,9 +176,9 @@ export function WorkItemDefinitionForm({ editor, view, words, canWrite, onClose 
       </section>}
       {waiting && <p role="status" className="text-sm">{words.workItemsDefRecording}</p>}
       {missingReceipt && <DefinitionNotice words={words} summary="workItemsDefMissingReceipt" />}
-      {reply?.status === 'uncertain' && <DefinitionNotice words={words} summary="workItemsDefUncertain" detail={reply.error} />}
+      {reply?.status === 'uncertain' && <DefinitionNotice words={words} context={view.context} summary="workItemsDefUncertain" detail={reply.error} />}
       {reply?.status === 'refused' && <div className="space-y-2">
-        <DefinitionNotice words={words} summary="workItemsDefRefused" detail={reply.error} />
+        <DefinitionNotice words={words} context={view.context} summary="workItemsDefRefused" detail={reply.error} />
         {reply.identity && <GitIdentity context={view.context} words={words} />}
       </div>}
       {operation === 'create' && <div className="space-y-1">

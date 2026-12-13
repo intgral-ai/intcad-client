@@ -16,10 +16,9 @@ const MAX_RESULT_EVIDENCE: usize = 32;
 // Each evidence row gets its own fresh read budget so the declared evidence
 // bound is reachable. Exhausting that row budget is reported for that row, not
 // for the whole result view.
-const EVIDENCE_ROW_COMMANDS: usize = 256;
-const EVIDENCE_ROW_SECONDS: u64 = 5;
+const EVIDENCE_ROW_COMMANDS: usize = 2048;
 const EVIDENCE_WORK_ROWS: usize = 48;
-const EVIDENCE_TOTAL_SECONDS: u64 = 30;
+const EVIDENCE_TOTAL_SECONDS: u64 = 60;
 
 #[derive(Clone, Copy)]
 struct EvidenceLimits {
@@ -45,24 +44,32 @@ const MAX_MODEL_BYTES: u64 = 1024 * 1024;
 pub enum DeliverySnapshotError {
     Stale,
     Busy,
-    Limited { error: String },
-    Incomplete { error: String },
-    Unsupported { error: String },
-    Refused { error: String },
+    Limited { error: super::PageError },
+    Incomplete { error: super::PageError },
+    Unsupported { error: super::PageError },
+    Refused { error: super::PageError },
 }
 
 impl DeliverySnapshotError {
-    fn limited(error: impl Into<String>) -> Self { Self::Limited { error: error.into() } }
-    pub(super) fn incomplete(error: impl Into<String>) -> Self { Self::Incomplete { error: error.into() } }
-    fn unsupported(error: impl Into<String>) -> Self { Self::Unsupported { error: error.into() } }
-    pub(super) fn refused(error: impl Into<String>) -> Self { Self::Refused { error: error.into() } }
+    fn limited(error: impl Into<String>) -> Self {
+        Self::Limited { error: super::PageError::new(super::Situation::Slow, error) }
+    }
+    pub(super) fn incomplete(error: impl Into<String>) -> Self {
+        Self::Incomplete { error: super::PageError::new(super::Situation::Slow, error) }
+    }
+    fn unsupported(error: impl Into<String>) -> Self {
+        Self::Unsupported { error: super::PageError::new(super::Situation::ProjectUnusable, error) }
+    }
+    pub(super) fn refused(reason: super::RefusalReason, error: impl Into<String>) -> Self {
+        Self::Refused { error: super::PageError::refused(reason, error) }
+    }
 }
 
 impl From<GitError> for DeliverySnapshotError {
     fn from(error: GitError) -> Self {
         match error {
             GitError::ReadLimited => Self::limited("the local delivery snapshot exceeded its Git read budget"),
-            _ => Self::incomplete(error.to_string()),
+            _ => Self::Incomplete { error: super::PageError::of_git_read(&error) },
         }
     }
 }
@@ -378,7 +385,9 @@ impl DeliveryResultModelJob {
 }
 
 fn local_read(git: &Git) -> Result<Git> {
-    let git = git.bounded_history(false);
+    // The snapshot classifies every delivered file; its 60 s budget needs the wider command
+    // room (the goal review's command cap is for a different job).
+    let git = git.bounded_reads(Instant::now() + Duration::from_secs(60), 2048);
     if git.is_partial_clone()? {
         return Err(DeliverySnapshotError::incomplete("the delivery snapshot requires a complete local object store; no fetch was attempted"));
     }
@@ -567,8 +576,8 @@ fn unverified(reason: impl Into<String>) -> check::VolumeVerification {
 /// becomes reported_unverified for that row; the inventory and header keep
 /// their strict whole-view limits.
 fn evidence_row_git(git: &Git, limits: &EvidenceLimits) -> Git {
-    let until = (Instant::now() + Duration::from_secs(EVIDENCE_ROW_SECONDS)).min(limits.until);
-    git.bounded_reads(until, EVIDENCE_ROW_COMMANDS)
+    // No nested per-command cap: a slow spawn must fail only at the whole view's 60 s deadline.
+    git.bounded_reads(limits.until, EVIDENCE_ROW_COMMANDS)
 }
 
 fn evidence_slot(verified: &mut usize, limits: &EvidenceLimits) -> bool {
@@ -917,8 +926,7 @@ mod tests {
             Err(error) => error,
         };
         assert!(matches!(error, DeliverySnapshotError::Incomplete { error }
-            if error.contains("single-parent")));
-        std::fs::remove_dir_all(root).unwrap();
+            if error.details().contains("single-parent")));
     }
 
     #[test]
@@ -1005,7 +1013,6 @@ mod tests {
         ).unwrap();
         assert!(evidence.is_empty(), "no row may be verified past the evidence deadline");
         assert!(overflow);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1036,6 +1043,5 @@ mod tests {
         let evidence = measurement_evidence(&git, &request, &row, "check").unwrap();
         assert!(matches!(evidence.applicability, check::VolumeVerification::ReportedUnverified { reasons }
             if reasons.iter().any(|reason| reason.contains("row read budget"))));
-        std::fs::remove_dir_all(root).unwrap();
     }
 }

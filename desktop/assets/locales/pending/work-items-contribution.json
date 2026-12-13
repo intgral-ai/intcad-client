@@ -12,7 +12,7 @@
     "ui.work_items_contribution_starting": "Starting…",
     "ui.work_items_contribution_started": "Contribution started for {label} · {folder}",
     "ui.work_items_contribution_open": "Open in a new window",
-    "ui.work_items_contribution_in_window": "Open in this window",
+    "ui.work_items_contribution_in_window": "Already open in this window",
     "ui.work_items_contribution_stale": "The Work Item changed. Refresh Tickets and start again.",
     "ui.work_items_contribution_refused": "The contribution was not started: {reason}",
     "ui.work_items_contribution_check": "Check folder"

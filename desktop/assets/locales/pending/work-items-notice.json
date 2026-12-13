@@ -1,0 +1,42 @@
+{
+  "en": {
+    "ui.work_items_notice_title": "Last change",
+    "ui.work_items_notice_warning_title": "Change needs checking",
+    "ui.work_items_notice_more_unverified": "More changes need checking. Use Check and recover to review them.",
+    "ui.work_items_notice_delivered": "The confirmed change to {item} was delivered to this project.",
+    "ui.work_items_notice_undone": "The delivery to {item} was undone.",
+    "ui.work_items_notice_restored": "An earlier version of {file} was restored for {item}.",
+    "ui.work_items_notice_attempt_delivery": "Delivery to {item}.",
+    "ui.work_items_notice_attempt_undo": "Undo of the delivery to {item}.",
+    "ui.work_items_notice_attempt_restore": "Restore of {file} for {item}.",
+    "ui.work_items_notice_recorded": "It was recorded in this project's history.",
+    "ui.work_items_notice_uncertain": "The change may have been recorded, but the app could not verify what changed. Check and recover before trying again.",
+    "ui.work_items_notice_needs_recovery": "The change was recorded, but this project's files may not be complete. Check and recover before continuing.",
+    "ui.work_items_notice_by": "By {actor} · {at}",
+    "ui.work_items_notice_you": "you",
+    "ui.work_items_notice_history": "View project history",
+    "ui.work_items_notice_dismiss": "Dismiss",
+    "ui.work_items_notice_recover": "Check and recover",
+    "ui.work_items_notice_project": "this project"
+  },
+  "zh": {
+    "ui.work_items_notice_title": "最近一次更改",
+    "ui.work_items_notice_warning_title": "更改需要检查",
+    "ui.work_items_notice_more_unverified": "还有更改需要检查。请选择“检查并恢复”进行查看。",
+    "ui.work_items_notice_delivered": "已确认的 {item} 更改已交付到此项目。",
+    "ui.work_items_notice_undone": "已撤销对 {item} 的交付。",
+    "ui.work_items_notice_restored": "已为 {item} 恢复 {file} 的较早版本。",
+    "ui.work_items_notice_attempt_delivery": "向 {item} 交付更改。",
+    "ui.work_items_notice_attempt_undo": "撤销对 {item} 的交付。",
+    "ui.work_items_notice_attempt_restore": "为 {item} 恢复 {file}。",
+    "ui.work_items_notice_recorded": "已记录到此项目的历史中。",
+    "ui.work_items_notice_uncertain": "更改可能已被记录，但应用无法确认更改了什么。重试前请检查并恢复。",
+    "ui.work_items_notice_needs_recovery": "更改已被记录，但此项目的文件可能不完整。继续前请检查并恢复。",
+    "ui.work_items_notice_by": "操作者：{actor} · {at}",
+    "ui.work_items_notice_you": "你",
+    "ui.work_items_notice_history": "查看项目历史",
+    "ui.work_items_notice_dismiss": "关闭",
+    "ui.work_items_notice_recover": "检查并恢复",
+    "ui.work_items_notice_project": "此项目"
+  }
+}

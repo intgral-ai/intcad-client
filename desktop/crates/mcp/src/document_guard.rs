@@ -97,49 +97,17 @@ fn batch_command(step: &Value) -> Option<&str> {
     step.get("command").or_else(|| step.get("id")).and_then(Value::as_str)
 }
 
-/// Ticket writes have no native execution route in this preflight. Refuse them
-/// before contacting a peer, including peers that still implement the old routes.
-pub(crate) fn held_ticket_write(method: &str, params: &Value) -> Option<&'static str> {
-    fn write_id(id: &str) -> Option<&'static str> {
-        intcad_project::command::find(id).map(|spec| spec.id).filter(|id| {
-            matches!(
-                *id,
-                "ticket.create"
-                    | "ticket.draft"
-                    | "ticket.edit"
-                    | "ticket.update"
-                    | "goal.create"
-                    | "goal.update"
-                    | "work_item.create"
-                    | "work_item.comment"
-                    | "work_item.commit"
-                    | "work_item.edit"
-                    | "work_item.check"
-                    | "work_item.measure_volume"
-                    | "work_item.init"
-                    | "work_item.migrate"
-                    | "work_item.integrate"
-                    | "work_item.integrate_cancel"
-                    | "work_item.integrate_publish"
-                    | "work_item.deliver"
-                    | "work_item.publish"
-                    | "work_item.revert"
-                    | "work_item.restore"
-                    | "work_item.recover"
-                    | "work_item.confirm_requirement"
-                    | "work_item.link_requirement"
-                    | "work_item.carry_requirement"
-                    | "work_item.open_decision"
-                    | "work_item.choose_decision"
-                    | "work_item.set_delivery_target"
-                    | "work_item.close_goal"
-                    | "work_item.deliver_goal"
-            )
-        })
+/// Ticket, goal and Work Items writes have no native execution route in this preflight. Refuse
+/// them before contacting a peer, including peers that still implement the old routes. The
+/// classification is the project's one table (`intcad_project::command::RECORD_COMMANDS`): an id
+/// in those areas that is not an explicit read is a write, known to this build or not.
+pub(crate) fn held_ticket_write(method: &str, params: &Value) -> Option<String> {
+    fn write_id(id: &str) -> Option<String> {
+        intcad_project::command::record_write(id)
     }
-    fn scan(method: &str, value: &Value, depth: u8) -> Option<&'static str> {
+    fn scan(method: &str, value: &Value, depth: u8) -> Option<String> {
         if depth > 32 {
-            return Some("command nesting");
+            return Some("command nesting".into());
         }
         if let Some(id) = write_id(method) {
             return Some(id);
@@ -149,7 +117,7 @@ pub(crate) fn held_ticket_write(method: &str, params: &Value) -> Option<&'static
                 let id = execute_command(value)?;
                 scan(id, value.get("params").unwrap_or(&Value::Null), depth + 1)
             }
-            "engine.batch" | "batch" | "engine.script" => {
+            "engine.batch" | "batch" | "engine.script" | "script" => {
                 let steps = value.as_array().or_else(|| value.get("commands")?.as_array())?;
                 steps.iter().find_map(|step| {
                     let id = batch_command(step)?;

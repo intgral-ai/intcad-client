@@ -1425,12 +1425,21 @@ fn next_number(root: &Path, filed: Option<u32>, prefix: &str) -> Result<u32, Tic
 /// What a person sees when making a ticket with nobody signed in.
 pub const SIGN_IN: &str = "sign in to make tickets: every ticket keeps who made it (tickets can be read without signing in)";
 
+/// Person-authored changes need an account. App-owned bookkeeping and the explicit
+/// CLI Assistant paths retain their own authority and rules.
+fn signed_in_person(by: &Who) -> Result<(), TicketError> {
+    if by.kind == Actor::Person && by.account.trim().is_empty() {
+        return Err(TicketError::Refused("sign in to make changes to tickets and goals".into()));
+    }
+    Ok(())
+}
+
 /// Refused unless `by` is a signed-in person or a signed-in person's Assistant.
 fn may_make(by: &Who) -> Result<(), TicketError> {
     if by.kind == Actor::App {
         return Err(TicketError::Refused("tickets and goals are made by a person or the Assistant".into()));
     }
-    if by.account.is_empty() {
+    if by.account.trim().is_empty() {
         return Err(TicketError::Refused(SIGN_IN.into()));
     }
     Ok(())
@@ -1592,6 +1601,7 @@ fn step(
     seen: Option<u64>,
     change: impl FnOnce(&mut Ticket, &mut Line) -> Result<(), TicketError>,
 ) -> Result<Ticket, TicketError> {
+    signed_in_person(&line.by)?;
     let _writer = begin_legacy_write(root)?;
     step_locked(root, load(root, id)?, line, seen, change)
 }
@@ -1635,7 +1645,7 @@ fn not_app(by: &Who) -> Result<(), TicketError> {
     if by.kind == Actor::App {
         return Err(TicketError::Refused("a ticket is changed by a person or the Assistant".into()));
     }
-    Ok(())
+    signed_in_person(by)
 }
 
 /// Who may move a ticket from one state to another. This is the one place the rule lives: every
@@ -1737,7 +1747,7 @@ fn person_only(by: &Who, what: &str) -> Result<(), TicketError> {
     if by.kind != Actor::Person {
         return Err(TicketError::Refused(format!("only a person {what}; the Assistant voids a ticket instead, with the reason")));
     }
-    Ok(())
+    signed_in_person(by)
 }
 
 /// The sub-tickets of `id` that are not deleted: they go to 已删除 with it.
@@ -2230,6 +2240,7 @@ fn comment_files(root: &Path, paths: &[String]) -> Result<Vec<String>, TicketErr
 /// a person's save made on that revision is still taken. `view`: the agent asks the app to add a
 /// picture of the 3D view to it ([`comment_view`]).
 pub fn comment(root: &Path, id: &str, by: &Who, text: &str, files: &[String], view: bool) -> Result<Event, TicketError> {
+    signed_in_person(by)?;
     let _writer = begin_legacy_write(root)?;
     if by.kind == Actor::App {
         return Err(TicketError::Refused("a comment is written by a person or the Assistant".into()));
@@ -2388,6 +2399,7 @@ pub fn attach_file(root: &Path, id: &str, source: &Path, by: &Who) -> Result<Tic
     if by.kind != Actor::Person {
         return Err(TicketError::Refused("only a person changes a ticket's attachments".into()));
     }
+    signed_in_person(by)?;
     let _writer = begin_legacy_write(root)?;
     let ticket = load(root, id)?;
     if ticket.deleted {
@@ -2466,6 +2478,7 @@ pub fn create_goal(root: &Path, goal: NewGoal, by: &Who) -> Result<Goal, TicketE
 
 /// Load a goal, change it, write it and record the step, as [`step`] does for a ticket.
 fn goal_step(root: &Path, id: &str, line: Line, change: impl FnOnce(&mut Goal) -> Result<(), TicketError>) -> Result<Goal, TicketError> {
+    signed_in_person(&line.by)?;
     not_app(&line.by)?;
     let _writer = begin_legacy_write(root)?;
     goal_step_locked(root, load_goal(root, id)?, line, change)
@@ -2489,6 +2502,7 @@ fn goal_refused(goal: &Goal, what: &str) -> TicketError {
 /// Assistant. A closed goal opens again only by a new round ([`new_round`]); a goal closes only by
 /// [`close_goal`]; a move out of void restores it.
 pub fn goal_state(root: &Path, id: &str, to: GoalState, text: Option<&str>, by: &Who) -> Result<Goal, TicketError> {
+    signed_in_person(by)?;
     let text = match to {
         GoalState::Closed => {
             return Err(TicketError::Invalid(format!("{id} closes with action close and a measured value for each of its checks")));
@@ -2538,6 +2552,7 @@ pub fn restore_goal(root: &Path, id: &str, by: &Who) -> Result<Goal, TicketError
 /// Change a goal's title, request, checks or linked files, by a person or the Assistant; the
 /// Assistant gives `why` (required). A save that changes nothing writes nothing.
 pub fn edit_goal(root: &Path, id: &str, edit: GoalEdit, why: Option<&str>, by: &Who) -> Result<Goal, TicketError> {
+    signed_in_person(by)?;
     let why = match by.kind {
         Actor::Agent => Some(said(why, "text", SAY_EDITED)?),
         _ => note(why.map(str::to_string))?,
@@ -2775,8 +2790,6 @@ mod compound_write_tests {
         assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
         assert_eq!(load(&root, &ticket.id).unwrap().revision, ticket.revision);
         assert_eq!(fs::read(folder(&root).join(EVENTS)).unwrap(), history);
-        fs::remove_dir_all(root).unwrap();
-        fs::remove_dir_all(external).unwrap();
     }
 
     #[test]
@@ -2818,7 +2831,5 @@ mod compound_write_tests {
         ] {
             assert_eq!(fs::read(root.join(path)).unwrap(), bytes);
         }
-        fs::remove_dir_all(root).unwrap();
-        fs::remove_dir_all(external).unwrap();
     }
 }

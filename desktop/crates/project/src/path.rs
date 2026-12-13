@@ -109,6 +109,14 @@ pub(crate) const GIT_CREATION_FLAGS: u32 = 0x0800_0000;
 /// `core.fsmonitor=false` is app-wide: a monitor configured by the person is trusted, but the
 /// window's own Git commands must never run it. `-c` options precede the subcommand appended by
 /// each caller.
+///
+/// The line-ending overrides are app-wide too. The app compares and hashes work-tree bytes with
+/// Git blobs, and installs its own checkout with two-tree `read-tree`, so a system or global
+/// `core.autocrlf` (Git for Windows ships `true`) or `core.eol` must never rewrite those bytes.
+/// `core.safecrlf=false` keeps the override from turning a harmless mixed-ending file into a
+/// refusal inside commands whose output the app never publishes. A repository's own
+/// `.gitattributes`/`.git/info/attributes` outrank these overrides; the delivery and recovery
+/// paths check the converted blob with `cat-file --filters` and refuse before writing.
 pub(crate) fn git_program() -> std::process::Command {
     #[allow(unused_mut)]
     let mut command = std::process::Command::new("git");
@@ -117,7 +125,16 @@ pub(crate) fn git_program() -> std::process::Command {
         use std::os::windows::process::CommandExt;
         command.creation_flags(GIT_CREATION_FLAGS);
     }
-    command.args(["-c", "core.fsmonitor=false"]);
+    command.args([
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.autocrlf=false",
+        "-c",
+        "core.eol=lf",
+        "-c",
+        "core.safecrlf=false",
+    ]);
     command
 }
 
@@ -302,7 +319,7 @@ pub fn relative_within(candidate: &Path, root: &Path) -> Option<PathBuf> {
 
 /// The ordinary spelling of `path` with every existing ancestor resolved through symlinks.
 /// Components below the deepest existing ancestor stay as written.
-fn canonical_with_missing(path: &Path) -> Option<PathBuf> {
+pub fn canonical_with_missing(path: &Path) -> Option<PathBuf> {
     let mut suffix = Vec::new();
     let mut current = path.to_path_buf();
     loop {
@@ -347,6 +364,7 @@ pub(crate) fn windows_relative_text(candidate: &str, root: &str) -> Option<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::work_items::test_support::Temp;
 
     fn plain(text: &str) -> Result<String, UnsupportedFolderPath> {
         plain_path_text(text)
@@ -387,11 +405,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn relative_within_resolves_symlinks_and_relative_spellings() {
-        let root = std::env::temp_dir().join(format!(
-            "intcad-path-within-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-        ));
+        let root = Temp::new("path-within");
         std::fs::create_dir_all(root.join("real")).unwrap();
         std::fs::write(root.join("real").join("Box.sc"), b"x").unwrap();
         std::os::unix::fs::symlink(root.join("real"), root.join("link")).unwrap();
@@ -410,7 +424,6 @@ mod tests {
             Some(PathBuf::from("Box.sc")),
             "a relative spelling is taken below the root"
         );
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

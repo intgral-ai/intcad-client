@@ -75,7 +75,7 @@ pub(super) fn validated_models(git: &Git, candidate: &str) -> Result<Vec<ReviewF
                 return Err(bad_record("unsupported file in Work Item records".into()));
             }
         } else if is_preview_file(path, mode) {
-            let pin = ComparisonPreviewJob { git: git.clone(), revision: candidate.into(), path: path.into(),
+            let pin = ComparisonPreviewJob { git: git.operation(), revision: candidate.into(), path: path.into(),
                 stage: 4, mode: mode.into(), object: blob.into() };
             let bytes = pin.checked_blob().map_err(|error| invalid(&format!("`{path}`: {error}")))?;
             if std::path::Path::new(path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("json"))

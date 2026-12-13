@@ -7,10 +7,12 @@ import { Ban, Ellipsis, Goal as GoalIcon, Maximize2, Minimize2, RotateCcw } from
 import type { ReactNode } from 'react';
 import { useState } from 'react';
 import type { Goal, GoalCheck, TicketsState } from '../host';
+import { ReadOnlyNotice } from './ReadOnlyNotice';
 import { ask, pictureUrl, post } from '../host';
 import { StateMark, goalMark } from './icons';
 import { Feed, Files, Person, Prop, Reason } from './parts';
 import { fill, goalWord, moment, refusalText } from './shared';
+import { LegacyErrorNotice } from './ErrorNotice';
 import type { Full, Words } from './shared';
 import { Badge } from '@/ds/components/Badge';
 import { Breadcrumb, Crumb } from '@/ds/components/Breadcrumb';
@@ -18,7 +20,6 @@ import { Button } from '@/ds/components/Button';
 import { Dialog, DialogContent, DialogTitle } from '@/ds/components/Dialog';
 import { DropdownMenu } from '@/ds/components/DropdownMenu';
 import { Meter } from '@/ds/components/Meter';
-import { Notice } from '@/ds/components/Notice';
 
 interface View {
   state: TicketsState;
@@ -214,9 +215,7 @@ function Content({ view, narrow }: { view: View; narrow: boolean }) {
   return (
     <>
       {state.error && (
-        <Notice variant="destructive" className="mb-4">
-          <Notice.Message>{refusalText(state)}</Notice.Message>
-        </Notice>
+        <div className="mb-4"><LegacyErrorNotice text={refusalText(state)} words={words} context={state.workItemsContext ?? undefined} /></div>
       )}
       <div className="mb-4 flex size-10 items-center justify-center rounded-lg bg-fill text-muted-foreground">
         <GoalIcon className="size-5" aria-hidden />
@@ -278,7 +277,7 @@ function Top({ view, large }: { view: View; large: boolean }) {
             <Maximize2 />
           </Button>
         )}
-        <DropdownMenu>
+        {!view.state.ticketPanelReadOnly && <DropdownMenu>
           <DropdownMenu.Trigger variant="ghost" size="icon-sm" aria-label={words.more} tooltip={words.more}>
             <Ellipsis />
           </DropdownMenu.Trigger>
@@ -295,9 +294,9 @@ function Top({ view, large }: { view: View; large: boolean }) {
               </DropdownMenu.Item>
             )}
           </DropdownMenu.Content>
-        </DropdownMenu>
+        </DropdownMenu>}
       </div>
-      {voiding && (
+      {voiding && !view.state.ticketPanelReadOnly && (
         <Reason
           title={fill(words.voidTitle, { id: goal.title })}
           placeholder={words.voidWhy}
@@ -320,6 +319,7 @@ export function GoalView({ state, goal, tickets, large }: { state: TicketsState;
         <DialogContent size="xl" showCloseButton={false} className="h-[calc(100dvh-4rem)] max-w-5xl overflow-hidden p-0">
           <DialogTitle className="sr-only">{goal.title}</DialogTitle>
           <Top view={view} large />
+          <ReadOnlyNotice state={state} />
           <div className="flex min-h-0 flex-1">
             <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
               <article className="mx-auto max-w-3xl px-10 py-8">

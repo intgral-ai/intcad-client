@@ -31,7 +31,7 @@ pub enum ContributionError {
     /// The task branch moved since the person saw it.
     Stale(String),
     /// The request is not valid for this checkout.
-    Refused(String),
+    Refused { reason: super::RefusalReason, message: String },
 }
 
 impl fmt::Display for ContributionError {
@@ -40,7 +40,8 @@ impl fmt::Display for ContributionError {
             Self::Store(error) => write!(f, "{error}"),
             Self::Git(error) => write!(f, "{error}"),
             Self::Action(error) => write!(f, "{error}"),
-            Self::Stale(message) | Self::Refused(message) => write!(f, "{message}"),
+            Self::Stale(message) => write!(f, "{message}"),
+            Self::Refused { message, .. } => write!(f, "{message}"),
         }
     }
 }
@@ -54,7 +55,7 @@ impl ContributionError {
             Self::Store(error) => error.is_identity(),
             Self::Git(error) => error.is_identity(),
             Self::Action(error) => error.is_identity(),
-            Self::Stale(_) | Self::Refused(_) => false,
+            Self::Stale(_) | Self::Refused { .. } => false,
         }
     }
 }
@@ -80,8 +81,8 @@ impl From<LockError> for ContributionError {
     }
 }
 
-fn refused(message: impl Into<String>) -> ContributionError {
-    ContributionError::Refused(message.into())
+fn refused(reason: super::RefusalReason, message: impl Into<String>) -> ContributionError {
+    ContributionError::Refused { reason, message: message.into() }
 }
 
 fn stale(message: impl Into<String>) -> ContributionError {
@@ -186,6 +187,13 @@ pub struct ContributionStartJob {
 pub struct ContributionStartCompletion {
     pub(super) request: ContributionStartRequest,
     pub(super) result: Result<ContributionStarted, ContributionError>,
+    may_have_written: bool,
+}
+
+impl ContributionStartCompletion {
+    pub fn may_have_written(&self) -> bool {
+        self.may_have_written
+    }
 }
 
 impl ContributionStartJob {
@@ -197,7 +205,18 @@ impl ContributionStartJob {
         &self.request
     }
 
+    pub fn root(&self) -> &Path {
+        self.git.root()
+    }
+
     pub fn run(self) -> ContributionStartCompletion {
+        self.run_verified(|_| true)
+    }
+
+    /// The native worker checks the checkout it captured before taking the writer lock
+    /// and again after the store is opened, before creating any Git objects or refs.
+    pub fn run_verified(self, verify: impl Fn(&Path) -> bool) -> ContributionStartCompletion {
+        let mut may_have_written = false;
         let result = (|| {
             let task_ref = WorkItems::task_ref_for(&self.request.item);
             let current = self.git.ref_target(&task_ref)?;
@@ -212,9 +231,13 @@ impl ContributionStartJob {
                 &self.request.label,
                 Some(&self.request.directory),
             )?;
-            start_contribution(&self.git, &self.request.actor, &plan)
+            start_contribution_tracked(&self.git, &self.request.actor, &plan,
+                |git, directory, branch| git.worktree_add_branch(directory, branch),
+                || may_have_written = true,
+                verify,
+            )
         })();
-        ContributionStartCompletion { request: self.request, result }
+        ContributionStartCompletion { request: self.request, result, may_have_written }
     }
 }
 
@@ -225,12 +248,12 @@ pub fn plan_contribution(
     label: &str,
     directory: Option<&Path>,
 ) -> Result<ContributionPlan, ContributionError> {
-    format::safe_id(item_id).map_err(|error| refused(error.to_string()))?;
+    format::safe_id(item_id).map_err(|error| refused(super::RefusalReason::ItemUnavailable, error.to_string()))?;
     let label = clean_label(label)?;
     let task_ref = WorkItems::task_ref_for(item_id);
     let task_tip = git
         .ref_target(&task_ref)?
-        .ok_or_else(|| refused("the Work Item has no local task branch to contribute to"))?;
+        .ok_or_else(|| refused(super::RefusalReason::ItemUnavailable, "the Work Item has no local task branch to contribute to"))?;
     let store = WorkItems::open(git.root())?;
     let item = store.load_at(item_id, &task_tip)?;
     let _design = primary_design(git, &task_tip)?;
@@ -246,7 +269,7 @@ pub fn plan_contribution(
         reference = format!("refs/heads/work/{item_id}/{uuid}");
     }
     if !free {
-        return Err(refused("could not find a free contribution branch name; try again"));
+        return Err(refused(super::RefusalReason::TryAgain, "could not find a free contribution branch name; try again"));
     }
     let (directory, _) = match directory {
         Some(directory) => validate_directory(git, directory)?,
@@ -284,33 +307,47 @@ fn start_contribution_with(
     plan: &ContributionPlan,
     add_worktree: impl FnOnce(&Git, &Path, &str) -> Result<(), GitError>,
 ) -> Result<ContributionStarted, ContributionError> {
-    format::safe_id(&plan.item).map_err(|error| refused(error.to_string()))?;
+    start_contribution_tracked(git, actor, plan, add_worktree, || {}, |_| true)
+}
+
+fn start_contribution_tracked(
+    git: &Git,
+    actor: &Actor,
+    plan: &ContributionPlan,
+    add_worktree: impl FnOnce(&Git, &Path, &str) -> Result<(), GitError>,
+    begin: impl FnOnce(),
+    verify: impl Fn(&Path) -> bool,
+) -> Result<ContributionStarted, ContributionError> {
+    format::safe_id(&plan.item).map_err(|error| refused(super::RefusalReason::ItemUnavailable, error.to_string()))?;
     let label = clean_label(&plan.label)?;
     let canonical_task = WorkItems::task_ref_for(&plan.item);
     if plan.task_ref != canonical_task {
-        return Err(refused("the plan names a different Work Item task branch"));
+        return Err(refused(super::RefusalReason::CheckoutChanged, "the plan names a different Work Item task branch"));
     }
     let prefix = format!("refs/heads/work/{}/", plan.item);
     if !plan.reference.starts_with(&prefix)
         || plan.reference[prefix.len()..].is_empty()
         || plan.reference[prefix.len()..].contains('/')
     {
-        return Err(refused("the contribution branch name is not one Work Item contribution"));
+        return Err(refused(super::RefusalReason::InvalidInput, "the contribution branch name is not one Work Item contribution"));
     }
     git.text(&["check-ref-format", &plan.reference])?;
     // A cheap first look, so an obviously bad folder is refused before taking the writer lock.
     validate_directory(git, &plan.directory)?;
     #[cfg(test)]
     tests::before_lock_gate();
+    if !verify(git.root()) {
+        return Err(refused(super::RefusalReason::CheckoutChanged, "the project checkout changed before creating the contribution"));
+    }
     let _lock = Lock::acquire(git)?;
     policy::authorize(actor, &Change::StartContribution { label: &label })
-        .map_err(|refusal| refused(refusal.to_string()))?;
+        .map_err(|refusal| refused(super::RefusalReason::ContributionLabel, refusal.to_string()))?;
     // The folder is re-validated under the lock. Between the first look and this point another
     // start may have created and registered its worktree here; that copy must be left alone.
     let (directory, existed) = validate_directory(git, &plan.directory)?;
-    action::require_no_unfinished_action(git)?;
+    action::require_checkout_idle(git, action::CheckoutAdmission::HoldingLock)?;
     if git.is_partial_clone()? {
-        return Err(refused("starting a contribution requires a complete local repository"));
+        return Err(refused(super::RefusalReason::ProjectUnavailable, "starting a contribution requires a complete local repository"));
     }
     let configuration = git.unsafe_configuration()?;
     if !configuration.is_empty() {
@@ -325,9 +362,12 @@ fn start_contribution_with(
                 "the task branch moved since the copy was shown; refresh Tickets before starting a contribution",
             ));
         }
-        None => return Err(refused("the Work Item has no local task branch to contribute to")),
+        None => return Err(refused(super::RefusalReason::ItemUnavailable, "the Work Item has no local task branch to contribute to")),
     }
     let store = WorkItems::open(git.root())?;
+    if !verify(store.git().root()) {
+        return Err(refused(super::RefusalReason::CheckoutChanged, "the project checkout changed before creating the contribution"));
+    }
     let item = store.load_at(&plan.item, &plan.task_tip)?;
     if item.key != plan.key {
         return Err(stale(
@@ -336,10 +376,10 @@ fn start_contribution_with(
     }
     let design = primary_design(git, &plan.task_tip)?;
     if git.ref_target(&plan.reference)?.is_some() {
-        return Err(refused(format!(
-            "the contribution branch `{}` already exists; plan again",
-            plan.reference
-        )));
+        return Err(refused(
+            super::RefusalReason::AlreadyDone,
+            format!("the contribution branch `{}` already exists; plan again", plan.reference),
+        ));
     }
     let tree = git.commit_tree(&plan.task_tip)?;
     let message = format!(
@@ -358,6 +398,7 @@ fn start_contribution_with(
     // A crash between this ref and `worktree add` leaves an orphan contribution branch with no
     // checkout. That is tracked, not auto-repaired: the row is still listed (the label comes from
     // the start commit) but offers no Open, because no registered worktree exists for it.
+    begin();
     git.update_ref(&RefUpdate {
         name: plan.reference.clone(),
         new: commit.clone(),
@@ -366,7 +407,7 @@ fn start_contribution_with(
     let branch = plan
         .reference
         .strip_prefix("refs/heads/")
-        .ok_or_else(|| refused("the contribution branch is not a local branch"))?;
+        .ok_or_else(|| refused(super::RefusalReason::ItemUnavailable, "the contribution branch is not a local branch"))?;
     let design_path = directory.join(&design);
     let checkout_check = || -> Result<(), String> {
         let root = std::fs::symlink_metadata(&directory).map_err(|error| {
@@ -481,7 +522,7 @@ fn rollback_contribution(
 /// One trimmed line of at most 64 characters; no control characters.
 fn clean_label(raw: &str) -> Result<String, ContributionError> {
     super::panel_compare::sanitize_label(raw).ok_or_else(|| {
-        refused("a contribution label must be 1–64 characters with no line breaks, control or bidi format characters")
+        refused(super::RefusalReason::ContributionLabel, "a contribution label must be 1–64 characters with no line breaks, control or bidi format characters")
     })
 }
 
@@ -510,10 +551,10 @@ fn default_directory(
 ) -> Result<PathBuf, ContributionError> {
     let parent = root
         .parent()
-        .ok_or_else(|| refused("the project folder has no parent for a sibling copy"))?;
+        .ok_or_else(|| refused(super::RefusalReason::Folder, "the project folder has no parent for a sibling copy"))?;
     let project = root
         .file_name()
-        .ok_or_else(|| refused("the project folder has no name for a sibling copy"))?
+        .ok_or_else(|| refused(super::RefusalReason::Folder, "the project folder has no name for a sibling copy"))?
         .to_string_lossy();
     let suffix = label_slug(label).unwrap_or_else(|| short_uuid(uuid));
     let base = format!("{project}-{suffix}");
@@ -524,64 +565,65 @@ fn default_directory(
             return Ok(candidate);
         }
     }
-    Err(refused("could not find a free sibling folder for the contribution"))
+    Err(refused(super::RefusalReason::Folder, "could not find a free sibling folder for the contribution"))
 }
 
 /// Validate one directory and return its canonical path, plus whether it already existed.
 fn validate_directory(git: &Git, directory: &Path) -> Result<(PathBuf, bool), ContributionError> {
     if !directory.is_absolute() {
-        return Err(refused("the contribution folder must be an absolute path"));
+        return Err(refused(super::RefusalReason::Folder, "the contribution folder must be an absolute path"));
     }
     let name = directory
         .file_name()
         .filter(|name| !name.is_empty())
-        .ok_or_else(|| refused("the contribution folder must name a new or empty folder"))?;
+        .ok_or_else(|| refused(super::RefusalReason::Folder, "the contribution folder must name a new or empty folder"))?;
     #[cfg(windows)]
     {
         // A contribution folder is local and never enters the repository, so its name follows
         // the Windows rule only where the folder is made.
         let name = name
             .to_str()
-            .ok_or_else(|| refused("the contribution folder name is not valid Unicode"))?;
+            .ok_or_else(|| refused(super::RefusalReason::Folder, "the contribution folder name is not valid Unicode"))?;
         if let Some(problem) = crate::path::component_problem(name) {
-            return Err(refused(problem.refusal(name)));
+            return Err(refused(super::RefusalReason::Folder, problem.refusal(name)));
         }
     }
     let parent = directory
         .parent()
-        .ok_or_else(|| refused("the contribution folder needs a parent folder"))?;
+        .ok_or_else(|| refused(super::RefusalReason::Folder, "the contribution folder needs a parent folder"))?;
     let parent = std::fs::canonicalize(parent).map_err(|_| {
-        refused(format!(
-            "the contribution folder's parent `{}` does not exist",
-            parent.display()
-        ))
+        refused(
+            super::RefusalReason::Folder,
+            format!("the contribution folder's parent `{}` does not exist", parent.display()),
+        )
     })?;
-    let parent = crate::path::plain_path(&parent).map_err(|error| refused(error.to_string()))?;
+    let parent = crate::path::plain_path(&parent).map_err(|error| refused(super::RefusalReason::Folder, error.to_string()))?;
     let metadata = std::fs::metadata(&parent)
-        .map_err(|error| refused(format!("could not inspect `{}`: {error}", parent.display())))?;
+        .map_err(|error| refused(super::RefusalReason::Folder, format!("could not inspect `{}`: {error}", parent.display())))?;
     if !metadata.is_dir() {
-        return Err(refused(format!("`{}` is not a folder", parent.display())));
+        return Err(refused(super::RefusalReason::Folder, format!("`{}` is not a folder", parent.display())));
     }
     if !parent_is_writable(&metadata) {
-        return Err(refused(format!(
-            "the contribution folder's parent `{}` is not writable",
-            parent.display()
-        )));
+        return Err(refused(
+            super::RefusalReason::Folder,
+            format!("the contribution folder's parent `{}` is not writable", parent.display()),
+        ));
     }
     let candidate = parent.join(name);
     let existed = match std::fs::symlink_metadata(&candidate) {
         Ok(metadata) => {
             if metadata.file_type().is_symlink() {
-                return Err(refused("the contribution folder must not be a symbolic link"));
+                return Err(refused(super::RefusalReason::Folder, "the contribution folder must not be a symbolic link"));
             }
             if !metadata.is_dir() {
-                return Err(refused("the contribution folder must be a new or empty folder"));
+                return Err(refused(super::RefusalReason::Folder, "the contribution folder must be a new or empty folder"));
             }
             let mut entries = std::fs::read_dir(&candidate).map_err(|error| {
-                refused(format!("could not read `{}`: {error}", candidate.display()))
+                refused(super::RefusalReason::Folder, format!("could not read `{}`: {error}", candidate.display()))
             })?;
             if entries.next().is_some() {
                 return Err(refused(
+                    super::RefusalReason::Folder,
                     "the contribution folder exists and is not empty; choose a new or empty folder",
                 ));
             }
@@ -589,26 +631,29 @@ fn validate_directory(git: &Git, directory: &Path) -> Result<(PathBuf, bool), Co
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         Err(error) => {
-            return Err(refused(format!(
-                "could not inspect `{}`: {error}",
-                candidate.display()
-            )));
+            return Err(refused(
+                super::RefusalReason::Folder,
+                format!("could not inspect `{}`: {error}", candidate.display()),
+            ));
         }
     };
     for entry in git.worktrees()? {
         if same_path(&entry.path, &candidate) {
-            return Err(refused(format!(
-                "the contribution folder `{}` is already a registered Git worktree",
-                candidate.display()
-            )));
+            return Err(refused(
+                super::RefusalReason::Folder,
+                format!("the contribution folder `{}` is already a registered Git worktree", candidate.display()),
+            ));
         }
     }
     for root in worktree_roots(git)? {
         if path_within(&candidate, &root) {
-            return Err(refused(format!(
-                "the contribution folder may not be inside the project repository or a Git worktree (`{}`)",
-                root.display()
-            )));
+            return Err(refused(
+                super::RefusalReason::Folder,
+                format!(
+                    "the contribution folder may not be inside the project repository or a Git worktree (`{}`)",
+                    root.display()
+                ),
+            ));
         }
     }
     Ok((candidate, existed))
@@ -699,30 +744,32 @@ fn worktree_roots(git: &Git) -> Result<Vec<PathBuf>, ContributionError> {
 pub(super) fn primary_design(git: &Git, tip: &str) -> Result<String, ContributionError> {
     let bytes = git
         .blob(tip, ".intcad/project.toml")?
-        .ok_or_else(|| refused("the task version has no project manifest"))?;
+        .ok_or_else(|| refused(super::RefusalReason::ItemUnavailable, "the task version has no project manifest"))?;
     let manifest: crate::project::ProjectManifest = toml::from_str(
         std::str::from_utf8(&bytes)
-            .map_err(|_| refused("the task version's project manifest is not UTF-8"))?,
+            .map_err(|_| refused(super::RefusalReason::ItemUnavailable, "the task version's project manifest is not UTF-8"))?,
     )
-    .map_err(|error| refused(format!("the task version's project manifest is invalid: {error}")))?;
+    .map_err(|error| refused(super::RefusalReason::ItemUnavailable, format!("the task version's project manifest is invalid: {error}")))?;
     let design = manifest
         .designs
         .first()
         .cloned()
         .filter(|design| !design.is_empty())
-        .ok_or_else(|| refused("the project has no primary design to open in the contribution"))?;
+        .ok_or_else(|| refused(super::RefusalReason::ItemUnavailable, "the project has no primary design to open in the contribution"))?;
     if Path::new(&design).is_absolute() || Path::new(&design).components().any(|component| {
         !matches!(component, std::path::Component::Normal(_))
     }) {
-        return Err(refused(format!(
-            "the project's primary design `{design}` is not a project-relative file"
-        )));
+        return Err(refused(
+            super::RefusalReason::ItemUnavailable,
+            format!("the project's primary design `{design}` is not a project-relative file"),
+        ));
     }
     match git.tree_entry(tip, &design)? {
         Some((mode, _)) if mode == "100644" || mode == "100755" => Ok(design),
-        _ => Err(refused(format!(
-            "the project's primary design `{design}` is not in this task version"
-        ))),
+        _ => Err(refused(
+            super::RefusalReason::ItemUnavailable,
+            format!("the project's primary design `{design}` is not in this task version"),
+        )),
     }
 }
 
@@ -796,24 +843,24 @@ mod tests {
     }
 
     struct Fixture {
-        parent: PathBuf,
         root: PathBuf,
         git: Git,
         task_tip: String,
         item: String,
         reference: String,
+        // Fields drop after Drop::drop in declaration order; the owned folder goes last.
+        parent: Temp,
     }
 
     impl Drop for Fixture {
         fn drop(&mut self) {
             let _ = self.git.text(&["worktree", "prune"]);
-            let _ = std::fs::remove_dir_all(&self.parent);
         }
     }
 
     impl Fixture {
         fn new() -> Self {
-            let parent = Temp::new("contribution").keep();
+            let parent = Temp::new("contribution");
             let root = parent.join("project");
             std::fs::create_dir_all(&root).unwrap();
             let git = Git::open(&scratch_repo_into(&root)).unwrap();
@@ -835,7 +882,7 @@ mod tests {
             let task_tip = git.commit_object(&tree, &[base], "task item\n").unwrap();
             let reference = WorkItems::task_ref_for(&item);
             git.text(&["update-ref", &reference, &task_tip]).unwrap();
-            Self { parent, root, git, task_tip, item, reference }
+            Self { root, git, task_tip, item, reference, parent }
         }
 
         fn plan(&self, label: &str, directory: Option<&Path>) -> ContributionPlan {
@@ -931,6 +978,7 @@ mod tests {
 
         let mut panel = Panel::default();
         panel.observe(Some(&plan.directory));
+        panel.test_read_now();
         let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
         assert_eq!(view["checkout"]["kind"], "contribution");
         assert_eq!(view["checkout"]["label"], "Alice Smith");
@@ -939,7 +987,6 @@ mod tests {
         assert_eq!(view["checkout"]["branch"], plan.reference);
         drop(panel);
         fixture.cleanup(&plan);
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -979,7 +1026,6 @@ mod tests {
         let long = "x".repeat(65);
         let error = plan_contribution(&fixture.git, &fixture.item, &long, None).unwrap_err();
         assert!(error.to_string().contains("1–64"), "{error}");
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -1013,7 +1059,17 @@ mod tests {
         assert!(error.to_string().contains("worktree") || error.to_string().contains("inside"), "{error}");
         fixture.cleanup(&contribution);
         let _ = std::fs::remove_dir_all(nonempty);
-        std::fs::remove_dir_all(&fixture.root).unwrap();
+    }
+
+    #[test]
+    fn a_plan_with_a_non_contribution_branch_is_invalid_input() {
+        let fixture = Fixture::new();
+        let mut plan = fixture.plan("Alice", None);
+        plan.reference.push_str("/nested");
+        let error = start_contribution(&fixture.git, &plan).unwrap_err();
+        assert!(matches!(&error, ContributionError::Refused { reason: crate::work_items::RefusalReason::InvalidInput, .. }), "{error}");
+        assert!(fixture.git.ref_target(&plan.reference).unwrap().is_none());
+        assert!(!plan.directory.exists());
     }
 
     #[test]
@@ -1030,7 +1086,24 @@ mod tests {
         assert!(matches!(&error, ContributionError::Stale(_)), "{error}");
         assert!(fixture.git.ref_target(&plan.reference).unwrap().is_none());
         assert!(!plan.directory.exists());
-        std::fs::remove_dir_all(&fixture.root).unwrap();
+    }
+
+    #[test]
+    fn checkout_admission_blocks_contribution_install_during_a_clean_merge() {
+        let fixture = Fixture::new();
+        let git = &fixture.git;
+        let plan = fixture.plan("Alice", None);
+        let merge = git.git_dir().join("MERGE_HEAD");
+        std::fs::write(&merge, format!("{}\n", git.resolve("HEAD").unwrap())).unwrap();
+        assert!(git.blocking_status().unwrap().is_empty());
+        action::tests::without_checkout_writes(git, || {
+            let error = start_contribution(git, &plan).unwrap_err();
+            assert!(matches!(error, ContributionError::Action(ActionError::Git(GitError::UnfinishedChanges(_)))), "{error:?}");
+        });
+        assert!(!plan.directory.exists());
+        std::fs::remove_file(merge).unwrap();
+        assert!(start_contribution(git, &plan).is_ok());
+        fixture.cleanup(&plan);
     }
 
     #[test]
@@ -1049,7 +1122,6 @@ mod tests {
         let error = start_contribution(&fixture.git, &human(), &plan).unwrap_err();
         assert!(error.to_string().contains("lock"), "{error}");
         drop(lock);
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -1085,7 +1157,6 @@ mod tests {
         assert!(fixture.git.refs(&["refs/heads/work"]).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_file(&outcome);
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -1118,7 +1189,6 @@ mod tests {
         assert!(error.to_string().contains("design") || error.to_string().contains("checkout"), "{error}");
         assert!(fixture.git.ref_target(&plan.reference).unwrap().is_none(), "the ref was rolled back");
         assert!(!directory.exists(), "the folder this call created was removed");
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[cfg(unix)]
@@ -1140,7 +1210,6 @@ mod tests {
         assert!(std::fs::symlink_metadata(&directory).is_err(), "the symlink this call made was removed");
         assert!(target.join("Bracket.sc").is_file(), "the link target is never touched");
         let _ = std::fs::remove_dir_all(&target);
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -1156,7 +1225,6 @@ mod tests {
         assert!(error.to_string().contains("synthetic worktree failure"), "{error}");
         assert!(fixture.git.ref_target(&plan.reference).unwrap().is_none());
         assert!(!directory.exists(), "a directory this call created is removed after the failure");
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -1172,7 +1240,6 @@ mod tests {
         assert!(started.directory.join("uncommitted.txt").is_file(), "the first copy and its edit survive");
         assert!(fixture.git.ref_target(&second.reference).unwrap().is_none(), "the refused start leaves no ref");
         fixture.cleanup(&first);
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -1192,7 +1259,6 @@ mod tests {
         assert!(listed.lines().any(|line| line == format!("branch {}", first.reference)), "{listed}");
         assert_eq!(fixture.git.ref_target(&first.reference).unwrap().as_deref(), Some(started.start_commit.as_str()));
         fixture.cleanup(&first);
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -1206,7 +1272,6 @@ mod tests {
         assert!(!started.directory.exists());
         assert!(!fixture.git.text(&["worktree", "list", "--porcelain"]).unwrap().contains(&started.directory.display().to_string()),
             "the start's own registration is gone");
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -1224,7 +1289,6 @@ mod tests {
             "the start's own registration is gone");
         assert!(directory.is_dir(), "the folder that existed before the start is restored");
         assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 0, "it is restored empty");
-        std::fs::remove_dir_all(&fixture.root).unwrap();
         let _ = std::fs::remove_dir(&directory);
     }
 
@@ -1263,7 +1327,6 @@ mod tests {
         assert!(listed.lines().any(|line| line == format!("branch {}", first.reference)), "the first copy is still registered: {listed}");
         assert!(fixture.git.ref_target(&second.reference).unwrap().is_none(), "the refused start leaves no ref");
         fixture.cleanup(&first);
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -1307,8 +1370,7 @@ mod tests {
     #[test]
     fn worktree_failure_leaves_no_ref_and_no_user_file() {
         let fixture = Fixture::new();
-        let user = Temp::new("contribution-user");
-        let directory = user.keep();
+        let directory = Temp::new("contribution-user");
         std::fs::write(fixture.root.join("keep.txt"), b"user data\n").unwrap();
         let plan = fixture.plan("Alice", Some(&directory));
         let error = start_contribution_with(&fixture.git, &human(), &plan, |_, _, _| {
@@ -1319,7 +1381,6 @@ mod tests {
         assert!(fixture.git.ref_target(&plan.reference).unwrap().is_none(), "the just-created ref was removed");
         assert!(directory.is_dir(), "a directory this call did not create is kept");
         assert_eq!(std::fs::read(fixture.root.join("keep.txt")).unwrap(), b"user data\n");
-        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]
@@ -1337,7 +1398,6 @@ mod tests {
         assert!(delta.stdout.is_empty(), "no file changes: {}", String::from_utf8_lossy(&delta.stdout));
         assert_eq!(candidate.parents, [fixture.task_tip.clone(), started.start_commit.clone()]);
         fixture.cleanup(&plan);
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -1369,7 +1429,6 @@ mod tests {
         );
         assert_eq!(label.as_deref(), Some("Alice"));
         fixture.cleanup(&plan);
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -1380,7 +1439,6 @@ mod tests {
             "{}-{}", fixture.root.file_name().unwrap().to_string_lossy(), &plan.reference.rsplit('/').next().unwrap()[..8]
         ));
         assert_eq!(plan.directory, expected);
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -1393,7 +1451,6 @@ mod tests {
         assert!(error.to_string().contains("worktree") || error.to_string().contains("inside"), "{error}");
         let _ = fixture.git.text(&["worktree", "remove", "--force", &text]);
         let _ = std::fs::remove_dir_all(&copy);
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -1430,7 +1487,6 @@ mod tests {
             );
             fixture.cleanup(&plan);
         }
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -1445,7 +1501,6 @@ mod tests {
             assert!(text.contains("1–64") || text.contains("control") || text.contains("format"), "{label:?}: {text}");
             assert!(fixture.git.refs(&["refs/heads/work"]).unwrap().is_empty());
         }
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -1487,7 +1542,6 @@ mod tests {
         let started = start_contribution(&fixture.git, &human(), &plan).unwrap();
         assert_eq!(label(&started.reference).as_deref(), Some("Alice"));
         fixture.cleanup(&plan);
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]
@@ -1510,6 +1564,5 @@ mod tests {
             "the start commit is still found by shape after the task contains it"
         );
         fixture.cleanup(&plan);
-        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 }

@@ -39,7 +39,7 @@ use sha2::{Digest, Sha256};
 
 use super::format::{self, FormatError};
 use super::git::{Git, GitError, RefUpdate, StatusEntry, UNSAFE_CHECKOUT_CONFIG};
-use super::lock::{Lock, LockError};
+use super::lock::{Lock, LockError, Presence};
 
 /// Why an action was not recorded.
 #[derive(Debug)]
@@ -50,20 +50,26 @@ pub enum ActionError {
     Lock(LockError),
     /// The repository configuration would rewrite or merge content implicitly.
     UnsafeConfiguration(Vec<String>),
-    /// The work tree or index was already dirty.
+    /// The work tree has only saved changes Record now can record.
     Dirty(Vec<StatusEntry>),
+    /// The work tree has changes IntCAD did not make or cannot record from here.
+    OtherChanges(Vec<StatusEntry>),
+    /// The work tree is in an unfinished merge, rebase or conflict state from outside IntCAD.
+    UnfinishedChanges(Vec<StatusEntry>),
     /// Git has no identity to author a commit.
     Identity(String),
     /// A path is not a safe repository-relative path.
     Path(String),
     /// A work-tree path is not a regular file inside the repository.
     UnsafeFile(String),
+    /// The repository's attributes would convert a checked-out file's bytes.
+    UnsupportedCheckout(String),
     /// Files could not be staged or installed.
     Io(String),
     /// The commit did not contain the staged bytes.
     Verification(String),
     /// The owner's live guards refused the action before anything was written.
-    Refused(String),
+    Refused { reason: super::RefusalReason, message: String },
     /// The ref moved after the caller read the tip it reviewed.
     RefMoved {
         ref_name: String,
@@ -86,24 +92,28 @@ impl fmt::Display for ActionError {
                     found.join("; ")
                 )
             }
-            Self::Dirty(entries) => {
-                let list: Vec<String> = entries
-                    .iter()
-                    .take(8)
-                    .map(|entry| format!("{} {}", entry.code, entry.path))
-                    .collect();
-                write!(
-                    f,
-                    "the project already has changes that are not committed ({}); inspect, adopt or recover them before recording new work",
-                    list.join(", ")
-                )
-            }
+            Self::Dirty(entries) => write!(
+                f,
+                "the project has saved changes that are not recorded ({}); record them before recording new work",
+                status_list(entries)
+            ),
+            Self::OtherChanges(entries) => write!(
+                f,
+                "the project folder has changes IntCAD did not make or cannot record from here ({}); finish or put them back before recording new work",
+                status_list(entries)
+            ),
+            Self::UnfinishedChanges(entries) => write!(
+                f,
+                "the project folder is in an unfinished merge, rebase or conflict state ({}); finish or undo it outside IntCAD before recording new work",
+                status_list(entries)
+            ),
             Self::Identity(message) => write!(f, "Git has no author identity: {message}"),
             Self::Path(path) => write!(f, "`{path}` is not a safe repository-relative path"),
             Self::UnsafeFile(message) => write!(f, "{message}"),
+            Self::UnsupportedCheckout(message) => write!(f, "{message}"),
             Self::Io(message) => write!(f, "{message}"),
             Self::Verification(message) => write!(f, "{message}"),
-            Self::Refused(message) => write!(f, "{message}"),
+            Self::Refused { message, .. } => write!(f, "{message}"),
             Self::RefMoved {
                 ref_name,
                 expected,
@@ -119,7 +129,84 @@ impl fmt::Display for ActionError {
 
 impl std::error::Error for ActionError {}
 
+pub(super) fn status_list(entries: &[StatusEntry]) -> String {
+    entries
+        .iter()
+        .take(8)
+        .map(|entry| format!("{} {}", entry.code, entry.path))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// What a dirty checkout can offer the person. `Recordable` is exactly the set
+/// `record_current` accepts; `Unfinished` is an outside merge/rebase/conflict state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DirtyKind {
+    Recordable,
+    Other,
+    Unfinished,
+    Interrupted,
+}
+
+fn unmerged_status(code: &str) -> bool {
+    matches!(code, "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU")
+}
+
+/// Reuse the caller's status and budget. Unbounded writer routes get a small read budget
+/// for this classification, independent of their write transaction.
+pub(super) fn classify_dirty(git: &Git, entries: &[StatusEntry]) -> Result<DirtyKind, GitError> {
+    classify_dirty_except(git, entries, None)
+}
+
+fn classify_dirty_except(git: &Git, entries: &[StatusEntry], own_journal: Option<&Path>) -> Result<DirtyKind, GitError> {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let bounded;
+    let git = if git.has_history_budget() {
+        git
+    } else {
+        bounded = git.bounded_reads(until, 64);
+        &bounded
+    };
+    if journal_pending_except(git, until, own_journal)? {
+        return Ok(DirtyKind::Interrupted);
+    }
+    if entries.iter().any(|entry| unmerged_status(&entry.code)) || checkout_operation_active(git)
+        .map_err(|error| GitError::CheckoutRead(error.to_string()))?
+    {
+        return Ok(DirtyKind::Unfinished);
+    }
+    if entries.is_empty() || entries.iter().any(|entry| entry.code != " M") {
+        return Ok(DirtyKind::Other);
+    }
+    let recordable = recordable_entries(git, entries.iter().cloned())
+        .map_err(|error| GitError::CheckoutRead(error.to_string()))?;
+    if recordable.len() == entries.len() {
+        Ok(DirtyKind::Recordable)
+    } else {
+        Ok(DirtyKind::Other)
+    }
+}
+
+pub(super) fn dirty_action(git: &Git, entries: Vec<StatusEntry>) -> ActionError {
+    dirty_action_except(git, entries, None)
+}
+
+fn dirty_action_except(git: &Git, entries: Vec<StatusEntry>, own_journal: Option<&Path>) -> ActionError {
+    match classify_dirty_except(git, &entries, own_journal) {
+        Ok(DirtyKind::Recordable) => ActionError::Dirty(entries),
+        Ok(DirtyKind::Other) => ActionError::OtherChanges(entries),
+        Ok(DirtyKind::Unfinished) => ActionError::UnfinishedChanges(entries),
+        Ok(DirtyKind::Interrupted) => GitError::InterruptedAction("an earlier Work Items action still has a journal".into()).into(),
+        Err(error) => error.into(),
+    }
+}
+
 impl ActionError {
+    /// A refusal with its closed-set person-facing summary.
+    pub(crate) fn refused(reason: super::RefusalReason, message: impl Into<String>) -> Self {
+        Self::Refused { reason, message: message.into() }
+    }
+
     /// Whether the refusal comes from Git having no author identity, through either origin.
     pub fn is_identity(&self) -> bool {
         match self {
@@ -205,6 +292,13 @@ pub enum RecordOutcome {
     NotRecorded {
         /// A person-readable explanation, including any other changed paths.
         reason: String,
+        /// The ref advanced, but a later read could not verify the result. This is a
+        /// may-have-written outcome, not a refusal before writing.
+        #[serde(default)]
+        published: bool,
+        /// The typed situation the page renders with the reason.
+        #[serde(default)]
+        situation: super::Situation,
         /// Whether taking a fresh snapshot and retrying can succeed.
         retryable: bool,
         /// Git refused only because the repository has no author identity. A typed flag, never
@@ -316,7 +410,7 @@ impl<'a> Writer<'a> {
     /// Take the lock and verify that the repository may record an action right now.
     pub fn begin(git: &'a Git) -> Result<Self, ActionError> {
         let lock = Lock::acquire(git)?;
-        require_no_unfinished_action(git)?;
+        require_checkout_idle(git, CheckoutAdmission::HoldingLock)?;
         if !git.has_head()? {
             return Err(ActionError::Io(
                 "the project has no baseline commit; commit its files before recording Work Items"
@@ -327,9 +421,9 @@ impl<'a> Writer<'a> {
         if !unsafe_configuration.is_empty() {
             return Err(ActionError::UnsafeConfiguration(unsafe_configuration));
         }
-        let dirty: Vec<StatusEntry> = git.blocking_status()?;
+        let dirty = git.blocking_status().map_err(|error| GitError::CheckoutRead(error.to_string()))?;
         if !dirty.is_empty() {
-            return Err(ActionError::Dirty(dirty));
+            return Err(dirty_action(git, dirty));
         }
         let (branch, base) = git.branch_tip()?;
         git.require_identity()?;
@@ -361,7 +455,7 @@ impl<'a> Writer<'a> {
         message: &str,
         changes: &[(String, Option<Vec<u8>>)],
     ) -> Result<ActionResult, ActionError> {
-        require_no_unfinished_action(self.git)?;
+        require_checkout_idle(self.git, CheckoutAdmission::HoldingLock)?;
         if changes.is_empty() {
             return Err(ActionError::Io(
                 "an action with no file changes cannot be recorded".into(),
@@ -438,9 +532,10 @@ impl<'a> Writer<'a> {
         write_json(&journal_path, &journal)?;
 
         let outcome = (|| -> Result<ActionResult, ActionError> {
-            let dirty: Vec<_> = self.git.blocking_status()?;
+            let dirty = self.git.blocking_status().map_err(|error| GitError::CheckoutRead(error.to_string()))?;
             if !dirty.is_empty() {
-                return Err(ActionError::Dirty(dirty));
+                // This action has written its own journal but has not installed anything.
+                return Err(dirty_action_except(self.git, dirty, Some(&journal_path)));
             }
             if !original_is_intact(self.git, &journal, &backups)? {
                 return Err(ActionError::Verification(
@@ -590,7 +685,15 @@ fn inspect_journal(git: &Git, until: Option<std::time::Instant>) -> Result<(), A
         Ok(())
     };
     check_time()?;
-    let path = git.private("journal")?;
+    let path = git.private_read_path("journal");
+    for directory in [path.parent().expect("private journal has a parent"), path.as_path()] {
+        match std::fs::symlink_metadata(directory) {
+            Ok(metadata) if metadata.is_dir() && !metadata_is_reparse(&metadata) => {}
+            Ok(_) => return Err(ActionError::Io(format!("expected a private directory at {}", directory.display()))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return check_time(),
+            Err(error) => return Err(ActionError::Io(error.to_string())),
+        }
+    }
     for (index, entry) in std::fs::read_dir(path).map_err(|error| ActionError::Io(error.to_string()))?.enumerate() {
         check_time()?;
         if until.is_some() && index >= MAX_ENTRIES {
@@ -598,9 +701,9 @@ fn inspect_journal(git: &Git, until: Option<std::time::Instant>) -> Result<(), A
         }
         let entry = entry.map_err(|error| ActionError::Io(error.to_string()))?;
         if entry.path().extension().is_some_and(|extension| extension == "json") {
-            return Err(ActionError::Verification(
+            return Err(GitError::InterruptedAction(
                 "an unfinished action needs recovery before recording more work".into(),
-            ));
+            ).into());
         }
     }
     check_time()
@@ -756,13 +859,20 @@ pub(super) fn publish_target(git: &Git, update: RefUpdate, expected: &[(&str, &s
 pub(super) fn publish_target_outcome(
     git: &Git, update: RefUpdate, expected: &[(&str, &str)],
 ) -> Result<TargetPublication, ActionError> {
-    require_no_unfinished_action(git)?;
+    publish_target_tracked(git, update, expected, || {})
+}
+
+pub(super) fn publish_target_tracked(
+    git: &Git, update: RefUpdate, expected: &[(&str, &str)], begin: impl FnOnce(),
+) -> Result<TargetPublication, ActionError> {
     require_no_publication_hooks(git)?;
     ensure_target_checkout(git, &update.name)?;
     if current_ref(git, &update.name) {
-        let paths = publish_checked_out(git, &update, expected)?;
+        let paths = publish_checkout_tracked(git, &update, expected, None, || Ok(()), begin)?;
         Ok(TargetPublication { checked_out: true, paths })
     } else {
+        require_no_unfinished_action(git)?;
+        begin();
         if expected.is_empty() {
             git.update_ref(&update)?;
         } else {
@@ -782,12 +892,14 @@ pub(super) fn publish_unchecked_out_target(git: &Git, update: RefUpdate, expecte
     require_no_publication_hooks(git)?;
     ensure_target_checkout(git, &update.name)?;
     if current_ref(git, &update.name) {
-        return Err(ActionError::Verification("switch off the task branch before publishing from Tickets".into()));
+        return Err(ActionError::refused(super::RefusalReason::PublishOpenTask,
+            "switch off the task branch before publishing from Tickets"));
     }
     git.update_refs_guarded(&[update], expected).map_err(Into::into)
 }
 
 /// Publish an existing commit to this checked-out branch. The caller holds the writer lock.
+#[cfg(test)]
 pub(super) fn publish_checked_out(git: &Git, update: &RefUpdate, expected: &[(&str, &str)]) -> Result<Vec<String>, ActionError> {
     publish_checkout(git, update, expected, None, || Ok(()))
 }
@@ -798,15 +910,16 @@ pub(super) fn publish_import(
     git: &Git, base: &RefUpdate, tasks: &[RefUpdate],
 ) -> Result<(), ActionError> {
     require_no_publication_hooks(git)?;
-    require_no_import_operation(git)?;
     publish_checkout(git, base, &[], Some(tasks), || Ok(()))?;
     Ok(())
 }
 
 pub(super) fn checkout_operation_active(git: &Git) -> Result<bool, ActionError> {
+    // These markers belong to the individual checkout, including a linked worktree.
+    // Git already reported that checkout's absolute metadata directory when it opened.
     for marker in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD",
         "rebase-merge", "rebase-apply", "sequencer", "BISECT_START"] {
-        let path = git.root().join(git.text(&["rev-parse", "--git-path", marker])?);
+        let path = git.git_dir().join(marker);
         match std::fs::symlink_metadata(path) {
             Ok(_) => return Ok(true),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -816,9 +929,45 @@ pub(super) fn checkout_operation_active(git: &Git) -> Result<bool, ActionError> 
     Ok(false)
 }
 
-fn require_no_import_operation(git: &Git) -> Result<(), ActionError> {
-    if checkout_operation_active(git)? {
-        return Err(ActionError::Verification("finish the in-progress Git operation before importing".into()));
+#[derive(Clone, Copy)]
+pub(super) enum CheckoutAdmission<'a> {
+    BeforeLock,
+    HoldingLock,
+    OwnJournal(&'a Path),
+    Recovery,
+}
+
+fn record_journal_refusal(git: &Git, admission: CheckoutAdmission<'_>) -> ActionError {
+    if matches!(admission, CheckoutAdmission::BeforeLock) {
+        match Lock::presence(git) {
+            Ok(Presence::Live { pid }) => {
+                let path = match git.common_dir() {
+                    Ok(common) => common.join("intcad-work-items/lock/writer.lock"),
+                    Err(error) => return GitError::CheckoutRead(error.to_string()).into(),
+                };
+                return LockError::Busy { pid, path }.into();
+            }
+            Ok(Presence::None | Presence::Stale { .. }) => {}
+            Err(error) => return GitError::CheckoutRead(error.to_string()).into(),
+        }
+    }
+    // Once we hold the lock, its live marker is ours. Any journal still blocks the write.
+    GitError::InterruptedAction("an unfinished action needs recovery before recording more work".into()).into()
+}
+
+/// Read-only admission for checkout writes. Recovery must be able to open existing journals.
+pub(super) fn require_checkout_idle(git: &Git, admission: CheckoutAdmission<'_>) -> Result<(), ActionError> {
+    let own = match admission {
+        CheckoutAdmission::OwnJournal(path) => Some(path),
+        _ => None,
+    };
+    if !matches!(admission, CheckoutAdmission::Recovery)
+        && journal_pending_except(git, std::time::Instant::now() + std::time::Duration::from_secs(2), own)?
+    {
+        return Err(record_journal_refusal(git, admission));
+    }
+    if checkout_operation_active(git).map_err(|error| GitError::CheckoutRead(error.to_string()))? {
+        return Err(GitError::UnfinishedChanges("an outside operation is still active".into()).into());
     }
     Ok(())
 }
@@ -840,7 +989,18 @@ fn publish_checkout(
     import: Option<&[RefUpdate]>,
     after_checkout: impl FnOnce() -> Result<(), ActionError>,
 ) -> Result<Vec<String>, ActionError> {
-    require_no_unfinished_action(git)?;
+    publish_checkout_tracked(git, update, expected, import, after_checkout, || {})
+}
+
+fn publish_checkout_tracked(
+    git: &Git,
+    update: &RefUpdate,
+    expected: &[(&str, &str)],
+    import: Option<&[RefUpdate]>,
+    after_checkout: impl FnOnce() -> Result<(), ActionError>,
+    begin: impl FnOnce(),
+) -> Result<Vec<String>, ActionError> {
+    require_checkout_idle(git, CheckoutAdmission::HoldingLock)?;
     let branch = update.name.strip_prefix("refs/heads/").ok_or_else(|| ActionError::Verification("expected a local target branch".into()))?;
     require_publication_base(git, &update.name, &update.old)?;
     if git.parents(&update.new)?.first() != Some(&update.old) {
@@ -866,11 +1026,8 @@ fn publish_checkout(
         };
         let (old_symlink, old) = checkout_blob(update.old.as_str())?;
         let (new_symlink, new) = checkout_blob(update.new.as_str())?;
-        if import.is_some() && !new_symlink && let Some(bytes) = &new {
-            let filtered = git.output(&["cat-file", "--filters", &format!("{}:{path}", update.new)])?;
-            if !filtered.status.success() || filtered.stdout != *bytes {
-                return Err(ActionError::Verification(format!("checkout conversion would change `{path}`; adjust Git attributes before importing")));
-            }
+        if !new_symlink && let Some(bytes) = &new {
+            refuse_checkout_conversion(git, &update.new, path, bytes)?;
         }
         let old_sha256 = old.as_deref().map(sha256);
         if checkout_file_digest(git.root(), path, old_symlink)? != old_sha256 {
@@ -913,6 +1070,7 @@ fn publish_checkout(
         started_unix_nanos: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH).map(|duration| duration.as_nanos()).unwrap_or(0),
     };
+    begin();
     write_publication_journal(git, &journal_path, &journal)?;
     #[cfg(feature = "test-support")]
     if TEST_FAIL_PUBLICATION.with(|value| value.get()) {
@@ -922,9 +1080,7 @@ fn publish_checkout(
     tests::interrupt_at("publication-journal");
     ensure_target_checkout(git, &update.name)?;
     require_publication_base(git, &update.name, &update.old)?;
-    if import.is_some() {
-        require_no_import_operation(git)?;
-    }
+    require_checkout_idle(git, CheckoutAdmission::OwnJournal(&journal_path))?;
     if !original_is_intact(git, &journal, &backups)? {
         return Err(ActionError::Verification("the checked-out target changed; the publication was not installed".into()));
     }
@@ -946,8 +1102,8 @@ fn publish_checkout(
         return Err(ActionError::Verification("the checkout changed during publication; recover the pending action".into()));
     }
     ensure_target_checkout(git, &update.name)?;
+    require_checkout_idle(git, CheckoutAdmission::OwnJournal(&journal_path))?;
     if let Some(tasks) = import {
-        require_no_import_operation(git)?;
         let mut updates = tasks.to_vec();
         updates.push(update.clone());
         git.update_refs(&updates)?;
@@ -967,13 +1123,70 @@ fn publish_checkout(
     Ok(names)
 }
 
+/// Refuse a delivery whose checked-out bytes Git would convert. The central Git command builder
+/// pins `core.autocrlf=false` and `core.eol=lf`, but a repository's own `.gitattributes` or
+/// `.git/info/attributes` outranks `-c`. Git's own checkout filter is the ground truth: if the
+/// filtered blob is not byte-identical to the blob, the person gets this refusal before the
+/// journal, staging copy, index or work tree is touched. The attribute values that explain the
+/// conversion are named so the person can find the offending rule.
+fn refuse_checkout_conversion(
+    git: &Git,
+    commit: &str,
+    path: &str,
+    bytes: &[u8],
+) -> Result<(), ActionError> {
+    let spec = format!("{commit}:{path}");
+    let filtered = git.output(&["cat-file", "--filters", &spec])?;
+    if !filtered.status.success() {
+        return Err(ActionError::Verification(format!(
+            "could not inspect the checkout conversion for `{path}`"
+        )));
+    }
+    if filtered.stdout == bytes {
+        return Ok(());
+    }
+    let mut attributes = Vec::new();
+    let checked = git.output(&[
+        "check-attr",
+        "-z",
+        "filter",
+        "working-tree-encoding",
+        "ident",
+        "text",
+        "eol",
+        "--",
+        path,
+    ])?;
+    if checked.status.success() {
+        for entry in checked.stdout.split(|byte| *byte == 0).collect::<Vec<_>>().chunks(3) {
+            let [_, name, value] = entry else { continue };
+            if *value == b"unspecified" || *value == b"unset" || value.is_empty() {
+                continue;
+            }
+            attributes.push(format!(
+                "{}={}",
+                String::from_utf8_lossy(name),
+                String::from_utf8_lossy(value)
+            ));
+        }
+    }
+    let attribute = if attributes.is_empty() {
+        "Git's checkout conversion".to_string()
+    } else {
+        attributes.join(", ")
+    };
+    Err(ActionError::UnsupportedCheckout(format!(
+        "checkout conversion would change `{path}` ({attribute}); change `.gitattributes` or `.git/info/attributes` before publishing"
+    )))
+}
+
 pub(super) fn require_publication_base(git: &Git, reference: &str, commit: &str) -> Result<(), ActionError> {
     if let Some(reason) = checkout_status_is_safe(git)? {
         return Err(ActionError::Verification(reason));
     }
-    let dirty: Vec<_> = git.blocking_status()?;
+    let dirty = git.blocking_status().map_err(|error| GitError::CheckoutRead(error.to_string()))?;
     if !dirty.is_empty() {
-        return Err(ActionError::Dirty(dirty));
+        return Err(dirty_action(git, dirty));
     }
     if git.text(&["symbolic-ref", "--quiet", "HEAD"])? != reference
         || git.resolve("HEAD")? != commit
@@ -1071,36 +1284,25 @@ pub fn safe_path(path: &str) -> Result<(), ActionError> {
     // something other than one literal file component.
     let refuse = || ActionError::Path(path.into());
     if path.is_empty()
-        || path.ends_with('/')
-        || path.contains('\\')
-        || path.chars().any(char::is_control)
-        || (cfg!(windows) && path.contains(':'))
+        || path.len() > 1024
+        || path.split('/').count() > 32
+        || path.chars().any(|c| c.is_control() || matches!(c, '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*'))
     {
         return Err(refuse());
     }
-    let mut any = false;
     for component in path.split('/') {
         if component.is_empty() || component == "." || component == ".." {
             return Err(refuse());
         }
-        // A drive-like component (`X:`) is a prefix on Windows even when this build runs on
-        // Unix. `a:b.sc` is a valid Unix file name and is not a drive prefix.
-        if component.len() == 2
-            && component.as_bytes()[0].is_ascii_alphabetic()
-            && component.as_bytes()[1] == b':'
-        {
-            return Err(refuse());
-        }
-        if component.ends_with('.') || component.ends_with(' ') {
-            return Err(refuse());
-        }
         // Windows strips trailing dots and spaces when resolving a name, so compare the trimmed
         // spelling with the names that would escape or address Git metadata.
-        let trimmed = component.trim_end_matches(['.', ' ']);
-        if trimmed.is_empty()
+        let trimmed = trim_component_end(component);
+        if trimmed != component
+            || trimmed.is_empty()
             || trimmed == "."
             || trimmed == ".."
             || trimmed.eq_ignore_ascii_case(".git")
+            || trimmed.eq_ignore_ascii_case("git~1")
         {
             return Err(refuse());
         }
@@ -1118,12 +1320,26 @@ pub fn safe_path(path: &str) -> Result<(), ActionError> {
         if reserved {
             return Err(refuse());
         }
-        any = true;
-    }
-    if !any {
-        return Err(refuse());
     }
     Ok(())
+}
+
+fn trim_component_end(component: &str) -> &str {
+    component.trim_end_matches(['.', ' '])
+}
+
+/// Whether a project-relative path names a tree reserved for the project's work records.
+/// Use the same spelling rules on every platform so a shared project cannot gain aliases.
+pub fn is_work_items_data_path(path: &Path) -> bool {
+    use crate::project::{FOLDER, tickets};
+
+    let mut parts = path.iter().map(|part| part.to_str().map(trim_component_end));
+    let (Some(Some(folder)), Some(Some(tree))) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    folder.eq_ignore_ascii_case(FOLDER)
+        && [super::format::ROOT, tickets::DIR, tickets::ROUNDS]
+            .iter().any(|name| tree.eq_ignore_ascii_case(name))
 }
 
 /// Commit a tree change on a named ref without touching the work tree or its index. Used for
@@ -1194,6 +1410,17 @@ pub(super) fn commit_on_ref_expecting_held(
         return Err(ActionError::UnsafeConfiguration(unsafe_configuration));
     }
     git.require_identity()?;
+    // A tree-only update cannot install bytes into a checkout. Refuse a checked-out branch
+    // rather than leaving its index and work tree behind the ref; an owner in another worktree
+    // is refused exactly as the checked-out publication path refuses it.
+    if ref_name.starts_with("refs/heads/") {
+        if current_ref(git, ref_name) {
+            return Err(ActionError::Verification(format!(
+                "`{ref_name}` is checked out; switch off the task branch before recording Work Items changes"
+            )));
+        }
+        ensure_target_checkout(git, ref_name)?;
+    }
     let base = git.ref_target(ref_name)?;
     if expect_absent && let Some(base) = &base {
         return Err(ActionError::Verification(format!(
@@ -1282,6 +1509,7 @@ pub fn snapshot_saved(design_path: &Path) -> Result<Option<SavedSnapshot>, Actio
     if !matches!(git.has_head(), Ok(true)) {
         return Ok(None);
     }
+    require_checkout_idle(git, CheckoutAdmission::BeforeLock)?;
     let Ok(branch) = git.branch() else {
         return Ok(None);
     };
@@ -1340,7 +1568,7 @@ pub fn snapshot_saved(design_path: &Path) -> Result<Option<SavedSnapshot>, Actio
     #[cfg(not(windows))]
     let path = path.to_string();
     safe_path(&path)?;
-    if git.runtime_only(&path) || !solidcraft_io::is_design_path(&path) {
+    if git.runtime_only(&path) || is_work_items_data_path(Path::new(&path)) || !solidcraft_io::is_design_path(&path) {
         return Ok(None);
     }
     let path = normalize_index_path(git, &path)?;
@@ -1352,6 +1580,7 @@ pub fn snapshot_saved(design_path: &Path) -> Result<Option<SavedSnapshot>, Actio
     if !native_design {
         return Ok(None);
     }
+    require_checkout_idle(git, CheckoutAdmission::BeforeLock)?;
     let blob = git.write_blob(&bytes)?;
     Ok(Some(SavedSnapshot {
         root: git.root().to_path_buf(),
@@ -1622,6 +1851,29 @@ fn read_regular_worktree_file(git: &Git, path: &str) -> Result<Vec<u8>, ActionEr
     read_contained_worktree_file(git.root(), &git.root().join(path), Some(limit))
 }
 
+/// Read the saved design and the exact current tree entry without creating an object.
+/// A matching entry returns the version that last changed the design.
+pub fn saved_design_version(git: &Git, path: &str) -> Result<Option<String>, ActionError> {
+    safe_path(path)?;
+    let head = git.resolve("HEAD")?;
+    let bytes = read_regular_worktree_file(git, path)?;
+    let saved = git.hash_blob(&bytes)?;
+    let version = match git.tree_entry(&head, path)? {
+        Some((mode, object)) if matches!(mode.as_str(), "100644" | "100755") && object == saved => {
+            let version = git.text(&["--literal-pathspecs", "log", "-1", "--format=%H", &head, "--", path])?;
+            if version.is_empty() {
+                return Err(ActionError::Verification("could not identify the saved design's version".into()));
+            }
+            Some(version)
+        }
+        _ => None,
+    };
+    if git.resolve("HEAD")? != head {
+        return Err(ActionError::Verification("the current version changed while checking the saved design".into()));
+    }
+    Ok(version)
+}
+
 /// Read a work-tree path for recovery: `None` when it is absent, an error when it is not a
 /// regular file or cannot be read safely. Recovery must not follow a replaced link or block on
 /// a FIFO either.
@@ -1675,6 +1927,12 @@ pub fn record_saved(git: &Git, snapshot: &SavedSnapshot, message: &str) -> Recor
     }
     // A snapshot is serializable and may be replayed by a caller; re-check here that it still
     // names a design file, not any other project path.
+    if is_work_items_data_path(Path::new(&snapshot.path)) {
+        return not_recorded(
+            format!("`{}` is part of the project's own records, not a design to record", snapshot.path),
+            false,
+        );
+    }
     if !solidcraft_io::is_design_path(&snapshot.path) {
         return not_recorded(
             format!("`{}` is not a design file", snapshot.path),
@@ -1705,20 +1963,56 @@ pub fn record_saved(git: &Git, snapshot: &SavedSnapshot, message: &str) -> Recor
 /// explicit recovery is needed instead. This only reads metadata and containment; it never opens
 /// or reads the files, so a large or special file cannot slow the Tickets refresh.
 pub fn unrecorded_changes(git: &Git) -> Vec<String> {
-    if active_journal_exists(git) {
-        return Vec::new();
+    try_unrecorded_changes(git).unwrap_or_default()
+}
+
+/// The same saved-modification list, but a failed status or HEAD read is reported instead of
+/// silently becoming an empty banner. Read-only callers use this.
+pub fn try_unrecorded_changes(git: &Git) -> Result<Vec<String>, GitError> {
+    unrecorded_changes_inner(git)
+}
+
+fn unrecorded_changes_inner(git: &Git) -> Result<Vec<String>, GitError> {
+    if journal_pending(git, std::time::Instant::now() + std::time::Duration::from_secs(2))? {
+        return Ok(Vec::new());
     }
-    let Ok(entries) = git.blocking_status() else {
-        return Vec::new();
+    recordable_entries(git, git.blocking_status()?)
+}
+
+/// Banner eligibility uses the same read as Record now's admission. The paths can still be
+/// inspected when the entire checkout cannot be recorded from the banner.
+pub fn record_banner(git: &Git) -> Result<(Vec<String>, bool), GitError> {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    if journal_pending(git, until)? {
+        return Ok((Vec::new(), false));
+    }
+    let bounded;
+    let git = if git.has_history_budget() {
+        git
+    } else {
+        bounded = git.bounded_reads(until, 64);
+        &bounded
     };
-    let Ok(head) = git.resolve("HEAD") else {
-        return Vec::new();
-    };
-    let manifest_json = head_manifest_json_designs(git, &head);
+    let entries = git.blocking_status().map_err(|error| GitError::CheckoutRead(error.to_string()))?;
+    if entries.is_empty() {
+        return Ok((Vec::new(), false));
+    }
+    let paths = recordable_entries(git, entries.iter().cloned())
+        .map_err(|error| GitError::CheckoutRead(error.to_string()))?;
+    let active = checkout_operation_active(git).map_err(|error| GitError::CheckoutRead(error.to_string()))?;
+    let can_record = !active && !paths.is_empty() && paths.len() == entries.len();
+    Ok((paths, can_record))
+}
+
+fn recordable_entries(git: &Git, entries: impl IntoIterator<Item = StatusEntry>) -> Result<Vec<String>, GitError> {
+    let head = git.resolve("HEAD")?;
+    let manifest_json = head_manifest_json_designs(git, &head)?;
     let limit = solidcraft_io::limits::Kind::Design.limit();
     let mut paths = std::collections::BTreeSet::new();
     for entry in entries {
-        if entry.code != " M" || git.runtime_only(&entry.path) || safe_path(&entry.path).is_err() {
+        if entry.code != " M" || git.runtime_only(&entry.path) || is_work_items_data_path(Path::new(&entry.path))
+            || safe_path(&entry.path).is_err()
+        {
             continue;
         }
         let is_json_design = entry
@@ -1729,10 +2023,9 @@ pub fn unrecorded_changes(git: &Git) -> Vec<String> {
         if !solidcraft_io::is_design_container_path(Path::new(&entry.path)) && !is_json_design {
             continue;
         }
-        let regular = match git.tree_entry(&head, &entry.path) {
-            Ok(Some((mode, _))) => matches!(mode.as_str(), "100644" | "100755"),
-            Ok(None) => false,
-            Err(_) => false,
+        let regular = match git.tree_entry(&head, &entry.path)? {
+            Some((mode, _)) => matches!(mode.as_str(), "100644" | "100755"),
+            None => false,
         };
         if !regular {
             continue;
@@ -1748,43 +2041,51 @@ pub fn unrecorded_changes(git: &Git) -> Vec<String> {
             paths.insert(entry.path);
         }
     }
-    paths.into_iter().collect()
+    Ok(paths.into_iter().collect())
 }
 
 /// JSON design paths declared by `.intcad/project.toml` at `head`. The work-tree manifest is
 /// never read here: what Record now offers is what the committed project declared.
-fn head_manifest_json_designs(git: &Git, head: &str) -> std::collections::BTreeSet<String> {
-    const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
-    // Check the object size before loading it. The manifest only decides which tracked JSON
-    // designs Record now may list; an oversized one lists nothing.
-    let spec = format!("{head}:.intcad/project.toml");
-    let size = git.output(&["cat-file", "-s", &spec]).ok().filter(|output| output.status.success())
-        .and_then(|output| String::from_utf8_lossy(&output.stdout).trim().parse::<u64>().ok());
-    let Some(size) = size else {
-        return std::collections::BTreeSet::new();
+fn head_manifest_json_designs(git: &Git, head: &str) -> Result<std::collections::BTreeSet<String>, GitError> {
+    const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
+    const MANIFEST: &str = ".intcad/project.toml";
+    // `tree_entry` distinguishes an absent manifest (no JSON designs by declaration) from a
+    // failed read, which must stay a typed error rather than look like “none”.
+    let Some((_mode, _blob)) = git.tree_entry(head, MANIFEST)? else {
+        return Ok(std::collections::BTreeSet::new());
     };
+    // Check the committed size before loading it: the manifest only decides which tracked JSON
+    // designs Record now may list, and an oversized one lists none without a blob read.
+    let spec = format!("{head}:{MANIFEST}");
+    let size_output = git.output(&["cat-file", "-s", &spec])?;
+    if !size_output.status.success() {
+        return Err(GitError::Repository(
+            "the committed project manifest size could not be read".into(),
+        ));
+    }
+    let size = String::from_utf8_lossy(&size_output.stdout).trim().parse::<usize>()
+        .map_err(|_| GitError::Repository("the committed project manifest size is not a number".into()))?;
     if size > MAX_MANIFEST_BYTES {
         eprintln!(
             "intcad-work-items: ignoring .intcad/project.toml at HEAD: {size} bytes is over the 1 MiB manifest limit"
         );
-        return std::collections::BTreeSet::new();
+        return Ok(std::collections::BTreeSet::new());
     }
-    let Ok(Some(bytes)) = git.blob(head, ".intcad/project.toml") else {
-        return std::collections::BTreeSet::new();
+    let Some(bytes) = git.blob(head, MANIFEST)? else {
+        return Err(GitError::Repository(
+            "the committed project manifest could not be read".into(),
+        ));
     };
-    if bytes.len() as u64 > MAX_MANIFEST_BYTES {
-        return std::collections::BTreeSet::new();
-    }
     let Ok(text) = std::str::from_utf8(&bytes) else {
-        return std::collections::BTreeSet::new();
+        return Ok(std::collections::BTreeSet::new());
     };
     let Ok(value) = toml::from_str::<toml::Value>(text) else {
-        return std::collections::BTreeSet::new();
+        return Ok(std::collections::BTreeSet::new());
     };
     let Some(designs) = value.get("designs").and_then(toml::Value::as_array) else {
-        return std::collections::BTreeSet::new();
+        return Ok(std::collections::BTreeSet::new());
     };
-    designs
+    Ok(designs
         .iter()
         .filter_map(toml::Value::as_str)
         .filter(|path| safe_path(path).is_ok())
@@ -1793,7 +2094,7 @@ fn head_manifest_json_designs(git: &Git, head: &str) -> std::collections::BTreeS
                 .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("json"))
         })
         .map(str::to_string)
-        .collect()
+        .collect())
 }
 
 /// Adopt the current bytes of exactly these paths through the same path as [`record_saved`].
@@ -1804,15 +2105,41 @@ fn head_manifest_json_designs(git: &Git, head: &str) -> std::collections::BTreeS
 /// concurrent later save turns the attempt into [`RecordOutcome::Superseded`] rather than
 /// recording the wrong bytes.
 pub fn record_current(git: &Git, paths: &[String]) -> RecordOutcome {
-    // An unfinished journal is the first thing the caller must resolve; without this, the
-    // empty `unrecorded_changes` list would turn the real reason into "not a saved change".
-    if let Err(error) = require_no_unfinished_action(git) {
-        return not_recorded(format!("{error}; run recovery before recording again"), false);
+    record_current_selection(git, Some(paths), || true)
+}
+
+/// Record now selects from a fresh checkout read rather than from the page's banner.
+/// Recheck the caller's checkout identity after the reads and before the write.
+pub fn record_current_changes(git: &Git, same_checkout: impl FnOnce() -> bool) -> RecordOutcome {
+    record_current_selection(git, None, same_checkout)
+}
+
+fn record_current_selection(git: &Git, paths: Option<&[String]>, same_checkout: impl FnOnce() -> bool) -> RecordOutcome {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let read = git.bounded_reads(until, 64);
+    let entries = match read.blocking_status() {
+        Ok(entries) => entries,
+        Err(error) => return not_recorded_situation(error.to_string(), super::Situation::CheckoutRead, false),
+    };
+    match classify_dirty(&read, &entries) {
+        Ok(DirtyKind::Interrupted) => return record_admission_failure(record_journal_refusal(&read, CheckoutAdmission::BeforeLock)),
+        Ok(DirtyKind::Unfinished) => return not_recorded_situation("an outside operation is still active", super::Situation::UnfinishedProject, false),
+        Ok(DirtyKind::Other) if entries.is_empty() && paths.is_none() => return RecordOutcome::NoChange,
+        Ok(DirtyKind::Other) if paths.is_none() => return not_recorded_situation("other project changes are present", super::Situation::OtherProjectChanges, false),
+        Ok(_) => {}
+        Err(error) => return not_recorded_situation(error.to_string(), super::Situation::of_git_read(&error), false),
     }
+    let allowed = match paths {
+        Some(_) => match recordable_entries(&read, entries) {
+            Ok(paths) => paths,
+            Err(error) => return not_recorded_situation(error.to_string(), super::Situation::CheckoutRead, false),
+        },
+        None => entries.into_iter().map(|entry| entry.path).collect(),
+    };
+    let paths = paths.unwrap_or(&allowed);
     if paths.is_empty() {
         return not_recorded("there are no saved project files to record", false);
     }
-    let allowed: std::collections::BTreeSet<String> = unrecorded_changes(git).into_iter().collect();
     let mut seen = std::collections::BTreeSet::new();
     let mut requests = Vec::with_capacity(paths.len());
     for path in paths {
@@ -1836,6 +2163,9 @@ pub fn record_current(git: &Git, paths: &[String]) -> RecordOutcome {
         }
         requests.push((path, None));
     }
+    if !same_checkout() {
+        return not_recorded_situation("the checkout changed while reading saved designs", super::Situation::Changed, false);
+    }
     record_adoption(git, None, requests, RECORD_CURRENT_MESSAGE)
 }
 
@@ -1843,16 +2173,39 @@ fn not_recorded(reason: impl Into<String>, retryable: bool) -> RecordOutcome {
     not_recorded_flag(reason, retryable, false)
 }
 
+fn not_recorded_situation(reason: impl Into<String>, situation: super::Situation, retryable: bool) -> RecordOutcome {
+    RecordOutcome::NotRecorded {
+        reason: reason.into(),
+        published: false,
+        situation,
+        retryable,
+        identity: false,
+    }
+}
+
+fn record_admission_failure(error: ActionError) -> RecordOutcome {
+    let retryable = matches!(error, ActionError::Lock(LockError::Busy { .. }));
+    not_recorded_situation(error.to_string(), super::PageError::of_action_read(&error).situation(), retryable)
+}
+
 fn not_recorded_flag(reason: impl Into<String>, retryable: bool, identity: bool) -> RecordOutcome {
     RecordOutcome::NotRecorded {
         reason: reason.into(),
+        published: false,
+        situation: super::Situation::NotRecorded,
         retryable,
         identity,
     }
 }
 
 fn not_recorded_error(error: &ActionError, retryable: bool) -> RecordOutcome {
-    not_recorded_flag(error.to_string(), retryable, error.is_identity())
+    RecordOutcome::NotRecorded {
+        reason: error.to_string(),
+        published: false,
+        situation: super::PageError::of_record(error).situation(),
+        retryable,
+        identity: error.is_identity(),
+    }
 }
 
 fn is_object_id(value: &str) -> bool {
@@ -1910,14 +2263,15 @@ fn record_adoption(
     requests: Vec<(String, Option<String>)>,
     message: &str,
 ) -> RecordOutcome {
+    if let Err(error) = require_checkout_idle(git, CheckoutAdmission::BeforeLock) {
+        return record_admission_failure(error);
+    }
     let _lock = match Lock::acquire(git) {
         Ok(lock) => lock,
-        Err(error) => return not_recorded(error.to_string(), true),
+        Err(error) => return not_recorded_error(&error.into(), true),
     };
-    if let Err(error) = require_no_unfinished_action(git) {
-        // A fresh retry cannot succeed: the unfinished journal is still there. The caller must
-        // run `recover` first; reporting this as retryable would loop the save job forever.
-        return not_recorded(error.to_string(), false);
+    if let Err(error) = require_checkout_idle(git, CheckoutAdmission::HoldingLock) {
+        return record_admission_failure(error);
     }
     if !matches!(git.has_head(), Ok(true)) {
         return not_recorded(
@@ -1967,7 +2321,13 @@ fn record_adoption(
         }
     }
     if let Err(error) = git.require_identity() {
-        return not_recorded_flag(error.to_string(), false, error.is_identity());
+        return RecordOutcome::NotRecorded {
+            reason: error.to_string(),
+            published: false,
+            situation: super::PageError::of_record(&super::ActionError::Git(error)).situation(),
+            retryable: false,
+            identity: true,
+        };
     }
 
     // Normalize selected spellings to the index/HEAD spelling before comparing with status and
@@ -2018,11 +2378,12 @@ fn record_adoption(
             }
         }
         if !others.is_empty() {
-            return not_recorded(
+            return not_recorded_situation(
                 format!(
                     "the project has changes outside the saved file(s) ({}); inspect, commit or recover them, then retry",
                     others.join(", ")
                 ),
+                super::Situation::ForeignChanges,
                 true,
             );
         }
@@ -2166,8 +2527,7 @@ fn record_adoption(
         return not_recorded(error.to_string(), true);
     }
 
-    // Set only after `update_ref` returned success. No later read may turn a published commit
-    // into an index rollback: the branch already holds the bytes, and `recover` must decide.
+    // May have published: keep the index and journal unless the ref is proved unchanged.
     let mut published = false;
     let outcome = (|| -> Result<RecordOutcome, ActionError> {
         #[cfg(test)]
@@ -2224,16 +2584,27 @@ fn record_adoption(
                     .into(),
             ));
         }
-        git.update_ref(&RefUpdate {
+        if git.resolve(&branch_ref)? != base {
+            return Err(ActionError::Verification("the branch changed before publication".into()));
+        }
+        let update = RefUpdate {
             name: branch_ref.clone(),
             new: commit.clone(),
             old: base.clone(),
-        })?;
+        };
+        if let Err((error, unchanged)) = update_ref_checked(git, &update) {
+            published = !unchanged;
+            return Err(error.into());
+        }
         published = true;
         #[cfg(test)]
         tests::interrupt_at("adoption-ref");
-        #[cfg(test)]
-        tests::fail_at("adoption-after-ref")?;
+        #[cfg(any(test, feature = "test-support"))]
+        if take_test_fail_after_ref() {
+            return Err(ActionError::Verification(
+                "injected failure at `adoption-after-ref`".into(),
+            ));
+        }
         if git.ref_target(&branch_ref)?.as_deref() != Some(commit.as_str()) {
             return Err(ActionError::Verification(format!(
                 "the branch `{branch}` did not advance to {commit}"
@@ -2288,7 +2659,7 @@ fn record_adoption(
         }
         Err(error) => {
             // Only roll the index back when the ref update definitely did not happen. A read
-            // failure after a successful update is not proof: keep the index and the journal so
+            // failure after an attempted update is not proof: keep the index and the journal so
             // `recover` can identify the landed commit and clean up without a second commit.
             if !published {
                 if let Err(restore) = restore_adoption_index_to_head(git, &plans) {
@@ -2340,9 +2711,13 @@ fn record_adoption(
                 // A fresh snapshot (for example after an expected-old ref race) can retry.
                 return not_recorded(error.to_string(), true);
             }
-            // Once the ref advanced, only `recover` can resolve the journal; a fresh retry
+            // Once the ref may have advanced, only `recover` can resolve the journal; a fresh retry
             // would just hit the unfinished-action refusal.
-            not_recorded_error(&error, false)
+            let mut outcome = not_recorded_error(&error, false);
+            if let RecordOutcome::NotRecorded { published, .. } = &mut outcome {
+                *published = true;
+            }
+            outcome
         }
     }
 }
@@ -2356,9 +2731,10 @@ fn remove_adoption_journal(path: &Path) -> std::io::Result<()> {
 }
 
 /// The mode, object and stage of the index entry for one literal path.
-fn staged_entry(git: &Git, path: &str) -> Result<Option<(String, String, u32)>, ActionError> {
-    let literal = format!(":(literal){path}");
-    let output = git.output(&["ls-files", "--stage", "-z", "--", &literal])?;
+pub(super) fn staged_entry(git: &Git, path: &str) -> Result<Option<(String, String, u32)>, ActionError> {
+    // Bounded Git commands add `--literal-pathspecs`; asking for the same explicit rule here
+    // makes the lookup identical on both handles and keeps magic characters literal.
+    let output = git.output(&["--literal-pathspecs", "ls-files", "--stage", "-z", "--", path])?;
     if !output.status.success() {
         return Err(ActionError::Git(GitError::Repository(
             "`git ls-files` failed".into(),
@@ -2402,6 +2778,22 @@ fn staged_entry(git: &Git, path: &str) -> Result<Option<(String, String, u32)>, 
         ));
     }
     Ok(found)
+}
+
+/// Read back a failed ref update. Only an exact old value permits index rollback.
+pub(super) fn update_ref_checked(git: &Git, update: &RefUpdate) -> Result<(), (GitError, bool)> {
+    let Err(error) = git.update_ref(update) else { return Ok(()) };
+    let unchanged = match git.ref_target(&update.name) {
+        Ok(Some(found)) if found == update.new => return Ok(()),
+        Ok(Some(found)) => found == update.old,
+        Ok(None) if update.old.bytes().all(|byte| byte == b'0') => {
+            // ref_target also gives None for other unsuccessful show-ref statuses.
+            git.output(&["show-ref", "--verify", "--quiet", &update.name])
+                .is_ok_and(|output| output.status.code() == Some(1))
+        }
+        _ => false,
+    };
+    Err((error, unchanged))
 }
 
 /// Restore the selected index entries to the CURRENT HEAD tree after a clean pre-ref failure.
@@ -2598,23 +2990,121 @@ pub fn unfinished_action(git: &Git) -> bool {
 }
 
 fn active_journal_exists(git: &Git) -> bool {
+    journal_pending(git, std::time::Instant::now() + std::time::Duration::from_secs(2)).unwrap_or(true)
+}
+
+fn journal_pending(git: &Git, until: std::time::Instant) -> Result<bool, GitError> {
+    journal_pending_except(git, until, None)
+}
+
+fn journal_pending_except(git: &Git, until: std::time::Instant, own_journal: Option<&Path>) -> Result<bool, GitError> {
     let directory = git.private_read_path("journal");
     let entries = match std::fs::read_dir(directory) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
-        Err(_) => return true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(GitError::CheckoutRead(error.to_string())),
     };
-    for entry in entries {
-        let Ok(entry) = entry else { return true };
-        if entry
-            .path()
-            .extension()
-            .is_some_and(|extension| extension == "json")
-        {
-            return true;
+    for (index, entry) in entries.enumerate() {
+        if index >= 1024 || std::time::Instant::now() >= until {
+            return Err(GitError::ReadLimited);
+        }
+        let entry = entry.map_err(|error| GitError::CheckoutRead(error.to_string()))?;
+        let path = entry.path();
+        if Some(path.as_path()) != own_journal && path.extension().is_some_and(|extension| extension == "json") {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// What a checked-out publication leaves after its ref update.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum PublicationCompletion {
+    /// The ref, checkout and journal all describe the new commit. `paths` is the write set.
+    Complete { paths: Vec<String> },
+    /// The ref moved but the journal remains or the checkout does not match the new tree.
+    NeedsRecovery,
+}
+
+/// Finish a checked-out publication whose compare-and-swap may have landed. If a publication
+/// journal remains, run the existing recovery once; only then require all of: the exact ref, no
+/// remaining journal for this publication, and a checkout equal to the new tree. Callers must
+/// not hold the writer lock (recovery takes its own).
+pub(super) fn finish_checked_out_publication(
+    git: &Git,
+    reference: &str,
+    old: &str,
+    new: &str,
+) -> Result<PublicationCompletion, ActionError> {
+    if publication_journal_pending(git, reference, new) {
+        let _ = recover(git);
+    }
+    if publication_journal_pending(git, reference, new)
+        || !publication_checkout_matches(git, reference, old, new)?
+    {
+        return Ok(PublicationCompletion::NeedsRecovery);
+    }
+    Ok(PublicationCompletion::Complete { paths: checkout_write_set(git, old, new)? })
+}
+
+/// Whether any active journal or preserved recovery archive names this publication.
+fn publication_journal_pending(git: &Git, reference: &str, new: &str) -> bool {
+    let active = git.private_read_path("journal");
+    if let Ok(entries) = std::fs::read_dir(active) {
+        for entry in entries.flatten() {
+            if entry.path().extension().and_then(|extension| extension.to_str()) != Some("json") { continue; }
+            let Ok(bytes) = std::fs::read(entry.path()) else { return true };
+            let Ok(journal) = serde_json::from_slice::<Journal>(&bytes) else { return true };
+            if journal.kind == JournalKind::Install
+                && journal.publication.as_ref().is_some_and(|guard| guard.reference == reference && guard.new == new)
+            {
+                return true;
+            }
+        }
+    }
+    let recovery = git.private_read_path("recovery");
+    if let Ok(entries) = std::fs::read_dir(recovery) {
+        for entry in entries.flatten() {
+            if entry.file_name() == "resolved" || !entry.file_type().is_ok_and(|kind| kind.is_dir()) { continue; }
+            let Ok(bytes) = std::fs::read(entry.path().join("action.json")) else { continue };
+            let Ok(manifest) = serde_json::from_slice::<ArchiveManifest>(&bytes) else { return true };
+            if matches!(manifest.journal.kind, JournalKind::Install)
+                && manifest.journal.publication.as_ref().is_some_and(|guard| guard.reference == reference && guard.new == new)
+            {
+                return true;
+            }
         }
     }
     false
+}
+
+/// Whether the checkout is exactly the publication's new tree: ref, HEAD, index, and every
+/// changed work-tree path.
+fn publication_checkout_matches(
+    git: &Git,
+    reference: &str,
+    old: &str,
+    new: &str,
+) -> Result<bool, ActionError> {
+    if git.ref_target(reference)?.as_deref() != Some(new)
+        || git.text(&["symbolic-ref", "--quiet", "HEAD"]).ok().as_deref() != Some(reference)
+        || git.resolve("HEAD").ok().as_deref() != Some(new)
+        || git.text_without_hooks(&["write-tree"]).ok().as_deref() != Some(git.commit_tree(new)?.as_str())
+        || checkout_status_is_safe(git)?.is_some()
+        || !git.blocking_status_at(Some(new))?.is_empty()
+    {
+        return Ok(false);
+    }
+    for path in checkout_write_set(git, old, new)? {
+        let expected = git.blob(new, &path)?.as_deref().map(sha256);
+        let installed = match checkout_file_digest(git.root(), &path, false) {
+            Ok(digest) => digest,
+            Err(ActionError::Path(_)) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        if installed != expected { return Ok(false); }
+    }
+    Ok(true)
 }
 
 /// The commit message "Record now" uses for a saved change it did not observe a save for.
@@ -2625,6 +3115,8 @@ const RECORD_CURRENT_MESSAGE: &str = "Record saved design changes";
 pub enum Recovery {
     /// The action had committed; cleanup finished without a second commit.
     Cleaned(String),
+    /// The saved adoption's commit was verified and its journal removed.
+    AdoptionRecorded { action: String, commit: String },
     /// The action had not committed; the original work-tree bytes were already intact.
     OriginalIntact(String),
     /// A checked-out publication was finished after an interruption. `paths` are the files the
@@ -2643,7 +3135,14 @@ pub enum Recovery {
 
 /// Finish or archive every unfinished journal. An intact unpublished import can safely roll back.
 pub fn recover(git: &Git) -> Result<Vec<Recovery>, ActionError> {
+    recover_tracked(git, || {})
+}
+
+/// Identifies the write-capable portion of recovery, after the writer lock is acquired.
+pub fn recover_tracked(git: &Git, begin: impl FnOnce()) -> Result<Vec<Recovery>, ActionError> {
     let mut lock = Lock::acquire_for_recovery(git)?;
+    require_checkout_idle(git, CheckoutAdmission::Recovery)?;
+    begin();
     let outcomes = recover_journals(git)?;
     lock.finish_recovery();
     Ok(outcomes)
@@ -2653,7 +3152,7 @@ pub fn recover(git: &Git) -> Result<Vec<Recovery>, ActionError> {
 ///
 /// * The journal's commit is the branch tip and has the captured baseline as its only parent,
 ///   and its tree differs only at the journal paths with the saved blobs: the commit landed.
-///   Remove the journal and report `Cleaned`; never make a second commit.
+///   Remove the journal and report the verified adoption; never make a second commit.
 /// * Otherwise, when the journal branch is still attached and at the baseline, put the index
 ///   entries back exactly as the baseline had them, leave the work-tree bytes untouched and
 ///   remove the journal. Report `SavedNotRecorded`: the UI offers Record now, and the saved
@@ -2693,12 +3192,11 @@ fn recover_adoption(
     }
     let branch_ref = format!("refs/heads/{}", journal.branch);
     let landed = match journal.commit.as_deref() {
-        Some(commit) if git.ref_target(&branch_ref)?.as_deref() == Some(commit) => {
-            adoption_commit_matches(git, &journal.base, commit, &entries)?
-        }
-        _ => false,
+        Some(commit) if git.ref_target(&branch_ref)?.as_deref() == Some(commit)
+            && adoption_commit_matches(git, &journal.base, commit, &entries)? => Some(commit),
+        _ => None,
     };
-    if landed {
+    if let Some(commit) = landed {
         std::fs::remove_file(journal_path).map_err(|error| {
             ActionError::Io(format!(
                 "could not remove the finished adoption journal `{}`: {error}",
@@ -2707,7 +3205,7 @@ fn recover_adoption(
         })?;
         #[cfg(unix)]
         sync_archive_parents(journal_path, git.git_dir())?;
-        return Ok(Recovery::Cleaned(journal.action));
+        return Ok(Recovery::AdoptionRecorded { action: journal.action, commit: commit.to_owned() });
     }
 
     let attached = git
@@ -2886,17 +3384,40 @@ fn archive_adoption_journal(
     Ok(directory)
 }
 
-/// A saved design an interrupted adoption kept in a recovery archive. The archive's bytes are
-/// under `saved/<sha256>` and `action.json` maps the original path to its digest.
+/// A saved design an interrupted adoption kept in a recovery archive, or an unfinished delivery
+/// whose checkout recovery preserved. Adoption archives are under `saved/<sha256>` and
+/// `action.json` maps the original path to its digest; publication archives carry the full
+/// journal in `action.json` and can only be inspected or discarded.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecoveryArchive {
     pub action: String,
+    /// `adoption` or `publication`.
+    pub kind: String,
     pub files: Vec<RecoveryArchiveFile>,
     /// At least one entry is not a design this window may restore; the archive is only a manual
     /// artifact.
     pub manual_only: bool,
     pub manual: Vec<RecoveryArchiveManual>,
+    pub decisions: Vec<&'static str>,
+    #[serde(skip)]
+    pub publication_target: Option<String>,
+}
+
+/// The paths an unfinished delivery would reset, after the person asked once without confirming.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscardConfirmation {
+    pub action: String,
+    pub paths: Vec<String>,
+}
+
+/// What a discard did, or the confirmation it needs first.
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum DiscardOutcome {
+    ConfirmationRequired { action: String, paths: Vec<String> },
+    Discarded { action: String, paths: Vec<String> },
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -2940,9 +3461,16 @@ pub struct RestoreConflict {
 
 /// Every unresolved adoption archive in this repository's private recovery area.
 pub fn recovery_archives(git: &Git) -> Result<Vec<RecoveryArchive>, ActionError> {
-    let directory = git.private("recovery")?;
-    let Ok(entries) = std::fs::read_dir(&directory) else { return Ok(Vec::new()) };
+    // A read must not create the private state directory. A missing archive area is empty; every
+    // other failure is a typed read error the page keeps visible.
+    let directory = git.private_read_path("recovery");
+    let entries = match std::fs::read_dir(&directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(ActionError::Io(error.to_string())),
+    };
     let mut archives = Vec::new();
+    let idle = std::cell::OnceCell::new();
     for entry in entries {
         let entry = entry.map_err(|error| ActionError::Io(error.to_string()))?;
         if !entry.file_type().map_err(|error| ActionError::Io(error.to_string()))?.is_dir() {
@@ -2956,7 +3484,44 @@ pub fn recovery_archives(git: &Git) -> Result<Vec<RecoveryArchive>, ActionError>
             continue;
         };
         let Ok(manifest) = serde_json::from_slice::<ArchiveManifest>(&bytes) else { continue };
+        let decisions_available = format::safe_id(&manifest.action).is_ok()
+            && entry.file_name() == std::ffi::OsStr::new(&manifest.action)
+            && !directory.join("resolved").join(&manifest.action).exists()
+            && *idle.get_or_init(|| require_checkout_idle(git, CheckoutAdmission::BeforeLock).is_ok());
         if !matches!(manifest.journal.kind, JournalKind::Adoption) {
+            if manifest.journal.publication.is_none() {
+                continue;
+            }
+            let Some(guard) = manifest.journal.publication.as_ref() else { continue };
+            let files = manifest.journal.paths.iter().map(|entry| RecoveryArchiveFile {
+                path: entry.path.clone(),
+                sha256: entry.new_sha256.clone(),
+                old_sha256: entry.old_sha256.clone(),
+                saved_size: manifest.files.iter()
+                    .filter(|file| file.path == entry.path)
+                    .map(|file| file.sha256.len() as u64)
+                    .max().unwrap_or(0),
+                current_sha256: None,
+                current_size: None,
+                needs_confirmation: false,
+            }).collect();
+            let mut decisions = Vec::new();
+            if decisions_available && matches!(manifest.journal.kind, JournalKind::Install) {
+                if publication_keep_target(git, &manifest.journal).is_ok() {
+                    decisions.push("keep");
+                } else if check_discard_publication(git, &manifest.journal, guard).is_ok() {
+                    decisions.push("discard");
+                }
+            }
+            archives.push(RecoveryArchive {
+                action: manifest.action,
+                kind: "publication".into(),
+                files,
+                manual_only: false,
+                manual: Vec::new(),
+                decisions,
+                publication_target: Some(guard.reference.clone()),
+            });
             continue;
         }
         let head = git.resolve("HEAD").ok();
@@ -3014,7 +3579,9 @@ pub fn recovery_archives(git: &Git) -> Result<Vec<RecoveryArchive>, ActionError>
         if files.is_empty() && manual.is_empty() {
             continue;
         }
-        archives.push(RecoveryArchive { action: manifest.action, files, manual_only: !manual.is_empty(), manual });
+        let decisions = if decisions_available && manual.is_empty() { vec!["restore", "keep"] } else { Vec::new() };
+        archives.push(RecoveryArchive { action: manifest.action, kind: "adoption".into(), files,
+            manual_only: !manual.is_empty(), manual, decisions, publication_target: None });
     }
     archives.sort_by(|left, right| left.action.cmp(&right.action));
     Ok(archives)
@@ -3027,11 +3594,23 @@ pub fn restore_recovery_archive(
     action: &str,
     confirm: bool,
     expected_current: Option<&std::collections::BTreeMap<String, Option<String>>>,
-    guard: impl FnOnce() -> Result<(), String>,
+    guard: impl FnOnce() -> Result<(), (super::RefusalReason, String)>,
+) -> Result<RestoreOutcome, ActionError> {
+    restore_recovery_archive_tracked(git, action, confirm, expected_current, guard, || {})
+}
+
+pub fn restore_recovery_archive_tracked(
+    git: &Git,
+    action: &str,
+    confirm: bool,
+    expected_current: Option<&std::collections::BTreeMap<String, Option<String>>>,
+    guard: impl FnOnce() -> Result<(), (super::RefusalReason, String)>,
+    begin: impl FnOnce(),
 ) -> Result<RestoreOutcome, ActionError> {
     format::safe_id(action)?;
     let _lock = Lock::acquire(git)?;
-    guard().map_err(ActionError::Refused)?;
+    require_checkout_idle(git, CheckoutAdmission::HoldingLock)?;
+    guard().map_err(|(reason, message)| ActionError::refused(reason, message))?;
     let (directory, manifest) = load_recovery_archive(git, action)?;
     let head = git.resolve("HEAD")?;
     let limit = solidcraft_io::limits::Kind::Design.limit();
@@ -3085,9 +3664,10 @@ pub fn restore_recovery_archive(
                 && conflicts.iter().all(|file| pins.get(&file.path) == Some(&file.current_sha256))
         });
         if !pins_match {
-            return Err(ActionError::Refused("the file changed since you looked; review it again".into()));
+            return Err(ActionError::refused(super::RefusalReason::FileChanged, "the file changed since you looked; review it again"));
         }
     }
+    begin();
     if plans.is_empty() {
         resolve_recovery_archive(git, action)?;
         return Ok(RestoreOutcome::Restored { paths: Vec::new() });
@@ -3097,15 +3677,284 @@ pub fn restore_recovery_archive(
     Ok(RestoreOutcome::Restored { paths: plans.into_iter().map(|(path, _)| path).collect() })
 }
 
-/// Keep the work-tree bytes and retire an adoption archive.
+/// Keep the checkout as it is and retain the archive under resolved recovery.
 pub fn keep_recovery_archive(git: &Git, action: &str) -> Result<(), ActionError> {
+    keep_recovery_archive_tracked(git, action, || {}).map(|_| ())
+}
+
+pub fn keep_recovery_archive_tracked(git: &Git, action: &str, begin: impl FnOnce()) -> Result<Option<String>, ActionError> {
     format::safe_id(action)?;
     let _lock = Lock::acquire(git)?;
-    load_recovery_archive(git, action)?;
-    if recovery_archives(git)?.iter().any(|archive| archive.action == action && archive.manual_only) {
-        return Err(ActionError::Refused("this recovery archive is manual only".into()));
+    require_checkout_idle(git, CheckoutAdmission::HoldingLock)?;
+    let (_, manifest) = load_archive_manifest(git, action)?;
+    let target = if matches!(manifest.journal.kind, JournalKind::Adoption) {
+        if recovery_archives(git)?.iter().any(|archive| archive.action == action && archive.manual_only) {
+            return Err(ActionError::refused(super::RefusalReason::RecoveryManual, "this recovery archive is manual only"));
+        }
+        None
+    } else {
+        Some(publication_keep_target(git, &manifest.journal)?.to_owned())
+    };
+    begin();
+    resolve_recovery_archive(git, action)?;
+    Ok(target)
+}
+
+fn publication_keep_target<'a>(git: &Git, journal: &'a Journal) -> Result<&'a str, ActionError> {
+    let publication = journal.publication.as_ref().filter(|_| matches!(journal.kind, JournalKind::Install))
+        .ok_or_else(|| ActionError::refused(super::RefusalReason::RecoveryManual, "this recovery archive is manual only"))?;
+    let target = git.ref_target(&publication.reference)?;
+    if matches!(target.as_deref(), Some(tip) if tip == publication.old || tip == publication.new) {
+        return Err(ActionError::refused(super::RefusalReason::InvalidInput,
+            "the publication target still matches the archive; use Recover or Discard instead"));
     }
-    resolve_recovery_archive(git, action)
+    Ok(&publication.reference)
+}
+
+/// Discard an unfinished delivery whose target ref never advanced. The first call returns the
+/// paths it would reset; only a second, confirmed call writes. Every journal path must still hold
+/// the old version, the new version, or a line-ending conversion of one of them. The target ref
+/// must still equal the journal's `old`, so a delivery that moved is never discarded. Index and
+/// work tree are reset path by path to that exact commit, leaving every other path untouched, and
+/// the archive is moved to `recovery/resolved/<action>`.
+pub fn discard_publication_archive(
+    git: &Git,
+    action: &str,
+    confirm: bool,
+    guard: impl FnOnce() -> Result<(), (super::RefusalReason, String)>,
+) -> Result<DiscardOutcome, ActionError> {
+    discard_publication_archive_tracked(git, action, confirm, guard, || {})
+}
+
+pub fn discard_publication_archive_tracked(
+    git: &Git,
+    action: &str,
+    confirm: bool,
+    guard: impl FnOnce() -> Result<(), (super::RefusalReason, String)>,
+    begin: impl FnOnce(),
+) -> Result<DiscardOutcome, ActionError> {
+    format::safe_id(action)?;
+    let _lock = Lock::acquire(git)?;
+    require_checkout_idle(git, CheckoutAdmission::HoldingLock)?;
+    let (_directory, manifest) = load_archive_manifest(git, action)?;
+    if !matches!(manifest.journal.kind, JournalKind::Install) {
+        return Err(ActionError::refused(super::RefusalReason::RecoveryNotDelivery, "this recovery archive is not an unfinished delivery"));
+    }
+    let publication = manifest.journal.publication.clone()
+        .ok_or_else(|| ActionError::refused(super::RefusalReason::RecoveryNotDelivery, "this recovery archive is not an unfinished delivery"))?;
+    guard().map_err(|(reason, message)| ActionError::refused(reason, message))?;
+    let journal = &manifest.journal;
+    let paths = check_discard_publication(git, journal, &publication)?;
+    finish_discard_publication(git, action, confirm, begin, journal, &publication, paths)
+}
+
+fn check_discard_publication(git: &Git, journal: &Journal, publication: &PublicationGuard) -> Result<Vec<String>, ActionError> {
+    let Some(commit) = journal.commit.as_deref() else {
+        return Err(ActionError::refused(super::RefusalReason::RecoveryNotDelivery, "the unfinished delivery has no candidate commit"));
+    };
+    if git.ref_target(&publication.reference)?.as_deref() != Some(publication.old.as_str()) {
+        return Err(ActionError::refused(
+            super::RefusalReason::DeliveryMoved,
+            format!("the delivery target `{}` moved; inspect it before discarding", publication.reference),
+        ));
+    }
+    let branch = format!("refs/heads/{}", journal.branch);
+    if git.text(&["symbolic-ref", "--quiet", "HEAD"]).ok().as_deref() != Some(branch.as_str())
+        || git.resolve("HEAD").ok().as_deref() != Some(publication.old.as_str())
+    {
+        return Err(ActionError::refused(
+            super::RefusalReason::CheckoutMoved,
+            "the checkout is not at the unfinished delivery's starting commit",
+        ));
+    }
+    let paths: Vec<String> = journal.paths.iter().map(|entry| entry.path.clone()).collect();
+    for entry in &journal.paths {
+        safe_path(&entry.path)?;
+        if entry.old_symlink || entry.new_symlink {
+            return Err(ActionError::refused(
+                super::RefusalReason::RecoveryManual,
+                format!("`{}` is a symbolic link; this window cannot discard it here", entry.path),
+            ));
+        }
+        let current = read_recovery_file(git, &entry.path)?;
+        if !publication_path_matches(git, commit, &publication.old, entry, current.as_deref())? {
+            return Err(ActionError::refused(
+                super::RefusalReason::FileChanged,
+                format!("`{}` holds bytes that are neither the unfinished delivery's old nor new version", entry.path),
+            ));
+        }
+        // The work-tree bytes are not the whole state: a staged edit at this path would be
+        // replaced by `update-index` below even though the file on disk still matches. Accept
+        // only the journal's old or new index entry (or no entry for a path absent from both).
+        let old_entry = git.tree_entry(&publication.old, &entry.path)?;
+        let new_entry = git.tree_entry(commit, &entry.path)?;
+        let index_matches = match staged_entry(git, &entry.path) {
+            Ok(Some((mode, object, 0))) => [old_entry, new_entry].into_iter().flatten()
+                .any(|(expected_mode, expected_object)| expected_mode == mode && expected_object == object),
+            Ok(None) => old_entry.is_none(),
+            // A conflict stage, several entries or an unreadable entry are not either version.
+            Ok(Some(_)) | Err(ActionError::Verification(_)) => false,
+            Err(error) => return Err(error),
+        };
+        if !index_matches {
+            return Err(ActionError::refused(
+                super::RefusalReason::FileChanged,
+                format!("`{}` holds bytes that are neither the unfinished delivery's old nor new version", entry.path),
+            ));
+        }
+    }
+    let journal_paths: std::collections::BTreeSet<&str> = paths.iter().map(String::as_str).collect();
+    if let Some(entry) = git.blocking_status_at(Some(&publication.old))?
+        .iter().find(|entry| !journal_paths.contains(entry.path.as_str()))
+    {
+        return Err(ActionError::refused(
+            super::RefusalReason::FileChanged,
+            format!("the project has changes outside the unfinished delivery: `{}`", entry.path),
+        ));
+    }
+    Ok(paths)
+}
+
+fn finish_discard_publication(
+    git: &Git, action: &str, confirm: bool, begin: impl FnOnce(),
+    journal: &Journal, publication: &PublicationGuard, paths: Vec<String>,
+) -> Result<DiscardOutcome, ActionError> {
+    if !confirm {
+        return Ok(DiscardOutcome::ConfirmationRequired { action: action.into(), paths });
+    }
+    let mut restore = Vec::new();
+    let mut remove = Vec::new();
+    for entry in &journal.paths {
+        match git.tree_entry(&publication.old, &entry.path)? {
+            Some((mode, object)) if matches!(mode.as_str(), "100644" | "100755") => {
+                let bytes = git.blob(&publication.old, &entry.path)?.ok_or_else(|| {
+                    ActionError::Verification(format!("the starting commit has no bytes for `{}`", entry.path))
+                })?;
+                restore.push((entry.path.clone(), bytes));
+                remove.push((entry.path.clone(), Some((mode, object))));
+            }
+            Some(_) => {
+                return Err(ActionError::refused(
+                    super::RefusalReason::RecoveryManual,
+                    format!("`{}` is not a regular file in the starting commit", entry.path),
+                ));
+            }
+            None => remove.push((entry.path.clone(), None)),
+        }
+    }
+    begin();
+    if !restore.is_empty() {
+        write_restored_files(git, &restore)?;
+    }
+    for (path, entry) in &remove {
+        match entry {
+            Some((mode, object)) => {
+                git.text_without_hooks(&[
+                    "update-index", "--add", "--cacheinfo", mode, object, path,
+                ])?;
+            }
+            None => {
+                git.text_without_hooks(&["update-index", "--force-remove", "--", path])?;
+                let at = git.toplevel().join(path);
+                match std::fs::remove_file(&at) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(ActionError::Io(format!("could not remove `{}`: {error}", at.display()))),
+                }
+            }
+        }
+    }
+    let start_tree = git.commit_tree(&publication.old)?;
+    if git.text_without_hooks(&["write-tree"])? != start_tree
+        || !git.blocking_status_at(Some(&publication.old))?.is_empty()
+    {
+        return Err(ActionError::Verification(
+            "the discard did not restore the checkout; the archive is kept".into(),
+        ));
+    }
+    for entry in &journal.paths {
+        let expected = entry.old_sha256.as_deref();
+        let current = checkout_file_digest(git.root(), &entry.path, entry.old_symlink)?;
+        if current.as_deref() != expected {
+            return Err(ActionError::Verification(format!(
+                "the discard did not restore `{}`; the archive is kept",
+                entry.path
+            )));
+        }
+    }
+    resolve_recovery_archive(git, action)?;
+    Ok(DiscardOutcome::Discarded { action: action.into(), paths })
+}
+
+/// Whether a work-tree path holds exactly one version's bytes, or Git's own line-ending/filter
+/// conversion of them. `None` means absent. Both the journal's new version and the target's old
+/// version are accepted.
+fn publication_path_matches(
+    git: &Git,
+    new_commit: &str,
+    old_commit: &str,
+    entry: &JournalPath,
+    current: Option<&[u8]>,
+) -> Result<bool, ActionError> {
+    if publication_version_matches(
+        git,
+        new_commit,
+        &entry.path,
+        current,
+        &entry.new_sha256,
+        !entry.new_sha256.is_empty(),
+    )? {
+        return Ok(true);
+    }
+    publication_version_matches(
+        git,
+        old_commit,
+        &entry.path,
+        current,
+        entry.old_sha256.as_deref().unwrap_or_default(),
+        entry.old_exists,
+    )
+}
+
+/// Compare one version's digest with the current bytes, accepting the filtered checkout form.
+fn publication_version_matches(
+    git: &Git,
+    commit: &str,
+    path: &str,
+    current: Option<&[u8]>,
+    digest: &str,
+    exists: bool,
+) -> Result<bool, ActionError> {
+    match (exists.then_some(digest).filter(|digest| !digest.is_empty()), current) {
+        (None, None) => Ok(true),
+        (Some(digest), Some(bytes)) if sha256(bytes) == digest => Ok(true),
+        (Some(_), Some(bytes)) => {
+            if let Some(blob) = git.blob(commit, path)? && line_endings_equal(bytes, &blob) {
+                return Ok(true);
+            }
+            let filtered = git.output(&["cat-file", "--filters", &format!("{commit}:{path}")])?;
+            Ok(filtered.status.success() && filtered.stdout == bytes)
+        }
+        _ => Ok(false),
+    }
+}
+
+/// Whether two byte strings differ only by CRLF vs LF line endings.
+fn line_endings_equal(left: &[u8], right: &[u8]) -> bool {
+    fn plain(bytes: &[u8]) -> Vec<u8> {
+        let mut plain = Vec::with_capacity(bytes.len());
+        let mut index = 0;
+        while let Some(&byte) = bytes.get(index) {
+            if byte == b'\r' && bytes.get(index + 1) == Some(&b'\n') {
+                index += 1;
+                continue;
+            }
+            plain.push(byte);
+            index += 1;
+        }
+        plain
+    }
+    left == right || plain(left) == plain(right)
 }
 
 fn current_worktree_bytes(git: &Git, path: &str) -> Result<Option<Vec<u8>>, ActionError> {
@@ -3145,12 +3994,12 @@ pub fn set_test_publication_failure(fail: bool) {
 
 #[cfg(feature = "test-support")]
 thread_local! {
-    static TEST_FAIL_REPLACE: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+    static TEST_FAIL_REPLACE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(feature = "test-support")]
 pub fn set_test_replace_failure(index: usize) {
-    TEST_FAIL_REPLACE.with(|value| value.set(index));
+    TEST_FAIL_REPLACE.set(Some(index));
 }
 
 /// Stage every file, then replace them all. Any failure removes the staged and backup names and
@@ -3173,11 +4022,13 @@ fn write_restored_files(git: &Git, plans: &[(String, Vec<u8>)]) -> Result<(), Ac
         }
         staged.push((destination, temp, None::<PathBuf>));
     }
+    #[cfg(feature = "test-support")]
+    let fail_replace = TEST_FAIL_REPLACE.take();
     for index in 0..staged.len() {
         // Concurrent same-user processes are out of scope by this module's threat model; the
         // writer lock protects this application's own writers, not hostile peers.
         #[cfg(feature = "test-support")]
-        if TEST_FAIL_REPLACE.with(|value| value.get()) == index {
+        if fail_replace == Some(index) {
             cleanup_staged(&staged);
             return Err(ActionError::Io(format!("injected replacement failure at {index}")));
         }
@@ -3223,13 +4074,21 @@ fn is_sha256(text: &str) -> bool {
 }
 
 fn load_recovery_archive(git: &Git, action: &str) -> Result<(PathBuf, ArchiveManifest), ActionError> {
+    let (directory, manifest) = load_archive_manifest(git, action)?;
+    if !matches!(manifest.journal.kind, JournalKind::Adoption) {
+        return Err(ActionError::Verification(format!("`{action}` is not an adoption recovery archive")));
+    }
+    Ok((directory, manifest))
+}
+
+fn load_archive_manifest(git: &Git, action: &str) -> Result<(PathBuf, ArchiveManifest), ActionError> {
     let directory = git.private(&format!("recovery/{action}"))?;
     let path = directory.join("action.json");
     let bytes = read_private_regular(git, &path, Some(solidcraft_io::limits::Kind::Design.limit()))?;
     let manifest = serde_json::from_slice::<ArchiveManifest>(&bytes)
         .map_err(|error| ActionError::Verification(format!("could not parse recovery archive `{action}`: {error}")))?;
-    if manifest.action != action || !matches!(manifest.journal.kind, JournalKind::Adoption) {
-        return Err(ActionError::Verification(format!("`{action}` is not an adoption recovery archive")));
+    if manifest.action != action {
+        return Err(ActionError::Verification(format!("`{action}` is not a recovery archive")));
     }
     Ok((directory, manifest))
 }
@@ -3249,6 +4108,95 @@ fn resolve_recovery_archive(git: &Git, action: &str) -> Result<(), ActionError> 
 /// index/work tree already hold the new payload. The guard list is rechecked before finishing;
 /// a moved source/candidate restores the old set instead. Only an externally edited or otherwise
 /// ambiguous checkout falls through to `Manual`.
+/// Rewrite the journal's paths to the exact blob bytes when the work tree holds only Git's
+/// filtered (for example CRLF) form of the new version. Returns `false`, without touching a file,
+/// when any path holds anything else. This is the upgrade path for a delivery interrupted by the
+/// old host line-ending configuration.
+fn normalize_new_checkout(git: &Git, journal: &Journal, commit: &str) -> Result<bool, ActionError> {
+    let mut plans = Vec::new();
+    for entry in &journal.paths {
+        safe_path(&entry.path)?;
+        if entry.new_symlink {
+            continue;
+        }
+        let current = read_recovery_file(git, &entry.path)?;
+        let expected = (!entry.new_sha256.is_empty()).then_some(entry.new_sha256.as_str());
+        match (expected, current) {
+            (None, None) => {}
+            (Some(expected), Some(bytes)) if sha256(&bytes) == expected => {}
+            (Some(_), Some(bytes)) => {
+                let blob = git.blob(commit, &entry.path)?.ok_or_else(|| {
+                    ActionError::Verification(format!("the candidate commit has no bytes for `{}`", entry.path))
+                })?;
+                if line_endings_equal(&bytes, &blob) {
+                    plans.push((entry.path.clone(), blob));
+                    continue;
+                }
+                let filtered = git.output(&["cat-file", "--filters", &format!("{commit}:{}", entry.path)])?;
+                if !filtered.status.success() || filtered.stdout != bytes {
+                    return Ok(false);
+                }
+                plans.push((entry.path.clone(), blob));
+            }
+            _ => return Ok(false),
+        }
+    }
+    if plans.is_empty() {
+        return Ok(true);
+    }
+    write_restored_files(git, &plans)?;
+    let mut refresh: Vec<String> = vec!["update-index".into(), "--refresh".into(), "--".into()];
+    refresh.extend(plans.iter().map(|(path, _)| path.clone()));
+    git.text_without_hooks(&refresh)?;
+    for (path, bytes) in plans {
+        if read_recovery_file(git, &path)?.as_deref() != Some(bytes.as_slice()) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether `read-tree` would write exactly the journal's blob bytes for the target version. A
+/// repository attribute that converts them makes recovery manual instead of silently installing
+/// bytes the journal does not name.
+fn versions_are_checkoutable(git: &Git, journal: &Journal, commit: &str, new: bool) -> Result<bool, ActionError> {
+    for entry in &journal.paths {
+        if (new && entry.new_symlink) || (!new && entry.old_symlink) {
+            continue;
+        }
+        let expected = if new {
+            (!entry.new_sha256.is_empty()).then_some(entry.new_sha256.as_str())
+        } else {
+            entry.old_sha256.as_deref()
+        };
+        let Some(expected) = expected else { continue };
+        let filtered = git.output(&["cat-file", "--filters", &format!("{commit}:{}", entry.path)])?;
+        if !filtered.status.success() || sha256(&filtered.stdout) != expected {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn checkout_matches_old(git: &Git, journal: &Journal, commit: &str) -> Result<bool, ActionError> {
+    for entry in &journal.paths {
+        safe_path(&entry.path)?;
+        let expected = entry.old_sha256.as_deref();
+        let installed = match checkout_file_digest(git.root(), &entry.path, entry.old_symlink) {
+            Ok(digest) => digest,
+            Err(ActionError::Path(_)) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        if git.blob(commit, &entry.path)?.as_deref().map(sha256).as_deref() != expected
+            || installed.as_deref() != expected
+            || entry.old_exists != expected.is_some()
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn recover_publication_checkout(
     git: &Git,
     journal: &Journal,
@@ -3259,46 +4207,44 @@ fn recover_publication_checkout(
 ) -> Result<Option<Recovery>, ActionError> {
     let Some(commit) = journal.commit.as_deref() else { return Ok(None) };
     let branch = format!("refs/heads/{}", journal.branch);
-    if git.ref_target(&guard.reference)?.as_deref() != Some(guard.old.as_str())
-        || git.text(&["symbolic-ref", "--quiet", "HEAD"]).ok().as_deref() != Some(branch.as_str())
-        || git.resolve("HEAD").ok().as_deref() != Some(guard.old.as_str())
+    if git.text(&["symbolic-ref", "--quiet", "HEAD"]).ok().as_deref() != Some(branch.as_str())
         || git.text_without_hooks(&["write-tree"]).ok().as_deref() != journal.tree.as_deref()
         || checkout_status_is_safe(git)?.is_some()
-        || git.blocking_status_at(Some(&guard.old))?.iter()
-            .any(|entry| entry.code.as_bytes().get(1) != Some(&b' '))
-        || !checkout_matches_payload(git, journal, commit)?
     {
         return Ok(None);
     }
-    let guards_hold = git.ref_target(&guard.reference)?.as_deref() == Some(guard.old.as_str())
-        && guard.verify.iter().all(|(name, value)| {
-            git.ref_target(name).ok().flatten().as_deref() == Some(value.as_str())
-        });
-    if guards_hold {
-        let update = RefUpdate {
-            name: guard.reference.clone(),
-            new: guard.new.clone(),
-            old: guard.old.clone(),
-        };
-        let verify: Vec<(&str, &str)> = guard.verify.iter()
-            .map(|(name, value)| (name.as_str(), value.as_str()))
-            .collect();
-        if git.update_refs_guarded(&[update], &verify).is_ok()
-            && published_checkout_matches(git, journal)?
+    let head = git.resolve("HEAD").ok();
+    let target = git.ref_target(&guard.reference)?;
+    if target.as_deref() == Some(guard.new.as_str()) && head.as_deref() == Some(guard.new.as_str()) {
+        if !normalize_new_checkout(git, journal, commit)?
+            || git.text_without_hooks(&["write-tree"]).ok().as_deref() != journal.tree.as_deref()
         {
+            return Ok(None);
+        }
+        if published_checkout_matches(git, journal)? {
             let paths = checkout_write_set(git, &guard.old, &guard.new)?;
             retire_published(git, journal, journal_path, backups, staging)?;
             return Ok(Some(Recovery::PublicationCompleted { action: journal.action.clone(), paths }));
         }
-        if git.ref_target(&guard.reference)?.as_deref() != Some(guard.old.as_str()) {
-            return Ok(None);
-        }
+        return Ok(None);
     }
-    // No guard holds (or the guarded update did not land): restore the old tree. Two-tree
-    // checkout refuses to overwrite an external worktree edit instead of forcing it.
+    // A target ref that still equals the journal's old is never advanced by recovery: roll the
+    // checkout back so the person can review and deliver again.
+    if target.as_deref() != Some(guard.old.as_str()) || head.as_deref() != Some(guard.old.as_str()) {
+        return Ok(None);
+    }
+    if !normalize_new_checkout(git, journal, commit)?
+        || git.text_without_hooks(&["write-tree"]).ok().as_deref() != journal.tree.as_deref()
+        || git.blocking_status_at(Some(&guard.old))?.iter()
+            .any(|entry| entry.code.as_bytes().get(1) != Some(&b' '))
+        || !checkout_matches_payload(git, journal, commit)?
+        || !versions_are_checkoutable(git, journal, &guard.old, false)?
+    {
+        return Ok(None);
+    }
     let paths = checkout_write_set(git, &guard.new, &guard.old)?;
     git.text_without_hooks(&["read-tree", "-m", "-u", &guard.new, &guard.old])?;
-    if !original_is_intact(git, journal, backups)? {
+    if !checkout_matches_old(git, journal, &guard.old)? {
         return Ok(None);
     }
     let pending = git.private(&format!("pending/{}", journal.action))?;
@@ -3311,7 +4257,10 @@ fn recover_journals(git: &Git) -> Result<Vec<Recovery>, ActionError> {
     let mut outcomes = Vec::new();
     let entries = match std::fs::read_dir(&journal_dir) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(outcomes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            recover_archived_publications(git, &mut outcomes)?;
+            return Ok(outcomes);
+        }
         Err(error) => return Err(ActionError::Io(error.to_string())),
     };
     for entry in entries {
@@ -3368,7 +4317,109 @@ fn recover_journals(git: &Git) -> Result<Vec<Recovery>, ActionError> {
             directory: recovery,
         });
     }
+    recover_archived_publications(git, &mut outcomes)?;
     Ok(outcomes)
+}
+
+/// Retry every preserved publication archive with the same line-ending-aware checks as an active
+/// journal. A target ref still at the journal's old is rolled back; a target at the new commit is
+/// completed. Archives whose checkout cannot be proven are left for Discard.
+fn recover_archived_publications(git: &Git, outcomes: &mut Vec<Recovery>) -> Result<(), ActionError> {
+    let mut archives = unresolved_publication_archives(git)?;
+    archives.sort_by(|left, right| left.journal.action.cmp(&right.journal.action));
+    for manifest in archives {
+        if let Some(outcome) = resolve_archived_publication(git, &manifest)? {
+            outcomes.push(outcome);
+        }
+    }
+    Ok(())
+}
+
+/// Formal delivery must not move a target while its earlier publication can still be discarded.
+pub(super) fn require_no_publication_archive(git: &Git, target: &str) -> Result<(), ActionError> {
+    if unresolved_publication_archives(git)?.iter().any(|manifest| {
+        manifest.journal.publication.as_ref().is_some_and(|guard| guard.reference == target)
+    }) {
+        return Err(GitError::InterruptedAction("the delivery target has a publication archive awaiting recovery".into()).into());
+    }
+    Ok(())
+}
+
+fn unresolved_publication_archives(git: &Git) -> Result<Vec<ArchiveManifest>, ActionError> {
+    let directory = git.private_read_path("recovery");
+    let entries = match std::fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(GitError::CheckoutRead(error.to_string()).into()),
+    };
+    let mut archives = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| ActionError::Io(error.to_string()))?;
+        if entry.file_name() == "resolved" || !entry.file_type().map_err(|error| ActionError::Io(error.to_string()))?.is_dir() {
+            continue;
+        }
+        let manifest_path = entry.path().join("action.json");
+        let Ok(bytes) = read_private_regular(git, &manifest_path, Some(solidcraft_io::limits::Kind::Design.limit())) else {
+            continue;
+        };
+        let Ok(manifest) = serde_json::from_slice::<ArchiveManifest>(&bytes) else { continue };
+        if !matches!(manifest.journal.kind, JournalKind::Install)
+            || manifest.journal.publication.is_none()
+        {
+            continue;
+        }
+        format::safe_id(&manifest.journal.action)?;
+        archives.push(manifest);
+    }
+    Ok(archives)
+}
+
+fn resolve_archived_publication(git: &Git, manifest: &ArchiveManifest) -> Result<Option<Recovery>, ActionError> {
+    let journal = &manifest.journal;
+    let Some(guard) = journal.publication.as_ref() else { return Ok(None) };
+    let Some(commit) = journal.commit.as_deref() else { return Ok(None) };
+    let branch = format!("refs/heads/{}", journal.branch);
+    if git.text(&["symbolic-ref", "--quiet", "HEAD"]).ok().as_deref() != Some(branch.as_str())
+        || git.text_without_hooks(&["write-tree"]).ok().as_deref() != journal.tree.as_deref()
+        || checkout_status_is_safe(git)?.is_some()
+    {
+        return Ok(None);
+    }
+    let head = git.resolve("HEAD").ok();
+    if git.ref_target(&guard.reference)?.as_deref() == Some(guard.new.as_str())
+        && head.as_deref() == Some(guard.new.as_str())
+    {
+        if !normalize_new_checkout(git, journal, commit)?
+            || git.text_without_hooks(&["write-tree"]).ok().as_deref() != journal.tree.as_deref()
+            || !published_checkout_matches(git, journal)?
+        {
+            return Ok(None);
+        }
+        let paths = checkout_write_set(git, &guard.old, &guard.new)?;
+        resolve_recovery_archive(git, &journal.action)?;
+        return Ok(Some(Recovery::PublicationCompleted { action: journal.action.clone(), paths }));
+    }
+    if git.ref_target(&guard.reference)?.as_deref() != Some(guard.old.as_str())
+        || head.as_deref() != Some(guard.old.as_str())
+        || !normalize_new_checkout(git, journal, commit)?
+        || git.text_without_hooks(&["write-tree"]).ok().as_deref() != journal.tree.as_deref()
+        || !checkout_matches_payload(git, journal, commit)?
+        || !versions_are_checkoutable(git, journal, &guard.old, false)?
+    {
+        return Ok(None);
+    }
+    let paths = checkout_write_set(git, &guard.new, &guard.old)?;
+    git.text_without_hooks(&["read-tree", "-m", "-u", &guard.new, &guard.old])?;
+    if git.text_without_hooks(&["write-tree"]).ok().as_deref()
+            != Some(git.commit_tree(&guard.old)?.as_str())
+        || !checkout_matches_old(git, journal, &guard.old)?
+        || git.blocking_status_at(Some(&guard.old))?.iter()
+            .any(|entry| entry.code.as_bytes().get(1) != Some(&b' '))
+    {
+        return Ok(None);
+    }
+    resolve_recovery_archive(git, &journal.action)?;
+    Ok(Some(Recovery::PublicationRestored { action: journal.action.clone(), paths }))
 }
 
 fn rollback_unpublished_import(git: &Git, journal: &Journal, backups: &Path) -> Result<bool, ActionError> {
@@ -4147,6 +5198,11 @@ fn write_publication_journal(git: &Git, path: &Path, journal: &Journal) -> Resul
     sync_archive_parents(path, git.git_dir())
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_sha256(bytes: &[u8]) -> String {
+    sha256(bytes)
+}
+
 fn sha256(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -4180,6 +5236,20 @@ pub fn indexed_paths(git: &Git) -> Result<BTreeMap<String, String>, ActionError>
     Ok(paths)
 }
 
+#[cfg(any(test, feature = "test-support"))]
+static TEST_FAIL_AFTER_REF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Host tests: make the next adoption fail after its ref advanced, before read-back.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_fail_after_ref(fail: bool) {
+    TEST_FAIL_AFTER_REF.store(fail, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn take_test_fail_after_ref() -> bool {
+    TEST_FAIL_AFTER_REF.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
@@ -4188,19 +5258,31 @@ pub(super) mod tests {
         crate::work_items::Actor::human("alice").unwrap()
     }
 
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn replacement_failure_stays_on_the_arming_thread_and_is_consumed_once() {
+        let first = crate::work_items::test_support::scratch_repo();
+        let other = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&first).unwrap();
+        let other_git = Git::open(&other).unwrap();
+        let plans = [("Box.sc".into(), b"saved bytes".to_vec())];
+
+        set_test_replace_failure(0);
+        let unrelated = std::thread::scope(|scope| {
+            scope.spawn(|| write_restored_files(&other_git, &plans)).join().unwrap()
+        });
+        let injected = write_restored_files(&git, &plans);
+        let retried = write_restored_files(&git, &plans);
+        unrelated.expect("a restore on another thread must not inherit the failure");
+        assert!(injected.unwrap_err().to_string().contains("injected replacement failure at 0"));
+        retried.expect("the replacement loop must consume the failure");
+    }
+
     pub(crate) fn interrupt_at(point: &str) {
         if std::env::var("INTCAD_TEST_ACTION_STOP").as_deref() == Ok(point) {
             // Exit without unwinding the writer or unlinking its lock and journals.
             std::process::exit(77);
         }
-    }
-
-    /// A recoverable injected error, unlike [`interrupt_at`], so error handlers run.
-    pub(super) fn fail_at(point: &str) -> Result<(), ActionError> {
-        if std::env::var("INTCAD_TEST_ACTION_FAIL").as_deref() == Ok(point) {
-            return Err(ActionError::Verification(format!("injected failure at `{point}`")));
-        }
-        Ok(())
     }
 
     /// Make the next adoption journal removal fail, to prove the caller hears about it.
@@ -4289,9 +5371,9 @@ pub(super) mod tests {
     }
 
     /// A project made by the real project layer, placed at the root of its own Git repository
-    /// with one baseline commit. Returns the removable parent, the project root and the design.
-    fn scratch_project(label: &str) -> (PathBuf, PathBuf, PathBuf) {
-        let parent = crate::work_items::test_support::Temp::new(label).keep();
+    /// with one baseline commit. Returns the owning parent guard, the project root and the design.
+    pub(in crate::work_items) fn scratch_project(label: &str) -> (crate::work_items::test_support::Temp, PathBuf, PathBuf) {
+        let parent = crate::work_items::test_support::Temp::new(label);
         let created = crate::project::create(&parent, "project", "Box").expect("a project is made");
         let root = created.project.root().to_path_buf();
         let design = created.design;
@@ -4320,6 +5402,148 @@ pub(super) mod tests {
         run(&["add", "--all"]);
         run(&["commit", "-q", "-m", "baseline"]);
         (parent, root, design)
+    }
+
+    pub(in crate::work_items) fn without_checkout_writes(git: &Git, refuse: impl FnOnce()) {
+        let snapshot = || {
+            let names = git.text(&["ls-files", "-z"]).unwrap();
+            let files = names.split_terminator('\0').map(|name| std::fs::read(git.root().join(name)).ok()).collect::<Vec<_>>();
+            (
+                git.text(&["show-ref"]).unwrap(),
+                git.text(&["count-objects", "-v"]).unwrap(),
+                std::fs::read(git.git_dir().join("index")).unwrap(),
+                std::fs::read(git.git_dir().join("config")).unwrap(),
+                files,
+            )
+        };
+        let before = snapshot();
+        refuse();
+        assert_eq!(snapshot(), before);
+    }
+
+    #[test]
+    fn checkout_admission_blocks_recovery_during_a_clean_merge() {
+        let (_parent, root, design) = scratch_project("recover-clean-merge");
+        let git = Git::open(&root).unwrap();
+        std::fs::write(&design, b"saved before the interruption\n").unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "work_items::action::tests::adoption_interrupt_child"])
+            .env("INTCAD_TEST_ADOPTION_ROOT", &root)
+            .env("INTCAD_TEST_ADOPTION_DESIGN", &design)
+            .env("INTCAD_TEST_ACTION_STOP", "adoption-ref")
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(77));
+        assert!(git.blocking_status().unwrap().is_empty());
+        let (journal, _) = only_adoption_journal(&git);
+        let original = std::fs::read(&journal).unwrap();
+        let merge = git.git_dir().join("MERGE_HEAD");
+        std::fs::write(&merge, format!("{}\n", git.resolve("HEAD").unwrap())).unwrap();
+        without_checkout_writes(&git, || {
+            assert!(matches!(recover(&git), Err(ActionError::Git(GitError::UnfinishedChanges(_)))));
+        });
+        assert_eq!(std::fs::read(&journal).unwrap(), original);
+        std::fs::remove_file(merge).unwrap();
+        assert!(matches!(recover(&git).unwrap().as_slice(), [Recovery::AdoptionRecorded { .. }]));
+        assert!(!journal.exists());
+    }
+
+    #[test]
+    fn checkout_admission_blocks_setup_identity_and_writer_during_a_clean_merge() {
+        let (_parent, root, _) = scratch_project("setup-clean-merge");
+        let git = Git::open(&root).unwrap();
+        let plan = super::super::WorkItems::plan_init(&root).unwrap();
+        let merge = git.git_dir().join("MERGE_HEAD");
+        std::fs::write(&merge, format!("{}\n", git.resolve("HEAD").unwrap())).unwrap();
+        assert!(git.blocking_status().unwrap().is_empty());
+        without_checkout_writes(&git, || {
+            assert!(matches!(
+                super::super::WorkItems::apply_init_with_identity(&plan, Some(("New Author", "new@example.invalid"))),
+                Err(super::super::StoreError::Action(ActionError::Git(GitError::UnfinishedChanges(_))))
+            ));
+            assert!(matches!(Writer::begin(&git), Err(ActionError::Git(GitError::UnfinishedChanges(_)))));
+        });
+        std::fs::remove_file(merge).unwrap();
+        let journal = git.private("journal").unwrap().join("unfinished.json");
+        std::fs::write(&journal, b"{}").unwrap();
+        without_checkout_writes(&git, || {
+            assert!(matches!(
+                super::super::WorkItems::apply_init_with_identity(&plan, Some(("New Author", "new@example.invalid"))),
+                Err(super::super::StoreError::Action(ActionError::Git(GitError::InterruptedAction(_))))
+            ));
+        });
+        std::fs::remove_file(journal).unwrap();
+        super::super::WorkItems::apply_init_with_identity(&plan, Some(("New Author", "new@example.invalid"))).unwrap();
+        assert_eq!(git.text(&["config", "--local", "--get", "user.name"]).unwrap(), "New Author");
+        assert!(Writer::begin(&git).is_ok());
+    }
+
+    fn setup_after_index_failure(first_baseline: bool) {
+        use crate::work_items::WorkItems;
+        let (_parent, root, design) = scratch_project("setup-index-failure");
+        let git = Git::open(&root).unwrap();
+        if first_baseline {
+            git.text(&["update-ref", "-d", "refs/heads/main"]).unwrap();
+            git.text_without_hooks(&["read-tree", "--empty"]).unwrap();
+        } else {
+            let path = root.join(".intcad/ci.toml");
+            let mut bytes = std::fs::read(&path).unwrap();
+            bytes.extend_from_slice(b"\n# include project files\n");
+            std::fs::write(path, bytes).unwrap();
+        }
+        let head = git.ref_target("refs/heads/main").unwrap();
+        let plan = WorkItems::plan_init(&root).unwrap();
+        assert!(plan.create_baseline);
+        // Existing history first reads the base into the temporary index. Fail the real
+        // index install, not that temporary read.
+        super::super::git::set_test_fail_command_after("read-tree", usize::from(!first_baseline));
+        assert!(WorkItems::apply_init(&plan).is_err());
+        let retry = WorkItems::plan_init(&root).unwrap();
+        assert!(retry.create_baseline, "setup appeared ready after the index install failed");
+        assert_eq!(git.ref_target("refs/heads/main").unwrap(), head);
+
+        // The other interruption point is after the index is installed, before advancing HEAD.
+        let index_before = git.text(&["ls-files", "--stage"]).unwrap();
+        super::super::git::set_test_fail_command_after("update-ref", 0);
+        assert!(WorkItems::apply_init(&retry).is_err());
+        assert_eq!(git.ref_target("refs/heads/main").unwrap(), head);
+        let index_after = git.text(&["ls-files", "--stage"]).unwrap();
+        let newer = b"a newer save before retrying setup\n";
+        std::fs::write(&design, newer).unwrap();
+        let retry = WorkItems::plan_init(&root).unwrap();
+        assert!(retry.create_baseline);
+        WorkItems::apply_init(&retry).unwrap();
+        assert_eq!(index_after, index_before, "setup left its own staged entries behind");
+
+        let baseline = git.resolve("HEAD").unwrap();
+        assert_eq!(git.blob(&baseline, "Box.sc").unwrap().unwrap(), newer);
+        assert_eq!(git.parents(&baseline).unwrap(), head.into_iter().collect::<Vec<_>>());
+        assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&baseline).unwrap());
+        assert!(!WorkItems::plan_init(&root).unwrap().create_baseline);
+        std::fs::write(&design, b"saved after completing setup\n").unwrap();
+        let snapshot = snapshot_saved(&design).unwrap().unwrap();
+        assert!(matches!(record_saved(&git, &snapshot, "Save"), RecordOutcome::Recorded { .. }));
+    }
+
+    #[test]
+    fn setup_resumes_a_first_baseline_after_failed_index_installation() {
+        setup_after_index_failure(true);
+    }
+
+    #[test]
+    fn setup_resumes_project_files_on_existing_history_after_failed_index_installation() {
+        setup_after_index_failure(false);
+    }
+
+    #[test]
+    fn setup_does_not_report_ready_when_the_index_differs_from_history() {
+        let (_parent, root, design) = scratch_project("setup-index-not-ready");
+        let git = Git::open(&root).unwrap();
+        let bytes = std::fs::read(&design).unwrap();
+        std::fs::write(&design, b"an independently staged version").unwrap();
+        git.text(&["add", "--", "Box.sc"]).unwrap();
+        std::fs::write(design, bytes).unwrap();
+        assert!(crate::work_items::WorkItems::plan_init(&root).is_err());
     }
 
     fn commit_project_file(git: &Git, root: &Path, path: &str, bytes: &[u8], message: &str) -> String {
@@ -4355,7 +5579,7 @@ pub(super) mod tests {
 
     #[test]
     fn adoption_records_an_external_save_and_ignores_editor_artifacts() {
-        let (parent, root, design) = scratch_project("adopt-external");
+        let (_parent, root, design) = scratch_project("adopt-external");
         let git = Git::open(&root).unwrap();
         let base = git.resolve("HEAD").unwrap();
         std::fs::write(&design, b"saved model bytes\n").unwrap();
@@ -4387,12 +5611,11 @@ pub(super) mod tests {
         assert!(git.blocking_status().unwrap().is_empty());
         assert_eq!(serde_json::to_value(&outcome).unwrap()["status"], "recorded");
         assert_eq!(std::fs::read(&design).unwrap(), b"saved model bytes\n");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn adoption_with_unchanged_bytes_is_a_no_change_with_a_clean_index() {
-        let (parent, root, design) = scratch_project("adopt-no-change");
+        let (_parent, root, design) = scratch_project("adopt-no-change");
         let git = Git::open(&root).unwrap();
         std::fs::write(&design, b"unchanged bytes\n").unwrap();
         let snapshot = snapshot_saved(&design).unwrap().unwrap();
@@ -4407,12 +5630,11 @@ pub(super) mod tests {
         assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&commit).unwrap());
         let journal = git.private("journal").unwrap();
         assert_eq!(std::fs::read_dir(journal).unwrap().count(), 0);
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn adoption_refuses_unrelated_changes_without_staging_anything() {
-        let (parent, root, design) = scratch_project("adopt-unrelated");
+        let (_parent, root, design) = scratch_project("adopt-unrelated");
         let git = Git::open(&root).unwrap();
         let base = commit_project_file(&git, &root, "Tracked.txt", b"one\n", "track");
         std::fs::write(&design, b"saved design\n").unwrap();
@@ -4430,12 +5652,11 @@ pub(super) mod tests {
         let journal = git.private("journal").unwrap();
         assert_eq!(std::fs::read_dir(journal).unwrap().count(), 0);
         assert_eq!(std::fs::read(root.join("Tracked.txt")).unwrap(), b"two\n");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn adoption_refuses_a_moved_branch_and_a_fresh_snapshot_retries() {
-        let (parent, root, design) = scratch_project("adopt-moved");
+        let (_parent, root, design) = scratch_project("adopt-moved");
         let git = Git::open(&root).unwrap();
         std::fs::write(&design, b"first bytes\n").unwrap();
         let snapshot = snapshot_saved(&design).unwrap().unwrap();
@@ -4453,7 +5674,6 @@ pub(super) mod tests {
         let RecordOutcome::Recorded { commit, .. } = &recorded else { panic!("{recorded:?}") };
         assert_eq!(git.parents(commit).unwrap(), [moved]);
         assert_eq!(git.blob(commit, "Box.sc").unwrap().unwrap(), b"first bytes\n");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
@@ -4489,7 +5709,6 @@ pub(super) mod tests {
         assert!(reason.contains("identity") || reason.contains("user.name"), "{reason}");
         assert_eq!(git.resolve("HEAD").unwrap(), base);
         assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&base).unwrap());
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
@@ -4506,12 +5725,12 @@ pub(super) mod tests {
 
     #[test]
     fn snapshot_refuses_a_project_that_is_not_a_usable_repository() {
-        let parent = crate::work_items::test_support::Temp::new("snapshot-plain").keep();
+        let parent = crate::work_items::test_support::Temp::new("snapshot-plain");
         let created = crate::project::create(&parent, "plain", "Box").unwrap();
         assert!(snapshot_saved(&created.design).unwrap().is_none());
-        std::fs::remove_dir_all(&parent).unwrap();
+        drop(parent);
 
-        let parent = crate::work_items::test_support::Temp::new("snapshot-unborn").keep();
+        let parent = crate::work_items::test_support::Temp::new("snapshot-unborn");
         let created = crate::project::create(&parent, "unborn", "Box").unwrap();
         let root = created.project.root().to_path_buf();
         let output = std::process::Command::new("git")
@@ -4523,34 +5742,34 @@ pub(super) mod tests {
             .unwrap();
         assert!(output.status.success());
         assert!(snapshot_saved(&created.design).unwrap().is_none());
-        std::fs::remove_dir_all(&parent).unwrap();
+        drop(parent);
 
         let (parent, root, design) = scratch_project("snapshot-detached");
         let git = Git::open(&root).unwrap();
         git.text(&["checkout", "--quiet", "--detach"]).unwrap();
         assert!(snapshot_saved(&design).unwrap().is_none());
-        std::fs::remove_dir_all(parent).unwrap();
+        drop(parent);
 
         let repository = crate::work_items::test_support::scratch_repo();
         // `project::create` refuses to make a nested project now; build it outside and move it
         // in, which is the state an older checkout can still present.
-        let building = crate::work_items::test_support::Temp::new("snapshot-nested-build").keep();
+        let building = crate::work_items::test_support::Temp::new("snapshot-nested-build");
         let nested = crate::project::create(&building, "nested", "Box").unwrap();
         let nested_root = nested.project.root().to_path_buf();
         std::fs::rename(&nested_root, repository.join("nested")).unwrap();
         assert!(snapshot_saved(&repository.join("nested/Box.sc")).unwrap().is_none(), "a project below the top level is ambiguous");
-        std::fs::remove_dir_all(building).unwrap();
-        std::fs::remove_dir_all(repository).unwrap();
+        drop(building);
+        drop(repository);
 
-        let outside = crate::work_items::test_support::Temp::new("snapshot-outside").keep();
+        let outside = crate::work_items::test_support::Temp::new("snapshot-outside");
         std::fs::write(outside.join("Outside.sc"), b"not a project\n").unwrap();
         assert!(snapshot_saved(&outside.join("Outside.sc")).unwrap().is_none());
-        std::fs::remove_dir_all(outside).unwrap();
+        drop(outside);
     }
 
     #[test]
     fn adoption_reports_a_superseded_snapshot_without_committing() {
-        let (parent, root, design) = scratch_project("adopt-superseded");
+        let (_parent, root, design) = scratch_project("adopt-superseded");
         let git = Git::open(&root).unwrap();
         let base = git.resolve("HEAD").unwrap();
         std::fs::write(&design, b"first save\n").unwrap();
@@ -4564,12 +5783,144 @@ pub(super) mod tests {
         assert_eq!(std::fs::read(&design).unwrap(), b"second save\n");
         let journal = git.private("journal").unwrap();
         assert_eq!(std::fs::read_dir(journal).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_live_journal_is_busy_for_capture_and_both_record_forms() {
+        let (parent, root, design) = scratch_project("live-record-journal");
+        let git = Git::open(&root).unwrap();
+        let writer = Git::open(&root).unwrap();
+        std::fs::write(&design, b"saved before the other writer").unwrap();
+        let snapshot = snapshot_saved(&design).unwrap().unwrap();
+        let refs = git.text(&["show-ref"]).unwrap();
+        let index = git.git_dir().join("index");
+        let baseline = std::fs::read(&index).unwrap();
+        let held = Lock::acquire(&writer).unwrap();
+        let marker = writer.private("lock").unwrap().join("writer.lock");
+        let marker_bytes = std::fs::read(&marker).unwrap();
+        let journal = writer.private("journal").unwrap().join("active.json");
+        std::fs::write(&journal, b"{}").unwrap();
+        assert!(matches!(snapshot_saved(&design), Err(ActionError::Lock(LockError::Busy { .. }))));
+        for result in [record_saved(&git, &snapshot, "Save"), record_current_changes(&git, || true)] {
+            assert!(matches!(result, RecordOutcome::NotRecorded {
+                situation: super::super::Situation::Busy, retryable: true, published: false, ..
+            }), "{result:?}");
+        }
+        drop(held);
+        for stale in [false, true] {
+            if stale {
+                std::fs::write(&marker, &marker_bytes).unwrap();
+            }
+            assert!(matches!(snapshot_saved(&design), Err(ActionError::Git(GitError::InterruptedAction(_)))));
+            for result in [record_saved(&git, &snapshot, "Save"), record_current_changes(&git, || true)] {
+                assert!(matches!(result, RecordOutcome::NotRecorded {
+                    situation: super::super::Situation::Interrupted, retryable: false, published: false, ..
+                }), "{result:?}");
+            }
+        }
+        assert_eq!(git.text(&["show-ref"]).unwrap(), refs);
+        assert_eq!(std::fs::read(index).unwrap(), baseline);
+        assert_eq!(std::fs::read(journal).unwrap(), b"{}");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn saved_record_rechecks_each_outside_operation_after_capture() {
+        for marker in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD",
+            "rebase-merge", "rebase-apply", "sequencer", "BISECT_START"]
+        {
+            let (parent, root, design) = scratch_project(marker);
+            let git = Git::open(&root).unwrap();
+            std::fs::write(&design, b"saved before the outside operation").unwrap();
+            let snapshot = snapshot_saved(&design).unwrap().unwrap();
+            let before = git.text(&["show-ref"]).unwrap();
+            let index = std::fs::read(git.git_dir().join("index")).unwrap();
+            let operation = git.git_dir().join(marker);
+            std::fs::create_dir(&operation).unwrap();
+            let result = record_saved(&git, &snapshot, "Save during outside operation");
+            assert!(matches!(result, RecordOutcome::NotRecorded {
+                published: false, retryable: false, situation: super::super::Situation::UnfinishedProject, ..
+            }), "{marker}: {result:?}");
+            assert_eq!(git.text(&["show-ref"]).unwrap(), before, "{marker}");
+            assert_eq!(std::fs::read(git.git_dir().join("index")).unwrap(), index, "{marker}");
+            std::fs::remove_dir(operation).unwrap();
+            std::fs::write(&design, b"saved after the outside operation").unwrap();
+            let next = snapshot_saved(&design).unwrap().unwrap();
+            assert!(matches!(record_saved(&git, &next, "Save after outside operation"), RecordOutcome::Recorded { .. }));
+            std::fs::remove_dir_all(parent).unwrap();
+        }
+    }
+
+    #[test]
+    fn dirty_checkout_with_an_active_journal_names_recovery() {
+        let (parent, root, design) = scratch_project("classify-journal");
+        let git = Git::open(&root).unwrap();
+        std::fs::write(design, b"saved local bytes").unwrap();
+        let entries = git.blocking_status().unwrap();
+        let journal = git.private("journal").unwrap().join("active.json");
+        std::fs::write(&journal, b"{}").unwrap();
+        let page = super::super::PageError::of_action(&dirty_action(&git, entries.clone()));
+        assert_eq!(page.action(), super::super::Action::Recover);
+        assert!(page.localized(false).0.contains("did not finish"));
+        let own = super::super::PageError::of_action(&dirty_action_except(&git, entries, Some(&journal)));
+        assert_eq!(own.action(), super::super::Action::RecordNow, "a writer's own journal is not a previous operation");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn dirty_checkout_classification_and_record_admission_agree() {
+        use super::super::{Action, PageError};
+        let (parent, root, _) = scratch_project("classify-status");
+        let git = Git::open(&root).unwrap();
+        let entry = |code: &str, path: &str| StatusEntry {
+            code: code.into(), path: path.into(), original: (code == "R ").then(|| "Before.sc".into()),
+        };
+        let cases = [
+            (vec![entry(" M", "Box.sc")], DirtyKind::Recordable, Action::RecordNow),
+            (vec![entry(" M", ".intcad/project.toml")], DirtyKind::Other, Action::None),
+            (vec![entry("??", "new.txt")], DirtyKind::Other, Action::None),
+            (vec![entry("??", "New.sc")], DirtyKind::Other, Action::None),
+            (vec![entry("M ", "Box.sc")], DirtyKind::Other, Action::None),
+            (vec![entry("MM", "Box.sc")], DirtyKind::Other, Action::None),
+            (vec![entry(" D", "Box.sc")], DirtyKind::Other, Action::None),
+            (vec![entry("R ", "Box.sc")], DirtyKind::Other, Action::None),
+            (vec![entry(" M", "Box.sc"), entry("??", "new.txt")], DirtyKind::Other, Action::None),
+        ];
+        for (entries, kind, action) in cases.into_iter().chain(
+            ["DD", "AU", "UD", "UA", "DU", "AA", "UU"].map(|code|
+                (vec![entry(code, "Box.sc")], DirtyKind::Unfinished, Action::None)),
+        ) {
+            assert_eq!(classify_dirty(&git, &entries).unwrap(), kind, "{entries:?}");
+            assert_eq!(PageError::of_action(&dirty_action(&git, entries)).action(), action);
+        }
+        for marker in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD",
+            "rebase-merge", "rebase-apply", "sequencer", "BISECT_START"]
+        {
+            let path = git.git_dir().join(marker);
+            // A directory suffices for admission and does not manufacture a conflicted index.
+            std::fs::create_dir(&path).unwrap();
+            assert_eq!(classify_dirty(&git, &[]).unwrap(), DirtyKind::Unfinished, "{marker}");
+            assert!(matches!(record_current_changes(&git, || true),
+                RecordOutcome::NotRecorded { situation: super::super::Situation::UnfinishedProject, published: false, .. }
+            ), "{marker}");
+            std::fs::remove_dir(path).unwrap();
+        }
+        let journal = git.private("journal").unwrap();
+        std::fs::remove_dir(&journal).unwrap();
+        std::fs::write(&journal, b"not a directory").unwrap();
+        assert!(matches!(classify_dirty(&git, &[]), Err(GitError::CheckoutRead(_))));
+        assert_eq!(PageError::of_action(&dirty_action(&git, Vec::new())).action(), Action::RetryRead);
+        std::fs::remove_file(journal).unwrap();
+        std::fs::write(git.git_dir().join("index"), b"unreadable index").unwrap();
+        assert!(matches!(record_current_changes(&git, || true),
+            RecordOutcome::NotRecorded { situation: super::super::Situation::CheckoutRead, published: false, .. }
+        ));
         std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn adoption_records_a_new_untracked_design_as_an_addition() {
-        let (parent, root, design) = scratch_project("adopt-new-design");
+        let (_parent, root, design) = scratch_project("adopt-new-design");
         let git = Git::open(&root).unwrap();
         let base = git.resolve("HEAD").unwrap();
         let container = std::fs::read(&design).unwrap();
@@ -4584,12 +5935,11 @@ pub(super) mod tests {
         assert_eq!(git.parents(commit).unwrap(), [base]);
         assert_eq!(git.blob(commit, "New.sc").unwrap().unwrap(), container);
         assert!(git.blocking_status().unwrap().is_empty());
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn adoption_recovery_keeps_saved_bytes_when_the_commit_did_not_land() {
-        let (parent, root, design) = scratch_project("adopt-crash-before");
+        let (_parent, root, design) = scratch_project("adopt-crash-before");
         let git = Git::open(&root).unwrap();
         let base = git.resolve("HEAD").unwrap();
         std::fs::write(&design, b"saved before the crash\n").unwrap();
@@ -4630,12 +5980,11 @@ pub(super) mod tests {
         assert_eq!(git.blob(commit, "Box.sc").unwrap().unwrap(), b"saved before the crash\n");
         assert_eq!(git.text(&["log", "-1", "--format=%B", commit]).unwrap(), RECORD_CURRENT_MESSAGE);
         assert!(unrecorded_changes(&git).is_empty());
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn adoption_recovery_restores_a_staged_index_before_commit() {
-        let (parent, root, design) = scratch_project("adopt-crash-staged");
+        let (_parent, root, design) = scratch_project("adopt-crash-staged");
         let git = Git::open(&root).unwrap();
         let base = git.resolve("HEAD").unwrap();
         let bytes = b"saved then staged before the crash\n";
@@ -4670,12 +6019,11 @@ pub(super) mod tests {
         assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&base).unwrap());
         assert_eq!(std::fs::read(&design).unwrap(), bytes);
         assert_eq!(unrecorded_changes(&git), vec!["Box.sc".to_string()]);
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn adoption_recovery_removes_a_staged_new_design_from_the_index() {
-        let (parent, root, existing) = scratch_project("adopt-crash-new-design");
+        let (_parent, root, existing) = scratch_project("adopt-crash-new-design");
         let git = Git::open(&root).unwrap();
         let base = git.resolve("HEAD").unwrap();
         let container = std::fs::read(&existing).unwrap();
@@ -4704,7 +6052,6 @@ pub(super) mod tests {
         let snapshot = snapshot_saved(&design).unwrap().expect("the saved design is still snapshotted");
         let recorded = record_saved(&git, &snapshot, "Add New.sc");
         assert!(matches!(recorded, RecordOutcome::Recorded { .. }), "{recorded:?}");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
@@ -4720,7 +6067,7 @@ pub(super) mod tests {
 
     #[test]
     fn adoption_recovery_cleans_a_landed_commit_without_a_second_commit() {
-        let (parent, root, design) = scratch_project("adopt-crash-after-ref");
+        let (_parent, root, design) = scratch_project("adopt-crash-after-ref");
         let git = Git::open(&root).unwrap();
         let base = git.resolve("HEAD").unwrap();
         std::fs::write(&design, b"saved after the ref update\n").unwrap();
@@ -4743,19 +6090,75 @@ pub(super) mod tests {
         assert_eq!(git.text(&["rev-list", "--count", "HEAD"]).unwrap(), "2");
 
         let outcomes = recover(&git).unwrap();
-        assert!(matches!(outcomes.as_slice(), [Recovery::Cleaned(_)]), "{outcomes:?}");
+        assert!(matches!(outcomes.as_slice(),
+            [Recovery::AdoptionRecorded { commit: verified, .. }] if verified == &commit), "{outcomes:?}");
         assert!(!journal_path.exists());
         assert_eq!(git.resolve("HEAD").unwrap(), commit);
         assert_eq!(git.parents(&commit).unwrap(), [base.clone()]);
         assert_eq!(git.text(&["rev-list", "--count", "HEAD"]).unwrap(), "2");
         assert_eq!(std::fs::read(&design).unwrap(), b"saved after the ref update\n");
         assert!(recover(&git).unwrap().is_empty());
-        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn a_failed_status_or_head_read_is_a_typed_error_not_an_empty_banner() {
+        let root = super::super::test_support::scratch_repo();
+        std::fs::write(root.join("Box.sc"), b"design\n").unwrap();
+        let git = Git::open(&root).unwrap();
+        git.text(&["add", "Box.sc"]).unwrap();
+        git.text(&["commit", "-qm", "base"]).unwrap();
+        let head = git.git_dir().join("HEAD");
+        let saved = git.git_dir().join("HEAD.r16d");
+        std::fs::rename(&head, &saved).unwrap();
+        let result = try_unrecorded_changes(&git);
+        std::fs::rename(&saved, &head).unwrap();
+        let error = result.expect_err("a failed HEAD read became an empty saved-changes list");
+        assert!(!error.to_string().is_empty(), "{error}");
+    }
+
+    #[test]
+    fn a_manifest_lookup_budget_exhaustion_is_a_typed_error_on_a_clean_project() {
+        let (_parent, root, _) = scratch_project("manifest-lookup-budget");
+        let git = Git::open(&root).unwrap();
+        // No dirty design exists; status (1) and HEAD (2) fit, the manifest tree lookup (3)
+        // does not. Nothing later can mask this as an empty complete list.
+        let read = git.bounded_reads(std::time::Instant::now() + std::time::Duration::from_secs(60), 2);
+        let error = try_unrecorded_changes(&read).expect_err("an exhausted manifest lookup looked complete");
+        assert!(matches!(error, GitError::ReadLimited), "{error:?}");
+    }
+
+    #[test]
+    fn a_manifest_size_budget_exhaustion_is_a_typed_error_on_a_clean_project() {
+        let (_parent, root, _) = scratch_project("manifest-size-budget");
+        let git = Git::open(&root).unwrap();
+        // status (1), HEAD (2) and the manifest lookup (3) fit; the size probe (4) does not.
+        let read = git.bounded_reads(std::time::Instant::now() + std::time::Duration::from_secs(60), 3);
+        let error = try_unrecorded_changes(&read).expect_err("an exhausted manifest size read looked complete");
+        assert!(matches!(error, GitError::ReadLimited), "{error:?}");
+    }
+
+    #[test]
+    fn a_manifest_blob_budget_exhaustion_is_a_typed_error_on_a_clean_project() {
+        let (_parent, root, _) = scratch_project("manifest-blob-budget");
+        let git = Git::open(&root).unwrap();
+        // status (1), HEAD (2), lookup (3) and the size probe (4) fit; the blob (5) does not.
+        let read = git.bounded_reads(std::time::Instant::now() + std::time::Duration::from_secs(60), 4);
+        let error = try_unrecorded_changes(&read).expect_err("an exhausted manifest blob read looked complete");
+        assert!(matches!(error, GitError::ReadLimited), "{error:?}");
+    }
+
+    #[test]
+    fn a_clean_project_with_a_manifest_reads_completely_within_its_allowance() {
+        let (_parent, root, _) = scratch_project("manifest-budget-ok");
+        let git = Git::open(&root).unwrap();
+        let read = git.bounded_reads(std::time::Instant::now() + std::time::Duration::from_secs(60), 8);
+        let paths = try_unrecorded_changes(&read).expect("a clean project read completely");
+        assert!(paths.is_empty(), "a clean project has no saved changes: {paths:?}");
     }
 
     #[test]
     fn unrecorded_changes_lists_saved_designs_and_record_current_commits_them_together() {
-        let (parent, root, design) = scratch_project("adopt-record-current");
+        let (_parent, root, design) = scratch_project("adopt-record-current");
         let git = Git::open(&root).unwrap();
         let container = std::fs::read(&design).unwrap();
         let base = commit_project_file(&git, &root, "Frame.sc", b"frame baseline\n", "frame baseline");
@@ -4793,12 +6196,11 @@ pub(super) mod tests {
         let RecordOutcome::Recorded { commit, .. } = &added else { panic!("{added:?}") };
         assert_eq!(git.blob(commit, "New.sc").unwrap().unwrap(), container);
         assert!(git.blocking_status().unwrap().is_empty());
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn adoption_honors_the_writer_lock_and_the_unfinished_action_gate() {
-        let (parent, root, design) = scratch_project("adopt-lock");
+        let (_parent, root, design) = scratch_project("adopt-lock");
         let git = Git::open(&root).unwrap();
         std::fs::write(&design, b"locked save\n").unwrap();
         let snapshot = snapshot_saved(&design).unwrap().unwrap();
@@ -4810,13 +6212,13 @@ pub(super) mod tests {
         drop(lock);
         let recorded = record_saved(&git, &snapshot, "Save");
         assert!(matches!(recorded, RecordOutcome::Recorded { .. }), "{recorded:?}");
-        std::fs::remove_dir_all(parent).unwrap();
 
-        let (parent, root, design) = scratch_project("adopt-gate");
+        let (_parent, root, design) = scratch_project("adopt-gate");
         let git = Git::open(&root).unwrap();
         let base = git.resolve("HEAD").unwrap();
         let (mode, old_blob) = git.tree_entry(&base, "Box.sc").unwrap().unwrap();
         std::fs::write(&design, b"gated save\n").unwrap();
+        let snapshot = snapshot_saved(&design).unwrap().unwrap();
         let new_blob = git.hash_blob(b"gated save\n").unwrap();
         let action = "adoption-gate-fixture";
         write_json(&git.private("journal").unwrap().join(format!("{action}.json")), &Journal {
@@ -4842,15 +6244,15 @@ pub(super) mod tests {
             started_unix_nanos: 0,
         }).unwrap();
         assert!(Writer::begin(&git).is_err(), "an adoption journal blocks ordinary writers");
-        let snapshot = snapshot_saved(&design).unwrap().unwrap();
+        assert!(matches!(snapshot_saved(&design), Err(ActionError::Git(GitError::InterruptedAction(_)))),
+            "an adoption journal blocks new capture");
         let blocked = record_saved(&git, &snapshot, "Save");
-        let RecordOutcome::NotRecorded { reason, retryable, .. } = &blocked else { panic!("{blocked:?}") };
-        assert!(reason.contains("unfinished action"), "{reason}");
-        assert!(!retryable, "the caller must run recover; a fresh retry cannot succeed");
+        assert!(matches!(blocked, RecordOutcome::NotRecorded {
+            situation: super::super::Situation::Interrupted, retryable: false, published: false, ..
+        }), "a captured save must wait for recovery: {blocked:?}");
         std::fs::remove_file(git.private("journal").unwrap().join(format!("{action}.json"))).unwrap();
         let recorded = record_saved(&git, &snapshot, "Save");
         assert!(matches!(recorded, RecordOutcome::Recorded { .. }), "{recorded:?}");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[cfg(unix)]
@@ -4891,11 +6293,21 @@ pub(super) mod tests {
             assert_eq!(task_refs().lines().count(), if stop == "publication-ref" { 2 } else { 0 });
             assert_eq!(head != base, stop == "publication-ref", "{stop}");
             assert_eq!(tip.is_some(), stop == "publication-ref", "{stop}");
-            if matches!(stop, "edited-checkout" | "pending-merge" | "competing-task") {
+            if stop == "pending-merge" {
+                let merge = git.git_dir().join("MERGE_HEAD");
+                std::fs::write(&merge, format!("{base}\n")).unwrap();
+                let before = std::fs::read(&marker).unwrap();
+                let path = std::fs::read_dir(git.private("journal").unwrap()).unwrap().next().unwrap().unwrap().path();
+                let journal = std::fs::read(&path).unwrap();
+                without_checkout_writes(&git, || {
+                    assert!(matches!(recover(&git), Err(ActionError::Git(GitError::UnfinishedChanges(_)))));
+                });
+                assert_eq!(std::fs::read(&marker).unwrap(), before);
+                assert_eq!(std::fs::read(path).unwrap(), journal);
+                std::fs::remove_file(merge).unwrap();
+            } else if matches!(stop, "edited-checkout" | "competing-task") {
                 if stop == "edited-checkout" {
                     std::fs::write(&marker, b"external edit").unwrap();
-                } else if stop == "pending-merge" {
-                    std::fs::write(git.git_dir().join("MERGE_HEAD"), format!("{base}\n")).unwrap();
                 } else {
                     git.text(&["update-ref", &task, &base]).unwrap();
                 }
@@ -4905,7 +6317,6 @@ pub(super) mod tests {
                 assert_eq!(git.resolve("HEAD").unwrap(), base);
                 assert_eq!(git.ref_target(&task).unwrap().as_deref(),
                     (stop == "competing-task").then_some(base.as_str()));
-                std::fs::remove_dir_all(root).unwrap();
                 continue;
             }
             assert!(migrate::import(&root, &test_actor()).is_err(), "explicit recovery is required");
@@ -4944,7 +6355,6 @@ pub(super) mod tests {
             assert_eq!(git.resolve("HEAD").unwrap(), published);
             assert_eq!(task_refs(), published_tasks);
             assert!(recover(&git).unwrap().is_empty());
-            std::fs::remove_dir_all(root).unwrap();
         }
     }
 
@@ -4968,15 +6378,24 @@ pub(super) mod tests {
                 git.text(&["merge", "--no-commit", "--no-ff", "-s", "ours", &other]).unwrap();
                 assert!(git.status().unwrap().is_empty());
             }
-            let error = migrate::import(&root, &test_actor()).unwrap_err();
-            let expected = if case == "merge" { "Git operation" } else { "checkout conversion" };
-            assert!(error.to_string().contains(expected), "{case}: {error}");
+            if case == "merge" {
+                without_checkout_writes(&git, || {
+                    assert!(matches!(migrate::import(&root, &test_actor()), Err(migrate::ImportError::Git(GitError::UnfinishedChanges(_)))));
+                });
+            } else {
+                let error = migrate::import(&root, &test_actor()).unwrap_err();
+                assert!(error.to_string().contains("checkout conversion"), "{error}");
+            }
             assert_eq!(git.resolve("HEAD").unwrap(), base);
             assert!(git.status().unwrap().is_empty(), "{case}: import must not install anything");
             assert!(!root.join(migrate::LEGACY_READ_ONLY).exists());
             assert!(git.text(&["for-each-ref", "refs/heads/task"]).unwrap().is_empty());
-            assert!(recover(&git).unwrap().is_empty());
-            std::fs::remove_dir_all(root).unwrap();
+            if case == "merge" {
+                git.text(&["merge", "--abort"]).unwrap();
+                assert!(!migrate::import(&root).unwrap().rerun);
+            } else {
+                assert!(recover(&git).unwrap().is_empty());
+            }
         }
     }
 
@@ -5038,7 +6457,6 @@ pub(super) mod tests {
                 assert!(recover(&git).unwrap().is_empty());
                 assert!(!lock.exists());
                 assert_eq!(std::fs::read(root.join("model.txt")).unwrap(), b"old\n");
-                std::fs::remove_dir_all(root).unwrap();
                 continue;
             }
             assert_eq!(std::fs::read_dir(&active_dir).unwrap().count(), 1);
@@ -5075,7 +6493,6 @@ pub(super) mod tests {
             assert_eq!(git.resolve("HEAD").unwrap(), head);
             assert_eq!(git.text(&["write-tree"]).unwrap(), expected_index);
             assert_eq!(std::fs::read(root.join("model.txt")).unwrap(), installed);
-            std::fs::remove_dir_all(root).unwrap();
         }
     }
 
@@ -5098,7 +6515,6 @@ pub(super) mod tests {
         assert_eq!(publication.paths, ["model.txt"]);
         assert_eq!(git.resolve("HEAD").unwrap(), commit);
         assert_eq!(std::fs::read(root.join("model.txt")).unwrap(), b"new\n");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -5135,7 +6551,198 @@ pub(super) mod tests {
         assert_eq!(git.resolve(source).unwrap(), commit);
         assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&base).unwrap());
         assert_eq!(std::fs::read(root.join("model.txt")).unwrap(), b"old\n");
-        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn archived_publication_fixture(_label: &str, move_ref: bool) -> (crate::work_items::test_support::Temp, PathBuf, Git, String, Vec<u8>, Vec<u8>) {
+        let owner = crate::work_items::test_support::scratch_repo();
+        let root = owner.to_path_buf();
+        let git = Git::open(&root).unwrap();
+        let old_bytes = b"old design bytes\n".to_vec();
+        let new_bytes = b"new design bytes\n".to_vec();
+        std::fs::write(root.join("Box.sc"), &old_bytes).unwrap();
+        git.text(&["add", "Box.sc"]).unwrap();
+        git.text(&["commit", "-qm", "old design"]).unwrap();
+        let old = git.resolve("HEAD").unwrap();
+        let path = ".intcad/work-items/abc/item.json";
+        let item = b"{\n  \"v\": 1,\n  \"id\": \"abc\"\n}\n";
+        let tree = git.tree_from(Some(&old), &[
+            (path.into(), Some(item.to_vec())),
+            ("Box.sc".into(), Some(new_bytes.clone())),
+        ]).unwrap();
+        let new = git.commit_object(&tree, &[old.clone()], "candidate").unwrap();
+        git.text(&["read-tree", &new]).unwrap();
+        std::fs::create_dir_all(root.join(".intcad/work-items/abc")).unwrap();
+        std::fs::write(root.join(path), String::from_utf8(item.to_vec()).unwrap().replace('\n', "\r\n")).unwrap();
+        std::fs::write(root.join("Box.sc"), &new_bytes).unwrap();
+        let action = format!("stuck{}", if move_ref { "moved" } else { "old" });
+        let journal = Journal {
+            kind: JournalKind::Install,
+            action: action.clone(),
+            branch: "main".into(),
+            base: old.clone(),
+            commit: Some(new.clone()),
+            tree: Some(tree.clone()),
+            paths: vec![
+                JournalPath {
+                    path: path.into(), new_sha256: sha256(item), old_sha256: None,
+                    old_exists: false, old_symlink: false, new_symlink: false,
+                    object: None, old_object: None, old_mode: None,
+                },
+                JournalPath {
+                    path: "Box.sc".into(), new_sha256: sha256(&new_bytes), old_sha256: Some(sha256(&old_bytes)),
+                    old_exists: true, old_symlink: false, new_symlink: false,
+                    object: None, old_object: None, old_mode: None,
+                },
+            ],
+            import_refs: None,
+            publication: Some(PublicationGuard {
+                reference: "refs/heads/main".into(), old: old.clone(), new: new.clone(), verify: vec![],
+            }),
+            started_unix_nanos: 0,
+        };
+        let journal_path = git.private("journal").unwrap().join(format!("{action}.json"));
+        std::fs::write(&journal_path, serde_json::to_vec(&journal).unwrap()).unwrap();
+        let backups = git.private(&format!("backups/{action}")).unwrap();
+        let staging = git.private(&format!("staging/{action}")).unwrap();
+        std::fs::create_dir_all(&backups).unwrap();
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::write(backups.join("Box.sc"), &old_bytes).unwrap();
+        std::fs::create_dir_all(staging.join(".intcad/work-items/abc")).unwrap();
+        std::fs::write(staging.join(path), item).unwrap();
+        std::fs::write(staging.join("Box.sc"), &new_bytes).unwrap();
+        let recovery = git.private(&format!("recovery/{action}")).unwrap();
+        archive_action(&git, &journal, &journal_path, &backups, &staging, &recovery).unwrap();
+        if move_ref {
+            git.text(&["update-ref", "refs/heads/main", &new, &old]).unwrap();
+        }
+        (owner, root, git, action, old_bytes, new_bytes)
+    }
+
+    #[test]
+    fn archive_discard_waits_for_the_newer_journal() {
+        let (_owner, root, git, archive, old, _) = archived_publication_fixture("discard-journal", false);
+        git.text_without_hooks(&["read-tree", "--reset", "-u", "HEAD"]).unwrap();
+        let newer = write_adoption_fixture(&git, "newer", "Later.sc", b"later saved bytes");
+        let journal_bytes = std::fs::read(&newer).unwrap();
+        let manifest = git.private_read_path("recovery").join(&archive).join("action.json");
+        let archive_bytes = std::fs::read(&manifest).unwrap();
+        without_checkout_writes(&git, || {
+            let result = discard_publication_archive(&git, &archive, true, || Ok(()));
+            assert!(matches!(result, Err(ActionError::Git(GitError::InterruptedAction(_)))), "{result:?}");
+        });
+        assert_eq!(std::fs::read(&newer).unwrap(), journal_bytes);
+        assert_eq!(std::fs::read(&manifest).unwrap(), archive_bytes);
+        assert!(matches!(recover(&git).unwrap().as_slice(), [Recovery::Manual { action, .. }] if action == "newer"));
+        assert!(!newer.exists());
+        assert!(matches!(discard_publication_archive(&git, &archive, true, || Ok(())).unwrap(), DiscardOutcome::Discarded { .. }));
+        assert_eq!(std::fs::read(root.join("Box.sc")).unwrap(), old);
+    }
+
+    #[test]
+    fn archive_restore_waits_for_the_newer_journal() {
+        let (_owner, root, design) = scratch_project("restore-journal");
+        let git = Git::open(&root).unwrap();
+        let original = std::fs::read(&design).unwrap();
+        let mut session = solidcraft_engine::Session::default();
+        session.execute("solid.box", &serde_json::json!({"length": 2, "width": 3, "height": 4})).unwrap();
+        let saved = solidcraft_engine::io::write_design(&session.doc);
+        assert_ne!(saved, original);
+        std::fs::write(&design, &saved).unwrap();
+        crashed_adoption(&git, &root, &design, "adoption-journal");
+        std::fs::write(&design, original).unwrap();
+        let outcomes = recover(&git).unwrap();
+        let [Recovery::Manual { action: archive, directory }] = outcomes.as_slice() else { panic!("{outcomes:?}") };
+        let manifest = directory.join("action.json");
+        let archive_bytes = std::fs::read(&manifest).unwrap();
+        let RestoreOutcome::ConfirmationRequired { files } = restore_recovery_archive(&git, archive, false, None, || Ok(())).unwrap()
+            else { panic!("the archive requires a reviewed replacement") };
+        let pins = files.into_iter().map(|file| (file.path, file.current_sha256)).collect();
+        let newer = write_adoption_fixture(&git, "newer", "Later.sc", b"later saved bytes");
+        let journal_bytes = std::fs::read(&newer).unwrap();
+        without_checkout_writes(&git, || {
+            let result = restore_recovery_archive(&git, archive, true, Some(&pins), || Ok(()));
+            assert!(matches!(result, Err(ActionError::Git(GitError::InterruptedAction(_)))), "{result:?}");
+        });
+        assert_eq!(std::fs::read(&newer).unwrap(), journal_bytes);
+        assert_eq!(std::fs::read(&manifest).unwrap(), archive_bytes);
+        assert!(matches!(recover(&git).unwrap().as_slice(), [Recovery::Manual { action, .. }] if action == "newer"));
+        assert!(!newer.exists());
+        assert!(matches!(restore_recovery_archive(&git, archive, true, Some(&pins), || Ok(())).unwrap(), RestoreOutcome::Restored { .. }));
+        assert_eq!(std::fs::read(design).unwrap(), saved);
+    }
+
+    #[test]
+    fn keep_releases_a_publication_archive_after_a_later_save_moves_the_target() {
+        let (_owner, root, design) = scratch_project("keep-moved-archive");
+        let git = Git::open(&root).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let payload = b"restored history payload\n";
+        let tree = git.tree_from(Some(&base), &[("model.txt".into(), Some(payload.to_vec()))]).unwrap();
+        let revision = git.commit_object(&tree, &[base.clone()], "restore source").unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "work_items::action::tests::interrupt_publication_child"])
+            .env("INTCAD_TEST_ACTION_ROOT", &root)
+            .env("INTCAD_TEST_PUBLICATION_REVISION", &revision)
+            .env("INTCAD_TEST_ACTION_STOP", "publication-ref")
+            .status().unwrap();
+        assert_eq!(status.code(), Some(77));
+        let landed = git.resolve("HEAD").unwrap();
+        assert_ne!(landed, base);
+        let unrelated = root.join("unrelated.txt");
+        std::fs::write(&unrelated, b"blocks verification").unwrap();
+        let outcomes = recover(&git).unwrap();
+        let [Recovery::Manual { action: archive, directory }] = outcomes.as_slice() else { panic!("{outcomes:?}") };
+        assert_eq!(std::fs::read(archived_label(directory, "new", payload)).unwrap(), payload);
+
+        std::fs::remove_file(unrelated).unwrap();
+        std::fs::write(&design, b"a later saved design\n").unwrap();
+        let snapshot = snapshot_saved(&design).unwrap().unwrap();
+        let RecordOutcome::Recorded { commit, .. } = record_saved(&git, &snapshot, "Later save")
+            else { panic!("the save must advance the target after the archive") };
+        assert_ne!(commit, landed);
+        assert!(recover(&git).unwrap().is_empty(), "recovery cannot verify the advanced target as the archived tip");
+        assert!(matches!(
+            discard_publication_archive(&git, archive, true, || Ok(())),
+            Err(ActionError::Refused { reason: crate::work_items::RefusalReason::DeliveryMoved, .. })
+        ));
+        let target = "refs/heads/main";
+        assert!(matches!(require_no_publication_archive(&git, target),
+            Err(ActionError::Git(GitError::InterruptedAction(_)))));
+
+        let manifest = std::fs::read(directory.join("action.json")).unwrap();
+        without_checkout_writes(&git, || keep_recovery_archive(&git, archive).unwrap());
+        assert!(!directory.exists());
+        let resolved = git.private_read_path("recovery").join("resolved").join(archive);
+        assert_eq!(std::fs::read(resolved.join("action.json")).unwrap(), manifest);
+        assert_eq!(std::fs::read(archived_label(&resolved, "new", payload)).unwrap(), payload);
+        assert_eq!(git.resolve(target).unwrap(), commit);
+        require_no_publication_archive(&git, target).unwrap();
+    }
+
+    #[test]
+    fn archived_publication_recovery_rolls_back_a_crlf_checkout_or_completes_a_moved_ref() {
+        for move_ref in [false, true] {
+            let (_owner, root, git, action, old_bytes, new_bytes) = archived_publication_fixture("archived-crlf", move_ref);
+            let item = ".intcad/work-items/abc/item.json";
+            let expected_item = b"{\n  \"v\": 1,\n  \"id\": \"abc\"\n}\n";
+            let outcomes = recover(&git).unwrap();
+            if move_ref {
+                assert!(matches!(outcomes.as_slice(), [Recovery::PublicationCompleted { action: found, .. }] if *found == action), "{outcomes:?}");
+                assert_eq!(git.resolve("HEAD").unwrap(), git.resolve("refs/heads/main").unwrap());
+                assert_eq!(std::fs::read(root.join(item)).unwrap(), expected_item, "the completed checkout is byte-identical to the blob");
+            } else {
+                assert!(matches!(outcomes.as_slice(), [Recovery::PublicationRestored { action: found, .. }] if *found == action), "{outcomes:?}");
+                assert_eq!(git.resolve("HEAD").unwrap(), git.resolve("refs/heads/main").unwrap());
+                assert_eq!(std::fs::read(root.join("Box.sc")).unwrap(), old_bytes, "the rolled-back design is the old version");
+                assert!(!root.join(item).exists(), "the rolled-back checkout no longer has the delivered item");
+                assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&git.resolve("HEAD").unwrap()).unwrap());
+                assert!(git.status().unwrap().is_empty(), "the rollback left the checkout dirty");
+            }
+            assert!(outcomes.iter().any(|outcome| matches!(outcome, Recovery::PublicationCompleted { .. } | Recovery::PublicationRestored { .. })));
+            assert!(!root.join(".git/intcad-work-items/recovery").join(&action).exists(), "the resolved archive was left in place");
+            assert!(root.join(".git/intcad-work-items/recovery/resolved").join(&action).exists(), "the archive was not moved to resolved");
+            let _ = new_bytes;
+            }
     }
 
     #[cfg(unix)]
@@ -5164,7 +6771,6 @@ pub(super) mod tests {
         assert!(!root.join("ran-late-index-hook").exists());
         assert_eq!(git.resolve("HEAD").unwrap(), commit);
         drop(lock);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -5192,7 +6798,6 @@ pub(super) mod tests {
         assert_eq!(git.resolve("HEAD").unwrap(), base);
         assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&base).unwrap());
         assert_eq!(std::fs::read(root.join("model.txt")).unwrap(), b"external untracked bytes\n");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -5212,7 +6817,6 @@ pub(super) mod tests {
         assert!(result.is_err());
         assert_eq!(git.resolve("HEAD").unwrap(), base);
         assert!(!root.join("model.txt").exists());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -5239,7 +6843,6 @@ pub(super) mod tests {
                 assert_eq!(git.resolve("HEAD").unwrap(), base);
                 assert!(recover(&git).unwrap().is_empty());
                 assert!(Writer::begin(&git).is_ok());
-                std::fs::remove_dir_all(root).unwrap();
                 continue;
             }
             let holder: super::super::lock::Held = serde_json::from_slice(&std::fs::read(&lock).unwrap()).unwrap();
@@ -5321,7 +6924,6 @@ pub(super) mod tests {
             assert_eq!(std::fs::read(root.join("first.txt")).unwrap(), first);
             assert_eq!(std::fs::read(root.join("second.txt")).unwrap(), second);
             assert!(recover(&git).unwrap().is_empty());
-            std::fs::remove_dir_all(root).unwrap();
         }
     }
 
@@ -5342,9 +6944,8 @@ pub(super) mod tests {
         std::fs::write(git.private("journal").unwrap().join("undisposed.json"), b"{}").unwrap();
         let reference = "refs/heads/task/probe";
         let result = commit_on_ref(&git, reference, Some(&base), &[("probe.txt".into(), Some(b"probe\n".to_vec()))], "probe", true);
-        assert!(matches!(result, Err(ActionError::Verification(_))));
+        assert!(matches!(result, Err(ActionError::Git(GitError::InterruptedAction(_)))));
         assert!(git.ref_target(reference).unwrap().is_none());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -5421,7 +7022,6 @@ pub(super) mod tests {
             assert_eq!(git.resolve("HEAD").unwrap(), result.commit);
             assert_eq!(git.text(&["write-tree"]).unwrap(), index);
             assert_eq!(std::fs::read(root.join("new.txt")).unwrap(), file);
-            std::fs::remove_dir_all(root).unwrap();
         }
     }
 
@@ -5438,7 +7038,6 @@ pub(super) mod tests {
 
         assert!(matches!(writer.verify(&commit, &changes), Err(ActionError::Verification(_))));
         drop(writer);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -5476,7 +7075,6 @@ pub(super) mod tests {
             assert!(status.iter().all(|entry| entry.code == "??"
                 && matches!(entry.path.as_str(), ".~Box.sc.lock" | "Box.sc.bak")), "{label}: {status:?}");
             assert!(recover(&git).unwrap().is_empty());
-            std::fs::remove_dir_all(root).unwrap();
         }
     }
 
@@ -5524,7 +7122,6 @@ pub(super) mod tests {
                 let remaining = git.status().unwrap();
                 assert_eq!(remaining.len(), 2, "{label}/{stop}: {remaining:?}");
                 assert!(remaining.iter().all(|entry| entry.code == "??"), "{label}/{stop}: {remaining:?}");
-                std::fs::remove_dir_all(root).unwrap();
             }
         }
     }
@@ -5558,8 +7155,8 @@ pub(super) mod tests {
         std::fs::write(root.join("unrelated.txt"), b"unrelated").unwrap();
         assert!(matches!(
             require_publication_base(&git, "refs/heads/main", &head),
-            Err(ActionError::Dirty(_))
-        ));
+            Err(ActionError::OtherChanges(_))
+        ), "an untracked note is not a saved change Record now can record");
         std::fs::remove_file(root.join("unrelated.txt")).unwrap();
 
         std::fs::write(root.join("Bracket.sc"), b"modified design").unwrap();
@@ -5572,14 +7169,13 @@ pub(super) mod tests {
         std::fs::write(root.join(".~other.lock"), b"no sibling design").unwrap();
         assert!(matches!(
             require_publication_base(&git, "refs/heads/main", &head),
-            Err(ActionError::Dirty(_))
+            Err(ActionError::OtherChanges(_))
         ), "a lock without a sibling design must still block");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn unrecorded_changes_lists_only_tracked_regular_file_modifications() {
-        let (parent, root, design) = scratch_project("unrecorded-narrow");
+        let (_parent, root, design) = scratch_project("unrecorded-narrow");
         let git = Git::open(&root).unwrap();
         std::fs::write(root.join("tracked.json"), b"{\"version\":1}\n").unwrap();
         git.text(&["add", "--", "tracked.json"]).unwrap();
@@ -5625,7 +7221,6 @@ pub(super) mod tests {
         let RecordOutcome::Recorded { commit, .. } = &outcome else { panic!("{outcome:?}") };
         assert_eq!(git.blob(commit, "Box.sc").unwrap().unwrap(), b"box edited\n");
         assert!(unrecorded_changes(&git).is_empty());
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
@@ -5660,7 +7255,6 @@ pub(super) mod tests {
         assert_eq!(unrecorded_changes(&git), vec!["Box.sc".to_string()], "a gitlink is not a regular project file");
         let refused = record_current(&git, &["sub".to_string()]);
         assert!(matches!(refused, RecordOutcome::NotRecorded { .. }), "{refused:?}");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[cfg(unix)]
@@ -5693,13 +7287,12 @@ pub(super) mod tests {
         assert!(matches!(current, RecordOutcome::NotRecorded { .. }), "{current:?}");
         assert_eq!(git.object_kind(&target_blob).unwrap(), None, "a read path wrote the symlink target's bytes");
         assert_eq!(git.resolve("HEAD").unwrap(), forged.base_commit);
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn adoption_refuses_a_fifo_without_blocking_under_the_lock() {
-        let (parent, root, _) = scratch_project("adopt-fifo");
+        let (_parent, root, _) = scratch_project("adopt-fifo");
         let status = std::process::Command::new("mkfifo")
             .arg(root.join("pipe.sc"))
             .status()
@@ -5723,12 +7316,11 @@ pub(super) mod tests {
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("a FIFO must be refused without blocking the record path");
         assert!(matches!(outcome, RecordOutcome::NotRecorded { .. }), "{outcome:?}");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn adoption_recovery_archives_saved_bytes_when_the_worktree_holds_another_version() {
-        let (parent, root, design) = scratch_project("adopt-crash-external");
+        let (_parent, root, design) = scratch_project("adopt-crash-external");
         let git = Git::open(&root).unwrap();
         let base = git.resolve("HEAD").unwrap();
         std::fs::write(&design, b"saved B\n").unwrap();
@@ -5763,12 +7355,11 @@ pub(super) mod tests {
         assert_eq!(std::fs::read(&design).unwrap(), b"external C\n");
         assert_eq!(git.resolve("HEAD").unwrap(), base);
         assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&base).unwrap());
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn snapshot_requires_a_committed_work_items_baseline() {
-        let parent = crate::work_items::test_support::Temp::new("snapshot-baseline").keep();
+        let parent = crate::work_items::test_support::Temp::new("snapshot-baseline");
         let created = crate::project::create(&parent, "project", "Box").unwrap();
         let root = created.project.root().to_path_buf();
         let design = created.design.clone();
@@ -5797,12 +7388,11 @@ pub(super) mod tests {
         run(&["add", "--all"]);
         run(&["commit", "-qm", "project files"]);
         assert!(snapshot_saved(&design).unwrap().is_some(), "the Work Items baseline now exists");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn snapshot_refuses_a_tracked_json_that_is_not_a_native_design() {
-        let (parent, root, _) = scratch_project("tracked-json-not-design");
+        let (_parent, root, _) = scratch_project("tracked-json-not-design");
         let git = Git::open(&root).unwrap();
         let path = root.join("credentials.json");
         std::fs::write(&path, br#"{"token":"not a design"}"#).unwrap();
@@ -5810,7 +7400,6 @@ pub(super) mod tests {
         git.text(&["commit", "-qm", "credentials"]).unwrap();
         std::fs::write(&path, br#"{"token":"rotated"}"#).unwrap();
         assert!(snapshot_saved(&path).unwrap().is_none(), "a tracked arbitrary JSON is not a design");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[cfg(unix)]
@@ -5819,7 +7408,7 @@ pub(super) mod tests {
         let root = crate::work_items::test_support::scratch_repo();
         let git = Git::open(&root).unwrap();
         let private = git.git_dir().join("intcad-work-items");
-        let outside = crate::work_items::test_support::Temp::new("editor-state-outside").keep();
+        let outside = crate::work_items::test_support::Temp::new("editor-state-outside");
         std::fs::create_dir_all(&outside).unwrap();
         std::os::unix::fs::symlink(&outside, &private).unwrap();
         let error = super::super::panel_third::editor_storage(&git, "owner").unwrap_err();
@@ -5832,12 +7421,10 @@ pub(super) mod tests {
         let error = super::super::panel_third::editor_storage(&git, "owner").unwrap_err();
         assert!(error.contains("symlink") || error.contains("reparse"), "{error}");
         assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
-        std::fs::remove_dir_all(&outside).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn safe_path_refuses_platform_prefixes_control_and_git_components() {
+    fn windows_unsafe_names_and_other_unsafe_path_components_are_refused() {
         for path in [
             "",
             "/absolute",
@@ -5865,20 +7452,49 @@ pub(super) mod tests {
             "LPT²",
             "a/",
             "a/\u{1}b",
+            "a:b.sc",
+            "a<b.sc",
+            "a>b.sc",
+            "a\"b.sc",
+            "a|b.sc",
+            "a?b.sc",
+            "a*b.sc",
+            "GIT~1/config",
         ] {
             assert!(safe_path(path).is_err(), "{path:?} must be refused");
         }
         for path in ["Box.sc", "designs/Part 1.sc", ".intcad/project.toml", "a/..b/c"] {
             assert!(safe_path(path).is_ok(), "{path:?} must be accepted");
         }
-        // A colon is an ordinary character on Unix; only Windows reinterprets it.
-        let colon = safe_path("a:b.sc").is_ok();
-        assert_eq!(colon, !cfg!(windows), "a:b.sc follows the platform's colon rule");
+        assert!(safe_path(&format!("{}Box.sc", "x/".repeat(32))).is_err());
+        assert!(safe_path(&"x".repeat(1025)).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn windows_unsafe_name_is_saved_but_cannot_enter_history() {
+        let (_owner, root, design) = scratch_project("nonportable-design-name");
+        let git = Git::open(&root).unwrap();
+        let saved = root.join("a:b.sc");
+        let bytes = std::fs::read(design).unwrap();
+        std::fs::write(&saved, &bytes).unwrap();
+        without_checkout_writes(&git, || {
+            assert!(matches!(snapshot_saved(&saved), Err(ActionError::Path(path)) if path == "a:b.sc"));
+        });
+        assert_eq!(std::fs::read(&saved).unwrap(), bytes);
+
+        git.text(&["update-ref", "-d", "refs/heads/main"]).unwrap();
+        git.text_without_hooks(&["read-tree", "--empty"]).unwrap();
+        std::fs::write(root.join("a?b.sc"), bytes).unwrap();
+        assert!(matches!(
+            crate::work_items::WorkItems::plan_init_with_paths(&root, &["a?b.sc".into()]),
+            Err(crate::work_items::StoreError::Action(ActionError::Path(path))) if path == "a?b.sc"
+        ));
     }
 
     #[test]
     fn record_saved_rechecks_that_the_path_is_a_design_file() {
-        let (parent, root, _) = scratch_project("adopt-not-design");
+        let (_parent, root, _) = scratch_project("adopt-not-design");
         let git = Git::open(&root).unwrap();
         std::fs::write(root.join(".intcad/project.toml"), b"schema_version = 1\nid = \"x\"\nname = \"edited\"\n").unwrap();
         let snapshot = SavedSnapshot {
@@ -5892,7 +7508,73 @@ pub(super) mod tests {
         let RecordOutcome::NotRecorded { reason, retryable, .. } = &outcome else { panic!("{outcome:?}") };
         assert!(!retryable);
         assert!(reason.contains("design"), "{reason}");
-        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    fn record_item_checkout(label: &str) -> (crate::work_items::test_support::Temp, PathBuf, super::super::WorkItems, super::super::Created) {
+        let (parent, root, design) = scratch_project(label);
+        let store = super::super::WorkItems::open(&root).unwrap();
+        let item = store.create(super::super::CreateDraft {
+            kind: "goal".into(), title: "Keep the item readable".into(), ..Default::default()
+        }).unwrap();
+        store.comment(&item.item.id, "Fixture", "Keep this event", None).unwrap();
+        store.git().text(&["switch", item.branch.strip_prefix("refs/heads/").unwrap()]).unwrap();
+        (parent, design, store, item)
+    }
+
+    #[test]
+    fn record_snapshot_skips_designs_in_item_events() {
+        let (_parent, design, store, item) = record_item_checkout("reserved-snapshot");
+        let git = store.git();
+        let dir = super::super::Item::event_dir(&item.item.id);
+        let path = git.root().join(dir).join("Wrong.sc");
+        std::fs::copy(design, &path).unwrap();
+        assert!(snapshot_saved(&path).unwrap().is_none(), "took a save snapshot in an item event directory");
+        assert_eq!(store.events(&item.item.id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn record_saved_refuses_a_snapshot_in_item_events() {
+        let (_parent, design, store, item) = record_item_checkout("reserved-record");
+        let git = store.git();
+        let path = format!("{}/Wrong.sc", super::super::Item::event_dir(&item.item.id));
+        std::fs::copy(&design, git.root().join(&path)).unwrap();
+        let refs = || git.text(&["for-each-ref", "--format=%(refname) %(objectname)"]).unwrap();
+        let before = refs();
+        let events = store.events(&item.item.id).unwrap();
+        let snapshot = SavedSnapshot {
+            root: git.root().to_path_buf(),
+            path,
+            blob: git.hash_blob(&std::fs::read(design).unwrap()).unwrap(),
+            base_commit: git.resolve("HEAD").unwrap(),
+            branch_ref: item.branch,
+        };
+        let outcome = record_saved(git, &snapshot, "Save reserved design");
+        assert!(matches!(outcome, RecordOutcome::NotRecorded {
+            published: false, situation: super::super::Situation::NotRecorded, retryable: false, ..
+        }), "{outcome:?}");
+        assert_eq!(refs(), before);
+        assert_eq!(store.events(&item.item.id).unwrap(), events);
+    }
+
+    #[test]
+    fn record_current_refuses_a_tracked_design_in_item_data() {
+        let (_parent, design, store, item) = record_item_checkout("reserved-current");
+        let git = store.git();
+        let path = super::super::Item::path(&item.item.id).replace(super::super::format::ITEM_FILE, "Old.sc");
+        std::fs::copy(design, git.root().join(&path)).unwrap();
+        git.text(&["add", "--", &path]).unwrap();
+        git.text(&["commit", "-qm", "Pre-existing design alongside item definition"]).unwrap();
+        std::fs::write(git.root().join(&path), b"edited tracked design").unwrap();
+        let refs = || git.text(&["for-each-ref", "--format=%(refname) %(objectname)"]).unwrap();
+        let before = refs();
+        let events = store.events(&item.item.id).unwrap();
+        let outcome = record_current(git, std::slice::from_ref(&path));
+        assert!(matches!(outcome, RecordOutcome::NotRecorded {
+            published: false, situation: super::super::Situation::NotRecorded, retryable: false, ..
+        }), "{outcome:?}");
+        assert!(!unrecorded_changes(git).contains(&path));
+        assert_eq!(refs(), before);
+        assert_eq!(store.events(&item.item.id).unwrap(), events);
     }
 
     #[test]
@@ -5929,7 +7611,7 @@ pub(super) mod tests {
     #[test]
     fn adoption_refuses_configured_git_hooks_without_running_them() {
         use std::os::unix::fs::PermissionsExt;
-        let (parent, root, design) = scratch_project("adopt-hook-local");
+        let (_parent, root, design) = scratch_project("adopt-hook-local");
         let git = Git::open(&root).unwrap();
         let base = git.resolve("HEAD").unwrap();
         let hook = git.git_dir().join("hooks/post-index-change");
@@ -5945,7 +7627,6 @@ pub(super) mod tests {
         assert_eq!(git.resolve("HEAD").unwrap(), base);
         assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&base).unwrap());
         std::fs::remove_file(&hook).unwrap();
-        std::fs::remove_dir_all(parent).unwrap();
 
         // A global core.hooksPath is the person's own configuration: it does not refuse the
         // record, and the app's Git commands never run the hook.
@@ -5974,7 +7655,6 @@ pub(super) mod tests {
         let value: serde_json::Value = serde_json::from_slice(&std::fs::read(&outcome_path).unwrap()).unwrap();
         assert_eq!(value["status"], "recorded", "{value}");
         assert!(!root.join("ran-global-post-index-change").exists(), "a global hook ran");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
@@ -5987,6 +7667,56 @@ pub(super) mod tests {
         let snapshot = snapshot_saved(&design).unwrap().expect("inside a usable project");
         let outcome = record_saved(&git, &snapshot, "Save");
         std::fs::write(&outcome_path, serde_json::to_vec(&outcome).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn adoption_reads_back_a_failed_ref_update() {
+        for (point, hide_ref, landed) in [
+            ("update-ref-before", false, false),
+            ("update-ref-after", false, true),
+            ("update-ref-after", true, true),
+        ] {
+            let (_parent, root, design) = scratch_project("adoption-ref-acknowledgment");
+            let git = Git::open(&root).unwrap();
+            let base = git.resolve("HEAD").unwrap();
+            std::fs::write(&design, b"saved across the ref update\n").unwrap();
+            let outcome_path = root.join(".git/outcome.json");
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args(["--ignored", "--exact", "work_items::action::tests::adoption_after_ref_child"])
+                .env("INTCAD_TEST_ADOPTION_ROOT", &root)
+                .env("INTCAD_TEST_ADOPTION_DESIGN", &design)
+                .env("INTCAD_TEST_ADOPTION_OUTCOME", &outcome_path)
+                .env("INTCAD_TEST_ACTION_FAIL", point);
+            if hide_ref {
+                child.env("INTCAD_TEST_HIDE_REF", "1");
+            }
+            assert!(child.status().unwrap().success());
+            let value: serde_json::Value = serde_json::from_slice(&std::fs::read(outcome_path).unwrap()).unwrap();
+            let head = git.resolve("HEAD").unwrap();
+            assert_eq!(head != base, landed, "{point}");
+            assert_eq!(std::fs::read(&design).unwrap(), b"saved across the ref update\n");
+            assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&head).unwrap(), "{point}: {value}");
+            if hide_ref {
+                assert_eq!(value["published"], true, "{value}");
+                assert_eq!(value["retryable"], false, "{value}");
+                let (path, _) = only_adoption_journal(&git);
+                assert!(matches!(recover(&git).unwrap().as_slice(), [Recovery::AdoptionRecorded { .. }]));
+                assert!(!path.exists());
+            } else if landed {
+                assert_eq!(value["status"], "recorded", "{value}");
+                assert_eq!(value["commit"], head);
+            } else {
+                assert_eq!(value["status"], "notRecorded", "{value}");
+                assert_eq!(value["published"], false, "{value}");
+                assert_eq!(value["retryable"], true, "{value}");
+            }
+            if landed {
+                assert_eq!(git.parents(&head).unwrap(), [base]);
+                assert_eq!(git.resolve("HEAD").unwrap(), head);
+            }
+            assert_eq!(std::fs::read_dir(git.private("journal").unwrap()).unwrap().count(), 0);
+        }
     }
 
     #[test]
@@ -6008,6 +7738,7 @@ pub(super) mod tests {
         assert_eq!(status.code(), Some(0));
         let value: serde_json::Value = serde_json::from_slice(&std::fs::read(&outcome_path).unwrap()).unwrap();
         assert_eq!(value["status"], "notRecorded", "{value}");
+        assert_eq!(value["published"], true, "a landed ref followed by a failed read is may-have-written: {value}");
         let (journal_path, journal) = only_adoption_journal(&git);
         let commit = journal.commit.clone().expect("the ref advanced before the injected failure");
         assert_eq!(git.resolve("HEAD").unwrap(), commit);
@@ -6020,11 +7751,11 @@ pub(super) mod tests {
         assert!(journal_path.exists(), "the journal must stay for recover");
         assert_eq!(std::fs::read(&design).unwrap(), b"saved before the read failure\n");
         let outcomes = recover(&git).unwrap();
-        assert!(matches!(outcomes.as_slice(), [Recovery::Cleaned(_)]), "{outcomes:?}");
+        assert!(matches!(outcomes.as_slice(),
+            [Recovery::AdoptionRecorded { commit: verified, .. }] if verified == &commit), "{outcomes:?}");
         assert!(!journal_path.exists());
         assert_eq!(git.resolve("HEAD").unwrap(), commit);
         assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&commit).unwrap());
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
@@ -6067,9 +7798,9 @@ pub(super) mod tests {
         let (journal_path, _) = only_adoption_journal(&git);
         assert!(journal_path.exists(), "the journal stayed for recovery");
         let outcomes = recover(&git).unwrap();
-        assert!(matches!(outcomes.as_slice(), [Recovery::Cleaned(_)]), "{outcomes:?}");
+        assert!(matches!(outcomes.as_slice(),
+            [Recovery::AdoptionRecorded { commit: verified, .. }] if verified == commit), "{outcomes:?}");
         assert!(recover(&git).unwrap().is_empty());
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
@@ -6125,7 +7856,6 @@ pub(super) mod tests {
         let commit = value["commit"].as_str().unwrap();
         assert_eq!(git.parents(commit).unwrap(), [base]);
         assert_eq!(git.blob(commit, "Box.sc").unwrap().unwrap(), b"late hook save\n");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     /// Write an unfinished adoption journal and return its path.
@@ -6176,7 +7906,7 @@ pub(super) mod tests {
 
     #[test]
     fn recovery_preserves_saved_bytes_when_the_worktree_was_reverted_to_the_baseline() {
-        let (parent, root, design) = scratch_project("recover-reverted");
+        let (_parent, root, design) = scratch_project("recover-reverted");
         let git = Git::open(&root).unwrap();
         let base = git.resolve("HEAD").unwrap();
         let baseline = git.blob(&base, "Box.sc").unwrap().unwrap();
@@ -6195,12 +7925,11 @@ pub(super) mod tests {
         assert!(!git.private("journal").unwrap().join(format!("{action}.json")).exists());
         assert_eq!(std::fs::read(&design).unwrap(), baseline);
         assert_eq!(git.resolve("HEAD").unwrap(), base);
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn recovery_preserves_a_new_design_whose_worktree_copy_was_removed() {
-        let (parent, root, existing) = scratch_project("recover-absent-new");
+        let (_parent, root, existing) = scratch_project("recover-absent-new");
         let git = Git::open(&root).unwrap();
         let container = std::fs::read(&existing).unwrap();
         let design = root.join("New.sc");
@@ -6217,12 +7946,11 @@ pub(super) mod tests {
         assert!(directory.join("action.json").is_file());
         assert!(!git.private("journal").unwrap().join(format!("{action}.json")).exists());
         assert!(!design.exists());
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn recovery_keeps_saved_not_recorded_only_when_the_worktree_still_has_the_saved_bytes() {
-        let (parent, root, design) = scratch_project("recover-equals-saved");
+        let (_parent, root, design) = scratch_project("recover-equals-saved");
         let git = Git::open(&root).unwrap();
         std::fs::write(&design, b"saved B stays here\n").unwrap();
         crashed_adoption(&git, &root, &design, "adoption-journal");
@@ -6232,13 +7960,12 @@ pub(super) mod tests {
         assert!(!git.private_read_path("recovery").exists() || std::fs::read_dir(git.private("recovery").unwrap()).unwrap().next().is_none(),
             "no archive is made when the worktree holds B");
         assert_eq!(std::fs::read(&design).unwrap(), b"saved B stays here\n");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn recovery_refuses_a_crafted_windows_or_parent_path_and_keeps_the_journal() {
         for path in ["C:/x", ".. /x", ". /x", ".git.", "...", "a/C:/x", "NUL.sc", "con/x"] {
-            let (parent, root, _) = scratch_project("recover-crafted");
+            let (_parent, root, _) = scratch_project("recover-crafted");
             let git = Git::open(&root).unwrap();
             let journal_path = write_adoption_fixture(&git, "crafted-path", path, b"not writable outside\n");
             let error = recover(&git).unwrap_err();
@@ -6246,8 +7973,7 @@ pub(super) mod tests {
             assert!(!root.join("C:").exists());
             assert!(!root.join("C.x").exists());
             assert!(error.to_string().contains("safe") || error.to_string().contains("path"), "{path}: {error}");
-            std::fs::remove_dir_all(parent).unwrap();
-        }
+            }
     }
 
     #[cfg(unix)]
@@ -6270,7 +7996,7 @@ pub(super) mod tests {
             assert_eq!(status.code(), Some(77));
             let (journal_path, journal) = only_adoption_journal(&git);
             let action = journal.action.clone();
-            let outside = crate::work_items::test_support::Temp::new("archive-outside").keep();
+            let outside = crate::work_items::test_support::Temp::new("archive-outside");
             std::fs::create_dir_all(&outside).unwrap();
             let private = git.git_dir().join("intcad-work-items");
             match planted {
@@ -6300,9 +8026,7 @@ pub(super) mod tests {
                 std::fs::read_dir(&outside).unwrap().next().is_none(),
                 "{planted}: nothing is written outside"
             );
-            std::fs::remove_dir_all(&outside).unwrap();
-            std::fs::remove_dir_all(root).unwrap();
-        }
+                }
     }
 
     #[cfg(unix)]
@@ -6327,13 +8051,12 @@ pub(super) mod tests {
             std::fs::read_dir(&outside).unwrap().next().is_none(),
             "nothing is written through the symlink"
         );
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn recovery_accepts_a_preexisting_saved_digest_and_a_stale_manifest_temp() {
         for stale_temp in [false, true] {
-            let (parent, root, design) = scratch_project("recover-idempotent");
+            let (_parent, root, design) = scratch_project("recover-idempotent");
             let git = Git::open(&root).unwrap();
             let saved = b"saved B after an interrupted archive\n";
             std::fs::write(&design, saved).unwrap();
@@ -6361,15 +8084,14 @@ pub(super) mod tests {
             assert!(directory.join("action.json").is_file());
             assert!(!git.private("journal").unwrap().join(format!("{action}.json")).exists());
             assert!(recover(&git).unwrap().is_empty(), "the journal was retired");
-            std::fs::remove_dir_all(parent).unwrap();
-        }
+            }
     }
 
     #[cfg(unix)]
     #[test]
     fn recovery_restricts_an_existing_identical_archive_file() {
         use std::os::unix::fs::PermissionsExt;
-        let (parent, root, design) = scratch_project("recover-idempotent-mode");
+        let (_parent, root, design) = scratch_project("recover-idempotent-mode");
         let git = Git::open(&root).unwrap();
         let saved = b"saved B with wide permissions\n";
         std::fs::write(&design, saved).unwrap();
@@ -6391,7 +8113,6 @@ pub(super) mod tests {
         assert_eq!(mode & 0o022, 0, "an existing identical archive file is restricted too: {mode:o}");
         assert_eq!(std::fs::read(&archived).unwrap(), saved);
         assert!(!git.private("journal").unwrap().join(format!("{}.json", journal.action)).exists());
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
@@ -6405,14 +8126,13 @@ pub(super) mod tests {
         write_worktree_file(&root, "replaced.txt", b"new worktree bytes\n", None).unwrap();
         assert_eq!(std::fs::read(&outside).unwrap(), b"outside bytes\n", "the other hard link keeps its inode/content");
         assert_eq!(std::fs::read(&destination).unwrap(), b"new worktree bytes\n");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn atomic_replace_keeps_the_existing_mode_and_sets_a_new_git_executable_mode() {
         use std::os::unix::fs::PermissionsExt;
-        let (parent, root, _) = scratch_project("write-mode");
+        let (_parent, root, _) = scratch_project("write-mode");
         let script = root.join("script.sh");
         std::fs::write(&script, b"#!/bin/sh\necho old\n").unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -6441,7 +8161,6 @@ pub(super) mod tests {
         let new_script = root.join("new.sh");
         write_worktree_file(&root, "new.sh", b"#!/bin/sh\n", Some("100755")).unwrap();
         assert_ne!(std::fs::metadata(&new_script).unwrap().permissions().mode() & 0o111, 0);
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[cfg(unix)]
@@ -6465,19 +8184,18 @@ pub(super) mod tests {
 
     #[test]
     fn write_worktree_file_refuses_bytes_over_the_design_limit() {
-        let (parent, root, _) = scratch_project("write-limit");
+        let (_parent, root, _) = scratch_project("write-limit");
         let error = write_worktree_file_with_limit(&root, "big.sc", b"12345", None, 4).unwrap_err();
         assert!(error.to_string().contains("design limit"), "{error}");
         assert!(!root.join("big.sc").exists(), "a refused write leaves no file");
         write_worktree_file_with_limit(&root, "big.sc", b"1234", None, 4).unwrap();
         assert!(root.join("big.sc").is_file(), "the exact limit is accepted");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn write_worktree_file_refuses_a_fifo_destination_without_blocking() {
-        let (parent, root, _) = scratch_project("write-fifo");
+        let (_parent, root, _) = scratch_project("write-fifo");
         let status = std::process::Command::new("mkfifo")
             .arg(root.join("pipe.txt"))
             .status()
@@ -6498,23 +8216,21 @@ pub(super) mod tests {
             }),
             "a refused destination leaves no temp file"
         );
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn read_opened_refuses_a_file_larger_than_its_cap() {
-        let parent = crate::work_items::test_support::Temp::new("read-cap").keep();
+        let parent = crate::work_items::test_support::Temp::new("read-cap");
         let path = parent.join("grown.sc");
         std::fs::write(&path, b"eight by").unwrap();
         let file = std::fs::File::open(&path).unwrap();
         let error = read_opened(file, "grown.sc", Some(4)).unwrap_err();
         assert!(error.to_string().contains("design limit"), "{error}");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn oversized_head_manifest_lists_no_json_designs() {
-        let (parent, root, _) = scratch_project("oversize-manifest");
+        let (_parent, root, _) = scratch_project("oversize-manifest");
         let git = Git::open(&root).unwrap();
         let mut manifest = std::fs::read_to_string(root.join(".intcad/project.toml")).unwrap();
         manifest = manifest.replace("designs = [\"Box.sc\"]", "designs = [\"Box.sc\", \"Design.json\"]");
@@ -6526,15 +8242,21 @@ pub(super) mod tests {
         git.text(&["commit", "-qm", "oversized manifest"]).unwrap();
         let head = git.resolve("HEAD").unwrap();
         assert!(
-            head_manifest_json_designs(&git, &head).is_empty(),
+            head_manifest_json_designs(&git, &head).unwrap().is_empty(),
             "an oversized manifest is refused before its blob is loaded"
         );
-        std::fs::remove_dir_all(parent).unwrap();
+        // The real background handle caps one command at 1 MiB. Refusing by size must happen
+        // before a blob read, or this would be ReadLimited instead of a complete empty list.
+        let bounded = git.bounded_reads(std::time::Instant::now() + std::time::Duration::from_secs(60), 8);
+        assert!(
+            head_manifest_json_designs(&bounded, &head).unwrap().is_empty(),
+            "an oversized manifest forced a bounded blob/output-limit error"
+        );
     }
 
     #[test]
     fn forged_native_design_flag_does_not_bypass_the_record_check() {
-        let (parent, root, _) = scratch_project("forged-native-flag");
+        let (_parent, root, _) = scratch_project("forged-native-flag");
         let git = Git::open(&root).unwrap();
         let path = root.join("New.json");
         let bytes = b"{\"not\":\"a design\"}\n";
@@ -6554,12 +8276,11 @@ pub(super) mod tests {
         assert!(reason.to_lowercase().contains("native"), "{reason}");
         assert_eq!(git.resolve("HEAD").unwrap(), snapshot.base_commit);
         assert!(!git.text(&["ls-files"]).unwrap().contains("New.json"));
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn unrecorded_lists_only_manifest_json_designs_and_record_current_parses_them() {
-        let (parent, root, _) = scratch_project("manifest-json-designs");
+        let (_parent, root, _) = scratch_project("manifest-json-designs");
         let git = Git::open(&root).unwrap();
         let native = solidcraft_io::write_design(&solidcraft_engine::Session::default().doc);
         std::fs::write(root.join("Design.json"), &native).unwrap();
@@ -6594,18 +8315,16 @@ pub(super) mod tests {
         assert!(!retryable);
         assert!(reason.to_lowercase().contains("native"), "{reason}");
         assert_eq!(git.resolve("HEAD").unwrap(), after_design, "a refused JSON design is not committed");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn case_different_save_is_a_new_design_when_core_ignorecase_is_false() {
-        let (parent, root, design) = scratch_project("case-exact");
+        let (_parent, root, design) = scratch_project("case-exact");
         let git = Git::open(&root).unwrap();
         let ignore = git.output(&["config", "--get", "--bool", "core.ignorecase"]).unwrap();
         if ignore.status.success() && String::from_utf8_lossy(&ignore.stdout).trim() == "true" {
             // A case-insensitive checkout cannot hold both spellings; skip rather than fail.
-            std::fs::remove_dir_all(parent).unwrap();
-            return;
+                return;
         }
         let base = git.resolve("HEAD").unwrap();
         let baseline = git.blob(&base, "Box.sc").unwrap().unwrap();
@@ -6620,12 +8339,11 @@ pub(super) mod tests {
         assert_eq!(git.blob(commit, "box.sc").unwrap().unwrap(), container);
         assert_eq!(git.blob(commit, "Box.sc").unwrap().unwrap(), baseline, "the tracked design is untouched");
         assert_eq!(git.text(&["diff-tree", "-r", "--name-only", &base, commit]).unwrap(), "box.sc");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn adoption_refuses_a_pre_staged_unrelated_index_entry_early() {
-        let (parent, root, design) = scratch_project("pre-staged");
+        let (_parent, root, design) = scratch_project("pre-staged");
         let git = Git::open(&root).unwrap();
         let base = git.resolve("HEAD").unwrap();
         std::fs::write(&design, b"saved design\n").unwrap();
@@ -6641,7 +8359,6 @@ pub(super) mod tests {
         assert_eq!(git.resolve("HEAD").unwrap(), base);
         assert_eq!(git.text(&["write-tree"]).unwrap(), staged_tree, "the pre-staged entry is untouched");
         assert_eq!(std::fs::read_dir(git.private("journal").unwrap()).unwrap().count(), 0);
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
@@ -6675,7 +8392,6 @@ pub(super) mod tests {
         let RecordOutcome::Recorded { commit, .. } = &recorded else { panic!("{recorded:?}") };
         assert_eq!(git.parents(commit).unwrap(), [moved]);
         assert_eq!(git.blob(commit, "Box.sc").unwrap().unwrap(), b"saved across a branch race\n");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
@@ -6705,7 +8421,6 @@ pub(super) mod tests {
         );
         let staged = git.text(&["diff", "--cached", "--name-only"]).unwrap();
         assert!(staged.contains("unrelated-staged.txt"), "{staged}");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
@@ -6751,7 +8466,6 @@ pub(super) mod tests {
             "the journal stays for explicit recovery"
         );
         assert_eq!(std::fs::read(&design).unwrap(), b"saved design\n");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
@@ -6780,7 +8494,7 @@ pub(super) mod tests {
 
     #[test]
     fn record_current_reports_an_unfinished_action_before_path_checks() {
-        let (parent, root, design) = scratch_project("record-current-gate");
+        let (_parent, root, design) = scratch_project("record-current-gate");
         let git = Git::open(&root).unwrap();
         std::fs::write(&design, b"saved\n").unwrap();
         crashed_adoption(&git, &root, &design, "adoption-journal");
@@ -6788,12 +8502,11 @@ pub(super) mod tests {
         let RecordOutcome::NotRecorded { reason, retryable, .. } = &outcome else { panic!("{outcome:?}") };
         assert!(!retryable);
         assert!(reason.to_lowercase().contains("recover"), "{reason}");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn snapshot_refuses_a_design_over_the_configured_size_limit_without_reading_it() {
-        let (parent, root, _) = scratch_project("oversize");
+        let (_parent, root, _) = scratch_project("oversize");
         let limit = solidcraft_io::limits::Kind::Design.limit();
         let path = root.join("Huge.sc");
         let file = std::fs::File::create(&path).unwrap();
@@ -6801,12 +8514,11 @@ pub(super) mod tests {
         drop(file);
         let error = snapshot_saved(&path).unwrap_err().to_string();
         assert!(error.contains("design limit") || error.contains("cannot be recorded"), "{error}");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
     fn snapshot_saved_reports_a_refused_file_instead_of_nothing() {
-        let (parent, root, design) = scratch_project("snapshot-refusals");
+        let (_parent, root, design) = scratch_project("snapshot-refusals");
         // A path that does not exist is simply not a saved design.
         assert!(snapshot_saved(&root.join("Gone.sc")).unwrap().is_none());
 
@@ -6818,7 +8530,6 @@ pub(super) mod tests {
             let error = snapshot_saved(&link).unwrap_err().to_string();
             assert!(error.contains("regular") || error.contains("cannot be recorded"), "{error}");
         }
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[cfg(unix)]
@@ -6851,7 +8562,6 @@ pub(super) mod tests {
         assert_eq!(status.code(), Some(0));
         let value: serde_json::Value = serde_json::from_slice(&std::fs::read(&outcome_path).unwrap()).unwrap();
         assert_eq!(value["status"], "notRecorded", "{value}");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
@@ -6890,7 +8600,6 @@ pub(super) mod tests {
             serde_json::from_slice(&std::fs::read(&outcome_path).unwrap()).unwrap();
         assert_eq!(value["status"], "recorded", "{value}");
         assert_eq!(value["comparison"], "started", "{value}");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
@@ -6939,7 +8648,6 @@ pub(super) mod tests {
         assert!(error.contains("local"), "{error}");
         git.text(&["config", "--local", "--unset", "core.hooksPath"]).unwrap();
         require_no_publication_hooks(&git).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
@@ -6971,7 +8679,6 @@ pub(super) mod tests {
             .commit("note", &[("notes.txt".into(), Some(b"note\n".to_vec()))])
             .unwrap();
         assert!(!marker.exists(), "Writer::commit ran core.fsmonitor");
-        std::fs::remove_dir_all(parent).unwrap();
 
         let (parent, root, design) = scratch_project("fsmonitor-record");
         let git = Git::open(&root).unwrap();
@@ -6985,7 +8692,6 @@ pub(super) mod tests {
         };
         assert!(reason.contains("core.fsmonitor"), "{reason}");
         assert!(!marker.exists(), "record ran core.fsmonitor");
-        std::fs::remove_dir_all(parent).unwrap();
 
         let (parent, root, _design) = scratch_project("fsmonitor-revert");
         let git = Git::open(&root).unwrap();
@@ -7003,7 +8709,6 @@ pub(super) mod tests {
             crate::work_items::deliver::revert(&root, &test_actor(), "refs/heads/release", &second, None).unwrap();
         assert!(!reverted.is_empty());
         assert!(!marker.exists(), "delivery revert ran core.fsmonitor");
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[cfg(unix)]
@@ -7058,7 +8763,99 @@ pub(super) mod tests {
         assert_eq!(value["revert"]["ok"], true, "{value}");
         assert!(!marker.exists(), "a command-scope Git hook ran");
         assert!(!monitor_marker.exists(), "a command-scope fsmonitor ran");
-        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    const DELIVERY_ITEM: &str = ".intcad/work-items/abc/item.json";
+    const DELIVERY_ITEM_BYTES: &[u8] = b"{\n  \"v\": 1,\n  \"id\": \"abc\"\n}\n";
+
+    fn delivery_candidate(git: &Git, with_attributes: bool) -> (String, String) {
+        std::fs::write(git.root().join("Box.sc"), b"PK\x03\x04\x00binary design").unwrap();
+        if with_attributes {
+            std::fs::write(git.root().join(".gitattributes"), b"* text=auto\n").unwrap();
+        }
+        git.text(&["add", "-A"]).unwrap();
+        git.text(&["commit", "-qm", "design"]).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let tree = git.tree_from(Some(&base), &[(DELIVERY_ITEM.into(), Some(DELIVERY_ITEM_BYTES.to_vec()))]).unwrap();
+        let commit = git.commit_object(&tree, &[base.clone()], "delivery\n").unwrap();
+        (base, commit)
+    }
+
+    #[test]
+    fn checked_out_delivery_refuses_a_converted_json_before_any_write() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        std::fs::write(root.join("Box.sc"), b"PK\x03\x04\x00binary design").unwrap();
+        std::fs::write(root.join(".gitattributes"), b"*.json text eol=crlf\n").unwrap();
+        git.text(&["add", "-A"]).unwrap();
+        git.text(&["commit", "-qm", "design"]).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let tree = git.tree_from(Some(&base), &[(DELIVERY_ITEM.into(), Some(DELIVERY_ITEM_BYTES.to_vec()))]).unwrap();
+        let commit = git.commit_object(&tree, &[base.clone()], "delivery\n").unwrap();
+        let index = git.text(&["write-tree"]).unwrap();
+
+        let error = publish_checked_out(&git, &RefUpdate {
+            name: "refs/heads/main".into(), old: base.clone(), new: commit,
+        }, &[]).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "checkout conversion would change `.intcad/work-items/abc/item.json` (text=set, eol=crlf); change `.gitattributes` or `.git/info/attributes` before publishing"
+        );
+        assert_eq!(git.resolve("HEAD").unwrap(), base, "the refused delivery moved the target ref");
+        assert_eq!(git.text(&["write-tree"]).unwrap(), index, "the refused delivery changed the index");
+        assert!(!root.join(DELIVERY_ITEM).exists(), "the refused delivery wrote a converted file");
+        let journal = git.git_dir().join("intcad-work-items").join("journal");
+        assert!(!journal.exists() || std::fs::read_dir(&journal).unwrap().next().is_none(),
+            "the refused delivery left a journal");
+    }
+
+    #[test]
+    fn checked_out_delivery_is_byte_identical_under_host_auto_crlf() {
+        for (label, config, attributes) in [
+            ("autocrlf", "[core]\n\tautocrlf = true\n\teol = crlf\n", false),
+            ("eol-crlf-attributes", "[core]\n\tautocrlf = false\n\teol = crlf\n", true),
+        ] {
+            let root = crate::work_items::test_support::scratch_repo();
+            let git = Git::open(&root).unwrap();
+            let (_base, commit) = delivery_candidate(&git, attributes);
+            let config_dir = crate::work_items::test_support::Temp::new(label);
+            std::fs::create_dir_all(&config_dir).unwrap();
+            let config_path = config_dir.join("gitconfig");
+            std::fs::write(&config_path, config).unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "work_items::action::tests::delivery_auto_crlf_child",
+                ])
+                .env("INTCAD_TEST_ACTION_ROOT", &root)
+                .env("INTCAD_TEST_PUBLICATION_REVISION", &commit)
+                .env("INTCAD_TEST_GIT_KEEP_GLOBAL", "1")
+                .env("GIT_CONFIG_GLOBAL", &config_path)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .status()
+                .unwrap();
+            assert_eq!(status.code(), Some(0), "{label}: the child delivery failed");
+            let installed = std::fs::read(root.join(DELIVERY_ITEM)).unwrap();
+            assert_eq!(installed, DELIVERY_ITEM_BYTES, "{label}: the checkout converted the delivered bytes");
+            assert_eq!(git.blob(&commit, DELIVERY_ITEM).unwrap().unwrap(), installed, "{label}: worktree bytes != blob bytes");
+            assert_eq!(git.resolve("HEAD").unwrap(), commit, "{label}: the target ref did not advance");
+            }
+    }
+
+    #[test]
+    #[ignore = "launched by checked_out_delivery_is_byte_identical_under_host_auto_crlf"]
+    fn delivery_auto_crlf_child() {
+        let root = PathBuf::from(std::env::var_os("INTCAD_TEST_ACTION_ROOT").unwrap());
+        let revision = std::env::var("INTCAD_TEST_PUBLICATION_REVISION").unwrap();
+        let git = Git::open(&root).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        publish_checked_out(&git, &RefUpdate {
+            name: "refs/heads/main".into(), old: base, new: revision.clone(),
+        }, &[]).unwrap();
+        let installed = std::fs::read(root.join(DELIVERY_ITEM)).unwrap();
+        assert_eq!(installed, DELIVERY_ITEM_BYTES);
+        assert_eq!(git.blob(&revision, DELIVERY_ITEM).unwrap().unwrap(), installed);
     }
 
     #[cfg(unix)]
@@ -7101,4 +8898,22 @@ pub(super) mod tests {
         });
         std::fs::write(&outcome_path, serde_json::to_vec(&value).unwrap()).unwrap();
     }
+    #[test]
+    fn staged_entry_reads_glob_and_literal_magic_paths_on_both_git_handles() {
+        let (_parent, root, _design) = scratch_project("staged-magic");
+        let paths = ["glob[1].sc", "star*.sc", ":(magic).sc", "space name.sc"];
+        for path in paths {
+            std::fs::write(root.join(path), path.as_bytes()).unwrap();
+        }
+        let unbounded = Git::open(&root).unwrap();
+        unbounded.text(&["add", "-A"]).unwrap();
+        let bounded = Git::open_bounded(&root, std::time::Instant::now() + std::time::Duration::from_secs(30), 100).unwrap();
+        for git in [&unbounded, &bounded] {
+            for path in paths {
+                let entry = staged_entry(git, path).unwrap();
+                assert!(entry.is_some(), "`{path}` was not read on this handle");
+            }
+        }
+    }
+
 }

@@ -209,7 +209,7 @@ fn run(
     let root = git.root().to_path_buf();
     let _lock = if matches!(mode, Mode::Apply(_)) {
         let lock = Lock::acquire(&git)?;
-        super::action::require_no_unfinished_action(&git)?;
+        super::action::require_checkout_idle(&git, super::action::CheckoutAdmission::HoldingLock)?;
         let unsafe_configuration = git.unsafe_configuration()?;
         if !unsafe_configuration.is_empty() {
             return Err(ImportError::Invalid(format!(

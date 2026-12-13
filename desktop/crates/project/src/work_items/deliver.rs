@@ -35,6 +35,8 @@ pub enum DeliveryError {
     },
     /// The local frozen review no longer exists.
     MissingCandidate(String),
+    /// The same source's earlier delivery to this target is still undone.
+    Undone { source: String, target: String },
     /// A path could not be restored.
     Unresolved(Vec<String>),
     Io(String),
@@ -53,6 +55,10 @@ impl fmt::Display for DeliveryError {
             Self::MissingCandidate(candidate) => write!(
                 f,
                 "frozen review `{candidate}` is not in this repository"
+            ),
+            Self::Undone { source, target } => write!(
+                f,
+                "this task's delivery was undone for {source} to {target}; change the task and review it again, or restore the delivered files from its history"
             ),
             Self::Unresolved(paths) => write!(
                 f,
@@ -88,6 +94,17 @@ impl From<LockError> for DeliveryError {
 }
 impl From<ActionError> for DeliveryError {
     fn from(error: ActionError) -> Self {
+        // A dirty checkout is a refusal before any write, not an I/O failure. Keep the typed
+        // class so the page can name only a control that resolves it.
+        let carrier = match &error {
+            ActionError::Dirty(_) => Some(GitError::UnrecordedChanges(error.to_string())),
+            ActionError::OtherChanges(_) => Some(GitError::OtherChanges(error.to_string())),
+            ActionError::UnfinishedChanges(_) => Some(GitError::UnfinishedChanges(error.to_string())),
+            _ => None,
+        };
+        if let Some(error) = carrier {
+            return Self::Git(error);
+        }
         match error {
             ActionError::Git(error) => Self::Git(error),
             ActionError::Identity(message) => Self::Git(GitError::Identity(message)),
@@ -145,6 +162,42 @@ pub struct History {
     pub receipts: Vec<Receipt>,
 }
 
+/// The earlier delivery of this exact source to a target, when history still holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PriorDelivery {
+    /// A recorded undo is still in effect.
+    Undone,
+    /// The receipt file is no longer present at the target tip.
+    ReceiptMissing,
+    /// A current receipt exists.
+    Present,
+}
+
+/// The one typed check behind both re-delivery and reopening a delivery review: the same source
+/// at the same target tip may not be delivered again while its earlier delivery is undone.
+pub(super) fn prior_delivery(
+    git: &Git,
+    item: &str,
+    target_ref: &str,
+    target_tip: &str,
+    source: &str,
+) -> Result<Option<PriorDelivery>, DeliveryError> {
+    let mut present = false;
+    for receipt in history_at(git, item, target_ref, target_tip)?.receipts {
+        if receipt.event.extra.get("source").and_then(Value::as_str) != Some(source) {
+            continue;
+        }
+        if receipt.undone {
+            return Ok(Some(PriorDelivery::Undone));
+        }
+        if !receipt.present {
+            return Ok(Some(PriorDelivery::ReceiptMissing));
+        }
+        present = true;
+    }
+    Ok(present.then_some(PriorDelivery::Present))
+}
+
 /// Publish the confirmed candidate on the target, with a receipt that can be removed to prove
 /// the candidate's exact content.
 pub fn deliver(
@@ -161,30 +214,43 @@ pub fn deliver(
                 .into(),
         ));
     }
-    deliver_with_review(root, confirm, actor, decision, None, None)
+    deliver_with_review(root, confirm, actor, decision, None, |_| {})
 }
 
-pub(super) fn deliver_panel(root: &Path, confirm: &Confirm, shown: &FrozenReview, actor: &Actor) -> Result<Delivery, DeliveryError> {
-    policy::authorize(actor, &Change::LegacyDeliver)
-        .map_err(|refusal| DeliveryError::Invalid(refusal.to_string()))?;
-    deliver_with_review(root, confirm, actor, "approved", Some(shown), None)
+/// A refused delivery together with the one typed fact the caller needs: did the
+/// publication step start? A request refused before that point wrote nothing.
+pub(super) struct DeliveryAttemptError {
+    pub(super) error: DeliveryError,
+    pub(super) proposal: Option<Box<DeliveryProposal>>,
 }
 
-/// The shared delivery machinery. `source_tip` is only set by a gated goal delivery whose goal
-/// branch advanced by exactly one event-only closure commit after the review froze; every other
-/// caller leaves the frozen source pin in force.
+pub(super) struct DeliveryProposal {
+    pub(super) target: String,
+    pub(super) commit: String,
+    pub(super) receipt: String,
+}
+
+pub(super) fn deliver_panel(root: &Path, confirm: &Confirm, shown: &FrozenReview, actor: &Actor) -> Result<Delivery, DeliveryAttemptError> {
+    policy::authorize(actor, &Change::LegacyDeliver).map_err(|refusal| DeliveryAttemptError {
+        error: DeliveryError::Invalid(refusal.to_string()), proposal: None,
+    })?;
+    let mut proposal = None;
+    deliver_with_review(root, confirm, actor, "approved", Some(shown), |value| proposal = Some(Box::new(value)))
+        .map_err(|error| DeliveryAttemptError { error, proposal })
+}
+
 fn deliver_with_review(
     root: &Path,
     confirm: &Confirm,
     actor: &Actor,
     decision: &str,
     shown: Option<&FrozenReview>,
-    source_tip: Option<&str>,
+    began: impl FnOnce(DeliveryProposal),
 ) -> Result<Delivery, DeliveryError> {
     let git = Git::open(root)?.exact_local_objects();
     require_delivery_evidence(&git)?;
     let lock = Lock::acquire(&git)?;
-    deliver_with_review_held(&git, &lock, confirm, actor, decision, shown, source_tip, None)
+    deliver_with_review_held(&git, &lock, confirm, actor, decision, shown, None, began)
 }
 
 fn require_delivery_evidence(git: &Git) -> Result<(), DeliveryError> {
@@ -195,6 +261,12 @@ fn require_delivery_evidence(git: &Git) -> Result<(), DeliveryError> {
     })
 }
 
+struct GoalDeliveryPins<'a> {
+    source_tip: &'a str,
+    task_refs: &'a [(String, String)],
+}
+
+#[allow(clippy::too_many_arguments)]
 fn deliver_with_review_held(
     git: &Git,
     _lock: &Lock,
@@ -202,8 +274,8 @@ fn deliver_with_review_held(
     actor: &Actor,
     decision: &str,
     shown: Option<&FrozenReview>,
-    source_tip: Option<&str>,
-    task_refs: Option<&[(String, String)]>,
+    goal_pins: Option<GoalDeliveryPins<'_>>,
+    began: impl FnOnce(DeliveryProposal),
 ) -> Result<Delivery, DeliveryError> {
     format::safe_id(&confirm.item).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
     if !matches!(decision, "approved" | "evidence") {
@@ -219,10 +291,13 @@ fn deliver_with_review_held(
         )));
     }
     git.require_identity()?;
-    let target_ref =
-        full_ref(git, &confirm.target_ref)?
-            .ok_or_else(|| DeliveryError::Invalid(format!("`{}` does not exist", confirm.target_ref)))?;
+    let target_ref = full_ref(git, &confirm.target_ref)?
+        .ok_or_else(|| DeliveryError::Invalid(format!("`{}` does not exist", confirm.target_ref)))?;
     ensure_delivery_checkout(git, &target_ref)?;
+    super::action::require_no_publication_archive(git, &target_ref)?;
+    if current_ref(git, &target_ref) {
+        super::action::require_checkout_idle(git, super::action::CheckoutAdmission::HoldingLock)?;
+    }
     if shown.is_some() && !is_panel_destination(&target_ref) {
         return Err(DeliveryError::Invalid("choose a local delivery branch; a task or contribution branch is not a destination".into()));
     }
@@ -236,6 +311,9 @@ fn deliver_with_review_held(
         });
     }
     let frozen = read_review(git, confirm, &target_ref)?;
+    for path in super::action::checkout_write_set(git, &target_tip, &frozen.tree)? {
+        safe_path(&path)?;
+    }
     if let Some(shown) = shown {
         if shown != &frozen || frozen.source_ref != format!("refs/heads/task/{}", confirm.item) {
             return Err(DeliveryError::Invalid("the stored review does not match the delivery candidate shown in Tickets".into()));
@@ -246,7 +324,7 @@ fn deliver_with_review_held(
             }
         }
     }
-    let accepted_source = source_tip.unwrap_or(frozen.source.as_str());
+    let accepted_source = goal_pins.as_ref().map_or(frozen.source.as_str(), |pins| pins.source_tip);
     let current_source = git.ref_target(&frozen.source_ref)?;
     if current_source.as_deref() != Some(accepted_source) {
         return Err(DeliveryError::Stale {
@@ -255,18 +333,22 @@ fn deliver_with_review_held(
             found: current_source.unwrap_or_else(|| "missing source ref".into()),
         });
     }
-    for receipt in history_at(git, &confirm.item, &target_ref, &target_tip)?.receipts {
-        if receipt.event.extra.get("source").and_then(Value::as_str) == Some(frozen.source.as_str()) {
-            if receipt.undone || !receipt.present {
-                let reason = if receipt.undone { "an undo is still in effect" } else { "its receipt is no longer present" };
-                return Err(DeliveryError::Invalid(format!(
-                    "this source was delivered before but {reason}; revert the undo or review a new change"
-                )));
-            }
-            if shown.is_some() {
-                return Err(DeliveryError::Invalid("this source already has a delivery receipt on the selected target".into()));
-            }
+    match prior_delivery(git, &confirm.item, &target_ref, &target_tip, &frozen.source)? {
+        Some(PriorDelivery::Undone) => {
+            return Err(DeliveryError::Undone {
+                source: frozen.source.clone(),
+                target: target_ref.clone(),
+            });
         }
+        Some(PriorDelivery::ReceiptMissing) => {
+            return Err(DeliveryError::Invalid(
+                "this source was delivered before but its receipt is no longer present; revert the undo or review a new change".into(),
+            ));
+        }
+        Some(PriorDelivery::Present) if shown.is_some() => {
+            return Err(DeliveryError::Invalid("this source already has a delivery receipt on the selected target".into()));
+        }
+        _ => {}
     }
     let event_id = format::new_id();
     let path = ItemEvent::delivery_path(&confirm.item, &event_id);
@@ -321,7 +403,7 @@ fn deliver_with_review_held(
         (&frozen.source_ref, accepted_source),
         (&candidate_ref, &frozen.commit),
     ];
-    if let Some(task_refs) = task_refs {
+    if let Some(GoalDeliveryPins { task_refs, .. }) = goal_pins {
         if git.refs(&["refs/heads/task"])? != task_refs.to_vec() {
             return Err(DeliveryError::Invalid(
                 "the Work Items evidence changed during delivery; review the goal again".into(),
@@ -333,9 +415,10 @@ fn deliver_with_review_held(
             }
         }
     }
-    let publication = super::action::publish_target_outcome(
+    let publication = super::action::publish_target_tracked(
         git, RefUpdate { name: target_ref.clone(), new: commit.clone(), old: target_tip },
         &expected,
+        || began(DeliveryProposal { target: target_ref.clone(), commit: commit.clone(), receipt: path.clone() }),
     )?;
     Ok(Delivery {
         commit,
@@ -454,7 +537,8 @@ pub fn deliver_goal(
             "the Work Items evidence changed during review; review the goal again",
         ));
     }
-    deliver_with_review_held(&git, &lock, &confirm, actor, decision, None, Some(&source_tip), Some(&task_refs_before))
+    let pins = GoalDeliveryPins { source_tip: &source_tip, task_refs: &task_refs_before };
+    deliver_with_review_held(&git, &lock, &confirm, actor, decision, None, Some(pins), |_| {})
 }
 
 /// A delivery or undo target checked out by another worktree is refused with the folder that
@@ -616,7 +700,7 @@ fn at_history_pin(
 
 fn prepare_history_scan(git: &Git, tip: &str) -> Result<(), DeliveryError> {
     let incomplete = || DeliveryError::Invalid("delivery history requires complete local Git objects".into());
-    if git.is_partial_clone()? || git.text(&["rev-parse", "--is-shallow-repository"])? != "false" {
+    if git.is_partial_clone()? || git.is_shallow()? {
         return Err(incomplete());
     }
     // Detect promisor packs even if a remote's promisor config was removed.
@@ -955,6 +1039,7 @@ pub fn revert(
         .ref_target(&target_ref)?
         .ok_or_else(|| DeliveryError::Invalid(format!("`{target_ref}` does not exist")))?;
     if current_ref(&git, &target_ref) {
+        super::action::require_checkout_idle(&git, super::action::CheckoutAdmission::HoldingLock)?;
         super::action::require_publication_base(&git, &target_ref, &tip)?;
     }
     if commit.is_empty() || commit.starts_with('-') {
@@ -1035,6 +1120,9 @@ pub fn restore(
     let target_ref = full_ref(&git, target_ref)?
         .ok_or_else(|| DeliveryError::Invalid(format!("`{target_ref}` does not exist")))?;
     ensure_delivery_checkout(&git, &target_ref)?;
+    if current_ref(&git, &target_ref) {
+        super::action::require_checkout_idle(&git, super::action::CheckoutAdmission::HoldingLock)?;
+    }
     let tip = git
         .ref_target(&target_ref)?
         .ok_or_else(|| DeliveryError::Invalid(format!("`{target_ref}` does not exist")))?;
@@ -1170,8 +1258,8 @@ mod delivery_tests {
         Actor::human("alice").unwrap()
     }
 
-    fn fixture() -> (PathBuf, Git, Confirm, PathBuf) {
-        let parent = Temp::new("deliver-checked-out").keep();
+    fn fixture() -> (Temp, PathBuf, Git, Confirm) {
+        let parent = Temp::new("deliver-checked-out");
         let created = crate::project::create(&parent, "project", "Box").unwrap();
         let root = created.project.root().to_path_buf();
         let run = |args: &[&str]| {
@@ -1206,7 +1294,160 @@ mod delivery_tests {
             item, source, target_ref: "refs/heads/main".into(), target: base,
             candidate: candidate.tree, review: candidate.review,
         };
-        (root, git, confirm, parent)
+        (parent, root, git, confirm)
+    }
+
+    #[test]
+    fn an_undone_delivery_refuses_a_new_review_without_a_candidate() {
+        let (_parent, root, git, confirm) = fixture();
+        let delivery = deliver(&root, &confirm, "reported-actor", "approved").unwrap();
+        let undo = revert(&root, "refs/heads/main", &delivery.commit, Some(1)).unwrap();
+        let candidates = git.refs(&["refs/intcad/candidates"]).unwrap();
+        let task = WorkItems::task_ref_for(&confirm.item);
+
+        let mut integration = integrate::Integration::start(&root, &task, "main").unwrap();
+        let error = integration.finish_review(Some(&confirm.item), "review\n").unwrap_err();
+        assert_eq!(
+            crate::work_items::Situation::from(&error).code(),
+            "delivery_undone",
+            "{error:?}"
+        );
+        assert!(error.to_string().contains("delivery was undone"), "{error}");
+        assert_eq!(git.refs(&["refs/intcad/candidates"]).unwrap(), candidates, "the refused review wrote a candidate");
+        assert_eq!(git.resolve("refs/heads/main").unwrap(), undo, "the refused review moved the target");
+        integration.cancel().unwrap();
+
+        // Changing the task makes the journey work again: its definition now differs from the
+        // undone delivery's base, so the comparison can restore it from the task and deliver.
+        let definition_path = Item::path(&confirm.item);
+        let bytes = git.blob(&task, &definition_path).unwrap().unwrap();
+        let mut changed_item = format::parse_item(&bytes).unwrap();
+        changed_item.title = "Changed after the undo".into();
+        let definition_tree = git.tree_from(Some(task.as_str()), &[(
+            definition_path.clone(),
+            Some(format::item_bytes(&changed_item).unwrap()),
+        )]).unwrap();
+        let definition_commit = git.commit_object(&definition_tree, &[task.clone()], "change the task\n").unwrap();
+        let mut changed = solidcraft_engine::Session::default();
+        changed.execute("solid.box", &serde_json::json!({"length": 8, "width": 5, "height": 2})).unwrap();
+        let design = solidcraft_engine::io::write_design(&changed.doc);
+        let tree = git.tree_from(Some(definition_commit.as_str()), &[("Box.sc".into(), Some(design))]).unwrap();
+        let source = git.commit_object(&tree, &[definition_commit], "change the design\n").unwrap();
+        git.text(&["update-ref", &task, &source]).unwrap();
+
+        let mut integration = integrate::Integration::start(&root, &task, "main").unwrap();
+        assert!(
+            integration.conflicts().unwrap().iter().any(|conflict| conflict.path == definition_path),
+            "changing the definition after an undo is a modify/delete conflict"
+        );
+        integration.resolve(&definition_path, integrate::Choice::Incoming).unwrap();
+        integration.resolve("Box.sc", integrate::Choice::Incoming).unwrap();
+        let candidate = integration.finish_review(Some(&confirm.item), "review\n").unwrap();
+        assert!(
+            git.tree_entry(&candidate.commit, &definition_path).unwrap().is_some(),
+            "the changed task carries its definition into the new candidate"
+        );
+        drop(integration);
+        let again = deliver(&root, &Confirm {
+            item: confirm.item.clone(),
+            source,
+            target_ref: "refs/heads/main".into(),
+            target: undo,
+            candidate: candidate.tree,
+            review: candidate.review,
+        }, "reported-actor", "approved").unwrap();
+        assert_ne!(again.commit, delivery.commit, "the changed task delivered again");
+    }
+
+    #[test]
+    fn a_frozen_review_confirmed_after_an_undo_takes_the_direct_refusal() {
+        let (_parent, root, git, confirm) = fixture();
+        let delivery = deliver(&root, &confirm, "reported-actor", "approved").unwrap();
+        let undo = revert(&root, "refs/heads/main", &delivery.commit, Some(1)).unwrap();
+        let review = format::new_id();
+        let candidate = confirm.candidate.clone();
+        let redo = git.commit_object(&candidate, &[undo.clone()], "re-delivery candidate\n").unwrap();
+        git.text(&["update-ref", &format!("refs/intcad/candidates/{review}"), &redo]).unwrap();
+        let frozen = integrate::FrozenReview {
+            item: Some(confirm.item.clone()),
+            source_ref: WorkItems::task_ref_for(&confirm.item),
+            source: confirm.source.clone(),
+            target_ref: "refs/heads/main".into(),
+            target: undo.clone(),
+            commit: redo,
+            tree: candidate.clone(),
+            parents: vec![undo.clone()],
+        };
+        let reviews = git.private("reviews").unwrap();
+        std::fs::write(reviews.join(format!("{review}.json")), serde_json::to_vec(&frozen).unwrap()).unwrap();
+        let error = deliver(&root, &Confirm {
+            review,
+            item: confirm.item,
+            source: confirm.source,
+            target_ref: "refs/heads/main".into(),
+            target: undo.clone(),
+            candidate,
+        }, "reported-actor", "approved").unwrap_err();
+        assert!(matches!(error, DeliveryError::Undone { .. }), "the direct path lost its typed refusal: {error:?}");
+        assert_eq!(git.resolve("refs/heads/main").unwrap(), undo, "the refused confirmation moved the target");
+    }
+
+    #[test]
+    fn checkout_admission_blocks_delivery_undo_and_restore_during_a_clean_merge() {
+        use super::super::action::tests::without_checkout_writes;
+        let (_parent, root, git, confirm) = fixture();
+        let merge = git.git_dir().join("MERGE_HEAD");
+        let refuse_during_merge = |write: &dyn Fn() -> DeliveryError| {
+            assert!(git.blocking_status().unwrap().is_empty());
+            std::fs::write(&merge, format!("{}\n", git.resolve("HEAD").unwrap())).unwrap();
+            without_checkout_writes(&git, || assert!(matches!(write(), DeliveryError::Git(GitError::UnfinishedChanges(_)))));
+            std::fs::remove_file(&merge).unwrap();
+        };
+        refuse_during_merge(&|| deliver(&root, &confirm, "reported-actor", "approved").unwrap_err());
+        let delivered = deliver(&root, &confirm, "reported-actor", "approved").unwrap();
+        refuse_during_merge(&|| revert(&root, &confirm.target_ref, &delivered.commit, Some(1)).unwrap_err());
+        let undone = revert(&root, &confirm.target_ref, &delivered.commit, Some(1)).unwrap();
+        assert_ne!(undone, delivered.commit);
+        let paths = ["Box.sc".into()];
+        refuse_during_merge(&|| restore(&root, &confirm.target_ref, &delivered.commit, &paths, "Restore Box").unwrap_err());
+        assert!(restore(&root, &confirm.target_ref, &delivered.commit, &paths, "Restore Box").unwrap().recorded);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn windows_unsafe_name_in_a_task_cannot_be_delivered_to_an_unchecked_target() {
+        let (_owner, root, git, mut confirm) = fixture();
+        let task = WorkItems::task_ref_for(&confirm.item);
+        let path = "a:b.sc";
+        let tree = git.tree_from(Some(&confirm.source), &[(path.into(), Some(b"legacy bytes".to_vec()))]).unwrap();
+        confirm.source = git.commit_object(&tree, &[confirm.source.clone()], "old task path").unwrap();
+        git.text(&["update-ref", &task, &confirm.source]).unwrap();
+        confirm.target_ref = "refs/heads/release".into();
+        git.text(&["update-ref", &confirm.target_ref, &confirm.target]).unwrap();
+        let candidate = integrate::Integration::start(&root, &task, "release").unwrap()
+            .finish_review(Some(&confirm.item), "legacy path review").unwrap();
+        confirm.candidate = candidate.tree;
+        confirm.review = candidate.review;
+        super::super::action::tests::without_checkout_writes(&git, || {
+            let result = deliver(&root, &confirm, "owner", "approved");
+            assert!(matches!(&result, Err(DeliveryError::Invalid(message)) if message.contains(path)), "{result:?}");
+        });
+    }
+
+    #[test]
+    fn a_checked_out_delivery_refuses_saved_changes_without_publishing() {
+        let (_parent, root, git, confirm) = fixture();
+        let base = git.resolve("refs/heads/main").unwrap();
+        let mut changed = solidcraft_engine::Session::default();
+        changed.execute("solid.box", &serde_json::json!({"length": 9, "width": 4, "height": 3})).unwrap();
+        std::fs::write(root.join("Box.sc"), solidcraft_engine::io::write_design(&changed.doc)).unwrap();
+
+        let error = deliver(&root, &confirm, "reported-actor", "approved").unwrap_err();
+        let situation = crate::work_items::Situation::from(&error);
+        assert_eq!(situation.code(), "unrecorded_changes", "{error:?}");
+        assert_eq!(situation.summary().0, "The project has saved changes that are not recorded yet.");
+        assert_eq!(situation.next().0, "Use Record now to record the saved changes, then try again.");
+        assert_eq!(git.resolve("refs/heads/main").unwrap(), base, "the refused delivery moved the target");
     }
 
     #[test]
@@ -1221,7 +1462,7 @@ mod delivery_tests {
             candidate: env("INTCAD_TEST_DELIVERY_CANDIDATE"),
             review: env("INTCAD_TEST_DELIVERY_REVIEW"),
         };
-        deliver_with_review(std::path::Path::new(&env("INTCAD_TEST_ACTION_ROOT")), &confirm, &Actor::human("reported-actor").unwrap(), "approved", None, None).unwrap();
+        deliver_with_review(std::path::Path::new(&env("INTCAD_TEST_ACTION_ROOT")), &confirm, &Actor::human("reported-actor").unwrap(), "approved", None, |_| {}).unwrap();
     }
 
     #[test]
@@ -1231,7 +1472,7 @@ mod delivery_tests {
             ("publication-checkout", false), ("publication-checkout-guard", true),
             ("publication-ref", false), ("publication-retire", false),
         ] {
-            let (root, git, confirm, parent) = fixture();
+            let (_parent, root, git, confirm) = fixture();
             let base = git.resolve("refs/heads/main").unwrap();
             let delivered = git.blob(&confirm.candidate, "Box.sc").unwrap().unwrap();
             let checkpoint = stop.strip_suffix("-guard").unwrap_or(stop);
@@ -1268,10 +1509,10 @@ mod delivery_tests {
                     assert_eq!(std::fs::read(root.join("Box.sc")).unwrap(), created_design(&root));
                 }
                 "publication-checkout" => {
-                    let [Recovery::PublicationCompleted { paths, .. }] = outcomes.as_slice() else { panic!("{stop}: {outcomes:?}") };
+                    let [Recovery::PublicationRestored { paths, .. }] = outcomes.as_slice() else { panic!("{stop}: {outcomes:?}") };
                     assert!(paths.iter().any(|path| path == "Box.sc"), "{stop}: {paths:?}");
-                    assert_ne!(git.resolve("refs/heads/main").unwrap(), base);
-                    assert_eq!(std::fs::read(root.join("Box.sc")).unwrap(), delivered);
+                    assert_eq!(git.resolve("refs/heads/main").unwrap(), base, "{stop}: an unmoved target is not advanced");
+                    assert_eq!(std::fs::read(root.join("Box.sc")).unwrap(), created_design(&root));
                 }
                 "publication-checkout-guard" => {
                     let [Recovery::PublicationRestored { paths, .. }] = outcomes.as_slice() else { panic!("{stop}: {outcomes:?}") };
@@ -1288,13 +1529,12 @@ mod delivery_tests {
                 _ => unreachable!(),
             }
             assert!(consistent(&git), "{stop}: recovery leaves a consistent checkout");
-            let _ = std::fs::remove_dir_all(parent);
         }
     }
 
     #[test]
     fn the_legacy_delivery_path_records_only_an_approved_decision() {
-        let (root, _git, confirm, parent) = fixture();
+        let (_parent, root, _git, confirm) = fixture();
         let error = deliver(&root, &confirm, &actor(), "evidence").unwrap_err();
         assert_eq!(
             error.to_string(),
@@ -1303,6 +1543,71 @@ mod delivery_tests {
         let delivery = deliver(&root, &confirm, &actor(), "approved").unwrap();
         assert!(!delivery.commit.is_empty());
         let _ = std::fs::remove_dir_all(parent);
+    }
+
+    #[test]
+    #[ignore = "launched by formal_delivery_waits_for_an_archived_undo"]
+    fn archived_undo_child() {
+        let root = PathBuf::from(std::env::var_os("INTCAD_TEST_ACTION_ROOT").unwrap());
+        let commit = std::env::var("INTCAD_TEST_DELIVERY_TARGET").unwrap();
+        revert(&root, "main", &commit, Some(1)).unwrap();
+    }
+
+    #[test]
+    fn formal_delivery_waits_for_an_archived_undo() {
+        use crate::project::tickets::{Host, Person};
+        use crate::work_items::{Situation, action, panel::Panel};
+
+        let (_parent, root, git, mut confirm) = fixture();
+        let delivered = deliver(&root, &confirm, "owner", "approved").unwrap();
+        let task = WorkItems::task_ref_for(&confirm.item);
+        let tree = git.tree_from(Some(&confirm.source), &[("new.txt".into(), Some(b"new task change\n".to_vec()))]).unwrap();
+        let source = git.commit_object(&tree, std::slice::from_ref(&confirm.source), "new task change").unwrap();
+        git.text(&["update-ref", &task, &source]).unwrap();
+        let candidate = integrate::Integration::start(&root, &task, "main").unwrap()
+            .finish_review(Some(&confirm.item), "a separate review").unwrap();
+        confirm.source = source;
+        confirm.target = delivered.commit.clone();
+        confirm.candidate = candidate.tree;
+        confirm.review = candidate.review;
+        let frozen = read_review(&git, &confirm, &confirm.target_ref).unwrap();
+
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "work_items::deliver::delivery_tests::archived_undo_child"])
+            .env("INTCAD_TEST_ACTION_ROOT", &root)
+            .env("INTCAD_TEST_ACTION_STOP", "publication-checkout")
+            .env("INTCAD_TEST_DELIVERY_TARGET", &delivered.commit)
+            .status().unwrap();
+        assert_eq!(status.code(), Some(77));
+        std::fs::write(root.join("Box.sc"), b"outside edit while undo was interrupted\n").unwrap();
+        let outcomes = recover(&git).unwrap();
+        let [Recovery::Manual { action: archive, .. }] = outcomes.as_slice() else { panic!("{outcomes:?}") };
+        git.text_without_hooks(&["read-tree", "--reset", "-u", &delivered.commit]).unwrap();
+        assert!(git.blocking_status().unwrap().is_empty());
+        assert!(recover(&git).unwrap().is_empty(), "the archive alone still holds the target");
+        assert!(matches!(action::discard_publication_archive(&git, archive, false, || Ok(())).unwrap(),
+            action::DiscardOutcome::ConfirmationRequired { .. }));
+
+        let host = Host { enabled: true, account: Some(Person { account: "owner".into(), name: "Owner".into() }), ..Host::default() };
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        assert!(panel.open(&context, &confirm.item));
+        let open = panel.start_delivery(&host, &context, &confirm.target_ref, &confirm.target);
+        let publish = deliver_panel(&root, &confirm, &frozen, "owner");
+        assert!(
+            matches!(&open, Err(error) if error.situation() == Situation::Interrupted)
+                && matches!(&publish, Err(failure) if failure.proposal.is_none()
+                    && Situation::from(&failure.error) == Situation::Interrupted),
+            "review admitted: {}; publication admitted: {}; target: {}",
+            open.is_ok(), publish.is_ok(), git.resolve("HEAD").unwrap(),
+        );
+        assert_eq!(git.resolve("HEAD").unwrap(), delivered.commit);
+        assert!(matches!(action::discard_publication_archive(&git, archive, true, || Ok(())).unwrap(),
+            action::DiscardOutcome::Discarded { .. }));
+        assert!(action::recovery_archives(&git).unwrap().is_empty());
+        panel.start_delivery(&host, &context, &confirm.target_ref, &confirm.target).unwrap();
+        assert!(deliver_panel(&root, &confirm, &frozen, "owner").is_ok());
     }
 
     fn created_design(root: &Path) -> Vec<u8> {

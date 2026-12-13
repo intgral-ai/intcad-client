@@ -7,6 +7,8 @@ use std::{path::PathBuf, sync::{Arc, Mutex}, time::{Duration, Instant}};
 use intcad_entitlement::Refusal;
 use intcad_project::work_items::{CreateDraft, Git, WorkItems, format};
 use serde_json::{Value, json};
+
+use super::test_support::Temp;
 use solidcraft_engine::Session;
 use solidcraft_ui_egui::{self as ui, account::{AccountPort, AccountView, DeleteAccountGuide, DeviceCode, OwnModelView}};
 
@@ -44,6 +46,9 @@ struct Contribution {
     task_tip: String,
     worktrees: Vec<PathBuf>,
     launched: Arc<Mutex<Option<ui::tickets::ContributionLaunch>>>,
+    // Fields drop after Drop::drop in declaration order; the owned folder goes last.
+    #[allow(dead_code)] // owned for its Drop, never otherwise read
+    root_owner: Temp,
 }
 
 impl Drop for Contribution {
@@ -53,14 +58,13 @@ impl Drop for Contribution {
             let _ = std::fs::remove_dir_all(worktree);
         }
         let _ = self.git.text(&["worktree", "prune"]);
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 
 impl Contribution {
     fn new(signed_in: bool) -> Self {
-        let root = std::env::temp_dir().join(format!("intcad-contribution-host-{}", format::new_id()));
-        std::fs::create_dir(&root).unwrap();
+        let root_owner = Temp::new("contribution-host");
+        let root = root_owner.to_path_buf();
         let output = std::process::Command::new("git").current_dir(&root).args(["init", "-qb", "main"]).output().unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let git = Git::open(&root).unwrap();
@@ -109,12 +113,13 @@ impl Contribution {
         web.receive(&mut app, &ctx, r#"{"type":"ready"}"#);
         let mut fixture = Self {
             app, web, ctx, root, git, item, task_tip,
-            worktrees: Vec::new(), launched,
+            worktrees: Vec::new(), launched, root_owner,
         };
         let snapshot = fixture.state();
         let context = snapshot["workItemsContext"].as_str().unwrap().to_string();
         let item = fixture.item.clone();
         fixture.post(json!({"type":"ticket_work_items_open", "context":context, "id":item}));
+        fixture.settle_read();
         fixture
     }
 
@@ -123,7 +128,21 @@ impl Contribution {
     }
 
     fn post(&mut self, payload: Value) {
-        self.web.receive(&mut self.app, &self.ctx, &payload.to_string());
+        let message = crate::assistant_ticket_writes_tests::stamp_tickets_message(&mut self.app, payload);
+        self.web.receive(&mut self.app, &self.ctx, &message);
+    }
+
+    fn settle_read(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            self.web.logic(&mut self.app, &self.ctx);
+            ui::tickets::poll_background(&mut self.app, &self.ctx);
+            if !ui::tickets::work_items_read_busy(&self.app) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the contribution read worker did not finish");
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
 
     fn settle(&mut self) {
@@ -171,8 +190,8 @@ impl Contribution {
 #[test]
 fn contribution_plan_carries_the_edited_label_and_folder() {
     let mut host = Contribution::new(true);
-    let custom = host.root.parent().unwrap().join(format!("intcad-contribution-custom-{}", format::new_id()));
-    std::fs::create_dir(&custom).unwrap();
+    let custom_owner = Temp::new("contribution-custom");
+    let custom = custom_owner.to_path_buf();
     let (_context, _page, _tip) = host.plan_in("Bob", "plan-custom", Some(&custom));
     let state = host.state();
     let plan = &state["workItemsContributionPlan"];
@@ -180,7 +199,6 @@ fn contribution_plan_carries_the_edited_label_and_folder() {
     assert_eq!(plan["plan"]["label"], "Bob");
     assert_eq!(plan["plan"]["directory"].as_str().unwrap(), std::fs::canonicalize(&custom).unwrap().to_string_lossy(),
         "the plan uses the folder the page showed, not a new default");
-    let _ = std::fs::remove_dir_all(&custom);
 }
 
 #[test]
@@ -201,8 +219,10 @@ fn contribution_busy_reply_reaches_the_page() {
     let state = host.state();
     assert_eq!(state["workItemsContributionPlan"]["request"], "plan-busy-second", "{state}");
     assert_eq!(state["workItemsContributionPlan"]["status"], "refused", "{state}");
-    assert!(state["workItemsContributionPlan"]["error"].as_str().unwrap().contains("running")
-        || state["workItemsContributionPlan"]["error"].as_str().unwrap().contains("already"), "{state}");
+    assert!(state["workItemsContributionPlan"]["error"]["details"].as_str().unwrap().contains("running")
+        || state["workItemsContributionPlan"]["error"]["details"].as_str().unwrap().contains("already"), "{state}");
+    assert_eq!(state["workItemsContributionPlan"]["error"]["situation"], "refused", "{state}");
+    assert_eq!(state["workItemsContributionPlan"]["error"]["refusal"], "wait_for_operation", "{state}");
 }
 
 #[test]
@@ -224,7 +244,8 @@ fn contribution_open_refusal_reaches_the_page() {
         "item": host.item, "request": "start-open-error",
     }));
     let state = host.state();
-    assert_eq!(state["workItemsContributionOpenError"], "no display is available", "{state}");
+    assert_eq!(state["workItemsContributionOpenError"]["details"], "no display is available", "{state}");
+    assert_eq!(state["workItemsContributionOpenError"]["situation"], "unknown", "{state}");
 }
 
 #[test]
@@ -312,6 +333,7 @@ fn contribution_row_open_launches_the_registered_copy_and_ignores_a_page_path() 
     // The detail was read before the branch existed; refresh lists the new row.
     let context = host.state()["workItemsContext"].as_str().unwrap().to_string();
     host.post(json!({"type": "ticket_work_items_refresh", "context": context}));
+    host.settle_read();
     let state = host.state();
     let row = state["workItems"]["detail"]["contributions"].as_array().unwrap().iter()
         .find(|row| row["reference"] == reference).expect("the started copy is a row");
@@ -338,6 +360,7 @@ fn contribution_row_open_launches_the_registered_copy_and_ignores_a_page_path() 
     // Without its design file the copy is still a row, but it offers no Open.
     std::fs::remove_file(&design).unwrap();
     host.post(json!({"type": "ticket_work_items_refresh", "context": context}));
+    host.settle_read();
     let state = host.state();
     let row = state["workItems"]["detail"]["contributions"].as_array().unwrap().iter()
         .find(|row| row["reference"] == reference).unwrap();
@@ -365,7 +388,7 @@ fn contribution_is_refused_when_signed_out_or_the_page_is_stale() {
         "type": "ticket_work_items_contribution_start", "page": page, "context": context,
         "item": signed_out.item, "label": "Alice", "directory": "/tmp/elsewhere", "tip": tip, "request": "start-out",
     }));
-    assert!(error.unwrap_err().contains("sign in"), "a signed-out start is refused");
+    assert_eq!(error.unwrap_err(), "Sign in to make changes", "a signed-out start is refused");
 
     let mut host = Contribution::new(true);
     let (context, page, _tip) = host.plan("Alice", "plan-stale");
@@ -422,6 +445,42 @@ fn contribution_identity_refusal_is_structured() {
 }
 
 #[test]
+fn revoked_writer_refuses_parked_contribution_start() {
+    use crate::assistant_ticket_writes_tests::project_evidence;
+    let mut host = Contribution::new(true);
+    let (context, page, tip) = host.plan("Alice", "plan-before-sign-out");
+    let directory = PathBuf::from(host.state()["workItemsContributionPlan"]["plan"]["directory"].as_str().unwrap());
+    host.worktrees.push(directory.clone());
+    let before = project_evidence(&host.root);
+    let gate = ui::tickets::test_stall_next_contribution_start(&mut host.app);
+    host.post(json!({
+        "type": "ticket_work_items_contribution_start", "page": page, "context": context,
+        "item": host.item, "label": "Alice", "directory": directory, "tip": tip, "request": "start-before-sign-out",
+    }));
+    assert_eq!(host.state()["workItemsContribution"]["status"], "pending");
+    host.app.account = ui::account::State::default();
+    ui::tickets::test_account_changed(&mut host.app);
+    gate.send(()).unwrap();
+    host.settle();
+    assert!(project_evidence(&host.root) == before, "a revoked contribution changed the project");
+    assert!(!directory.exists(), "a revoked contribution created a copy");
+    let state = host.state();
+    assert_eq!(state["workItemsContribution"]["error"]["refusal"], "sign_in");
+    assert_eq!(state["workItemsOwned"], false);
+
+    host.app.account = ui::account::State::with_port(Box::new(Account { signed_in: true }));
+    ui::tickets::test_account_changed(&mut host.app);
+    host.settle_read();
+    let (context, page, tip) = host.plan("Alice", "plan-after-sign-in");
+    host.post(json!({
+        "type": "ticket_work_items_contribution_start", "page": page, "context": context,
+        "item": host.item, "label": "Alice", "directory": directory, "tip": tip, "request": "start-after-sign-in",
+    }));
+    host.settle();
+    assert_eq!(host.state()["workItemsContribution"]["status"], "started");
+}
+
+#[test]
 fn contribution_start_result_survives_hiding_the_page() {
     let mut host = Contribution::new(true);
     let (context, page, tip) = host.plan("Alice", "plan-hide");
@@ -466,6 +525,7 @@ fn contribution_start_has_no_assistant_or_control_route() {
 
 impl Contribution {
     fn send(&mut self, payload: Value) -> Result<(), String> {
-        ui::tickets::receive(&mut self.app, &self.ctx, &payload.to_string())
+        let message = crate::assistant_ticket_writes_tests::stamp_tickets_message(&mut self.app, payload);
+        ui::tickets::receive(&mut self.app, &self.ctx, &message)
     }
 }

@@ -6,6 +6,69 @@ use solidcraft_engine::{Session, schema::ParamCheck};
 use tickets::{Draft, Host, Person, State};
 
 #[test]
+fn legacy_person_mutators_refuse_anonymous_writers_before_changing_files() {
+    use tickets::{Actor, Close, Edit, GoalEdit, GoalState, Limit, NewGoal, TicketError, Who};
+
+    let scratch = Workspace::new();
+    let made = project::create(&scratch.0, "Bracket", "Bracket").unwrap();
+    let root = made.project.root();
+    let limit = Limit::default();
+    let by = Who::of(Actor::Person, Some(&Person { account: "fixture".into(), name: "Fixture".into() }));
+    let anonymous = Who::of(Actor::Person, None);
+    let new_ticket = || Draft { title: "Original ticket".into(), ..Default::default() };
+    let new_goal = || NewGoal { title: "Original goal".into(), request: "Make a bracket".into(), ..Default::default() };
+    let ticket = tickets::draft(root, new_ticket(), &by, &limit).unwrap();
+    let (id, revision) = (ticket.id.as_str(), ticket.revision);
+    let goal = tickets::create_goal(root, new_goal(), &by).unwrap();
+    let goal = goal.id.as_str();
+    let source = scratch.0.join("attachment.txt");
+    std::fs::write(&source, b"a file to attach").unwrap();
+    let existing = tickets::events(root, None).unwrap();
+    let before_tickets = tickets::list(root).unwrap();
+    let before_goals = tickets::goals(root).unwrap();
+    let mut failures = Vec::new();
+    macro_rules! refuses {
+        ($operation:ident($($arg:expr),* $(,)?)) => {
+            match tickets::$operation($($arg),*) {
+                Err(TicketError::Refused(message)) if message == "sign in to make changes to tickets and goals" => {}
+                other => failures.push(format!("{}: {other:?}", stringify!($operation))),
+            }
+        };
+    }
+    // Creation already had an equivalent guard, with its established creation wording.
+    assert!(matches!(tickets::create(root, new_ticket(), &anonymous, &limit), Err(TicketError::Refused(message)) if message == tickets::SIGN_IN));
+    assert!(matches!(tickets::draft(root, new_ticket(), &anonymous, &limit), Err(TicketError::Refused(message)) if message == tickets::SIGN_IN));
+    assert!(matches!(tickets::create_goal(root, new_goal(), &anonymous), Err(TicketError::Refused(message)) if message == tickets::SIGN_IN));
+    refuses!(comment(root, id, &anonymous, "Do not write", &[], false));
+    refuses!(edit(root, id, Some(revision), Edit { title: Some("Changed".into()), ..Default::default() }, &anonymous, None));
+    refuses!(attach_file(root, id, &source, &anonymous));
+    refuses!(confirm(root, id, revision, true, &anonymous));
+    refuses!(decline(root, id, revision, &anonymous));
+    refuses!(start(root, id, revision, &anonymous));
+    refuses!(work_myself(root, id, revision, &anonymous));
+    refuses!(set_state(root, id, revision, State::Blocked, Some("Waiting".into()), &anonymous, &limit));
+    refuses!(agent_set_state(root, id, State::Blocked, Some("Waiting"), &anonymous, &limit));
+    refuses!(done(root, id, revision, &anonymous, &limit));
+    refuses!(void(root, id, Some("Not needed"), &anonymous));
+    refuses!(restore(root, id, &anonymous, &limit));
+    refuses!(delete(root, id, revision, &anonymous));
+    refuses!(purge(root, id, revision, &anonymous));
+    refuses!(finished(root, id, Some("Finished"), &[], false, &anonymous));
+    refuses!(block(root, id, "Waiting", &anonymous));
+    refuses!(unblock(root, id, None, &anonymous));
+    refuses!(goal_state(root, goal, GoalState::Void, Some("Not needed"), &anonymous));
+    refuses!(restore_goal(root, goal, &anonymous));
+    refuses!(edit_goal(root, goal, GoalEdit { title: Some("Changed".into()), ..Default::default() }, None, &anonymous));
+    refuses!(close_goal(root, goal, Close::default(), &anonymous));
+    refuses!(new_round(root, goal, "Another round", &anonymous));
+    assert_eq!(tickets::events(root, None).unwrap(), existing, "{failures:#?}");
+    assert_eq!(tickets::list(root).unwrap(), before_tickets);
+    assert_eq!(tickets::goals(root).unwrap(), before_goals);
+    assert!(!root.join("attachments").join("attachment.txt").exists());
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
 fn guarded_legacy_creation_does_not_write_a_lock_outside_the_project() {
     use intcad_project::command::TicketTarget;
     use solidcraft_io::vfs::PathScope;

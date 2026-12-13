@@ -528,18 +528,18 @@ pub fn app_bar(app: &mut SolveApp, ui: &mut egui::Ui) {
         // The version links to its release notes; measured here so Report a bug leaves it room.
         let version =
             ui.painter().layout_no_wrap(format!("v{}", crate::update::current_version()), FontId::proportional(t.font_small), t.app_bar_text);
-        // The account chip is part of the shared right cluster: reserve its width, or hide it
-        // before it can cover Report a bug, the version link or a narrow tab strip.
-        let chip_width = crate::account::status_chip_width(ui, app);
-        let chip_reserve = chip_width.map_or(0.0, |width| width + 10.0);
-        let chip_fits = chip_width.is_some()
-            && r.width() >= 900.0
-            && r.right() - (captions + chip_reserve) - 28.0 - CLUSTER_BUTTONS - 8.0 - tabs_start >= TABS_KEPT
-            && (app.header.version != VersionPlace::Header || version_room(r, captions + chip_reserve, tabs_start, version.size().x).is_some());
-        // The File menu is the compact fallback when the caption chip has no room. It opens the
-        // same account menu, so sign-in, browser, sign-out and switch stay identical.
-        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("sc_account_compact"), chip_width.is_some() && !chip_fits));
-        let inset = captions + if chip_fits { chip_reserve } else { 0.0 };
+        // The account button is part of the shared right cluster. Its compact square is always
+        // reserved, so the entry never hides; the full label is reserved only when it fits beside
+        // Report a bug, the version link and the document tabs.
+        let account_full = crate::account::account_button_width(ui, app, false);
+        let account_compact = crate::account::account_button_width(ui, app, true);
+        let full_reserve = account_full.map_or(0.0, |width| width + 10.0);
+        let compact_reserve = account_compact.map_or(0.0, |width| width + 10.0);
+        let full_fits = account_full.is_some()
+            && r.right() - (captions + full_reserve) - 28.0 - CLUSTER_BUTTONS - 8.0 - tabs_start >= TABS_KEPT
+            && (app.header.version != VersionPlace::Header || version_room(r, captions + full_reserve, tabs_start, version.size().x).is_some());
+        let account_width = if full_fits { account_full } else { account_compact };
+        let inset = captions + if full_fits { full_reserve } else { compact_reserve };
         let (report, report_label) = report_rect(r, inset, tabs_start, label_width, version.size().x, app.header);
         // Settings' left edge; command search, when the bar holds it, sits just before it and
         // moves the assistant button and the end of the document tabs left by its width.
@@ -645,16 +645,10 @@ pub fn app_bar(app: &mut SolveApp, ui: &mut egui::Ui) {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(url));
             }
         }
-        let chip_slot = if chip_fits {
-            chip_width.map(|width| {
-                let right = r.right() - captions - 4.0;
-                Rect::from_min_size(pos2(right - width, r.center().y - 9.0), vec2(width, 18.0))
-            })
-        } else {
-            None
-        };
-        if let Some(slot) = chip_slot {
-            crate::account::status_chip(app, ui, slot);
+        if let Some(width) = account_width {
+            let right = r.right() - captions - 4.0;
+            let slot = Rect::from_min_size(pos2(right - width, r.center().y - 16.0), vec2(width, 32.0));
+            crate::account::account_button(app, ui, slot, !full_fits);
         }
         if app.custom_titlebar {
             crate::titlebar::caption_buttons(app, ui, r);
@@ -769,7 +763,6 @@ fn file_menu(app: &mut SolveApp, ctx: &egui::Context) {
         return;
     }
     let mut close = false;
-    let compact_account = ctx.data(|d| d.get_temp::<bool>(egui::Id::new("sc_account_compact")).unwrap_or(false));
     let resp = Container::new(ctx, Surface::Popup)
         .area(egui::Id::new("sc_file_area"))
         .fixed_pos(pos2(ctx.data(|d| d.get_temp::<f32>(egui::Id::new("sc_file_menu_x"))).unwrap_or(100.0), APP_BAR_HEIGHT))
@@ -784,15 +777,6 @@ fn file_menu(app: &mut SolveApp, ctx: &egui::Context) {
                     crate::context_menu::list_row(ui, &crate::context_menu::Item::action(label, label, icon).key(key).on_if(enabled)).is_some()
                 };
                 let item = |ui: &mut egui::Ui, label: &str, key: &str, icon: &str| item_if(ui, label, key, icon, true);
-                // Without room for the caption chip, the File menu keeps the permanent account
-                // entry. It comes first so a short window still shows it; it opens the same
-                // shared menu, so every account action stays in one place.
-                if compact_account {
-                    if crate::account::compact_menu_entry(app, ui) {
-                        close = true;
-                    }
-                    ui.separator();
-                }
                 // Insert, Save and Export act on the design, which Home hides.
                 let shown = design_shown(app);
                 if item(ui, app.tr("ui.new_design"), "Ctrl+N", "new") {
@@ -928,11 +912,7 @@ fn file_menu(app: &mut SolveApp, ctx: &egui::Context) {
             });
         });
     let just_opened = ctx.data(|d| d.get_temp::<u64>(egui::Id::new("sc_file_menu_opened"))) == Some(ctx.cumulative_pass_nr());
-    // The compact account row opens a popup with secondary controls (copy feedback and the manual
-    // address). Only a current click inside that child keeps this custom parent alive; an explicit
-    // File action or a click elsewhere always closes it.
-    let keep_open = crate::ui_kit::Menu::keeps_parent_open(ctx);
-    if close || (!just_opened && resp.response.clicked_elsewhere() && !keep_open) {
+    if close || (!just_opened && resp.response.clicked_elsewhere()) {
         ctx.data_mut(|d| d.insert_temp(id, false));
     }
 }
@@ -962,6 +942,11 @@ pub(crate) fn save_as(app: &mut SolveApp) {
     save_as_with_extension(app, solidcraft_engine::io::DESIGN_EXT);
 }
 
+#[cfg(feature = "test-support")]
+pub fn test_save_as_action(app: &mut SolveApp) {
+    save_as(app);
+}
+
 /// Save As offering a copy's name ("Bracket copy"), so the file it is a copy of is kept.
 pub(crate) fn save_copy(app: &mut SolveApp) {
     let name = crate::i18n::format("document.copy_name", &[("name", &app.session.save_as_name())]);
@@ -975,6 +960,15 @@ fn save_as_with_extension(app: &mut SolveApp, extension: &str) {
 }
 
 fn save_as_named(app: &mut SolveApp, name: &str, extension: &str) {
+    if let Some(reason) = crate::tickets::work_items_save_block_reason(app, "file.save_as", &json!({})) {
+        app.set_status(crate::i18n::format(reason, &[]), true);
+        // The picker itself writes nothing. During an unreadable-project wait it
+        // can offer a copy elsewhere; the chosen destination is checked on return.
+        if reason != "ui.work_items_owner_operation_unreadable" {
+            crate::documents::saved_for_close(app);
+            return;
+        }
+    }
     let name = format!("{name}.{extension}");
     app.pick_save(&name, &[solidcraft_engine::io::DESIGN_EXT, "json"], |app, path| {
         // A save under way answers a closing tab when it ends.
@@ -3497,6 +3491,24 @@ pub fn shortcuts(app: &mut SolveApp, ctx: &egui::Context) {
         app.viewport.key_hold = None;
     }
     if app.file_load.busy() {
+        // A save during a Work Items write, or the reload that write queued, is refused by the
+        // owner. The key would otherwise be dropped with every other shortcut while a file load
+        // runs, so the window showed no reason at all. Name the wait; the refusal stays.
+        let owner_blocks_save = !app.embed_editor
+            && (crate::tickets::work_items_save_blocked(app, "file.save", &json!({}))
+                || app.file_load.busy_paths().any(|path| {
+                    crate::tickets::work_items_save_blocked(app, "file.save_as", &json!({ "path": path }))
+                }));
+        let save_key = ctx.input(|input| input.events.iter().chain(input.raw.events.iter()).any(|event| matches!(
+            event,
+            egui::Event::Key { key: egui::Key::S, pressed: true, repeat: false, modifiers, .. }
+                if modifiers.command
+        )));
+        if owner_blocks_save && save_key {
+            let reason = crate::tickets::work_items_save_block_reason(app, "file.save", &json!({}))
+                .unwrap_or("ui.work_items_owner_operation_save");
+            app.set_status(crate::i18n::format(reason, &[]), true);
+        }
         return;
     }
     if crate::viewport_status::enabled(app)
@@ -4445,28 +4457,6 @@ mod header_report_tests {
             let report = crate::scenario::handle_at("titlebar:report").expect("the report button is drawn");
             // Its click area starts where the report button ends, so a click on that button reaches the report.
             assert!(version.x > report.x, "width {width}");
-        }
-    }
-
-    #[test]
-    fn the_account_status_chip_never_covers_report_or_version() {
-        for width in [700.0, 900.0, 1200.0, 1600.0] {
-            let mut h = crate::scenario::Harness::new();
-            h.app.home.open = false;
-            h.app.custom_titlebar = true;
-            h.app.account = crate::account::State::with_port(crate::account::tests::signed_in_unknown_port());
-            h.call("ui.resize", json!({"width":width,"height":720}));
-            h.frames(3);
-            let Some(chip) = crate::scenario::rect_of("titlebar:account_status") else {
-                assert!(width < 900.0, "the chip should appear at {width}");
-                continue;
-            };
-            let report = crate::scenario::rect_of("titlebar:report").expect("the report button is drawn");
-            assert!(!chip.intersects(report), "width {width}: {chip:?} overlaps {report:?}");
-            if let Some(version) = crate::scenario::rect_of("titlebar:version") {
-                assert!(chip.left() >= version.right() + 1.0, "width {width}: {chip:?} overlaps {version:?}");
-            }
-            assert!(chip.right() <= width - crate::titlebar::WIDTH - 2.0, "width {width}: {chip:?} runs under the window buttons");
         }
     }
 

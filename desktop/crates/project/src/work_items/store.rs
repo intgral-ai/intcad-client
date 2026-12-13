@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use super::action::{self, ActionError};
 use super::actor::{Actor, actor_of_commit};
 use super::format::{self, Event, FormatError, Item, KINDS, Link};
-use super::git::{Git, GitError};
+use super::git::{self, Git, GitError, Version};
 use super::kinds;
 use super::lock;
 use super::policy::{self, Change, KIND_CHANGE, Refusal};
@@ -35,7 +35,7 @@ type LinkedGoals = (Vec<(String, String)>, Vec<(String, String)>);
 pub enum StoreError {
     /// The folder is not a project or has an ambiguous repository root.
     NotAProject(String),
-    /// Git was unavailable or refused a command.
+    /// Git could not be used, or a Git command failed.
     Git(GitError),
     /// A definition or event is malformed.
     Format(FormatError),
@@ -111,6 +111,13 @@ impl From<GitError> for StoreError {
         Self::Git(error)
     }
 }
+
+fn init_git_version() -> Result<Version, StoreError> {
+    match git::version().and_then(git::require_version) {
+        Err(GitError::Unavailable(message)) => Err(StoreError::GitMissing(message)),
+        result => result.map_err(StoreError::from),
+    }
+}
 impl From<FormatError> for StoreError {
     fn from(error: FormatError) -> Self {
         Self::Format(error)
@@ -160,6 +167,8 @@ pub struct Found {
     pub source: Source,
     pub item: Option<Item>,
     pub error: Option<String>,
+    /// The typed situation that belongs with `error`; `Changed` when there is none.
+    pub error_situation: super::Situation,
 }
 
 /// A local or fetched ref.
@@ -228,6 +237,12 @@ impl InitPlan {
     /// Whether the baseline commit goes on top of an existing HEAD instead of being rootless.
     pub fn project_files_commit(&self) -> bool {
         self.create_baseline && self.observed_head.is_some()
+    }
+
+    /// The commit the preview read HEAD at, for the folded Technical details. `None` in an
+    /// unborn repository.
+    pub fn observed_head(&self) -> Option<&str> {
+        self.observed_head.as_deref()
     }
 }
 
@@ -306,6 +321,15 @@ impl WorkItems {
         Ok(Self { git })
     }
 
+    /// Open a project and give every later read one bounded Git handle. Background readers use
+    /// this so a hung command ends with a typed error instead of holding the owner slot forever.
+    pub fn open_bounded(root: &Path, until: std::time::Instant, commands: usize) -> Result<Self, StoreError> {
+        let project = crate::project::Project::open(root)
+            .map_err(|error| StoreError::NotAProject(error.to_string()))?;
+        let git = Git::open_bounded(project.root(), until, commands)?;
+        Ok(Self { git })
+    }
+
     /// The repository this store reads.
     pub fn git(&self) -> &Git {
         &self.git
@@ -335,6 +359,7 @@ impl WorkItems {
         let root = std::fs::canonicalize(project.root()).map_err(|error| StoreError::Io(error.to_string()))?;
         let root = crate::path::plain_path(&root)
             .map_err(|error| StoreError::NotAProject(error.to_string()))?;
+        let version = init_git_version()?;
         let output = crate::path::git_command_in(&root)
             .map_err(|error| StoreError::NotAProject(error.to_string()))?
             .args(["rev-parse", "--show-toplevel"])
@@ -378,7 +403,7 @@ impl WorkItems {
         let mut pending = Vec::new();
         let mut existing_git = None;
         if !create_repository {
-            let git = Git::open(&root)?;
+            let git = Git::open_with_version(&root, version)?;
             let head = if git.has_head()? { Some(git.resolve("HEAD")?) } else { None };
             target_ref = match git.text(&["symbolic-ref", "--quiet", "HEAD"]) {
                 Ok(target) => Some(target),
@@ -414,6 +439,9 @@ impl WorkItems {
                     files.insert(path, file);
                 }
             }
+            if files.is_empty() && !init_index_matches(git, head)? {
+                return Err(GitError::OtherChanges("the index does not match the existing project history".into()).into());
+            }
             (!files.is_empty(), files)
         } else {
             let files = baseline_paths(&root, &project, &additional_paths)?.into_iter()
@@ -447,8 +475,11 @@ impl WorkItems {
             .map_err(|error| StoreError::NotAProject(error.to_string()))?;
         // Inside a repository, ask the same command path every writer uses: the answer must not
         // differ from what `Git::require_identity` will decide when the person confirms.
-        if let Ok(git) = Git::open(&root) {
-            return Ok(git.require_identity().is_ok());
+        match Git::open(&root) {
+            Ok(git) => return Ok(git.require_identity().is_ok()),
+            Err(GitError::Unavailable(message)) => return Err(StoreError::GitMissing(message)),
+            Err(error @ (GitError::TooOld { .. } | GitError::VersionUnknown(_))) => return Err(error.into()),
+            Err(_) => {}
         }
         for name in ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"] {
             let output = crate::path::git_command_in(&root)
@@ -498,6 +529,8 @@ impl WorkItems {
         if &Self::plan_init_with_paths(&plan.root, &plan.additional_paths)? != plan {
             return Err(StoreError::NotAProject("the project changed after the preview; review a new initialization plan".into()));
         }
+        // Check at the write boundary as well as at the start of read-only revalidation.
+        let version = init_git_version()?;
         if plan.create_repository {
             let output = crate::path::git_command_in(&plan.root)
                 .map_err(|error| StoreError::Io(error.to_string()))?
@@ -514,8 +547,9 @@ impl WorkItems {
                 )));
             }
         }
-        let git = Git::open(&plan.root)?;
+        let git = Git::open_with_version(&plan.root, version)?;
         let _guard = lock::Lock::acquire(&git)?;
+        action::require_checkout_idle(&git, action::CheckoutAdmission::HoldingLock)?;
         if plan.create_repository && !git.has_head()? {
             git.text(&["symbolic-ref", "HEAD", "refs/heads/main"])?;
         }
@@ -548,51 +582,64 @@ impl WorkItems {
             if plan.target_ref.as_deref() != Some(branch.as_str()) {
                 return Err(StoreError::NotAProject("the target branch changed after the preview".into()));
             }
-            if let Some(parent) = head.as_deref() {
+            let (tree, message, old, staged_baseline) = if let Some(parent) = head.as_deref() {
                 // Existing history: commit exactly the previewed project files on top of HEAD.
                 // Anything else dirty in the repository refuses with the list; no other path is
                 // ever part of this commit.
-                let status = git.blocking_status()?;
+                let tree = git.tree_with_base(parent, &selected)?;
+                let staged_baseline = init_index_matches(&git, &tree)?;
+                let status = git.blocking_status().map_err(|error| GitError::CheckoutRead(error.to_string()))?;
                 let unexpected: Vec<_> = status
-                    .iter()
+                    .into_iter()
                     .filter(|entry| {
                         !plan.baseline_files.contains_key(&entry.path)
-                            || !matches!(entry.code.as_str(), " M" | "??")
+                            || !(matches!(entry.code.as_str(), " M" | "??")
+                                || staged_baseline && matches!(entry.code.as_str(), "M " | "A "))
                     })
-                    .cloned()
                     .collect();
                 if !unexpected.is_empty() {
-                    return Err(StoreError::Action(ActionError::Dirty(unexpected)));
+                    return Err(StoreError::Action(super::action::dirty_action(&git, unexpected)));
                 }
-                let tree = git.tree_with_base(parent, &selected)?;
-                let commit = git.commit_object(&tree, &[parent.to_string()], "Commit the project files\n")?;
-                git.update_ref(&super::git::RefUpdate {
-                    name: branch,
-                    new: commit,
-                    old: parent.to_string(),
-                })?;
-                git.text_without_hooks(&["read-tree", &tree])?;
+                (tree, "Commit the project files\n", Some(parent.to_string()), staged_baseline)
             } else {
+                let tree = git.baseline_tree(&selected)?;
+                let staged_baseline = init_index_matches(&git, &tree)?;
                 let status = git.status()?;
-                if status.iter().any(|entry| entry.code != "??") || !git.text(&["ls-files", "-z"])?.is_empty() {
+                if status.iter().any(|entry| !(entry.code == "??" || staged_baseline && entry.code == "A "))
+                    || !staged_baseline && !git.text(&["ls-files", "-z"])?.is_empty()
+                {
                     return Err(StoreError::NotAProject("the index already contains staged files; commit or review them before initializing Work Items".into()));
                 }
-                let tree = git.baseline_tree(&selected)?;
-                let commit = git.commit_object(&tree, &[], "Initialize the project baseline\n")?;
-                git.update_ref(&super::git::RefUpdate {
-                    name: branch,
-                    new: commit,
-                    old: "0".repeat(40),
-                })?;
+                (tree, "Initialize the project baseline\n", None, staged_baseline)
+            };
+            let commit = git.commit_object(&tree, old.as_slice(), message)?;
+            // Install and verify the index before advertising the baseline in history.
+            if !staged_baseline {
                 git.text_without_hooks(&["read-tree", &tree])?;
+            }
+            if !init_index_matches(&git, &tree)? {
+                return Err(GitError::OtherChanges("the index does not match the reviewed project baseline".into()).into());
+            }
+            let update = super::git::RefUpdate {
+                name: branch,
+                old: old.clone().unwrap_or_else(|| "0".repeat(commit.len())),
+                new: commit,
+            };
+            if let Err((error, unchanged)) = action::update_ref_checked(&git, &update) {
+                if unchanged && !staged_baseline {
+                    rollback_setup_index(&git, old.as_deref(), &selected).map_err(|restore| {
+                        ActionError::Verification(format!("setup failed ({error}) and its index entries could not be restored ({restore})"))
+                    })?;
+                }
+                return Err(error.into());
             }
         } else if identity.is_none() {
             // A bare no-op confirmation keeps the old refusal for a dirty existing repository;
             // the identity-only form must be usable precisely when a write is refused for a
             // missing name and email, so writing the identity does not demand a clean tree.
-            let dirty: Vec<_> = git.blocking_status()?;
+            let dirty = git.blocking_status().map_err(|error| GitError::CheckoutRead(error.to_string()))?;
             if !dirty.is_empty() {
-                return Err(StoreError::Action(ActionError::Dirty(dirty)));
+                return Err(StoreError::Action(super::action::dirty_action(&git, dirty)));
             }
         }
         Ok(Self { git })
@@ -1004,6 +1051,7 @@ impl WorkItems {
                 source,
                 item: None,
                 error: Some(format!("no definition at `{path}`")),
+                error_situation: super::Situation::ProjectUnusable,
             },
             Ok(Some(bytes)) => match format::parse_item(&bytes) {
                 Ok(item) if item.id == id => Found {
@@ -1012,6 +1060,7 @@ impl WorkItems {
                     source,
                     item: Some(item),
                     error: None,
+                    error_situation: super::Situation::Changed,
                 },
                 Ok(item) => Found {
                     ref_name: ref_name.into(),
@@ -1022,6 +1071,7 @@ impl WorkItems {
                         "the definition's id `{}` does not match the ref's `{id}`",
                         item.id
                     )),
+                    error_situation: super::Situation::ProjectUnusable,
                 },
                 Err(error) => Found {
                     ref_name: ref_name.into(),
@@ -1029,6 +1079,7 @@ impl WorkItems {
                     source,
                     item: None,
                     error: Some(error.to_string()),
+                    error_situation: super::Situation::ProjectUnusable,
                 },
             },
             Err(error) => Found {
@@ -1037,6 +1088,7 @@ impl WorkItems {
                 source,
                 item: None,
                 error: Some(error.to_string()),
+                error_situation: super::Situation::of_git_read(&error),
             },
         }
     }
@@ -1245,6 +1297,9 @@ impl WorkItems {
     ) -> Result<Edited, StoreError> {
         item.validate()?;
         let ref_name = task_ref(&item.id);
+        // The test pause sits where a caller's seen tip is already stale: before the lock.
+        #[cfg(any(test, feature = "test-support"))]
+        test_before_edit_commit();
         let Some(tip) = self.git.ref_target(&ref_name)? else {
             return Err(StoreError::Missing(item.id.clone()));
         };
@@ -2235,6 +2290,38 @@ pub(super) fn mentions(bytes: &[u8], id: &str) -> bool {
     !id.is_empty() && bytes.windows(id.len()).any(|window| window == id.as_bytes())
 }
 
+fn init_index_matches(git: &Git, tree: &str) -> Result<bool, GitError> {
+    let output = git.output(&["diff-index", "--cached", "--quiet", "--ignore-submodules=none", tree, "--"])?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(GitError::CheckoutRead(String::from_utf8_lossy(&output.stderr).trim().to_string())),
+    }
+}
+
+fn rollback_setup_index(
+    git: &Git, old: Option<&str>, selected: &[(String, String, String)],
+) -> Result<(), ActionError> {
+    for (path, mode, object) in selected {
+        if !action::staged_entry(git, path)?.is_some_and(|(found_mode, found_object, stage)| {
+            stage == 0 && found_mode == *mode && found_object == *object
+        }) {
+            // An outside tool may have staged something else since setup installed its tree.
+            continue;
+        }
+        let before = match old {
+            Some(base) => git.tree_entry(base, path)?,
+            None => None,
+        };
+        if let Some((mode, object)) = before {
+            git.text_without_hooks(&["update-index", "--add", "--cacheinfo", &mode, &object, path])?;
+        } else {
+            git.text_without_hooks(&["update-index", "--force-remove", "--", path])?;
+        }
+    }
+    Ok(())
+}
+
 fn baseline_paths(root: &Path, project: &crate::project::Project, extra: &[String]) -> Result<BTreeSet<String>, StoreError> {
     let mut paths = BTreeSet::from([".intcad/project.toml".into(), ".intcad/ci.toml".into()]);
     paths.extend(project.manifest().designs.iter().cloned());
@@ -2255,9 +2342,7 @@ fn baseline_paths(root: &Path, project: &crate::project::Project, extra: &[Strin
 fn init_file(root: &Path, path: &str) -> Result<(BaselineFile, Vec<u8>), StoreError> {
     action::safe_path(path)?;
     let normalized = path.to_ascii_lowercase();
-    if path.contains(':')
-        || normalized.split('/').any(|component| component.is_empty() || component == "." || component == ".." || component == ".git")
-        || [".intcad/cache", "cache"].iter().any(|cache| normalized == *cache || normalized.strip_prefix(cache).is_some_and(|tail| tail.starts_with('/')))
+    if [".intcad/cache", "cache"].iter().any(|cache| normalized == *cache || normalized.strip_prefix(cache).is_some_and(|tail| tail.starts_with('/')))
     {
         return Err(StoreError::NotAProject(format!("`{path}` cannot be selected for the project baseline")));
     }
@@ -2776,5 +2861,26 @@ mod tests {
         );
         assert_eq!(git.ref_target(&goal.branch).unwrap().unwrap(), goal_tip);
         std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+// Host tests: run one closure after a caller supplied a seen tip and before an edit takes the
+// writer lock, so a competing commit can be placed deterministically in the gap.
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static TEST_BEFORE_EDIT_COMMIT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn set_test_before_edit_commit(hook: Box<dyn FnOnce()>) {
+    TEST_BEFORE_EDIT_COMMIT.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn test_before_edit_commit() {
+    if let Some(hook) = TEST_BEFORE_EDIT_COMMIT.with(|slot| slot.borrow_mut().take()) {
+        hook();
     }
 }

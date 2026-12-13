@@ -254,8 +254,10 @@
     "src/host.ts",
     "src/main.tsx",
     "src/tickets/Board.tsx",
+    "src/tickets/ErrorNotice.tsx",
     "src/tickets/GitIdentity.tsx",
     "src/tickets/GoalView.tsx",
+    "src/tickets/ReadOnlyNotice.tsx",
     "src/tickets/TicketView.tsx",
     "src/tickets/View.tsx",
     "src/tickets/WorkItemDefinitionForm.tsx",
@@ -265,6 +267,7 @@
     "src/tickets/WorkItemsDeliveryChangeView.tsx",
     "src/tickets/WorkItemsGoalView.tsx",
     "src/tickets/WorkItemsHistoryView.tsx",
+    "src/tickets/WorkItemsNotice.tsx",
     "src/tickets/WorkItemsSnapshotView.tsx",
     "src/tickets/WorkItemsView.tsx",
     "src/tickets/icons.tsx",
@@ -1542,16 +1545,16 @@
       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
     },
     "assistant.js": {
-      "bytes": 1959891,
-      "sha256": "215d4d78d8a8afc97dbfa9a1e85cc53a112fb6dea5692d7185df3120d556ab1f"
+      "bytes": 1977380,
+      "sha256": "d7aa2857b3262503c867c1a66e10d51c97d9494aa08e721a29bd178cb317393d"
     },
     "index.html": {
       "bytes": 822,
       "sha256": "5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98"
     },
     "style.css": {
-      "bytes": 367750,
-      "sha256": "30f86936a823c631e8a4c00c36dc05f6065da1ba42e661c440fa55df31621244"
+      "bytes": 367843,
+      "sha256": "3ad48a586268d6ebf00b1bc376b338237763c817164fb94fdc34486ef71c98d5"
     }
   }
 }

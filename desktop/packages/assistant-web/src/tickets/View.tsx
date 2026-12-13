@@ -3,7 +3,7 @@
 // (`selected`, `goal`) and whether it is large (`expanded`), and checks every step against the
 // ticket's state and the revision the person saw.
 import { FileText, Paperclip, Plus } from 'lucide-react';
-import { useLayoutEffect, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import type { TicketsState } from '../host';
 import { ask, hear, pictureUrl } from '../host';
 import { Board } from './Board';
@@ -12,14 +12,17 @@ import { StateMark } from './icons';
 import { full, lines, MAX_TEXT, MAX_TITLE, refusalText } from './shared';
 import type { Full } from './shared';
 import { TicketView } from './TicketView';
+import { retireSessionToasts } from './steps';
+import { AccountEntry, LegacyErrorNotice, WorkItemsOwned, WorkItemsCanWrite } from './ErrorNotice';
 import { WorkItemsUnavailable, WorkItemsView } from './WorkItemsView';
+import { WorkItemsNotices } from './WorkItemsNotice';
+import { ReadOnlyNotice } from './ReadOnlyNotice';
 import { Button } from '@/ds/components/Button';
 import { Dialog, DialogAction, DialogBody, DialogCancel, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/ds/components/Dialog';
 import { Field, FieldLabel } from '@/ds/components/Field';
 import { Input } from '@/ds/components/Input';
-import { Notice } from '@/ds/components/Notice';
 import { Textarea } from '@/ds/components/Textarea';
-import { Toaster } from '@/ds/components/Toaster';
+import { Toaster, toast } from '@/ds/components/Toaster';
 
 /** A new ticket, a person's own: title, description, requirement lines, the parts (the model's selection to start with) and files. */
 function NewTicket({ state, parent, tickets, onClose }: { state: TicketsState; parent: string | null; tickets: Full[]; onClose: () => void }) {
@@ -55,9 +58,7 @@ function NewTicket({ state, parent, tickets, onClose }: { state: TicketsState; p
         </DialogHeader>
         <DialogBody className="flex flex-col gap-3">
           {refused && state.error && (
-            <Notice variant="destructive">
-              <Notice.Message>{refusalText(state)}</Notice.Message>
-            </Notice>
+            <LegacyErrorNotice text={refusalText(state)} words={words} context={state.workItemsContext ?? undefined} />
           )}
           <Field className="gap-1">
             <FieldLabel>{words.fieldTitle}</FieldLabel>
@@ -113,29 +114,71 @@ function NewTicket({ state, parent, tickets, onClose }: { state: TicketsState; p
 export function Tickets({ state }: { state: TicketsState }) {
   // Record the host's answer sequence before child effects can send requests.
   useLayoutEffect(() => hear(state), [state]);
-  if (state.workItems) return <WorkItemsView key={state.workItems.context} view={state.workItems} words={state.strings} canComment={state.workItemsCanComment === true}
-    setupError={state.workItemsSetupError}
-    historyBusy={state.workItemsHistoryBusy === true} answers={state.answered}
-    goalPage={state.workItemsGoalPage} goalBusy={state.workItemsGoalBusy === true}
-    goalReply={state.workItemsGoal} goalUncertain={state.workItemsGoalUncertain}
-    contributionPage={state.workItemsContributionPage}
-    contributionPlan={state.workItemsContributionPlan} contribution={state.workItemsContribution}
-    contributionOpenError={state.workItemsContributionOpenError}
-    deliveryReply={state.workItemsDeliveryChange} deliveryHold={state.workItemsDeliveryHold}
-    snapshotReply={state.workItemsSnapshot} snapshotRefusals={state.workItemsSnapshotRefusals}
-    snapshotRefusalOverflow={state.workItemsSnapshotRefusalOverflow === true} snapshotBusy={state.workItemsSnapshotBusy === true}
-    record={state.workItemsRecord} unrecorded={state.workItemsUnrecorded}
-    thirdEditor={state.workItemsThirdEditor} thirdBusy={state.workItemsThirdBusy} thirdRetained={state.workItemsThirdRetained} />;
+  // An offer made in a previous session must not survive into the next one: its action is bound
+  // to the session that made it. Plain notifications (a dropped edit) carry no action and stay.
+  const activation = useRef(state.ticketActivation);
+  useLayoutEffect(() => {
+    if (activation.current === state.ticketActivation) return;
+    activation.current = state.ticketActivation;
+    retireSessionToasts();
+  }, [state.ticketActivation]);
+  return <div className="flex h-dvh flex-col">
+    {state.workItemsOwnerReason && <p role="status" className="shrink-0 border-b border-border bg-card px-4 py-2 text-sm">
+      {state.workItemsOwnerReason}
+    </p>}
+    <div className="min-h-0 flex-1 [&>*]:h-full"><TicketsContent state={state} /></div>
+    {/* One notification boundary for every Tickets surface: list, detail, history, comparison and
+        the no-project state. A dropped queued edit can be explained wherever the person lands. */}
+    <Toaster theme={state.dark ? 'dark' : 'light'} position="bottom-center" />
+  </div>;
+}
+
+function TicketsContent({ state }: { state: TicketsState }) {
+  if (state.workItems) return <AccountEntry.Provider value={state.workItemsAccountEntry !== false}>
+    <WorkItemsCanWrite.Provider value={state.workItemsCanComment === true}>
+    <WorkItemsOwned.Provider value={state.workItemsOwned === true}>
+    <WorkItemsView key={state.workItems.context} view={state.workItems} words={state.strings} canComment={state.workItemsCanComment === true}
+      activation={state.ticketActivation}
+      readOnly={state.ticketPanelReadOnly === true} readOnlyNotice={<ReadOnlyNotice state={state} />}
+      writeRefusals={state.ticketWriteRefusals}
+      setupError={state.workItemsSetupError}
+      historyBusy={state.workItemsHistoryBusy === true} answers={state.answered}
+      goalPage={state.workItemsGoalPage} goalBusy={state.workItemsGoalBusy === true}
+      goalReply={state.workItemsGoal} goalUncertain={state.workItemsGoalUncertain}
+      contributionPage={state.workItemsContributionPage}
+      contributionPlan={state.workItemsContributionPlan} contribution={state.workItemsContribution}
+      contributionOpenError={state.workItemsContributionOpenError}
+      deliveryReply={state.workItemsDeliveryChange} deliveryHold={state.workItemsDeliveryHold}
+      snapshotReply={state.workItemsSnapshot} snapshotRefusals={state.workItemsSnapshotRefusals}
+      snapshotRefusalOverflow={state.workItemsSnapshotRefusalOverflow === true} snapshotBusy={state.workItemsSnapshotBusy === true}
+      record={state.workItemsRecord} unrecorded={state.workItemsUnrecorded}
+      notice={state.workItemsNotice} additionalNotices={state.workItemsAdditionalNotices}
+      recordedNotice={state.workItemsRecordedNotice} language={state.language}
+      thirdEditor={state.workItemsThirdEditor} thirdBusy={state.workItemsThirdBusy} thirdRetained={state.workItemsThirdRetained} />
+    </WorkItemsOwned.Provider>
+    </WorkItemsCanWrite.Provider>
+  </AccountEntry.Provider>;
   // The legacy board remains for records it alone can show; otherwise the Work
   // Items surface keeps its own words even before a project or snapshot exists.
   const legacy = state.tickets.length > 0 || (state.goals?.length ?? 0) > 0;
-  if (!legacy) return <WorkItemsUnavailable state={state} />;
-  return <LegacyTickets key={state.workItemsContext} state={state} />;
+  return <AccountEntry.Provider value={state.workItemsAccountEntry !== false}>
+    <WorkItemsOwned.Provider value={state.workItemsOwned === true}>
+    <WorkItemsCanWrite.Provider value={!state.ticketPanelReadOnly}>
+      {legacy ? <>
+        <LegacyTickets key={state.workItemsContext} state={state} />
+      </> : <WorkItemsUnavailable state={state} />}
+    </WorkItemsCanWrite.Provider>
+    </WorkItemsOwned.Provider>
+  </AccountEntry.Provider>;
 }
 
 function LegacyTickets({ state }: { state: TicketsState }) {
   // `undefined`: no form; `null`: a new top ticket; an id: a new sub-ticket of that ticket.
   const [creating, setCreating] = useState<string | null | undefined>(undefined);
+  useLayoutEffect(() => {
+    // A toast from the previous account can contain a Restore action.
+    if (state.ticketPanelReadOnly) toast.dismiss();
+  }, [state.ticketPanelReadOnly]);
   const tickets = state.tickets.map(full);
   const ticket = state.selected ? tickets.find(candidate => candidate.id === state.selected) : undefined;
   const goal = !ticket && state.goal ? state.goals?.find(candidate => candidate.id === state.goal) : undefined;
@@ -143,10 +186,16 @@ function LegacyTickets({ state }: { state: TicketsState }) {
   return (
     // Large, the page lies over the app's own window, which the dimmed surround lets through.
     <div className={`flex h-dvh flex-col overflow-hidden text-foreground ${large ? '' : 'bg-background'}`}>
+      {!large && <ReadOnlyNotice state={state} />}
+      {state.workItemsNotice && <div className="shrink-0 px-4 pt-3">
+        <WorkItemsNotices notice={state.workItemsNotice} additional={state.workItemsAdditionalNotices}
+          recorded={state.workItemsRecordedNotice} words={state.strings}
+          context={state.workItemsContext ?? ''} language={state.language} />
+      </div>}
       {state.workItemsSetup && (
         <div role="status" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-2">
           <p className="min-w-0 flex-1 text-xs text-muted-foreground">{state.strings.workItemsSetupHint}</p>
-          <Button size="sm" onClick={() => ask({ type: 'ticket_work_items_setup' })}>
+          <Button size="sm" disabled={state.workItemsOwned || state.ticketPanelReadOnly} onClick={() => ask({ type: 'ticket_work_items_setup' })}>
             {state.strings.workItemsSetupAction}
           </Button>
         </div>
@@ -163,8 +212,7 @@ function LegacyTickets({ state }: { state: TicketsState }) {
           <Board state={state} tickets={tickets} onNew={() => setCreating(null)} />
         )}
       </div>
-      {creating !== undefined && <NewTicket state={state} parent={creating} tickets={tickets} onClose={() => setCreating(undefined)} />}
-      <Toaster theme={state.dark ? 'dark' : 'light'} position="bottom-center" />
+      {!state.ticketPanelReadOnly && creating !== undefined && <NewTicket state={state} parent={creating} tickets={tickets} onClose={() => setCreating(undefined)} />}
     </div>
   );
 }

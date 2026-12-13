@@ -4,10 +4,10 @@
 //! The account menu, the start page's account summary, the title-bar chip and the right rail ask
 //! the catalogs for `account.*` and `rail.*` ids, and the Tickets view's page and its host for
 //! `ui.tickets_*` ids. When no catalog defined them, the window showed the ids themselves, so
-//! during a device sign-in it read `account.sign_in_code` instead of the code and the address to
-//! enter it at, and the Tickets view read `ui.tickets_title`. The Assistant (its page, panel,
-//! agents, connections, runtime, AI errors, next-step suggestions and preferences) asks for
-//! `ui.agent_chat_*`, `ui.mastra_*`, `ui.host_*`, `ui.next_step_*` and `ai.prefs.*` ids, and showed
+//! during a device sign-in it read `account.sign_in_compare` instead of the instruction. The
+//! Assistant (its page, panel, agents, connections, runtime, AI errors, next-step suggestions and
+//! preferences) asks for `ui.agent_chat_*`, `ui.mastra_*`, `ui.host_*`, `ui.next_step_*` and
+//! `ai.prefs.*` ids, and showed
 //! `ui.agent_chat_skill_plain` and its like the same way (#123). So did the Files panel and file
 //! tree (`ui.files_*`), the DFM review (`ui.dfm_*`), the New Project dialog, project settings, the
 //! surface dialogs, update verification and a few preferences.
@@ -121,6 +121,101 @@ const PAGE_PLACEHOLDERS: &[(&str, &[&str])] = &[
 const REQUIRED: &[&str] = &["en", "ar", "he", "ja", "vi", "zh"];
 
 type Catalog = BTreeMap<String, String>;
+
+/// Static labels and evidence fields of the normal views, deferred to the new panel. They are
+/// not failure, refusal, waiting or next-step messages.
+const DEFERRED_KEYS: &[&str] = &[
+    "ui.work_items_copy_editing_branch", "ui.work_items_copy_detached", "ui.work_items_copy_editing_contribution",
+    "ui.work_items_copy_editing_result", "ui.work_items_copy_editing_unnamed", "ui.work_items_copy_region",
+    "ui.work_items_goal_reference", "ui.work_items_goal_tip", "ui.work_items_goal_commit",
+    "ui.work_items_goal_present", "ui.work_items_goal_absent", "ui.work_items_goal_current_tip",
+    "ui.work_items_goal_scope", "ui.work_items_history_scope", "ui.work_items_history_branch",
+    "ui.work_items_history_choose", "ui.work_items_history_reload", "ui.work_items_history_inspect",
+    "ui.work_items_history_commit", "ui.work_items_history_target", "ui.work_items_history_source",
+    "ui.work_items_history_present", "ui.work_items_history_absent", "ui.work_items_history_path",
+    "ui.work_items_history_actor", "ui.work_items_history_candidate", "ui.work_items_history_decision",
+    "ui.work_items_change_delivery_version", "ui.work_items_change_tip", "ui.work_items_change_commit",
+    "ui.work_items_change_before", "ui.work_items_change_after", "ui.work_items_change_parent",
+    "ui.work_items_change_parents", "ui.work_items_change_paths", "ui.work_items_change_actual_source",
+    "ui.work_items_change_checkout", "ui.work_items_change_checkout_tip", "ui.work_items_record_base",
+    "ui.work_items_record_current", "ui.work_items_locations", "ui.work_items_delivery_target",
+    "ui.work_items_snapshot_scope", "ui.work_items_snapshot_commit", "ui.work_items_result_scope",
+    "ui.work_items_result_commit", "ui.work_items_result_definition", "ui.work_items_result_activity",
+    "ui.work_items_result_no_activity", "ui.work_items_result_model", "ui.work_items_result_path",
+    "ui.work_items_delivery_models", "ui.work_items_delivery_no_changes", "ui.work_items_delivery_validated",
+    // “对象” means the measured selection here.
+    "ui.work_items_goal_selection",
+];
+
+// These diagnose installation and compatibility for the program the person must install.
+const INSTALLATION_KEYS: &[&str] = &[
+    "ui.work_items_baseline_git_absent", "ui.work_items_baseline_git_install_system",
+    "ui.work_items_baseline_git_install_windows", "ui.work_items_baseline_git_upgrade_cause",
+    "ui.work_items_baseline_git_version_unknown", "ui.work_items_baseline_git_versions",
+    "ui.work_items_baseline_install_link",
+    "GitMissing.summary", "GitMissing.next", "GitTooOld.summary", "GitTooOld.next",
+    "GitVersionUnknown.summary", "GitVersionUnknown.next",
+];
+
+/// Words that name Git or its data outside the folded Technical details.
+fn git_word(text: &str) -> Option<&'static str> {
+    let lower = text.to_ascii_lowercase();
+    for word in ["git", "tree", "pinned", "branch", "commit", "checkout", "worktree", "detached", "repository", "hash", "parent", "merge", "rebase", "index", "stage", "blob", "push"] {
+        if lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|part| part == word) {
+            return Some(word);
+        }
+    }
+    for word in ["分支", "引用", "顶端", "检出", "工作树", "分离头", "仓库", "哈希", "父提交", "合并", "变基", "暂存", "对象", "目标树", "固定版本", "推送"] {
+        if text.contains(word) {
+            return Some(word);
+        }
+    }
+    if lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|part| part == "ref" || part == "tip" || part == "pin" || part == "head") {
+        return Some("ref/tip/pin/head");
+    }
+    None
+}
+
+#[test]
+fn failure_words_stay_plain_and_deferred_keys_are_explicit() {
+    let mut violations = Vec::new();
+    let mut checked_keys = BTreeSet::new();
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/locales/pending");
+    for entry in std::fs::read_dir(directory).unwrap() {
+        let path = entry.unwrap().path();
+        if !path.file_name().unwrap().to_string_lossy().starts_with("work-items-") { continue; }
+        let overlay: std::collections::BTreeMap<String, Catalog> =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        for (language, catalog) in overlay {
+            for (key, value) in catalog {
+                if !DEFERRED_KEYS.contains(&key.as_str()) && !INSTALLATION_KEYS.contains(&key.as_str())
+                    && let Some(word) = git_word(&value) {
+                    violations.push(format!("{language}: {key} contains {word:?}: {value}"));
+                }
+                checked_keys.insert(key);
+            }
+        }
+    }
+    for (key, (en, zh)) in intcad_project::work_items::Situation::ALL.into_iter().flat_map(|state| [
+        (format!("{state:?}.summary"), state.summary()), (format!("{state:?}.next"), state.next()),
+    ]).chain(intcad_project::work_items::RefusalReason::ALL.into_iter().flat_map(|state| [
+        (format!("{state:?}.summary"), state.summary()), (format!("{state:?}.next"), state.next()),
+    ])) {
+        for (language, value) in [("en", en), ("zh", zh)] {
+            if !INSTALLATION_KEYS.contains(&key.as_str()) && let Some(word) = git_word(value) {
+                violations.push(format!("{language}: {key} contains {word:?}: {value}"));
+            }
+        }
+    }
+    for key in DEFERRED_KEYS {
+        assert!(checked_keys.contains(*key), "deferred key no longer exists: {key}");
+        assert!(!INSTALLATION_KEYS.contains(key), "{key} has two vocabulary exceptions");
+        eprintln!("deferred to the new panel: {key}");
+    }
+    eprintln!("Application installation vocabulary allowed: {}", INSTALLATION_KEYS.join(", "));
+    violations.sort();
+    assert!(violations.is_empty(), "{}", violations.join("\n"));
+}
 
 /// The catalogs as the build merged them: each `assets/locales/<id>.json` plus every
 /// `assets/locales/pending/*.json` overlay. These are the bytes the application embeds.
@@ -288,8 +383,10 @@ fn the_scan_finds_the_ids_the_surfaces_request() {
     for id in [
         "account.title",
         "account.sign_in",
-        "account.sign_in_code",
-        "account.sign_in_address",
+        "account.sign_in_compare",
+        "account.sign_in_enter",
+        "account.use_another_device",
+        "account.page_address",
         "account.delete_request",
         "rail.files",
         "ui.tickets_title",
@@ -315,8 +412,8 @@ fn the_scan_finds_the_ids_the_surfaces_request() {
         Some(vec!["error"]),
         "the scan must read `Phrase::with` calls too"
     );
-    assert_eq!(formatted.get("account.sign_in_code").map(|n| n.iter().map(String::as_str).collect::<Vec<_>>()), Some(vec!["code"]));
-    assert_eq!(formatted.get("account.sign_in_address").map(|n| n.iter().map(String::as_str).collect::<Vec<_>>()), Some(vec!["url"]));
+    assert_eq!(formatted.get("account.panel_held").map(|n| n.iter().map(String::as_str).collect::<Vec<_>>()), Some(vec!["held"]));
+    assert_eq!(formatted.get("account.panel_balance").map(|n| n.iter().map(String::as_str).collect::<Vec<_>>()), Some(vec!["credits"]));
     assert_eq!(
         formatted.get("ui.tickets_start_message").map(|n| n.iter().map(String::as_str).collect::<Vec<_>>()),
         Some(vec!["id", "title"]),
@@ -377,43 +474,48 @@ fn every_formatted_message_keeps_the_values_it_is_given() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// The acceptance case of #115: while a device sign-in waits, the code and the address to enter
-/// it at are readable in every required catalog.
+/// The acceptance case of #115: while a device sign-in waits, the instruction, the fallback and
+/// its labels are readable in every required catalog. The code and the page address are provider
+/// values shown as they are, not messages (#140).
 #[test]
-fn a_waiting_device_sign_in_shows_its_code_and_address() {
+fn a_waiting_device_sign_in_has_translated_instructions() {
     for locale in REQUIRED {
         let shown = Locale::for_language(locale);
-        let code = shown.format("account.sign_in_code", &[("code", "WDJB-MJHT")]);
-        assert!(code.contains("WDJB-MJHT") && !code.contains("account."), "{locale}: {code}");
-        let address = shown.format("account.sign_in_address", &[("url", "https://auth.example.test/activate")]);
-        assert!(address.contains("https://auth.example.test/activate") && !address.contains("account."), "{locale}: {address}");
-        for id in
-            ["account.sign_in_waiting", "account.sign_in_browser", "account.copy_device_code", "account.sign_in_cancel", "account.sign_in_manually"]
-        {
+        for id in [
+            "account.sign_in_compare",
+            "account.sign_in_enter",
+            "account.use_another_device",
+            "account.page_address",
+            "account.sign_in_browser",
+            "account.open_page_again",
+            "account.switch_same_account_hint",
+            "account.copy_device_code",
+            "account.device_code_copied",
+            "account.sign_in_cancel",
+        ] {
             assert_ne!(shown.text(id), id, "{locale}: {id}");
         }
     }
 }
 
-/// The widest line, in characters, that the account menu shows without wrapping. A proxy for
-/// font metrics, calibrated on the menu's minimum width (about 190 px, where about 31 Hebrew or
-/// Arabic characters fit); the Chat and Review prompts that show the same messages are wider.
-/// Check a narrower surface in a real window before it shows these messages.
-const MENU_LINE: usize = 30;
+/// The widest line, in characters, that the account panel shows without wrapping. A proxy for
+/// font metrics, calibrated on the panel's 288 px inner width, where about 30 Hebrew or Arabic
+/// characters fit at the instruction's label size. Check a narrower surface in a real window
+/// before it shows these messages.
+const PANEL_LINE: usize = 30;
 
 /// egui wraps a right-to-left line in stored order, so a wrapped Hebrew or Arabic sentence shows
-/// its end above its start (see `crate::bidi`). The instructions beside the device code are split
-/// with `\n` into lines the account menu does not wrap, and the address stands on its own line.
+/// its end above its start (see `crate::bidi`). The instructions are split with `\n` into lines
+/// the account panel does not wrap.
 #[test]
-fn right_to_left_sign_in_instructions_stay_in_order_in_the_menu() {
+fn right_to_left_sign_in_instructions_stay_in_order_in_the_panel() {
     for locale in ["ar", "he"] {
         let catalog = merged(locale);
-        for id in ["account.sign_in_waiting", "account.sign_in_address"] {
+        for id in ["account.sign_in_compare", "account.sign_in_enter", "account.use_another_device", "account.page_address", "account.switch_same_account_hint"] {
             for line in catalog[id].lines() {
-                assert!(line.chars().count() <= MENU_LINE, "{locale}: {id} has a line the menu would wrap out of order: {line:?}");
+                assert!(line.chars().count() <= PANEL_LINE, "{locale}: {id} has a line the panel would wrap out of order: {line:?}");
             }
         }
-        assert!(catalog["account.sign_in_address"].lines().any(|line| line == "{url}"), "{locale}: the address must stand on its own line");
     }
 }
 

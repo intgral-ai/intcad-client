@@ -1,0 +1,32 @@
+{
+  "en": {
+    "ui.tickets_sign_in_to_change": "Sign in to make changes",
+    "ui.work_items_recovery_sign_in_wait": "An earlier change to this project did not finish. Sign in to let IntCAD finish checking it.",
+    "ui.tickets_project_changed": "This form no longer belongs to the active Tickets session. Close it and open it again from Tickets."
+  },
+  "ar": {
+    "ui.tickets_sign_in_to_change": "سجّل الدخول لإجراء تغييرات",
+    "ui.work_items_recovery_sign_in_wait": "لم يكتمل تغيير سابق في هذا المشروع. سجّل الدخول ليتمكن IntCAD من إكمال التحقق منه.",
+    "ui.tickets_project_changed": "هذا النموذج لم يعد تابعًا لجلسة التذاكر النشطة. أغلقه وافتحه مجددًا من لوحة التذاكر."
+  },
+  "he": {
+    "ui.tickets_sign_in_to_change": "יש להיכנס לחשבון כדי לבצע שינויים",
+    "ui.work_items_recovery_sign_in_wait": "שינוי קודם בפרויקט זה לא הושלם. יש להיכנס לחשבון כדי ש־IntCAD יוכל לסיים לבדוק אותו.",
+    "ui.tickets_project_changed": "הטופס הזה כבר אינו שייך להפעלת הכרטיסים הנוכחית. יש לסגור אותו ולפתוח אותו שוב מלוח הכרטיסים."
+  },
+  "ja": {
+    "ui.tickets_sign_in_to_change": "変更するにはサインインしてください",
+    "ui.work_items_recovery_sign_in_wait": "このプロジェクトの以前の変更が完了していません。IntCAD が確認を終えられるようにサインインしてください。",
+    "ui.tickets_project_changed": "このフォームは現在のチケットセッションには属していません。閉じてからチケットパネルで開き直してください。"
+  },
+  "vi": {
+    "ui.tickets_sign_in_to_change": "Đăng nhập để thực hiện thay đổi",
+    "ui.work_items_recovery_sign_in_wait": "Một thay đổi trước đó của dự án này chưa hoàn tất. Hãy đăng nhập để IntCAD có thể kiểm tra xong.",
+    "ui.tickets_project_changed": "Biểu mẫu này không còn thuộc phiên phiếu đang hoạt động. Hãy đóng rồi mở lại từ bảng phiếu."
+  },
+  "zh": {
+    "ui.tickets_sign_in_to_change": "登录后才能修改",
+    "ui.work_items_recovery_sign_in_wait": "此项目先前的一项更改尚未完成。请登录，让 IntCAD 完成检查。",
+    "ui.tickets_project_changed": "此表单不再属于当前的工单会话。请关闭表单，再从工单面板重新打开。"
+  }
+}

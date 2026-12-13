@@ -17,7 +17,7 @@ use super::{
 // We read each acknowledgement while stdin is still open. Git 2.34.0's
 // release notes record the update-ref --stdin flush/deadlock fix. One-shot
 // writers and readers don't need this feature-specific floor.
-const MIN_TRANSACTION_GIT: Version = Version(2, 34, 0);
+pub const MIN_TRANSACTION_GIT: Version = Version(2, 34, 0);
 
 /// The largest whole-design volume a person may type, in mm³ (a cubic metre is
 /// 1e9 mm³). The Engine measures millimetres; a larger bound is a typo, not a check.
@@ -110,24 +110,24 @@ pub enum RequirementResult {
     },
     Stale,
     Refused {
-        error: String,
+        error: super::PageError,
         /// The typed identity refusal flag the page reads; never present on other refusals.
         identity: bool,
     },
     Uncertain {
         #[serde(flatten)]
         publication: RequirementEvidence,
-        error: String,
+        error: super::PageError,
     },
 }
 
 impl RequirementResult {
-    pub(super) fn refused(error: impl Into<String>) -> Self {
-        Self::Refused { error: error.into(), identity: false }
+    pub(super) fn refused(reason: super::RefusalReason, message: impl Into<String>) -> Self {
+        Self::Refused { error: super::PageError::refused(reason, message), identity: false }
     }
 
     pub(super) fn refused_error(error: &WorkItemsError) -> Self {
-        Self::Refused { error: error.to_string(), identity: error.is_identity() }
+        Self::Refused { error: super::PageError::of_work_items(error), identity: error.is_identity() }
     }
 
     pub(super) fn reconcile(&mut self, git: &Git) {
@@ -166,6 +166,10 @@ impl RequirementEvidence {
                 .is_ok_and(|entry| entry.is_some_and(|(mode, blob)| mode == "100644" && blob == self.requirement_blob))
     }
 
+    fn is_ref_published(&self, git: &Git) -> bool {
+        git.ref_published(&self.reference, &self.commit).unwrap_or(false)
+    }
+
     fn recorded(&self) -> RequirementResult {
         RequirementResult::Recorded {
             item: self.item.clone(),
@@ -197,24 +201,24 @@ pub enum DefinitionResult {
     Recorded { item: String, reference: String, commit: String },
     Stale,
     Refused {
-        error: String,
+        error: super::PageError,
         /// The typed identity refusal flag the page reads; never present on other refusals.
         identity: bool,
     },
     Uncertain {
         #[serde(flatten)]
         publication: PublicationEvidence,
-        error: String,
+        error: super::PageError,
     },
 }
 
 impl DefinitionResult {
-    pub(super) fn refused(error: impl Into<String>) -> Self {
-        Self::Refused { error: error.into(), identity: false }
+    pub(super) fn refused(reason: super::RefusalReason, message: impl Into<String>) -> Self {
+        Self::Refused { error: super::PageError::refused(reason, message), identity: false }
     }
 
     pub(super) fn refused_error(error: &WorkItemsError) -> Self {
-        Self::Refused { error: error.to_string(), identity: error.is_identity() }
+        Self::Refused { error: super::PageError::of_work_items(error), identity: error.is_identity() }
     }
 
     pub(super) fn reconcile(&mut self, git: &Git) {
@@ -251,6 +255,10 @@ impl PublicationEvidence {
                 .is_ok_and(|entry| entry.is_some_and(|(mode, blob)| mode == "100644" && blob == self.blob))
     }
 
+    fn is_ref_published(&self, git: &Git) -> bool {
+        git.ref_published(&self.reference, &self.commit).unwrap_or(false)
+    }
+
     fn recorded(&self) -> DefinitionResult {
         DefinitionResult::Recorded { item: self.item.clone(), reference: self.reference.clone(), commit: self.commit.clone() }
     }
@@ -260,10 +268,19 @@ pub(super) fn finish_publication(
     git: &Git, publication: PublicationEvidence, result: Result<(), DefinitionRefError>,
 ) -> DefinitionResult {
     let error = match result {
-        Err(DefinitionRefError::BeforeCommit(error)) => return DefinitionResult::refused(error.to_string()),
-        Err(DefinitionRefError::PossiblyCommitted(error)) => format!("{error}; refresh to verify the local branch before retrying"),
-        Ok(()) if publication.is_exact_tip(git) => return publication.recorded(),
-        Ok(()) => "Git acknowledged publication, but the exact local definition could not be verified; refresh before retrying".into(),
+        Err(DefinitionRefError::BeforeCommit(error)) => {
+            return DefinitionResult::Refused { error: super::PageError::of_git(&error), identity: error.is_identity() }
+        }
+        Err(DefinitionRefError::PossiblyCommitted(error)) => {
+            if publication.is_ref_published(git) {
+                return publication.recorded();
+            }
+            super::PageError::interrupted(format!("{error}; refresh to verify the local branch before retrying"))
+        }
+        Ok(()) if publication.is_exact_tip(git) || publication.is_ref_published(git) => return publication.recorded(),
+        Ok(()) => super::PageError::interrupted(
+            "Git acknowledged publication, but the exact local definition could not be verified; refresh before retrying",
+        ),
     };
     DefinitionResult::Uncertain { publication, error }
 }
@@ -368,7 +385,7 @@ impl AddVolumeRequirement {
 }
 
 fn refused(error: impl Into<String>) -> WorkItemsError {
-    ActionError::Verification(error.into()).into()
+    ActionError::refused(super::RefusalReason::InvalidInput, error).into()
 }
 
 fn symbolic_target(git: &Git, name: &str) -> Result<Option<String>, GitError> {
@@ -653,12 +670,19 @@ fn finish_requirement_publication(
     git: &Git, publication: RequirementEvidence, result: Result<(), DefinitionRefError>,
 ) -> RequirementResult {
     let error = match result {
-        Err(DefinitionRefError::BeforeCommit(error)) => return RequirementResult::refused(error.to_string()),
-        Err(DefinitionRefError::PossiblyCommitted(error)) => {
-            format!("{error}; refresh to verify the local branch before retrying")
+        Err(DefinitionRefError::BeforeCommit(error)) => {
+            return RequirementResult::Refused { error: super::PageError::of_git(&error), identity: error.is_identity() }
         }
-        Ok(()) if publication.is_exact_tip(git) => return publication.recorded(),
-        Ok(()) => "Git acknowledged publication, but the exact local definition could not be verified; refresh before retrying".into(),
+        Err(DefinitionRefError::PossiblyCommitted(error)) => {
+            if publication.is_ref_published(git) {
+                return publication.recorded();
+            }
+            super::PageError::interrupted(format!("{error}; refresh to verify the local branch before retrying"))
+        }
+        Ok(()) if publication.is_exact_tip(git) || publication.is_ref_published(git) => return publication.recorded(),
+        Ok(()) => super::PageError::interrupted(
+            "Git acknowledged publication, but the exact local definition could not be verified; refresh before retrying",
+        ),
     };
     RequirementResult::Uncertain { publication, error }
 }
@@ -667,7 +691,8 @@ pub(super) fn record_requirement(
     store: &WorkItems, actor: &Actor, draft: &AddVolumeRequirement,
 ) -> Result<RequirementResult, WorkItemsError> {
     draft.validate().map_err(refused)?;
-    let git = store.git();
+    let git = store.git().operation();
+    let git = &git;
     let _lock = Lock::acquire(git)?;
     available(git)?;
     action::require_no_unfinished_action(git)?;
@@ -737,7 +762,8 @@ pub(super) fn record_requirement(
 }
 
 pub(super) fn record(store: &WorkItems, actor: &Actor, request: &Request) -> Result<DefinitionResult, WorkItemsError> {
-    let git = store.git();
+    let git = store.git().operation();
+    let git = &git;
     let _lock = Lock::acquire(git)?;
     available(git)?;
     action::require_no_unfinished_action(git)?;
@@ -855,8 +881,9 @@ mod tests {
         Actor::human("alice").unwrap()
     }
 
-    fn requirement_project() -> (std::path::PathBuf, Git, String) {
-        let root = crate::work_items::test_support::scratch_repo();
+    fn requirement_project() -> (crate::work_items::test_support::Temp, std::path::PathBuf, Git, String) {
+        let owner = crate::work_items::test_support::scratch_repo();
+        let root = owner.to_path_buf();
         let design = root.join("Bracket.sc");
         let mut engine = solidcraft_engine::Session::default();
         engine.execute("solid.box", &serde_json::json!({"length":2,"width":3,"height":4})).unwrap();
@@ -872,7 +899,7 @@ mod tests {
         ]).unwrap();
         let tip = git.commit_object(&tree, std::slice::from_ref(&head), "goal").unwrap();
         git.text(&["update-ref", "refs/heads/task/goal", &tip]).unwrap();
-        (root, git, tip)
+        (owner, root, git, tip)
     }
 
     fn draft(tip: &str, path: &str, max_mm3: f64) -> AddVolumeRequirement {
@@ -887,7 +914,7 @@ mod tests {
 
     #[test]
     fn requirement_models_refuses_a_noncanonical_design_path() {
-        let (root, git, tip) = requirement_project();
+        let (_owner, _root, git, tip) = requirement_project();
         let manifest_path = ".intcad/project.toml";
         let manifest = git.blob(&tip, manifest_path).unwrap().unwrap();
         let manifest = String::from_utf8(manifest).unwrap().replace(
@@ -901,7 +928,6 @@ mod tests {
         let moved = git.commit_object(&tree, &[tip.clone()], "colon design\n").unwrap();
         let models = requirement_models(&git, &moved).unwrap();
         assert_eq!(models, vec!["Bracket.sc".to_string()], "closure rejects a colon path; the picker must not offer it");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -911,7 +937,7 @@ mod tests {
             ("other link", (|goal: &mut Item| goal.links.push(Link { rel: "parent".into(), id: "other".into(), extra: Default::default() })) as fn(&mut Item)),
             ("extra", (|goal: &mut Item| { goal.extra.insert("future".into(), serde_json::json!(true)); }) as fn(&mut Item)),
         ] {
-            let (root, git, tip) = requirement_project();
+            let (_owner, root, git, tip) = requirement_project();
             let mut goal = format::parse_item(&git.blob(&tip, &Item::path("goal")).unwrap().unwrap()).unwrap();
             edit(&mut goal);
             let tree = git.tree_from(Some(&tip), &[
@@ -925,13 +951,12 @@ mod tests {
             assert!(error.contains("standalone") || error.contains("description") || error.contains("link") || error.contains("field"),
                 "{label}: {error}");
             assert_eq!(git.resolve("refs/heads/task/goal").unwrap(), moved, "{label}: nothing was written");
-            std::fs::remove_dir_all(root).unwrap();
-        }
+            }
     }
 
     #[test]
     fn volume_requirement_ignores_a_requirement_closure_cannot_accept() {
-        let (root, git, tip) = requirement_project();
+        let (_owner, _root, git, tip) = requirement_project();
         let mut goal = format::parse_item(&git.blob(&tip, &Item::path("goal")).unwrap().unwrap()).unwrap();
         goal.links.push(Link { rel: "requires".into(), id: "limit".into(), extra: Default::default() });
         let mut requirement = Item::new("limit".into(), "requirement", "Bound".into());
@@ -944,12 +969,11 @@ mod tests {
         let commit = git.commit_object(&tree, &[tip], "shaped requirement\n").unwrap();
         assert!(volume_requirement(&git, &commit, "goal").unwrap().is_none(),
             "a requirement with extra fields or a description is not closure's shape");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn requirement_add_commits_the_closure_shape_and_a_goal_review_confirms() {
-        let (root, git, tip) = requirement_project();
+        let (_owner, root, git, tip) = requirement_project();
         let store = WorkItems::open(&root).unwrap();
         let result = record_requirement(&store, &actor(), &draft(&tip, "Bracket.sc", 25.0)).unwrap();
         let RequirementResult::Recorded { item, requirement, reference, commit } = result else {
@@ -993,14 +1017,17 @@ mod tests {
         assert_eq!(review.view.max_mm3, Some(25.0));
         assert_eq!(review.view.check.as_ref().unwrap().measured, Some(24.0));
         let prepared = panel_goal::GoalConfirmJob::new(&git, request(), review).run().prepared.unwrap();
+        super::super::git::reset_test_spawn_count();
         let published = panel_goal::publish(&git, prepared);
+        let publish_spawns = super::super::git::test_spawn_count();
+        assert!(publish_spawns > 0 && publish_spawns <= 45,
+            "the goal publish spawn count grew: {publish_spawns}");
         assert!(matches!(published, panel_goal::GoalPublication::Recorded { .. }), "{published:?}");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn requirement_add_refuses_a_second_requirement_a_moved_pin_and_an_invalid_input() {
-        let (root, git, tip) = requirement_project();
+        let (_owner, root, git, tip) = requirement_project();
         let store = WorkItems::open(&root).unwrap();
         let RequirementResult::Recorded { commit, .. } =
             record_requirement(&store, &actor(), &draft(&tip, "Bracket.sc", 25.0)).unwrap() else {
@@ -1024,7 +1051,6 @@ mod tests {
             assert!(!refused.is_empty(), "{path} {max_mm3}");
             assert_eq!(git.resolve("refs/heads/task/goal").unwrap(), commit);
         }
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1060,19 +1086,17 @@ mod tests {
         assert!(patched.extra.is_empty());
         assert_eq!(patched.links.len(), 1);
         assert_eq!((patched.links[0].rel.as_str(), patched.links[0].id.as_str()), ("requires", requirement.as_str()));
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn requirement_add_requires_a_configured_identity() {
-        let (root, git, tip) = requirement_project();
+        let (_owner, root, git, tip) = requirement_project();
         git.text(&["config", "user.name", ""]).unwrap();
         git.text(&["config", "user.email", ""]).unwrap();
         let store = WorkItems::open(&root).unwrap();
         let error = record_requirement(&store, &actor(), &draft(&tip, "Bracket.sc", 25.0)).unwrap_err().to_string();
         assert!(error.contains("Git has no author identity") && error.contains("user.name") && error.contains("user.email"), "{error}");
         assert_eq!(git.resolve("refs/heads/task/goal").unwrap(), tip);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1084,7 +1108,7 @@ mod tests {
 
     #[test]
     fn requirement_add_refuses_bad_paths_on_a_fresh_goal_before_any_requirement() {
-        let (root, git, tip) = requirement_project();
+        let (_owner, root, git, tip) = requirement_project();
         let manifest_path = ".intcad/project.toml";
         let manifest = String::from_utf8(git.blob(&tip, manifest_path).unwrap().unwrap()).unwrap().replace(
             "designs = [\"Bracket.sc\"]",
@@ -1103,13 +1127,12 @@ mod tests {
             assert!(error.contains("design") || error.contains("path") || error.contains("manifest"), "{path}: {error}");
             assert_eq!(git.resolve("refs/heads/task/goal").unwrap(), moved, "{path}: a refusal writes nothing");
         }
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn requirement_add_refuses_a_non_goal_unfinished_action_and_bad_title() {
         // A task branch that holds a ticket, not a goal.
-        let (root, git, tip) = requirement_project();
+        let (_owner, root, git, tip) = requirement_project();
         let ticket = Item::new("goal".into(), "ticket", "Not a goal".into());
         let tree = git.tree_from(Some(&tip), &[(Item::path("goal"), Some(format::item_bytes(&ticket).unwrap()))]).unwrap();
         let moved = git.commit_object(&tree, &[tip.clone()], "ticket\n").unwrap();
@@ -1132,7 +1155,6 @@ mod tests {
             assert!(record_requirement(&store, &actor(), &bad).is_err(), "{title:?} must be refused");
         }
         assert_eq!(git.resolve("refs/heads/task/goal").unwrap(), moved);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1171,7 +1193,7 @@ mod tests {
 
     #[test]
     fn requirement_uncertainty_reconciles_from_the_exact_branch_without_writing() {
-        let (root, git, tip) = requirement_project();
+        let (_owner, root, git, tip) = requirement_project();
         let store = WorkItems::open(&root).unwrap();
         let RequirementResult::Recorded { commit, requirement, .. } =
             record_requirement(&store, &actor(), &draft(&tip, "Bracket.sc", 25.0)).unwrap() else {
@@ -1189,13 +1211,12 @@ mod tests {
                 goal_blob: git.hash_blob(&goal).unwrap(),
                 requirement_blob: git.hash_blob(&requirement_bytes).unwrap(),
             },
-            error: "the acknowledgement was lost".into(),
+            error: crate::work_items::PageError::interrupted("the acknowledgement was lost"),
         };
         result.reconcile(&git);
         assert!(matches!(&result, RequirementResult::Recorded { commit: recorded, .. } if recorded == &commit),
             "an uncertain requirement reconciles to Recorded from the exact branch tip: {result:?}");
         assert_eq!(git.resolve("refs/heads/task/goal").unwrap(), commit, "reconciliation writes nothing");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1220,12 +1241,12 @@ mod tests {
         action::ensure_target_checkout(&git, name).unwrap();
         let candidate = git.commit_object(&git.commit_tree(&head).unwrap(), std::slice::from_ref(&head), "candidate").unwrap();
         let update = RefUpdate { name: name.into(), new: candidate, old: head.clone() };
-        let linked = root.with_extension("late-linked");
+        let owner = crate::work_items::test_support::Temp::new("late-linked");
+        let linked = owner.join("checkout");
         git.text(&["worktree", "add", linked.to_str().unwrap(), "task/edit"]).unwrap();
         let result = publish_prepared(&git, &update, &head, None);
         assert!(matches!(result, Err(DefinitionRefError::BeforeCommit(error)) if error.to_string().contains("checked out in another worktree")));
         assert_eq!(git.resolve(name).unwrap(), head);
         git.text(&["worktree", "remove", linked.to_str().unwrap()]).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
     }
 }

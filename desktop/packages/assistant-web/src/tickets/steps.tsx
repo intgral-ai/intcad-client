@@ -4,11 +4,20 @@
 // the host has it, so two quick saves are not refused as made on an old revision.
 import { useState } from 'react';
 import type { Ticket, TicketAction } from '../host';
-import { ask, lastTickets } from '../host';
+import { ask, lastTickets, withinTicketActivation } from '../host';
 import { Confirm, Reason } from './parts';
 import { fill, subsOf } from './shared';
 import type { Full, Words } from './shared';
 import { toast } from '@/ds/components/Toaster';
+
+/** Toasts whose action belongs to the Tickets session that made it; a new activation retires them. */
+const sessionToasts = new Set<string | number>();
+
+/** Retire the offers a previous Tickets session created, leaving plain notifications alone. */
+export function retireSessionToasts() {
+  for (const id of sessionToasts) toast.dismiss(id);
+  sessionToasts.clear();
+}
 
 /** Accept a draft: with its draft sub-tickets, or alone; asked first when it has any. */
 export function useAccept(ticket: Full, tickets: Full[], words: Words) {
@@ -33,10 +42,18 @@ export function useAccept(ticket: Full, tickets: Full[], words: Words) {
 export function useDelete(ticket: Full, tickets: Full[], words: Words, kind: 'ticket_delete' | 'ticket_decline') {
   const [asking, setAsking] = useState(false);
   const subs = subsOf(ticket, tickets).filter(sub => !sub.deleted).length;
-  const send = () =>
-    ask({ type: kind, id: ticket.id, revision: ticket.revision }, ok => {
-      if (ok) toast(fill(words.deletedToast, { id: ticket.id }), { action: { label: words.undo, onClick: () => ask({ type: 'ticket_restore', id: ticket.id }) } });
-    });
+  const send = () => {
+    const undo = withinTicketActivation(() => ask({ type: 'ticket_restore', id: ticket.id }));
+    ask({ type: kind, id: ticket.id, revision: ticket.revision }, withinTicketActivation((ok: boolean) => {
+      if (!ok) return;
+      const shown = toast(fill(words.deletedToast, { id: ticket.id }), {
+        action: { label: words.undo, onClick: undo },
+        onDismiss: entry => sessionToasts.delete(entry.id),
+        onAutoClose: entry => sessionToasts.delete(entry.id),
+      });
+      if (typeof shown === 'string' || typeof shown === 'number') sessionToasts.add(shown);
+    }));
+  };
   const dialog = asking ? (
     <Confirm title={fill(words.deleteWithSubs, { n: String(subs) })} yes={kind === 'ticket_delete' ? words.delete : words.decline} destructive cancel={words.cancel} onYes={send} onClose={() => setAsking(false)} />
   ) : null;
@@ -83,22 +100,28 @@ let busy = false;
 const waiting: (() => void)[] = [];
 
 /** Save a change of ticket `id`, built on the ticket as the host last told it when its turn comes. */
-export function save(id: string, build: (ticket: Ticket) => TicketAction | null, then?: (ok: boolean) => void) {
-  const go = () => {
+export function save(id: string, build: (ticket: Ticket) => TicketAction | null, then?: (ok?: boolean) => void) {
+  const tell = then && withinTicketActivation(then, () => then());
+  const go = withinTicketActivation(() => {
     const ticket = lastTickets()?.tickets.find(other => other.id === id);
     const action = ticket ? build(ticket) : null;
     if (!action) {
-      then?.(false);
+      tell?.(false);
       waiting.shift()?.();
       return;
     }
     busy = true;
     ask(action, ok => {
       busy = false;
-      then?.(ok);
+      tell?.(ok);
       waiting.shift()?.();
     });
-  };
+  }, () => {
+    then?.();
+    const message = lastTickets()?.strings.ticketsProjectChanged;
+    if (message) toast(message, { id: 'stale-ticket-edit' });
+    waiting.shift()?.();
+  });
   if (busy) waiting.push(go);
   else go();
 }

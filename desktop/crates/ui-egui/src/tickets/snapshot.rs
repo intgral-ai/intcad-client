@@ -173,7 +173,7 @@ enum ModelOutcome {
 enum ModelRead {
     Pending,
     Ready { png: String },
-    RenderFailed { error: String },
+    RenderFailed { error: intcad_project::work_items::PageError },
 }
 
 enum Completion {
@@ -247,7 +247,9 @@ fn complete(state: &mut super::State, result: Completion) {
             model.outcome = match state.work_items.complete_delivery_snapshot_model(result) {
                 Ok(geometry) if matches!(&model.pin, ModelPin::Snapshot(pin) if *pin == geometry.request) => match geometry.picture() {
                     Ok(picture) => ModelOutcome::Read(ModelRead::Ready { png: picture.png }),
-                    Err(error) => ModelOutcome::Read(ModelRead::RenderFailed { error }),
+                    Err(error) => ModelOutcome::Read(ModelRead::RenderFailed {
+                        error: intcad_project::work_items::PageError::new(intcad_project::work_items::Situation::Unknown, error),
+                    }),
                 },
                 Ok(_) => ModelOutcome::Failed(DeliverySnapshotError::Stale),
                 Err(error) => ModelOutcome::Failed(error),
@@ -264,7 +266,9 @@ fn complete(state: &mut super::State, result: Completion) {
             model.outcome = match state.work_items.complete_delivery_result_model(result) {
                 Ok(geometry) if matches!(&model.pin, ModelPin::Result(pin) if *pin == geometry.request) => match geometry.picture() {
                     Ok(picture) => ModelOutcome::Read(ModelRead::Ready { png: picture.png }),
-                    Err(error) => ModelOutcome::Read(ModelRead::RenderFailed { error }),
+                    Err(error) => ModelOutcome::Read(ModelRead::RenderFailed {
+                        error: intcad_project::work_items::PageError::new(intcad_project::work_items::Situation::Unknown, error),
+                    }),
                 },
                 Ok(_) => ModelOutcome::Failed(DeliverySnapshotError::Stale),
                 Err(error) => ModelOutcome::Failed(error),

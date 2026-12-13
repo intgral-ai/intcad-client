@@ -4,9 +4,11 @@
 // spelling there and never reaches production code.
 #![allow(clippy::cloned_ref_to_slice_refs)]
 
+mod common;
+
+use common::Temp;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use intcad_project::command;
 use intcad_project::work_items::format;
@@ -14,8 +16,6 @@ use intcad_project::project;
 use intcad_project::project::tickets::Host;
 use serde_json::json;
 use solidcraft_engine::Session;
-
-static COUNTER: AtomicU32 = AtomicU32::new(0);
 
 #[test]
 #[ignore = "subprocess fixture owned by the editor exit regression"]
@@ -55,17 +55,16 @@ fn third_editor_exit_never_admits_a_live_or_stale_process() {
     }
 }
 
-fn project() -> (PathBuf, Session) {
-    let path = std::env::temp_dir().join(format!(
-        "intcad-wi-cmd-{}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&path).unwrap();
+/// Run a project-layer read synchronously: the worker path stays real, the test does not poll.
+fn settle_read(panel: &mut intcad_project::work_items::panel::Panel) {
+    if let Some(job) = panel.take_read_job() {
+        assert!(panel.complete_read(job.run()), "a test read completion did not match its request");
+    }
+}
+
+
+fn project() -> (Temp, Session) {
+    let path = Temp::new("cmd");
     let git = |args: &[&str]| {
         let output = Command::new("git")
             .current_dir(&path)
@@ -235,7 +234,6 @@ fn the_command_surface_creates_lists_comments_and_inspects() {
         refused.to_string().contains("not a Work Item kind"),
         "{refused}"
     );
-    let _ = std::fs::remove_dir_all(&path);
 }
 
 #[test]
@@ -278,7 +276,6 @@ fn a_reported_pass_with_correct_input_pins_is_not_a_measured_pass() {
     assert_eq!(imported["actor"], "intcad.engine");
     assert_eq!(imported["check"]["result"], "pass", "preserve the claim");
     assert_eq!(imported["provenance"], "reported_unverified", "Git-supplied provenance must not be trusted");
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -315,6 +312,7 @@ fn panel_third_result_reopens_saved_design_and_never_moves_shared_refs() {
     panel.observe(Some(&root));
     let context = panel.context();
     assert!(panel.open(&context, id));
+    settle_read(&mut panel);
     panel.start_comparison(&host, &context, &source, &incoming).unwrap();
     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     let cmp = view["comparison"]["id"].as_str().unwrap();
@@ -389,6 +387,7 @@ fn panel_third_result_reopens_saved_design_and_never_moves_shared_refs() {
     let bad_seed = git.commit_object(&bad_tree, &[incoming.clone()], "malformed input container\n").unwrap();
     git.text(&["update-ref", &source, &bad_seed, &incoming]).unwrap();
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     panel.start_comparison(&host, &context, &source, &bad_seed).unwrap();
     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     let cmp = view["comparison"]["id"].as_str().unwrap();
@@ -418,7 +417,6 @@ fn panel_third_result_reopens_saved_design_and_never_moves_shared_refs() {
     assert!(stale_file.is_file());
     assert_eq!(git.resolve(&source).unwrap(), bad_seed);
     assert_eq!(git.resolve("HEAD").unwrap(), checkout);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -474,6 +472,7 @@ fn panel_geometry_preview_is_bound_to_comparison_commits() {
     panel.observe(Some(&root));
     let context = panel.context();
     assert!(panel.open(&context, item));
+    settle_read(&mut panel);
     panel.start_comparison(&host, &context, &work, &source).unwrap();
     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     let comparison = view["comparison"]["id"].as_str().unwrap();
@@ -514,13 +513,13 @@ fn panel_geometry_preview_is_bound_to_comparison_commits() {
     assert!(panel.complete_preview(&context, comparison, result).is_ok());
     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     assert_eq!(view["comparison"]["previewPending"], false);
-    assert!(view["comparison"]["previewError"].as_str().unwrap().contains("no renderer"));
+    assert!(view["comparison"]["previewError"]["details"].as_str().unwrap().contains("no renderer"));
+    assert_eq!(view["comparison"]["previewError"]["situation"], "unknown");
     let job = panel.begin_preview(&context, comparison, "Bracket.sc", 3).unwrap();
     assert_eq!(std::fs::read(root.join("Bracket.sc")).unwrap(), live);
     assert_eq!(git.resolve(&work).unwrap(), moved);
     panel.cancel_comparison(&context, comparison).unwrap();
     assert!(panel.complete_preview(&context, comparison, job.render()).is_err());
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -574,6 +573,7 @@ fn panel_comparison_pins_both_tips_and_never_freezes_unresolved_paths() {
     panel.observe(Some(&root));
     let context = panel.context();
     assert!(panel.open(&context, id));
+    settle_read(&mut panel);
     assert!(panel.start_comparison(&Host::default(), &context, &source_ref, &source).is_err());
     assert!(panel.start_comparison(&host, &context, &source_ref, &base).is_err());
     let alternate = format!("refs/heads/{source_ref}");
@@ -652,10 +652,10 @@ fn panel_comparison_pins_both_tips_and_never_freezes_unresolved_paths() {
     git.text(&["update-ref", &target_ref, &attrs_target, &target]).unwrap();
     git.text(&["update-ref", &source_ref, &attrs_source, &source]).unwrap();
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     let refused = panel.start_comparison(&host, &context, &source_ref, &attrs_source).unwrap_err();
     assert!(refused.contains("whole file"), "{refused}");
     assert_eq!(git.text(&["worktree", "list", "--porcelain"]).unwrap(), head_worktrees);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -670,7 +670,6 @@ fn panel_empty_list_exposes_the_named_create_base() {
     assert_eq!(view["createBase"], json!({
         "reference": "refs/heads/main", "tip": git.resolve("HEAD").unwrap()
     }));
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 mod panel_definitions {
@@ -741,6 +740,7 @@ mod panel_definitions {
             "Work Items: create definition\n\nWork-Items-Actor: native-account");
         assert_eq!(view(&panel)["detail"]["id"], id);
         assert!(panel.refresh(&context));
+        settle_read(&mut panel);
         panel.submit_create(&host(), &context, "first-create", draft.clone());
         assert_eq!(view(&panel)["definitionReceipt"], receipt);
         let mut different = draft;
@@ -751,7 +751,6 @@ mod panel_definitions {
         assert_eq!(git.resolve("HEAD").unwrap(), base);
         assert_eq!(std::fs::read(git.git_dir().join("index")).unwrap(), index);
         assert_eq!(std::fs::read(root.join("Bracket.sc")).unwrap(), b"unsaved worktree bytes");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -774,8 +773,8 @@ mod panel_definitions {
         assert!(git.refs(&["refs/heads/task"]).unwrap().is_empty());
         git.text(&["switch", "--detach"]).unwrap();
         assert!(panel.refresh(&context));
+        settle_read(&mut panel);
         assert!(view(&panel)["createBase"].is_null());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -798,7 +797,6 @@ mod panel_definitions {
         assert!(git.refs(&["refs/heads/task"]).unwrap().is_empty());
         panel.submit_create(&host(), &context, "explicit-retry", draft);
         assert_eq!(view(&panel)["definitionReceipt"]["status"], "recorded");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -824,6 +822,7 @@ mod panel_definitions {
         panel.observe(Some(&root));
         let context = panel.context();
         assert!(panel.open(&context, id));
+    settle_read(&mut panel);
         let draft = edit(&panel, id);
         let moved = git.commit_object(&tree, &[initial.clone()], "someone else").unwrap();
         git.text(&["update-ref", reference, &moved, &initial]).unwrap();
@@ -831,6 +830,7 @@ mod panel_definitions {
         assert_eq!(view(&panel)["definitionReceipt"]["status"], "stale");
         assert_eq!(git.resolve(reference).unwrap(), moved);
         assert!(panel.refresh(&context));
+        settle_read(&mut panel);
         let draft = edit(&panel, id);
         panel.submit_edit(&host(), &context, "edit", draft.clone());
         let receipt = view(&panel)["definitionReceipt"].clone();
@@ -854,7 +854,6 @@ mod panel_definitions {
         assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
         assert_eq!(git.resolve(reference).unwrap(), commit);
         assert_eq!(git.resolve("HEAD").unwrap(), base);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -882,11 +881,14 @@ mod panel_definitions {
         panel.submit_create(&host(), &context, "unsafe-config", draft.clone());
         assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
         assert!(panel.refresh(&context));
+        settle_read(&mut panel);
         let blocked = view(&panel);
         assert!(blocked["createBase"].is_null());
-        assert!(blocked["definitionAdmissionError"].as_str().unwrap_or_default().contains("filter.fixture.smudge"));
+        assert!(blocked["definitionAdmissionError"]["details"].as_str().unwrap_or_default().contains("filter.fixture.smudge"));
+        assert_eq!(blocked["definitionAdmissionError"]["situation"], "project_unusable");
         git.text(&["config", "--unset", "filter.fixture.smudge"]).unwrap();
         assert!(panel.refresh(&context));
+        settle_read(&mut panel);
         assert!(view(&panel)["definitionAdmissionError"].is_null());
         git.text(&["config", "remote.test.promisor", "true"]).unwrap();
         panel.submit_create(&host(), &context, "partial-clone", draft.clone());
@@ -901,7 +903,6 @@ mod panel_definitions {
         panel.submit_create(&host(), &context, "former-panel", draft);
         assert!(view(&panel)["definitionReceipt"].is_null());
         assert!(git.refs(&["refs/heads/task"]).unwrap().is_empty());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -918,7 +919,8 @@ mod panel_definitions {
         let reference = receipt["reference"].as_str().unwrap();
         let tip = receipt["commit"].as_str().unwrap();
         let draft = edit(&panel, id);
-        let linked = root.with_extension("definition-owner");
+        let owner = Temp::new("definition-owner");
+        let linked = owner.join("checkout");
         git.text(&["worktree", "add", "-q", linked.to_str().unwrap(), reference.trim_start_matches("refs/heads/")]).unwrap();
         panel.submit_edit(&host(), &context, "linked", draft.clone());
         assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
@@ -936,23 +938,26 @@ mod panel_definitions {
         assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
         assert_eq!(git.resolve(reference).unwrap(), tip);
         assert!(panel.refresh(&context));
+        settle_read(&mut panel);
         assert!(view(&panel)["detail"]["editTarget"].is_null());
         git.text(&["update-ref", &fetched, tip, &other]).unwrap();
         assert!(panel.refresh(&context));
+        settle_read(&mut panel);
         assert_eq!(view(&panel)["detail"]["editTarget"], json!(DefinitionPin { reference: reference.into(), tip: tip.into() }));
         git.text(&["update-ref", "-d", reference, tip]).unwrap();
         git.text(&["symbolic-ref", reference, &fetched]).unwrap();
         panel.submit_edit(&host(), &context, "alias", draft);
         assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
         assert!(panel.refresh(&context));
+        settle_read(&mut panel);
         assert!(view(&panel)["detail"]["editTarget"].is_null());
         assert_eq!(git.text(&["symbolic-ref", reference]).unwrap(), fetched);
         git.text(&["symbolic-ref", "--delete", reference]).unwrap();
         assert!(panel.refresh(&context));
+        settle_read(&mut panel);
         assert!(view(&panel)["detail"]["editTarget"].is_null());
         assert!(view(&panel)["detail"]["definition"].is_object());
         assert_eq!(git.resolve(&fetched).unwrap(), tip);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1051,11 +1056,13 @@ fn panel_comment_queued_behind_comparison_gets_a_correlated_refusal_without_writ
     let context = panel.context();
     let view = |panel: &Panel| serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     assert!(panel.open(&context, item));
+    settle_read(&mut panel);
     panel.submit_comment(&host, &context, item, &before, "already-recorded", "Recorded before review");
     let recorded = view(&panel)["comment"].clone();
     assert_eq!(recorded["status"], "recorded");
     let tip = git.resolve(&task).unwrap();
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     assert!(view(&panel)["comment"].is_null());
     panel.start_comparison(&host, &context, &source, &contribution).unwrap();
     let review = view(&panel)["comparison"]["id"].as_str().unwrap().to_owned();
@@ -1070,7 +1077,8 @@ fn panel_comment_queued_behind_comparison_gets_a_correlated_refusal_without_writ
     panel.submit_comment(&host, &context, item, &tip, "queued-comment", "Keep this draft");
     let refused = view(&panel);
     assert_eq!(refused["comment"], json!({"item": item, "request": "queued-comment", "status": "refused",
-        "error": "close the open comparison before submitting a comment", "identity": false}));
+        "error": {"situation": "refused", "refusal": "close_comparison", "action": "none",
+            "details": "close the open comparison before submitting a comment"}, "identity": false}));
     assert_eq!(refused["comparison"]["id"], review);
     assert_eq!(git.text(&["for-each-ref"]).unwrap(), refs);
     assert_eq!(std::fs::read(git.git_dir().join("index")).unwrap(), index);
@@ -1078,6 +1086,7 @@ fn panel_comment_queued_behind_comparison_gets_a_correlated_refusal_without_writ
     assert_eq!(view(&panel)["comment"], refused["comment"], "closing review must preserve the terminal refusal");
 
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     panel.start_comparison(&host, &context, &source, &contribution).unwrap();
     let review = view(&panel)["comparison"]["id"].as_str().unwrap().to_owned();
     panel.submit_comment(&host, &context, item, &before, "already-recorded", "Recorded before review");
@@ -1094,13 +1103,13 @@ fn panel_comment_queued_behind_comparison_gets_a_correlated_refusal_without_writ
     assert_eq!(git.resolve(&task).unwrap(), candidate);
     assert_eq!(WorkItems::open(&root).unwrap().events(item).unwrap().len(), 1);
     assert!(git.status().unwrap().is_empty());
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn panel_comment_requires_native_actor_and_the_seen_local_tip() {
     use intcad_project::{project::tickets, work_items::{Git, WorkItems, panel::Panel}};
     let (root, mut session) = project();
+    let owner = Temp::new("comment-owner");
     let git = Git::open(&root).unwrap();
     let mut host = signed_out();
     let created = command::execute(&mut session, &signed_in("fixture"), "work_item.create",
@@ -1114,6 +1123,7 @@ fn panel_comment_requires_native_actor_and_the_seen_local_tip() {
     panel.observe(Some(&root));
     let context = panel.context();
     assert!(panel.open(&context, id));
+    settle_read(&mut panel);
     let result = |panel: &Panel| serde_json::to_value(panel.snapshot().unwrap()).unwrap()["comment"].clone();
     panel.submit_comment(&host, &context, id, &initial, "request-1", "Draft comment");
     assert_eq!(result(&panel)["status"], "refused");
@@ -1124,6 +1134,7 @@ fn panel_comment_requires_native_actor_and_the_seen_local_tip() {
     assert_eq!(result(&panel)["status"], "stale");
     assert_eq!(git.resolve(&reference).unwrap(), other);
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     assert_eq!(git.resolve(&reference).unwrap(), other, "refresh must not publish the draft");
     panel.submit_comment(&host, &context, id, &other, "request-3", "Draft comment");
     let commit = git.resolve(&reference).unwrap();
@@ -1139,6 +1150,7 @@ fn panel_comment_requires_native_actor_and_the_seen_local_tip() {
     assert_eq!(result(&panel)["status"], "recorded", "transport replay cannot erase the original receipt");
     assert_eq!(result(&panel)["commit"], commit);
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     panel.submit_comment(&host, &context, id, &other, "request-3", "Draft comment");
     assert_eq!(result(&panel)["commit"], commit, "local refresh cannot forget a published request");
     panel.observe(None);
@@ -1148,23 +1160,26 @@ fn panel_comment_requires_native_actor_and_the_seen_local_tip() {
     assert_eq!(git.resolve("HEAD").unwrap(), head);
     assert_eq!(std::fs::read(git.git_dir().join("index")).unwrap(), index);
     assert!(git.status().unwrap().is_empty());
-    let linked = root.with_extension("comment-owner");
+    let linked = owner.join("checkout");
     git.text(&["worktree", "add", "-q", linked.to_str().unwrap(), &format!("task/{id}")]).unwrap();
     let current = panel.context();
     assert!(panel.open(&current, id));
+    settle_read(&mut panel);
     panel.submit_comment(&host, &current, id, &commit, "request-4", "Refuse from another checkout");
     assert_eq!(result(&panel)["status"], "refused");
     assert_eq!(git.resolve(&reference).unwrap(), commit);
     panel.observe(Some(&linked));
     let context = panel.context();
     assert!(panel.open(&context, id));
+    settle_read(&mut panel);
     panel.submit_comment(&host, &context, id, &commit, "request-5", "From owning checkout");
     assert_eq!(result(&panel)["status"], "recorded");
     let checkout = Git::open(&linked).unwrap();
     assert_eq!(checkout.resolve("HEAD").unwrap(), result(&panel)["commit"].as_str().unwrap());
     assert!(checkout.status().unwrap().is_empty());
+    drop(checkout);
+    drop(panel);
     git.text(&["worktree", "remove", linked.to_str().unwrap()]).unwrap();
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -1172,6 +1187,7 @@ fn panel_reads_stable_ids_and_rejects_a_former_worktree_context() {
     use intcad_project::work_items::{Git, Item, format, panel::Panel};
     let (root, mut session) = project();
     let host = signed_in("fixture");
+    let owner = Temp::new("linked");
     let created = command::execute(&mut session, &host, "work_item.create",
         &json!({"kind":"ticket","title":"Revise the bracket"})).unwrap().unwrap();
     let id = created["item"]["id"].as_str().unwrap();
@@ -1192,7 +1208,9 @@ fn panel_reads_stable_ids_and_rejects_a_former_worktree_context() {
     assert_eq!(first["items"][0]["locations"].as_array().unwrap().len(), 2);
     assert_eq!(first["items"][0]["divergent"], false);
     assert!(!panel.open(context, "T01"));
+    settle_read(&mut panel);
     assert!(panel.open(context, id));
+    settle_read(&mut panel);
     let detail = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     assert_eq!(detail["detail"]["definition"]["id"], id);
     assert_eq!(detail["detail"]["events"][0]["text"], "On this exact tip");
@@ -1204,43 +1222,51 @@ fn panel_reads_stable_ids_and_rejects_a_former_worktree_context() {
     let fork = git.commit_object(&tree, &[tip.clone()], "fetched alternative\n").unwrap();
     git.text(&["update-ref", &fetched, &fork, &tip]).unwrap();
     assert!(panel.open(context, id));
+    settle_read(&mut panel);
     let pinned = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     assert_eq!(pinned["detail"]["definition"]["title"], "Revise the bracket");
     assert!(pinned["detail"]["definition"].get("links").is_none());
     assert_eq!(pinned["detail"]["locations"][1]["tip"], tip);
     assert!(panel.refresh(context));
+    settle_read(&mut panel);
     let divergent = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     assert_eq!(divergent["items"][0]["divergent"], true);
     assert!(divergent["detail"]["definition"].is_null());
     assert_eq!(divergent["detail"]["locations"].as_array().unwrap().len(), 2);
     assert_eq!(divergent["detail"]["events"], json!([]));
 
-    let linked = root.with_extension("linked");
+    let linked = owner.join("checkout");
     git.text(&["worktree", "add", "-q", "--detach", linked.to_str().unwrap(), "HEAD"]).unwrap();
     panel.observe(Some(&linked));
     assert!(!panel.open(context, id));
+    settle_read(&mut panel);
     assert!(serde_json::to_value(panel.snapshot().unwrap()).unwrap()["detail"].is_null());
     panel.observe(Some(&root));
     assert!(!panel.open(context, id), "switching back must not revive the first context");
+    settle_read(&mut panel);
     assert!(serde_json::to_value(panel.snapshot().unwrap()).unwrap()["detail"].is_null());
     let current = panel.context();
     let broken = git.commit_object(&git.commit_tree("HEAD").unwrap(), &[tip.clone()], "missing definition\n").unwrap();
     git.text(&["update-ref", &fetched, &broken, &fork]).unwrap();
     assert!(panel.refresh(&current));
+    settle_read(&mut panel);
     assert!(panel.open(&current, id));
+    settle_read(&mut panel);
     let invalid = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     assert!(invalid["detail"]["definition"].is_null());
-    assert!(invalid["detail"]["locations"].as_array().unwrap().iter().any(|location| location["error"].is_string()));
+    assert!(invalid["detail"]["locations"].as_array().unwrap().iter().any(|location| {
+        location["error"]["details"].is_string() && location["error"]["situation"] == "project_unusable"
+    }));
     git.text(&["config", "remote.origin.promisor", "true"]).unwrap();
     assert!(panel.refresh(&current));
+    settle_read(&mut panel);
     let partial = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
-    assert!(partial["error"].as_str().unwrap().contains("partial clone"));
+    assert!(partial["error"]["details"].as_str().unwrap().contains("partial clone"));
     assert!(partial["detail"].is_null());
     git.text(&["config", "--unset", "remote.origin.promisor"]).unwrap();
     panel.observe(None);
     assert!(panel.snapshot().is_none());
     git.text(&["worktree", "remove", linked.to_str().unwrap()]).unwrap();
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -1254,7 +1280,6 @@ fn panel_preserves_the_legacy_view_in_a_legacy_only_partial_clone() {
     let mut panel = Panel::default();
     panel.observe(Some(&root));
     assert!(panel.snapshot().is_none(), "a legacy-only project should retain its Tickets view");
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -1362,7 +1387,6 @@ fn migration_preview_is_read_only_and_cutover_blocks_legacy_writes() {
     assert!(tickets::comment(&path, &legacy.id, &host.person(), "Reverting the receipt must not reopen legacy writes", &[], false)
         .unwrap_err().to_string().contains("read-only"));
     assert_eq!(std::fs::read(&log_path).unwrap(), old_log);
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -1402,7 +1426,6 @@ fn earlier_receipt_keeps_unmarked_imported_tasks_read_only() {
     assert!(error.to_string().contains("read-only"), "{error}");
     assert_eq!(git.resolve("HEAD").unwrap(), old_task);
     assert!(git.status().unwrap().is_empty());
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -1565,7 +1588,6 @@ fn volume_check_recomputes_an_exact_candidate_and_invalidates_changed_inputs() {
     })).unwrap_err();
     assert!(unavailable.to_string().contains("partial clone"), "{unavailable}");
     assert_eq!(git.resolve(&task).unwrap(), tip);
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -1617,13 +1639,12 @@ fn a_check_report_pins_model_and_requirements_from_the_same_revision() {
     assert_eq!(stored["events"].as_array().unwrap().len(), 1);
     assert_eq!(stored["events"][0]["check"]["inputs"]["paths"], json!([{"path":"Bracket.sc","blob":model_blob}]));
     assert_eq!(stored["events"][0]["check"]["inputs"]["requirements"], json!([{"id":requirement,"blob":requirement_blob}]));
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
 fn panel_history_reads_a_pinned_checked_out_target_without_writing() {
     use intcad_project::work_items::{Item, deliver::{self, Confirm}, integrate};
-    let (root, git, mut panel, item) = history_panel();
+    let HistoryPanel { root, git, mut panel, item } = history_panel();
     let context = panel.context();
     let target = "refs/heads/main";
     let source_ref = format!("refs/heads/task/{item}");
@@ -1644,6 +1665,7 @@ fn panel_history_reads_a_pinned_checked_out_target_without_writing() {
     let tip = git.resolve(target).unwrap();
     git.text(&["replace", &delivery.commit, &parent]).unwrap();
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     load_history_targets(&mut panel, &context, &item);
     let index = std::fs::read(git.git_dir().join("index")).unwrap();
     let objects = || git.text(&["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"]).unwrap();
@@ -1680,6 +1702,7 @@ fn panel_history_reads_a_pinned_checked_out_target_without_writing() {
     git.text(&["add", "--", &delivery.receipt]).unwrap();
     git.text(&["commit", "-qm", "restore only the receipt bytes"]).unwrap();
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     load_history_targets(&mut panel, &context, &item);
     let job = panel.begin_history(&context, &item, target, &git.resolve(target).unwrap()).unwrap();
     assert!(panel.complete_history(job.run()));
@@ -1689,7 +1712,7 @@ fn panel_history_reads_a_pinned_checked_out_target_without_writing() {
     assert_eq!(restored["undone"], true);
 }
 
-fn checked_out_delivery() -> (PathBuf, intcad_project::work_items::Git, String, intcad_project::work_items::deliver::Confirm) {
+fn checked_out_delivery() -> (Temp, PathBuf, intcad_project::work_items::Git, String, intcad_project::work_items::deliver::Confirm) {
     use intcad_project::work_items::{Git, deliver::Confirm, integrate};
     let (root, mut session) = project();
     let git = Git::open(&root).unwrap();
@@ -1711,13 +1734,14 @@ fn checked_out_delivery() -> (PathBuf, intcad_project::work_items::Git, String, 
         item: item.clone(), source, target_ref: "refs/heads/main".into(), target: main,
         candidate: candidate.tree, review: candidate.review,
     };
-    (root, git, item, confirm)
+    let root_path = root.to_path_buf();
+    (root, root_path, git, item, confirm)
 }
 
 #[test]
 fn delivery_into_the_checked_out_main_installs_the_delivery_tree_and_keeps_head() {
     use intcad_project::work_items::deliver;
-    let (root, git, _item, confirm) = checked_out_delivery();
+    let (_owner, root, git, _item, confirm) = checked_out_delivery();
     let delivered_bytes = git.blob(&confirm.candidate, "Bracket.sc").unwrap().unwrap();
     let delivery = deliver::deliver(&root, &confirm, &human_actor("reported-actor"), "approved").unwrap();
     assert!(delivery.checked_out);
@@ -1729,28 +1753,26 @@ fn delivery_into_the_checked_out_main_installs_the_delivery_tree_and_keeps_head(
     assert!(git.status().unwrap().is_empty());
     assert_eq!(std::fs::read(root.join("Bracket.sc")).unwrap(), delivered_bytes);
     assert!(git.blob(&delivery.commit, &delivery.receipt).unwrap().is_some(), "the receipt is present");
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn delivery_into_a_dirty_checked_out_main_changes_nothing() {
     use intcad_project::work_items::deliver;
-    let (root, git, _item, confirm) = checked_out_delivery();
+    let (_owner, root, git, _item, confirm) = checked_out_delivery();
     let main = git.resolve("refs/heads/main").unwrap();
     std::fs::write(root.join("Bracket.sc"), b"dirty local edit\n").unwrap();
     let error = deliver::deliver(&root, &confirm, &human_actor("reported-actor"), "approved").unwrap_err().to_string();
-    assert!(error.contains("changes that are not committed") && error.contains("Bracket.sc"), "{error}");
+    assert!(error.contains("saved changes that are not recorded") && error.contains("Bracket.sc"), "{error}");
     assert_eq!(git.resolve("refs/heads/main").unwrap(), main);
     assert_eq!(std::fs::read(root.join("Bracket.sc")).unwrap(), b"dirty local edit\n");
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn delivery_into_main_checked_out_in_another_worktree_names_that_folder() {
     use intcad_project::work_items::{Git, deliver};
-    let (root, git, _item, mut confirm) = checked_out_delivery();
-    let other = root.parent().unwrap().join(format!("checked-out-other-{}-{}", std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    let (_owner, root, git, _item, mut confirm) = checked_out_delivery();
+    let owner = Temp::new("checked-out-other");
+    let other = owner.join("checkout");
     let main = git.resolve("refs/heads/main").unwrap();
     git.text(&["update-ref", "refs/heads/release", &main]).unwrap();
     git.text(&["worktree", "add", "--quiet", other.to_str().unwrap(), "release"]).unwrap();
@@ -1765,27 +1787,24 @@ fn delivery_into_main_checked_out_in_another_worktree_names_that_folder() {
     assert_eq!(git.resolve("refs/heads/release").unwrap(), main);
     assert_eq!(std::fs::read(root.join("Bracket.sc")).unwrap(), b"");
     let _ = Git::open(&root).unwrap().text(&["worktree", "remove", "--force", other.to_str().unwrap()]);
-    let _ = std::fs::remove_dir_all(&other);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn a_stale_delivery_target_is_refused_before_any_install() {
     use intcad_project::work_items::deliver;
-    let (root, git, _item, mut confirm) = checked_out_delivery();
+    let (_owner, root, git, _item, mut confirm) = checked_out_delivery();
     let main = git.resolve("refs/heads/main").unwrap();
     confirm.target = "0".repeat(40);
     let error = deliver::deliver(&root, &confirm, &human_actor("reported-actor"), "approved").unwrap_err();
     assert!(matches!(error, deliver::DeliveryError::Stale { .. }), "{error:?}");
     assert_eq!(git.resolve("refs/heads/main").unwrap(), main);
     assert!(git.status().unwrap().is_empty());
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn undo_and_one_path_restore_install_on_the_checked_out_main() {
     use intcad_project::work_items::deliver;
-    let (root, git, _item, confirm) = checked_out_delivery();
+    let (_owner, root, git, _item, confirm) = checked_out_delivery();
     let old_bytes = std::fs::read(root.join("Bracket.sc")).unwrap();
     let delivered_bytes = git.blob(&confirm.candidate, "Bracket.sc").unwrap().unwrap();
     let delivery = deliver::deliver(&root, &confirm, &human_actor("reported-actor"), "approved").unwrap();
@@ -1805,7 +1824,6 @@ fn undo_and_one_path_restore_install_on_the_checked_out_main() {
     let changed = git.text(&["diff-tree", "--no-commit-id", "--name-only", "-r", &undo, &restore.commit]).unwrap();
     assert_eq!(changed, "Bracket.sc");
     assert!(git.status().unwrap().is_empty());
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -1827,7 +1845,15 @@ fn panel_delivery_change_publishes_on_the_checked_out_main() {
     );
 }
 
-fn history_panel() -> (PathBuf, intcad_project::work_items::Git, intcad_project::work_items::panel::Panel, String) {
+struct HistoryPanel {
+    git: intcad_project::work_items::Git,
+    panel: intcad_project::work_items::panel::Panel,
+    item: String,
+    // Fields drop in declaration order; keep the checkout alive through panel teardown.
+    root: Temp,
+}
+
+fn history_panel() -> HistoryPanel {
     use intcad_project::work_items::{Git, panel::Panel};
     let (root, mut session) = project();
     let item = command::execute(&mut session, &signed_in("fixture"),
@@ -1837,9 +1863,10 @@ fn history_panel() -> (PathBuf, intcad_project::work_items::Git, intcad_project:
     let mut panel = Panel::default();
     panel.observe(Some(&root));
     assert!(panel.open(&panel.context(), &item));
+    settle_read(&mut panel);
     let context = panel.context();
     load_history_targets(&mut panel, &context, &item);
-    (root, git, panel, item)
+    HistoryPanel { git, panel, item, root }
 }
 
 fn load_history_targets(panel: &mut intcad_project::work_items::panel::Panel, context: &str, item: &str) {
@@ -1857,7 +1884,6 @@ const CHANGE_FILE: &str = "design[1].txt";
 const CHECK_REQUIREMENT: &str = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
 
 struct DeliveryChangeFixture {
-    root: PathBuf,
     git: intcad_project::work_items::Git,
     panel: intcad_project::work_items::panel::Panel,
     host: Host,
@@ -1866,6 +1892,8 @@ struct DeliveryChangeFixture {
     commit: String,
     receipt: String,
     tip: String,
+    // Fields drop in declaration order; keep the checkout alive through panel teardown.
+    root: Temp,
 }
 
 impl DeliveryChangeFixture {
@@ -1911,7 +1939,7 @@ impl DeliveryChangeFixture {
         delivered: &[u8], executable_baseline: bool, files: Vec<(String, Option<Vec<u8>>)>,
     ) -> Self {
         use intcad_project::work_items::{Item, Link, deliver::{self, Confirm}, integrate};
-        let (root, git, panel, item) = history_panel();
+        let HistoryPanel { root, git, panel, item } = history_panel();
         std::fs::write(root.join(change), old).unwrap();
         #[cfg(unix)]
         if executable_baseline {
@@ -1986,6 +2014,7 @@ impl DeliveryChangeFixture {
     fn reload(&mut self) {
         let context = self.panel.context();
         assert!(self.panel.refresh(&context));
+        settle_read(&mut self.panel);
         load_history_targets(&mut self.panel, &context, &self.item);
         let job = self.panel.begin_history(&context, &self.item, CHANGE_TARGET, &self.tip).unwrap();
         assert!(self.panel.complete_history(job.run()));
@@ -2007,10 +2036,6 @@ impl DeliveryChangeFixture {
     {
         self.panel.begin_delivery_change_confirmation(&self.host, &self.panel.context(), id, mainline, exclusive)
     }
-}
-
-impl Drop for DeliveryChangeFixture {
-    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.root); }
 }
 
 fn delivered_box(size: u32, packed: bool) -> Vec<u8> {
@@ -2136,6 +2161,7 @@ fn panel_delivery_snapshot_discards_late_close_reselect_history_and_checkout_res
     assert!(matches!(f.panel.complete_delivery_snapshot_model(late), Err(DeliverySnapshotError::Stale)));
     let late = begin_delivery_snapshot(f).run();
     assert!(f.panel.open(&context, &f.item));
+    settle_read(&mut f.panel);
     assert!(matches!(f.panel.complete_delivery_snapshot(late), Err(DeliverySnapshotError::Stale)));
     f.reload();
     let late = begin_delivery_snapshot(f).run();
@@ -2785,6 +2811,7 @@ fn panel_delivery_result_discards_late_close_refresh_and_checkout_completions() 
     let view = f.panel.complete_delivery_result(job.run()).unwrap();
     let job = f.panel.begin_delivery_result_model(&context, &view.request.id, "Delivered.sc").unwrap();
     assert!(f.panel.refresh(&context));
+    settle_read(&mut f.panel);
     assert!(matches!(f.panel.complete_delivery_result_model(job.run()), Err(Error::Stale)));
 
     let mut f = DeliveryChangeFixture::with_records(
@@ -3132,7 +3159,8 @@ fn panel_delivery_preview_needs_no_scratch_after_loading_a_text_merged_undo() {
     ]).unwrap();
     f.tip = f.git.commit_object(&tree, &[f.tip.clone()], &format!("text revert\n\nWork-Items-Reverts: {}\n", f.commit)).unwrap();
     f.git.text(&["update-ref", CHANGE_TARGET, &f.tip]).unwrap();
-    let scratch = f.root.with_extension("preview-scratch");
+    let owner = Temp::new("preview");
+    let scratch = owner.join("scratch");
     std::fs::create_dir(&scratch).unwrap();
     let result = Command::new(std::env::current_exe().unwrap())
         .args(["--ignored", "--exact", "panel_delivery_text_undo_scratch_child", "--nocapture"])
@@ -3141,8 +3169,6 @@ fn panel_delivery_preview_needs_no_scratch_after_loading_a_text_merged_undo() {
         .env("INTCAD_TEST_DELIVERY_RECEIPT", &f.receipt).env("INTCAD_TEST_DELIVERY_SCRATCH", &scratch)
         .env("TMPDIR", &scratch).env("TMP", &scratch).env("TEMP", &scratch)
         .output().unwrap();
-    if scratch.is_file() { std::fs::remove_file(&scratch).unwrap(); }
-    else { let _ = std::fs::remove_dir(&scratch); }
     assert!(result.status.success(), "{}\n{}", String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
 }
 
@@ -3157,6 +3183,7 @@ fn panel_delivery_text_undo_scratch_child() {
     let context = panel.context();
     let item = env("ITEM");
     assert!(panel.open(&context, &item));
+    settle_read(&mut panel);
     load_history_targets(&mut panel, &context, &item);
     let job = panel.begin_history(&context, &item, CHANGE_TARGET, &env("TIP")).unwrap();
     assert!(panel.complete_history(job.run()));
@@ -3329,7 +3356,7 @@ fn panel_delivery_undo_does_not_execute_configured_drivers_or_signers() {
 
 #[test]
 fn panel_history_refuses_moved_deleted_and_symbolic_targets() {
-    let (_root, git, mut panel, item) = history_panel();
+    let HistoryPanel { root: _root, git, mut panel, item } = history_panel();
     let context = panel.context();
     let target = "refs/heads/release";
     let tip = git.resolve("HEAD").unwrap();
@@ -3337,6 +3364,7 @@ fn panel_history_refuses_moved_deleted_and_symbolic_targets() {
     let run = |panel: &mut intcad_project::work_items::panel::Panel, next: &[&str]| {
         git.text(&["update-ref", target, &tip]).unwrap();
         assert!(panel.refresh(&context));
+        settle_read(panel);
         load_history_targets(panel, &context, &item);
         let job = panel.begin_history(&context, &item, target, &tip).unwrap();
         git.text(next).unwrap();
@@ -3347,13 +3375,14 @@ fn panel_history_refuses_moved_deleted_and_symbolic_targets() {
     run(&mut panel, &["update-ref", "-d", target]);
     run(&mut panel, &["symbolic-ref", target, "refs/heads/main"]);
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     load_history_targets(&mut panel, &context, &item);
     assert!(panel.begin_history(&context, &item, target, &tip).is_err(), "aliases are not offered as direct targets");
 }
 
 #[test]
 fn panel_history_drops_late_results_after_close_refresh_reopen_and_checkout_change() {
-    let (root, git, mut panel, item) = history_panel();
+    let HistoryPanel { root, git, mut panel, item } = history_panel();
     let context = panel.context();
     let target = "refs/heads/main";
     let tip = git.resolve(target).unwrap();
@@ -3367,6 +3396,7 @@ fn panel_history_drops_late_results_after_close_refresh_reopen_and_checkout_chan
     let job = start(&mut panel);
     assert!(panel.close(&context));
     assert!(panel.open(&context, &item));
+    settle_read(&mut panel);
     let fresh = start(&mut panel);
     assert!(!panel.complete_history(job.run()));
     assert_eq!(history_state(&panel)["status"], "pending");
@@ -3374,6 +3404,7 @@ fn panel_history_drops_late_results_after_close_refresh_reopen_and_checkout_chan
     assert_eq!(history_state(&panel)["status"], "empty");
     let job = start(&mut panel);
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     assert!(!panel.complete_history(job.run()));
     assert!(history_state(&panel).is_null());
     let job = start(&mut panel);
@@ -3387,11 +3418,12 @@ fn panel_history_drops_late_results_after_close_refresh_reopen_and_checkout_chan
 #[test]
 fn panel_history_distinguishes_limits_and_missing_history_from_empty() {
     use intcad_project::work_items::Item;
-    let (root, git, mut panel, item) = history_panel();
+    let HistoryPanel { root, git, mut panel, item } = history_panel();
     let context = panel.context();
     let target = "refs/heads/main";
     let run = |panel: &mut intcad_project::work_items::panel::Panel| {
         assert!(panel.refresh(&context));
+        settle_read(panel);
         load_history_targets(panel, &context, &item);
         let job = panel.begin_history(&context, &item, target, &git.resolve(target).unwrap()).unwrap();
         assert!(panel.complete_history(job.run()));
@@ -3426,7 +3458,7 @@ fn panel_history_distinguishes_limits_and_missing_history_from_empty() {
 
 #[test]
 fn panel_history_picker_is_deferred_and_reports_only_complete_choices() {
-    let (_root, git, mut panel, item) = history_panel();
+    let HistoryPanel { root: _root, git, mut panel, item } = history_panel();
     let context = panel.context();
     let main = "refs/heads/main";
     let tip = git.resolve(main).unwrap();
@@ -3434,6 +3466,7 @@ fn panel_history_picker_is_deferred_and_reports_only_complete_choices() {
         serde_json::to_value(panel.snapshot().unwrap()).unwrap()["detail"]["historyTargets"]["status"].clone()
     };
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     assert_eq!(status(&panel), "idle");
     assert!(panel.begin_history(&context, &item, main, &tip).is_err());
     let former = panel.begin_history_targets(&context, &item).unwrap();
@@ -3443,6 +3476,7 @@ fn panel_history_picker_is_deferred_and_reports_only_complete_choices() {
 
     let former = panel.begin_history_targets(&context, &item).unwrap();
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     let picker = panel.begin_history_targets(&context, &item).unwrap();
     assert!(!panel.complete_history_targets(former.run()));
     assert_eq!(status(&panel), "pending");
@@ -3476,7 +3510,7 @@ fn panel_history_picker_is_deferred_and_reports_only_complete_choices() {
 
 #[test]
 fn panel_history_picker_refuses_git_warnings_with_or_without_valid_refs() {
-    let (_root, git, mut panel, item) = history_panel();
+    let HistoryPanel { root: _root, git, mut panel, item } = history_panel();
     let context = panel.context();
     let target = "refs/heads/main";
     let scan = panel.begin_history(&context, &item, target, &git.resolve(target).unwrap()).unwrap();
@@ -3501,7 +3535,7 @@ fn panel_history_picker_refuses_git_warnings_with_or_without_valid_refs() {
 #[test]
 fn panel_history_keeps_the_receipt_when_an_undo_claim_requires_binary_replay() {
     use intcad_project::work_items::{deliver::{self, Confirm}, integrate};
-    let (root, git, mut panel, item) = history_panel();
+    let HistoryPanel { root, git, mut panel, item } = history_panel();
     let context = panel.context();
     let target = "refs/heads/main";
     let task = format!("refs/heads/task/{item}");
@@ -3531,6 +3565,7 @@ fn panel_history_keeps_the_receipt_when_an_undo_claim_requires_binary_replay() {
     let tip = git.commit_object(&claimed, &[later], &format!("Work-Items-Reverts: {}\n", delivery.commit)).unwrap();
     git.text(&["update-ref", target, &tip]).unwrap();
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     load_history_targets(&mut panel, &context, &item);
     let job = panel.begin_history(&context, &item, target, &tip).unwrap();
     assert!(panel.complete_history(job.run()));
@@ -3542,16 +3577,17 @@ fn panel_history_keeps_the_receipt_when_an_undo_claim_requires_binary_replay() {
 #[test]
 fn panel_history_bounds_work_even_with_many_small_malformed_events() {
     use intcad_project::work_items::Item;
-    let (root, git, mut panel, item) = history_panel();
+    let HistoryPanel { root, git, mut panel, item } = history_panel();
     let context = panel.context();
     let dir = root.join(Item::event_dir(&item));
     std::fs::create_dir_all(&dir).unwrap();
-    for i in 0..600 {
+    for i in 0..3000 {
         std::fs::write(dir.join(format!("{i}.json")), b"not an event").unwrap();
     }
     git.text(&["add", "--", &Item::event_dir(&item)]).unwrap();
     git.text(&["commit", "-qm", "many small malformed event files"]).unwrap();
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     load_history_targets(&mut panel, &context, &item);
     let job = panel.begin_history(&context, &item, "refs/heads/main", &git.resolve("HEAD").unwrap()).unwrap();
     assert!(panel.complete_history(job.run()));
@@ -3588,6 +3624,7 @@ fn panel_delivery_requires_the_reviewed_target_and_human() {
     panel.observe(Some(&root));
     let context = panel.context();
     assert!(panel.open(&context, item));
+    settle_read(&mut panel);
     assert!(panel.start_delivery(&host, &context, &task, &source).is_err());
     panel.start_delivery(&host, &context, target, &old).unwrap();
     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
@@ -3628,6 +3665,7 @@ fn panel_delivery_requires_the_reviewed_target_and_human() {
 
     panel.cancel_comparison(&context, cmp).unwrap();
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     panel.start_delivery(&host, &context, target, &moved).unwrap();
     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     let cmp = view["comparison"]["id"].as_str().unwrap();
@@ -3662,6 +3700,7 @@ fn panel_delivery_requires_the_reviewed_target_and_human() {
     let first = "refs/heads/already-merged";
     git.text(&["update-ref", first, &source]).unwrap();
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     panel.start_delivery(&host, &context, first, &source).unwrap();
     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     let cmp = view["comparison"]["id"].as_str().unwrap();
@@ -3689,6 +3728,7 @@ fn panel_delivery_requires_the_reviewed_target_and_human() {
     let bad_tip = git.commit_object(&bad_tree, &[old.clone()], "invalid unchanged model on target\n").unwrap();
     git.text(&["update-ref", bad, &bad_tip]).unwrap();
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     panel.start_delivery(&host, &context, bad, &bad_tip).unwrap();
     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     let cmp = view["comparison"]["id"].as_str().unwrap();
@@ -3710,6 +3750,7 @@ fn panel_delivery_requires_the_reviewed_target_and_human() {
     git.text(&["update-ref", &task, &broken_tip, &source]).unwrap();
     git.text(&["update-ref", broken_target, &broken_tip]).unwrap();
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     panel.start_delivery(&host, &context, broken_target, &broken_tip).unwrap();
     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     let cmp = view["comparison"]["id"].as_str().unwrap();
@@ -3728,12 +3769,12 @@ fn panel_delivery_requires_the_reviewed_target_and_human() {
     git.text(&["update-ref", &task, &malformed_json_tip, &broken_tip]).unwrap();
     git.text(&["update-ref", bad_json, &malformed_json_tip]).unwrap();
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     panel.start_delivery(&host, &context, bad_json, &malformed_json_tip).unwrap();
     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     let cmp = view["comparison"]["id"].as_str().unwrap();
     assert!(panel.prepare_comparison(&host, &context, cmp).unwrap_err().contains("Malformed.json"));
     assert!(deliver::history(&root, item, bad_json, &malformed_json_tip).unwrap().receipts.is_empty());
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -3760,6 +3801,7 @@ fn panel_publication_moves_only_the_exact_unchecked_out_task() {
     panel.observe(Some(&root));
     let context = panel.context();
     assert!(panel.open(&context, item));
+    settle_read(&mut panel);
     panel.start_comparison(&host, &context, &work, &source).unwrap();
     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     let comparison = view["comparison"]["id"].as_str().unwrap();
@@ -3836,7 +3878,6 @@ fn panel_publication_moves_only_the_exact_unchecked_out_task() {
     let task_location = view["detail"]["locations"].as_array().unwrap().iter()
         .find(|location| location["reference"] == task).unwrap();
     assert_eq!(task_location["tip"], candidate, "closing a successful comparison refreshes the selected task");
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -3985,7 +4026,6 @@ fn task_publication_rejects_stale_refs_and_publishes_only_the_frozen_contributio
     assert_eq!(git.text(&["write-tree"]).unwrap(), next["candidate"].as_str().unwrap());
     assert_eq!(std::fs::read(path.join("next.txt")).unwrap(), b"second contribution\n");
     assert_eq!(git.text(&["status", "--porcelain=v1"]).unwrap(), "");
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -4391,7 +4431,6 @@ fn integration_command_resumes_only_the_named_checkpoint() {
     let cancel = json!({"integrationId":isolated["integrationId"]});
     command::execute(&mut session, &host, "work_item.integrate_cancel", &cancel).unwrap().unwrap();
     assert_eq!(foreign.text(&["worktree", "list", "--porcelain"]).unwrap(), foreign_before);
-    std::fs::remove_dir_all(foreign_path).unwrap();
     let started = command::execute(&mut session, &host, "work_item.integrate", &begin).unwrap().unwrap();
     assert_eq!(started["conflicts"].as_array().unwrap().len(), 2);
     let id = started["integrationId"].as_str().expect("pending conflicts need a session ID");
@@ -4430,7 +4469,6 @@ fn integration_command_resumes_only_the_named_checkpoint() {
     let result = command::execute(&mut reopened, &host, "work_item.integrate_cancel", &json!({"integrationId":stop_id})).unwrap().unwrap();
     assert_eq!(result["cancelled"], true);
     assert!(run(&mut reopened, json!({"integrationId":stop_id})).is_err());
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -4461,7 +4499,6 @@ fn initialization_command_requires_the_confirmation_from_its_preview() {
         &mut session, &host, "work_item.init", &json!({"confirmation": confirmation}),
     ).unwrap().unwrap();
     assert!(result["commit"].is_string());
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -7589,4 +7626,97 @@ fn an_agent_starts_a_contribution_only_under_its_own_name() {
     );
     git.worktree_remove(&person_folder).unwrap();
     std::fs::remove_dir_all(root).unwrap();
+
+#[test]
+fn remote_only_item_inspect_reads_events_from_the_fetched_tip() {
+    let (path, mut session) = project();
+    let host = Host { enabled: true, ..Default::default() };
+    let created = command::execute(
+        &mut session, &host, "work_item.create",
+        &json!({"kind":"ticket","title":"Recorded elsewhere"}),
+    ).unwrap().unwrap();
+    let item = created["item"]["id"].as_str().unwrap().to_string();
+    let recorded = command::execute(
+        &mut session, &host, "work_item.comment",
+        &json!({"id":item, "actor":"alice", "text":"Only the fetched tip holds this."}),
+    ).unwrap().unwrap();
+    let tip = recorded["commit"].as_str().unwrap().to_string();
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let local = format!("refs/heads/task/{item}");
+    let fetched = format!("refs/remotes/origin/task/{item}");
+    git.text(&["update-ref", &fetched, &tip]).unwrap();
+    assert_eq!(git.ref_target(&local).unwrap(), Some(tip.clone()));
+    git.text(&["update-ref", "-d", &local]).unwrap();
+    assert_eq!(git.ref_target(&local).unwrap(), None);
+
+    let inspected = command::execute(
+        &mut session, &host, "work_item.inspect", &json!({"id":item}),
+    ).unwrap().unwrap();
+    assert_eq!(inspected["item"]["id"], item.as_str());
+    let events = inspected["events"].as_array().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["type"], "comment");
+    assert_eq!(events[0]["text"], "Only the fetched tip holds this.");
+    assert_eq!(inspected["tips"][0]["ref"], fetched.as_str());
+}
+
+#[test]
+fn task_mutations_refuse_a_checked_out_task_branch() {
+    use intcad_project::work_items::{Git, WorkItems, action};
+
+    let (path, mut session) = project();
+    let host = Host { enabled: true, ..Default::default() };
+    let created = command::execute(
+        &mut session, &host, "work_item.create",
+        &json!({"kind":"ticket","title":"Open elsewhere"}),
+    ).unwrap().unwrap();
+    let item = created["item"]["id"].as_str().unwrap().to_string();
+    let reference = format!("refs/heads/task/{item}");
+    let git = Git::open(&path).unwrap();
+    let tip = git.resolve(&reference).unwrap();
+    let tree = git.commit_tree(&tip).unwrap();
+    git.text(&["checkout", "-q", &format!("task/{item}")]).unwrap();
+    assert_eq!(git.text(&["symbolic-ref", "HEAD"]).unwrap(), reference);
+    assert!(git.status().unwrap().is_empty());
+
+    let comment = command::execute(
+        &mut session, &host, "work_item.comment",
+        &json!({"id":item, "actor":"alice", "text":"Do not record this while open"}),
+    );
+    let edit = command::execute(
+        &mut session, &host, "work_item.edit",
+        &json!({"id":item, "title":"Changed while open", "seen":tip}),
+    );
+    let check = command::execute(
+        &mut session, &host, "work_item.check",
+        &json!({"item":item, "actor":"alice", "paths":["Bracket.sc"], "result":"manual"}),
+    );
+    for refused in [comment, edit, check] {
+        let error = refused.unwrap().unwrap_err().to_string();
+        assert!(error.contains("checked out"), "{error}");
+        assert!(error.contains("switch off the task branch"), "{error}");
+        assert_eq!(git.ref_target(&reference).unwrap(), Some(tip.clone()));
+        assert_eq!(git.resolve("HEAD").unwrap(), tip);
+        assert_eq!(git.text(&["write-tree"]).unwrap(), tree);
+        assert_eq!(git.commit_tree(&tip).unwrap(), tree);
+        assert!(git.status().unwrap().is_empty());
+        {
+            let _writer = action::Writer::begin(&git).expect("the open task branch stays clean");
+        }
+    }
+    let store = WorkItems::open(&path).unwrap();
+    assert!(store.events_at(&item, &tip).unwrap().is_empty(), "a refused mutation records no event");
+
+    git.text(&["checkout", "-q", "main"]).unwrap();
+    let owner = Temp::new("linked");
+    let linked = owner.join("checkout");
+    git.text(&["worktree", "add", "-q", linked.to_str().unwrap(), &format!("task/{item}")]).unwrap();
+    let error = command::execute(
+        &mut session, &host, "work_item.comment",
+        &json!({"id":item, "actor":"alice", "text":"Owned by the linked checkout"}),
+    ).unwrap().unwrap_err().to_string();
+    assert!(error.contains("another worktree"), "{error}");
+    assert_eq!(git.ref_target(&reference).unwrap(), Some(tip));
+    assert!(Git::open(&linked).unwrap().status().unwrap().is_empty());
+    git.text(&["worktree", "remove", "--force", linked.to_str().unwrap()]).unwrap();
 }

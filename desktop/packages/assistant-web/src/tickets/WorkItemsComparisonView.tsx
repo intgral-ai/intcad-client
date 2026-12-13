@@ -1,16 +1,19 @@
-import { useEffect, useRef } from 'react';
-import { post } from '../host';
-import type { TicketsState, WorkItemsCheckout, WorkItemsComparison, WorkItemsThirdEditor } from '../host';
+import { useEffect, useRef, useState } from 'react';
+import { post, withinTicketActivation } from '../host';
+import type { TicketsState, WorkItemsCheckout, WorkItemsComparison, WorkItemsError, WorkItemsThirdEditor } from '../host';
 import { CheckoutNote } from './parts';
 import { GitIdentity } from './GitIdentity';
 import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
-import { Notice } from '@/ds/components/Notice';
+import { ErrorNotice } from './ErrorNotice';
 
-export function WorkItemsComparisonView({ view, checkout, context, words, canChoose, error, identity, thirdEditor, thirdBusy, thirdRetained }: {
-  view: WorkItemsComparison; checkout?: WorkItemsCheckout | null; context: string; words: TicketsState['strings']; canChoose: boolean; error?: string | null;
+export function WorkItemsComparisonView({ view, checkout, context, words, canChoose, error, identity, checkoutPending, checkoutError, thirdEditor, thirdBusy, thirdRetained, accessNotices, activation }: {
+  view: WorkItemsComparison; checkout?: WorkItemsCheckout | null; context: string; words: TicketsState['strings']; canChoose: boolean; error?: WorkItemsError | null;
   identity?: boolean;
+  checkoutPending?: boolean; checkoutError?: WorkItemsError | null;
   thirdEditor?: WorkItemsThirdEditor | null; thirdBusy?: boolean; thirdRetained?: string | null;
+  accessNotices?: React.ReactNode;
+  activation?: string;
 }) {
   const comparison = view.id;
   const candidate = view.candidate;
@@ -19,15 +22,40 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     heading.current?.focus();
-    const escape = (event: KeyboardEvent) => {
+  }, [comparison]);
+  useEffect(() => {
+    const escape = withinTicketActivation((event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
         if (!thirdEditor) post({ type: 'ticket_work_items_compare_cancel', context, comparison });
       }
-    };
+    });
     window.addEventListener('keydown', escape);
     return () => window.removeEventListener('keydown', escape);
-  }, [context, comparison, thirdEditor]);
+  }, [activation, context, comparison, thirdEditor]);
+  const retryHeader = { label: words.workItemsRetryRead, run: () => post({ type: 'ticket_work_items_read_retry', context, comparison }) };
+  // The comparison cannot read the page again in place: close it, then read the page again.
+  const reload = { label: words.workItemsRefresh, run: () => {
+    post({ type: 'ticket_work_items_compare_cancel', context, comparison });
+    post({ type: 'ticket_work_items_refresh', context });
+  } };
+  // A full refresh closes the comparison before reading again.
+  const noticeError = (value: WorkItemsError): WorkItemsError => {
+    if (value.action === 'refresh') return { ...value, action: 'retry_read' };
+    return value;
+  };
+  // A retry is offered only when it re-sends the request that failed: the last preview.
+  const [lastPreview, setLastPreview] = useState<{ path: string; stage: number } | null>(null);
+  const preview = (path: string, stage: number) => {
+    setLastPreview({ path, stage });
+    post({ type: 'ticket_work_items_compare_preview', context, comparison, path, stage });
+  };
+  const retryPreview = lastPreview ? { run: () => post({ type: 'ticket_work_items_compare_preview', context, comparison, ...lastPreview }) } : null;
+  const targetOpen = !!checkout?.branch && checkout.branch === view.targetRef;
+  // The publish may have landed although no answer came back: no "has not changed" claim and no
+  // second write, only the page check that can show the task as it is now.
+  const publishUnverified = !formalDelivery && !view.published && !!candidate && !!error
+    && (error.situation === 'incomplete' || error.situation === 'interrupted') && !targetOpen;
   const unresolved = view.conflicts.filter(path => !path.choice).length;
   const sides = [
     { stage: 1, name: words.workItemsAncestor, revision: view.base },
@@ -36,6 +64,7 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
   ];
   return (
     <div className="flex h-dvh flex-col bg-background text-foreground">
+      {accessNotices}
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
         <div className="min-w-0">
           <h1 ref={heading} tabIndex={-1} className="text-lg font-semibold focus-visible:outline-2 focus-visible:outline-border-focus">
@@ -53,11 +82,13 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
           </Button>
         </div>
       </header>
-      <div className="px-4 pt-3"><CheckoutNote checkout={checkout} words={words} /></div>
+      <div className="px-4 pt-3"><CheckoutNote checkout={checkout} words={words} pending={checkoutPending} error={checkoutError} context={context} retry={retryHeader} /></div>
       <main className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
-        {error && <Notice variant="destructive"><Notice.Message>{error}</Notice.Message></Notice>}
+        {error && !(targetOpen && error.refusal === 'publish_open_task') &&
+          <ErrorNotice error={publishUnverified ? { ...error, action: 'none', next: '' } : noticeError(error)}
+            words={words} context={context} retry={reload} />}
         {error && identity && <GitIdentity context={context} words={words} />}
-        {view.previewError && <Notice variant="destructive"><Notice.Message>{view.previewError}</Notice.Message></Notice>}
+        {view.previewError && <ErrorNotice error={noticeError(view.previewError)} words={words} context={context} retry={retryPreview} />}
         {view.previewPending && <p role="status" className="text-sm">{words.workItemsPreviewPending}</p>}
         {thirdRetained && <p role="status" className="break-all text-xs">{words.workItemsThirdRetained} <code>{thirdRetained}</code></p>}
         {thirdEditor && <div className="space-y-2 rounded-lg border border-border bg-card p-3">
@@ -100,7 +131,7 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
                 <p className="break-all font-mono text-muted-foreground">{file.object ?? words.workItemsFileAbsent}</p>
                 {file.canPreview && <Button size="sm" variant="ghost" disabled={view.previewPending}
                   aria-label={`${words.workItemsPreviewGeometry}: ${file.path}`}
-                  onClick={() => post({ type: 'ticket_work_items_compare_preview', context, comparison, path: file.path, stage: 4 })}>
+                  onClick={() => preview(file.path, 4)}>
                   {words.workItemsPreviewGeometry}
                 </Button>}
                 {showImage && <img width={320} height={240} className="block h-auto max-w-full rounded"
@@ -124,15 +155,20 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
           </>}
         </section>}
         {!formalDelivery && candidate && <div className="space-y-2 rounded-lg border border-border bg-card p-3">
-          <h2 role="status" className="text-sm font-semibold">{view.published ? words.workItemsTaskPublished : words.workItemsCandidate}</h2>
+          {view.published
+            ? <h2 role="status" className="text-sm font-semibold">{words.workItemsTaskPublished}</h2>
+            : !publishUnverified && <h2 role="status" className="text-sm font-semibold">{words.workItemsCandidate}</h2>}
           <p className="break-all font-mono text-xs">{candidate.commit}</p>
-          {!view.published && <>
-            <p className="text-xs text-muted-foreground">{words.workItemsPublishScope}</p>
-            <Button size="sm" variant="primary" disabled={!canChoose || !!thirdEditor}
-              onClick={() => post({ type: 'ticket_work_items_compare_publish', context, comparison, candidate: candidate.commit })}>
-              {words.workItemsPublishTask}
-            </Button>
-          </>}
+          {!view.published && (publishUnverified
+            ? <Button size="sm" variant="primary" disabled={!!thirdEditor} onClick={reload.run}>{reload.label}</Button>
+            : <>
+              <p className="text-xs text-muted-foreground">{words.workItemsPublishScope}</p>
+              {targetOpen && <p role="status" className="text-xs">{words.workItemsPublishOpenTask}</p>}
+              <Button size="sm" variant="primary" disabled={!canChoose || !!thirdEditor || targetOpen}
+                onClick={() => post({ type: 'ticket_work_items_compare_publish', context, comparison, candidate: candidate.commit })}>
+                {words.workItemsPublishTask}
+              </Button>
+            </>)}
         </div>}
         {view.conflicts.map(path => <section key={path.path} className="space-y-2 rounded-lg border border-border p-3" aria-label={path.path}>
           <div className="flex flex-wrap items-center gap-2">
@@ -154,7 +190,7 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
                   : <p className="text-xs">{words.workItemsFileAbsent}</p>}
                 {stage?.canPreview && (
                   <Button size="sm" variant="ghost" disabled={view.previewPending} aria-label={`${words.workItemsPreviewGeometry}: ${label}`}
-                    onClick={() => post({ type: 'ticket_work_items_compare_preview', context, comparison, path: path.path, stage: side.stage })}>
+                    onClick={() => preview(path.path, side.stage)}>
                     {words.workItemsPreviewGeometry}
                   </Button>
                 )}

@@ -120,9 +120,12 @@ not define, or when a translation drops a value its English text or a page fills
 The Work Items view requests `ui.work_items_*` ids that no restored catalog
 defines; the held overlays listed in `LOCALE-ATTRIBUTION.md` stay held. They are
 defined by the Client-authored pending overlays
-`assets/locales/pending/work-items-{contribution,copy,definition,goal,history,preferences,project,read-only,record,requirement,shell,snapshot}.json`
+`assets/locales/pending/work-items-{contribution,copy,definition,discard,errors,goal,guards,history,notice,preferences,project,read-only,record,requirement,shell,signed-out,snapshot}.json`
 in `en` and `zh`, written with an AI coding agent from the page and host source
-and not yet reviewed by native speakers. Other locales fall back to English.
+and not yet reviewed by native speakers. The `work-items-signed-out.json` overlay
+also carries `ar`, `he`, `ja` and `vi`, for the sign-in instructions and the
+stale-session sentence the page may show in those languages. Other locales fall
+back to English.
 The `prefs.part_tickets.*` labels live in `work-items-preferences.json`; the New
 Project dialog's own `new_project.*` ids come from `issue123-panels.json`, and the
 baseline step that follows it uses the `ui.work_items_baseline_*` ids in
@@ -158,8 +161,10 @@ Excluded on purpose:
   ten account-native test modules remain withheld; product authentication checks were not
   removed.
 - All crate `tests/`, `examples/`, `test_data/`, fixtures and corpus files.
-- Other font bundles are withheld. The six frozen Assistant frontend files and
-  their separate third-party notices are imported unchanged under the confirmed private scope.
+- Other font bundles are withheld. At import, the six frozen Assistant frontend files and
+  their separate third-party notices were imported unchanged under the confirmed private
+  scope; later bundle regeneration made `assistant.js` and `style.css` `derived` (the
+  per-file truth is the `disposition` column).
 - `assets/icons/app/windows/exports/solidcraft-executable.ico` (build-only Windows input).
 - The 48 `height.png` maps, the other render catalogs, the SELENE native design, its
   fonts and every other referenced render payload: outside the confirmed 216 + 2
@@ -170,8 +175,10 @@ Excluded on purpose:
 Sixteen paths from `70e6855` were approved for private source intake only.
 `SOURCES.tsv` records each frozen blob and SHA-256 and the destination SHA-256;
 `ATTRIBUTION.md` carries only the relevant packaging/metadata and hicolor export
-credits. The 14 retained inputs are byte-exact. The two adapted scripts are
-`packaging/env.sh` and `packaging/linux/package.sh`.
+credits. At import, the 14 retained inputs were byte-exact and the two adapted scripts were
+`packaging/env.sh` and `packaging/linux/package.sh`. As of 2026-12-13 the inventory records
+10 of the 16 `packaging/` rows as `verbatim` and 6 as `derived`; the per-file truth is the
+`disposition` column of `SOURCES.tsv`.
 
 `packaging/linux/package.sh` is read-only preflight and **always refuses to
 package** (exit 1 for valid invocations, including `--skip-build`). The desktop
@@ -248,11 +255,11 @@ SHA-256, the working SHA-256, the disposition and the rights basis.
 | Imported files | 350 |
 | Production `.rs` | 347 (346 under `src/`, plus `build.rs`) |
 | Other imported files | 3 (`Cargo.toml`, `src/blur.wgsl`, `src/update/trusted-release-key.pub`) |
-| Byte-faithful to `70e6855` | 331 |
-| Deliberate derived changes | 19 |
+| Byte-faithful to `70e6855` (as of 2026-12-13) | 291 |
+| Derived changes (as of 2026-12-13) | 59 |
 | Excluded frozen files | 326 (174 `tests/`, 3 `examples/`, 147 test-only `src` modules, 2 `src/test_data` files) |
 
-The 19 derived files are:
+The 19 import-time derived files are:
 
 1. **Entitlement carrier routing** — 15 files (14 direct plus the grouped import in
    `agent_chat/acp_client.rs`) spell `intcad_entitlement` instead of the removed
@@ -274,6 +281,14 @@ The 19 derived files are:
    imported `solidcraft-agent-task` and `solidcraft-agent-task-engine` edges are declared;
    the approved `solidcraft-mcp` crate is declared under the native target.
    No default feature or replacement production dependency was invented.
+
+As of 2026-12-13 the inventory records 291 of the 350 frozen `crates/ui-egui` paths as
+`verbatim` and 59 as `derived`. The files beyond the original 19 were changed after import
+by Work Items and account work. The per-file truth is the `disposition` column of
+`SOURCES.tsv`; the list above remains the history of what the import itself adapted.
+`tests/test_product_attribution.py`'s
+`test_every_row_matches_its_file_and_disposition` checks every row's working hash, requires
+every `verbatim`-family row to equal its source hash, and accepts only known dispositions.
 
 Rights basis for these rows is the original INT-1501 migration scope: first-party Client
 production source under the repository's MIT OR Apache-2.0 declaration. This records the

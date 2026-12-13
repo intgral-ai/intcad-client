@@ -343,6 +343,7 @@ mod viewport_status_fixture;
 pub mod workspace;
 
 use std::sync::mpsc::Receiver;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -844,7 +845,7 @@ pub struct SolveApp {
     /// Intcad product account and available-credit UI; no port is installed by default.
     pub account: account::State,
     /// Host-injected billing authority for controlled entries; `None` fails closed.
-    pub(crate) billing: Option<Box<dyn intcad_entitlement::BillingPort + Send>>,
+    pub(crate) billing: Option<(Arc<()>, Box<dyn intcad_entitlement::BillingPort + Send>)>,
     /// Host-injected durable operation journal shared by Review and Control. The desktop
     /// composition root installs the real ledger.
     pub(crate) review_store: Option<Box<dyn intcad_entitlement::OperationStore + Send>>,
@@ -855,6 +856,8 @@ pub struct SolveApp {
     pub(crate) commit_scope: Option<intcad_entitlement::AuthenticatedHostScope>,
     /// The host's current account status for revocation checks at scheduling and commit.
     pub(crate) commit_account: Option<Box<dyn intcad_entitlement::AccountService + Send>>,
+    /// Instance identity for the account-backed billing adapter.
+    commit_billing_identity: Arc<()>,
     /// The host's monotonic clock, re-read at the actual commit point (never a request's creation
     /// time). `None` keeps controlled commits closed.
     pub(crate) commit_clock: Option<Box<dyn intcad_entitlement::MonotonicClock + Send>>,
@@ -1065,6 +1068,7 @@ impl SolveApp {
             budget: intcad_entitlement::BudgetTable::unverified_default(),
             commit_scope: None,
             commit_account: None,
+            commit_billing_identity: Arc::new(()),
             commit_clock: None,
             pending_settlements: Vec::new(),
             new_project: None,
@@ -1098,7 +1102,7 @@ impl SolveApp {
         billing: Box<dyn intcad_entitlement::BillingPort + Send>,
         budget: intcad_entitlement::BudgetTable,
     ) {
-        self.billing = Some(billing);
+        self.billing = Some((Arc::new(()), billing));
         self.install_budget(budget);
     }
 
@@ -1140,7 +1144,14 @@ impl SolveApp {
                 scope, clock, account,
             )));
         }
-        self.billing.as_mut().map(|billing| crate::billing_adapter::BillingSource::Installed(billing.as_mut()))
+        self.billing.as_mut().map(|(_, billing)| crate::billing_adapter::BillingSource::Installed(billing.as_mut()))
+    }
+
+    pub(crate) fn billing_source_identity(&self) -> Option<&Arc<()>> {
+        if let Some((identity, _)) = &self.billing {
+            return Some(identity);
+        }
+        self.has_commit_authority().then_some(&self.commit_billing_identity)
     }
 
     /// Install the host's current authenticated identity, account status and monotonic clock for
@@ -1155,6 +1166,7 @@ impl SolveApp {
     ) {
         self.commit_scope = Some(scope);
         self.commit_account = Some(account);
+        self.commit_billing_identity = Arc::new(());
         self.commit_clock = Some(clock);
     }
 
@@ -1174,13 +1186,26 @@ impl SolveApp {
 
     /// Close the current account session's authority without touching work already committed.
     ///
-    /// Sign-out, an account switch and app exit call this: new controlled work is refused, queued
+    /// Sign-out and account switches call this: new controlled work is refused, queued
     /// admissions become stale, and results admitted by the old session cannot commit. Settlement
     /// recovery stays behind under its original operation id; nothing is rerun.
     pub fn end_controlled_session(&mut self) {
+        self.revoke_controlled_session();
+        crate::save_job::clear_record_state(self);
+    }
+
+    fn revoke_controlled_session(&mut self) {
         self.clear_commit_authority();
         crate::execution_guard::invalidate_context(self);
-        crate::save_job::clear_record_state(self);
+    }
+
+    /// Stop desktop intake and release unused admissions while their original authority is live.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn end_desktop_controlled_session(&mut self) {
+        self.control_rx = None;
+        control::release_on_exit(self);
+        // The window still drains records for Saves it already admitted.
+        self.revoke_controlled_session();
     }
 
     /// Apply an account lifecycle event raised by the injected port, outside a frame.
@@ -1496,9 +1521,19 @@ impl SolveApp {
 
     /// Run a command programmatically (JSON parameters, no dialogs).
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        let command = execution_guard::RunnerCommand::checked(id).map_err(|error| execution_guard::refusal_message(&error))?;
+        self.run_checked(command, params)
+    }
+
+    pub(crate) fn run_requested(&mut self, command: execution_guard::RequestedCommand<'_>, params: Value) -> Result<Value, String> {
+        let command = command.checked().map_err(|error| execution_guard::refusal_message(&error))?;
+        self.run_checked(command, params)
+    }
+
+    fn run_checked(&mut self, command: execution_guard::RunnerCommand<'_>, params: Value) -> Result<Value, String> {
         // One spelling for every caller (menus, control channel, tests): the comparisons below
         // and the engine execute the registered id, whatever case the caller used.
-        let id = solidcraft_engine::resolve_command_id(id).unwrap_or(id);
+        let id = solidcraft_engine::resolve_command_id(command.id()).unwrap_or(command.id());
         if let Some(path) = self.work_item_editor.as_deref() {
             let mut params = params;
             if id.starts_with("file.") {
@@ -1508,17 +1543,31 @@ impl SolveApp {
                 return Err("the third-result editor can only open its assigned scratch model".into());
             }
             let scope = self.work_item_editor_scope();
-            return solidcraft_engine::io::vfs::scoped(scope, || self.run_resolved(id, params));
+            return solidcraft_engine::io::vfs::scoped(scope, || self.run_resolved(command, params));
         }
-        self.run_resolved(id, params)
+        self.run_resolved(command, params)
     }
 
-    fn run_resolved(&mut self, id: &str, params: Value) -> Result<Value, String> {
+    fn run_resolved(&mut self, command: execution_guard::RunnerCommand<'_>, params: Value) -> Result<Value, String> {
+        let id = solidcraft_engine::resolve_command_id(command.id()).unwrap_or(command.id());
         if solidcraft_engine::panels::commands::is_command(id) {
             return self.run_panel_command(id, &params).map_err(solidcraft_engine::panels::commands::error_text);
         }
-        if self.file_load.busy() || self.file_picker.is_some() || self.saving.is_some() {
+        let save = matches!(id, "file.save" | "file.save_as");
+        let navigation = matches!(id, "doc.open" | "doc.close");
+        if save {
+            if let Some(reason) = crate::tickets::work_items_save_block_reason(self, id, &params) {
+                return Err(crate::i18n::format(reason, &[]));
+            }
+        }
+        if self.file_load.busy() || self.file_picker.is_some() || self.saving.is_some()
+            || (!save && !navigation
+                && (crate::tickets::work_items_publication_busy(self) || crate::tickets::work_items_recovery_busy(self)))
+        {
             return Err("a file operation is in progress".into());
+        }
+        if !save && !navigation && crate::tickets::work_items_edit_blocked(self) {
+            return Err(crate::i18n::format("ui.work_items_owner_operation_edit", &[]));
         }
         // The editor's own marker moves come through here, so only Undo, Redo and Play close it.
         if matches!(id, "edit.undo" | "edit.redo" | "timeline.play") {
@@ -1941,6 +1990,10 @@ impl SolveApp {
     }
 
     fn start_with_variant_memory(&mut self, id: &str, remember_variant: bool, opener: Option<egui::Rect>, section_edit: bool) {
+        if let Err(error) = execution_guard::RunnerCommand::checked(id) {
+            self.set_status(execution_guard::refusal_message(&error), true);
+            return;
+        }
         // A tool can be started outside the frame's scope (a direct `start`, a shortcut in
         // `logic`): build its hint in the user's language, not the thread default.
         let _language = crate::i18n::scope(&self.preferences.language);
@@ -3270,6 +3323,8 @@ impl SolveApp {
         file_load::tick(self, ctx);
         save_job::tick(self, false);
         save_job::tick_record(self, false);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::tickets::poll_record_background(self, ctx);
         edit_in_place::tick(self);
         let typing = ctx.egui_wants_keyboard_input();
         if ctx.input(|i| i.pointer.button_clicked(egui::PointerButton::Extra1) || (i.key_pressed(egui::Key::BrowserBack) && !typing)) {
@@ -3384,6 +3439,23 @@ impl SolveApp {
         }
     }
 
+    /// Timestamp the trusted activation before the action crosses into the host queue.
+    /// OS-authorized accessibility can already drive the real mouse and keyboard, so its clicks
+    /// are treated as the user. App-injected input and auto-repeat are not fresh activations.
+    pub(crate) fn trusted_press(&self, response: &egui::Response) -> Option<web_time::Instant> {
+        if !self.trusted_click(response) {
+            return None;
+        }
+        let fresh = response.clicked_by(egui::PointerButton::Primary)
+            || response.ctx.input(|input| {
+                input.has_accesskit_action_request(response.id, egui::accesskit::Action::Click)
+                    || input.events.iter().any(|event| {
+                        matches!(event, egui::Event::Key { key: egui::Key::Enter | egui::Key::Space, pressed: true, repeat: false, .. })
+                    })
+            });
+        self.input_trust.activation_at().filter(|_| fresh)
+    }
+
     /// Inject synthetic events (one pointer event per frame). Each injected event is marked
     /// untrusted in `from_platform`, so automation input can never be mistaken for a native
     /// activation.
@@ -3473,8 +3545,15 @@ impl SolveApp {
         issue_report::CadInput::block(self, ui, &mut report_input);
         semantic_content::begin(self, ui.ctx());
         self.cad_ui(ui, &mut report_input);
+        if self.account.finish_confirmation_frame() {
+            // The panel did not present the completion; the status surface carries no email.
+            self.set_status(self.tr("account.signed_in_confirmation").to_string(), false);
+            ui.ctx().request_repaint();
+        }
         semantic_content::finalize(self, ui.ctx());
         drop(report_input);
+        // A local account open in this input pass wins over any returned control frame.
+        self.deliver_control_screenshots(ui.ctx());
         // After everything else, on every page (the start page too, which returns early from
         // `cad_ui`): the window's edges resize it (#1381).
         if self.custom_titlebar && !self.native_resize_border {
@@ -3724,28 +3803,31 @@ impl SolveApp {
             // directly, past `SolveApp::run`'s guard, so without the save here it changed the
             // design the save was taken up for (#6003).
             let waits =
-                self.file_load.busy() || self.file_picker.is_some() || self.saving.is_some() || self.control_job.is_some() || self.agent.busy();
+                self.file_load.busy() || self.file_picker.is_some() || self.saving.is_some()
+                || self.control_job.is_some() || self.agent.busy()
+                || crate::tickets::work_items_publication_busy(self)
+                || crate::tickets::work_items_recovery_busy(self)
+                || crate::tickets::work_items_edit_blocked(self);
             // A screenshot waiting for an opened design to be meshed holds what came after it.
             let shot_waits = open_meshing::active(self) && self.control_held.front().is_some_and(|r| r.method == "ui.screenshot");
             // Held requests go first, in order, once nothing makes them wait.
             let held = if waits || shot_waits { None } else { self.control_held.pop_front() };
             let Some(mut req) = held.or_else(|| rx.as_ref().and_then(|rx| rx.try_recv().ok())) else { break };
             if req.refuse_cancelled_chat() {
+                control::release_unstarted(self, &mut req);
+                continue;
+            }
+            if let Some(reply) = control::hold_record_write(self, &mut req) {
+                let _ = req.reply.send(reply);
                 continue;
             }
             if let Err(error) = execution_guard::admit(self, &mut req) {
                 let _ = req.reply.send(execution_guard::refusal_json(&error));
+                control::release_unstarted_with(self, &mut req, error.release_code());
                 continue;
             }
-            if shot_waits {
-                if self.control_held.len() < MAX_HELD {
-                    self.control_held.push_back(req);
-                } else {
-                    let _ = req.reply.send(json!({"ok": false, "error": "a file operation is in progress"}));
-                }
-                continue;
-            }
-            if (waits && control_job::changes_the_design(&req.method))
+            if shot_waits
+                || (waits && control_job::changes_the_design(&req.method))
                 || (self.file_picker_busy() && matches!(req.method.as_str(), "ui.file" | "ui.home"))
                 // A screenshot shows the whole design: it waits until an opened one is meshed.
                 || (open_meshing::active(self) && req.method == "ui.screenshot")
@@ -3753,6 +3835,7 @@ impl SolveApp {
                 if self.control_held.len() < MAX_HELD {
                     self.control_held.push_back(req);
                 } else {
+                    control::release_unstarted(self, &mut req);
                     let _ = req.reply.send(json!({"ok": false, "error": "a file operation is in progress"}));
                 }
                 continue;
@@ -3792,6 +3875,9 @@ impl SolveApp {
             control::Outcome::Done(v) => {
                 let _ = reply.send(v);
             }
+            control::Outcome::Screenshot { .. } if account::account_panel_open(ctx) => {
+                let _ = reply.send(account_capture_refusal());
+            }
             // A window that is minimised or covered (another macOS Space) presents no frame:
             // say so at once rather than after the deadline (#1677).
             control::Outcome::Screenshot { .. } if window_hidden(ctx) => {
@@ -3808,6 +3894,19 @@ impl SolveApp {
             }
         }
         ctx.request_repaint();
+    }
+
+    fn refuse_account_control_captures(&mut self) {
+        if self.pending_shots.is_empty() {
+            return;
+        }
+        let cancelled: std::collections::HashSet<_> = self.pending_shots.iter().map(|(token, ..)| *token).collect();
+        self.queued_shots.retain(|(token, ..)| !cancelled.contains(token));
+        // Tokens already sent to the compositor are no longer pending, so late frames are ignored.
+        for (token, _, reply, _) in self.pending_shots.drain(..) {
+            self.shot_chat_turns.remove(&token);
+            let _ = reply.send(account_capture_refusal());
+        }
     }
 
     fn issue_screenshots(&mut self, ctx: &egui::Context) {
@@ -3843,28 +3942,9 @@ impl SolveApp {
                 true
             }
         });
-        if self.pending_shots.is_empty() && !issue_report::pending(self) {
-            return;
-        }
-        let events: Vec<_> = ctx.input(|i| {
-            i.raw
-                .events
-                .iter()
-                .filter_map(|e| match e {
-                    egui::Event::Screenshot { user_data, image, .. } => {
-                        let token = user_data.data.as_ref().and_then(|d| d.downcast_ref::<u64>()).copied()?;
-                        Some((token, image.clone()))
-                    }
-                    _ => None,
-                })
-                .collect()
-        });
-        for (token, image) in events {
-            issue_report::receive(self, token, image.clone());
-            if let Some(i) = self.pending_shots.iter().position(|(t, ..)| *t == token) {
-                let (_, path, reply, _) = self.pending_shots.remove(i);
-                self.shot_chat_turns.remove(&token);
-                let _ = reply.send(control::save_screenshot(&image, path.as_deref()));
+        if issue_report::pending(self) {
+            for (token, image) in screenshot_frames(ctx) {
+                issue_report::receive(self, token, image);
             }
         }
         let now = now_ms();
@@ -3879,6 +3959,39 @@ impl SolveApp {
             false
         });
     }
+
+    fn deliver_control_screenshots(&mut self, ctx: &egui::Context) {
+        if self.pending_shots.is_empty() {
+            return;
+        }
+        for (token, image) in screenshot_frames(ctx) {
+            if let Some(i) = self.pending_shots.iter().position(|(t, ..)| *t == token) {
+                let (_, path, reply, _) = self.pending_shots.remove(i);
+                self.shot_chat_turns.remove(&token);
+                let _ = reply.send(control::save_screenshot(&image, path.as_deref()));
+            }
+        }
+    }
+}
+
+fn account_capture_refusal() -> Value {
+    json!({"ok": false, "error": "refused: the account panel is in use"})
+}
+
+fn screenshot_frames(ctx: &egui::Context) -> Vec<(u64, std::sync::Arc<egui::ColorImage>)> {
+    ctx.input(|i| {
+        i.raw
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                egui::Event::Screenshot { user_data, image, .. } => {
+                    let token = user_data.data.as_ref().and_then(|d| d.downcast_ref::<u64>()).copied()?;
+                    Some((token, image.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    })
 }
 
 /// The window is minimised or fully covered, so it presents no frames (#1677). Unknown counts as

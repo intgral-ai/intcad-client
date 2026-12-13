@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 use solidcraft_engine::Session;
 use solidcraft_ui_egui::{self as ui, account::{AccountPort, AccountView, DeleteAccountGuide, DeviceCode, OwnModelView}};
 
+use super::test_support::Temp;
+
 use super::{AssistantWeb, SolveApp};
 
 const GOAL_REF: &str = "refs/heads/task/goal";
@@ -40,6 +42,10 @@ struct Goal {
     git: Git,
     tip: String,
     worktrees: Vec<PathBuf>,
+    worktree_owners: Vec<Temp>,
+    // Fields drop after Drop::drop in declaration order; the owned folder goes last.
+    #[allow(dead_code)] // owned for its Drop, never otherwise read
+    root_owner: Temp,
 }
 
 impl Drop for Goal {
@@ -49,7 +55,6 @@ impl Drop for Goal {
             let _ = std::fs::remove_dir_all(worktree);
         }
         let _ = self.git.text(&["worktree", "prune"]);
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 
@@ -71,8 +76,8 @@ impl Goal {
     }
 
     fn build(branches: &[&str], with_requirement: bool, signed_in: bool) -> Self {
-        let root = std::env::temp_dir().join(format!("intcad-goal-host-{}", format::new_id()));
-        std::fs::create_dir(&root).unwrap();
+        let root_owner = Temp::new("goal-host");
+        let root = root_owner.to_path_buf();
         let output = std::process::Command::new("git").current_dir(&root).args(["init", "-qb", "main"]).output().unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let git = Git::open(&root).unwrap();
@@ -122,9 +127,10 @@ impl Goal {
         web.finish_goal_frame(&mut app, &ctx);
         web.logic(&mut app, &ctx);
         web.receive(&mut app, &ctx, r#"{"type":"ready"}"#);
-        let mut fixture = Self { app, web, ctx, root, git, tip, worktrees: Vec::new() };
+        let mut fixture = Self { app, web, ctx, git, tip, worktrees: Vec::new(), worktree_owners: Vec::new(), root, root_owner };
         let snapshot = fixture.state();
         fixture.post(json!({"type":"ticket_work_items_open","context":snapshot["workItemsContext"],"id":"goal"}));
+        fixture.settle_read();
         fixture
     }
 
@@ -133,11 +139,13 @@ impl Goal {
     }
 
     fn post(&mut self, payload: Value) {
-        self.web.receive(&mut self.app, &self.ctx, &payload.to_string());
+        let message = crate::assistant_ticket_writes_tests::stamp_tickets_message(&mut self.app, payload);
+        self.web.receive(&mut self.app, &self.ctx, &message);
     }
 
     fn send(&mut self, payload: Value) -> Result<(), String> {
-        ui::tickets::receive(&mut self.app, &self.ctx, &payload.to_string())
+        let message = crate::assistant_ticket_writes_tests::stamp_tickets_message(&mut self.app, payload);
+        ui::tickets::receive(&mut self.app, &self.ctx, &message)
     }
 
     fn request(&mut self, operation: &str, id: &str) -> Value {
@@ -154,24 +162,87 @@ impl Goal {
         }
     }
 
+    fn settle_read(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            self.web.logic(&mut self.app, &self.ctx);
+            ui::tickets::poll_background(&mut self.app, &self.ctx);
+            if !ui::tickets::work_items_read_busy(&self.app) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the contribution read worker did not finish");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     fn settle(&mut self) {
         self.ready();
         self.web.logic(&mut self.app, &self.ctx);
         self.web.finish_goal_frame(&mut self.app, &self.ctx);
+        self.settle_publication();
+    }
+
+    /// Drive the owner frames until an admitted publication's worker result is reconciled.
+    fn settle_publication(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while ui::tickets::goal_busy(&self.app) {
+            self.web.logic(&mut self.app, &self.ctx);
+            self.web.finish_goal_frame(&mut self.app, &self.ctx);
+            assert!(Instant::now() < deadline, "the admitted publication did not finish");
+            std::thread::yield_now();
+        }
     }
 
     fn prepare_confirmation(&mut self) {
-        let review = self.request("review", "review");
+        self.prepare_confirmation_with_ids("review", "confirm");
+    }
+
+    fn prepare_confirmation_with_ids(&mut self, review_id: &str, confirmation_id: &str) {
+        let review = self.request("review", review_id);
         self.post(review);
         self.settle();
+        self.submit_confirmation(confirmation_id);
+        self.ready();
+        self.assert_not_published();
+    }
+
+    fn submit_confirmation(&mut self, confirmation_id: &str) {
         let reply = self.state()["workItemsGoal"]["review"].clone();
         assert_eq!(reply["canConfirm"], true, "{reply}");
-        let mut confirm = self.request("confirm", "confirm");
+        let mut confirm = self.request("confirm", confirmation_id);
         confirm["review"] = reply["id"].clone();
         confirm["tree"] = reply["tree"].clone();
         self.post(confirm);
-        self.ready();
-        self.assert_not_published();
+    }
+
+    /// Prepare a confirmation and stop its publication worker, returning the release gate.
+    fn start_publication(&mut self) -> std::sync::mpsc::Sender<()> {
+        self.prepare_confirmation();
+        let publish = ui::tickets::test_stall_next_tickets_worker(&mut self.app);
+        self.admit_publication();
+        publish
+    }
+
+    fn park_after_publication_writer_check(&mut self) -> std::sync::mpsc::Sender<()> {
+        let (release, parked) = std::sync::mpsc::channel();
+        let (entered, checked) = std::sync::mpsc::channel();
+        ui::tickets::test_after_publication_writer_check(&mut self.app, move || {
+            let _ = entered.send(());
+            let _ = parked.recv();
+        });
+        self.admit_publication();
+        checked.recv_timeout(Duration::from_secs(15)).expect("publication did not check the writer");
+        release
+    }
+
+    fn admit_publication(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !ui::tickets::goal_publishing(&self.app) {
+            self.web.logic(&mut self.app, &self.ctx);
+            self.web.finish_goal_frame(&mut self.app, &self.ctx);
+            assert!(Instant::now() < deadline, "the owner never admitted the prepared publication");
+            std::thread::yield_now();
+        }
     }
 
     fn assert_not_published(&self) {
@@ -185,11 +256,13 @@ impl Goal {
         let start = self.git.commit_object(&tree, std::slice::from_ref(&self.tip), &message).unwrap();
         let reference = format!("refs/heads/work/goal/{uuid}");
         self.git.text(&["update-ref", &reference, &start]).unwrap();
-        let path = std::env::temp_dir().join(format!("intcad-goal-contrib-{}", format::new_id()));
+        let owner = Temp::new("goal-contrib");
+        let path = owner.join("checkout");
         let text = path.to_string_lossy().into_owned();
         let branch = reference.strip_prefix("refs/heads/").unwrap();
         self.git.text(&["worktree", "add", "--quiet", &text, branch]).unwrap();
         self.worktrees.push(path.clone());
+        self.worktree_owners.push(owner);
         (path, reference, start)
     }
 
@@ -253,6 +326,7 @@ fn tickets_requirement_host_adds_the_closure_shape_and_a_goal_review_measures_it
     goal.tip = commit;
     goal.prepare_confirmation();
     goal.frame(vec![], false, |_| {});
+    goal.settle_publication();
     let closed = goal.git.resolve(GOAL_REF).unwrap();
     assert_ne!(closed, goal.tip, "the confirmed closure advanced the goal");
     assert_eq!(goal.state()["workItemsGoal"]["publication"]["receipt"]["commit"], closed);
@@ -271,10 +345,10 @@ fn tickets_requirement_host_refuses_signed_out_stale_extra_fields_and_has_no_oth
         }
         json!({"type": "ticket_work_items_requirement_add", "context": context, "request": "requirement-1", "draft": draft})
     };
-    assert!(signed_out.send(payload(target.clone(), None)).is_ok());
-    let refused = signed_out.state()["workItems"]["requirementReceipt"].clone();
-    assert_eq!(refused["status"], "refused", "{refused}");
-    assert!(refused["error"].as_str().unwrap().contains("sign in"));
+    assert_eq!(signed_out.send(payload(target.clone(), None)).unwrap_err(), "Sign in to make changes");
+    let refused = signed_out.state();
+    assert!(refused["workItems"]["requirementReceipt"].is_null(), "{refused}");
+    assert_eq!(refused["refusal"], json!({"kind":"sign_in_to_make_changes"}));
 
     let mut goal = Goal::bare();
     let state = goal.state();
@@ -303,6 +377,26 @@ fn tickets_requirement_host_refuses_signed_out_stale_extra_fields_and_has_no_oth
     assert!(error.contains("unknown action"), "{error}");
     assert!(intcad_project::command::find("work_item.requirement_add").is_none());
     assert!(intcad_project::command::find("work_item.add_volume_requirement").is_none());
+}
+
+#[test]
+fn delivery_confirm_rechecks_a_pending_edit_after_the_review_opened() {
+    let (mut fixture, history) = delivered_history();
+    fixture.git.text(&["checkout", "--quiet", "main"]).unwrap();
+    let preview = delivery_preview(&mut fixture, &history);
+    let tip = preview["tip"].as_str().unwrap().to_owned();
+    fixture.post(preview.clone());
+    fixture.settle();
+    let state = fixture.state();
+    let view = state["workItemsDeliveryChange"]["review"].clone();
+    assert_eq!(view["commit"], tip);
+    fixture.app.deferred_queue.push(("solid.box".into(), json!({})));
+    fixture.post(delivery_confirm(&preview, &view));
+    fixture.settle();
+    let state = fixture.state();
+    let text = state["workItemsDeliveryChange"].to_string();
+    assert!(text.contains("Finish or cancel the edit in"), "{text}");
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip, "the refused confirmation must not publish");
 }
 
 #[test]
@@ -347,6 +441,1127 @@ fn tickets_goal_host_ready_worker_cannot_publish_when_app_requests_quit_this_fra
 }
 
 #[test]
+fn a_save_waits_while_an_admitted_publication_owns_the_checkout() {
+    let mut goal = Goal::new();
+    goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+    goal.prepare_confirmation();
+    let publish = ui::tickets::test_stall_next_tickets_worker(&mut goal.app);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !ui::tickets::goal_publishing(&goal.app) {
+        goal.web.logic(&mut goal.app, &goal.ctx);
+        goal.web.finish_goal_frame(&mut goal.app, &goal.ctx);
+        assert!(Instant::now() < deadline, "the owner never admitted the prepared publication");
+        std::thread::yield_now();
+    }
+    let published = std::fs::read(goal.root.join("Box.sc")).unwrap();
+    assert!(!ui::save_job::start(&mut goal.app, "file.save", json!({})),
+        "a save started while a publication owned the design");
+    assert!(goal.app.status.as_ref().is_some_and(|(text, _, _)| text.contains("recording")),
+        "the refused save must show a plain wait status");
+    assert_eq!(std::fs::read(goal.root.join("Box.sc")).unwrap(), published,
+        "the save changed the design file during publication");
+    let other = goal.root.join("Other.sc");
+    assert!(!ui::save_job::start(&mut goal.app, "file.save_as", json!({"path": other.to_string_lossy(), "overwrite": true})),
+        "Save As onto a tracked path in the publishing project started");
+    publish.send(()).unwrap();
+    goal.settle_publication();
+}
+
+#[test]
+fn a_save_in_flight_refuses_a_goal_publication_admission() {
+    let mut goal = Goal::new();
+    let review = goal.request("review", "review");
+    goal.post(review);
+    goal.settle();
+    let ready = goal.state()["workItemsGoal"]["review"].clone();
+    let mut confirm = goal.request("confirm", "confirm");
+    confirm["review"] = ready["id"].clone();
+    confirm["tree"] = ready["tree"].clone();
+    // Prepare the confirmation, then let a save start before the owner admits publication.
+    let prepare = ui::tickets::test_stall_next_tickets_worker(&mut goal.app);
+    goal.post(confirm);
+    let uid = goal.app.session.uid;
+    ui::save_job::begin_test_save(&mut goal.app, uid);
+    prepare.send(()).unwrap();
+    goal.ready();
+    goal.web.logic(&mut goal.app, &goal.ctx);
+    goal.web.finish_goal_frame(&mut goal.app, &goal.ctx);
+    assert!(!ui::tickets::goal_publishing(&goal.app),
+        "an admitted publication started while a save was still writing the design");
+    let state = goal.state();
+    assert_ne!(state["workItemsGoal"]["status"], "pending",
+        "the refused confirmation must not look like a running publication: {state}");
+    goal.assert_not_published();
+    ui::save_job::end_test_save(&mut goal.app);
+    goal.settle_publication();
+}
+
+#[test]
+fn tickets_page_actions_wait_for_a_running_publication() {
+    let mut goal = Goal::new();
+    goal.prepare_confirmation();
+    let publish = ui::tickets::test_stall_next_tickets_worker(&mut goal.app);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !ui::tickets::goal_publishing(&goal.app) {
+        goal.web.logic(&mut goal.app, &goal.ctx);
+        goal.web.finish_goal_frame(&mut goal.app, &goal.ctx);
+        assert!(Instant::now() < deadline, "the owner never admitted the prepared publication");
+        std::thread::yield_now();
+    }
+    let context = goal.state()["workItemsContext"].as_str().unwrap().to_string();
+    for kind in ["ticket_work_items_record_now", "ticket_work_items_record_inspect", "ticket_work_items_lock_recover"] {
+        let error = goal.send(json!({"type":kind, "context":context})).unwrap_err();
+        assert!(error.contains("operation") || error.contains("wait") || error.contains("Wait"),
+            "{kind} was not refused while a publication ran: {error}");
+    }
+    publish.send(()).unwrap();
+    goal.settle_publication();
+}
+
+#[test]
+fn a_hidden_tickets_view_keeps_an_uncertain_publication_hold() {
+    let mut goal = Goal::new();
+    ui::tickets::test_force_next_goal_publication_uncertain(&goal.root);
+    goal.prepare_confirmation();
+    let publish = ui::tickets::test_stall_next_tickets_worker(&mut goal.app);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !ui::tickets::goal_publishing(&goal.app) {
+        goal.web.logic(&mut goal.app, &goal.ctx);
+        goal.web.finish_goal_frame(&mut goal.app, &goal.ctx);
+        assert!(Instant::now() < deadline, "the owner never admitted the prepared publication");
+        std::thread::yield_now();
+    }
+    goal.app.preferences.right_rail_open.clear();
+    publish.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while ui::tickets::goal_busy(&goal.app) {
+        goal.web.logic(&mut goal.app, &goal.ctx);
+        assert!(Instant::now() < deadline, "the hidden publication did not reconcile");
+        std::thread::yield_now();
+    }
+    assert!(ui::tickets::test_goal_held(&goal.app, "goal"),
+        "a hidden view lost the uncertain publication's propose-and-recover hold");
+}
+
+#[test]
+fn a_direct_file_tree_design_copy_waits_for_a_publication() {
+    let mut goal = Goal::new();
+    let publish = goal.start_publication();
+    goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+    let error = ui::tickets::test_file_tree_save_copies(&mut goal.app, std::slice::from_ref(&goal.root))
+        .expect_err("the direct file-tree save copy wrote a dirty design during publication");
+    assert!(error.contains("recording") || error.contains("Wait"), "{error}");
+    publish.send(()).unwrap();
+    goal.settle_publication();
+}
+
+#[test]
+fn the_always_run_path_never_admits_a_hidden_preparation() {
+    let mut goal = Goal::new();
+    let gate = ui::tickets::test_stall_next_tickets_worker(&mut goal.app);
+    let review = goal.request("review", "hidden-review");
+    goal.post(review);
+    goal.web.page = super::Page::Assistant;
+    goal.app.home.open = true;
+    gate.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !ui::tickets::goal_completion_ready(&goal.app) {
+        ui::tickets::poll_background(&mut goal.app, &goal.ctx);
+        assert!(Instant::now() < deadline, "the review worker did not finish");
+        std::thread::yield_now();
+    }
+    // The worker is finished but unadmitted: the always-run path must leave it alone.
+    ui::tickets::poll_background(&mut goal.app, &goal.ctx);
+    assert!(ui::tickets::goal_busy(&goal.app),
+        "the always-run path admitted or dropped a hidden preparation");
+    goal.web.page = super::Page::Tickets;
+    goal.settle();
+}
+
+#[test]
+fn a_checked_out_publication_reloads_only_its_own_root_after_a_switch() {
+    let (mut fixture, history) = delivered_history();
+    fixture.git.text(&["checkout", "--quiet", "main"]).unwrap();
+    let preview = delivery_preview(&mut fixture, &history);
+    fixture.post(preview.clone());
+    fixture.settle();
+    let view = fixture.state()["workItemsDeliveryChange"]["review"].clone();
+    let confirm = delivery_confirm(&preview, &view);
+    fixture.post(confirm);
+    fixture.ready();
+    let publish = ui::tickets::test_stall_next_tickets_worker(&mut fixture.app);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !ui::tickets::goal_publishing(&fixture.app) {
+        fixture.web.logic(&mut fixture.app, &fixture.ctx);
+        fixture.web.finish_goal_frame(&mut fixture.app, &fixture.ctx);
+        assert!(Instant::now() < deadline, "the checked-out publication was not admitted");
+        std::thread::yield_now();
+    }
+    let root_a = fixture.root.clone();
+    let (root_b, uid_b, _owner_b) = open_second_project(&mut fixture.app);
+    ui::tickets::tick(&mut fixture.app);
+    publish.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::goal_busy(&fixture.app) {
+        ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+        assert!(Instant::now() < deadline, "the publication did not reconcile");
+        std::thread::yield_now();
+    }
+    let published = std::fs::read(root_a.join("Box.sc")).unwrap();
+    assert!(ui::tickets::test_pending_reload_roots(&fixture.app).contains(&root_a),
+        "A's reconciled publication did not keep a reload for its own checkout");
+    assert!(!ui::tickets::test_pending_reload_roots(&fixture.app).contains(&root_b),
+        "B inherited A's pending reload");
+    let uid_b_after = fixture.app.session.uid;
+    assert_eq!(uid_b_after, uid_b, "the completed publication reloaded B's tab");
+    assert!(!ui::save_job::start(&mut fixture.app, "file.save_as",
+        json!({"path": root_a.join("Box.sc").to_string_lossy(), "overwrite": true})),
+        "Save As wrote into A while its reload was pending and B was active");
+    assert_eq!(std::fs::read(root_a.join("Box.sc")).unwrap(), published);
+    // Return to A: the queued reload must now run, guarded by the pending-reload save gate.
+    ui::documents::switch(&mut fixture.app, 0);
+    assert_eq!(fixture.app.session.path.as_deref(), Some(root_a.join("Box.sc").to_string_lossy().as_ref()));
+    ui::tickets::tick(&mut fixture.app);
+    assert!(!ui::save_job::start(&mut fixture.app, "file.save", json!({})),
+        "a save ran onto A's stale model during its queued reload");
+    assert_eq!(std::fs::read(root_a.join("Box.sc")).unwrap(), published);
+    let until = Instant::now() + Duration::from_secs(20);
+    while !fixture.app.file_load.idle() || ui::tickets::test_pending_reload_roots(&fixture.app).contains(&root_a) {
+        fixture.app.logic(&fixture.ctx);
+        assert!(Instant::now() < until, "A's queued reload did not finish and settle");
+        std::thread::yield_now();
+    }
+    let a_index = ui::documents::open_sessions(&fixture.app).into_iter()
+        .position(|session| session.path.as_deref() == Some(root_a.join("Box.sc").to_string_lossy().as_ref()))
+        .expect("A's reloaded design is open");
+    ui::documents::switch(&mut fixture.app, a_index);
+    assert!(!fixture.app.session.is_dirty() && !fixture.app.session.disk_changed(),
+        "A's open model does not match the installed bytes after its reload");
+    assert_eq!(std::fs::read(root_a.join("Box.sc")).unwrap(), published);
+    assert!(!ui::tickets::test_pending_reload_roots(&fixture.app).contains(&root_a));
+    assert!(ui::save_job::start(&mut fixture.app, "file.save", json!({})),
+        "a save after A's reload was still refused");
+    ui::save_job::tick(&mut fixture.app, true);
+}
+
+#[test]
+fn a_cross_project_reload_applies_the_changed_box_bytes() {
+    let mut goal = Goal::with_branches(&[]);
+    let path = goal.root.join("Box.sc");
+    let rel = path.to_string_lossy().into_owned();
+    let changed = write_changed_box(&goal, 12, 7, 3);
+    let main_before = goal.git.resolve("refs/heads/main").unwrap();
+    ui::tickets::test_apply_recovery(&mut goal.app, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted { action: "changed-box".into(), paths: vec!["Box.sc".into()] },
+    ]);
+    let (_root_b, _, _owner_b) = open_second_project(&mut goal.app);
+    ui::tickets::tick(&mut goal.app);
+    assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root));
+    assert!(!ui::save_job::start(&mut goal.app, "file.save_as",
+        json!({"path": rel, "overwrite": true})),
+        "Save As overwrote the installed changed Box bytes");
+    ui::documents::switch(&mut goal.app, 0);
+    ui::tickets::tick(&mut goal.app);
+    let until = Instant::now() + Duration::from_secs(20);
+    while !goal.app.file_load.idle() || ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root) {
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < until, "the changed Box reload did not settle");
+        std::thread::yield_now();
+    }
+    let index = ui::documents::open_sessions(&goal.app).into_iter()
+        .position(|session| session.path.as_deref() == Some(rel.as_str()))
+        .expect("the changed Box is open");
+    ui::documents::switch(&mut goal.app, index);
+    assert_eq!(solidcraft_engine::io::write_design(&goal.app.session.doc), changed,
+        "the reloaded model is not the changed Box bytes");
+    assert_eq!(std::fs::read(&path).unwrap(), changed);
+    assert_eq!(goal.git.resolve("refs/heads/main").unwrap(), main_before);
+}
+
+#[test]
+fn a_pending_reload_in_one_project_is_not_masked_by_an_owner_in_another() {
+    let mut goal = Goal::with_branches(&[]);
+    let root_a = goal.root.clone();
+    let path_a = root_a.join("Box.sc").to_string_lossy().into_owned();
+    ui::tickets::test_apply_recovery(&mut goal.app, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted { action: "reload-a".into(), paths: vec!["Box.sc".into()] },
+    ]);
+    let (_root_b, _, _owner_b) = open_second_project(&mut goal.app);
+    let gate = ui::tickets::test_stall_next_recovery_worker();
+    ui::tickets::test_start_recovery_worker(&mut goal.app, &goal.ctx).unwrap();
+    assert!(ui::tickets::work_items_recovery_busy(&goal.app));
+    assert!(!ui::save_job::start(&mut goal.app, "file.save_as",
+        json!({"path": path_a, "overwrite": true})),
+        "an owner in B masked A's pending reload and let Save As overwrite A");
+    assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&root_a));
+    gate.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::work_items_recovery_busy(&goal.app) {
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < deadline, "the recovery worker did not finish");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn a_dialog_reopened_design_still_reloads_after_a_write_while_another_project_is_shown() {
+    let mut goal = Goal::with_branches(&[]);
+    let root_a = goal.root.clone();
+    let path_a = root_a.join("Box.sc");
+    let rel_a = path_a.to_string_lossy().into_owned();
+    // The observed route: another design's tab is open when A's tab is closed and reopened,
+    // so the dialog installs A through `documents::open_tab`, not `adopt`.
+    let (root_b, uid_b, _owner_b) = open_second_project(&mut goal.app);
+    let path_b = root_b.join("Box.sc");
+    let rel_b = path_b.to_string_lossy().into_owned();
+    let bytes_b = std::fs::read(&path_b).unwrap();
+    let main_b = Git::open(&root_b).unwrap().resolve("refs/heads/main").unwrap();
+    assert_eq!(goal.app.session.path.as_deref(), Some(rel_b.as_str()), "B is the shown tab");
+    let reopened_uid = close_and_reopen_by_dialog(&mut goal, &path_a);
+    assert!(!ui::tickets::test_reload_closed(&goal.app, &rel_a),
+        "the close marker outlived the reopen through open_tab");
+    // B stays open and shown for the write that completes in A.
+    let b_index = ui::documents::open_sessions(&goal.app).into_iter()
+        .position(|session| session.path.as_deref() == Some(rel_b.as_str()))
+        .expect("B's tab is still open after A's reopen");
+    ui::documents::switch(&mut goal.app, b_index);
+    assert_eq!(goal.app.session.path.as_deref(), Some(rel_b.as_str()));
+    let installed = write_changed_box(&goal, 20, 25, 45);
+    // The write completes in A while B is the shown tab.
+    ui::tickets::test_apply_recovery_for_root(&mut goal.app, &root_a, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted {
+            action: "dialog-reopen".into(), paths: vec!["Box.sc".into()],
+        },
+    ]);
+    assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&root_a),
+        "a write in A queued no reload for its checkout");
+    for frame in 0..3 {
+        // The real frame order: the always-run path (which settles), then the Tickets tick.
+        goal.app.logic(&goal.ctx);
+        ui::tickets::tick(&mut goal.app);
+        assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&root_a),
+            "frame {frame} on B dropped A's pending reload");
+        assert_eq!(open_uid(&goal.app, &path_b), Some(uid_b), "frame {frame} replaced B's session");
+        assert_eq!(std::fs::read(&path_b).unwrap(), bytes_b, "frame {frame} touched B's bytes");
+        assert_eq!(Git::open(&root_b).unwrap().resolve("refs/heads/main").unwrap(), main_b,
+            "frame {frame} touched B's refs");
+        assert_eq!(std::fs::read(&path_a).unwrap(), installed, "frame {frame} touched A's installed bytes");
+        assert!(!ui::save_job::start(&mut goal.app, "file.save_as",
+            json!({"path": rel_a, "overwrite": true})),
+            "frame {frame} let Save As overwrite A while its reload was pending");
+    }
+    assert_eq!(std::fs::read(&path_a).unwrap(), installed, "a refused Save As still wrote A");
+    // Return to A: the pending reload runs and the stale pre-install model is replaced.
+    let a_index = ui::documents::open_sessions(&goal.app).into_iter()
+        .position(|session| session.path.as_deref() == Some(rel_a.as_str()))
+        .expect("A's tab is still open after the write");
+    ui::documents::switch(&mut goal.app, a_index);
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        goal.app.logic(&goal.ctx);
+        ui::tickets::tick(&mut goal.app);
+        if goal.app.file_load.idle() && !ui::tickets::test_pending_reload_roots(&goal.app).contains(&root_a) {
+            break;
+        }
+        assert!(Instant::now() < until, "A's pending reload did not run after the return");
+        std::thread::yield_now();
+    }
+    assert_ne!(goal.app.session.uid, reopened_uid, "A's stale session was not reloaded");
+    assert_eq!(solidcraft_engine::io::write_design(&goal.app.session.doc), installed,
+        "A's open model is still the pre-install design");
+    assert!(!ui::tickets::test_reload_closed(&goal.app, &rel_a),
+        "the explicit-close marker outlived the dialog reopen");
+    assert!(ui::save_job::start(&mut goal.app, "file.save", json!({})),
+        "a save after A's reload was still refused");
+    ui::save_job::tick(&mut goal.app, true);
+}
+
+#[test]
+fn a_dialog_reopened_design_reloads_when_it_is_the_shown_tab() {
+    let mut goal = Goal::with_branches(&[]);
+    let path = goal.root.join("Box.sc");
+    let rel = path.to_string_lossy().into_owned();
+    let reopened_uid = close_and_reopen_by_dialog(&mut goal, &path);
+    let installed = write_changed_box(&goal, 20, 25, 45);
+    ui::tickets::test_apply_recovery(&mut goal.app, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted {
+            action: "shown-reopen".into(), paths: vec!["Box.sc".into()],
+        },
+    ]);
+    // The design stays shown. The always-run settle must not retire its reload before the pump.
+    goal.app.logic(&goal.ctx);
+    assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
+        "the always-run settle dropped A's reload before the pump could run");
+    assert!(goal.app.file_load.idle(), "a reload ran before its pending guard was checked");
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        goal.app.logic(&goal.ctx);
+        ui::tickets::tick(&mut goal.app);
+        if goal.app.file_load.idle() && !ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root) {
+            break;
+        }
+        assert!(Instant::now() < until, "the shown design's reload did not finish");
+        std::thread::yield_now();
+    }
+    assert_ne!(goal.app.session.uid, reopened_uid, "the shown stale session was not reloaded");
+    assert_eq!(solidcraft_engine::io::write_design(&goal.app.session.doc), installed,
+        "the shown model is still the pre-install design");
+    assert!(!ui::tickets::test_reload_closed(&goal.app, &rel),
+        "the explicit-close marker outlived the dialog reopen");
+}
+
+#[test]
+fn a_dialog_reopened_dirty_design_gets_the_existing_question_and_keeps_its_edits() {
+    let mut goal = Goal::with_branches(&[]);
+    let path = goal.root.join("Box.sc");
+    let reopened_uid = close_and_reopen_by_dialog(&mut goal, &path);
+    goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+    assert!(goal.app.session.is_dirty());
+    let edited = solidcraft_engine::io::write_design(&goal.app.session.doc);
+    let installed = write_changed_box(&goal, 20, 25, 45);
+    assert_ne!(edited, installed);
+    ui::tickets::test_apply_recovery(&mut goal.app, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted {
+            action: "dirty-reopen".into(), paths: vec!["Box.sc".into()],
+        },
+    ]);
+    goal.app.logic(&goal.ctx);
+    assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
+        "the always-run settle dropped a dirty design's reload without asking");
+    ui::tickets::tick(&mut goal.app);
+    assert_eq!(ui::tickets::test_reload_queue(&goal.app).len(), 1,
+        "the existing discard question is not shown for a reopened dirty design");
+    assert_eq!(goal.app.session.uid, reopened_uid, "the dirty design was reloaded without asking");
+    assert!(goal.app.session.is_dirty(), "the question discarded the edits");
+    assert_eq!(solidcraft_engine::io::write_design(&goal.app.session.doc), edited,
+        "the question changed the in-memory model");
+    assert_eq!(std::fs::read(&path).unwrap(), installed, "the question touched the installed bytes");
+    assert!(!ui::save_job::start(&mut goal.app, "file.save", json!({})),
+        "a save over the installed bytes was allowed while the question waits");
+    ui::tickets::test_answer_reload(&mut goal.app, false);
+    goal.app.logic(&goal.ctx);
+    assert!(!ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
+        "an explicit Keep did not release the pending-reload guard");
+    assert!(goal.app.session.is_dirty(), "the kept edits remain unsaved");
+    assert!(ui::save_job::start(&mut goal.app, "file.save", json!({})),
+        "an explicit Keep left the design unsavable");
+    ui::save_job::tick(&mut goal.app, true);
+}
+
+#[test]
+fn a_reload_runs_with_a_right_rail_panel_other_than_tickets_open() {
+    let mut goal = Goal::with_branches(&[]);
+    let path = goal.root.join("Box.sc");
+    let before_uid = goal.app.session.uid;
+    let installed = write_changed_box(&goal, 20, 25, 45);
+    ui::tickets::test_apply_recovery(&mut goal.app, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted {
+            action: "files-panel".into(), paths: vec!["Box.sc".into()],
+        },
+    ]);
+    goal.app.preferences.right_rail_open = "files".into();
+    // A real frame draws the Files panel, then the always-run Tickets tick.
+    goal.frame(vec![], false, |_| {});
+    let until = Instant::now() + Duration::from_secs(20);
+    while !goal.app.file_load.idle() || ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root) {
+        goal.app.logic(&goal.ctx);
+        ui::tickets::tick(&mut goal.app);
+        assert!(Instant::now() < until, "the reload did not run with the Files panel open");
+        std::thread::yield_now();
+    }
+    assert_ne!(goal.app.session.uid, before_uid, "the reload did not run with the Files panel open");
+    assert_eq!(solidcraft_engine::io::write_design(&goal.app.session.doc), installed,
+        "the model is not the installed bytes after reloading with the Files panel open");
+    assert_eq!(std::fs::read(&path).unwrap(), installed);
+}
+
+#[test]
+fn a_tab_closed_while_its_reload_is_pending_stays_closed_and_reopens_with_installed_bytes() {
+    let mut goal = Goal::with_branches(&[]);
+    let root_a = goal.root.clone();
+    let path = root_a.join("Box.sc");
+    let rel = path.to_string_lossy().into_owned();
+    let installed = write_changed_box(&goal, 20, 25, 45);
+    ui::tickets::test_apply_recovery(&mut goal.app, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted {
+            action: "closed-pending".into(), paths: vec!["Box.sc".into()],
+        },
+    ]);
+    let index = ui::documents::open_sessions(&goal.app).into_iter()
+        .position(|session| session.path.as_deref() == Some(rel.as_str()))
+        .expect("A starts open");
+    ui::documents::close(&mut goal.app, index, true);
+    for _ in 0..3 {
+        goal.app.logic(&goal.ctx);
+        ui::tickets::tick(&mut goal.app);
+        assert_eq!(open_uid(&goal.app, &path), None, "the person's closed tab was reopened behind them");
+    }
+    assert!(!ui::tickets::test_pending_reload_roots(&goal.app).contains(&root_a),
+        "an explicit close of the absent design left a reload guard behind");
+    // Reopening by the dialog gives the installed bytes and leaves no guard or close marker.
+    goal.app.open_path_async(&rel);
+    let until = Instant::now() + Duration::from_secs(20);
+    uiload(&mut goal, &until);
+    let session = ui::documents::open_sessions(&goal.app).into_iter()
+        .find(|session| session.path.as_deref() == Some(rel.as_str()))
+        .expect("the dialog reopened the design");
+    assert_eq!(solidcraft_engine::io::write_design(&session.doc), installed,
+        "the reopened design is not the installed bytes");
+    assert!(!ui::tickets::test_pending_reload_roots(&goal.app).contains(&root_a),
+        "the reopened design left a reload guard");
+    assert!(!ui::tickets::test_reload_closed(&goal.app, &rel),
+        "the explicit-close marker outlived the reopen");
+    assert!(ui::save_job::start(&mut goal.app, "file.save", json!({})),
+        "the reopened design cannot be saved");
+    ui::save_job::tick(&mut goal.app, true);
+}
+
+#[test]
+fn a_save_as_onto_a_closed_designs_path_clears_the_close_marker_and_still_reloads() {
+    let mut goal = Goal::with_branches(&[]);
+    let root = goal.root.clone();
+    let path = root.join("Box.sc");
+    let rel = path.to_string_lossy().into_owned();
+    let index = ui::documents::open_sessions(&goal.app).into_iter()
+        .position(|session| session.path.as_deref() == Some(rel.as_str()))
+        .expect("Box starts open");
+    ui::documents::close(&mut goal.app, index, true);
+    assert!(ui::tickets::test_reload_closed(&goal.app, &rel), "closing Box set the close marker");
+    // Another design is saved onto Box's now-unowned path: the open session comes to hold it.
+    open_project_tab(&mut goal, "Other.sc");
+    assert!(ui::save_job::start(&mut goal.app, "file.save_as",
+        json!({"path": rel, "overwrite": true})), "Save As onto Box's path was refused");
+    ui::save_job::tick(&mut goal.app, true);
+    assert_eq!(goal.app.session.path.as_deref(), Some(rel.as_str()),
+        "Save As did not give the design Box's path");
+    assert!(!ui::tickets::test_reload_closed(&goal.app, &rel),
+        "the close marker outlived the Save As that gave this tab Box's path");
+    // A write to Box's project reaches this tab like any admitted session.
+    let before_uid = goal.app.session.uid;
+    let installed = write_changed_box(&goal, 20, 25, 45);
+    ui::tickets::test_apply_recovery(&mut goal.app, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted {
+            action: "save-as-onto".into(), paths: vec!["Box.sc".into()],
+        },
+    ]);
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        goal.app.logic(&goal.ctx);
+        ui::tickets::tick(&mut goal.app);
+        if goal.app.file_load.idle() && !ui::tickets::test_pending_reload_roots(&goal.app).contains(&root) {
+            break;
+        }
+        assert!(Instant::now() < until, "the saved-as design did not reload the written file");
+        std::thread::yield_now();
+    }
+    assert_ne!(goal.app.session.uid, before_uid,
+        "a write to the saved-as design's project did not reload it");
+    assert_eq!(solidcraft_engine::io::write_design(&goal.app.session.doc), installed,
+        "the saved-as tab kept the bytes it had before the write");
+    assert!(!ui::tickets::test_reload_closed(&goal.app, &rel), "the marker outlived its reload");
+    assert!(ui::save_job::start(&mut goal.app, "file.save", json!({})),
+        "the reloaded saved-as design cannot be saved");
+    ui::save_job::tick(&mut goal.app, true);
+}
+
+#[test]
+fn an_open_admitted_session_is_not_settled_by_an_explicit_close_marker() {
+    let mut goal = Goal::with_branches(&[]);
+    let path = goal.root.join("Box.sc");
+    let rel = path.to_string_lossy().into_owned();
+    let before_uid = goal.app.session.uid;
+    let installed = write_changed_box(&goal, 20, 25, 45);
+    ui::tickets::test_apply_recovery(&mut goal.app, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted {
+            action: "marker-rule".into(), paths: vec!["Box.sc".into()],
+        },
+    ]);
+    // The bug's own state: the person's close marker is still set on a design that is open with
+    // the session this install admitted.
+    ui::tickets::test_mark_reload_closed(&mut goal.app, &rel);
+    // The always-run settle alone, without the pump.
+    goal.app.logic(&goal.ctx);
+    assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
+        "the settle rule excused an open, stale design by its close marker");
+    assert!(ui::tickets::test_reload_closed(&goal.app, &rel));
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        goal.app.logic(&goal.ctx);
+        ui::tickets::tick(&mut goal.app);
+        if goal.app.file_load.idle() && !ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root) {
+            break;
+        }
+        assert!(Instant::now() < until, "the marked design's reload did not run");
+        std::thread::yield_now();
+    }
+    assert_ne!(goal.app.session.uid, before_uid, "the marked design kept its stale session");
+    assert_eq!(solidcraft_engine::io::write_design(&goal.app.session.doc), installed);
+    assert!(!ui::tickets::test_reload_closed(&goal.app, &rel),
+        "the marker outlived its reload");
+}
+
+#[test]
+fn a_dirty_design_keeps_its_reload_prompt_and_an_explicit_keep_releases_the_guard() {
+    let mut goal = Goal::with_branches(&[]);
+        goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+    assert!(goal.app.session.is_dirty());
+    ui::tickets::test_apply_recovery(&mut goal.app, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted {
+            action: "dirty-reload".into(), paths: vec!["Box.sc".into()],
+        },
+    ]);
+    ui::tickets::tick(&mut goal.app);
+    assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
+        "a dirty design's pending reload was dropped without an answer");
+    assert_eq!(ui::tickets::test_reload_queue(&goal.app).len(), 1, "the discard question is shown");
+    ui::tickets::test_answer_reload(&mut goal.app, false);
+    goal.app.logic(&goal.ctx);
+    assert!(!ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
+        "an explicit keep did not release the pending-reload guard");
+    assert!(goal.app.session.is_dirty(), "the kept edits remain unsaved");
+    assert!(ui::save_job::start(&mut goal.app, "file.save", json!({})),
+        "an explicit keep left the design unsavable");
+    ui::save_job::tick(&mut goal.app, true);
+}
+
+#[test]
+fn the_owner_checkout_probe_costs_one_bounded_spawn() {
+    let goal = Goal::with_branches(&[]);
+    let (blocker, spawns) = ui::tickets::test_checkout_probe_spawns(
+        &goal.app, &goal.root, "refs/heads/main");
+    assert!(blocker.is_none(), "the checked-out main is not blocked: {blocker:?}");
+    assert_eq!(spawns, 1, "the owner-thread checkout probe used {spawns} Git spawns");
+}
+
+/// Write a changed Box design to A's Box.sc, returning its serialized bytes.
+fn uiload(goal: &mut Goal, until: &Instant) {
+    while !goal.app.file_load.idle() {
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < *until, "a file load did not finish");
+        std::thread::yield_now();
+    }
+}
+
+fn write_changed_box(goal: &Goal, length: u32, width: u32, height: u32) -> Vec<u8> {
+    let mut session = Session::default();
+    session.execute("solid.box", &json!({"length": length, "width": width, "height": height})).unwrap();
+    std::sync::Arc::make_mut(&mut session.doc).name = "Box".into();
+    let bytes = solidcraft_engine::io::write_design(&session.doc);
+    std::fs::write(goal.root.join("Box.sc"), &bytes).unwrap();
+    bytes
+}
+
+/// Whether the status line or the kept messages ask the person to reopen a design by hand.
+fn manual_reopen_instruction(app: &SolveApp) -> bool {
+    app.status.as_ref().is_some_and(|(text, _, _)| text.contains("Reopen the design"))
+        || app.messages.iter().any(|message| message.text.contains("Reopen the design"))
+}
+
+/// How many kept messages ask for that manual reopen.
+fn manual_reopen_history(app: &SolveApp) -> usize {
+    app.messages.iter().filter(|message| message.text.contains("Reopen the design")).count()
+}
+
+/// A second real project with its own Box.sc, written but not opened.
+fn second_project_box(length: u32, width: u32, height: u32) -> (PathBuf, Vec<u8>, Temp) {
+    let owner = Temp::new("goal-held");
+    let root = owner.join("project");
+    std::fs::create_dir(&root).unwrap();
+    let out = std::process::Command::new("git").current_dir(&root).args(["init", "-qb", "main"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let git = Git::open(&root).unwrap();
+    git.text(&["config", "user.name", "Held Project"]).unwrap();
+    git.text(&["config", "user.email", "held@example.invalid"]).unwrap();
+    let path = root.join("Box.sc");
+    let mut session = Session::default();
+    session.execute("solid.box", &json!({"length": length, "width": width, "height": height})).unwrap();
+    std::sync::Arc::make_mut(&mut session.doc).name = "Box".into();
+    let bytes = solidcraft_engine::io::write_design(&session.doc);
+    std::fs::write(&path, &bytes).unwrap();
+    intcad_project::project::attach(&path).unwrap();
+    git.text(&["add", "-A"]).unwrap();
+    git.text(&["commit", "-qm", "held"]).unwrap();
+    (path, bytes, owner)
+}
+
+/// The uid of the open session whose file is `path`, or `None` when no tab holds it.
+fn open_uid(app: &SolveApp, path: &std::path::Path) -> Option<u64> {
+    ui::documents::open_sessions(app).into_iter()
+        .find(|session| session.path.as_deref() == Some(path.to_string_lossy().as_ref()))
+        .map(|session| session.uid)
+}
+
+/// Close the design's tab and reopen it through the File > Open dialog route (not the Files
+/// tree), returning the uid of the reopened session.
+fn close_and_reopen_by_dialog(goal: &mut Goal, path: &std::path::Path) -> u64 {
+    let text = path.to_string_lossy().into_owned();
+    let index = ui::documents::open_sessions(&goal.app).into_iter()
+        .position(|session| session.path.as_deref() == Some(text.as_str()))
+        .expect("the design is open before its tab is closed");
+    ui::documents::close(&mut goal.app, index, true);
+    assert_eq!(open_uid(&goal.app, path), None, "the closed design still has a tab");
+    goal.app.open_path_async(&text);
+    let until = Instant::now() + Duration::from_secs(20);
+    uiload(goal, &until);
+    open_uid(&goal.app, path).expect("the dialog reopened the design")
+}
+
+/// Open a clean design file in the goal's project as another tab.
+fn open_project_tab(goal: &mut Goal, name: &str) -> (PathBuf, u64) {
+    let path = goal.root.join(name);
+    let mut session = Session::default();
+    session.execute("solid.box", &json!({"length": 2, "width": 3, "height": 4})).unwrap();
+    std::fs::write(&path, solidcraft_engine::io::write_design(&session.doc)).unwrap();
+    session.path = Some(path.to_string_lossy().into_owned());
+    session.mark_saved();
+    let uid = session.uid;
+    ui::documents::open_tab(&mut goal.app, session).unwrap();
+    (path, uid)
+}
+
+#[test]
+fn a_keep_is_only_for_one_install_and_the_next_install_prompts_again() {
+    let mut goal = Goal::with_branches(&[]);
+    let path = goal.root.join("Box.sc").to_string_lossy().into_owned();
+    goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+    let install1 = write_changed_box(&goal, 12, 7, 3);
+    ui::tickets::test_apply_recovery(&mut goal.app, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted { action: "install-1".into(), paths: vec!["Box.sc".into()] },
+    ]);
+    ui::tickets::tick(&mut goal.app);
+    assert_eq!(ui::tickets::test_reload_queue(&goal.app).len(), 1, "install 1 asks to reload");
+    ui::tickets::test_answer_reload(&mut goal.app, false);
+    goal.app.logic(&goal.ctx);
+    assert!(!ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root));
+    assert!(goal.app.session.is_dirty(), "Keep preserves the edits from install 1");
+    // A tab opened between the two installs must be included in the next install's sessions.
+    let (_, other_uid) = open_project_tab(&mut goal, "Other.sc");
+    let install2 = write_changed_box(&goal, 14, 8, 4);
+    assert_ne!(install1, install2);
+    ui::tickets::test_apply_recovery(&mut goal.app, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted { action: "install-2".into(), paths: vec!["Box.sc".into()] },
+    ]);
+    // The tab opened between installs is explicitly closed by the person; that explicit
+    // decision must settle its side while Box's install-2 prompt still requires an answer.
+    let other_index = ui::documents::open_sessions(&goal.app).into_iter()
+        .position(|session| session.path.as_deref() == Some(goal.root.join("Other.sc").to_string_lossy().as_ref()))
+        .expect("the intervening tab is open");
+    ui::documents::close(&mut goal.app, other_index, true);
+    ui::tickets::tick(&mut goal.app);
+    assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
+        "install 2 was not guarded after install 1's Keep");
+    assert_eq!(ui::tickets::test_reload_queue(&goal.app).len(), 1,
+        "install 2 must ask again after install 1's Keep");
+    assert!(ui::tickets::test_edit_blocked_path(&goal.app, &goal.root.join("Box.sc")),
+        "a direct edit is not protected by install 2's pending reload");
+    assert!(ui::tickets::test_edit_blocked_path(&goal.app, &goal.root.join("Other.sc")),
+        "the tab opened between installs is not part of install 2's sessions");
+    assert!(!ui::save_job::start(&mut goal.app, "file.save", json!({})),
+        "a save overwrote install 2 after install 1's Keep");
+    ui::tickets::test_answer_reload(&mut goal.app, true);
+    let until = Instant::now() + Duration::from_secs(20);
+    while !goal.app.file_load.idle() || ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root) {
+        ui::tickets::tick(&mut goal.app);
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < until, "install 2's reload did not settle");
+        std::thread::yield_now();
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), install2);
+    let _ = other_uid;
+}
+
+#[test]
+fn a_clean_sibling_reloads_once_while_a_dirty_prompt_remains() {
+    let mut goal = Goal::with_branches(&[]);
+        let (other_path, sibling_before) = open_project_tab(&mut goal, "Other.sc");
+    // Measure the inactive clean sibling; dirty the active Box tab instead.
+    ui::documents::switch(&mut goal.app, 0);
+    assert_eq!(goal.app.session.path.as_deref(), Some(goal.root.join("Box.sc").to_string_lossy().as_ref()));
+    goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+    let sibling = ui::documents::open_sessions(&goal.app).into_iter()
+        .find(|session| session.path.as_deref() == Some(other_path.to_string_lossy().as_ref()))
+        .expect("the clean sibling is open");
+    assert!(!sibling.is_dirty(), "the measured sibling must start clean");
+    write_changed_box(&goal, 12, 7, 3);
+    ui::tickets::test_apply_recovery(&mut goal.app, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted { action: "sibling".into(), paths: vec!["Box.sc".into()] },
+    ]);
+    ui::tickets::tick(&mut goal.app);
+    let until = Instant::now() + Duration::from_secs(20);
+    while !goal.app.file_load.idle() {
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < until, "the clean sibling did not reload");
+        std::thread::yield_now();
+    }
+    assert_eq!(ui::tickets::test_reload_queue(&goal.app).len(), 1,
+        "the dirty Box prompt is the only outstanding question");
+    let sibling_uid = ui::documents::open_sessions(&goal.app).into_iter()
+        .find(|session| session.path.as_deref() == Some(other_path.to_string_lossy().as_ref()))
+        .map(|session| session.uid)
+        .expect("the clean sibling is open");
+    assert_ne!(sibling_uid, sibling_before, "the clean sibling reloaded exactly once");
+    for _ in 0..3 {
+        ui::tickets::tick(&mut goal.app);
+        while !goal.app.file_load.idle() {
+            goal.app.logic(&goal.ctx);
+            assert!(Instant::now() < until, "the repeated tick did not settle");
+            std::thread::yield_now();
+        }
+        let uid = ui::documents::open_sessions(&goal.app).into_iter()
+            .find(|session| session.path.as_deref() == Some(other_path.to_string_lossy().as_ref()))
+            .map(|session| session.uid);
+        assert_eq!(uid, Some(sibling_uid), "the clean sibling was reloaded again while the dirty prompt remained");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_reload_keeps_the_guard_and_does_not_retry_endlessly() {
+    let mut goal = Goal::with_branches(&[]);
+    let path = goal.root.join("Box.sc");
+    let install = write_changed_box(&goal, 12, 7, 3);
+    ui::tickets::test_apply_recovery(&mut goal.app, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted { action: "unreadable".into(), paths: vec!["Box.sc".into()] },
+    ]);
+    use std::os::unix::fs::PermissionsExt;
+    let original_mode = std::fs::metadata(&path).unwrap().permissions();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    ui::tickets::tick(&mut goal.app);
+    let until = Instant::now() + Duration::from_secs(20);
+    while !goal.app.file_load.idle() {
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < until, "the failing load never ended");
+        std::thread::yield_now();
+    }
+    assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
+        "a failed load was treated as a successful reload because the tab was absent");
+    let installed = path.to_string_lossy().into_owned();
+    assert!(!ui::save_job::start(&mut goal.app, "file.save_as",
+        json!({"path": installed, "overwrite": true})),
+        "Save As overwrote the installed bytes after the reload failed");
+    assert!(!manual_reopen_instruction(&goal.app),
+        "the first failed load asked for a manual reopen before its automatic retry");
+    // One automatic retry is allowed, with a neutral state rather than the reopen instruction.
+    ui::tickets::tick(&mut goal.app);
+    assert!(!goal.app.file_load.idle(), "the failed reload did not start its one automatic retry");
+    assert!(!manual_reopen_instruction(&goal.app),
+        "the automatic retry was announced as failed before it ran");
+    while !goal.app.file_load.idle() {
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < until, "the retrying load never ended");
+        std::thread::yield_now();
+    }
+    // Only the second failure may ask the person to reopen the design, and only once.
+    ui::tickets::tick(&mut goal.app);
+    assert!(goal.app.status.as_ref().is_some_and(|(text, _, _)| text.contains("could not be reloaded")),
+        "the second failed load did not publish the manual reopen instruction");
+    assert_eq!(manual_reopen_history(&goal.app), 1,
+        "the manual reopen instruction was kept more than once");
+    goal.app.logic(&goal.ctx);
+    ui::tickets::tick(&mut goal.app);
+    assert!(!goal.app.file_load.busy(), "the failed reload retried endlessly");
+    assert_eq!(manual_reopen_history(&goal.app), 1,
+        "the manual reopen instruction was asked again on a later frame");
+    assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root));
+    std::fs::set_permissions(&path, original_mode).unwrap();
+    ui::tickets::test_open_design(&mut goal.app, &path);
+    while !goal.app.file_load.idle() {
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < until, "the reopened design did not load");
+        std::thread::yield_now();
+    }
+    goal.app.logic(&goal.ctx);
+    assert!(!ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
+        "a manually reopened design did not clear the failed reload guard");
+    assert_eq!(std::fs::read(&path).unwrap(), install);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_successful_automatic_reload_never_asks_for_a_manual_reopen() {
+    let mut goal = Goal::with_branches(&[]);
+    let path = goal.root.join("Box.sc");
+    let install = write_changed_box(&goal, 12, 7, 3);
+    ui::tickets::test_apply_recovery(&mut goal.app, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted { action: "retry-succeeds".into(), paths: vec!["Box.sc".into()] },
+    ]);
+    use std::os::unix::fs::PermissionsExt;
+    let original_mode = std::fs::metadata(&path).unwrap().permissions();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    ui::tickets::tick(&mut goal.app);
+    let until = Instant::now() + Duration::from_secs(20);
+    while !goal.app.file_load.idle() {
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < until, "the first failing load never ended");
+        std::thread::yield_now();
+    }
+    assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
+        "the first failure released the guard");
+    assert!(!manual_reopen_instruction(&goal.app),
+        "the first failed load asked for a manual reopen before its automatic retry");
+    // The retry can now read: the person repaired the file, so one automatic attempt must suffice.
+    std::fs::set_permissions(&path, original_mode).unwrap();
+    ui::tickets::tick(&mut goal.app);
+    assert!(!goal.app.file_load.idle(), "the automatic retry did not start");
+    assert!(!manual_reopen_instruction(&goal.app),
+        "the automatic retry was announced as failed before it ran");
+    while !goal.app.file_load.idle() {
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < until, "the successful retry never ended");
+        std::thread::yield_now();
+    }
+    ui::tickets::tick(&mut goal.app);
+    assert!(!ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
+        "the successful retry left the reload guard");
+    let reopened = ui::documents::open_sessions(&goal.app).into_iter()
+        .find(|session| session.path.as_deref() == Some(path.to_string_lossy().as_ref()))
+        .expect("the successful retry did not reopen the design");
+    assert_eq!(solidcraft_engine::io::write_design(&reopened.doc), install);
+    assert!(!manual_reopen_instruction(&goal.app),
+        "a successful automatic reload left a manual reopen instruction in the status or messages");
+    assert!(!ui::tickets::test_save_blocked(&goal.app, "file.save_as",
+        &json!({"path": path.to_string_lossy(), "overwrite": true})),
+        "a successful automatic reload left the design guarded");
+    assert!(ui::save_job::start(&mut goal.app, "file.save", json!({})),
+        "a successfully reloaded design cannot be saved");
+    ui::save_job::tick(&mut goal.app, true);
+}
+
+#[test]
+fn a_direct_file_tree_copy_waits_for_a_pending_reload() {
+    let mut goal = Goal::with_branches(&[]);
+        goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+    write_changed_box(&goal, 12, 7, 3);
+    ui::tickets::test_apply_recovery(&mut goal.app, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted { action: "copy-guard".into(), paths: vec!["Box.sc".into()] },
+    ]);
+    let error = ui::tickets::test_file_tree_save_copies(&mut goal.app, std::slice::from_ref(&goal.root))
+        .expect_err("the file tree copied a design over a pending installed reload");
+    assert!(error.contains("recording") || error.contains("Wait"), "{error}");
+}
+
+#[test]
+fn a_real_file_save_handler_waits_for_a_publication() {
+    let mut goal = Goal::new();
+    goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+    let publish = goal.start_publication();
+    let before = std::fs::read(goal.root.join("Box.sc")).unwrap();
+    ui::toolbar::save(&mut goal.app);
+    assert!(goal.app.status.as_ref().is_some_and(|(text, _, _)| text.contains("recording")),
+        "the real Save handler did not refuse while a publication owned the design");
+    assert_eq!(std::fs::read(goal.root.join("Box.sc")).unwrap(), before,
+        "the Save handler wrote the design file during publication");
+    publish.send(()).unwrap();
+    goal.settle_publication();
+}
+
+#[test]
+fn a_publication_keeps_its_admitted_root_across_a_project_switch() {
+    let mut goal = Goal::new();
+    let publish = goal.start_publication();
+    assert_publication_blocks_save_after_project_switch(goal, publish);
+}
+
+#[test]
+fn a_review_on_another_fixture_cannot_consume_the_publication_stall() {
+    let mut goal = Goal::new();
+    let mut other = Goal::new();
+    goal.prepare_confirmation();
+    let review = other.request("review", "other-review");
+    let publish = ui::tickets::test_stall_next_tickets_worker(&mut goal.app);
+
+    // Both spawns take their test gate on the owner thread. Order the unrelated
+    // review's spawn between arming A's gate and admitting A's publication.
+    other.send(review).unwrap();
+    goal.admit_publication();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !ui::tickets::goal_completion_ready(&goal.app) && !ui::tickets::goal_completion_ready(&other.app) {
+        assert!(Instant::now() < deadline, "neither worker completed while the publication stall was held");
+        std::thread::yield_now();
+    }
+    let publication_completed = ui::tickets::goal_completion_ready(&goal.app);
+    let other_review_completed = ui::tickets::goal_completion_ready(&other.app);
+    eprintln!("Before releasing A's stall: A publication completed={publication_completed}; other review completed={other_review_completed}");
+    assert_publication_blocks_save_after_project_switch(goal, publish);
+    assert!(other_review_completed && !publication_completed, "A's stall was consumed by another fixture");
+    other.settle();
+}
+
+fn assert_publication_blocks_save_after_project_switch(mut goal: Goal, publish: std::sync::mpsc::Sender<()>) {
+    // A second project the window switches to while A's publication still runs.
+    let root_b = Temp::new("goal-b");
+    let out = std::process::Command::new("git").current_dir(&root_b).args(["init", "-qb", "main"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let git_b = Git::open(&root_b).unwrap();
+    git_b.text(&["config", "user.name", "B Test"]).unwrap();
+    git_b.text(&["config", "user.email", "b@example.invalid"]).unwrap();
+    let path_b = root_b.join("Other.sc");
+    let mut session_b = Session::default();
+    session_b.execute("solid.box", &json!({"length": 2, "width": 3, "height": 4})).unwrap();
+    std::fs::write(&path_b, solidcraft_engine::io::write_design(&session_b.doc)).unwrap();
+    intcad_project::project::attach(&path_b).unwrap();
+    git_b.text(&["add", "-A"]).unwrap();
+    git_b.text(&["commit", "-qm", "b"]).unwrap();
+    session_b.path = Some(path_b.to_string_lossy().into_owned());
+    session_b.mark_saved();
+    ui::documents::open_tab(&mut goal.app, session_b).unwrap();
+    ui::documents::switch(&mut goal.app, 1);
+    // Observe the switched project while the publication is still running.
+    goal.web.logic(&mut goal.app, &goal.ctx);
+    ui::tickets::test_force_next_goal_publication_uncertain(&goal.root);
+    let before_a = std::fs::read(goal.root.join("Box.sc")).unwrap();
+    assert!(!ui::save_job::start(&mut goal.app, "file.save_as",
+        json!({"path": goal.root.join("Box.sc").to_string_lossy(), "overwrite": true})),
+        "Save As wrote into A while A's publication owned it after the switch");
+    assert_eq!(std::fs::read(goal.root.join("Box.sc")).unwrap(), before_a);
+    publish.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while ui::tickets::goal_busy(&goal.app) {
+        ui::tickets::poll_background(&mut goal.app, &goal.ctx);
+        assert!(Instant::now() < deadline, "the publication did not reconcile after the switch");
+        std::thread::yield_now();
+    }
+    assert!(ui::tickets::test_goal_held_at(&goal.app, &goal.root, "goal"),
+        "A's uncertain hold was not keyed by the admitted root");
+    assert!(!ui::tickets::test_goal_held_at(&goal.app, &root_b, "goal"),
+        "B inherited A's uncertain hold");
+}
+
+#[test]
+fn a_deferred_delivery_confirmation_waits_for_a_recovery_worker() {
+    let (mut fixture, tip, _) = prepare_delivery(|_| {});
+    let gate = ui::tickets::test_stall_next_recovery_worker();
+    ui::tickets::test_start_recovery_worker(&mut fixture.app, &fixture.ctx).unwrap();
+    assert!(ui::tickets::work_items_recovery_busy(&fixture.app));
+    fixture.web.logic(&mut fixture.app, &fixture.ctx);
+    fixture.web.finish_goal_frame(&mut fixture.app, &fixture.ctx);
+    assert!(!ui::tickets::goal_publishing(&fixture.app),
+        "a delivery publication was admitted while recovery owned the checkout");
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
+    let state = fixture.state();
+    assert_ne!(state["workItemsDeliveryChange"]["result"]["status"], "recorded", "{state}");
+    gate.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::work_items_recovery_busy(&fixture.app) {
+        fixture.app.logic(&fixture.ctx);
+        assert!(Instant::now() < deadline, "the recovery worker did not finish");
+        std::thread::yield_now();
+    }
+    fixture.settle_publication();
+}
+
+#[test]
+fn a_failed_checkout_probe_is_not_proof_the_target_is_unrelated() {
+    let goal = Goal::new();
+    let head = goal.root.join(".git").join("HEAD");
+    let saved = goal.root.join(".git").join("HEAD.r16b");
+    std::fs::rename(&head, &saved).unwrap();
+    let blocker = ui::tickets::test_session_update_blocker(&goal.app, &goal.root, DELIVERY_REF);
+    std::fs::rename(&saved, &head).unwrap();
+    assert!(blocker.is_some(),
+        "a failed checkout probe was treated as proof that the target is unrelated");
+}
+
+#[test]
+fn a_publication_completes_on_the_always_run_path_on_the_assistant_page() {
+    let (mut fixture, tip, _) = prepare_delivery(|_| {});
+    let publish = ui::tickets::test_stall_next_tickets_worker(&mut fixture.app);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !ui::tickets::goal_publishing(&fixture.app) {
+        fixture.web.logic(&mut fixture.app, &fixture.ctx);
+        fixture.web.finish_goal_frame(&mut fixture.app, &fixture.ctx);
+        assert!(Instant::now() < deadline, "the owner never admitted the delivery publication");
+        std::thread::yield_now();
+    }
+    let state = fixture.state();
+    assert_eq!(state["workItemsOwned"], true);
+    assert_eq!(state["workItemsOwnerReason"], "Wait for the delivery recording to finish.");
+    for route in ["ticket_work_items_recovery_run", "ticket_work_items_record_retry", "ticket_work_items_record_now"] {
+        let result = ui::tickets::receive(&mut fixture.app, &fixture.ctx,
+            &json!({"type": route, "context": state["workItemsContext"], "activation": state["ticketActivation"]}).to_string());
+        assert!(result.unwrap_err().contains("Wait"), "{route}");
+    }
+    fixture.web.page = super::Page::Assistant;
+    fixture.app.home.open = true;
+    publish.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::goal_busy(&fixture.app) {
+        ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+        assert!(Instant::now() < deadline,
+            "a protected publication was not reaped on the always-run path");
+        std::thread::yield_now();
+    }
+    let state = fixture.state();
+    assert_eq!(state["workItemsDeliveryChange"]["result"]["status"], "recorded", "{state}");
+    assert_ne!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
+    // A second poll must not reconcile the same completion again.
+    ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+    assert!(!ui::tickets::goal_busy(&fixture.app));
+}
+
+#[test]
+fn an_uncertain_publication_hold_survives_on_the_always_run_path() {
+    let mut goal = Goal::new();
+    ui::tickets::test_force_next_goal_publication_uncertain(&goal.root);
+    let publish = goal.start_publication();
+    goal.web.page = super::Page::Assistant;
+    goal.app.home.open = true;
+    publish.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::goal_busy(&goal.app) {
+        ui::tickets::poll_background(&mut goal.app, &goal.ctx);
+        assert!(Instant::now() < deadline,
+            "a protected publication was not reaped on the always-run path");
+        std::thread::yield_now();
+    }
+    assert!(ui::tickets::test_goal_held_at(&goal.app, &goal.root, "goal"),
+        "an uncertain publication lost its hold on the always-run path");
+}
+
+#[test]
+fn a_disconnected_publication_worker_keeps_one_uncertain_hold() {
+    let mut goal = Goal::new();
+    ui::tickets::test_panic_next_publication_worker(&goal.root);
+    let publish = goal.start_publication();
+    goal.web.page = super::Page::Assistant;
+    goal.app.home.open = true;
+    publish.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::goal_busy(&goal.app) {
+        ui::tickets::poll_background(&mut goal.app, &goal.ctx);
+        assert!(Instant::now() < deadline, "the stopped publication was not reaped");
+        std::thread::yield_now();
+    }
+    assert!(ui::tickets::test_goal_held_at(&goal.app, &goal.root, "goal"),
+        "a stopped publication lost its propose-and-recover hold");
+    ui::tickets::poll_background(&mut goal.app, &goal.ctx);
+    assert!(!ui::tickets::goal_busy(&goal.app), "the stopped publication was reconciled twice");
+}
+
+#[test]
+fn a_save_waits_for_the_queued_delivery_reload() {
+    let mut goal = Goal::with_branches(&[]);
+    let path = goal.root.join("Box.sc").to_string_lossy().into_owned();
+    ui::tickets::test_apply_recovery(&mut goal.app, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted { action: "r16b".into(), paths: vec![path.clone()] },
+    ]);
+    assert!(ui::tickets::test_reload_pending(&goal.app));
+    let before = std::fs::read(&path).unwrap();
+    ui::toolbar::save(&mut goal.app);
+    assert!(goal.app.status.as_ref().is_some_and(|(text, _, _)| text.contains("recording")),
+        "a save was allowed onto the stale model before its delivery reload");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    ui::tickets::tick(&mut goal.app);
+    let until = Instant::now() + Duration::from_secs(10);
+    while !goal.app.file_load.idle() {
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < until, "the queued delivery reload did not finish");
+        std::thread::yield_now();
+    }
+    assert!(!ui::tickets::test_reload_pending(&goal.app));
+}
+
+#[test]
 fn tickets_goal_host_ready_worker_can_publish_in_the_still_visible_frame() {
     let mut goal = Goal::new();
     goal.prepare_confirmation();
@@ -354,9 +1569,221 @@ fn tickets_goal_host_ready_worker_can_publish_in_the_still_visible_frame() {
     goal.frame(vec![], false, move |_| {
         assert_eq!(git.resolve(GOAL_REF).unwrap(), original, "logic must not publish before this frame lays out the rail");
     });
+    goal.settle_publication();
     let tip = goal.git.resolve(GOAL_REF).unwrap();
     assert_ne!(tip, goal.tip);
     assert_eq!(goal.state()["workItemsGoal"]["publication"]["receipt"]["commit"], tip);
+}
+
+#[test]
+fn tickets_goal_publication_runs_off_the_owner_after_admission_and_survives_closing_the_view() {
+    let mut goal = Goal::new();
+    let review = goal.request("review", "review");
+    goal.post(review);
+    goal.settle();
+    let ready = goal.state()["workItemsGoal"]["review"].clone();
+    let mut confirm = goal.request("confirm", "confirm");
+    confirm["review"] = ready["id"].clone();
+    confirm["tree"] = ready["tree"].clone();
+    let prepare = ui::tickets::test_stall_next_tickets_worker(&mut goal.app);
+    goal.post(confirm);
+    assert_eq!(goal.state()["workItemsGoalBusy"], true, "the preparation worker was not admitted");
+    assert_eq!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip, "the worker must not publish while preparing");
+    prepare.send(()).unwrap();
+    goal.ready();
+    let publish = ui::tickets::test_stall_next_tickets_worker(&mut goal.app);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !ui::tickets::goal_publishing(&goal.app) {
+        goal.web.logic(&mut goal.app, &goal.ctx);
+        goal.web.finish_goal_frame(&mut goal.app, &goal.ctx);
+        assert!(Instant::now() < deadline, "the owner never admitted the prepared publication");
+        std::thread::yield_now();
+    }
+    let state = goal.state();
+    assert_eq!(state["workItemsGoalBusy"], true, "the owner did not start a publication worker");
+    assert_eq!(state["workItemsGoal"]["status"], "pending");
+    let words = state["strings"]["workItemsGoalConfirming"].as_str().unwrap();
+    assert!(words.contains("Recording"), "the page must say it is recording: {words}");
+    assert_eq!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip, "the owner published on its thread");
+    let error = goal.app.run("solid.box", json!({"length": 1, "width": 1, "height": 1})).unwrap_err();
+    assert!(error.contains("file operation is in progress"), "an admitted publication must gate design edits: {error}");
+    goal.app.preferences.right_rail_open.clear();
+    goal.frame(vec![], false, |_| {});
+    assert_eq!(ui::tickets::goal_busy(&goal.app), true, "leaving the view lost the admitted publication");
+    publish.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while ui::tickets::goal_busy(&goal.app) {
+        ui::tickets::poll_goal(&mut goal.app, &goal.ctx);
+        assert!(Instant::now() < deadline, "the admitted publication did not reconcile after the view closed");
+        std::thread::yield_now();
+    }
+    assert_ne!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip, "the admitted publication was lost");
+}
+
+#[test]
+fn tickets_goal_confirm_with_saved_changes_names_recording_them_first() {
+    for language in ["en", "zh"] {
+        let (summary, next, record) = if language == "zh" {
+            (
+                "项目中存在已保存但尚未记录的更改。",
+                "请使用“立即记录”记录这些已保存的更改，然后重试。",
+                "立即记录",
+            )
+        } else {
+            (
+                "The project has saved changes that are not recorded yet.",
+                "Use Record now to record the saved changes, then try again.",
+                "Record now",
+            )
+        };
+        let mut goal = Goal::new();
+        goal.app.preferences.language = language.into();
+        let review = goal.request("review", "review");
+        goal.post(review);
+        goal.settle();
+        let reply = goal.state()["workItemsGoal"]["review"].clone();
+        assert_eq!(reply["canConfirm"], true, "{language}: {reply}");
+        assert_eq!(goal.state()["strings"]["workItemsRecordNow"], record, "{language}");
+
+        // The person saved a changed design in the open checkout. The project is usable; the
+        // change only has to be recorded before another write may start.
+        let mut changed = Session::default();
+        changed.execute("solid.box", &json!({"length": 9, "width": 4, "height": 3})).unwrap();
+        std::fs::write(goal.root.join("Box.sc"), solidcraft_engine::io::write_design(&changed.doc)).unwrap();
+
+        let mut confirm = goal.request("confirm", "confirm");
+        confirm["review"] = reply["id"].clone();
+        confirm["tree"] = reply["tree"].clone();
+        goal.post(confirm.clone());
+        goal.settle();
+        let state = goal.state();
+        let failure = &state["workItemsGoal"]["publication"];
+        assert_eq!(failure["status"], "refused", "{language}: {state}");
+        let error = &failure["error"];
+        assert_eq!(error["situation"], "unrecorded_changes", "{language}: {state}");
+        assert_eq!(error["action"], "record_now", "{language}: {state}");
+        assert_eq!(error["summary"], summary, "{language}: {state}");
+        assert_eq!(error["next"], next, "{language}: {state}");
+        let details = error["details"].as_str().unwrap_or_else(|| panic!("{language}: {state}"));
+        assert!(details.contains("save or recover checkout changes"), "{language}: {details}");
+        assert!(details.contains("Box.sc"), "{language}: {details}");
+        let unrecorded = &state["workItemsUnrecorded"];
+        assert_eq!(state["workItemsCanComment"], true, "{language}: {state}");
+        assert!(
+            unrecorded["paths"].as_array().is_some_and(|paths| paths.iter().any(|path| path == "Box.sc")),
+            "{language}: the Record now control is offered for the saved design: {state}"
+        );
+        assert_eq!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip, "{language}: the refused confirmation wrote nothing");
+
+        // Pressing the named control records the saved design, and the same write is then admitted.
+        let mut close = confirm.clone();
+        close["type"] = "ticket_work_items_goal_close".into();
+        goal.post(close);
+        let context = goal.state()["workItemsContext"].as_str().unwrap().to_string();
+        goal.send(json!({"type": "ticket_work_items_record_now", "context": context})).unwrap();
+        ui::save_job::tick_record(&mut goal.app, true);
+        ui::tickets::tick(&mut goal.app);
+        assert!(goal.git.status().unwrap().is_empty(), "{language}: Record now left the saved change unrecorded");
+
+        let review = goal.request("review", "after-record");
+        goal.post(review);
+        goal.settle();
+        let reply = goal.state()["workItemsGoal"]["review"].clone();
+        assert_eq!(reply["canConfirm"], true, "{language}: {reply}");
+        let mut confirm = goal.request("confirm", "after-record-confirm");
+        confirm["review"] = reply["id"].clone();
+        confirm["tree"] = reply["tree"].clone();
+        goal.post(confirm);
+        goal.settle();
+        let state = goal.state();
+        assert_eq!(state["workItemsGoal"]["publication"]["status"], "recorded", "{language}: {state}");
+        assert_ne!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip, "{language}: the admitted confirmation wrote the goal");
+    }
+}
+
+#[test]
+fn tickets_goal_confirm_with_other_changes_offers_no_record_now() {
+    for language in ["en", "zh"] {
+        let (summary, next) = if language == "zh" {
+            (
+                "项目文件夹中有 IntCAD 未做或无法从这里记录的更改。",
+                "请在文件夹中完成或放回这些更改，然后重试。",
+            )
+        } else {
+            (
+                "The project folder has changes IntCAD did not make or cannot record from here.",
+                "Finish or put back those changes in the folder, then try again.",
+            )
+        };
+        let mut goal = Goal::new();
+        goal.app.preferences.language = language.into();
+        goal.prepare_confirmation();
+        // An untracked note is not a saved design: Record now cannot record it.
+        std::fs::write(goal.root.join("notes.txt"), b"not a design\n").unwrap();
+        goal.settle();
+        let state = goal.state();
+        let failure = &state["workItemsGoal"]["publication"];
+        assert_eq!(failure["status"], "refused", "{language}: {state}");
+        let error = &failure["error"];
+        assert_eq!(error["situation"], "other_project_changes", "{language}: {state}");
+        assert_eq!(error["action"], "none", "{language}: {state}");
+        assert_eq!(error["summary"], summary, "{language}: {state}");
+        assert_eq!(error["next"], next, "{language}: {state}");
+        let details = error["details"].as_str().unwrap_or_else(|| panic!("{language}: {state}"));
+        assert!(details.contains("notes.txt"), "{language}: {details}");
+        assert!(state["workItemsUnrecorded"]["paths"].as_array().is_some_and(|paths| paths.is_empty()),
+            "{language}: an untracked note was offered for recording: {state}");
+        assert_eq!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip, "{language}: the refused confirmation wrote nothing");
+    }
+}
+
+#[test]
+fn tickets_goal_confirm_with_an_unfinished_merge_offers_no_record_now() {
+    for language in ["en", "zh"] {
+        let (summary, next) = if language == "zh" {
+            (
+                "项目文件夹处于由外部操作留下的未完成状态。",
+                "请让管理此文件夹的人完成或撤销该操作，然后重试。",
+            )
+        } else {
+            (
+                "The project folder is in an unfinished state from outside IntCAD.",
+                "Ask whoever manages the folder to finish or undo that operation, then try again.",
+            )
+        };
+        let mut goal = Goal::new();
+        goal.app.preferences.language = language.into();
+        let base = goal.git.resolve("refs/heads/main").unwrap();
+        let mut main_design = Session::default();
+        main_design.execute("solid.box", &json!({"length": 7, "width": 5, "height": 2})).unwrap();
+        let main_tree = goal.git.tree_from(Some(&base), &[("Box.sc".into(), Some(solidcraft_engine::io::write_design(&main_design.doc)))]).unwrap();
+        let main_commit = goal.git.commit_object(&main_tree, &[base.clone()], "save on main\n").unwrap();
+        goal.git.text(&["update-ref", "refs/heads/main", &main_commit]).unwrap();
+        goal.git.text(&["reset", "--hard", "refs/heads/main"]).unwrap();
+        let mut side_design = Session::default();
+        side_design.execute("solid.box", &json!({"length": 11, "width": 3, "height": 4})).unwrap();
+        let side_tree = goal.git.tree_from(Some(&base), &[("Box.sc".into(), Some(solidcraft_engine::io::write_design(&side_design.doc)))]).unwrap();
+        let side = goal.git.commit_object(&side_tree, &[base], "change on the side\n").unwrap();
+        goal.git.text(&["update-ref", "refs/heads/side", &side]).unwrap();
+
+        goal.prepare_confirmation();
+        let merge = goal.git.output(&["merge", "--no-edit", "side"]).unwrap();
+        assert!(!merge.status.success(), "{language}: the side change did not conflict");
+        assert!(goal.git.status().unwrap().iter().any(|entry| entry.code == "UU"), "{language}: no conflicted entry");
+        goal.settle();
+        let state = goal.state();
+        let failure = &state["workItemsGoal"]["publication"];
+        assert_eq!(failure["status"], "refused", "{language}: {state}");
+        let error = &failure["error"];
+        assert_eq!(error["situation"], "unfinished_project", "{language}: {state}");
+        assert_eq!(error["action"], "none", "{language}: {state}");
+        assert_eq!(error["summary"], summary, "{language}: {state}");
+        assert_eq!(error["next"], next, "{language}: {state}");
+        let details = error["details"].as_str().unwrap_or_else(|| panic!("{language}: {state}"));
+        assert!(details.contains("UU Box.sc"), "{language}: {details}");
+        assert_eq!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip, "{language}: the refused confirmation wrote nothing");
+        let _ = goal.git.output(&["merge", "--abort"]);
+    }
 }
 
 #[test]
@@ -488,8 +1915,170 @@ fn prepare_delivery(before: impl FnOnce(&mut Goal)) -> (Goal, String, Value) {
 fn delivery_confirm(preview: &Value, view: &Value) -> Value {
     let mut confirm = json!({"type":"ticket_work_items_delivery_change_confirm", "page":preview["page"], "context":preview["context"],
         "item":"goal","tip":preview["tip"],"request":"delivery-confirm","review":view["id"],"exclusive":true});
-    if view["parents"].as_array().unwrap().len() == 2 { confirm["mainline"] = 1.into(); }
+    if preview["change"]["operation"] == "undo" && view["parents"].as_array().unwrap().len() == 2 {
+        confirm["mainline"] = 1.into();
+    }
     confirm
+}
+
+/// Make the checked-out `main`'s next delivery carry a changed `Box.sc`, as the real comparison
+/// review does. Returns the current and delivered design bytes.
+fn change_goal_design(fixture: &mut Goal) -> (Vec<u8>, Vec<u8>) {
+    let base = std::fs::read(fixture.root.join("Box.sc")).unwrap();
+    let task = format!("refs/heads/task/{}", "goal");
+    let task_tip = fixture.git.resolve(&task).unwrap();
+    let mut changed = Session::default();
+    changed.execute("solid.box", &json!({"length": 12, "width": 7, "height": 3})).unwrap();
+    std::sync::Arc::make_mut(&mut changed.doc).name = "Box".into();
+    let delivered = solidcraft_engine::io::write_design(&changed.doc);
+    let tree = fixture.git.tree_from(Some(&task_tip), &[("Box.sc".into(), Some(delivered.clone()))]).unwrap();
+    let source = fixture.git.commit_object(&tree, &[task_tip], "design change\n").unwrap();
+    fixture.git.text(&["update-ref", &task, &source]).unwrap();
+    fixture.tip = source;
+    (base, delivered)
+}
+
+/// Reread the snapshot and keep the goal item selected, as opening the page does after a reload.
+fn open_goal_page(fixture: &mut Goal) {
+    let context = fixture.state()["workItemsContext"].clone();
+    fixture.post(json!({"type":"ticket_work_items_refresh","context":context}));
+    fixture.post(json!({"type":"ticket_work_items_open","context":context,"id":"goal"}));
+    fixture.settle_read();
+}
+
+/// Run the real formal delivery comparison into the checked-out `main`. Returns the delivery
+/// commit, its receipt path, and the current and delivered design bytes.
+fn deliver_checked_out_change(fixture: &mut Goal) -> (String, String, Vec<u8>, Vec<u8>) {
+    let (base, delivered) = change_goal_design(fixture);
+    let confirm = prepare_notice_comparison(fixture, DELIVERY_REF);
+    fixture.send(confirm).unwrap();
+    let state = fixture.state();
+    let delivery = &state["workItems"]["comparison"]["delivery"];
+    let commit = delivery["commit"].as_str().unwrap_or_else(|| panic!("the delivery recorded: {state}")).to_string();
+    let receipt = delivery["receipt"].as_str().unwrap_or_else(|| panic!("the delivery receipt exists: {state}")).to_string();
+    (commit, receipt, base, delivered)
+}
+
+fn prepare_notice_comparison(fixture: &mut Goal, target: &str) -> Value {
+    open_goal_page(fixture);
+    let state = fixture.state();
+    let context = state["workItemsContext"].as_str().unwrap().to_string();
+    let tip = fixture.git.resolve(target).unwrap();
+    fixture.send(json!({"type":"ticket_work_items_delivery_open","context":context,"target":target,"targetTip":tip})).unwrap();
+    let state = fixture.state();
+    let comparison = state["workItems"]["comparison"]["id"].as_str().unwrap().to_string();
+    fixture.send(json!({"type":"ticket_work_items_compare_prepare","context":context,"comparison":comparison})).unwrap();
+    let state = fixture.state();
+    let candidate = state["workItems"]["comparison"]["candidate"]["tree"].as_str()
+        .unwrap_or_else(|| panic!("the checked-out delivery candidate is ready: {state}")).to_string();
+    json!({"type":"ticket_work_items_delivery_confirm","context":context,"comparison":comparison,"targetTip":tip,"tree":candidate})
+}
+
+/// The design bytes the checked-out branch names now, as the reloaded session must hold them.
+fn head_design_bytes(fixture: &Goal) -> Vec<u8> {
+    let output = std::process::Command::new("git").current_dir(&fixture.root)
+        .args(["show", "HEAD:Box.sc"]).output().unwrap();
+    assert!(output.status.success(), "git show HEAD:Box.sc: {}", String::from_utf8_lossy(&output.stderr));
+    output.stdout
+}
+
+/// Compare a reloaded design to installed bytes as geometry and parameters, ignoring the top-level
+/// name: the window names an opened design after its file, while the container may store another.
+fn assert_design_matches(fixture: &Goal, expected: &[u8]) {
+    let expected = solidcraft_engine::io::read_design(expected).expect("a readable installed design");
+    let mut actual = (*fixture.app.session.doc).clone();
+    actual.name.clone_from(&expected.name);
+    assert_eq!(solidcraft_engine::io::write_design(&actual), solidcraft_engine::io::write_design(&expected),
+        "the reloaded design does not match the installed one");
+}
+
+/// Drive the production reload pump and the app's real file load until the installed design is open.
+fn settle_delivery_reload(fixture: &mut Goal) {
+    let until = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::test_reload_pending(&fixture.app) || !fixture.app.file_load.idle() {
+        ui::tickets::tick(&mut fixture.app);
+        fixture.app.logic(&fixture.ctx);
+        assert!(Instant::now() < until, "the delivered design did not reload");
+        std::thread::yield_now();
+    }
+}
+
+/// Read the delivery receipts at a selected local branch tip through the page's own routes.
+fn open_goal_history(fixture: &mut Goal, tip: &str) -> Value {
+    open_goal_page(fixture);
+    let context = fixture.state()["workItemsContext"].clone();
+    fixture.post(json!({"type":"ticket_work_items_history_targets","context":context,"item":"goal"}));
+    let until = Instant::now() + Duration::from_secs(15);
+    loop {
+        ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+        if fixture.state()["workItems"]["detail"]["historyTargets"]["status"] == "ready" { break; }
+        assert!(Instant::now() < until, "the history branch choices did not load: {}", fixture.state()["workItems"]);
+        std::thread::yield_now();
+    }
+    fixture.post(json!({"type":"ticket_work_items_history_read","context":context,"item":"goal","target":DELIVERY_REF,"tip":tip}));
+    loop {
+        ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+        let history = fixture.state()["workItems"]["history"].clone();
+        if history["status"] == "receipts" { return history; }
+        assert!(Instant::now() < until, "the receipt scan did not complete: {history}");
+        std::thread::yield_now();
+    }
+}
+
+/// The delivery-change preview for restoring `Box.sc` to the version before the delivery.
+fn restore_preview(fixture: &mut Goal, history: &Value) -> Value {
+    let page = fixture.state()["workItemsGoalPage"].clone();
+    let receipt = &history["receipts"][0];
+    json!({"type":"ticket_work_items_delivery_change_preview", "page":page, "context":history["context"],
+        "generation":history["generation"], "item":"goal","target":DELIVERY_REF,"tip":history["tip"],"request":"delivery-restore",
+        "commit":receipt["commit"],"receiptPath":receipt["path"],
+        "change":{"operation":"restore","version":"target_parent","path":"Box.sc"}})
+}
+
+/// Run one delivery-change confirmation through the page and settle its publication.
+fn confirm_delivery_change(fixture: &mut Goal, preview: Value) {
+    prepare_notice_change(fixture, preview);
+    fixture.settle();
+}
+
+fn prepare_notice_change(fixture: &mut Goal, preview: Value) {
+    submit_notice_change(fixture, preview);
+    fixture.ready();
+}
+
+fn submit_notice_change(fixture: &mut Goal, preview: Value) {
+    fixture.post(preview.clone());
+    assert_eq!(fixture.state()["workItemsDeliveryChange"]["status"], "pending", "native preview was not admitted");
+    fixture.settle();
+    let state = fixture.state();
+    let view = state["workItemsDeliveryChange"]["review"].clone();
+    fixture.post(delivery_confirm(&preview, &view));
+}
+
+/// Open a second real project with `Box.sc` and make it the active tab.
+fn open_second_project(app: &mut SolveApp) -> (PathBuf, u64, Temp) {
+    let owner = Temp::new("goal-second");
+    let root = owner.join("project");
+    std::fs::create_dir(&root).unwrap();
+    let out = std::process::Command::new("git").current_dir(&root).args(["init", "-qb", "main"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let git = Git::open(&root).unwrap();
+    git.text(&["config", "user.name", "Second Project"]).unwrap();
+    git.text(&["config", "user.email", "second@example.invalid"]).unwrap();
+    let path = root.join("Box.sc");
+    let mut session = Session::default();
+    session.execute("solid.box", &json!({"length": 2, "width": 3, "height": 4})).unwrap();
+    std::fs::write(&path, solidcraft_engine::io::write_design(&session.doc)).unwrap();
+    intcad_project::project::attach(&path).unwrap();
+    git.text(&["add", "-A"]).unwrap();
+    git.text(&["commit", "-qm", "second"]).unwrap();
+    session.path = Some(path.to_string_lossy().into_owned());
+    session.mark_saved();
+    let uid = session.uid;
+    ui::documents::open_tab(app, session).unwrap();
+    let index = ui::documents::open_sessions(app).len() - 1;
+    ui::documents::switch(app, index);
+    (root, uid, owner)
 }
 
 fn snapshot_open(fixture: &mut Goal, history: &Value, request: &str) -> Value {
@@ -586,6 +2175,7 @@ fn tickets_snapshot_host_late_open_cannot_take_ownership_from_a_ready_review() {
         assert_eq!(fixture.state()["workItemsGoalBusy"], true);
         fixture.ready();
         fixture.frame(vec![], false, |_| {});
+        fixture.settle_publication();
         if delivery {
             assert_eq!(fixture.state()[key]["result"]["status"], "recorded");
         } else {
@@ -785,6 +2375,7 @@ fn tickets_delivery_host_rejects_undocumented_goal_delivery_aliases() {
     fixture.post(confirm); // Same ID and review remain usable on the documented route.
     fixture.ready();
     fixture.frame(vec![], false, |_| {});
+    fixture.settle_publication();
     assert_eq!(fixture.state()["workItemsDeliveryChange"]["result"]["status"], "recorded");
 }
 
@@ -925,6 +2516,7 @@ fn recorded_delivery(fixture: &mut Goal, history: &Value) -> String {
     fixture.post(confirm);
     fixture.ready();
     fixture.frame(vec![], false, |_| {});
+    fixture.settle_publication();
     let state = fixture.state();
     let result = state["workItemsDeliveryChange"]["result"].clone();
     assert_eq!(result["status"], "recorded", "{state}");
@@ -1342,6 +2934,7 @@ fn tickets_contribution_worktree_page_state_names_the_checkout_in_english_and_ch
     let mut goal = Goal::new();
     let (worktree, reference, start) = goal.contribution("Alice");
     goal.app.session.path = Some(worktree.join("Box.sc").to_string_lossy().into_owned());
+    goal.settle_read();
     let checkout = goal.state()["workItems"]["checkout"].clone();
     let contribution = reference.rsplit('/').next().unwrap().to_owned();
     assert_eq!(checkout["kind"], "contribution", "{checkout}");
@@ -1500,6 +3093,418 @@ fn tickets_removed_dirty_design_prompts_as_removed() {
 }
 
 #[test]
+fn tickets_removed_dirty_design_discard_settles_and_allows_other_saves() {
+    let mut goal = Goal::with_branches(&[]);
+    let path = goal.root.join("Box.sc").to_string_lossy().into_owned();
+    goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    ui::tickets::test_reload_after_delivery(&mut goal.app, std::slice::from_ref(&path));
+    assert_eq!(ui::tickets::test_reload_queue(&goal.app), vec![(path.clone(), true)]);
+    ui::tickets::test_answer_reload(&mut goal.app, true);
+    let until = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root)
+        || goal.app.file_load.busy()
+    {
+        ui::tickets::tick(&mut goal.app);
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < until, "discarding a removed design left the reload guard stuck");
+        std::thread::yield_now();
+    }
+    assert!(!ui::documents::open_sessions(&goal.app).iter()
+        .any(|session| session.path.as_deref() == Some(path.as_str())), "the removed design reopened");
+    let other = goal.root.join("Other.sc");
+    assert!(!ui::tickets::test_save_blocked(&goal.app, "file.save_as",
+        &json!({"path": other.to_string_lossy(), "overwrite": true})),
+        "a save in the same checkout stayed blocked after the removal was discarded");
+    assert!(ui::save_job::start(&mut goal.app, "file.save_as",
+        json!({"path": other.to_string_lossy(), "overwrite": true})));
+    ui::save_job::tick(&mut goal.app, true);
+    assert!(other.is_file());
+}
+
+#[test]
+fn a_consecutive_install_with_a_mixed_root_load_reopens_the_install2_bytes() {
+    let mut goal = Goal::with_branches(&[]);
+    let (b_path, _, _owner_b) = open_second_project(&mut goal.app);
+    let b_index = ui::documents::open_sessions(&goal.app).into_iter()
+        .position(|session| session.path.as_deref() == Some(b_path.join("Box.sc").to_string_lossy().as_ref()))
+        .expect("the second project is open");
+    ui::documents::close(&mut goal.app, b_index, true);
+    let a_path = goal.root.join("Box.sc").to_string_lossy().into_owned();
+    let (b_started, b_release) = ui::tickets::test_hold_next_file_load(&mut goal.app);
+    ui::tickets::test_open_design(&mut goal.app, &b_path.join("Box.sc"));
+    b_started.recv_timeout(Duration::from_secs(10)).expect("B's real read did not start");
+    ui::tickets::test_file_load_busy(&mut goal.app, Some(&a_path));
+    let install2 = write_changed_box(&goal, 14, 8, 4);
+    ui::tickets::test_apply_recovery_for_root(&mut goal.app, &goal.root, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted {
+            action: "mixed-install".into(), paths: vec!["Box.sc".into()],
+        },
+    ]);
+    ui::tickets::test_file_load_busy(&mut goal.app, None);
+    assert!(!ui::save_job::start(&mut goal.app, "file.save_as",
+        json!({"path": a_path, "overwrite": true})),
+        "save was allowed while install 2 still owned A");
+    // B's real read completes and owns its tab; A is not reloaded while another project is shown.
+    b_release.send(()).unwrap();
+    let until = Instant::now() + Duration::from_secs(20);
+    uiload(&mut goal, &until);
+    let a_index = ui::documents::open_sessions(&goal.app).into_iter()
+        .position(|session| session.path.as_deref() == Some(a_path.as_str()))
+        .expect("A is still open with its pre-install model");
+    ui::documents::switch(&mut goal.app, a_index);
+    while ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root)
+        || goal.app.file_load.busy()
+    {
+        ui::tickets::tick(&mut goal.app);
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < until, "the mixed A/B reload did not settle");
+        std::thread::yield_now();
+    }
+    let a_session = ui::documents::open_sessions(&goal.app).into_iter()
+        .find(|session| session.path.as_deref() == Some(a_path.as_str()))
+        .expect("A reopened with install 2");
+    assert_eq!(solidcraft_engine::io::write_design(&a_session.doc), install2,
+        "A did not reopen with install 2's changed bytes");
+    assert!(ui::documents::open_sessions(&goal.app).iter()
+        .any(|session| session.path.as_deref() == Some(b_path.join("Box.sc").to_string_lossy().as_ref())),
+        "the unrelated B load was lost");
+    assert_eq!(std::fs::read(&a_path).unwrap(), install2);
+}
+
+#[test]
+fn a_pre_install_result_held_across_the_next_install_never_unlocks_a_stale_save() {
+    let mut goal = Goal::with_branches(&[]);
+    let a_path = goal.root.join("Box.sc");
+    let a_rel = a_path.to_string_lossy().into_owned();
+    // Install 1 changes A's bytes. Its real reload is the next load, and it computes install 1
+    // before the window receives the result; the production pump closes A's tab to start it.
+    let install1 = write_changed_box(&goal, 12, 7, 3);
+    let (a_computed, a_release) = ui::tickets::test_hold_next_file_load_result(&mut goal.app);
+    ui::tickets::test_apply_recovery_for_root(&mut goal.app, &goal.root, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted {
+            action: "install-1".into(), paths: vec!["Box.sc".into()],
+        },
+    ]);
+    ui::tickets::tick(&mut goal.app);
+    a_computed.recv_timeout(Duration::from_secs(10)).expect("A's real install-1 read did not compute");
+    assert!(goal.app.file_load.busy_paths().any(|path| path == a_rel),
+        "A's held read is not the actual busy path");
+    // B is queued through the real loader while A holds its computed result.
+    let (b_path, b_install, _owner_b) = second_project_box(5, 6, 7);
+    let b_rel = b_path.to_string_lossy().into_owned();
+    ui::tickets::test_open_design(&mut goal.app, &b_path);
+    assert!(goal.app.file_load.busy_paths().any(|path| path == a_rel));
+    assert!(goal.app.file_load.busy_paths().any(|path| path == b_rel),
+        "B's real read was not queued while A was held");
+    // Install 2 writes real changed bytes and admits relative installed paths (the recovery
+    // outcomes are injected; the file bytes and the reload is the production path).
+    let install2 = write_changed_box(&goal, 14, 8, 4);
+    assert_ne!(install1, install2);
+    ui::tickets::test_apply_recovery_for_root(&mut goal.app, &goal.root, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted {
+            action: "install-2".into(), paths: vec!["Box.sc".into()],
+        },
+    ]);
+    // Pump the single pending root A with no current project, before A's old result lands.
+    ui::tickets::tick(&mut goal.app);
+    assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
+        "the pump did not keep install 2 guarded");
+    a_release.send(()).unwrap();
+    // The always-run logic path receives A's install-1 result with no Tickets frame.
+    let until = Instant::now() + Duration::from_secs(20);
+    while !ui::documents::open_sessions(&goal.app).iter()
+        .any(|session| session.path.as_deref() == Some(a_rel.as_str()))
+    {
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < until, "A's held result did not reopen");
+        std::thread::yield_now();
+    }
+    let stale = ui::documents::open_sessions(&goal.app).into_iter()
+        .find(|session| session.path.as_deref() == Some(a_rel.as_str()))
+        .expect("A's held result did not reopen");
+    assert_eq!(solidcraft_engine::io::write_design(&stale.doc), install1,
+        "A did not hold the pre-install bytes");
+    assert_eq!(std::fs::read(&a_path).unwrap(), install2, "install 2 was not written");
+    // A's stale session must stay guarded even while B is shown, on the always-run path too.
+    assert!(ui::tickets::test_save_blocked(&goal.app, "file.save_as",
+        &json!({"path": a_rel, "overwrite": true})),
+        "A's pre-install model was unguarded on the always-run path after its held result");
+    assert_eq!(std::fs::read(&a_path).unwrap(), install2, "the refused save still wrote install 2");
+    uiload(&mut goal, &until);
+    let b_shown = ui::documents::open_sessions(&goal.app).into_iter()
+        .find(|session| session.path.as_deref() == Some(b_rel.as_str()))
+        .expect("B was lost when A's held result landed");
+    assert_eq!(solidcraft_engine::io::write_design(&b_shown.doc), b_install);
+    assert_eq!(goal.app.session.path.as_deref(), Some(b_rel.as_str()), "B is not shown");
+    assert!(!ui::save_job::start(&mut goal.app, "file.save_as",
+        json!({"path": a_rel, "overwrite": true})),
+        "A's installed file was savable while B was shown: {:?}", goal.app.status);
+    assert!(ui::tickets::test_edit_blocked_path(&goal.app, &a_path),
+        "A's direct edit was not guarded while B was shown");
+    // Pump A to completion: it reopens install 2 exactly and both files stay as installed.
+    let a_index = ui::documents::open_sessions(&goal.app).into_iter()
+        .position(|session| session.path.as_deref() == Some(a_rel.as_str()))
+        .expect("A is open");
+    ui::documents::switch(&mut goal.app, a_index);
+    while ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root)
+        || goal.app.file_load.busy()
+    {
+        ui::tickets::tick(&mut goal.app);
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < until, "A's install-2 reload did not settle");
+        std::thread::yield_now();
+    }
+    let a_session = ui::documents::open_sessions(&goal.app).into_iter()
+        .find(|session| session.path.as_deref() == Some(a_rel.as_str()))
+        .expect("A did not reopen with install 2");
+    assert_eq!(solidcraft_engine::io::write_design(&a_session.doc), install2,
+        "A did not reopen with install 2 exactly");
+    let b_session = ui::documents::open_sessions(&goal.app).into_iter()
+        .find(|session| session.path.as_deref() == Some(b_rel.as_str()))
+        .expect("B was lost by A's install-2 reload");
+    assert_eq!(solidcraft_engine::io::write_design(&b_session.doc), b_install);
+    assert_eq!(std::fs::read(&a_path).unwrap(), install2);
+    assert_eq!(std::fs::read(&b_path).unwrap(), b_install);
+    assert!(!ui::tickets::test_save_blocked(&goal.app, "file.save_as",
+        &json!({"path": a_rel, "overwrite": true})),
+        "A stayed guarded after its install-2 reload settled");
+    assert!(ui::save_job::start(&mut goal.app, "file.save_as",
+        json!({"path": goal.root.join("Saved.sc").to_string_lossy(), "overwrite": true})));
+    ui::save_job::tick(&mut goal.app, true);
+}
+
+#[test]
+fn a_consecutive_install_after_a_closed_a_load_reopens_install2() {
+    let mut goal = Goal::with_branches(&[]);
+    let a_path = goal.root.join("Box.sc");
+    let a_rel = a_path.to_string_lossy().into_owned();
+    // Install 1's real reload closes A's tab itself and its read computes before the window
+    // receives it. The close is therefore an automatic one, not a deliberate person's close.
+    let install1 = write_changed_box(&goal, 12, 7, 3);
+    let (a_computed, a_release) = ui::tickets::test_hold_next_file_load_result(&mut goal.app);
+    ui::tickets::test_apply_recovery_for_root(&mut goal.app, &goal.root, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted {
+            action: "closed-a-install-1".into(), paths: vec!["Box.sc".into()],
+        },
+    ]);
+    ui::tickets::tick(&mut goal.app);
+    a_computed.recv_timeout(Duration::from_secs(10))
+        .expect("A's real install-1 read did not compute");
+    assert!(goal.app.file_load.busy_paths().any(|path| path == a_rel),
+        "A's closed tab load is not the actual busy path");
+    // Install 2 changes A again while the pre-install read is held; its admission supersedes it.
+    let install2 = write_changed_box(&goal, 14, 8, 4);
+    assert_ne!(install1, install2);
+    ui::tickets::test_apply_recovery_for_root(&mut goal.app, &goal.root, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted {
+            action: "closed-a-install-2".into(), paths: vec!["Box.sc".into()],
+        },
+    ]);
+    a_release.send(()).unwrap();
+    let until = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root)
+        || goal.app.file_load.busy()
+    {
+        ui::tickets::tick(&mut goal.app);
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < until, "A's install-2 reopen did not settle");
+        std::thread::yield_now();
+    }
+    let a_session = ui::documents::open_sessions(&goal.app).into_iter()
+        .find(|session| session.path.as_deref() == Some(a_rel.as_str()))
+        .expect("A reopened after the cancelled pre-install load");
+    assert_eq!(solidcraft_engine::io::write_design(&a_session.doc), install2);
+}
+
+#[test]
+fn an_unrelated_busy_path_does_not_pin_the_install_guard_and_its_open_survives() {
+    let mut goal = Goal::with_branches(&[]);
+    let a_path = goal.root.join("Box.sc");
+    let a_rel = a_path.to_string_lossy().into_owned();
+    // An unrelated design open reads real bytes; a real invalid read that never opens a session
+    // queues before it. Both are inside A and busy before the install is admitted.
+    let other_path = goal.root.join("Other.sc");
+    let mut other_session = Session::default();
+    other_session.execute("solid.box", &json!({"length": 4, "width": 5, "height": 6})).unwrap();
+    std::sync::Arc::make_mut(&mut other_session.doc).name = "Other".into();
+    let other_bytes = solidcraft_engine::io::write_design(&other_session.doc);
+    std::fs::write(&other_path, &other_bytes).unwrap();
+    let broken_path = goal.root.join("Broken.sc");
+    std::fs::write(&broken_path, b"not a design file\n").unwrap();
+    let broken_rel = broken_path.to_string_lossy().into_owned();
+    let other_rel = other_path.to_string_lossy().into_owned();
+    let (broken_computed, broken_release) = ui::tickets::test_hold_next_file_load_result(&mut goal.app);
+    ui::tickets::test_open_design(&mut goal.app, &broken_path);
+    broken_computed.recv_timeout(Duration::from_secs(10))
+        .expect("the unrelated invalid read did not compute");
+    ui::tickets::test_open_design(&mut goal.app, &other_path);
+    assert!(goal.app.file_load.busy_paths().any(|path| path == broken_rel),
+        "the unrelated invalid read is not the actual busy path");
+    assert!(goal.app.file_load.busy_paths().any(|path| path == other_rel),
+        "the unrelated design open was not queued before the install");
+    // Install 2 writes real changed bytes and admits the relative installed path.
+    let install = write_changed_box(&goal, 14, 8, 4);
+    ui::tickets::test_apply_recovery_for_root(&mut goal.app, &goal.root, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted {
+            action: "unrelated-busy-install".into(), paths: vec!["Box.sc".into()],
+        },
+    ]);
+    broken_release.send(()).unwrap();
+    let until = Instant::now() + Duration::from_secs(20);
+    // The first pump must start A's reload; wait for it and every surviving unrelated read.
+    let mut wait = true;
+    while wait {
+        ui::tickets::tick(&mut goal.app);
+        goal.app.logic(&goal.ctx);
+        wait = !goal.app.file_load.idle();
+        assert!(Instant::now() < until, "the install or the unrelated reads did not settle");
+        std::thread::yield_now();
+    }
+    // Everyone is idle: an unrelated completion may not pin the guard or start a reload by itself.
+    for _ in 0..5 {
+        ui::tickets::tick(&mut goal.app);
+        goal.app.logic(&goal.ctx);
+    }
+    assert!(!goal.app.file_load.busy(), "an idle frame started a reload for an unrelated path");
+    assert!(!ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
+        "an unrelated busy path pinned the install guard on idle frames: {:?}", goal.app.status);
+    let a_session = ui::documents::open_sessions(&goal.app).into_iter()
+        .find(|session| session.path.as_deref() == Some(a_rel.as_str()))
+        .expect("A did not reopen with the installed bytes");
+    assert_eq!(solidcraft_engine::io::write_design(&a_session.doc), install,
+        "A did not hold install 2 exactly");
+    assert_eq!(std::fs::read(&a_path).unwrap(), install);
+    // The unrelated successful open survives the install and keeps its own bytes.
+    let other_open = ui::documents::open_sessions(&goal.app).into_iter()
+        .find(|session| session.path.as_deref() == Some(other_rel.as_str()))
+        .expect("the unrelated successful open was cancelled by the install");
+    assert_eq!(solidcraft_engine::io::write_design(&other_open.doc), other_bytes,
+        "the unrelated open did not keep its own bytes");
+    assert!(!ui::documents::open_sessions(&goal.app).iter()
+        .any(|session| session.path.as_deref() == Some(broken_rel.as_str())),
+        "the invalid read opened a session");
+    assert!(!ui::tickets::test_save_blocked(&goal.app, "file.save_as",
+        &json!({"path": a_rel, "overwrite": true})),
+        "saves stayed blocked after the unrelated work settled: {:?}", goal.app.status);
+    assert!(ui::save_job::start(&mut goal.app, "file.save_as",
+        json!({"path": goal.root.join("Saved.sc").to_string_lossy(), "overwrite": true})),
+        "the installed checkout stayed unsavable");
+    ui::save_job::tick(&mut goal.app, true);
+}
+
+#[test]
+fn a_second_install_does_not_reopen_an_explicitly_closed_tab() {
+    let mut goal = Goal::with_branches(&[]);
+    let box_path = goal.root.join("Box.sc");
+    let box_rel = box_path.to_string_lossy().into_owned();
+    let (other_path, _) = open_project_tab(&mut goal, "Other.sc");
+    let other_rel = other_path.to_string_lossy().into_owned();
+    ui::documents::switch(&mut goal.app, 0);
+    assert_eq!(goal.app.session.path.as_deref(), Some(box_rel.as_str()));
+    // Install 1 changes both designs. Box is dirty, so its decision keeps install 1 pending;
+    // the clean sibling Other reloads by itself.
+    goal.app.session.execute("solid.sphere", &json!({"diameter": 6})).unwrap();
+    let install1_box = write_changed_box(&goal, 12, 7, 3);
+    let mut other_session = Session::default();
+    other_session.execute("solid.box", &json!({"length": 5, "width": 6, "height": 7})).unwrap();
+    std::sync::Arc::make_mut(&mut other_session.doc).name = "Other".into();
+    let install1_other = solidcraft_engine::io::write_design(&other_session.doc);
+    std::fs::write(&other_path, &install1_other).unwrap();
+    ui::tickets::test_apply_recovery_for_root(&mut goal.app, &goal.root, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted {
+            action: "closed-sibling-install-1".into(), paths: vec!["Box.sc".into(), "Other.sc".into()],
+        },
+    ]);
+    let until = Instant::now() + Duration::from_secs(20);
+    ui::tickets::tick(&mut goal.app);
+    uiload(&mut goal, &until);
+    ui::tickets::tick(&mut goal.app);
+    uiload(&mut goal, &until);
+    assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
+        "install 1 must stay pending on Box's dirty decision");
+    assert_eq!(ui::tickets::test_reload_queue(&goal.app).len(), 1,
+        "install 1 asks only about the dirty design");
+    let reloaded_other = ui::documents::open_sessions(&goal.app).into_iter()
+        .find(|session| session.path.as_deref() == Some(other_rel.as_str()))
+        .expect("the clean sibling was not reloaded automatically");
+    assert_eq!(solidcraft_engine::io::write_design(&reloaded_other.doc), install1_other,
+        "the automatically closed sibling did not reopen install 1");
+    // While install 1 still waits on Box, the person deliberately closes Other.
+    let other_index = ui::documents::open_sessions(&goal.app).into_iter()
+        .position(|session| session.path.as_deref() == Some(other_rel.as_str()))
+        .expect("the sibling is open");
+    ui::documents::close(&mut goal.app, other_index, true);
+    assert!(!ui::documents::open_sessions(&goal.app).iter()
+        .any(|session| session.path.as_deref() == Some(other_rel.as_str())),
+        "the sibling did not close");
+    // Install 2 through the real queue in the same root (not the coalescing test helper).
+    let install2_box = write_changed_box(&goal, 14, 8, 4);
+    assert_ne!(install1_box, install2_box);
+    ui::tickets::test_apply_recovery_for_root(&mut goal.app, &goal.root, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted {
+            action: "closed-sibling-install-2".into(), paths: vec!["Box.sc".into()],
+        },
+    ]);
+    let mut wait = true;
+    while wait {
+        ui::tickets::tick(&mut goal.app);
+        goal.app.logic(&goal.ctx);
+        wait = !goal.app.file_load.idle();
+        assert!(Instant::now() < until, "install 2's reload did not settle");
+        std::thread::yield_now();
+    }
+    for _ in 0..5 {
+        ui::tickets::tick(&mut goal.app);
+        goal.app.logic(&goal.ctx);
+    }
+    assert!(!goal.app.file_load.busy(), "an idle frame started a reload");
+    assert!(!ui::documents::open_sessions(&goal.app).iter()
+        .any(|session| session.path.as_deref() == Some(other_rel.as_str())),
+        "install 2 auto-reopened the explicitly closed tab");
+    assert!(!ui::tickets::test_reload_queue(&goal.app).iter()
+        .any(|(path, _)| path == &other_rel),
+        "the explicitly closed tab was queued for a reload");
+    assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
+        "install 2's prompt for Box disappeared");
+    assert_eq!(ui::tickets::test_reload_queue(&goal.app).len(), 1,
+        "install 2 did not renew Box's prompt");
+    assert!(ui::tickets::test_save_blocked(&goal.app, "file.save", &json!({})),
+        "install 2's pending prompt stopped guarding saves");
+    // Answering install 2's prompt releases the guard; the deliberate close stays closed.
+    ui::tickets::test_answer_reload(&mut goal.app, true);
+    while !goal.app.file_load.idle() || ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root) {
+        ui::tickets::tick(&mut goal.app);
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < until, "install 2's discarded prompt did not settle");
+        std::thread::yield_now();
+    }
+    assert!(!ui::documents::open_sessions(&goal.app).iter()
+        .any(|session| session.path.as_deref() == Some(other_rel.as_str())),
+        "the closed tab reopened while the prompt settled");
+    let box_session = ui::documents::open_sessions(&goal.app).into_iter()
+        .find(|session| session.path.as_deref() == Some(box_rel.as_str()))
+        .expect("Box is open");
+    assert_eq!(solidcraft_engine::io::write_design(&box_session.doc), install2_box,
+        "Box did not take install 2's bytes");
+    assert!(!ui::tickets::test_save_blocked(&goal.app, "file.save_as",
+        &json!({"path": other_rel, "overwrite": true})),
+        "saves stayed blocked after install 2's decision");
+    assert!(ui::save_job::start(&mut goal.app, "file.save_as",
+        json!({"path": goal.root.join("Saved.sc").to_string_lossy(), "overwrite": true})),
+        "the checkout stayed unsavable after the deliberate close");
+    ui::save_job::tick(&mut goal.app, true);
+    // A later explicit reopen works normally and reads install 1's unchanged Other bytes.
+    ui::tickets::test_open_design(&mut goal.app, &other_path);
+    uiload(&mut goal, &until);
+    let reopened = ui::documents::open_sessions(&goal.app).into_iter()
+        .find(|session| session.path.as_deref() == Some(other_rel.as_str()))
+        .expect("the explicit reopen did not open the closed design");
+    assert_eq!(solidcraft_engine::io::write_design(&reopened.doc), install1_other,
+        "the explicit reopen did not read the install 1 bytes");
+}
+
+#[test]
 fn tickets_recovery_waits_for_a_save_in_this_checkout() {
     let mut goal = Goal::with_branches(&[]);
     let _ = goal.state();
@@ -1655,8 +3660,10 @@ fn tickets_delivery_confirmation_rechecks_the_guard_before_publishing() {
     assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip, "the save blocked publication");
     let state = fixture.state();
     assert_eq!(state["workItemsDeliveryChange"]["status"], "failed", "{state}");
-    assert!(state["workItemsDeliveryChange"]["error"].as_str()
+    assert!(state["workItemsDeliveryChange"]["error"]["details"].as_str()
         .is_some_and(|error| error.contains("Wait for the current save")), "{state}");
+    assert_eq!(state["workItemsDeliveryChange"]["error"]["situation"], "refused", "{state}");
+    assert_eq!(state["workItemsDeliveryChange"]["error"]["refusal"], "wait_for_save", "{state}");
 }
 
 #[test]
@@ -1692,8 +3699,10 @@ fn tickets_guard_refusal_clears_after_a_successful_open() {
         "target": "refs/heads/main", "targetTip": main,
     }));
     open(&mut goal).unwrap_err();
-    assert!(goal.state()["workItems"]["comparisonError"].as_str()
+    assert!(goal.state()["workItems"]["comparisonError"]["details"].as_str()
         .is_some_and(|error| error.contains("Save or discard")), "the refusal is shown");
+    assert_eq!(goal.state()["workItems"]["comparisonError"]["situation"], "refused");
+    assert!(goal.state()["workItems"]["comparisonError"]["refusal"].is_string());
     goal.app.run("file.save", json!({})).unwrap();
     assert!(!goal.app.session.is_dirty());
     open(&mut goal).unwrap();
@@ -1765,8 +3774,10 @@ fn tickets_formal_delivery_confirmation_guard_is_visible() {
     })).unwrap_err();
     assert!(error.contains("Save or discard") && error.contains("Box.sc"), "{error}");
     let state = goal.state();
-    assert!(state["workItems"]["comparisonError"].as_str()
+    assert!(state["workItems"]["comparisonError"]["details"].as_str()
         .is_some_and(|error| error.contains("Save or discard")), "{state}");
+    assert_eq!(state["workItems"]["comparisonError"]["situation"], "refused", "{state}");
+    assert!(state["workItems"]["comparisonError"]["refusal"].is_string(), "{state}");
     assert_eq!(goal.git.resolve("refs/heads/main").unwrap(), main, "nothing published");
 }
 
@@ -1783,8 +3794,10 @@ fn tickets_delivery_guard_refusal_reaches_the_page_and_answers_the_ask() {
     })).unwrap_err();
     assert!(error.contains("Save or discard") && error.contains("Box.sc"), "{error}");
     let state = goal.state();
-    assert!(state["workItems"]["comparisonError"].as_str()
+    assert!(state["workItems"]["comparisonError"]["details"].as_str()
         .is_some_and(|error| error.contains("Save or discard") && error.contains("Box.sc")), "{state}");
+    assert_eq!(state["workItems"]["comparisonError"]["situation"], "refused", "{state}");
+    assert!(state["workItems"]["comparisonError"]["refusal"].is_string(), "{state}");
     assert!(goal.app.tickets.answered.iter().any(|(_, ask, ok)| *ask == Some(41) && !*ok),
         "the page's ask is answered with the refusal: {:?}", goal.app.tickets.answered);
 }
@@ -1801,8 +3814,10 @@ fn tickets_delivery_preview_guard_refusal_is_a_failed_page_reply() {
     let state = fixture.state();
     let reply = &state["workItemsDeliveryChange"];
     assert_eq!(reply["status"], "failed", "{state}");
-    assert!(reply["error"].as_str()
+    assert!(reply["error"]["details"].as_str()
         .is_some_and(|error| error.contains("Save or discard") && error.contains("Box.sc")), "{state}");
+    assert_eq!(reply["error"]["situation"], "refused", "{state}");
+    assert!(reply["error"]["refusal"].is_string(), "{state}");
     assert!(fixture.app.tickets.answered.iter().any(|(_, ask, ok)| *ask == Some(42) && !*ok),
         "the page's ask is answered with the refusal: {:?}", fixture.app.tickets.answered);
 }
@@ -1888,6 +3903,44 @@ fn a_failed_delivery_rescans_recovery_without_refresh() {
 }
 
 #[test]
+fn a_deferred_failed_delivery_rescan_keeps_its_recovery_admission() {
+    let mut goal = Goal::with_branches(&[]);
+    let task = format!("refs/heads/task/{}", "goal");
+    let task_tip = goal.git.resolve(&task).unwrap();
+    let mut changed = Session::default();
+    changed.execute("solid.box", &json!({"length": 12, "width": 7, "height": 3})).unwrap();
+    let delivered = solidcraft_engine::io::write_design(&changed.doc);
+    let tree = goal.git.tree_from(Some(&task_tip), &[("Box.sc".into(), Some(delivered))]).unwrap();
+    let source = goal.git.commit_object(&tree, &[task_tip], "design change\n").unwrap();
+    goal.git.text(&["update-ref", &task, &source]).unwrap();
+    goal.tip = source;
+    let state = goal.state();
+    let context = state["workItemsContext"].as_str().unwrap().to_string();
+    goal.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
+    let main = goal.git.resolve("refs/heads/main").unwrap();
+    goal.send(json!({"type":"ticket_work_items_delivery_open","context":context,"target":"refs/heads/main","targetTip":main})).unwrap();
+    let comparison = goal.state()["workItems"]["comparison"]["id"].as_str().unwrap().to_string();
+    goal.send(json!({"type":"ticket_work_items_compare_prepare","context":context,"comparison":comparison})).unwrap();
+    let candidate = goal.state()["workItems"]["comparison"]["candidate"]["tree"].as_str().unwrap().to_string();
+    intcad_project::work_items::set_test_publication_failure(true);
+    let error = goal.send(json!({"type":"ticket_work_items_delivery_confirm","context":context,"comparison":comparison,"targetTip":main,"tree":candidate})).unwrap_err();
+    intcad_project::work_items::set_test_publication_failure(false);
+    assert!(error.contains("injected publication failure"), "{error}");
+    // The admitted write's rescan is deferred behind a save; a read retry happens in between.
+    let uid = goal.app.session.uid;
+    ui::save_job::begin_test_save(&mut goal.app, uid);
+    ui::tickets::tick(&mut goal.app);
+    let context = goal.state()["workItemsContext"].as_str().unwrap().to_string();
+    let _ = goal.send(json!({"type":"ticket_work_items_refresh","context":context}));
+    ui::tickets::tick(&mut goal.app);
+    ui::save_job::end_test_save(&mut goal.app);
+    for _ in 0..4 { ui::tickets::tick(&mut goal.app); goal.web.logic(&mut goal.app, &goal.ctx); }
+    let journals = std::fs::read_dir(goal.git.private("journal").unwrap()).unwrap()
+        .filter_map(Result::ok).filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json")).count();
+    assert_eq!(journals, 0, "the deferred admitted write lost its recovery admission");
+}
+
+#[test]
 fn tickets_delivery_into_the_open_main_reloads_the_design_session() {
     let mut goal = Goal::with_branches(&[]);
     let task = format!("refs/heads/task/{}", "goal");
@@ -1935,6 +3988,747 @@ fn tickets_delivery_into_the_open_main_reloads_the_design_session() {
 }
 
 #[test]
+fn tickets_delivery_notice_survives_the_open_design_reload() {
+    let mut fixture = Goal::with_branches(&[]);
+    let uid = fixture.app.session.uid;
+    let (commit, receipt, _base, delivered) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    assert_ne!(fixture.app.session.uid, uid, "the delivery did not really reload the open design");
+    assert_eq!(solidcraft_engine::io::write_design(&fixture.app.session.doc), delivered,
+        "the reloaded design is not the delivered one");
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), commit);
+    assert_eq!(fixture.git.resolve("HEAD").unwrap(), commit);
+    let state = fixture.state();
+    let notice = &state["workItemsNotice"];
+    assert_eq!(notice["outcome"], "recorded", "the delivered result was lost after the reload: {state}");
+    assert_eq!(notice["operation"], "delivered", "{state}");
+    assert_eq!(notice["commit"], commit, "{state}");
+    assert_eq!(notice["receiptPath"], receipt, "{state}");
+    assert_eq!(notice["paths"], json!(["Box.sc"]), "{state}");
+    assert!(notice["at"].as_u64().is_some(), "the notice records when it happened: {state}");
+}
+
+#[test]
+fn tickets_undo_notice_replaces_the_delivery_notice_after_the_reload() {
+    let mut fixture = Goal::with_branches(&[]);
+    let uid = fixture.app.session.uid;
+    let (delivery, receipt, _base, _delivered) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    assert_eq!(fixture.state()["workItemsNotice"]["operation"], "delivered");
+
+    let history = open_goal_history(&mut fixture, &delivery);
+    let preview = delivery_preview(&mut fixture, &history);
+    confirm_delivery_change(&mut fixture, preview);
+    let undo = fixture.git.resolve(DELIVERY_REF).unwrap();
+    settle_delivery_reload(&mut fixture);
+    assert_ne!(fixture.app.session.uid, uid, "the undo did not really reload the open design");
+    assert_design_matches(&fixture, &head_design_bytes(&fixture));
+    let state = fixture.state();
+    let notice = &state["workItemsNotice"];
+    assert_eq!(notice["outcome"], "recorded", "{state}");
+    assert_eq!(notice["operation"], "delivery_undone", "the undoing write did not replace the delivery notice: {state}");
+    assert_eq!(notice["commit"], undo, "{state}");
+    assert_eq!(notice["receiptPath"], receipt, "{state}");
+    assert_eq!(notice["paths"], json!(["Box.sc"]), "{state}");
+}
+
+#[test]
+fn tickets_delivery_review_after_undo_names_the_real_remedies() {
+    for language in ["en", "zh"] {
+        let (summary, next) = if language == "zh" {
+            (
+                "此任务的交付已被撤销，且任务此后没有更改。",
+                "请更改任务后重新审查，或从任务历史中恢复已交付的文件。",
+            )
+        } else {
+            (
+                "This task's delivery was undone and the task has not changed since.",
+                "Change the task and review it again, or restore the delivered files from the task's history.",
+            )
+        };
+        let mut fixture = Goal::with_branches(&[]);
+        fixture.app.preferences.language = language.into();
+        let (delivery, _receipt, _base, _delivered) = deliver_checked_out_change(&mut fixture);
+        settle_delivery_reload(&mut fixture);
+        let history = open_goal_history(&mut fixture, &delivery);
+        let preview = delivery_preview(&mut fixture, &history);
+        confirm_delivery_change(&mut fixture, preview);
+        settle_delivery_reload(&mut fixture);
+        let undo_tip = fixture.git.resolve(DELIVERY_REF).unwrap();
+        assert_ne!(undo_tip, delivery, "{language}: the delivery was not undone");
+
+        // The same unchanged task cannot be reviewed and delivered again. The refusal names
+        // the two routes that exist; it offers no action the host would reject.
+        open_goal_page(&mut fixture);
+        let context = fixture.state()["workItemsContext"].as_str().unwrap().to_string();
+        let error = fixture.send(json!({
+            "type": "ticket_work_items_delivery_open", "context": context,
+            "target": DELIVERY_REF, "targetTip": undo_tip,
+        })).unwrap_err();
+        assert!(error.contains("delivery was undone"), "{language}: {error}");
+        let state = fixture.state();
+        assert!(state["workItems"]["comparison"].is_null(), "{language}: a refused review was opened: {state}");
+        let error = &state["workItems"]["comparisonError"];
+        assert_eq!(error["situation"], "delivery_undone", "{language}: {state}");
+        assert_eq!(error["action"], "none", "{language}: {state}");
+        assert_eq!(error["summary"], summary, "{language}: {state}");
+        assert_eq!(error["next"], next, "{language}: {state}");
+        let details = error["details"].as_str().unwrap_or_else(|| panic!("{language}: {state}"));
+        assert!(details.contains("delivery was undone"), "{language}: {details}");
+        assert!(details.contains(&fixture.tip), "{language}: the refused source is in details: {details}");
+    }
+}
+
+#[test]
+fn tickets_restore_notice_survives_the_reload_and_replaces_the_delivery_notice() {
+    let mut fixture = Goal::with_branches(&[]);
+    let uid = fixture.app.session.uid;
+    let (delivery, receipt, _base, _delivered) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    assert_eq!(fixture.state()["workItemsNotice"]["operation"], "delivered");
+
+    let history = open_goal_history(&mut fixture, &delivery);
+    let preview = restore_preview(&mut fixture, &history);
+    confirm_delivery_change(&mut fixture, preview);
+    let restored = fixture.git.resolve(DELIVERY_REF).unwrap();
+    settle_delivery_reload(&mut fixture);
+    assert_ne!(fixture.app.session.uid, uid, "the restore did not really reload the open design");
+    assert_design_matches(&fixture, &head_design_bytes(&fixture));
+    assert_ne!(restored, delivery);
+    let state = fixture.state();
+    let notice = &state["workItemsNotice"];
+    assert_eq!(notice["outcome"], "recorded", "{state}");
+    assert_eq!(notice["operation"], "file_restored", "{state}");
+    assert_eq!(notice["commit"], restored, "{state}");
+    assert_eq!(notice["receiptPath"], receipt, "{state}");
+    assert_eq!(notice["paths"], json!(["Box.sc"]), "{state}");
+    assert_eq!(notice["file"], "Box.sc", "{state}");
+}
+
+#[test]
+fn forced_uncertain_and_needs_recovery_notices_keep_the_hold_and_survive_the_project() {
+    for (force_uncertain, expected) in [(true, "uncertain"), (false, "needs_recovery")] {
+        let mut fixture = Goal::with_branches(&[]);
+        let (delivery, _receipt, _base, _delivered) = deliver_checked_out_change(&mut fixture);
+        settle_delivery_reload(&mut fixture);
+        let history = open_goal_history(&mut fixture, &delivery);
+        let preview = restore_preview(&mut fixture, &history);
+        if force_uncertain {
+            ui::tickets::test_force_next_delivery_change_uncertain(&fixture.root);
+        } else {
+            ui::tickets::test_force_next_delivery_change_needs_recovery(&fixture.root);
+        }
+        confirm_delivery_change(&mut fixture, preview.clone());
+        let state = fixture.state();
+        let notice = &state["workItemsNotice"];
+        assert_eq!(notice["outcome"], expected, "the forced result was not kept: {state}");
+        assert_eq!(notice["operation"], "file_restored", "{state}");
+        assert!(notice["error"].is_object(), "the uncertainty keeps its typed evidence: {state}");
+        assert!(ui::tickets::test_delivery_change_held(&fixture.app, &fixture.root, DELIVERY_REF),
+            "the forced {expected} result did not keep the retry hold");
+        let uncertain_word = state["strings"]["workItemsNoticeUncertain"].as_str().unwrap();
+        let recovery_word = state["strings"]["workItemsNoticeNeedsRecovery"].as_str().unwrap();
+        for wording in [uncertain_word, recovery_word] {
+            assert!(!wording.to_lowercase().contains("nothing changed"), "the notice claims nothing changed: {wording}");
+            assert!(!wording.to_lowercase().contains("nothing was recorded"), "the notice claims nothing was recorded: {wording}");
+        }
+
+        // A second preview is refused while the hold stands, even at the new branch tip.
+        let tip = fixture.git.resolve(DELIVERY_REF).unwrap();
+        let history = open_goal_history(&mut fixture, &tip);
+        let second = restore_preview(&mut fixture, &history);
+        fixture.post(second);
+        let refused = fixture.state()["workItemsDeliveryChange"].clone();
+        assert_eq!(refused["status"], "delivery_result", "{refused}");
+        assert_eq!(refused["result"]["status"], "refused", "{refused}");
+        assert!(refused["result"]["error"]["details"].as_str()
+            .is_some_and(|details| details.contains("may have been recorded")), "{refused}");
+
+        // The notice and its hold survive a design switch in the same project.
+        open_project_tab(&mut fixture, "Other.sc");
+        ui::tickets::tick(&mut fixture.app);
+        let switched = fixture.state();
+        assert_eq!(switched["workItemsNotice"]["outcome"], expected, "a design switch lost the notice: {switched}");
+        assert!(ui::tickets::test_delivery_change_held(&fixture.app, &fixture.root, DELIVERY_REF));
+
+        // Closing every design of the project and reopening it keeps the fact and the hold.
+        loop {
+            let index = ui::documents::open_sessions(&fixture.app).iter()
+                .position(|session| session.path.as_deref().is_some_and(|path| std::path::Path::new(path).starts_with(&fixture.root)));
+            let Some(index) = index else { break };
+            ui::documents::close(&mut fixture.app, index, true);
+        }
+        ui::tickets::tick(&mut fixture.app);
+        let mut session = Session::new(solidcraft_engine::io::read_design(&std::fs::read(fixture.root.join("Box.sc")).unwrap()).unwrap());
+        session.path = Some(fixture.root.join("Box.sc").to_string_lossy().into_owned());
+        session.mark_saved();
+        ui::documents::open_tab(&mut fixture.app, session).unwrap();
+        ui::tickets::tick(&mut fixture.app);
+        let reopened = fixture.state();
+        assert_eq!(reopened["workItemsNotice"]["outcome"], expected, "a tab close/reopen lost the notice: {reopened}");
+        assert!(ui::tickets::test_delivery_change_held(&fixture.app, &fixture.root, DELIVERY_REF));
+
+        // A successful recovery resolves the hold and takes the warning away.
+        let context = reopened["workItemsContext"].clone();
+        fixture.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+        let until = Instant::now() + Duration::from_secs(15);
+        while ui::tickets::work_items_recovery_busy(&fixture.app) {
+            fixture.app.logic(&fixture.ctx);
+            assert!(Instant::now() < until, "the recovery did not finish");
+            std::thread::yield_now();
+        }
+        assert!(!ui::tickets::test_delivery_change_held(&fixture.app, &fixture.root, DELIVERY_REF),
+            "a successful recovery kept the retry hold");
+        assert!(fixture.state()["workItemsNotice"].is_null(),
+            "a resolved hold left its warning behind");
+    }
+}
+
+#[test]
+fn tickets_delivery_notice_is_per_project_and_dismisses_without_a_sign_in() {
+    let mut fixture = Goal::with_branches(&[]);
+    let (_commit, _receipt, _base, _delivered) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    let shown = fixture.state()["workItemsNotice"].clone();
+    assert_eq!(shown["outcome"], "recorded");
+
+    let (_root_b, _, _owner_b) = open_second_project(&mut fixture.app);
+    ui::tickets::tick(&mut fixture.app);
+    let other = fixture.state();
+    assert!(other["workItemsNotice"].is_null(), "another project showed A's result: {other}");
+    let index = ui::documents::open_sessions(&fixture.app).iter()
+        .position(|session| session.path.as_deref().is_some_and(|path| std::path::Path::new(path).starts_with(&fixture.root)))
+        .expect("A is still open");
+    ui::documents::switch(&mut fixture.app, index);
+    ui::tickets::tick(&mut fixture.app);
+    assert_eq!(fixture.state()["workItemsNotice"], shown, "returning to A lost its result");
+
+    // Signing out keeps the fact; the page re-gates every write/recover control itself.
+    fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("")));
+    ui::tickets::test_account_changed(&mut fixture.app);
+    let signed_out = fixture.state();
+    assert_eq!(signed_out["workItemsNotice"], shown, "signing out dropped the project fact");
+    assert_eq!(signed_out["workItemsCanComment"], false, "signing out did not re-gate the controls");
+    let context = signed_out["workItemsContext"].clone();
+    fixture.send(json!({"type":"ticket_work_items_notice_dismiss","context":context,
+        "root":shown["root"],"commit":shown["commit"],"at":shown["at"]})).unwrap();
+    assert!(fixture.state()["workItemsNotice"].is_null(), "the result could not be dismissed while signed out");
+}
+
+#[test]
+fn the_host_words_each_notice_operation_and_outcome_in_en_and_zh() {
+    let mut mismatches = Vec::new();
+    for (language, recorded, attempted, status) in [
+        ("en",
+            ["The confirmed change to Example item was delivered to this project.",
+             "The delivery to Example item was undone.",
+             "An earlier version of Box.sc was restored for Example item."],
+            ["Delivery to Example item.", "Undo of the delivery to Example item.", "Restore of Box.sc for Example item."],
+            ["It was recorded in this project's history.",
+             "The change may have been recorded, but the app could not verify what changed. Check and recover before trying again.",
+             "The change was recorded, but this project's files may not be complete. Check and recover before continuing."]),
+        ("zh",
+            ["已确认的 Example item 更改已交付到此项目。", "已撤销对 Example item 的交付。", "已为 Example item 恢复 Box.sc 的较早版本。"],
+            ["向 Example item 交付更改。", "撤销对 Example item 的交付。", "为 Example item 恢复 Box.sc。"],
+            ["已记录到此项目的历史中。",
+             "更改可能已被记录，但应用无法确认更改了什么。重试前请检查并恢复。",
+             "更改已被记录，但此项目的文件可能不完整。继续前请检查并恢复。"]),
+    ] {
+        for (operation_index, operation) in ["deliver", "undo", "restore"].into_iter().enumerate() {
+            for (outcome_index, outcome) in ["recorded", "uncertain", "needs_recovery"].into_iter().enumerate() {
+                let mut fixture = Goal::new();
+                fixture.app.preferences.language = language.into();
+                ui::tickets::test_write_notice(&mut fixture.app, operation, outcome);
+                let state = fixture.state();
+                let notice = &state["workItemsNotice"];
+                let headline = if outcome == "recorded" { recorded[operation_index] } else { attempted[operation_index] };
+                if notice["headline"].as_str() != Some(headline)
+                    || notice["summary"].as_str() != Some(status[outcome_index])
+                {
+                    mismatches.push(format!("{language}/{operation}/{outcome}: {} / {}", notice["headline"], notice["summary"]));
+                }
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+#[test]
+fn refusals_and_stale_requests_do_not_dismiss_a_recorded_notice() {
+    let mut fixture = Goal::new();
+    let (commit, _, _, _) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    let shown = fixture.state()["workItemsNotice"].clone();
+    assert_eq!(shown["commit"], commit);
+    let context = fixture.state()["workItemsContext"].clone();
+    let _ = fixture.send(json!({"type":"ticket_work_items_compare_publish","context":"stale","comparison":"closed","commit":"invalid"}));
+    assert_eq!(fixture.state()["workItemsNotice"], shown, "a stale request dropped the receipt");
+    let _ = fixture.send(json!({"type":"ticket_work_items_delivery_confirm","context":context,
+        "comparison":"closed","targetTip":commit,"tree":"invalid"}));
+    assert_eq!(fixture.state()["workItemsNotice"], shown, "a refused confirmation dropped the receipt");
+    fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("")));
+    fixture.app.drain_account_lifecycle();
+    let state = fixture.state();
+    assert!(fixture.send(json!({"type":"ticket_work_items_record_now","context":state["workItemsContext"]})).is_err());
+    assert_eq!(fixture.state()["workItemsNotice"]["commit"], commit, "signed-out Record now dropped the receipt");
+}
+
+#[test]
+fn a_notice_control_needs_the_exact_recorded_identity_and_available_history() {
+    let mut fixture = Goal::new();
+    let (commit, _, _, _) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    let state = fixture.state();
+    let notice = &state["workItemsNotice"];
+    let offered_history = notice["primaryAction"].clone();
+    let context = &state["workItemsContext"];
+    fixture.send(json!({"type":"ticket_work_items_notice_dismiss","context":context,
+        "root":notice["root"],"commit":commit,"at":0})).unwrap();
+    let retained = fixture.state()["workItemsNotice"].clone();
+    // Open a new comparison while keeping the notice around.
+    change_goal_design(&mut fixture);
+    open_goal_page(&mut fixture);
+    let context = fixture.state()["workItemsContext"].clone();
+    fixture.send(json!({"type":"ticket_work_items_delivery_open","context":context,"target":DELIVERY_REF,"targetTip":commit})).unwrap();
+    let comparison = fixture.state();
+    assert!(comparison["workItems"]["comparison"].is_object());
+    assert_eq!(retained["commit"], commit, "stale dismissal removed a recorded result");
+    assert_eq!(offered_history, "history", "the recorded notice did not offer usable history");
+    assert_eq!(comparison["workItemsNotice"]["commit"], commit);
+    assert!(comparison["workItemsNotice"]["primaryAction"].is_null(), "history was offered while a comparison owned the view");
+}
+
+#[test]
+fn a_delivery_to_an_unchecked_branch_still_reports_the_receipt() {
+    let mut fixture = Goal::with_branches(&["release"]);
+    let head = fixture.git.resolve("HEAD").unwrap();
+    let (base, _) = change_goal_design(&mut fixture);
+    let target = "refs/heads/release";
+    let confirm = prepare_notice_comparison(&mut fixture, target);
+    fixture.send(confirm).unwrap();
+    let state = fixture.state();
+    let notice = &state["workItemsNotice"];
+    let delivered = &state["workItems"]["comparison"]["delivery"];
+    assert_eq!(fixture.git.resolve("HEAD").unwrap(), head);
+    assert_eq!(std::fs::read(fixture.root.join("Box.sc")).unwrap(), base);
+    assert_eq!(notice["outcome"], "recorded");
+    assert_eq!(notice["target"], target);
+    assert_eq!(notice["commit"], delivered["commit"]);
+    assert_eq!(notice["receiptPath"], delivered["receipt"]);
+    assert_eq!(notice["paths"], json!([]));
+}
+
+#[test]
+fn a_comparison_failure_after_the_journal_reports_an_unverified_result() {
+    let mut fixture = Goal::new();
+    let (base, _) = change_goal_design(&mut fixture);
+    let tip = fixture.git.resolve("HEAD").unwrap();
+    let confirm = prepare_notice_comparison(&mut fixture, DELIVERY_REF);
+    intcad_project::work_items::set_test_publication_failure(true);
+    let result = fixture.send(confirm);
+    intcad_project::work_items::set_test_publication_failure(false);
+    assert!(result.unwrap_err().contains("after the journal"));
+    // A later save defers the first recovery scan. Verify what the publication reported
+    // while its real journal is still unresolved, then let the normal scan settle it.
+    let uid = fixture.app.session.uid;
+    ui::save_job::begin_test_save(&mut fixture.app, uid);
+    let journal = fixture.git.private("journal").unwrap();
+    assert!(std::fs::read_dir(journal).unwrap().any(|entry| entry.unwrap().path().extension().is_some_and(|ext| ext == "json")));
+    let state = fixture.state();
+    let notice = &state["workItemsNotice"];
+    assert_eq!(fixture.git.resolve("HEAD").unwrap(), tip);
+    assert_eq!(std::fs::read(fixture.root.join("Box.sc")).unwrap(), base);
+    assert_eq!(notice["operation"], "delivered");
+    assert_eq!(notice["outcome"], "uncertain");
+    assert_eq!(notice["target"], DELIVERY_REF);
+    assert!(notice["error"].is_object());
+    assert!(notice["primaryAction"].is_null(), "the save would refuse recovery");
+    ui::save_job::end_test_save(&mut fixture.app);
+    assert!(fixture.state()["workItemsNotice"].is_null(), "the recovered attempt kept an unresolved warning");
+}
+
+#[test]
+fn an_unverified_notice_and_its_hold_outlive_a_newer_delivery() {
+    fn files_under(root: &std::path::Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let mut files = std::collections::BTreeMap::new();
+        for entry in std::fs::read_dir(root).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_name() == ".git" { continue; }
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                files.extend(files_under(&path));
+            } else {
+                files.insert(path.clone(), std::fs::read(path).unwrap());
+            }
+        }
+        files
+    }
+
+    const OTHER_TARGET: &str = "refs/heads/release";
+    let mut fixture = Goal::with_branches(&["release"]);
+    fixture.app.preferences.language = "en".into();
+    // The checkout already contains this item independently of the delivery. Undoing the
+    // delivery reverses its design change; it does not delete the item from the target.
+    let old = fixture.git.resolve("HEAD").unwrap();
+    let files = ["goal", "limit"].map(|id| {
+        let path = Item::path(id);
+        let bytes = fixture.git.blob(&fixture.tip, &path).unwrap().unwrap();
+        (path, Some(bytes))
+    });
+    let tree = fixture.git.tree_from(Some(&old), &files).unwrap();
+    let new = fixture.git.commit_object(&tree, &[old.clone()], "list the shared work items\n").unwrap();
+    fixture.git.text(&["read-tree", "-m", "-u", &old, &new]).unwrap();
+    fixture.git.text(&["update-ref", DELIVERY_REF, &new, &old]).unwrap();
+    let (delivery, _, _, _) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    let history = open_goal_history(&mut fixture, &delivery);
+    let preview = delivery_preview(&mut fixture, &history);
+    ui::tickets::test_force_next_delivery_change_uncertain(&fixture.root);
+    confirm_delivery_change(&mut fixture, preview);
+    let state = fixture.state();
+    let warning = state["workItemsNotice"].clone();
+    assert_eq!(warning["outcome"], "uncertain");
+    assert!(ui::tickets::test_delivery_change_held(&fixture.app, &fixture.root, DELIVERY_REF));
+    assert!(state["workItemsDeliveryHold"].is_object());
+
+    fixture.send(json!({"type":"ticket_work_items_notice_dismiss","context":state["workItemsContext"],
+        "root":warning["root"],"commit":warning["commit"],"at":warning["at"]})).unwrap();
+    let after_dismiss = fixture.state()["workItemsNotice"].clone();
+    fixture.app.account = ui::account::State::with_port(Box::new(Account::lifecycle(
+        "", ui::account::LifecycleEvent::SignedOut,
+    )));
+    fixture.app.drain_account_lifecycle();
+    let signed_out = fixture.state();
+    assert_eq!(signed_out["workItemsNotice"]["commit"], warning["commit"]);
+    assert_eq!(signed_out["workItemsCanComment"], false);
+    assert_eq!(signed_out["workItemsNotice"]["primaryAction"], "recover",
+        "the terminal notice needs the recovery intent to offer sign-in");
+    assert_eq!(signed_out["workItemsNotice"]["summary"], warning["summary"]);
+    assert!(ui::tickets::test_delivery_change_held(&fixture.app, &fixture.root, DELIVERY_REF));
+    fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("alice")));
+    ui::tickets::pass_host(&mut fixture.app);
+    // Retire the terminal history view and open the currently installed design again.
+    ui::tickets::tick(&mut fixture.app);
+    let disk = std::fs::read(fixture.root.join("Box.sc")).unwrap();
+    fixture.app.session.doc = std::sync::Arc::new(solidcraft_engine::io::read_design(&disk).unwrap());
+    fixture.app.session.mark_saved();
+    change_goal_design(&mut fixture);
+    open_goal_page(&mut fixture);
+
+    let snapshot = |fixture: &Goal| {
+        let git_dir = fixture.git.git_dir();
+        let journal = git_dir.join("intcad-work-items/journal");
+        (
+            fixture.git.text(&["show-ref"]).unwrap(),
+            fixture.git.text(&["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"]).unwrap(),
+            std::fs::read(git_dir.join("index")).unwrap(),
+            files_under(&fixture.root),
+            journal.is_dir().then(|| files_under(&journal)),
+        )
+    };
+    let before = snapshot(&fixture);
+    let tip = fixture.git.resolve(DELIVERY_REF).unwrap();
+    let open_delivery = |context: &Value| json!({
+        "type":"ticket_work_items_delivery_open", "context":context,
+        "target":DELIVERY_REF, "targetTip":tip,
+    });
+    for (language, summary, next, recover, check) in [
+        ("en", "The app could not check whether your change was recorded.",
+            "Use Recover to check before trying again.", "Recover", "Check and recover"),
+        ("zh", "应用无法确认你的更改是否已记录。", "请先使用“恢复”检查，再重试。", "恢复", "检查并恢复"),
+    ] {
+        fixture.app.preferences.language = language.into();
+        let previous = fixture.state();
+        let details = fixture.send(open_delivery(&previous["workItemsContext"])).unwrap_err();
+        let refused = fixture.state();
+        let error = &refused["workItems"]["comparisonError"];
+        assert!(refused["workItems"]["comparison"].is_null());
+        assert_eq!(error["situation"], "incomplete", "{language}: {error}");
+        assert_eq!(error["refusal"], "record_unverified", "{language}: {error}");
+        assert_eq!(error["summary"], summary);
+        assert_eq!(error["next"], next);
+        assert_eq!(error["action"], "recover");
+        assert_eq!(error["details"], details);
+        assert_eq!(refused["strings"]["workItemsRecordInspect"], recover);
+        assert_eq!(refused["strings"]["workItemsNoticeRecover"], check);
+        assert_eq!(refused["workItemsCanComment"], true);
+        assert_eq!(refused["workItemsOwned"], false, "Recover must be enabled");
+        assert_eq!(refused["workItemsNotice"], previous["workItemsNotice"]);
+        assert_eq!(refused["workItemsDeliveryHold"], previous["workItemsDeliveryHold"]);
+        assert!(ui::tickets::test_delivery_change_held(&fixture.app, &fixture.root, DELIVERY_REF));
+        assert!(snapshot(&fixture) == before, "{language}: the refused review wrote to the project");
+    }
+
+    const ERROR_NOTICE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"),
+        "/../../packages/assistant-web/src/tickets/ErrorNotice.tsx"));
+    assert!(ERROR_NOTICE.contains("post({ type: 'ticket_work_items_recovery_run', context })"));
+    assert!(ERROR_NOTICE.contains("{open && (") && ERROR_NOTICE.contains("{error.details}</pre>"));
+
+    fixture.app.preferences.language = "en".into();
+    let other = prepare_notice_comparison(&mut fixture, OTHER_TARGET);
+    fixture.send(other.clone()).unwrap();
+    let state = fixture.state();
+    let recorded = fixture.git.resolve(OTHER_TARGET).unwrap();
+    assert_eq!(after_dismiss, warning, "an unverified notice accepted dismissal");
+    assert_eq!(state["workItemsNotice"], warning, "the later result hid the warning");
+    assert_eq!(state["workItemsNotice"]["primaryAction"], "recover");
+    assert_eq!(state["workItemsRecordedNotice"]["commit"], recorded);
+    assert!(state["workItemsRecordedNotice"]["primaryAction"].is_null());
+    assert!(ui::tickets::test_delivery_change_held(&fixture.app, &fixture.root, DELIVERY_REF));
+    fixture.send(json!({"type":"ticket_work_items_compare_cancel", "context":other["context"],
+        "comparison":other["comparison"]})).unwrap();
+
+    let context = fixture.state()["workItemsContext"].clone();
+    fixture.send(open_delivery(&context)).unwrap_err();
+    let refused = fixture.state();
+    assert_eq!(refused["workItems"]["comparisonError"]["action"], "recover");
+    fixture.send(json!({"type":"ticket_work_items_recovery_run","context":refused["workItemsContext"]})).unwrap();
+    let until = Instant::now() + Duration::from_secs(15);
+    while ui::tickets::work_items_recovery_busy(&fixture.app) {
+        fixture.app.logic(&fixture.ctx);
+        assert!(Instant::now() < until, "recovery did not finish");
+    }
+    let recovered = fixture.state();
+    assert!(recovered["workItemsDeliveryHold"].is_null(), "history kept a resolved hold");
+    assert_eq!(recovered["workItemsNotice"]["commit"], recorded);
+    assert!(!ui::tickets::test_delivery_change_held(&fixture.app, &fixture.root, DELIVERY_REF));
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
+    let confirm = prepare_notice_comparison(&mut fixture, DELIVERY_REF);
+    fixture.send(confirm).unwrap();
+    settle_delivery_reload(&mut fixture);
+    let delivered = fixture.git.resolve(DELIVERY_REF).unwrap();
+    assert_ne!(delivered, tip, "the delivery did not proceed after recovery");
+    let notice = fixture.state()["workItemsNotice"].clone();
+    assert_eq!(notice["outcome"], "recorded");
+    assert_eq!(notice["commit"], delivered);
+}
+
+#[test]
+fn unresolved_notices_show_the_latest_attempt_per_target_and_one_primary_action() {
+    let mut fixture = Goal::new();
+    open_goal_page(&mut fixture);
+    ui::tickets::test_write_notice_for_target(&mut fixture.app, "deliver", "uncertain", "refs/heads/main");
+    ui::tickets::test_write_notice_for_target(&mut fixture.app, "undo", "uncertain", "refs/heads/release");
+    let state = fixture.state();
+    assert_eq!(state["workItemsNotice"]["target"], "refs/heads/release");
+    assert_eq!(state["workItemsAdditionalNotices"][0]["target"], "refs/heads/main");
+    ui::tickets::test_write_notice_for_target(&mut fixture.app, "restore", "needs_recovery", "refs/heads/main");
+    ui::tickets::test_write_notice_for_target(&mut fixture.app, "deliver", "recorded", "refs/heads/release");
+    let state = fixture.state();
+    assert_eq!(state["workItemsNotice"]["target"], "refs/heads/main");
+    assert_eq!(state["workItemsNotice"]["operation"], "file_restored");
+    assert_eq!(state["workItemsNotice"]["outcome"], "needs_recovery");
+    assert_eq!(state["workItemsAdditionalNotices"].as_array().unwrap().len(), 1);
+    assert_eq!(state["workItemsAdditionalNotices"][0]["target"], "refs/heads/release");
+    assert_eq!(state["workItemsNotice"]["primaryAction"], "recover");
+    assert!(state["workItemsAdditionalNotices"][0]["primaryAction"].is_null());
+    assert!(state["workItemsRecordedNotice"]["primaryAction"].is_null());
+    for (language, warning, recorded) in [
+        ("en", "Change needs checking", "Last change"),
+        ("zh", "更改需要检查", "最近一次更改"),
+    ] {
+        fixture.app.preferences.language = language.into();
+        let state = fixture.state();
+        assert_eq!(state["workItemsNotice"]["title"], warning);
+        assert_eq!(state["workItemsAdditionalNotices"][0]["title"], warning);
+        assert_eq!(state["workItemsRecordedNotice"]["title"], recorded);
+    }
+}
+
+#[test]
+fn more_than_four_unverified_targets_are_folded_into_one_visible_line() {
+    let mut fixture = Goal::new();
+    open_goal_page(&mut fixture);
+    for index in 0..6 {
+        ui::tickets::test_write_notice_for_target(
+            &mut fixture.app, "undo", "uncertain", &format!("refs/heads/release-{index}"),
+        );
+    }
+    let state = fixture.state();
+    let additional = state["workItemsAdditionalNotices"].as_array().unwrap();
+    assert_eq!(additional.len(), 3);
+    let warnings: Vec<_> = std::iter::once(&state["workItemsNotice"]).chain(additional).collect();
+    let targets: Vec<_> = warnings.iter().map(|warning| warning["target"].as_str().unwrap()).collect();
+    assert_eq!(targets, ["refs/heads/release-5", "refs/heads/release-4", "refs/heads/release-3", "refs/heads/release-2"]);
+    assert_eq!(warnings[0]["primaryAction"], "recover");
+    assert!(warnings[1..].iter().all(|warning| warning["primaryAction"].is_null()));
+    assert!(warnings[..3].iter().all(|warning| warning["moreUnverified"].is_null()));
+    assert_eq!(warnings[3]["moreUnverified"], "More changes need checking. Use Check and recover to review them.");
+    fixture.app.preferences.language = "zh".into();
+    let state = fixture.state();
+    assert_eq!(state["workItemsAdditionalNotices"][2]["moreUnverified"], "还有更改需要检查。请选择“检查并恢复”进行查看。");
+}
+
+#[test]
+fn a_late_restore_notice_uses_its_own_projects_item_title_and_actor() {
+    let mut fixture = Goal::new();
+    let (delivery, _, base, delivered) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    assert_ne!(base, delivered);
+    assert_design_matches(&fixture, &delivered);
+    let uid = fixture.app.session.uid;
+    let actor = fixture.state()["workItemsNotice"]["actor"].clone();
+    assert!(actor.is_string());
+    let history = open_goal_history(&mut fixture, &delivery);
+    let preview = restore_preview(&mut fixture, &history);
+    prepare_notice_change(&mut fixture, preview);
+    let release = fixture.park_after_publication_writer_check();
+    let (root_b, _, _owner_b) = open_second_project(&mut fixture.app);
+    let b = Git::open(&root_b).unwrap();
+    let head = b.resolve("HEAD").unwrap();
+    let item = Item::new("goal".into(), "goal", "The other project".into());
+    let tree = b.tree_from(Some(&head), &[(Item::path("goal"), Some(format::item_bytes(&item).unwrap()))]).unwrap();
+    let tip = b.commit_object(&tree, &[head], "other project's goal\n").unwrap();
+    b.text(&["update-ref", GOAL_REF, &tip]).unwrap();
+    open_goal_page(&mut fixture);
+    let other = fixture.state();
+    assert_eq!(other["workItems"]["detail"]["definition"]["title"], "The other project");
+    fixture.app.account = ui::account::State::with_port(Box::new(Account::lifecycle(
+        "", ui::account::LifecycleEvent::SignedOut,
+    )));
+    fixture.app.drain_account_lifecycle();
+    release.send(()).unwrap();
+    fixture.settle_publication();
+    let restored = fixture.git.resolve(DELIVERY_REF).unwrap();
+    assert_ne!(restored, delivery, "the late restore did not record a commit");
+    assert_eq!(head_design_bytes(&fixture), base, "the restore commit did not restore the design");
+    assert!(fixture.state()["workItemsNotice"].is_null(), "A's result leaked into B's page");
+    let index = ui::documents::open_sessions(&fixture.app).iter()
+        .position(|session| session.path.as_deref().is_some_and(|path| std::path::Path::new(path).starts_with(&fixture.root)))
+        .unwrap();
+    ui::documents::switch(&mut fixture.app, index);
+    settle_delivery_reload(&mut fixture);
+    assert_ne!(fixture.app.session.uid, uid, "A's design was not reloaded");
+    assert_design_matches(&fixture, &base);
+    let notice = fixture.state()["workItemsNotice"].clone();
+    assert_eq!(notice["operation"], "file_restored");
+    assert_eq!(notice["commit"], restored);
+    assert_eq!(notice["itemName"], "Bounded volume");
+    assert_eq!(notice["actor"], actor);
+}
+
+#[test]
+fn an_old_account_warning_for_the_same_target_still_shows_overflow() {
+    let mut fixture = Goal::new();
+    let (delivery, _, _, _) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    let history = open_goal_history(&mut fixture, &delivery);
+    let preview = restore_preview(&mut fixture, &history);
+    prepare_notice_change(&mut fixture, preview);
+    let release = fixture.park_after_publication_writer_check();
+    ui::tickets::test_force_next_delivery_change_uncertain(&fixture.root);
+    ui::tickets::test_account_changed(&mut fixture.app);
+    fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
+    ui::tickets::test_write_notice(&mut fixture.app, "deliver", "uncertain");
+    release.send(()).unwrap();
+    fixture.settle_publication();
+    let page = fixture.state();
+    assert_eq!(page["workItemsNotice"]["commit"], "test-commit");
+    assert!(page["workItemsAdditionalNotices"].as_array().unwrap().is_empty());
+    assert!(page["workItemsNotice"]["moreUnverified"].is_string(), "{page}");
+    let context = page["workItemsContext"].clone();
+    fixture.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+    let until = Instant::now() + Duration::from_secs(15);
+    while ui::tickets::work_items_recovery_busy(&fixture.app) {
+        fixture.app.logic(&fixture.ctx);
+        assert!(Instant::now() < until, "recovery did not finish");
+    }
+    assert!(fixture.state()["workItemsNotice"]["moreUnverified"].is_null());
+    assert!(!ui::tickets::test_delivery_change_held(&fixture.app, &fixture.root, DELIVERY_REF));
+}
+
+#[test]
+fn saving_during_a_work_items_write_or_its_reload_says_why_it_is_refused() {
+    let mut fixture = Goal::with_branches(&[]);
+    let (delivery, _receipt, _base, _delivered) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    let history = open_goal_history(&mut fixture, &delivery);
+    let preview = delivery_preview(&mut fixture, &history);
+    fixture.post(preview.clone());
+    assert_eq!(fixture.state()["workItemsDeliveryChange"]["status"], "pending", "native preview was not admitted");
+    fixture.settle();
+    let view = fixture.state()["workItemsDeliveryChange"]["review"].clone();
+    fixture.post(delivery_confirm(&preview, &view));
+    fixture.ready();
+
+    // Stall the admitted publication, so the page is recording the confirmed change.
+    let publish = ui::tickets::test_stall_next_tickets_worker(&mut fixture.app);
+    let until = Instant::now() + Duration::from_secs(15);
+    while !ui::tickets::goal_publishing(&fixture.app) {
+        fixture.web.logic(&mut fixture.app, &fixture.ctx);
+        fixture.web.finish_goal_frame(&mut fixture.app, &fixture.ctx);
+        assert!(Instant::now() < until, "the owner never admitted the publication");
+        std::thread::yield_now();
+    }
+    let expected = ui::i18n::tr("ui.work_items_owner_operation_save").to_string();
+    assert!(ui::tickets::test_save_blocked(&fixture.app, "file.save", &json!({})),
+        "the publication did not own the save gate");
+    let ctrl_s = egui::Modifiers { command: true, ctrl: true, ..Default::default() };
+    let ctrl_shift_s = egui::Modifiers { command: true, ctrl: true, shift: true, ..Default::default() };
+    let key = |modifiers, pressed| egui::Event::Key {
+        key: egui::Key::S, physical_key: None, pressed, repeat: false, modifiers,
+    };
+    let press = |fixture: &mut Goal, modifiers| {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1000.0))),
+            events: vec![key(modifiers, true), key(modifiers, false)],
+            ..Default::default()
+        };
+        let mut output = fixture.ctx.run_ui(raw, |panel| ui::toolbar::shortcuts(&mut fixture.app, panel.ctx()));
+        output.textures_delta.clear();
+    };
+    fixture.app.status = None;
+    ui::toolbar::save(&mut fixture.app);
+    assert_eq!(fixture.app.status.as_ref().map(|(text, _, error)| (text.as_str(), *error)), Some((expected.as_str(), true)),
+        "a save during the recording was refused silently: {:?}", fixture.app.status);
+    fixture.app.status = None;
+    ui::toolbar::test_save_as_action(&mut fixture.app);
+    assert_eq!(fixture.app.status.as_ref().map(|(text, _, error)| (text.as_str(), *error)), Some((expected.as_str(), true)),
+        "the Save As button during recording was refused silently: {:?}", fixture.app.status);
+    assert!(!fixture.app.file_picker_busy(), "the refused Save As opened a picker");
+
+    // Hold the reload that the publication queues, as a real window shows while its design reloads.
+    let (started, release) = ui::tickets::test_hold_next_file_load(&mut fixture.app);
+    publish.send(()).unwrap();
+    let until = Instant::now() + Duration::from_secs(15);
+    while !fixture.app.file_load.busy() {
+        fixture.web.logic(&mut fixture.app, &fixture.ctx);
+        fixture.web.finish_goal_frame(&mut fixture.app, &fixture.ctx);
+        ui::tickets::tick(&mut fixture.app);
+        assert!(Instant::now() < until, "the delivery reload never started");
+        std::thread::yield_now();
+    }
+    started.recv_timeout(Duration::from_secs(10)).expect("the reload read never started");
+    fixture.app.status = None;
+    press(&mut fixture, ctrl_s);
+    assert_eq!(fixture.app.status.as_ref().map(|(text, _, error)| (text.as_str(), *error)), Some((expected.as_str(), true)),
+        "Ctrl+S during the reload was refused silently: {:?}", fixture.app.status);
+    fixture.app.status = None;
+    press(&mut fixture, ctrl_shift_s);
+    assert_eq!(fixture.app.status.as_ref().map(|(text, _, error)| (text.as_str(), *error)), Some((expected.as_str(), true)),
+        "Ctrl+Shift+S during the reload was refused silently: {:?}", fixture.app.status);
+
+    release.send(()).unwrap();
+    let until = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::test_reload_pending(&fixture.app) || !fixture.app.file_load.idle() {
+        ui::tickets::tick(&mut fixture.app);
+        fixture.app.logic(&fixture.ctx);
+        assert!(Instant::now() < until, "the reload did not settle");
+        std::thread::yield_now();
+    }
+    assert!(ui::save_job::start(&mut fixture.app, "file.save", json!({})),
+        "a save after the recording and reload was still refused: {:?}", fixture.app.status);
+    ui::save_job::tick(&mut fixture.app, true);
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        ui::save_job::tick_record(&mut fixture.app, false);
+        if !ui::save_job::record_busy(&fixture.app) { break; }
+        assert!(Instant::now() < until, "the record after the save did not finish");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
 fn tickets_identity_save_keeps_an_open_delivery_comparison() {
     let mut goal = Goal::with_branches(&["release"]);
     let release = goal.git.resolve("refs/heads/release").unwrap();
@@ -1962,7 +4756,8 @@ fn tickets_identity_save_keeps_an_open_delivery_comparison() {
     goal.post(prepare.clone());
     let refused = goal.state();
     assert_eq!(refused["workItems"]["comparisonIdentity"], true, "the refusal is typed as identity: {refused}");
-    assert!(refused["workItems"]["comparisonError"].as_str().is_some_and(|error| error.contains("identity")), "{refused}");
+    assert!(refused["workItems"]["comparisonError"]["details"].as_str().is_some_and(|error| error.contains("identity")), "{refused}");
+    assert_eq!(refused["workItems"]["comparisonError"]["situation"], "identity", "{refused}");
     assert_eq!(refused["workItems"]["comparison"]["id"], comparison, "the refused comparison stays open");
 
     // An identity form can outlive the project it was opened for. Saving another project's
@@ -1971,7 +4766,8 @@ fn tickets_identity_save_keeps_an_open_delivery_comparison() {
     let untouched = goal.state();
     assert_eq!(untouched["workItems"]["comparisonIdentity"], true,
         "another project's identity save must leave this refusal untouched: {untouched}");
-    assert!(untouched["workItems"]["comparisonError"].as_str().is_some(), "{untouched}");
+    assert!(untouched["workItems"]["comparisonError"]["details"].as_str().is_some(), "{untouched}");
+    assert_eq!(untouched["workItems"]["comparisonError"]["situation"], "identity", "{untouched}");
 
     // The identity-only form is what that refusal opens. Saving it must not re-observe the
     // project panel: that would discard the comparison the person is reviewing.
@@ -2069,6 +4865,7 @@ fn tickets_goal_host_records_closure_with_the_desktop_editor_lock_and_backup_bes
     goal.frame(vec![], false, |_| {});
     goal.prepare_confirmation();
     goal.frame(vec![], false, |_| {});
+    goal.settle_publication();
     let tip = goal.git.resolve(GOAL_REF).unwrap();
     assert_ne!(tip, goal.tip, "the editor's own local files must not block a goal closure");
     let publication = goal.state()["workItemsGoal"]["publication"].clone();
@@ -2113,6 +4910,7 @@ fn tickets_delivery_host_records_only_in_the_visible_post_layout_frame() {
     let (mut fixture, tip, _) = prepare_delivery(|_| {});
     let git = fixture.git.clone();
     fixture.frame(vec![], false, |_| assert_eq!(git.resolve(DELIVERY_REF).unwrap(), tip));
+    fixture.settle_publication();
     let recorded = git.resolve(DELIVERY_REF).unwrap();
     assert_ne!(recorded, tip);
     assert_eq!(fixture.state()["workItemsDeliveryChange"]["result"]["status"], "recorded");
@@ -2156,6 +4954,879 @@ fn tickets_delivery_host_checks_live_git_checkout_before_completing() {
     fixture.frame(vec![], false, |_| {
         git.text(&["switch", "-qc", "other-checkout"]).unwrap();
     });
+    // The owner admission runs after the branch switch; a real publication revalidates the
+    // checkout and reports Stale instead of writing.
+    fixture.settle_publication();
     assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
     assert_eq!(fixture.state()["workItemsDeliveryChange"]["result"]["status"], "stale");
+}
+
+/// Write a valid adoption archive through the real recovery path, leaving the work tree bytes.
+fn goal_adoption_archive(goal: &mut Goal, action: &str, saved: &[u8], worktree: &[u8], base: &[u8]) {
+    let git = goal.git.clone();
+    let path = goal.root.join("Box.sc");
+    std::fs::write(&path, worktree).unwrap();
+    let object = git.write_blob(saved).unwrap();
+    let old_object = git.write_blob(base).unwrap();
+    let journal = git.private("journal").unwrap().join(format!("{action}.json"));
+    std::fs::write(&journal, serde_json::to_vec(&json!({
+        "kind": "adoption", "action": action, "branch": "main", "base": "0".repeat(40),
+        "commit": null, "tree": null,
+        "paths": [{
+            "path": "Box.sc", "new_sha256": intcad_project::work_items::test_sha256(saved),
+            "old_sha256": intcad_project::work_items::test_sha256(base), "old_exists": true,
+            "object": object, "old_object": old_object, "old_mode": "100644",
+        }],
+        "started_unix_nanos": 0,
+    })).unwrap()).unwrap();
+    intcad_project::work_items::recover(&git).unwrap();
+    ui::tickets::work_items_record_refreshed(&mut goal.app);
+    let state = goal.state();
+    assert!(state["workItemsUnrecorded"]["recoveryArchives"].as_array().unwrap().iter()
+        .any(|archive| archive["action"] == action), "{state}");
+}
+
+
+fn goal_adoption_journal(goal: &mut Goal, action: &str, bytes: &[u8]) {
+    let git = goal.git.clone();
+    std::fs::write(goal.root.join("Box.sc"), bytes).unwrap();
+    let head = git.resolve("HEAD").unwrap();
+    let old_object = git.text(&["rev-parse", "HEAD:Box.sc"]).unwrap();
+    let object = git.write_blob(bytes).unwrap();
+    let journal = json!({
+        "kind": "adoption", "action": action, "branch": "main", "base": head,
+        "commit": null, "tree": null,
+        "paths": [{
+            "path": "Box.sc", "new_sha256": intcad_project::work_items::test_sha256(bytes),
+            "old_exists": true, "object": object, "old_object": old_object, "old_mode": "100644",
+        }],
+        "started_unix_nanos": 0,
+    });
+    let path = git.private("journal").unwrap().join(format!("{action}.json"));
+    std::fs::write(&path, serde_json::to_vec(&journal).unwrap()).unwrap();
+}
+
+fn goal_pending_decisions(goal: &mut Goal, action: &str) {
+    let saved = Session::default();
+    let mut saved_session = saved;
+    saved_session.execute("solid.sphere", &json!({"diameter": 7})).unwrap();
+    let saved = solidcraft_engine::io::write_design(&saved_session.doc);
+    let mut base_session = Session::default();
+    base_session.execute("solid.box", &json!({"length": 3, "width": 4, "height": 5})).unwrap();
+    let base = solidcraft_engine::io::write_design(&base_session.doc);
+    let mut worktree_session = Session::default();
+    worktree_session.execute("solid.sphere", &json!({"diameter": 8})).unwrap();
+    let worktree = solidcraft_engine::io::write_design(&worktree_session.doc);
+    goal_adoption_archive(goal, action, &saved, &worktree, &base);
+    ui::tickets::test_set_pending_archive_decisions(&mut goal.app, action);
+    assert!(goal.state()["workItemsUnrecorded"]["restoreConfirm"].is_array(), "no restore decision");
+    assert_eq!(goal.state()["workItemsUnrecorded"]["discardConfirm"]["action"], action);
+}
+
+fn assert_goal_reply_is_a_read(goal: &mut Goal, settle: impl FnOnce(&mut Goal)) {
+    let action = format::new_id();
+    goal_pending_decisions(goal, &format!("{action}restore"));
+    let journal_action = format!("{action}journal");
+    goal_adoption_journal(goal, &journal_action, b"journal design\n");
+    let journal = goal.root.join(".git/intcad-work-items/journal").join(format!("{journal_action}.json"));
+    let head = goal.git.resolve("HEAD").unwrap();
+    settle(goal);
+    for _ in 0..4 {
+        goal.web.logic(&mut goal.app, &goal.ctx);
+        goal.web.finish_goal_frame(&mut goal.app, &goal.ctx);
+    }
+    let state = goal.state();
+    assert!(journal.exists(), "a goal read reply recovered the journal: {state}");
+    assert!(state["workItemsUnrecorded"]["restoreConfirm"].is_array(), "a goal read reply dropped the restore decision");
+    assert!(state["workItemsUnrecorded"]["discardConfirm"].is_object(), "a goal read reply dropped the discard decision");
+    assert_eq!(goal.git.resolve("HEAD").unwrap(), head, "a goal read reply moved the checkout");
+}
+
+#[test]
+fn goal_review_reply_is_a_read_for_the_saved_changes_banner() {
+    let mut goal = Goal::new();
+    let reply = goal.request("review", "pending-review");
+    assert_goal_reply_is_a_read(&mut goal, |goal| {
+        goal.post(reply.clone());
+        goal.settle();
+    });
+}
+
+#[test]
+fn goal_history_replies_are_reads_for_the_saved_changes_banner() {
+    let mut goal = Goal::new();
+    let reply = goal.request("history", "goal-history");
+    assert_goal_reply_is_a_read(&mut goal, |goal| {
+        goal.post(reply.clone());
+        goal.settle();
+    });
+}
+
+
+#[test]
+fn refused_delivery_confirm_is_a_read_for_the_saved_changes_banner() {
+    let (mut goal, _tip, confirm) = prepare_delivery(|_| {});
+    goal_pending_decisions(&mut goal, "refuseddelivery");
+    goal_adoption_journal(&mut goal, "refuseddeliveryjournal", b"journal design\n");
+    let journal = goal.root.join(".git/intcad-work-items/journal/refuseddeliveryjournal.json");
+    let mut refused = confirm;
+    refused["comparison"] = json!("no-such-comparison");
+    let _ = goal.send(refused);
+    for _ in 0..4 {
+        goal.web.logic(&mut goal.app, &goal.ctx);
+        goal.web.finish_goal_frame(&mut goal.app, &goal.ctx);
+    }
+    let state = goal.state();
+    assert!(journal.exists(), "a refused delivery confirm recovered the journal: {state}");
+    assert!(state["workItemsUnrecorded"]["restoreConfirm"].is_array());
+    assert!(state["workItemsUnrecorded"]["discardConfirm"].is_object());
+}
+
+#[test]
+fn refused_goal_confirm_is_a_read_for_the_saved_changes_banner() {
+    let mut goal = Goal::new();
+    let review = goal.request("review", "refused-confirm-review");
+    goal.post(review);
+    goal.settle();
+    let ready = goal.state()["workItemsGoal"]["review"].clone();
+    let mut confirm = goal.request("confirm", "refused-confirm");
+    confirm["review"] = ready["id"].clone();
+    confirm["tree"] = json!("f".repeat(40));
+    goal_pending_decisions(&mut goal, "refusedgoal");
+    goal_adoption_journal(&mut goal, "refusedgoaljournal", b"journal design\n");
+    let journal = goal.root.join(".git/intcad-work-items/journal/refusedgoaljournal.json");
+    goal.post(confirm);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    for _ in 0..50 {
+        goal.web.logic(&mut goal.app, &goal.ctx);
+        goal.web.finish_goal_frame(&mut goal.app, &goal.ctx);
+        if !ui::tickets::goal_busy(&goal.app) { break; }
+        assert!(std::time::Instant::now() < deadline, "the refused goal confirm never completed");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let state = goal.state();
+    assert!(journal.exists(), "a refused goal confirm recovered the journal: {state}");
+    assert!(state["workItemsUnrecorded"]["restoreConfirm"].is_array());
+    assert!(state["workItemsUnrecorded"]["discardConfirm"].is_object());
+}
+
+#[test]
+fn stale_goal_history_reply_is_a_read_for_the_saved_changes_banner() {
+    let mut goal = Goal::new();
+    let mut request = goal.request("history", "stale-history");
+    request["tip"] = json!("f".repeat(40));
+    goal_pending_decisions(&mut goal, "stalehistory");
+    goal_adoption_journal(&mut goal, "stalehistoryjournal", b"journal design\n");
+    let journal = goal.root.join(".git/intcad-work-items/journal/stalehistoryjournal.json");
+    goal.post(request);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    for _ in 0..50 {
+        goal.web.logic(&mut goal.app, &goal.ctx);
+        goal.web.finish_goal_frame(&mut goal.app, &goal.ctx);
+        ui::tickets::poll_background(&mut goal.app, &goal.ctx);
+        if !ui::tickets::goal_busy(&goal.app) && !goal.state()["workItemsHistoryBusy"].as_bool().unwrap_or(false) { break; }
+        assert!(std::time::Instant::now() < deadline, "stale history never completed");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    for _ in 0..4 { goal.web.logic(&mut goal.app, &goal.ctx); goal.web.finish_goal_frame(&mut goal.app, &goal.ctx); }
+    let state = goal.state();
+    assert!(journal.exists(), "a stale History reply recovered the journal: {state}");
+    assert!(state["workItemsUnrecorded"]["restoreConfirm"].is_array());
+    assert!(state["workItemsUnrecorded"]["discardConfirm"].is_object());
+}
+
+#[test]
+fn a_write_admission_for_root_a_is_not_consumed_by_a_scan_of_root_b() {
+    let mut goal = Goal::with_branches(&[]);
+    let task = format!("refs/heads/task/{}", "goal");
+    let task_tip = goal.git.resolve(&task).unwrap();
+    let mut changed = Session::default();
+    changed.execute("solid.box", &json!({"length": 12, "width": 7, "height": 3})).unwrap();
+    let delivered = solidcraft_engine::io::write_design(&changed.doc);
+    let tree = goal.git.tree_from(Some(&task_tip), &[("Box.sc".into(), Some(delivered))]).unwrap();
+    let source = goal.git.commit_object(&tree, &[task_tip], "design change\n").unwrap();
+    goal.git.text(&["update-ref", &task, &source]).unwrap();
+    goal.tip = source;
+    let state = goal.state();
+    let context = state["workItemsContext"].as_str().unwrap().to_string();
+    goal.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
+    let main = goal.git.resolve("refs/heads/main").unwrap();
+    goal.send(json!({"type":"ticket_work_items_delivery_open","context":context,"target":"refs/heads/main","targetTip":main})).unwrap();
+    let comparison = goal.state()["workItems"]["comparison"]["id"].as_str().unwrap().to_string();
+    goal.send(json!({"type":"ticket_work_items_compare_prepare","context":context,"comparison":comparison})).unwrap();
+    let candidate = goal.state()["workItems"]["comparison"]["candidate"]["tree"].as_str().unwrap().to_string();
+    intcad_project::work_items::set_test_publication_failure(true);
+    let _ = goal.send(json!({"type":"ticket_work_items_delivery_confirm","context":context,"comparison":comparison,"targetTip":main,"tree":candidate}));
+    intcad_project::work_items::set_test_publication_failure(false);
+    let journal_dir = goal.git.private("journal").unwrap();
+    let journal = std::fs::read_dir(&journal_dir).unwrap().filter_map(Result::ok)
+        .find(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+        .expect("the failed delivery left a journal").path();
+    let (_root_b, _, _owner_b) = open_second_project(&mut goal.app);
+    ui::tickets::tick(&mut goal.app);
+    goal.web.logic(&mut goal.app, &goal.ctx);
+    assert!(journal.exists(), "scanning B consumed A's write admission");
+    let index = ui::documents::open_sessions(&goal.app).iter()
+        .position(|session| session.path.as_deref().is_some_and(|path| std::path::Path::new(path).starts_with(&goal.root)))
+        .expect("A remains open");
+    ui::documents::switch(&mut goal.app, index);
+    for _ in 0..4 { ui::tickets::tick(&mut goal.app); goal.web.logic(&mut goal.app, &goal.ctx); }
+    assert!(!journal.exists(), "returning to A did not resolve its admitted journal");
+}
+
+fn failed_delivery_with_journal() -> Goal {
+    let mut goal = Goal::with_branches(&[]);
+    let task = format!("refs/heads/task/{}", "goal");
+    let task_tip = goal.git.resolve(&task).unwrap();
+    let mut changed = Session::default();
+    changed.execute("solid.box", &json!({"length": 12, "width": 7, "height": 3})).unwrap();
+    let delivered = solidcraft_engine::io::write_design(&changed.doc);
+    let tree = goal.git.tree_from(Some(&task_tip), &[("Box.sc".into(), Some(delivered))]).unwrap();
+    let source = goal.git.commit_object(&tree, &[task_tip], "design change\n").unwrap();
+    goal.git.text(&["update-ref", &task, &source]).unwrap();
+    goal.tip = source;
+    let state = goal.state();
+    let context = state["workItemsContext"].as_str().unwrap().to_string();
+    goal.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
+    let main = goal.git.resolve("refs/heads/main").unwrap();
+    goal.send(json!({"type":"ticket_work_items_delivery_open","context":context,"target":"refs/heads/main","targetTip":main})).unwrap();
+    let comparison = goal.state()["workItems"]["comparison"]["id"].as_str().unwrap().to_string();
+    goal.send(json!({"type":"ticket_work_items_compare_prepare","context":context,"comparison":comparison})).unwrap();
+    let candidate = goal.state()["workItems"]["comparison"]["candidate"]["tree"].as_str().unwrap().to_string();
+    intcad_project::work_items::set_test_publication_failure(true);
+    let error = goal.send(json!({"type":"ticket_work_items_delivery_confirm","context":context,"comparison":comparison,"targetTip":main,"tree":candidate})).unwrap_err();
+    intcad_project::work_items::set_test_publication_failure(false);
+    assert!(error.contains("injected publication failure"), "{error}");
+    goal
+}
+
+#[test]
+fn a_pending_write_admission_does_not_survive_an_account_transition() {
+    for (label, account) in [
+        ("sign-out", ui::account::State::default()),
+        ("switch", ui::account::State::with_port(Box::new(Account::signed_in("bob")))),
+    ] {
+        let mut goal = failed_delivery_with_journal();
+        let journal_dir = goal.git.private("journal").unwrap();
+        let before = std::fs::read_dir(&journal_dir).unwrap().filter_map(Result::ok).count();
+        assert!(before > 0, "the fixture did not leave a journal");
+        ui::tickets::test_account_changed(&mut goal.app);
+        goal.app.account = account;
+        for _ in 0..4 { ui::tickets::tick(&mut goal.app); goal.web.logic(&mut goal.app, &goal.ctx); }
+        let after = std::fs::read_dir(&journal_dir).unwrap().filter_map(Result::ok).count();
+        assert_eq!(after, before, "the {label} transition let the old admission recover its journal");
+    }
+}
+
+#[test]
+fn a_publication_spawn_failure_never_admits_recovery() {
+    let (mut goal, tip, _) = prepare_delivery(|_| {});
+    goal_pending_decisions(&mut goal, "spawnfailure");
+    goal_adoption_journal(&mut goal, "spawnfailurejournal", b"journal design\n");
+    let journal = goal.root.join(".git/intcad-work-items/journal/spawnfailurejournal.json");
+    ui::tickets::test_fail_next_publication_spawn(&goal.root);
+    goal.settle();
+    let state = goal.state();
+    assert!(journal.exists(), "a publication that never spawned recovered the journal: {state}");
+    assert!(state["workItemsUnrecorded"]["restoreConfirm"].is_array());
+    assert!(state["workItemsUnrecorded"]["discardConfirm"].is_object());
+    assert_eq!(goal.git.resolve(DELIVERY_REF).unwrap(), tip);
+    assert!(state["workItemsNotice"].is_null(), "{state}");
+    assert_eq!(state["workItemsDeliveryChange"]["result"]["status"], "refused", "{state}");
+    assert!(!ui::tickets::test_delivery_change_held(&goal.app, &goal.root, DELIVERY_REF));
+    std::fs::remove_file(journal).unwrap();
+    goal.git.text(&["checkout", "HEAD", "--", "Box.sc"]).unwrap();
+    let history = open_goal_history(&mut goal, &tip);
+    let preview = delivery_preview(&mut goal, &history);
+    goal.post(preview);
+    goal.settle();
+    let state = goal.state();
+    assert_eq!(state["workItemsDeliveryChange"]["status"], "delivery_ready", "{state}");
+}
+
+#[test]
+fn a_goal_spawn_failure_leaves_no_uncertain_hold() {
+    let mut goal = Goal::new();
+    goal.prepare_confirmation();
+    ui::tickets::test_fail_next_publication_spawn(&goal.root);
+    goal.settle();
+    let state = goal.state();
+    goal.assert_not_published();
+    assert!(state["workItemsGoalUncertain"].is_null(), "{state}");
+    assert!(state["workItemsNotice"].is_null(), "{state}");
+    assert!(!ui::tickets::test_goal_held_at(&goal.app, &goal.root, "goal"));
+    goal.prepare_confirmation_with_ids("review-retry", "confirm-retry");
+    goal.settle();
+    assert_ne!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip);
+}
+
+#[test]
+fn revoked_writer_refuses_parked_goal_publication() {
+    check_revoked_goal_phase(true);
+}
+
+#[test]
+fn revoked_writer_refuses_parked_goal_preparation() {
+    check_revoked_goal_phase(false);
+}
+
+fn check_revoked_goal_phase(publishing: bool) {
+    let mut goal = Goal::new();
+    let (release, entered) = park_before_change_lock(&goal, publishing);
+    if publishing {
+        goal.prepare_confirmation();
+        goal.admit_publication();
+    } else {
+        let review = goal.request("review", "review");
+        goal.post(review);
+        goal.settle();
+        goal.submit_confirmation("confirm");
+    }
+    entered.recv_timeout(Duration::from_secs(15)).expect("goal worker never reached the project lock");
+    assert_revoked_publication(&mut goal, release, false);
+    goal.prepare_confirmation_with_ids("review-again", "confirm-again");
+    goal.settle();
+    assert_ne!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip);
+}
+
+#[test]
+fn revoked_writer_refuses_parked_delivery_undo() {
+    check_revoked_delivery_phase(false, true);
+}
+
+#[test]
+fn revoked_writer_refuses_parked_file_restore() {
+    check_revoked_delivery_phase(true, true);
+}
+
+#[test]
+fn revoked_writer_refuses_parked_undo_preparation() {
+    check_revoked_delivery_phase(false, false);
+}
+
+#[test]
+fn revoked_writer_refuses_parked_restore_preparation() {
+    check_revoked_delivery_phase(true, false);
+}
+
+fn check_revoked_delivery_phase(restore: bool, publishing: bool) {
+    let mut goal = Goal::new();
+    let (delivery, _, _, _) = deliver_checked_out_change(&mut goal);
+    settle_delivery_reload(&mut goal);
+    let preview = |goal: &mut Goal| {
+        let history = open_goal_history(goal, &delivery);
+        if restore { restore_preview(goal, &history) } else { delivery_preview(goal, &history) }
+    };
+    let request = preview(&mut goal);
+    let (release, entered) = park_before_change_lock(&goal, publishing);
+    submit_notice_change(&mut goal, request);
+    if publishing {
+        goal.admit_publication();
+    }
+    entered.recv_timeout(Duration::from_secs(15)).expect("delivery worker never reached the project lock");
+    assert_revoked_publication(&mut goal, release, true);
+    let request = preview(&mut goal);
+    confirm_delivery_change(&mut goal, request);
+    assert_eq!(goal.state()["workItemsDeliveryChange"]["result"]["status"], "recorded");
+}
+
+fn park_before_change_lock(goal: &Goal, publishing: bool) -> (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>) {
+    // A first acquisition initializes lock bookkeeping even if its transaction is refused.
+    drop(intcad_project::work_items::Lock::acquire(&goal.git).unwrap());
+    let (release, parked) = std::sync::mpsc::channel();
+    let (entered, at_lock) = std::sync::mpsc::channel();
+    intcad_project::work_items::panel::test_before_change_lock(goal.git.root().to_owned(), publishing, move || {
+        let _ = entered.send(());
+        let _ = parked.recv();
+    });
+    (release, at_lock)
+}
+
+fn assert_revoked_publication(goal: &mut Goal, gate: std::sync::mpsc::Sender<()>, delivery: bool) {
+    use crate::assistant_ticket_writes_tests::project_evidence;
+    let objects = || ["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"];
+    let before_objects = goal.git.text(&objects()).unwrap();
+    let before = project_evidence(&goal.root);
+    goal.app.account = ui::account::State::default();
+    ui::tickets::test_account_changed(&mut goal.app);
+    gate.send(()).unwrap();
+    goal.settle_publication();
+    assert_eq!(goal.git.text(&objects()).unwrap(), before_objects, "a revoked worker wrote candidate objects");
+    assert_eq!(project_evidence(&goal.root), before, "a revoked publication changed the project");
+    let state = goal.state();
+    let reply = &state[if delivery { "workItemsDeliveryChange" } else { "workItemsGoal" }];
+    assert_eq!(reply["error"]["refusal"], "sign_in", "{reply}");
+    assert!(!ui::tickets::goal_busy(&goal.app));
+    assert!(!ui::tickets::test_goal_held_at(&goal.app, &goal.root, "goal"));
+    assert!(!ui::tickets::test_delivery_change_held(&goal.app, &goal.root, DELIVERY_REF));
+    goal.app.account = ui::account::State::with_port(Box::new(Account::signed_in("alice")));
+    ui::tickets::test_account_changed(&mut goal.app);
+    open_goal_page(goal);
+}
+
+#[test]
+fn an_old_account_completion_without_a_notice_cannot_replace_the_new_accounts_result() {
+    let mut goal = Goal::new();
+    goal.prepare_confirmation();
+    let gate = goal.park_after_publication_writer_check();
+    ui::tickets::test_account_changed(&mut goal.app);
+    goal.app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
+    ui::tickets::test_write_notice(&mut goal.app, "deliver", "recorded");
+    let newer = goal.state()["workItemsNotice"]["commit"].clone();
+    assert!(newer.is_string());
+    gate.send(()).unwrap();
+    goal.settle_publication();
+    assert_ne!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip, "the old worker actually wrote");
+    assert_eq!(goal.state()["workItemsNotice"]["commit"], newer, "the old worker erased the new receipt");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_goal_publication_from_a_symlinked_design_admits_its_canonical_checkout() {
+    let mut goal = Goal::new();
+    let alias = goal.root.with_extension("alias");
+    std::os::unix::fs::symlink(&goal.root, &alias).unwrap();
+    goal.app.session.path = Some(alias.join("Box.sc").to_string_lossy().into_owned());
+    ui::tickets::project_changed(&mut goal.app);
+    open_goal_page(&mut goal);
+    let bytes = std::fs::read(goal.root.join("Box.sc")).unwrap();
+    let gate = goal.start_publication();
+    goal_pending_decisions(&mut goal, "symlinkdecision");
+    std::fs::write(goal.root.join("Box.sc"), &bytes).unwrap();
+    let (other, _, _owner_b) = open_second_project(&mut goal.app);
+    let other_bytes = std::fs::read(other.join("Box.sc")).unwrap();
+    goal.state();
+    gate.send(()).unwrap();
+    goal.settle_publication();
+    assert_ne!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip);
+    goal_adoption_journal(&mut goal, "symlinkjournal", &bytes);
+    let journal = goal.root.join(".git/intcad-work-items/journal/symlinkjournal.json");
+    goal.state();
+    assert!(journal.exists(), "B consumed A's admission");
+    let index = ui::documents::open_sessions(&goal.app).iter()
+        .position(|session| session.path.as_deref().is_some_and(|path| std::path::Path::new(path).starts_with(&alias)))
+        .unwrap();
+    ui::documents::switch(&mut goal.app, index);
+    let state = goal.state();
+    assert!(!journal.exists(), "the canonical worker's admission did not reach the aliased checkout");
+    assert!(state["workItemsUnrecorded"]["restoreConfirm"].is_null());
+    assert!(state["workItemsUnrecorded"]["discardConfirm"].is_null());
+    assert_eq!(std::fs::read(goal.root.join("Box.sc")).unwrap(), bytes);
+    assert_eq!(std::fs::read(other.join("Box.sc")).unwrap(), other_bytes);
+    std::fs::remove_file(alias).unwrap();
+    std::fs::remove_dir_all(other).unwrap();
+}
+
+#[test]
+fn a_moved_checkout_does_not_offer_its_notice_on_another_project() {
+    let mut goal = Goal::new();
+    ui::tickets::test_write_notice(&mut goal.app, "deliver", "recorded");
+    let recorded = goal.state()["workItemsNotice"]["commit"].clone();
+    assert!(recorded.is_string());
+    let moved = goal.root.with_extension("moved");
+    std::fs::rename(&goal.root, &moved).unwrap();
+    wait_for_checkout_state(&mut goal, |page| page["workItemsNotice"].is_null());
+    let (other, _, _owner_b) = open_second_project(&mut goal.app);
+    assert!(goal.state()["workItemsNotice"].is_null());
+    std::fs::rename(moved, &goal.root).unwrap();
+    let original = ui::documents::open_sessions(&goal.app).iter()
+        .position(|session| session.path.as_deref().is_some_and(|path| std::path::Path::new(path).starts_with(&goal.root)))
+        .unwrap();
+    ui::documents::switch(&mut goal.app, original);
+    wait_for_checkout_state(&mut goal, |page| page["workItemsNotice"]["commit"] == recorded);
+    std::fs::remove_dir_all(other).unwrap();
+}
+
+fn wait_for_checkout_state(goal: &mut Goal, ready: impl Fn(&Value) -> bool) -> Value {
+    let until = Instant::now() + Duration::from_secs(3);
+    loop {
+        let state = goal.state();
+        if ready(&state) {
+            return state;
+        }
+        assert!(Instant::now() < until, "the checkout observation did not reach the required state");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn replacing_a_checkout_at_the_same_path_does_not_inherit_its_notice_or_decisions() {
+    let mut goal = Goal::new();
+    goal_pending_decisions(&mut goal, "replacedcheckout");
+    ui::tickets::test_write_notice(&mut goal.app, "deliver", "recorded");
+    let original = goal.state();
+    assert!(original["workItemsNotice"].is_object());
+    // Repopulate the prompts after the successful write invalidated them.
+    ui::tickets::test_set_pending_archive_decisions(&mut goal.app, "replacedcheckout");
+    assert!(goal.state()["workItemsUnrecorded"]["restoreConfirm"].is_array());
+    let mut other = Goal::new();
+    let replacement_bytes = std::fs::read(other.root.join("Box.sc")).unwrap();
+    goal_adoption_journal(&mut other, "replacementjournal", &replacement_bytes);
+    let moved = goal.root.with_extension("replaced");
+    std::fs::rename(&goal.root, &moved).unwrap();
+    std::fs::rename(&other.root, &goal.root).unwrap();
+    let replacement = wait_for_checkout_state(&mut goal, |page| {
+        page["workItemsContext"] != original["workItemsContext"]
+    });
+    assert_ne!(replacement["workItemsContext"], original["workItemsContext"]);
+    assert!(replacement["workItemsNotice"].is_null());
+    assert!(replacement["workItemsUnrecorded"]["restoreConfirm"].is_null());
+    assert!(replacement["workItemsUnrecorded"]["discardConfirm"].is_null());
+    assert!(goal.root.join(".git/intcad-work-items/journal/replacementjournal.json").exists(),
+        "the old design tab was mistaken for opening the replacement project");
+    assert_eq!(std::fs::read(goal.root.join("Box.sc")).unwrap(), replacement_bytes);
+    std::fs::rename(&goal.root, &other.root).unwrap();
+    std::fs::rename(moved, &goal.root).unwrap();
+}
+
+#[test]
+fn a_proven_replacement_releases_the_old_checkouts_panel_goal_hold() {
+    let mut goal = Goal::new();
+    open_goal_page(&mut goal);
+    ui::tickets::test_mark_goal_uncertain(&mut goal.app, "goal");
+    assert!(ui::tickets::test_goal_held_at(&goal.app, &goal.root, "goal"));
+    let replacement = Goal::new();
+    let away = goal.root.with_extension("held-away");
+    std::fs::rename(&goal.root, &away).unwrap();
+    std::fs::rename(&replacement.root, &goal.root).unwrap();
+    let context = goal.state()["workItemsContext"].clone();
+    let until = Instant::now() + Duration::from_secs(3);
+    while ui::tickets::test_goal_held_at(&goal.app, &goal.root, "goal") && Instant::now() < until {
+        goal.state();
+        std::thread::yield_now();
+    }
+    let held = ui::tickets::test_goal_held_at(&goal.app, &goal.root, "goal");
+    std::fs::rename(&goal.root, &replacement.root).unwrap();
+    std::fs::rename(&away, &goal.root).unwrap();
+    assert!(!held, "the replacement inherited a goal hold (context {context})");
+}
+
+#[test]
+fn an_installed_delivery_waits_to_reload_while_the_project_is_unreadable() {
+    let mut fixture = Goal::with_branches(&[]);
+    let uid = fixture.app.session.uid;
+    let (_, _, _, installed) = deliver_checked_out_change(&mut fixture);
+    assert!(ui::tickets::test_reload_pending(&fixture.app));
+    let context = fixture.state()["workItemsContext"].clone();
+    let manifest = fixture.root.join(".intcad/project.toml");
+    let original = std::fs::read(&manifest).unwrap();
+    std::fs::write(&manifest, b"[incomplete").unwrap();
+    assert!(fixture.send(json!({"type": "ticket_work_items_refresh", "context": context})).is_err());
+    for _ in 0..3 {
+        ui::tickets::tick(&mut fixture.app);
+        fixture.app.logic(&fixture.ctx);
+        assert_eq!(fixture.app.session.uid, uid, "the reload started while identity was unknown");
+        assert!(!ui::save_job::start(&mut fixture.app, "file.save", json!({})));
+        assert!(fixture.app.status.as_ref().is_some_and(|(text, _, _)| text.contains("cannot be read")));
+    }
+    std::fs::write(&manifest, original).unwrap();
+    let until = Instant::now() + Duration::from_secs(5);
+    while fixture.app.session.uid == uid {
+        assert!(ui::tickets::test_save_blocked(&fixture.app, "file.save", &json!({})));
+        assert!(ui::tickets::test_save_blocked(
+            &fixture.app, "file.save_as", &json!({"path": fixture.root.join("nested/Copy.sc")}),
+        ));
+        fixture.app.logic(&fixture.ctx);
+        ui::tickets::tick(&mut fixture.app);
+        assert!(Instant::now() < until, "the delivery failed to reload after the project came back");
+        std::thread::yield_now();
+    }
+    settle_delivery_reload(&mut fixture);
+    assert_design_matches(&fixture, &installed);
+}
+
+#[test]
+fn an_unreadable_manifest_does_not_lose_a_started_delivery_completion() {
+    check_deferred_delivery_change(false, false, false);
+}
+
+#[test]
+fn an_unreadable_manifest_keeps_the_design_owned_through_undo_and_reload() {
+    check_deferred_delivery_change(true, false, false);
+}
+
+#[test]
+fn a_deferred_restore_does_not_replace_a_newer_same_account_receipt() {
+    check_deferred_delivery_change(false, true, false);
+}
+
+#[test]
+fn an_unreadable_project_can_save_a_copy_outside_while_the_delivery_is_deferred() {
+    check_deferred_delivery_change(false, false, true);
+}
+
+fn check_deferred_delivery_change(undo: bool, newer_receipt: bool, save_copy: bool) {
+    let mut fixture = Goal::new();
+    let (delivery, _, _, _) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    let history = open_goal_history(&mut fixture, &delivery);
+    let preview = if undo { delivery_preview(&mut fixture, &history) }
+        else { restore_preview(&mut fixture, &history) };
+    prepare_notice_change(&mut fixture, preview);
+    let release = ui::tickets::test_stall_next_tickets_worker(&mut fixture.app);
+    let until = Instant::now() + Duration::from_secs(15);
+    while !ui::tickets::goal_publishing(&fixture.app) {
+        fixture.web.logic(&mut fixture.app, &fixture.ctx);
+        fixture.web.finish_goal_frame(&mut fixture.app, &fixture.ctx);
+        assert!(Instant::now() < until, "restore did not reach publication");
+    }
+    release.send(()).unwrap();
+    fixture.ready();
+    let restored = fixture.git.resolve(DELIVERY_REF).unwrap();
+    assert_ne!(restored, delivery);
+    let manifest = fixture.root.join(".intcad/project.toml");
+    let original = std::fs::read(&manifest).unwrap();
+    std::fs::write(&manifest, b"[incomplete").unwrap();
+    ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+    let hidden = fixture.state();
+    assert!(hidden["workItemsNotice"]["primaryAction"].is_null());
+    assert_eq!(hidden["workItemsOwned"], true, "a deferred publication still owns the project");
+    assert_eq!(hidden["workItemsOwnerReason"], ui::i18n::tr_reading("ui.work_items_owner_operation_unreadable"));
+    let inside = fixture.root.join("Another.sc");
+    let outside = fixture.root.with_extension("copy.sc");
+    if !newer_receipt {
+        assert!(ui::tickets::goal_publishing(&fixture.app), "the finished write no longer owns the checkout");
+        for (command, params) in [("file.save", json!({})), ("file.save_as", json!({"path": inside}))] {
+            assert!(!ui::save_job::start(&mut fixture.app, command, params));
+            assert!(fixture.app.status.as_ref().is_some_and(|(text, _, _)| text.contains("cannot be read")));
+        }
+        assert!(!ui::tickets::test_save_blocked(&fixture.app, "file.save_as", &json!({"path": outside})));
+        assert!(ui::tickets::test_edit_blocked_path(&fixture.app, &fixture.root.join("Box.sc")));
+        for (command, params) in [
+            ("solid.sphere", json!({"diameter": 9})), ("edit.undo", json!({})), ("edit.redo", json!({})),
+        ] {
+            assert_eq!(fixture.app.run(command, params).unwrap_err(), "a file operation is in progress");
+        }
+    }
+    if save_copy {
+        let installed = std::fs::read(fixture.root.join("Box.sc")).unwrap();
+        assert!(ui::save_job::start(&mut fixture.app, "file.save_as", json!({"path": outside})));
+        ui::save_job::tick(&mut fixture.app, true);
+        assert!(outside.is_file());
+        assert_eq!(std::fs::read(fixture.root.join("Box.sc")).unwrap(), installed);
+        assert!(ui::tickets::goal_publishing(&fixture.app), "the copy released the original checkout");
+        std::fs::remove_file(outside).unwrap();
+        std::fs::write(&manifest, original).unwrap();
+        return;
+    }
+    std::fs::write(&manifest, original).unwrap();
+    if newer_receipt {
+        ui::tickets::test_write_notice(&mut fixture.app, "deliver", "recorded");
+    }
+    let installed = std::fs::read(fixture.root.join("Box.sc")).unwrap();
+    let expected_uid = fixture.app.session.uid;
+    let until = Instant::now() + Duration::from_secs(3);
+    loop {
+        ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+        fixture.state();
+        ui::tickets::tick(&mut fixture.app);
+        if !newer_receipt && fixture.app.session.uid == expected_uid {
+            assert!(ui::tickets::test_save_blocked(&fixture.app, "file.save", &json!({})),
+                "saving was admitted before the installed design reloaded");
+        }
+        fixture.app.logic(&fixture.ctx);
+        if fixture.app.session.uid != expected_uid && fixture.app.file_load.idle() {
+            break;
+        }
+        assert!(Instant::now() < until, "a started delivery change did not reload");
+        std::thread::yield_now();
+    }
+    assert_design_matches(&fixture, &installed);
+    let state = fixture.state();
+    if newer_receipt {
+        assert_eq!(state["workItemsNotice"]["commit"], "test-commit");
+    } else {
+        assert_eq!(state["workItemsNotice"]["commit"], restored);
+        assert_eq!(state["workItemsNotice"]["operation"], if undo { "delivery_undone" } else { "file_restored" });
+    }
+}
+
+#[test]
+fn a_new_account_can_explicitly_recover_an_old_accounts_warning() {
+    fn project_bytes(path: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+        let mut files = std::collections::BTreeMap::new();
+        for entry in std::fs::read_dir(path).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_name() == ".git" { continue; }
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                files.extend(project_bytes(&path));
+            } else {
+                files.insert(path.clone(), std::fs::read(path).unwrap());
+            }
+        }
+        files
+    }
+    let mut goal = failed_delivery_with_journal();
+    assert_eq!(goal.app.account.view().account_label.as_deref(), Some("alice"));
+    let journal = std::fs::read_dir(goal.git.private("journal").unwrap()).unwrap().next().unwrap().unwrap().path();
+    let journal_bytes = std::fs::read(&journal).unwrap();
+    let refs = goal.git.text(&["show-ref"]).unwrap();
+    let index = goal.git.git_dir().join("index");
+    let index_bytes = std::fs::read(&index).unwrap();
+    let files = project_bytes(&goal.root);
+    goal.app.account = ui::account::State::with_port(Box::new(Account::lifecycle("", ui::account::LifecycleEvent::SignedOut)));
+    goal.app.drain_account_lifecycle();
+    for (label, signed_in) in [("signed out", false), ("bob", true)] {
+        if signed_in {
+            goal.app.account = ui::account::State::with_port(Box::new(Account::signed_in(label)));
+            ui::tickets::pass_host(&mut goal.app);
+        }
+        for _ in 0..4 {
+            goal.web.logic(&mut goal.app, &goal.ctx);
+            goal.web.finish_goal_frame(&mut goal.app, &goal.ctx);
+            ui::tickets::tick(&mut goal.app);
+            assert!(!ui::tickets::test_write_recovery_admitted(&goal.app), "{label}");
+            assert!(!ui::tickets::work_items_recovery_busy(&goal.app), "{label}");
+        }
+        let state = goal.state();
+        assert_eq!(state["workItemsCanComment"], signed_in);
+        assert_eq!(state["workItemsNotice"]["outcome"], "uncertain");
+        assert_eq!(state["workItemsNotice"]["primaryAction"], "recover");
+        assert!(!ui::tickets::test_write_recovery_admitted(&goal.app), "{label}");
+        assert_eq!(project_bytes(&goal.root), files, "{label}");
+        assert_eq!(goal.git.text(&["show-ref"]).unwrap(), refs, "{label}");
+        assert_eq!(std::fs::read(&index).unwrap(), index_bytes, "{label}");
+        assert_eq!(std::fs::read(&journal).unwrap(), journal_bytes, "{label}");
+        if !signed_in {
+            assert_eq!(
+                goal.send(json!({"type":"ticket_work_items_recovery_run","context":state["workItemsContext"]})).unwrap_err(),
+                "Sign in to make changes",
+            );
+            assert_eq!(goal.state()["refusal"], json!({"kind":"sign_in_to_make_changes"}));
+        }
+    }
+    let state = goal.state();
+    assert_eq!(goal.app.account.view().account_label.as_deref(), Some("bob"));
+    goal.send(json!({"type":"ticket_work_items_recovery_run","context":state["workItemsContext"]})).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::work_items_recovery_busy(&goal.app) {
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < deadline, "Bob's recovery did not finish");
+        std::thread::yield_now();
+    }
+    assert!(!journal.exists());
+    assert_eq!(goal.git.text(&["show-ref"]).unwrap(), refs, "repair does not add a commit attributed to either account");
+}
+
+#[test]
+fn signing_back_into_the_same_account_does_not_restore_its_write_admission() {
+    let mut goal = failed_delivery_with_journal();
+    let account = goal.app.account.view().account_label.clone().unwrap();
+    let journal = std::fs::read_dir(goal.git.private("journal").unwrap()).unwrap()
+        .next().unwrap().unwrap().path();
+    goal.app.account = ui::account::State::with_port(Box::new(Account::lifecycle(
+        "", ui::account::LifecycleEvent::SignedOut,
+    )));
+    goal.app.drain_account_lifecycle();
+    assert_eq!(account, "alice", "sign back into the fixture's original account");
+    goal.app.account = ui::account::State::with_port(Box::new(Account::signed_in("alice")));
+    for _ in 0..3 { goal.state(); }
+    assert!(journal.exists(), "signing in again restored the old write admission");
+    let context = goal.state()["workItemsContext"].clone();
+    goal.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::work_items_recovery_busy(&goal.app) {
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < deadline, "explicit recovery did not finish");
+        std::thread::yield_now();
+    }
+    assert!(!journal.exists());
+}
+
+#[test]
+fn an_in_flight_publication_does_not_admit_under_the_new_account() {
+    for (label, account) in [
+        ("sign-out", ui::account::State::default()),
+        ("switch", ui::account::State::with_port(Box::new(Account::signed_in("bob")))),
+    ] {
+        let mut goal = Goal::new();
+        let gate = goal.start_publication();
+        goal_pending_decisions(&mut goal, &format!("inflight{label}"));
+        goal_adoption_journal(&mut goal, &format!("inflightjournal{label}"), b"journal design\n");
+        let journal = goal.root.join(format!(".git/intcad-work-items/journal/inflightjournal{label}.json"));
+        ui::tickets::test_account_changed(&mut goal.app);
+        goal.app.account = account;
+        gate.send(()).unwrap();
+        goal.settle_publication();
+        for _ in 0..4 { goal.web.logic(&mut goal.app, &goal.ctx); goal.web.finish_goal_frame(&mut goal.app, &goal.ctx); }
+        let state = goal.state();
+        assert!(journal.exists(), "{label}: the old account's in-flight publication admitted recovery: {state}");
+        assert!(state["workItemsUnrecorded"]["restoreConfirm"].is_array(), "{label}");
+        assert!(state["workItemsUnrecorded"]["discardConfirm"].is_object(), "{label}");
+    }
+}
+
+#[test]
+fn refused_delivery_confirmation_kinds_never_recover() {
+    for case in ["signed-out", "stale-context", "closed-comparison", "session-blocked"] {
+        let (mut goal, _tip, confirm) = prepare_delivery(|_| {});
+        let context = confirm["context"].as_str().unwrap().to_string();
+        goal_pending_decisions(&mut goal, &format!("refusal{case}"));
+        goal_adoption_journal(&mut goal, &format!("journal{case}"), b"journal design\n");
+        let journal = goal.root.join(format!(".git/intcad-work-items/journal/journal{case}.json"));
+        let mut message = confirm.clone();
+        match case {
+            "signed-out" => goal.app.account = ui::account::State::default(),
+            "stale-context" => message["context"] = json!("outdated"),
+            "closed-comparison" => {
+                goal.post(json!({"type":"ticket_work_items_compare_cancel","context":context,"comparison":"retired"}));
+            }
+            "session-blocked" => { goal.app.session.execute("solid.sphere", &json!({"diameter": 2})).unwrap(); }
+            _ => unreachable!(),
+        }
+        let _ = goal.send(message);
+        for _ in 0..4 { goal.web.logic(&mut goal.app, &goal.ctx); goal.web.finish_goal_frame(&mut goal.app, &goal.ctx); }
+        let state = goal.state();
+        assert!(journal.exists(), "{case}: a refused delivery confirmation recovered the journal: {state}");
+        assert!(state["workItemsUnrecorded"]["restoreConfirm"].is_array(), "{case}");
+        assert!(state["workItemsUnrecorded"]["discardConfirm"].is_object(), "{case}");
+    }
+}
+
+#[test]
+fn refused_goal_confirmation_kinds_never_recover() {
+    for case in ["signed-out", "stale-context", "session-blocked"] {
+        let mut goal = Goal::new();
+        let review = goal.request("review", &format!("review{case}"));
+        goal.post(review);
+        goal.settle();
+        let ready = goal.state()["workItemsGoal"]["review"].clone();
+        let mut confirm = goal.request("confirm", &format!("confirm{case}"));
+        confirm["review"] = ready["id"].clone();
+        confirm["tree"] = ready["tree"].clone();
+        goal_pending_decisions(&mut goal, &format!("goalrefusal{case}"));
+        goal_adoption_journal(&mut goal, &format!("goaljournal{case}"), b"journal design\n");
+        let journal = goal.root.join(format!(".git/intcad-work-items/journal/goaljournal{case}.json"));
+        match case {
+            "signed-out" => goal.app.account = ui::account::State::default(),
+            "stale-context" => confirm["context"] = json!("outdated"),
+            "session-blocked" => { goal.app.session.execute("solid.sphere", &json!({"diameter": 2})).unwrap(); }
+            _ => unreachable!(),
+        }
+        goal.post(confirm);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        for _ in 0..50 {
+            goal.web.logic(&mut goal.app, &goal.ctx);
+            goal.web.finish_goal_frame(&mut goal.app, &goal.ctx);
+            if !ui::tickets::goal_busy(&goal.app) { break; }
+            assert!(std::time::Instant::now() < deadline, "{case}: confirm never completed");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        for _ in 0..4 { goal.web.logic(&mut goal.app, &goal.ctx); goal.web.finish_goal_frame(&mut goal.app, &goal.ctx); }
+        let state = goal.state();
+        assert!(journal.exists(), "{case}: a refused goal confirmation recovered the journal: {state}");
+        assert!(state["workItemsUnrecorded"]["restoreConfirm"].is_array(), "{case}");
+        assert!(state["workItemsUnrecorded"]["discardConfirm"].is_object(), "{case}");
+    }
+}
+
+#[test]
+fn goal_delivery_preview_reply_is_a_read_for_the_saved_changes_banner() {
+    let (mut goal, history) = delivered_history();
+    let preview = delivery_preview(&mut goal, &history);
+    assert_goal_reply_is_a_read(&mut goal, |goal| {
+        goal.post(preview.clone());
+        goal.settle();
+    });
 }

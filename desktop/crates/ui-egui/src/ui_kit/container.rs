@@ -878,6 +878,11 @@ impl Container {
         BackingPopup(egui::Popup::menu(response))
     }
 
+    /// An anchored card that toggles like a menu, with ordinary widget layout and style.
+    pub(crate) fn toggle_popup<'a>(self, response: &egui::Response) -> BackingPopup<'a> {
+        BackingPopup(egui::Popup::from_toggle_button_response(response))
+    }
+
     pub fn context_menu<'a>(self, response: &egui::Response) -> BackingPopup<'a> {
         BackingPopup(egui::Popup::context_menu(response))
     }

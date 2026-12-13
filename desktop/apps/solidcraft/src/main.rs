@@ -18,6 +18,7 @@
 #![deny(unsafe_code)]
 
 mod account;
+mod account_credits;
 #[cfg(not(target_os = "macos"))]
 #[path = "../../../assets/icons/app/shared/source/app_icon.rs"]
 mod app_icon;
@@ -228,6 +229,13 @@ impl eframe::App for App {
         if account::poll(&mut self.solve) {
             ctx.request_repaint();
         }
+        // The sign-in may have completed while the browser had focus. Ask for attention once.
+        if account::take_signed_in_event(&mut self.solve) {
+            ctx.request_repaint();
+            if ctx.input(|input| input.viewport().focused) == Some(false) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+            }
+        }
         // Keep polling the cached restart result and pending login or cleanup at a bounded rate.
         if self.solve.account.startup_waiting() {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
@@ -363,10 +371,9 @@ impl eframe::App for App {
         self.prefs_writer.written = Some(prefs);
     }
     fn on_exit(&mut self) {
-        // Exit ends the session's authority before Agent work or saves wind down. The secure
-        // credential store keeps the session for the next start; only in-memory scheduling and
-        // the commit gate are closed here.
-        self.solve.end_controlled_session();
+        // Release unused admissions before closing the commit gate. The credential store
+        // keeps the session for the next start.
+        self.solve.end_desktop_controlled_session();
         // A sign-out cleanup still running on its worker finishes before the process leaves, so
         // its durable tombstone/delete result is not lost on a normal exit.
         self.solve.account.shutdown();
@@ -378,8 +385,8 @@ impl eframe::App for App {
         }
         // The agent chat's agent and everything it started end with the app.
         solidcraft_ui_egui::agent_chat::shutdown(&mut self.solve);
-        // A save still being written ends before the app does.
-        solidcraft_ui_egui::save_job::tick(&mut self.solve, true);
+        // Finish the final Save, including the local record it starts.
+        solidcraft_ui_egui::save_job::finish_on_exit(&mut self.solve);
         // Pictures still being drawn off the window thread (Home cards, file previews) end
         // before the GPU is torn down: one drawn while the process exits can crash the driver.
         if !solidcraft_engine::capture::close(std::time::Duration::from_secs(5)) {
@@ -1418,6 +1425,8 @@ fn main() -> eframe::Result {
             // reviewed adapter exists, commit/billing authority. Ordinary CAD stays free and
             // anonymous when no session or secure store is available.
             if let Some((account_runtime, account_startup)) = account {
+                let account_context = cc.egui_ctx.clone();
+                let account_runtime = account_runtime.with_settlement_wake(move || account_context.request_repaint());
                 account::install(&mut app, account_runtime, account_startup);
             }
             if let Some(path) = third_file {
@@ -2644,3 +2653,7 @@ mod msaa_tests {
 #[cfg(test)]
 #[path = "prefs_tickets_tests.rs"]
 mod prefs_tickets_tests;
+
+#[cfg(test)]
+#[path = "assistant_ticket_writes_tests.rs"]
+mod assistant_ticket_writes_tests;

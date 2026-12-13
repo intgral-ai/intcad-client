@@ -61,6 +61,93 @@ pub fn resolve_id(id: &str) -> Option<&'static str> {
     find(id).map(|spec| spec.id).or_else(|| solidcraft_engine::resolve_command_id(id))
 }
 
+/// How one of the project's ticket, goal or Work Items commands treats its records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordAccess {
+    Read,
+    Write,
+}
+
+/// The one read/write classification of the project's `ticket.*`, `goal.*` and `work_item.*`
+/// commands. The in-app Assistant's sign-in guard and the MCP ticket-write hold both consult it,
+/// so a command cannot be a write on one route and a read on the other. An id in those areas that
+/// is missing here is still a write at runtime (deny by default); [`tests::every_record_command_is_classified`]
+/// fails until a new registry command is classified here.
+///
+/// `work_item.gate` and `work_item.open_decisions` arrive with the Assistant's Work Items branch;
+/// they read only and are listed early so both guards already agree when they land.
+pub const RECORD_COMMANDS: &[(&str, RecordAccess)] = &[
+    ("ticket.inspect", RecordAccess::Read),
+    ("ticket.list", RecordAccess::Read),
+    ("work_item.gate", RecordAccess::Read),
+    ("work_item.history", RecordAccess::Read),
+    ("work_item.init_preview", RecordAccess::Read),
+    ("work_item.inspect", RecordAccess::Read),
+    ("work_item.list", RecordAccess::Read),
+    ("work_item.migrate_preview", RecordAccess::Read),
+    ("work_item.open_decisions", RecordAccess::Read),
+    ("work_item.verify_volume", RecordAccess::Read),
+    ("goal.create", RecordAccess::Write),
+    ("goal.update", RecordAccess::Write),
+    ("ticket.create", RecordAccess::Write),
+    ("ticket.draft", RecordAccess::Write),
+    ("ticket.edit", RecordAccess::Write),
+    ("ticket.update", RecordAccess::Write),
+    ("work_item.check", RecordAccess::Write),
+    ("work_item.comment", RecordAccess::Write),
+    ("work_item.commit", RecordAccess::Write),
+    ("work_item.confirm_requirement", RecordAccess::Write),
+    ("work_item.carry_requirement", RecordAccess::Write),
+    ("work_item.choose_decision", RecordAccess::Write),
+    ("work_item.close_goal", RecordAccess::Write),
+    ("work_item.create", RecordAccess::Write),
+    ("work_item.deliver", RecordAccess::Write),
+    ("work_item.deliver_goal", RecordAccess::Write),
+    ("work_item.edit", RecordAccess::Write),
+    // Fetching named branches moves remote-tracking refs: a write, though it changes no file.
+    ("work_item.fetch", RecordAccess::Write),
+    ("work_item.init", RecordAccess::Write),
+    ("work_item.integrate", RecordAccess::Write),
+    ("work_item.integrate_cancel", RecordAccess::Write),
+    ("work_item.integrate_publish", RecordAccess::Write),
+    ("work_item.link_requirement", RecordAccess::Write),
+    ("work_item.measure_volume", RecordAccess::Write),
+    ("work_item.migrate", RecordAccess::Write),
+    ("work_item.open_decision", RecordAccess::Write),
+    ("work_item.publish", RecordAccess::Write),
+    ("work_item.recover", RecordAccess::Write),
+    ("work_item.restore", RecordAccess::Write),
+    ("work_item.revert", RecordAccess::Write),
+    ("work_item.set_delivery_target", RecordAccess::Write),
+];
+
+/// The canonical id (or, for an id not in the registry, the trimmed ASCII-case-folded spelling
+/// dispatch would carry) and its access, for a command in the ticket, goal or Work Items area.
+/// `None` outside it.
+pub fn record_access(raw: &str) -> Option<(String, RecordAccess)> {
+    let id = match resolve_id(raw) {
+        Some(id) => id.to_string(),
+        // Dispatch normalises a registered id with `find` (trim + ASCII case fold); an unknown id
+        // keeps that same normalisation so a prefix cannot be hidden behind whitespace or case.
+        None => raw.trim().to_ascii_lowercase(),
+    };
+    if !matches!(id.split('.').next().unwrap_or_default(), "ticket" | "goal" | "work_item") {
+        return None;
+    }
+    let access = RECORD_COMMANDS
+        .iter()
+        .find(|(known, _)| *known == id)
+        .map_or(RecordAccess::Write, |(_, access)| *access);
+    Some((id, access))
+}
+
+/// The id to name when `raw` writes the project's tickets, goals or Work Items, or `None` when it
+/// reads them or is outside those areas. Unknown ids in the areas count as writes.
+pub fn record_write(raw: &str) -> Option<String> {
+    let (id, access) = record_access(raw)?;
+    (access == RecordAccess::Write).then_some(id)
+}
+
 /// Run a recognized private command. `None` leaves dispatch to the caller; a refusal
 /// is a matched command and must not retry through a different route.
 pub fn execute(session: &mut Session, host: &Host, id: &str, params: &Value) -> Option<Result<Value>> {
@@ -90,4 +177,56 @@ pub fn execute(session: &mut Session, host: &Host, id: &str, params: &Value) -> 
         }
         other => other,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn registry() -> impl Iterator<Item = &'static CommandSpec> {
+        project::COMMANDS.iter().chain(ticket::COMMANDS).chain(work_items::COMMANDS)
+    }
+
+    /// A newly added ticket, goal or Work Item command fails here until someone classifies it.
+    #[test]
+    fn every_record_command_is_classified() {
+        for spec in registry() {
+            if !matches!(spec.id.split('.').next().unwrap_or_default(), "ticket" | "goal" | "work_item") {
+                continue;
+            }
+            let hits: Vec<_> = RECORD_COMMANDS.iter().filter(|(id, _)| *id == spec.id).collect();
+            assert_eq!(hits.len(), 1, "{} must be classified exactly once in RECORD_COMMANDS", spec.id);
+        }
+        for (id, _) in RECORD_COMMANDS {
+            assert!(
+                registry().any(|spec| spec.id == *id) || matches!(*id, "work_item.gate" | "work_item.open_decisions"),
+                "RECORD_COMMANDS names an id the registry and the Assistant branch do not: {id}"
+            );
+        }
+        assert_eq!(
+            RECORD_COMMANDS.len(),
+            RECORD_COMMANDS.iter().map(|(id, _)| *id).collect::<std::collections::BTreeSet<_>>().len(),
+            "a command is classified twice"
+        );
+    }
+
+    #[test]
+    fn unknown_record_ids_deny_and_reads_stay_reads() {
+        assert_eq!(record_access(" ticket.list "), Some(("ticket.list".into(), RecordAccess::Read)));
+        assert_eq!(record_access("TICKET.INSPECT"), Some(("ticket.inspect".into(), RecordAccess::Read)));
+        assert_eq!(record_access("work_item.migrate_preview"), Some(("work_item.migrate_preview".into(), RecordAccess::Read)));
+        assert_eq!(record_access("work_item.gate"), Some(("work_item.gate".into(), RecordAccess::Read)));
+        assert_eq!(record_access("work_item.open_decisions"), Some(("work_item.open_decisions".into(), RecordAccess::Read)));
+        assert_eq!(record_access("ticket.archive"), Some(("ticket.archive".into(), RecordAccess::Write)));
+        assert_eq!(record_access(" Work_Item.New_Write "), Some(("work_item.new_write".into(), RecordAccess::Write)));
+        assert_eq!(record_access("project.inspect"), None);
+        assert_eq!(record_access("tickets.archive"), None);
+        assert_eq!(record_write("ticket.list"), None);
+        assert_eq!(record_write("work_item.fetch"), Some("work_item.fetch".into()));
+        assert_eq!(record_write("work_item.commit"), Some("work_item.commit".into()));
+        assert_eq!(record_write("ticket.archive"), Some("ticket.archive".into()));
+        assert_eq!(record_write("goal.update"), Some("goal.update".into()));
+        assert_eq!(record_write("goal.archive"), Some("goal.archive".into()));
+        assert_eq!(record_write("project.archive"), None);
+    }
 }

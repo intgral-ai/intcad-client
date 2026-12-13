@@ -67,14 +67,14 @@ pub enum GoalPublication {
     },
     Stale,
     Refused {
-        error: String,
+        error: super::PageError,
         /// Set only for Git's missing-author-identity refusal; the page offers the one form.
         identity: bool,
     },
     /// Do not retry this confirmation. Inspect the exact proposed commit in local history.
     Uncertain {
         receipt: GoalReceipt,
-        error: String,
+        error: super::PageError,
     },
 }
 
@@ -115,7 +115,7 @@ pub struct GoalReviewJob {
 /// Return to the native panel after observing the live checkout and account.
 pub struct GoalReviewCompletion {
     pub(super) request: Request,
-    pub(super) result: Result<Review, String>,
+    pub(super) result: Result<Review, super::PageError>,
 }
 
 /// One consumed affirmative decision. The worker may write candidate objects
@@ -132,6 +132,26 @@ pub struct GoalConfirmCompletion {
     pub(super) prepared: Result<PreparedClosure, GoalPublication>,
 }
 
+/// One owner-admitted publication. It owns the exact prepared closure and may publish once, on a
+/// worker; the owner has already revalidated the live checkout and account.
+pub struct GoalPublicationJob {
+    git: Git,
+    request: Request,
+    prepared: Option<PreparedClosure>,
+    flight: std::sync::Arc<()>,
+    /// The checkout that admitted this publication, carried to completion so its hold is keyed
+    /// by the admitted root even if the window switches projects meanwhile.
+    root: PathBuf,
+}
+
+/// A finished admitted publication, for the native owner's reconciliation.
+pub struct GoalPublicationCompletion {
+    pub(super) request: Request,
+    pub(super) result: GoalPublication,
+    pub(super) root: PathBuf,
+    pub(super) _flight: std::sync::Arc<()>,
+}
+
 pub(super) struct PreparedClosure {
     receipt: GoalReceipt,
     checkout: Checkout,
@@ -142,24 +162,79 @@ pub(super) struct PreparedClosure {
 impl GoalConfirmJob {
     pub(super) fn new(git: &Git, request: Request, review: Review) -> Self {
         Self {
-            git: git.clone(),
+            git: git.operation(),
             request,
             review,
         }
     }
 
     pub fn run(self) -> GoalConfirmCompletion {
+        self.run_checked(|| Ok(()))
+    }
+
+    pub fn run_checked(self, admit: impl FnOnce() -> Result<(), action::ActionError>) -> GoalConfirmCompletion {
         GoalConfirmCompletion {
             request: self.request,
-            prepared: prepare(&self.git, self.review),
+            prepared: prepare(&self.git, self.review, admit),
         }
     }
 
     pub fn unavailable(self) -> GoalConfirmCompletion {
         GoalConfirmCompletion {
             request: self.request,
-            prepared: Err(refused("the goal confirmation worker is unavailable")),
+            prepared: Err(GoalPublication::Refused {
+                error: super::PageError::unknown("the goal confirmation worker is unavailable"),
+                identity: false,
+            }),
         }
+    }
+}
+
+impl GoalPublicationJob {
+    /// The checkout admitted with this publication.
+    pub fn root(&self) -> &std::path::Path {
+        &self.root
+    }
+
+    pub(super) fn new(git: Git, request: Request, prepared: PreparedClosure, flight: std::sync::Arc<()>) -> Self {
+        let root = git.root().to_owned();
+        Self { git, request, prepared: Some(prepared), flight, root }
+    }
+
+    pub fn run(self) -> GoalPublicationCompletion {
+        self.run_checked(|| Ok(()))
+    }
+
+    pub fn run_checked(mut self, admit: impl FnOnce() -> Result<(), action::ActionError>) -> GoalPublicationCompletion {
+        let prepared = self.prepared.take().expect("one admitted goal publication");
+        GoalPublicationCompletion {
+            request: self.request,
+            result: publish_checked(&self.git, prepared, admit),
+            root: self.root,
+            _flight: self.flight,
+        }
+    }
+
+    /// The worker stopped without a result after admission. Publication may have happened, so
+    /// the owner must keep the propose-and-recover hold instead of showing a failure or success.
+    pub fn unavailable(&self) -> GoalPublicationCompletion {
+        let receipt = self.prepared.as_ref().expect("one admitted goal publication").receipt.clone();
+        GoalPublicationCompletion {
+            request: self.request.clone(),
+            result: GoalPublication::Uncertain {
+                receipt,
+                error: super::PageError::incomplete("the goal publication worker stopped"),
+            },
+            root: self.root.clone(),
+            _flight: self.flight.clone(),
+        }
+    }
+}
+
+impl GoalPublicationCompletion {
+    /// The checkout that admitted this publication, for the owner's hold and reload.
+    pub fn root(&self) -> &std::path::Path {
+        &self.root
     }
 }
 
@@ -206,7 +281,7 @@ impl Checkout {
 impl GoalReviewJob {
     pub(super) fn new(git: &Git, request: Request) -> Self {
         Self {
-            git: git.clone(),
+            git: git.operation(),
             request,
         }
     }
@@ -223,16 +298,18 @@ impl GoalReviewJob {
     pub fn unavailable(self) -> GoalReviewCompletion {
         GoalReviewCompletion {
             request: self.request,
-            result: Err("the goal review worker is unavailable".into()),
+            result: Err(super::PageError::new(super::Situation::Unknown, "the goal review worker is unavailable")),
         }
     }
 }
 
+/// Whether a ref points exactly at `tip`, checked directly with one `rev-parse --verify` probe
+/// instead of listing every local branch. The caller's bounded handle supplies the command budget,
+/// so the final probe remains one command (and 1 s in the post-publication check).
 fn exact_ref(git: &Git, reference: &str, tip: &str) -> Result<bool, GitError> {
-    Ok(git
-        .direct_history_branches(reference)?
-        .iter()
-        .any(|(name, object)| name == reference && object == tip))
+    let output = git.output(&["rev-parse", "--verify", "--quiet", reference])?;
+    Ok(output.status.success()
+        && String::from_utf8_lossy(&output.stdout).trim_end() == tip)
 }
 
 fn complete_local(git: &Git) -> Result<(), GitError> {
@@ -240,7 +317,7 @@ fn complete_local(git: &Git) -> Result<(), GitError> {
     Ok(())
 }
 
-fn review(git: &Git, request: &Request) -> Result<Review, String> {
+fn review(git: &Git, request: &Request) -> Result<Review, super::PageError> {
     let inspect = || -> Result<Review, CheckError> {
         complete_local(git)?;
         let reference = WorkItems::task_ref_for(&request.item);
@@ -300,7 +377,7 @@ fn review(git: &Git, request: &Request) -> Result<Review, String> {
                 .is_some_and(|check| check.result == CheckResult::Pass);
         Ok(Review { view, trailers: request.trailers.clone(), checkout })
     };
-    inspect().map_err(|error| error.to_string())
+    inspect().map_err(|error| super::PageError::of_check_read(&error))
 }
 
 fn require_unchecked(git: &Git, reference: &str) -> Result<(), GitError> {
@@ -611,16 +688,21 @@ fn blocking_activity(git: &Git, tip: &str, id: &str) -> Result<Option<String>, C
     Ok(prior.then(|| "the goal has a prior closure claim; inspect its history".into()))
 }
 
-pub(super) fn refused(error: impl Into<String>) -> GoalPublication {
-    GoalPublication::Refused { error: error.into(), identity: false }
+pub(super) fn refused(reason: super::RefusalReason, error: impl Into<String>) -> GoalPublication {
+    GoalPublication::Refused { error: super::PageError::refused(reason, error), identity: false }
 }
 
-fn refused_error(error: &impl ToString, identity: bool) -> GoalPublication {
-    GoalPublication::Refused { error: error.to_string(), identity }
+fn refused_error(error: &CheckError, identity: bool) -> GoalPublication {
+    GoalPublication::Refused { error: super::PageError::of_check(error), identity }
 }
 
-fn prepare(git: &Git, review: Review) -> Result<PreparedClosure, GoalPublication> {
-    prepare_inner(git, review)
+fn refused_git(error: &GitError, identity: bool) -> GoalPublication {
+    GoalPublication::Refused { error: super::PageError::of_git(error), identity }
+}
+
+#[allow(clippy::result_large_err)]
+fn prepare(git: &Git, review: Review, admit: impl FnOnce() -> Result<(), action::ActionError>) -> Result<PreparedClosure, GoalPublication> {
+    prepare_inner(git, review, admit)
         .map_err(|error| refused_error(&error, error.is_identity()))?
         .ok_or(GoalPublication::Stale)
 }
@@ -629,8 +711,8 @@ fn unchanged(git: &Git, checkout: &Checkout, reference: &str, tip: &str) -> Resu
     Ok(exact_ref(git, reference, tip)? && Checkout::read(git)? == *checkout)
 }
 
-fn prepare_inner(git: &Git, review: Review) -> Result<Option<PreparedClosure>, CheckError> {
-    let git = Git::open(git.root())?.exact_local_objects();
+fn prepare_inner(git: &Git, review: Review, admit: impl FnOnce() -> Result<(), action::ActionError>) -> Result<Option<PreparedClosure>, CheckError> {
+    let git = git.clone().exact_local_objects();
     let read = git.bounded_history(false);
     let Review { view, trailers, .. } = review;
     let reference = &view.reference;
@@ -638,6 +720,8 @@ fn prepare_inner(git: &Git, review: Review) -> Result<Option<PreparedClosure>, C
     if !unchanged(&read, &review.checkout, reference, tip)? {
         return Ok(None);
     }
+    #[cfg(feature = "test-support")]
+    super::panel::park_before_change_lock(&git, false);
     let _lock = Lock::acquire(&git).map_err(|error| invalid(error.to_string()))?;
     if !unchanged(&read, &review.checkout, reference, tip)? {
         return Ok(None);
@@ -689,6 +773,7 @@ fn prepare_inner(git: &Git, review: Review) -> Result<Option<PreparedClosure>, C
     );
     let bytes = |event| format::event_bytes(event).map_err(|error| invalid(error.to_string()));
     let (check_bytes, closure_bytes) = (bytes(&measurement)?, bytes(&decision)?);
+    admit()?;
     let tree = git.record_tree(tip, &[(&check_path, &check_bytes), (&closure_path, &closure_bytes)])?;
     let commit = git.definition_commit(
         &tree,
@@ -716,22 +801,54 @@ fn prepare_inner(git: &Git, review: Review) -> Result<Option<PreparedClosure>, C
 }
 
 pub(super) fn publish(git: &Git, prepared: PreparedClosure) -> GoalPublication {
-    publish_with_ack(git, prepared, |ack| ack)
+    publish_checked(git, prepared, || Ok(()))
+}
+
+fn publish_checked(git: &Git, prepared: PreparedClosure, admit: impl FnOnce() -> Result<(), action::ActionError>) -> GoalPublication {
+    let result = publish_inner(git, prepared, |ack| ack, admit).unwrap_or_else(|error| refused_git(&error, error.is_identity()));
+    #[cfg(any(test, feature = "test-support"))]
+    let forced = {
+        let mut slots = TEST_FORCE_UNCERTAIN.lock().expect("test force-uncertain roots");
+        slots.remove(git.root())
+    };
+    #[cfg(any(test, feature = "test-support"))]
+    if forced
+        && let GoalPublication::Recorded { receipt } = &result
+    {
+        return GoalPublication::Uncertain {
+            receipt: receipt.clone(),
+            error: super::PageError::interrupted("the goal publication result could not be verified"),
+        };
+    }
+    result
+}
+
+/// Host tests: the next real publication for this checkout records its commit but reports an
+/// unverifiable result, so the owner must keep the propose-and-recover hold.
+#[cfg(any(test, feature = "test-support"))]
+static TEST_FORCE_UNCERTAIN: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn test_force_next_uncertain(root: &Path) {
+    TEST_FORCE_UNCERTAIN.lock().expect("test force-uncertain roots").insert(root.to_owned());
 }
 
 // This boundary also permits testing a lost acknowledgement after real Git has committed.
+#[cfg(test)]
 pub(super) fn publish_with_ack(
     git: &Git,
     prepared: PreparedClosure,
     receive: impl FnOnce(Result<(), DefinitionRefError>) -> Result<(), DefinitionRefError>,
 ) -> GoalPublication {
-    publish_inner(git, prepared, receive).unwrap_or_else(|error| refused_error(&error, error.is_identity()))
+    publish_inner(git, prepared, receive, || Ok(())).unwrap_or_else(|error| refused_git(&error, error.is_identity()))
 }
 
 fn publish_inner(
     git: &Git,
     prepared: PreparedClosure,
     receive: impl FnOnce(Result<(), DefinitionRefError>) -> Result<(), DefinitionRefError>,
+    admit: impl FnOnce() -> Result<(), action::ActionError>,
 ) -> Result<GoalPublication, GitError> {
     let PreparedClosure {
         receipt,
@@ -740,8 +857,8 @@ fn publish_inner(
         task_refs: inspected_refs,
     } = prepared;
     let reference = &receipt.reference;
-    let until = Instant::now() + Duration::from_secs(5);
-    let read = git.bounded_reads(until, 64);
+    let until = Instant::now() + Duration::from_secs(60);
+    let read = git.bounded_reads(until, 2048);
     let stale = || -> Result<bool, GitError> {
         Ok(!read.live_location_matches()?
             || !unchanged(&read, &checkout, reference, &tip)?
@@ -750,16 +867,32 @@ fn publish_inner(
     if stale()? {
         return Ok(GoalPublication::Stale);
     }
+    #[cfg(feature = "test-support")]
+    super::panel::park_before_change_lock(&read, true);
     let _lock = Lock::acquire(&read).map_err(|error| invalid(error.to_string()))?;
     complete_local(&read)?;
     // Check the Git transaction floor and hook configuration before prepare;
-    // the full workspace check runs once, while the relevant refs are locked.
-    panel_definition::available(&read).map_err(|error| invalid(error.to_string()))?;
+    // the full workspace check runs once, while the relevant refs are locked. An outside
+    // merge/rebase is retyped here only when that check refuses, so a clean publication keeps
+    // its Git spawn budget.
+    if let Err(error) = panel_definition::available(&read) {
+        if action::checkout_operation_active(&read).map_err(|error| GitError::CheckoutRead(error.to_string()))? {
+            let dirty = read.blocking_status().map_err(|error| GitError::CheckoutRead(error.to_string()))?;
+            return Err(GitError::UnfinishedChanges(format!(
+                "the project folder is in an unfinished merge, rebase or conflict state ({}); finish or undo it outside IntCAD",
+                action::status_list(&dirty)
+            )));
+        }
+        return Err(invalid(error.to_string()));
+    }
     let update = RefUpdate {
         name: reference.clone(),
         new: receipt.commit.clone(),
         old: tip.clone(),
     };
+    if let Err(error) = admit() {
+        return Ok(GoalPublication::Refused { error: super::PageError::of_action(&error), identity: false });
+    }
     // Requires exclusive editing access, as definition publication does.
     // With HEAD and the goal ref locked, recheck ownership, workspace and the
     // compact ref inventory. Immutable Git objects need no second scan here.
@@ -775,32 +908,54 @@ fn publish_inner(
     Ok(match outcome {
         Err(DefinitionRefError::BeforeCommit(_)) if stale().unwrap_or(false) => GoalPublication::Stale,
         Err(DefinitionRefError::BeforeCommit(error)) => GoalPublication::Refused {
-            error: error.to_string(),
+            error: super::PageError::of_git(&error),
             identity: error.is_identity(),
         },
         Err(DefinitionRefError::PossiblyCommitted(error)) => GoalPublication::Uncertain {
             receipt,
-            error: error.to_string(),
+            error: super::PageError::interrupted(error.to_string()),
         },
-        Ok(()) if exact_ref(&read, reference, &receipt.commit).unwrap_or(false) => {
+        Ok(()) if exact_ref(&read.bounded_history(true), reference, &receipt.commit).unwrap_or(false) => {
             GoalPublication::Recorded { receipt }
         }
         Ok(()) => GoalPublication::Uncertain {
             receipt,
-            error: "Git acknowledged publication but its exact goal ref could not be verified".into(),
+            error: super::PageError::interrupted(
+                "Git acknowledged publication but its exact goal ref could not be verified",
+            ),
         },
     })
 }
 
 fn write_admission(git: &Git, reference: &str) -> Result<(), GitError> {
-    panel_definition::available(git).map_err(|error| invalid(error.to_string()))?;
-    action::require_no_unfinished_action(git).map_err(|error| invalid(error.to_string()))?;
-    require_unchecked(git, reference)?;
-    if !git.blocking_status()?.is_empty() {
-        return Err(invalid(
-            "save or recover checkout changes before confirming goal closure",
-        ));
+    // Classify the checkout before the other admission reads. A conflict is already visible in
+    // the status entries, and this keeps the clean path's Git spawn count unchanged.
+    let dirty = git.blocking_status().map_err(|error| GitError::CheckoutRead(error.to_string()))?;
+    if !dirty.is_empty() {
+        let details = format!(
+            "save or recover checkout changes before confirming goal closure ({})",
+            action::status_list(&dirty)
+        );
+        return Err(match action::classify_dirty(git, &dirty)? {
+            action::DirtyKind::Recordable => GitError::UnrecordedChanges(details),
+            action::DirtyKind::Other => GitError::OtherChanges(details),
+            action::DirtyKind::Unfinished => GitError::UnfinishedChanges(details),
+            action::DirtyKind::Interrupted => GitError::InterruptedAction(details),
+        });
     }
+    if let Err(error) = panel_definition::available(git) {
+        if action::checkout_operation_active(git).map_err(|error| GitError::CheckoutRead(error.to_string()))? {
+            return Err(GitError::UnfinishedChanges(
+                "the project folder is in an unfinished state from outside IntCAD".into(),
+            ));
+        }
+        return Err(invalid(error.to_string()));
+    }
+    action::require_no_unfinished_action(git).map_err(|error| match error {
+        action::ActionError::Git(error) => error,
+        other => GitError::CheckoutRead(other.to_string()),
+    })?;
+    require_unchecked(git, reference)?;
     Ok(())
 }
 
@@ -1099,7 +1254,7 @@ pub fn close_goal(
 
 /// Read goal history from an exact local commit, without changing anything.
 /// Use off the render thread and correlate the result with the requested tip.
-pub fn read_goal_history(root: &Path, item: &str, tip: &str) -> Result<Vec<GoalClosure>, String> {
+pub fn read_goal_history(root: &Path, item: &str, tip: &str) -> Result<Vec<GoalClosure>, super::PageError> {
     let read = || -> Result<Vec<GoalClosure>, CheckError> {
         format::safe_id(item).map_err(|error| invalid(error.to_string()))?;
         let git = Git::open(root)?.bounded_history(false);
@@ -1126,7 +1281,7 @@ pub fn read_goal_history(root: &Path, item: &str, tip: &str) -> Result<Vec<GoalC
         }
         Ok(receipts)
     };
-    read().map_err(|error| error.to_string())
+    read().map_err(|error| super::PageError::of_check_read(&error))
 }
 
 /// One requirement verdict in a gated closure record.
@@ -1567,6 +1722,103 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn goal_review_finishes_on_a_twelve_item_project_at_two_hundred_ms_per_spawn() {
+        let root = super::super::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let head = git.resolve("HEAD").unwrap();
+        let mut engine = solidcraft_engine::Session::default();
+        engine.execute("solid.box", &json!({"length":2,"width":2,"height":2})).unwrap();
+        let mut requirement = Item::new("volume".into(), "requirement", "Volume limit".into());
+        requirement.extra.insert("volume_limit".into(), json!({"path":"Bracket.sc","max_mm3":25}));
+        let mut goal = Item::new("goal".into(), "goal", "Close bracket work".into());
+        goal.links.push(super::super::Link {
+            rel: "requires".into(), id: "volume".into(), extra: Default::default(),
+        });
+        let mut changes: Vec<(String, Option<Vec<u8>>)> = vec![
+            ("Bracket.sc".into(), Some(solidcraft_io::write_design(&engine.doc))),
+            (Item::path("goal"), Some(format::item_bytes(&goal).unwrap())),
+            (Item::path("volume"), Some(format::item_bytes(&requirement).unwrap())),
+        ];
+        for index in 0..10 {
+            let peer = Item::new(format!("peer{index}"), "ticket", format!("Peer {index}"));
+            changes.push((Item::path(&peer.id), Some(format::item_bytes(&peer).unwrap())));
+        }
+        let mut tip = git.commit_object(&git.tree_from(Some(&head), &changes).unwrap(), &[head], "twelve items").unwrap();
+        for index in 0..10 {
+            let path = Item::event_path("goal", &format!("event{index}"));
+            for round in 0..2 {
+                let event = Event::new("comment", "alice".into(), Some(format!("round {round}")));
+                let bytes = format::event_bytes(&event).unwrap();
+                let tree = git.tree_from(Some(&tip), &[(path.clone(), Some(bytes))]).unwrap();
+                tip = git.commit_object(&tree, &[tip], "event").unwrap();
+            }
+        }
+        git.text(&["update-ref", "refs/heads/task/goal", &tip]).unwrap();
+        let request = Request {
+            id: "review".into(), context: "ctx".into(), item: "goal".into(),
+            tip, actor: "alice".into(),
+        };
+        super::super::git::set_test_spawn_cost(Duration::from_millis(200));
+        super::super::git::reset_test_spawn_count();
+        let result = review(&git.bounded_history(false), &request);
+        let commands = super::super::git::test_spawn_count();
+        super::super::git::set_test_spawn_cost(Duration::ZERO);
+        eprintln!("twelve-item goal review spawns: {commands}");
+        assert!(result.is_ok(), "at 200 ms per spawn: {:?}", result.err());
+        assert!(commands * 200 < 60_000, "the review exceeded its 60 s budget: {commands} commands");
+        assert!(commands <= 250, "the review's spawn count grew beyond 250: {commands}");
+    }
+
+    #[test]
+    fn goal_review_budget_covers_windows_command_startup_and_reports_history() {
+        let root = super::super::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let head = git.resolve("HEAD").unwrap();
+        let mut engine = solidcraft_engine::Session::default();
+        engine.execute("solid.box", &json!({"length":2,"width":2,"height":2})).unwrap();
+        let mut requirement = Item::new("volume".into(), "requirement", "Volume limit".into());
+        requirement.extra.insert("volume_limit".into(), json!({"path":"Bracket.sc","max_mm3":25}));
+        let mut goal = Item::new("goal".into(), "goal", "Close bracket work".into());
+        goal.links.push(super::super::Link {
+            rel: "requires".into(), id: "volume".into(), extra: Default::default(),
+        });
+        let tree = git.tree_from(Some(&head), &[
+            ("Bracket.sc".into(), Some(solidcraft_io::write_design(&engine.doc))),
+            (Item::path("goal"), Some(format::item_bytes(&goal).unwrap())),
+            (Item::path("volume"), Some(format::item_bytes(&requirement).unwrap())),
+        ]).unwrap();
+        let tip = git.commit_object(&tree, &[head], "goal candidate").unwrap();
+        git.text(&["update-ref", "refs/heads/task/goal", &tip]).unwrap();
+        let request = Request {
+            id: "review".into(), context: "ctx".into(), item: "goal".into(),
+            tip, actor: "alice".into(),
+        };
+
+        super::super::git::set_test_facts_disabled(true);
+        super::super::git::set_test_spawn_cost(Duration::ZERO);
+        super::super::git::reset_test_spawn_count();
+        assert!(review(&git.bounded_history(false), &request).is_ok());
+        let uncached = super::super::git::test_spawn_count();
+        super::super::git::set_test_facts_disabled(false);
+        super::super::git::reset_test_spawn_count();
+        assert!(review(&git.bounded_history(false), &request).is_ok());
+        let cached = super::super::git::test_spawn_count();
+        eprintln!("goal review spawns: uncached={uncached} cached={cached}");
+        assert!(cached > 0 && cached <= uncached, "caching must not add probes");
+        assert!(cached * 5 <= uncached * 6, "the goal review must not grow by more than 20%");
+        assert!(cached <= 52, "the goal review spawn count grew beyond its pinned budget: {cached}");
+
+        super::super::git::set_test_spawn_cost(Duration::from_millis(200));
+        assert!(review(&git.bounded_history(false), &request).is_ok(),
+            "{cached} commands at 200 ms each exceed the goal review's budget");
+        super::super::git::set_test_spawn_cost(Duration::from_secs(2));
+        let error = review(&git.bounded_history(false), &request).err().unwrap();
+        assert_eq!(error.situation(), crate::work_items::Situation::Slow);
+        assert_eq!(error.details(), "reading the project history took too long; try again");
+        super::super::git::set_test_spawn_cost(Duration::ZERO);
+    }
+
+    #[test]
     fn goal_closure_admission_ignores_the_desktop_editors_own_local_artifacts() {
         let root = super::super::test_support::scratch_repo();
         std::fs::write(root.join("Bracket.sc"), b"design bytes").unwrap();
@@ -1598,7 +1850,84 @@ mod tests {
 
         std::fs::write(root.join("missing.sc.bak"), b"no sibling design").unwrap();
         assert!(write_admission(&git, goal).is_err(), "a backup without a sibling design must still block");
-        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn goal_closure_admission_names_saved_changes_that_are_not_recorded() {
+        let root = super::super::test_support::scratch_repo();
+        std::fs::write(root.join("Bracket.sc"), b"design bytes").unwrap();
+        let git = Git::open(&root).unwrap();
+        git.text(&["add", "Bracket.sc"]).unwrap();
+        git.text(&["commit", "-qm", "design"]).unwrap();
+        let head = git.resolve("HEAD").unwrap();
+        let goal = "refs/heads/task/goal";
+        git.text(&["update-ref", goal, &head]).unwrap();
+        std::fs::write(root.join("Bracket.sc"), b"saved design bytes").unwrap();
+
+        let error = write_admission(&git, goal).unwrap_err();
+        let page = super::super::PageError::of_git(&error);
+        assert_eq!(page.situation().code(), "unrecorded_changes", "{page:?}");
+        assert_eq!(page.action(), super::super::Action::RecordNow);
+        let (summary, next) = page.localized(false);
+        assert_eq!(summary, "The project has saved changes that are not recorded yet.");
+        assert_eq!(next, "Use Record now to record the saved changes, then try again.");
+        let (summary_zh, next_zh) = page.localized(true);
+        assert_eq!(summary_zh, "项目中存在已保存但尚未记录的更改。");
+        assert_eq!(next_zh, "请使用“立即记录”记录这些已保存的更改，然后重试。");
+        assert!(page.details().contains("save or recover checkout changes"), "{page:?}");
+        assert!(page.details().contains("Bracket.sc"), "{page:?}");
+        assert_eq!(git.resolve("HEAD").unwrap(), head, "the refusal wrote nothing");
+        let recorded = super::super::action::record_current(&git, &["Bracket.sc".to_string()]);
+        assert!(
+            matches!(recorded, super::super::action::RecordOutcome::Recorded { .. }),
+            "Record now did not record the saved design: {recorded:?}"
+        );
+        write_admission(&git, goal).expect("the same write is admitted after Record now");
+    }
+
+    #[test]
+    fn goal_closure_admission_does_not_offer_record_now_for_other_or_unfinished_changes() {
+        // An untracked file is not a saved design; Record now cannot resolve it.
+        let root = super::super::test_support::scratch_repo();
+        std::fs::write(root.join("Bracket.sc"), b"design bytes").unwrap();
+        let git = Git::open(&root).unwrap();
+        git.text(&["add", "Bracket.sc"]).unwrap();
+        git.text(&["commit", "-qm", "design"]).unwrap();
+        let head = git.resolve("HEAD").unwrap();
+        let goal = "refs/heads/task/goal";
+        git.text(&["update-ref", goal, &head]).unwrap();
+        std::fs::write(root.join("notes.txt"), b"not a design").unwrap();
+        let page = super::super::PageError::of_git(&write_admission(&git, goal).unwrap_err());
+        assert_eq!(page.situation().code(), "other_project_changes", "{page:?}");
+        assert_eq!(page.action(), super::super::Action::None);
+        let (summary, next) = page.localized(false);
+        assert_eq!(summary, "The project folder has changes IntCAD did not make or cannot record from here.");
+        assert_eq!(next, "Finish or put back those changes in the folder, then try again.");
+        assert!(page.details().contains("notes.txt"), "{page:?}");
+
+        // A conflicted merge is an unfinished state from outside IntCAD, not a saved change.
+        let root = super::super::test_support::scratch_repo();
+        std::fs::write(root.join("Bracket.sc"), b"design bytes").unwrap();
+        let git = Git::open(&root).unwrap();
+        git.text(&["add", "Bracket.sc"]).unwrap();
+        git.text(&["commit", "-qm", "design"]).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let main_tree = git.tree_from(Some(&base), &[("Bracket.sc".into(), Some(b"main design".to_vec()))]).unwrap();
+        let main_commit = git.commit_object(&main_tree, &[base.clone()], "main change").unwrap();
+        git.text(&["update-ref", "refs/heads/main", &main_commit]).unwrap();
+        git.text(&["reset", "--hard", "refs/heads/main"]).unwrap();
+        let side_tree = git.tree_from(Some(&base), &[("Bracket.sc".into(), Some(b"side design".to_vec()))]).unwrap();
+        let side = git.commit_object(&side_tree, &[base], "side change").unwrap();
+        git.text(&["update-ref", "refs/heads/side", &side]).unwrap();
+        let merge = git.output(&["merge", "--no-edit", "side"]).unwrap();
+        assert!(!merge.status.success(), "the sides did not conflict");
+        let page = super::super::PageError::of_git(&write_admission(&git, goal).unwrap_err());
+        assert_eq!(page.situation().code(), "unfinished_project", "{page:?}");
+        assert_eq!(page.action(), super::super::Action::None);
+        let (summary, next) = page.localized(false);
+        assert_eq!(summary, "The project folder is in an unfinished state from outside IntCAD.");
+        assert_eq!(next, "Ask whoever manages the folder to finish or undo that operation, then try again.");
+        assert!(page.details().contains("UU Bracket.sc"), "{page:?}");
     }
 
     #[test]
@@ -1659,7 +1988,6 @@ mod tests {
         let stale = verify_closure_claim_at(&git, &changed, "goal", &closure, &closure_path, decision).unwrap().1;
         assert!(matches!(stale, check::VolumeVerification::Stale { reasons }
             if reasons.iter().any(|reason| reason.contains("blobs"))));
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// The closure reader compares the recorded check with the local recomputation. Two
