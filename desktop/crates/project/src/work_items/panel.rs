@@ -2452,7 +2452,11 @@ impl Panel {
                             }
                             view.detail = Some(detail);
                         }
-                        if view.detail.as_ref().is_none_or(|detail| detail.error.is_none() && detail.probe_error.is_none()) {
+                        let definitions_read = items.iter().flat_map(|item| &item.found)
+                            .all(|found| found.error.is_none());
+                        if definitions_read
+                            && view.detail.as_ref().is_none_or(|detail| detail.error.is_none() && detail.probe_error.is_none())
+                        {
                             view.read_version = view.read_version.checked_add(1).expect("Work Items read versions exhausted");
                         }
                         // Only a discovered Work Item may claim the header, and one off-thread
