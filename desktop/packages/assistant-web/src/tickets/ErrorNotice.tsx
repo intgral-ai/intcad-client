@@ -9,22 +9,28 @@ export const AccountEntry = createContext(true);
  * the same `workItemsCanComment` gate. */
 export const WorkItemsCanWrite = createContext(true);
 
+/** Whether a recovery worker already owns the native slot; Recover must not be submitted twice. */
+export const RecoveryRunning = createContext(false);
+
 /** A view's own read retry, for a notice whose read can be repeated exactly. */
 export type ErrorRetry = { label?: string; run: () => void };
 
 /** `retry`: customize a read retry, or `null` to offer no button when the view cannot repeat
  * its read. The record Retry route is never reachable from a read-only notice. */
-const actionButton = (action: WorkItemsError['action'], words: TicketsState['strings'], context: string | undefined, retry?: ErrorRetry | null) => {
+const actionButton = (action: WorkItemsError['action'], words: TicketsState['strings'], context: string | undefined,
+  retry: ErrorRetry | null | undefined, recoveryRunning: boolean) => {
   switch (action) {
-    case 'recover': return { label: words.workItemsRecordInspect, run: () => post({ type: 'ticket_work_items_recovery_run', context }) };
-    case 'retry': return { label: words.workItemsRecordRetry, run: () => post({ type: 'ticket_work_items_record_retry', context }) };
+    case 'recover': return { label: words.workItemsRecordInspect, disabled: recoveryRunning,
+      run: () => post({ type: 'ticket_work_items_recovery_run', context }) };
+    case 'retry': return { label: words.workItemsRecordRetry, disabled: false,
+      run: () => post({ type: 'ticket_work_items_record_retry', context }) };
     case 'retry_read': return retry === null ? null
-      : retry ? { label: retry.label ?? words.workItemsRetryRead, run: retry.run }
-      : { label: words.workItemsRetryRead, run: () => post({ type: 'ticket_work_items_refresh', context }) };
-    case 'refresh': return { label: words.workItemsRefresh, run: () => post({ type: 'ticket_work_items_refresh', context }) };
-    case 'record_now': return { label: words.workItemsRecordNow, run: () => post({ type: 'ticket_work_items_record_now', context }) };
-    case 'sign_in': return { label: words.workItemsRecordSignIn, run: () => post({ type: 'ticket_work_items_sign_in' }) };
-    case 'identity': return { label: words.workItemsRecordIdentity, run: () => post({ type: 'ticket_work_items_identity', context }) };
+      : retry ? { label: retry.label ?? words.workItemsRetryRead, disabled: false, run: retry.run }
+      : { label: words.workItemsRetryRead, disabled: false, run: () => post({ type: 'ticket_work_items_refresh', context }) };
+    case 'refresh': return { label: words.workItemsRefresh, disabled: false, run: () => post({ type: 'ticket_work_items_refresh', context }) };
+    case 'record_now': return { label: words.workItemsRecordNow, disabled: false, run: () => post({ type: 'ticket_work_items_record_now', context }) };
+    case 'sign_in': return { label: words.workItemsRecordSignIn, disabled: false, run: () => post({ type: 'ticket_work_items_sign_in' }) };
+    case 'identity': return { label: words.workItemsRecordIdentity, disabled: false, run: () => post({ type: 'ticket_work_items_identity', context }) };
     case 'none': return null;
   }
 };
@@ -42,13 +48,16 @@ export function ErrorNotice({ error, words, role = 'alert', context, retry }: {
   const details = useId();
   const accountEntry = useContext(AccountEntry);
   const canWrite = useContext(WorkItemsCanWrite);
-  // Signed out, the banner already replaces Record now with the sign-in route; the notice
-  // uses the same gate and never offers a record button the host would refuse.
-  const visible = error.action === 'record_now' && !canWrite
+  const recoveryRunning = useContext(RecoveryRunning);
+  // Signed out, the banner replaces every write route with the sign-in route; the notice uses
+  // the same gate, so it never offers a write control the host would refuse.
+  const writeAction = error.action === 'record_now' || error.action === 'retry' || error.action === 'recover';
+  const visible = writeAction && !canWrite
     ? { ...error, action: 'sign_in' as const,
         summary: words.workItemsRecordSignInSummary, next: words.workItemsRecordSignInNext }
     : error;
-  const action = visible.action === 'sign_in' && !accountEntry ? null : actionButton(visible.action, words, context, retry);
+  const action = visible.action === 'sign_in' && !accountEntry
+    ? null : actionButton(visible.action, words, context, retry, recoveryRunning);
   return (
     <div className="w-full break-words text-xs">
       <div role={role}>
@@ -59,7 +68,8 @@ export function ErrorNotice({ error, words, role = 'alert', context, retry }: {
           : action && <button
             type="button"
             onClick={action.run}
-            className="mt-1 inline-flex items-center rounded border border-border px-2 py-0.5 text-start"
+            disabled={action.disabled}
+            className="mt-1 inline-flex items-center rounded border border-border px-2 py-0.5 text-start disabled:opacity-60"
           >
             {action.label}
           </button>}
