@@ -195,7 +195,20 @@ fn closure_autosave_rechecks_the_writer_after_the_worker_is_spawned() {
 
 #[test]
 fn closure_autosave_already_past_the_writer_check_finishes_only_the_design_save() {
-    let (project, mut h) = setup(true);
+    assert_closure_save_after_sign_out(true);
+}
+
+#[test]
+fn closure_autosave_past_the_writer_check_does_not_record_in_a_work_items_checkout() {
+    assert_closure_save_after_sign_out(false);
+}
+
+fn assert_closure_save_after_sign_out(legacy: bool) {
+    let (project, mut h) = setup(legacy);
+    if !legacy {
+        assert!(intcad_project::work_items::snapshot_saved(&project.design).unwrap().is_some(),
+            "the design must be eligible for the Work Items save snapshot");
+    }
     install(&mut h.app, Who::SignedIn);
     ui::tickets::tick(&mut h.app);
     h.app.run("solid.sphere", json!({"diameter": 11})).unwrap();
@@ -221,19 +234,35 @@ fn closure_autosave_already_past_the_writer_check_finishes_only_the_design_save(
         evidence
     };
     let before = unrelated_evidence();
+    let branch = git_text(&project.root, &["symbolic-ref", "HEAD"]);
+    let head_before = git_text(&project.root, &["rev-parse", "HEAD"]);
+    let tip_before = git_text(&project.root, &["rev-parse", branch.trim()]);
+    let objects = || git_text(&project.root, &["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"]);
+    let objects_before = objects();
     install(&mut h.app, Who::SignedOut);
     resume.send(()).unwrap();
     ui::save_job::tick(&mut h.app, true);
     ui::save_job::tick_record(&mut h.app, true);
 
     assert!(!h.app.session.is_dirty());
-    assert!(h.app.status.as_ref().is_some_and(|(text, _, error)| {
-        !error && text.contains(project.design.to_str().unwrap())
-    }), "{:?}", h.app.status);
     assert_ne!(std::fs::read(&project.design).unwrap(), original);
     assert_eq!(std::fs::read(project.root.join(&backup)).unwrap(), original);
+    let status = ui::save_job::record_status(&h.app);
+    assert_eq!(git_text(&project.root, &["rev-parse", "HEAD"]), head_before,
+        "the closure save committed after sign-out; record status: {status:?}");
+    assert_eq!(git_text(&project.root, &["rev-parse", branch.trim()]), tip_before);
+    assert_eq!(objects(), objects_before, "the closure save wrote Git objects after sign-out");
     assert_eq!(unrelated_evidence(), before, "the save changed more than the design and its own backup");
-    assert!(ui::save_job::record_status(&h.app).is_none());
+    if legacy || status.is_none() {
+        assert!(status.is_none(), "{status:?}");
+        assert!(h.app.status.as_ref().is_some_and(|(text, _, error)| {
+            !error && text.contains(project.design.to_str().unwrap())
+        }), "{:?}", h.app.status);
+    } else {
+        assert!(matches!(status.map(|status| &status.view),
+            Some(ui::save_job::RecordStateView::NotRecorded { reason, .. }) if reason.contains(SIGN_IN)),
+            "{status:?}");
+    }
 }
 
 #[test]
