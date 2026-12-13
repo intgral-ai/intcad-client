@@ -342,6 +342,13 @@ fn tickets_signed_in_comparison_prepares_and_publishes_the_exact_candidate() {
     assert_eq!(host.git.resolve(&task).unwrap(), host.task_tip);
     let state = host.state();
     let candidate = state["workItems"]["comparison"]["candidate"]["commit"].as_str().unwrap();
+    host.git.text(&["checkout", "-q", &format!("task/{}", host.item)]).unwrap();
+    host.send(json!({"type":"ticket_work_items_compare_publish", "context":context, "comparison":comparison, "candidate":candidate})).unwrap_err();
+    let error = host.state()["workItems"]["comparisonError"].clone();
+    assert_eq!(error["action"], "none", "{error}");
+    assert_eq!(error["summary"], "This task is open in this window. Open a different copy of the design here before publishing.");
+    assert_eq!(host.git.resolve(&task).unwrap(), host.task_tip);
+    host.git.text(&["checkout", "-q", "main"]).unwrap();
     host.send(json!({"type":"ticket_work_items_compare_publish", "context":context, "comparison":comparison, "candidate":candidate})).unwrap();
     assert_eq!(host.git.resolve(&task).unwrap(), candidate);
 }
