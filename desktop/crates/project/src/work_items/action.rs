@@ -5298,6 +5298,65 @@ pub(super) mod tests {
         assert!(Writer::begin(&git).is_ok());
     }
 
+    fn setup_after_index_failure(first_baseline: bool) {
+        use crate::work_items::WorkItems;
+        let (_parent, root, design) = scratch_project("setup-index-failure");
+        let git = Git::open(&root).unwrap();
+        if first_baseline {
+            git.text(&["update-ref", "-d", "refs/heads/main"]).unwrap();
+            git.text_without_hooks(&["read-tree", "--empty"]).unwrap();
+        } else {
+            std::fs::write(root.join(".intcad/ci.toml"), b"# include project files\n").unwrap();
+        }
+        let head = git.ref_target("refs/heads/main").unwrap();
+        let plan = WorkItems::plan_init(&root).unwrap();
+        assert!(plan.create_baseline);
+        // Existing history first reads the base into the temporary index. Fail the real
+        // index install, not that temporary read.
+        super::super::git::set_test_fail_command_after("read-tree", usize::from(!first_baseline));
+        assert!(WorkItems::apply_init(&plan).is_err());
+        let retry = WorkItems::plan_init(&root).unwrap();
+        assert!(retry.create_baseline, "setup appeared ready after the index install failed");
+        assert_eq!(git.ref_target("refs/heads/main").unwrap(), head);
+
+        // The other interruption point is after the index is installed, before advancing HEAD.
+        super::super::git::set_test_fail_command_after("update-ref", 0);
+        assert!(WorkItems::apply_init(&retry).is_err());
+        assert_eq!(git.ref_target("refs/heads/main").unwrap(), head);
+        let retry = WorkItems::plan_init(&root).unwrap();
+        assert!(retry.create_baseline);
+        WorkItems::apply_init(&retry).unwrap();
+
+        let baseline = git.resolve("HEAD").unwrap();
+        assert_eq!(git.parents(&baseline).unwrap(), head.into_iter().collect::<Vec<_>>());
+        assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&baseline).unwrap());
+        assert!(!WorkItems::plan_init(&root).unwrap().create_baseline);
+        std::fs::write(&design, b"saved after completing setup\n").unwrap();
+        let snapshot = snapshot_saved(&design).unwrap().unwrap();
+        assert!(matches!(record_saved(&git, &snapshot, "Save"), RecordOutcome::Recorded { .. }));
+    }
+
+    #[test]
+    fn setup_resumes_a_first_baseline_after_failed_index_installation() {
+        setup_after_index_failure(true);
+    }
+
+    #[test]
+    fn setup_resumes_project_files_on_existing_history_after_failed_index_installation() {
+        setup_after_index_failure(false);
+    }
+
+    #[test]
+    fn setup_does_not_report_ready_when_the_index_differs_from_history() {
+        let (_parent, root, design) = scratch_project("setup-index-not-ready");
+        let git = Git::open(&root).unwrap();
+        let bytes = std::fs::read(&design).unwrap();
+        std::fs::write(&design, b"an independently staged version").unwrap();
+        git.text(&["add", "--", "Box.sc"]).unwrap();
+        std::fs::write(design, bytes).unwrap();
+        assert!(crate::work_items::WorkItems::plan_init(&root).is_err());
+    }
+
     fn commit_project_file(git: &Git, root: &Path, path: &str, bytes: &[u8], message: &str) -> String {
         std::fs::write(root.join(path), bytes).unwrap();
         git.text(&["add", "--", path]).unwrap();
