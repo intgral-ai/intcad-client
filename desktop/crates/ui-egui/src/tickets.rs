@@ -796,12 +796,12 @@ pub(crate) fn work_items_save_blocked(app: &SolveApp, command: &str, params: &se
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn work_items_save_block_reason(app: &SolveApp, command: &str, params: &serde_json::Value) -> Option<&'static str> {
+    let explicit = params.get("path").and_then(serde_json::Value::as_str).filter(|path| !path.trim().is_empty());
     let target = if command == "file.save_as" {
-        params.get("path").and_then(serde_json::Value::as_str).map(std::path::PathBuf::from)
+        explicit
     } else {
-        app.session.path.as_deref().map(std::path::PathBuf::from)
-    };
-    let target = target.as_deref();
+        explicit.or(app.session.path.as_deref())
+    }.map(std::path::Path::new);
     let reserved = |path: &std::path::Path| {
         intcad_project::project::Project::locate(path).is_some_and(|root| {
             path.strip_prefix(root).is_ok_and(intcad_project::work_items::action::is_work_items_data_path)
