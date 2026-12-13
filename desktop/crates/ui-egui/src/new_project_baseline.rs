@@ -469,6 +469,7 @@ struct DialogStep {
     cancel: &'static str,
     read: Option<ReadAction>,
     summary: Option<(&'static str, String)>,
+    summary_warning: bool,
     next: Option<(&'static str, String)>,
     git_versions: Option<String>,
     git_website: Option<&'static str>,
@@ -488,6 +489,7 @@ fn dialog_step(baseline: &Baseline, windows: bool) -> DialogStep {
         cancel: tr("ui.close"),
         read: None,
         summary: None,
+        summary_warning: true,
         next: None,
         git_versions: None,
         git_website: None,
@@ -576,6 +578,7 @@ fn dialog_step(baseline: &Baseline, windows: bool) -> DialogStep {
             ("baseline_applied", "ui.work_items_baseline_applied")
         };
         step.summary = Some((key, tr(label).to_owned()));
+        step.summary_warning = false;
         step.next = Some(("baseline_next", localize("ui.work_items_baseline_close_next", &[("cancel", step.cancel)])));
     } else if identity_without_history {
         step.summary = Some(("identity_needs_history", tr("ui.work_items_baseline_identity_needs_history").to_owned()));
@@ -587,6 +590,7 @@ fn dialog_step(baseline: &Baseline, windows: bool) -> DialogStep {
             ("baseline_applied", "ui.work_items_baseline_applied")
         };
         step.summary = Some((key, tr(label).to_owned()));
+        step.summary_warning = false;
         step.next = Some(("baseline_next", localize("ui.work_items_baseline_close_next", &[("cancel", step.cancel)])));
     } else {
         let not_found = match baseline.check_outcome {
@@ -616,6 +620,7 @@ fn dialog_step(baseline: &Baseline, windows: bool) -> DialogStep {
             })
         {
             step.summary = Some(("baseline_started", tr("ui.work_items_baseline_started_summary").to_owned()));
+            step.summary_warning = false;
             step.next = Some(("baseline_next", localize("ui.work_items_baseline_finish_next", &[("action", step.primary)])));
         }
         if let Some((summary, _)) = not_found {
@@ -717,7 +722,7 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui, step: &DialogStep) -> Option
         ui_kit::text(ui, intro, ui_kit::Text::Note("baseline_intro"));
     }
     if let Some((key, summary)) = &step.summary {
-        let response = ui_kit::text(ui, summary, ui_kit::Text::Report(key, baseline.applied.is_none()));
+        let response = ui_kit::text(ui, summary, ui_kit::Text::Report(key, step.summary_warning));
         if baseline.scroll_to_confirm_error {
             response.scroll_to_me(Some(egui::Align::TOP));
             baseline.scroll_to_confirm_error = false;
