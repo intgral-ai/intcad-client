@@ -281,6 +281,37 @@ fn recovery_settlement_replaces_an_unverified_record_with_its_checked_result() {
 }
 
 #[test]
+fn record_recovery_checks_saved_bytes_even_after_the_journal_is_gone() {
+    for matches_history in [true, false] {
+        let mut host = Host::new("recovery-without-journal");
+        let context = host.context();
+        let path = host.relative();
+        let saved = if matches_history { std::fs::read(&host.design).unwrap() } else { design_bytes(7.0) };
+        std::fs::remove_file(&host.design).unwrap();
+        ui::save_job::test_set_record_status(&mut host.app, host.root.clone(), Some(path),
+            ui::save_job::RecordStateView::Unverified { reason: "lost record reply".into() });
+        host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+        host.wait_recovery();
+        let unavailable = host.state()["workItemsRecord"].clone();
+        assert_eq!(unavailable["status"], "unverified");
+        assert_eq!(unavailable["reason"]["action"], "recover");
+
+        std::fs::write(&host.design, saved).unwrap();
+        host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+        host.wait_recovery();
+        let checked = host.state()["workItemsRecord"].clone();
+        if matches_history {
+            assert_eq!(checked["status"], "recorded", "{checked}");
+            assert_eq!(checked["commit"], host.head());
+        } else {
+            assert_eq!(checked["status"], "notRecorded", "{checked}");
+            assert_eq!(checked["reason"]["action"], "retry");
+        }
+        assert_ne!(unavailable["reason"]["details"], "lost record reply", "read failure was silent");
+    }
+}
+
+#[test]
 fn recovery_settlement_keeps_holds_while_a_manual_archive_is_unresolved() {
     let mut host = Host::new("manual-recovery-holds");
     let context = host.context();
