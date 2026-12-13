@@ -24,17 +24,6 @@ impl Temp {
         std::fs::create_dir(&path).expect("create a fresh scratch directory");
         Self(path)
     }
-
-    /// Keep the directory for inspection and return its path.
-    ///
-    /// Temporary compatibility shim for sites the conversion commits have not reached yet;
-    /// the last conversion removes this method.
-    #[allow(dead_code)]
-    pub fn keep(mut self) -> PathBuf {
-        let path = std::mem::take(&mut self.0);
-        std::mem::forget(self);
-        path
-    }
 }
 
 impl std::ops::Deref for Temp {
