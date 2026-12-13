@@ -366,19 +366,19 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
         StoreError::Format(FormatError::UnsafeId(text.clone())), StoreError::Ambiguous { id: text.clone(), tips: vec![text.clone()] },
         StoreError::Missing(text.clone()), StoreError::Conflict { ref_name: text.clone(), expected: text.clone(), found: text.clone() },
         StoreError::Action(ActionError::Io(text.clone())), StoreError::Lock(LockError::Io { path: text.clone().into(), message: text.clone() }),
-        StoreError::Io(text.clone()), StoreError::GitMissing(text.clone()), StoreError::GitTooOld { found, required },
+        StoreError::Io(text.clone()), StoreError::GitMissing(text.clone()), StoreError::Git(GitError::TooOld { found, required }),
     ];
     for error in &store_all { assert_closed(&PageError::of_store(error), "store"); }
     fn store_exhaustive(error: &StoreError) {
         match error {
             StoreError::NotAProject(_) | StoreError::Git(_) | StoreError::Format(_) | StoreError::Ambiguous { .. }
             | StoreError::Missing(_) | StoreError::Conflict { .. } | StoreError::Action(_) | StoreError::Lock(_)
-            | StoreError::Io(_) | StoreError::GitMissing(_) | StoreError::GitTooOld { .. } => {}
+            | StoreError::Io(_) | StoreError::GitMissing(_) => {}
         }
     }
     for error in &store_all { store_exhaustive(error); }
     let git = GitError::TooOld { found, required };
-    let store = StoreError::GitTooOld { found, required };
+    let store = StoreError::Git(GitError::TooOld { found, required });
     for error in [
         PageError::of_git(&git),
         PageError::of_git_read(&git),

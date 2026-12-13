@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::CommandSpec;
 use crate::project::Project;
 use crate::project::tickets::Host;
-use crate::work_items::{self, CreateDraft, Link, StoreError, WorkItems};
+use crate::work_items::{self, CreateDraft, GitError, Link, StoreError, WorkItems};
 use solidcraft_engine::params::{bad, str_};
 use solidcraft_engine::{EngineError, Result, Session};
 
@@ -288,7 +288,7 @@ fn init(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 }
 
 fn init_error(cmd: &str, error: StoreError) -> EngineError {
-    if matches!(error, StoreError::GitTooOld { .. }) {
+    if matches!(error, StoreError::Git(GitError::TooOld { .. })) {
         return EngineError::Refused {
             cmd: cmd.into(),
             reason: format!("{error}. Install a newer version of Git, then restart IntCAD."),
