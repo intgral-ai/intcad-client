@@ -6439,8 +6439,8 @@ pub(super) mod tests {
         std::fs::write(root.join("unrelated.txt"), b"unrelated").unwrap();
         assert!(matches!(
             require_publication_base(&git, "refs/heads/main", &head),
-            Err(ActionError::Dirty(_))
-        ));
+            Err(ActionError::OtherChanges(_))
+        ), "an untracked note is not a saved change Record now can record");
         std::fs::remove_file(root.join("unrelated.txt")).unwrap();
 
         std::fs::write(root.join("Bracket.sc"), b"modified design").unwrap();
@@ -6453,7 +6453,7 @@ pub(super) mod tests {
         std::fs::write(root.join(".~other.lock"), b"no sibling design").unwrap();
         assert!(matches!(
             require_publication_base(&git, "refs/heads/main", &head),
-            Err(ActionError::Dirty(_))
+            Err(ActionError::OtherChanges(_))
         ), "a lock without a sibling design must still block");
         std::fs::remove_dir_all(root).unwrap();
     }
