@@ -317,12 +317,9 @@ fn signed_out_panel_writes_are_refused_and_the_project_is_unchanged() {
         let action = json!({"type": kind, "context": context, "root": project.root, "action": "synthetic", "confirm": false});
         let error = ui::tickets::receive(&mut h.app, &h.ctx, &action.to_string())
             .unwrap_err();
-        let expected = if kind == "ticket_work_items_lock_recover" {
-            "sign in to recover Work Items writes"
-        } else {
-            "sign in to record saved Work Items changes"
-        };
-        assert_eq!(error, expected, "{kind}");
+        assert_eq!(error, "Sign in to make changes", "{kind}");
+        let state: serde_json::Value = serde_json::from_str(&ui::tickets::page_state(&mut h.app)).unwrap();
+        assert_eq!(state["refusal"], json!({"kind":"sign_in_to_make_changes"}), "{kind}");
     }
     let retry = ui::save_job::retry_record(&mut h.app).unwrap_err();
     assert_eq!(retry.refusal(), Some(intcad_project::work_items::RefusalReason::SignIn), "retry_record is refused by the Work Items write rule");
