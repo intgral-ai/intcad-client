@@ -185,6 +185,69 @@ fn panel_accept_delivery_records_only_the_action_the_person_chose() {
     }
 }
 
+#[test]
+fn panel_accept_delivery_is_the_only_goal_publication() {
+    let mut fixture = acceptance_goal();
+    let main = fixture.git.resolve("main").unwrap();
+    let confirm = prepare_notice_comparison(&mut fixture, DELIVERY_REF);
+    let result = fixture.send(confirm);
+    assert!(result.is_err(), "panel_accept_delivery: a goal comparison may not publish");
+    assert_eq!(fixture.git.resolve("main").unwrap(), main);
+}
+
+#[test]
+fn panel_accept_delivery_review_cannot_freeze_after_account_change() {
+    let mut fixture = acceptance_goal();
+    let before = fixture.git.refs(&["refs/intcad/candidates"]).unwrap();
+    let release = ui::tickets::test_stall_next_tickets_worker(&mut fixture.app);
+    let request = fixture.request("accept_review", "parked-acceptance");
+    fixture.send(request).unwrap();
+    fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
+    release.send(()).unwrap();
+    fixture.settle();
+    assert_eq!(fixture.git.refs(&["refs/intcad/candidates"]).unwrap(), before,
+        "panel_accept_delivery: a revoked writer must not freeze a candidate");
+}
+
+#[test]
+fn panel_accept_delivery_later_refuses_dirty_destination() {
+    let mut fixture = acceptance_goal();
+    let request = fixture.request("accept_review", "acceptance");
+    fixture.send(request).unwrap();
+    fixture.settle();
+    let reply = fixture.state()["workItemsGoal"].clone();
+    assert_eq!(reply["status"], "acceptance_ready", "{reply}");
+    std::fs::write(fixture.root.join("Box.sc"), b"saved but unrecorded").unwrap();
+    let mut accept = fixture.request("accept_deliver", "accept-later-dirty");
+    accept["type"] = json!("ticket_work_items_accept_later");
+    accept["review"] = reply["review"]["id"].clone();
+    accept["checked"] = json!([]);
+    fixture.send(accept).unwrap();
+    fixture.settle_publication();
+    assert_eq!(fixture.git.resolve(GOAL_REF).unwrap(), fixture.tip,
+        "panel_accept_delivery: accepting for later must not close against unrecorded changes");
+}
+
+#[test]
+fn panel_accept_delivery_decline_projects_the_recorded_return() {
+    let mut fixture = acceptance_goal();
+    let request = fixture.request("accept_review", "acceptance");
+    fixture.send(request).unwrap();
+    fixture.settle();
+    let reply = fixture.state()["workItemsGoal"].clone();
+    let mut accept = fixture.request("accept_deliver", "return-review");
+    accept["type"] = json!("ticket_work_items_accept_decline");
+    accept["review"] = reply["review"]["id"].clone();
+    accept["reason"] = json!("The mounting edge needs another pass");
+    fixture.send(accept).unwrap();
+    fixture.settle_publication();
+    let inbox = fixture.inbox(|inbox| {
+        inbox["goals"][0]["seen"].as_str().is_some_and(|seen| Some(seen) != reply["tip"].as_str())
+    });
+    assert_eq!(inbox["goals"][0]["outcome"]["kind"], "returned",
+        "panel_accept_delivery: a recorded return must replace the review offer");
+}
+
 fn acceptance_goal() -> Goal {
     let mut fixture = Goal::bare();
     let mut goal = Item::new("goal".into(), "goal", "Finish the box".into());
