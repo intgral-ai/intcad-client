@@ -1042,6 +1042,7 @@ fn record_save_as_into_the_project_records_and_outside_records_nothing() {
     let mut outside_host = Host::new("outside");
     let outside_owner = Temp::new("record-outside");
     let outside_root = outside_owner.join("outside");
+    std::fs::create_dir(&outside_root).unwrap();
     let outside = outside_root.join("Free.sc");
     let before = outside_host.count();
     outside_host.save("file.save_as", json!({"path": outside.to_string_lossy(), "overwrite": true}));
