@@ -396,6 +396,41 @@ mod tests {
     use std::cell::Cell;
 
     #[test]
+    fn bounded_history_drains_output_while_writing_git_stdin() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut command = Command::new("git");
+        command.current_dir(dir.path()).args(["init", "--quiet"]);
+        assert!(command.status().unwrap().success());
+
+        let mut input = String::new();
+        let mut expected = String::new();
+        for index in 0..4096 {
+            let path = format!("models/assembly-{index:04}.sc");
+            input.push_str(&format!("{path}\0"));
+            expected.push_str(&format!("{path}\0work-items-test\0unspecified\0"));
+        }
+        assert!(input.len() > 64 * 1024);
+        let mut command = Command::new("git");
+        command.current_dir(dir.path()).args(["check-attr", "-z", "--stdin", "work-items-test"]);
+        let output = capture_history_output_stdin(
+            &mut command, input.as_bytes(), 512 * 1024, Instant::now() + Duration::from_secs(2),
+        ).unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stdout == expected.as_bytes(), "incomplete or unexpected attribute output");
+    }
+
+    #[test]
+    fn bounded_history_keeps_failed_status_when_git_closes_stdin_early() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "printf 'invalid Git input' >&2; exit 7"]);
+        let output = capture_history_output_stdin(
+            &mut command, &vec![b'x'; 128 * 1024], 1024, Instant::now() + Duration::from_secs(2),
+        ).unwrap();
+        assert_eq!(output.status.code(), Some(7));
+        assert_eq!(output.stderr, b"invalid Git input");
+    }
+
+    #[test]
     fn bounded_git_publication_hangs_before_prepare_without_commit_authority() {
         let mut fixture = Command::new("sh");
         fixture.args(["-c", "IFS= read -r _; printf 'start: ok\\n'; printf 'waiting for prepare' >&2; exec sleep 60"]);
