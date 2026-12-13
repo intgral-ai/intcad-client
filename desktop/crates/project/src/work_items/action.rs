@@ -6392,7 +6392,7 @@ pub(super) mod tests {
             assert!(git.text(&["for-each-ref", "refs/heads/task"]).unwrap().is_empty());
             if case == "merge" {
                 git.text(&["merge", "--abort"]).unwrap();
-                assert!(!migrate::import(&root).unwrap().rerun);
+                assert!(!migrate::import(&root, &test_actor()).unwrap().rerun);
             } else {
                 assert!(recover(&git).unwrap().is_empty());
             }
@@ -7513,10 +7513,10 @@ pub(super) mod tests {
     fn record_item_checkout(label: &str) -> (crate::work_items::test_support::Temp, PathBuf, super::super::WorkItems, super::super::Created) {
         let (parent, root, design) = scratch_project(label);
         let store = super::super::WorkItems::open(&root).unwrap();
-        let item = store.create(super::super::CreateDraft {
+        let item = store.create_as(&test_actor(), super::super::CreateDraft {
             kind: "goal".into(), title: "Keep the item readable".into(), ..Default::default()
         }).unwrap();
-        store.comment(&item.item.id, "Fixture", "Keep this event", None).unwrap();
+        store.comment(&item.item.id, &test_actor(), "Keep this event", None).unwrap();
         store.git().text(&["switch", item.branch.strip_prefix("refs/heads/").unwrap()]).unwrap();
         (parent, design, store, item)
     }

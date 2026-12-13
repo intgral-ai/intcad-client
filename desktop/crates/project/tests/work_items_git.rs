@@ -3639,7 +3639,7 @@ fn an_edit_rechecks_the_seen_tip_under_the_writer_lock() {
 
     let (_repo, git) = project("edit-seen-race");
     let store = open_store(&git);
-    let created = store.create(item_draft("ticket", "Race")).unwrap();
+    let created = store.create_as(&human(), item_draft("ticket", "Race")).unwrap();
     let id = created.item.id.clone();
     let reference = format!("refs/heads/task/{id}");
     let seen = git.resolve(&reference).unwrap();
@@ -3652,12 +3652,12 @@ fn an_edit_rechecks_the_seen_tip_under_the_writer_lock() {
     let recorded = Rc::clone(&competing_tip);
     let base = seen.clone();
     store::set_test_before_edit_commit(Box::new(move || {
-        let commit = competing_store.edit(&competing, Some(&base), None).unwrap();
+        let commit = competing_store.edit_as(&human(), &competing, Some(&base), None).unwrap().commit;
         assert!(commit.recorded);
         *recorded.borrow_mut() = Some(commit.commit);
     }));
 
-    let error = store.edit(&stale, Some(&seen), None).unwrap_err();
+    let error = store.edit_as(&human(), &stale, Some(&seen), None).unwrap_err();
     assert!(matches!(error, store::StoreError::Conflict { .. }), "{error}");
     let tip = competing_tip.borrow().clone().expect("the competing writer committed");
     assert_eq!(git.ref_target(&reference).unwrap(), Some(tip));

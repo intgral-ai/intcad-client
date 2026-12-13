@@ -1066,7 +1066,7 @@ mod tests {
         let fixture = Fixture::new();
         let mut plan = fixture.plan("Alice", None);
         plan.reference.push_str("/nested");
-        let error = start_contribution(&fixture.git, &plan).unwrap_err();
+        let error = start_contribution(&fixture.git, &human(), &plan).unwrap_err();
         assert!(matches!(&error, ContributionError::Refused { reason: crate::work_items::RefusalReason::InvalidInput, .. }), "{error}");
         assert!(fixture.git.ref_target(&plan.reference).unwrap().is_none());
         assert!(!plan.directory.exists());
@@ -1097,12 +1097,12 @@ mod tests {
         std::fs::write(&merge, format!("{}\n", git.resolve("HEAD").unwrap())).unwrap();
         assert!(git.blocking_status().unwrap().is_empty());
         action::tests::without_checkout_writes(git, || {
-            let error = start_contribution(git, &plan).unwrap_err();
+            let error = start_contribution(git, &human(), &plan).unwrap_err();
             assert!(matches!(error, ContributionError::Action(ActionError::Git(GitError::UnfinishedChanges(_)))), "{error:?}");
         });
         assert!(!plan.directory.exists());
         std::fs::remove_file(merge).unwrap();
-        assert!(start_contribution(git, &plan).is_ok());
+        assert!(start_contribution(git, &human(), &plan).is_ok());
         fixture.cleanup(&plan);
     }
 

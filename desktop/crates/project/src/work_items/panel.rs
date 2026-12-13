@@ -3927,6 +3927,7 @@ mod tests {
         let request = super::panel_goal::Request {
             id: "id".into(), context: "context".into(), item: "goal".into(),
             tip: "tip".into(), actor: "actor".into(),
+            trailers: super::super::Actor::human("actor").unwrap().trailers(),
         };
         let receipt = GoalReceipt {
             commit: "commit".into(), reference: "refs/heads/task/goal".into(),

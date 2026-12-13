@@ -1,7 +1,9 @@
 //! Real-Git fixtures for gated goal closure and delivery: the gate's verdict, the actor a
 //! record names, and the delivery target a person chooses.
 
-use std::path::PathBuf;
+mod common;
+
+use common::Temp;
 use std::process::Command;
 
 use intcad_project::command;
@@ -19,26 +21,16 @@ const ENVELOPE: &str = "requirement-2";
 const TICKET: &str = "ticket-1";
 
 struct Project {
-    root: PathBuf,
     git: Git,
     base: String,
     store: WorkItems,
-}
-
-impl Drop for Project {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
+    // Fields drop in declaration order; the folder outlives the Git handle and store.
+    root: Temp,
 }
 
 impl Project {
     fn new(label: &str) -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "intcad-wi-closure-{label}-{}-{}",
-            std::process::id(),
-            format::new_id()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = Temp::new(&format!("closure-{label}"));
         let run = |args: &[&str]| {
             let output = Command::new("git")
                 .current_dir(&root)
@@ -1363,6 +1355,7 @@ fn an_agent_goal_delivery_review_flows_through_the_integrate_command() {
 
 #[cfg(feature = "test-support")]
 #[test]
+#[cfg(feature = "test-support")]
 fn window_contract_provenance_refuses_a_task_moved_during_delivery() {
     let project = Project::new("moved-task-delivery");
     let (_goal_tip, candidate) = build_passing(&project, "refs/heads/main", false);
@@ -1384,7 +1377,7 @@ fn window_contract_provenance_refuses_a_task_moved_during_delivery() {
     .unwrap()
     .unwrap();
 
-    let root = project.root.clone();
+    let root = project.root.to_path_buf();
     let requirement_ref = WorkItems::task_ref_for(ENVELOPE);
     let moved_to = candidate.commit.clone();
     intcad_project::work_items::set_test_before_delivery_publication(Box::new(move || {
@@ -1471,7 +1464,7 @@ fn closure_revalidates_its_inputs_under_the_writer_lock() {
     let requirement_reference = WorkItems::task_ref_for(VOLUME);
     let requirement_tip = project.git.resolve(&requirement_reference).unwrap();
     let requirement_path = Item::path(VOLUME);
-    let root = project.root.clone();
+    let root = project.root.to_path_buf();
     intcad_project::work_items::set_test_before_closure_commit(Box::new(move || {
         let git = Git::open(&root).unwrap();
         let bytes = git

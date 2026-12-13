@@ -1079,7 +1079,7 @@ mod tests {
         design: &[u8],
         requirement: crate::work_items::Item,
         linked: bool,
-    ) -> (std::path::PathBuf, Git, String) {
+    ) -> (crate::work_items::test_support::Temp, Git, String) {
         use crate::work_items::{Item, Link};
         let root = crate::work_items::test_support::scratch_repo();
         std::fs::write(root.join("Bracket.sc"), design).unwrap();

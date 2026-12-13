@@ -122,7 +122,7 @@ fn signed_out() -> Host {
 
 /// A human requirement and a human ticket candidate, plus an empty session rooted in the
 /// project. Used by the command-level provenance tests.
-fn window_contract_fixture() -> (PathBuf, Session, Host, Host, String, String, String, String) {
+fn window_contract_fixture() -> (Temp, Session, Host, Host, String, String, String, String) {
     let (path, mut session) = project();
     let human = signed_in("alice");
     let agent = agent_host("alice", "claude");
@@ -1010,7 +1010,7 @@ mod panel_definitions {
         let receipt = view(&panel)["requirementReceipt"].clone();
         assert_eq!(receipt["status"], "refused", "{receipt}");
         assert!(
-            receipt["error"]
+            receipt["error"]["details"]
                 .as_str()
                 .unwrap()
                 .contains("an agent can only propose a requirement"),
@@ -6336,6 +6336,7 @@ fn window_contract_provenance_requires_candidate_authorship_not_cosmetic_edits()
 
 #[cfg(feature = "test-support")]
 #[test]
+#[cfg(feature = "test-support")]
 fn window_contract_provenance_bounds_history_and_spawns() {
     use intcad_project::work_items::{Actor, Git, Item, attributed_message, format as item_format, kinds};
     use intcad_project::work_items::git::{git_spawn_count, reset_git_spawn_count};
@@ -7189,7 +7190,7 @@ fn a_human_edit_without_seen_keeps_a_concurrent_person_s_edits() {
     let seen = git.resolve(&reference).unwrap();
     let concurrent = id.clone();
     let concurrent_reference = reference.clone();
-    let concurrent_root = path.clone();
+    let concurrent_root = path.to_path_buf();
     intcad_project::work_items::set_test_before_edit_load(Box::new(move || {
         let store = intcad_project::work_items::WorkItems::open(&concurrent_root).unwrap();
         let mut item = store.load(&concurrent).unwrap().item.unwrap();
@@ -7630,7 +7631,7 @@ fn an_agent_starts_a_contribution_only_under_its_own_name() {
 #[test]
 fn remote_only_item_inspect_reads_events_from_the_fetched_tip() {
     let (path, mut session) = project();
-    let host = Host { enabled: true, ..Default::default() };
+    let host = signed_in("fixture");
     let created = command::execute(
         &mut session, &host, "work_item.create",
         &json!({"kind":"ticket","title":"Recorded elsewhere"}),
@@ -7665,7 +7666,7 @@ fn task_mutations_refuse_a_checked_out_task_branch() {
     use intcad_project::work_items::{Git, WorkItems, action};
 
     let (path, mut session) = project();
-    let host = Host { enabled: true, ..Default::default() };
+    let host = signed_in("fixture");
     let created = command::execute(
         &mut session, &host, "work_item.create",
         &json!({"kind":"ticket","title":"Open elsewhere"}),

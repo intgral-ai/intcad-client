@@ -1300,13 +1300,13 @@ mod delivery_tests {
     #[test]
     fn an_undone_delivery_refuses_a_new_review_without_a_candidate() {
         let (_parent, root, git, confirm) = fixture();
-        let delivery = deliver(&root, &confirm, "reported-actor", "approved").unwrap();
-        let undo = revert(&root, "refs/heads/main", &delivery.commit, Some(1)).unwrap();
+        let delivery = deliver(&root, &confirm, &Actor::human("reported-actor").unwrap(), "approved").unwrap();
+        let undo = revert(&root, &actor(), "refs/heads/main", &delivery.commit, Some(1)).unwrap();
         let candidates = git.refs(&["refs/intcad/candidates"]).unwrap();
         let task = WorkItems::task_ref_for(&confirm.item);
 
         let mut integration = integrate::Integration::start(&root, &task, "main").unwrap();
-        let error = integration.finish_review(Some(&confirm.item), "review\n").unwrap_err();
+        let error = integration.finish_review(Some(&confirm.item), &actor(), "review\n").unwrap_err();
         assert_eq!(
             crate::work_items::Situation::from(&error).code(),
             "delivery_undone",
@@ -1342,7 +1342,7 @@ mod delivery_tests {
         );
         integration.resolve(&definition_path, integrate::Choice::Incoming).unwrap();
         integration.resolve("Box.sc", integrate::Choice::Incoming).unwrap();
-        let candidate = integration.finish_review(Some(&confirm.item), "review\n").unwrap();
+        let candidate = integration.finish_review(Some(&confirm.item), &actor(), "review\n").unwrap();
         assert!(
             git.tree_entry(&candidate.commit, &definition_path).unwrap().is_some(),
             "the changed task carries its definition into the new candidate"
@@ -1355,15 +1355,15 @@ mod delivery_tests {
             target: undo,
             candidate: candidate.tree,
             review: candidate.review,
-        }, "reported-actor", "approved").unwrap();
+        }, &Actor::human("reported-actor").unwrap(), "approved").unwrap();
         assert_ne!(again.commit, delivery.commit, "the changed task delivered again");
     }
 
     #[test]
     fn a_frozen_review_confirmed_after_an_undo_takes_the_direct_refusal() {
         let (_parent, root, git, confirm) = fixture();
-        let delivery = deliver(&root, &confirm, "reported-actor", "approved").unwrap();
-        let undo = revert(&root, "refs/heads/main", &delivery.commit, Some(1)).unwrap();
+        let delivery = deliver(&root, &confirm, &Actor::human("reported-actor").unwrap(), "approved").unwrap();
+        let undo = revert(&root, &actor(), "refs/heads/main", &delivery.commit, Some(1)).unwrap();
         let review = format::new_id();
         let candidate = confirm.candidate.clone();
         let redo = git.commit_object(&candidate, &[undo.clone()], "re-delivery candidate\n").unwrap();
@@ -1387,7 +1387,7 @@ mod delivery_tests {
             target_ref: "refs/heads/main".into(),
             target: undo.clone(),
             candidate,
-        }, "reported-actor", "approved").unwrap_err();
+        }, &Actor::human("reported-actor").unwrap(), "approved").unwrap_err();
         assert!(matches!(error, DeliveryError::Undone { .. }), "the direct path lost its typed refusal: {error:?}");
         assert_eq!(git.resolve("refs/heads/main").unwrap(), undo, "the refused confirmation moved the target");
     }
@@ -1403,14 +1403,14 @@ mod delivery_tests {
             without_checkout_writes(&git, || assert!(matches!(write(), DeliveryError::Git(GitError::UnfinishedChanges(_)))));
             std::fs::remove_file(&merge).unwrap();
         };
-        refuse_during_merge(&|| deliver(&root, &confirm, "reported-actor", "approved").unwrap_err());
-        let delivered = deliver(&root, &confirm, "reported-actor", "approved").unwrap();
-        refuse_during_merge(&|| revert(&root, &confirm.target_ref, &delivered.commit, Some(1)).unwrap_err());
-        let undone = revert(&root, &confirm.target_ref, &delivered.commit, Some(1)).unwrap();
+        refuse_during_merge(&|| deliver(&root, &confirm, &Actor::human("reported-actor").unwrap(), "approved").unwrap_err());
+        let delivered = deliver(&root, &confirm, &Actor::human("reported-actor").unwrap(), "approved").unwrap();
+        refuse_during_merge(&|| revert(&root, &actor(), &confirm.target_ref, &delivered.commit, Some(1)).unwrap_err());
+        let undone = revert(&root, &actor(), &confirm.target_ref, &delivered.commit, Some(1)).unwrap();
         assert_ne!(undone, delivered.commit);
         let paths = ["Box.sc".into()];
-        refuse_during_merge(&|| restore(&root, &confirm.target_ref, &delivered.commit, &paths, "Restore Box").unwrap_err());
-        assert!(restore(&root, &confirm.target_ref, &delivered.commit, &paths, "Restore Box").unwrap().recorded);
+        refuse_during_merge(&|| restore(&root, &actor(), &confirm.target_ref, &delivered.commit, &paths, "Restore Box").unwrap_err());
+        assert!(restore(&root, &actor(), &confirm.target_ref, &delivered.commit, &paths, "Restore Box").unwrap().recorded);
     }
 
     #[test]
@@ -1425,11 +1425,11 @@ mod delivery_tests {
         confirm.target_ref = "refs/heads/release".into();
         git.text(&["update-ref", &confirm.target_ref, &confirm.target]).unwrap();
         let candidate = integrate::Integration::start(&root, &task, "release").unwrap()
-            .finish_review(Some(&confirm.item), "legacy path review").unwrap();
+            .finish_review(Some(&confirm.item), &actor(), "legacy path review").unwrap();
         confirm.candidate = candidate.tree;
         confirm.review = candidate.review;
         super::super::action::tests::without_checkout_writes(&git, || {
-            let result = deliver(&root, &confirm, "owner", "approved");
+            let result = deliver(&root, &confirm, &Actor::human("owner").unwrap(), "approved");
             assert!(matches!(&result, Err(DeliveryError::Invalid(message)) if message.contains(path)), "{result:?}");
         });
     }
@@ -1442,7 +1442,7 @@ mod delivery_tests {
         changed.execute("solid.box", &serde_json::json!({"length": 9, "width": 4, "height": 3})).unwrap();
         std::fs::write(root.join("Box.sc"), solidcraft_engine::io::write_design(&changed.doc)).unwrap();
 
-        let error = deliver(&root, &confirm, "reported-actor", "approved").unwrap_err();
+        let error = deliver(&root, &confirm, &Actor::human("reported-actor").unwrap(), "approved").unwrap_err();
         let situation = crate::work_items::Situation::from(&error);
         assert_eq!(situation.code(), "unrecorded_changes", "{error:?}");
         assert_eq!(situation.summary().0, "The project has saved changes that are not recorded yet.");
@@ -1542,7 +1542,6 @@ mod delivery_tests {
         );
         let delivery = deliver(&root, &confirm, &actor(), "approved").unwrap();
         assert!(!delivery.commit.is_empty());
-        let _ = std::fs::remove_dir_all(parent);
     }
 
     #[test]
@@ -1550,7 +1549,7 @@ mod delivery_tests {
     fn archived_undo_child() {
         let root = PathBuf::from(std::env::var_os("INTCAD_TEST_ACTION_ROOT").unwrap());
         let commit = std::env::var("INTCAD_TEST_DELIVERY_TARGET").unwrap();
-        revert(&root, "main", &commit, Some(1)).unwrap();
+        revert(&root, &actor(), "main", &commit, Some(1)).unwrap();
     }
 
     #[test]
@@ -1559,13 +1558,13 @@ mod delivery_tests {
         use crate::work_items::{Situation, action, panel::Panel};
 
         let (_parent, root, git, mut confirm) = fixture();
-        let delivered = deliver(&root, &confirm, "owner", "approved").unwrap();
+        let delivered = deliver(&root, &confirm, &Actor::human("owner").unwrap(), "approved").unwrap();
         let task = WorkItems::task_ref_for(&confirm.item);
         let tree = git.tree_from(Some(&confirm.source), &[("new.txt".into(), Some(b"new task change\n".to_vec()))]).unwrap();
         let source = git.commit_object(&tree, std::slice::from_ref(&confirm.source), "new task change").unwrap();
         git.text(&["update-ref", &task, &source]).unwrap();
         let candidate = integrate::Integration::start(&root, &task, "main").unwrap()
-            .finish_review(Some(&confirm.item), "a separate review").unwrap();
+            .finish_review(Some(&confirm.item), &actor(), "a separate review").unwrap();
         confirm.source = source;
         confirm.target = delivered.commit.clone();
         confirm.candidate = candidate.tree;
@@ -1594,7 +1593,7 @@ mod delivery_tests {
         let context = panel.context();
         assert!(panel.open(&context, &confirm.item));
         let open = panel.start_delivery(&host, &context, &confirm.target_ref, &confirm.target);
-        let publish = deliver_panel(&root, &confirm, &frozen, "owner");
+        let publish = deliver_panel(&root, &confirm, &frozen, &Actor::human("owner").unwrap());
         assert!(
             matches!(&open, Err(error) if error.situation() == Situation::Interrupted)
                 && matches!(&publish, Err(failure) if failure.proposal.is_none()
@@ -1607,7 +1606,7 @@ mod delivery_tests {
             action::DiscardOutcome::Discarded { .. }));
         assert!(action::recovery_archives(&git).unwrap().is_empty());
         panel.start_delivery(&host, &context, &confirm.target_ref, &confirm.target).unwrap();
-        assert!(deliver_panel(&root, &confirm, &frozen, "owner").is_ok());
+        assert!(deliver_panel(&root, &confirm, &frozen, &Actor::human("owner").unwrap()).is_ok());
     }
 
     fn created_design(root: &Path) -> Vec<u8> {
