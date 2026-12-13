@@ -1424,6 +1424,7 @@ fn a_publication_completes_on_the_always_run_path_on_the_assistant_page() {
     }
     let state = fixture.state();
     assert_eq!(state["workItemsOwned"], true);
+    assert_eq!(state["workItemsOwnerReason"], "Wait for the delivery recording to finish.");
     for route in ["ticket_work_items_recovery_run", "ticket_work_items_record_retry", "ticket_work_items_record_now"] {
         let result = ui::tickets::receive(&mut fixture.app, &fixture.ctx,
             &json!({"type": route, "context": state["workItemsContext"]}).to_string());

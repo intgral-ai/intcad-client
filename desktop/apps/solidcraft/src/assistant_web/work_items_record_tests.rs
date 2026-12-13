@@ -811,11 +811,11 @@ fn all_write_messages_wait_for_recovery_in_another_open_project() {
         json!({"type":"ticket_work_items_record_now","context":context}),
         json!({"type":"ticket_work_items_identity","context":context}),
         json!({"type":"ticket_work_items_setup","ask":1}),
-        json!({"type":"ticket_work_items_create","context":context,"request":"1","draft":{"base":{"reference":"refs/heads/main","tip":"tip"},"kind":"task","title":"new","body":""}}),
-        json!({"type":"ticket_work_items_edit","context":context,"request":"1","draft":{"item":"item","target":{"reference":"refs/heads/main","tip":"tip"},"title":"edit","body":""}}),
+        json!({"type":"ticket_work_items_create","context":context,"request":"1","draft":{"base":{"reference":"refs/heads/main","tip":"tip"},"kind":"ticket","title":"new","description":""}}),
+        json!({"type":"ticket_work_items_edit","context":context,"request":"1","draft":{"item":"item","target":{"reference":"refs/heads/main","tip":"tip"},"title":"edit","description":""}}),
         json!({"type":"ticket_work_items_comment","context":context,"id":"item","tip":"tip","request":"1","text":"comment"}),
-        json!({"type":"ticket_work_items_requirement_add","context":context,"request":"1","item":"item","target":{"reference":"refs/heads/main","tip":"tip"},"path":"Box.sc","title":"limit","maximum":"5"}),
-        json!({"type":"ticket_work_items_contribution_start","context":context,"item":"item","label":"person","folder":"/another","tip":"tip","request":"1","page":"1","plan":"1"}),
+        json!({"type":"ticket_work_items_requirement_add","context":context,"request":"1","draft":{"item":"item","target":{"reference":"refs/heads/main","tip":"tip"},"path":"Box.sc","title":"limit","max_mm3":5}}),
+        json!({"type":"ticket_work_items_contribution_start","context":context,"item":"item","label":"person","directory":"/another","tip":"tip","request":"1","page":"1"}),
         json!({"type":"ticket_work_items_delivery_confirm","context":context,"comparison":"1","targetTip":"tip","tree":"tree"}),
         json!({"type":"ticket_work_items_compare_publish","context":context,"comparison":"1","candidate":"candidate"}),
         json!({"type":"ticket_work_items_compare_prepare","context":context,"comparison":"1"}),
@@ -823,7 +823,7 @@ fn all_write_messages_wait_for_recovery_in_another_open_project() {
         json!({"type":"ticket_work_items_third_open","context":context,"comparison":"1","path":"Box.sc","stage":2}),
         json!({"type":"ticket_work_items_third_import","context":context,"comparison":"1"}),
         json!({"type":"ticket_work_items_goal_confirm","context":context,"page":page,"item":"item","request":"1","tip":"tip","tree":"tree","review":"1"}),
-        json!({"type":"ticket_work_items_delivery_change_confirm","context":context,"page":page,"item":"item","request":"1","tip":"tip","review":"1","generation":"1","target":"refs/heads/main","exclusive":true}),
+        json!({"type":"ticket_work_items_delivery_change_confirm","context":context,"page":page,"item":"item","request":"1","tip":"tip","review":"1","mainline":1,"exclusive":true}),
     ] {
         assert_eq!(host.send(message.clone()).unwrap_err(), reason, "{message}");
     }
@@ -844,6 +844,7 @@ fn record_controls_share_the_project_ownership_gate() {
     host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
     let page = host.state();
     assert_eq!(page["workItemsOwned"], true);
+    assert_eq!(page["workItemsOwnerReason"], "Wait for recovery to finish.");
     assert!(ui::tickets::test_save_blocked(&host.app, "file.save", &json!({})));
     for route in ["ticket_work_items_recovery_run", "ticket_work_items_record_retry", "ticket_work_items_record_now"] {
         assert!(host.send(json!({"type":route,"context":context})).unwrap_err().contains("Wait"));
@@ -859,7 +860,9 @@ fn record_controls_share_the_project_ownership_gate() {
     let gate = ui::tickets::test_stall_next_inspect_worker();
     let context = host.context();
     host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap();
-    assert_eq!(host.state()["workItemsOwned"], true);
+    let page = host.state();
+    assert_eq!(page["workItemsOwned"], true);
+    assert_eq!(page["workItemsOwnerReason"], "Wait for the saved-change check to finish.");
     for route in ["ticket_work_items_recovery_run", "ticket_work_items_record_retry", "ticket_work_items_record_now"] {
         assert!(host.send(json!({"type":route,"context":context})).unwrap_err().contains("Wait"));
     }
@@ -875,7 +878,9 @@ fn record_controls_share_the_project_ownership_gate() {
     let mut host = Host::new("record-worker-owned");
     let context = host.context();
     host.send(json!({"type":"ticket_work_items_record_now","context":context})).unwrap();
-    assert_eq!(host.state()["workItemsOwned"], true);
+    let page = host.state();
+    assert_eq!(page["workItemsOwned"], true);
+    assert_eq!(page["workItemsOwnerReason"], "Wait for the recording to finish.");
     for route in ["ticket_work_items_recovery_run", "ticket_work_items_record_retry", "ticket_work_items_record_now"] {
         assert!(host.send(json!({"type":route,"context":context})).unwrap_err().contains("Wait"));
     }
