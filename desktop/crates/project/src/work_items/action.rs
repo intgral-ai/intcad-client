@@ -751,13 +751,20 @@ pub(super) fn publish_target(git: &Git, update: RefUpdate, expected: &[(&str, &s
 pub(super) fn publish_target_outcome(
     git: &Git, update: RefUpdate, expected: &[(&str, &str)],
 ) -> Result<TargetPublication, ActionError> {
+    publish_target_tracked(git, update, expected, || {})
+}
+
+pub(super) fn publish_target_tracked(
+    git: &Git, update: RefUpdate, expected: &[(&str, &str)], begin: impl FnOnce(),
+) -> Result<TargetPublication, ActionError> {
     require_no_unfinished_action(git)?;
     require_no_publication_hooks(git)?;
     ensure_target_checkout(git, &update.name)?;
     if current_ref(git, &update.name) {
-        let paths = publish_checked_out(git, &update, expected)?;
+        let paths = publish_checkout_tracked(git, &update, expected, None, || Ok(()), begin)?;
         Ok(TargetPublication { checked_out: true, paths })
     } else {
+        begin();
         if expected.is_empty() {
             git.update_ref(&update)?;
         } else {
@@ -783,6 +790,7 @@ pub(super) fn publish_unchecked_out_target(git: &Git, update: RefUpdate, expecte
 }
 
 /// Publish an existing commit to this checked-out branch. The caller holds the writer lock.
+#[cfg(test)]
 pub(super) fn publish_checked_out(git: &Git, update: &RefUpdate, expected: &[(&str, &str)]) -> Result<Vec<String>, ActionError> {
     publish_checkout(git, update, expected, None, || Ok(()))
 }
@@ -834,6 +842,17 @@ fn publish_checkout(
     expected: &[(&str, &str)],
     import: Option<&[RefUpdate]>,
     after_checkout: impl FnOnce() -> Result<(), ActionError>,
+) -> Result<Vec<String>, ActionError> {
+    publish_checkout_tracked(git, update, expected, import, after_checkout, || {})
+}
+
+fn publish_checkout_tracked(
+    git: &Git,
+    update: &RefUpdate,
+    expected: &[(&str, &str)],
+    import: Option<&[RefUpdate]>,
+    after_checkout: impl FnOnce() -> Result<(), ActionError>,
+    begin: impl FnOnce(),
 ) -> Result<Vec<String>, ActionError> {
     require_no_unfinished_action(git)?;
     let branch = update.name.strip_prefix("refs/heads/").ok_or_else(|| ActionError::Verification("expected a local target branch".into()))?;
@@ -905,6 +924,7 @@ fn publish_checkout(
         started_unix_nanos: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH).map(|duration| duration.as_nanos()).unwrap_or(0),
     };
+    begin();
     write_publication_journal(git, &journal_path, &journal)?;
     #[cfg(feature = "test-support")]
     if TEST_FAIL_PUBLICATION.with(|value| value.get()) {
@@ -2805,7 +2825,13 @@ pub enum Recovery {
 
 /// Finish or archive every unfinished journal. An intact unpublished import can safely roll back.
 pub fn recover(git: &Git) -> Result<Vec<Recovery>, ActionError> {
+    recover_tracked(git, || {})
+}
+
+/// Identifies the write-capable portion of recovery, after the writer lock is acquired.
+pub fn recover_tracked(git: &Git, begin: impl FnOnce()) -> Result<Vec<Recovery>, ActionError> {
     let mut lock = Lock::acquire_for_recovery(git)?;
+    begin();
     let outcomes = recover_journals(git)?;
     lock.finish_recovery();
     Ok(outcomes)
@@ -3241,6 +3267,17 @@ pub fn restore_recovery_archive(
     expected_current: Option<&std::collections::BTreeMap<String, Option<String>>>,
     guard: impl FnOnce() -> Result<(), (super::RefusalReason, String)>,
 ) -> Result<RestoreOutcome, ActionError> {
+    restore_recovery_archive_tracked(git, action, confirm, expected_current, guard, || {})
+}
+
+pub fn restore_recovery_archive_tracked(
+    git: &Git,
+    action: &str,
+    confirm: bool,
+    expected_current: Option<&std::collections::BTreeMap<String, Option<String>>>,
+    guard: impl FnOnce() -> Result<(), (super::RefusalReason, String)>,
+    begin: impl FnOnce(),
+) -> Result<RestoreOutcome, ActionError> {
     format::safe_id(action)?;
     let _lock = Lock::acquire(git)?;
     guard().map_err(|(reason, message)| ActionError::refused(reason, message))?;
@@ -3300,6 +3337,7 @@ pub fn restore_recovery_archive(
             return Err(ActionError::refused(super::RefusalReason::FileChanged, "the file changed since you looked; review it again"));
         }
     }
+    begin();
     if plans.is_empty() {
         resolve_recovery_archive(git, action)?;
         return Ok(RestoreOutcome::Restored { paths: Vec::new() });
@@ -3311,12 +3349,17 @@ pub fn restore_recovery_archive(
 
 /// Keep the work-tree bytes and retire an adoption archive.
 pub fn keep_recovery_archive(git: &Git, action: &str) -> Result<(), ActionError> {
+    keep_recovery_archive_tracked(git, action, || {})
+}
+
+pub fn keep_recovery_archive_tracked(git: &Git, action: &str, begin: impl FnOnce()) -> Result<(), ActionError> {
     format::safe_id(action)?;
     let _lock = Lock::acquire(git)?;
     load_recovery_archive(git, action)?;
     if recovery_archives(git)?.iter().any(|archive| archive.action == action && archive.manual_only) {
         return Err(ActionError::refused(super::RefusalReason::RecoveryManual, "this recovery archive is manual only"));
     }
+    begin();
     resolve_recovery_archive(git, action)
 }
 
@@ -3331,6 +3374,16 @@ pub fn discard_publication_archive(
     action: &str,
     confirm: bool,
     guard: impl FnOnce() -> Result<(), (super::RefusalReason, String)>,
+) -> Result<DiscardOutcome, ActionError> {
+    discard_publication_archive_tracked(git, action, confirm, guard, || {})
+}
+
+pub fn discard_publication_archive_tracked(
+    git: &Git,
+    action: &str,
+    confirm: bool,
+    guard: impl FnOnce() -> Result<(), (super::RefusalReason, String)>,
+    begin: impl FnOnce(),
 ) -> Result<DiscardOutcome, ActionError> {
     format::safe_id(action)?;
     let _lock = Lock::acquire(git)?;
@@ -3428,6 +3481,7 @@ pub fn discard_publication_archive(
             None => remove.push((entry.path.clone(), None)),
         }
     }
+    begin();
     if !restore.is_empty() {
         write_restored_files(git, &restore)?;
     }

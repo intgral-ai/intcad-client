@@ -295,6 +295,9 @@ impl Baseline {
         } else {
             None
         };
+        // This inline setup writes Git configuration and/or the baseline without creating
+        // a Work Items journal. Its page hand-off re-reads setup; it cannot admit recovery
+        // of a different operation's journal.
         let store = WorkItems::apply_init_with_identity(
             &plan,
             identity.as_ref().map(|(name, email)| (name.as_str(), email.as_str())),

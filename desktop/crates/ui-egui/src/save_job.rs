@@ -91,7 +91,7 @@ pub fn end_test_save(app: &mut SolveApp) {
 #[derive(Clone)]
 enum RecordTask {
     Snapshot(intcad_project::work_items::SavedSnapshot),
-    Resnapshot(PathBuf),
+    Resnapshot { root: PathBuf, path: PathBuf },
     Current(PathBuf),
 }
 
@@ -99,9 +99,7 @@ impl RecordTask {
     fn root(&self) -> PathBuf {
         match self {
             Self::Snapshot(snapshot) => snapshot.root.clone(),
-            Self::Resnapshot(path) => intcad_project::project::Project::locate(path)
-                .or_else(|| path.parent().map(Path::to_path_buf))
-                .unwrap_or_default(),
+            Self::Resnapshot { root, .. } => root.clone(),
             Self::Current(root) => root.clone(),
         }
     }
@@ -109,7 +107,7 @@ impl RecordTask {
     fn path(&self) -> Option<String> {
         match self {
             Self::Snapshot(snapshot) => Some(snapshot.path.clone()),
-            Self::Resnapshot(path) => Some(path.to_string_lossy().into_owned()),
+            Self::Resnapshot { path, .. } => Some(path.to_string_lossy().into_owned()),
             Self::Current(_) => None,
         }
     }
@@ -120,16 +118,22 @@ struct RecordReply {
     root: PathBuf,
     path: Option<String>,
     outcome: intcad_project::work_items::RecordOutcome,
-    /// The `RecordState::generation` that started this job; an older reply is discarded.
-    #[cfg(not(target_arch = "wasm32"))]
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct RunningRecord {
+    result: std::sync::mpsc::Receiver<RecordReply>,
+    root: PathBuf,
+    path: Option<String>,
     generation: u64,
+    account: crate::tickets::AccountEpoch,
 }
 
 /// The saved design being recorded, and the last outcome.
 #[derive(Default)]
 pub struct RecordState {
     #[cfg(not(target_arch = "wasm32"))]
-    running: Option<std::sync::mpsc::Receiver<RecordReply>>,
+    running: Option<RunningRecord>,
     #[cfg(not(target_arch = "wasm32"))]
     queued: Option<RecordTask>,
     /// The task that failed only for a missing Git identity: after the identity form writes the
@@ -140,12 +144,6 @@ pub struct RecordState {
     /// dropped instead of restoring another account's status.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) generation: u64,
-    /// The generation the running worker was started with.
-    #[cfg(not(target_arch = "wasm32"))]
-    running_generation: u64,
-    /// The account generation the running worker was admitted under.
-    #[cfg(not(target_arch = "wasm32"))]
-    running_account_epoch: u64,
     pub(crate) last: Option<RecordStatus>,
 }
 
@@ -374,6 +372,9 @@ fn start_record(app: &mut SolveApp, task: RecordTask) {
 fn spawn_record(app: &mut SolveApp, task: RecordTask) {
     let (tx, rx) = std::sync::mpsc::channel();
     let generation = app.save_record.generation;
+    let account = crate::tickets::AccountEpoch(app.tickets.account_epoch);
+    let root = task.root();
+    let path = task.path();
     #[cfg(feature = "test-support")]
     let hooks = TEST_RECORD_HOOKS.take();
     let spawned = std::thread::Builder::new().name("work-item-record".into()).spawn(move || {
@@ -382,26 +383,24 @@ fn spawn_record(app: &mut SolveApp, task: RecordTask) {
             before();
             after
         });
-        let reply = run_record_task(task, generation);
+        let reply = run_record_task(task);
         #[cfg(feature = "test-support")]
         if let Some(after) = after { after(); }
         let _ = tx.send(reply);
     });
     match spawned {
         Ok(_) => {
-            app.save_record.running = Some(rx);
-            app.save_record.running_generation = generation;
-            app.save_record.running_account_epoch = app.tickets.account_epoch;
+            app.save_record.running = Some(RunningRecord { result: rx, root, path, generation, account });
         }
         Err(error) => {
-            let root = current_root(app).unwrap_or_default();
+            crate::tickets::work_items_record_read_again(app);
             report(
                 app,
                 RecordStatus {
                     root,
-                    path: None,
+                    path,
                     view: RecordStateView::NotRecorded {
-                        reason: format!("could not start the record job: {error}"),
+                        reason: format!("could not start the record job; nothing was recorded: {error}"),
                         situation: intcad_project::work_items::Situation::Unknown,
                         retryable: true,
                         identity: false,
@@ -436,7 +435,7 @@ pub fn tick_record(app: &mut SolveApp, wait: bool) {
     #[cfg(not(target_arch = "wasm32"))]
     loop {
         let reply = {
-            let Some(receiver) = app.save_record.running.as_ref() else {
+            let Some(run) = app.save_record.running.as_ref() else {
                 // Nothing runs; start the latest queued job, if any.
                 if let Some(task) = app.save_record.queued.take() {
                     spawn_record(app, task);
@@ -447,32 +446,29 @@ pub fn tick_record(app: &mut SolveApp, wait: bool) {
                 return;
             };
             if wait {
-                receiver.recv().ok()
+                run.result.recv().ok()
             } else {
-                match receiver.try_recv() {
+                match run.result.try_recv() {
                     Ok(reply) => Some(reply),
                     Err(std::sync::mpsc::TryRecvError::Empty) => return,
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
                 }
             }
         };
-        app.save_record.running = None;
+        let run = app.save_record.running.take().expect("polled a running record");
+        if run.generation != app.save_record.generation {
+            continue;
+        }
         let Some(reply) = reply else {
-            if app.save_record.running_generation != app.save_record.generation {
-                continue;
-            }
-            let root = current_root(app).unwrap_or_default();
-            crate::tickets::work_items_record_write_finished(app, crate::tickets::WriteReport {
-                root: root.clone(),
-                started: false,
-                account: crate::tickets::AccountEpoch(app.save_record.running_account_epoch),
-                notice: None,
-            });
+            let RunningRecord { root, path, account, .. } = run;
+            crate::tickets::work_items_record_write_finished(
+                app, crate::tickets::WriteReport::disconnected(root.clone(), account, None),
+            );
             report(
                 app,
                 RecordStatus {
                     root,
-                    path: None,
+                    path,
                     view: RecordStateView::NotRecorded {
                         reason: "the record worker stopped".into(),
                         situation: intcad_project::work_items::Situation::Incomplete,
@@ -483,10 +479,7 @@ pub fn tick_record(app: &mut SolveApp, wait: bool) {
             );
             continue;
         };
-        if reply.generation != app.save_record.generation {
-            continue;
-        }
-        complete_record(app, reply);
+        complete_record(app, reply, run.account);
         if !wait {
             return;
         }
@@ -494,14 +487,15 @@ pub fn tick_record(app: &mut SolveApp, wait: bool) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn run_record_task(task: RecordTask, generation: u64) -> RecordReply {
+fn run_record_task(task: RecordTask) -> RecordReply {
     use intcad_project::work_items::{Git, RecordOutcome, record_current, snapshot_saved, unfinished_action, unrecorded_changes};
     let root = task.root();
     let path = task.path();
     let outcome = match task.clone() {
         RecordTask::Snapshot(snapshot) => run_snapshot(&snapshot),
-        RecordTask::Resnapshot(path) => match snapshot_saved(&path) {
-            Ok(Some(snapshot)) => run_snapshot(&snapshot),
+        RecordTask::Resnapshot { root, path } => match snapshot_saved(&path) {
+            Ok(Some(snapshot)) if snapshot.root == root => run_snapshot(&snapshot),
+            Ok(Some(_)) => RecordOutcome::Superseded,
             Ok(None) => RecordOutcome::NotRecorded {
                 published: false,
                 reason: "the saved design is not in a usable Work Items repository".into(),
@@ -539,7 +533,7 @@ fn run_record_task(task: RecordTask, generation: u64) -> RecordReply {
             },
         },
     };
-    RecordReply { task, root, path, outcome, generation }
+    RecordReply { task, root, path, outcome }
 }
 
 /// Record one saved snapshot. A retryable refusal takes one fresh snapshot, but only while the
@@ -585,7 +579,7 @@ fn run_snapshot(snapshot: &intcad_project::work_items::SavedSnapshot) -> intcad_
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn complete_record(app: &mut SolveApp, reply: RecordReply) {
+fn complete_record(app: &mut SolveApp, reply: RecordReply, account: crate::tickets::AccountEpoch) {
     let identity = matches!(
         &reply.outcome,
         intcad_project::work_items::RecordOutcome::NotRecorded { identity: true, .. }
@@ -610,22 +604,14 @@ fn complete_record(app: &mut SolveApp, reply: RecordReply) {
     };
     let may_have_written = matches!(
         &reply.outcome,
-        intcad_project::work_items::RecordOutcome::Recorded { warning: Some(_), .. }
+        intcad_project::work_items::RecordOutcome::Recorded { .. }
             | intcad_project::work_items::RecordOutcome::NotRecorded { published: true, .. }
-            | intcad_project::work_items::RecordOutcome::NotRecorded {
-                situation: intcad_project::work_items::Situation::Incomplete
-                    | intcad_project::work_items::Situation::Interrupted,
-                ..
-            }
     );
     let status = RecordStatus { root: reply.root.clone(), path: reply.path, view };
     report(app, status);
-    crate::tickets::work_items_record_write_finished(app, crate::tickets::WriteReport {
-        root: reply.root.clone(),
-        started: may_have_written,
-        account: crate::tickets::AccountEpoch(app.save_record.running_account_epoch),
-        notice: None,
-    });
+    crate::tickets::work_items_record_write_finished(
+        app, crate::tickets::WriteReport::from_outcome(reply.root, may_have_written, account, None),
+    );
     if let Some(task) = app.save_record.queued.take() {
         spawn_record(app, task);
     }
@@ -707,7 +693,7 @@ pub fn retry_record(app: &mut SolveApp) -> Result<(), intcad_project::work_items
             return Err(PageError::refused(RefusalReason::AlreadyDone, "the saved design has already been recorded"));
         }
     }
-    start_record(app, RecordTask::Resnapshot(PathBuf::from(open)));
+    start_record(app, RecordTask::Resnapshot { root, path: PathBuf::from(open) });
     Ok(())
 }
 
@@ -934,7 +920,7 @@ mod tests {
         let root = std::env::temp_dir();
         super::RecordReply {
             task: super::RecordTask::Current(root.clone()), root,
-            path: Some("Box.sc".into()), outcome, generation: 0,
+            path: Some("Box.sc".into()), outcome,
         }
     }
 
@@ -944,7 +930,7 @@ mod tests {
         super::complete_record(&mut h.app, reply(intcad_project::work_items::RecordOutcome::Recorded {
             commit: "abcdef1234567".into(), tree: "tree".into(), paths: vec!["Box.sc".into()],
             warning: Some("the commit landed but its journal could not be removed; run recover before recording again".into()),
-        }));
+        }), crate::tickets::AccountEpoch::default());
         match &h.app.save_record.last.as_ref().expect("the last outcome").view {
             super::RecordStateView::Recorded { commit, warning } => {
                 assert_eq!(commit, "abcdef1234567");
@@ -966,7 +952,7 @@ mod tests {
             situation: intcad_project::work_items::Situation::Identity,
             retryable: false,
             identity: true,
-        }));
+        }), crate::tickets::AccountEpoch::default());
         match &h.app.save_record.last.as_ref().expect("the last outcome").view {
             super::RecordStateView::NotRecorded { retryable, identity, .. } => {
                 assert!(!retryable);

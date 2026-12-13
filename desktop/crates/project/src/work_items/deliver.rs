@@ -286,13 +286,13 @@ fn deliver_with_review_tracked(
     // The publication outcome is sampled under the writer lock: a checked-out target is
     // installed through the journal and reports its actual write set; an unchecked target is
     // one expected-old ref update transaction with the source and candidate checks.
-    *may_have_written = true;
-    let publication = super::action::publish_target_outcome(
+    let publication = super::action::publish_target_tracked(
         &git, RefUpdate { name: target_ref.clone(), new: commit.clone(), old: target_tip },
         &[
             (&frozen.source_ref, &frozen.source),
             (&format!("refs/intcad/candidates/{}", confirm.review), &frozen.commit),
         ],
+        || *may_have_written = true,
     )?;
     Ok(Delivery {
         commit,

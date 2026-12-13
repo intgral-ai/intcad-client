@@ -2871,14 +2871,13 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             }
         }
         "ticket_work_items_delivery_open" | "ticket_work_items_delivery_confirm" => {
+            use intcad_project::work_items::panel::ComparisonDeliveryOutcome;
             let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
             let context = field("context");
             let opening = kind == "ticket_work_items_delivery_open";
             let id = field("comparison");
-            if !opening {
-                // Confirming another delivery is a newer Work Items action in this project.
-                work_items_record::write_requested(app);
-            }
+            let account = work_items_record::AccountEpoch(app.tickets.account_epoch);
+            let attempt_root = app.tickets.work_items.comparison_root(context, id).map(Path::to_owned);
             let target = if opening {
                 field("target").to_string()
             } else {
@@ -2892,7 +2891,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             let response_current = app.tickets.work_items.comparison_matches(context, (!opening).then_some(id));
             let mut failure = None;
             let mut blocked_error = None;
-            let mut delivery_write_started = false;
+            let mut recorded_root = None;
             let result = if let Some(blocker) = blocked {
                 let details = blocker.details().to_string();
                 blocked_error = Some(blocker);
@@ -2911,14 +2910,14 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                         }
                     }
                 } else {
-                    match panel.confirm_delivery_failure(host, context, id, field("targetTip"), field("tree")) {
-                        Ok(()) => {
-                            delivery_write_started = true;
+                    match panel.confirm_delivery_outcome(host, context, id, field("targetTip"), field("tree")) {
+                        Ok(ComparisonDeliveryOutcome::Recorded { root }) => {
+                            recorded_root = Some(root);
                             Ok(())
                         }
+                        Ok(ComparisonDeliveryOutcome::Replayed) => Ok(()),
                         Err(refused) => {
                             let details = refused.error.details().to_string();
-                            delivery_write_started = refused.may_have_written;
                             failure = Some(refused);
                             Err(details)
                         }
@@ -2927,9 +2926,10 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             } else {
                 Err("sign in to review a formal delivery".into())
             };
-            let delivery = (!opening && result.is_ok())
+            let delivery = recorded_root.is_some()
                 .then(|| app.tickets.work_items.comparison_delivery(context, id))
                 .flatten();
+            let may_have_written = failure.as_ref().is_some_and(|failure| failure.may_have_written);
             if response_current {
                 if failure.is_some() {
                     app.tickets.work_items.comparison_refused(context, failure);
@@ -2941,22 +2941,9 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                     }));
                 }
             }
-            if !opening && result.is_err() {
-                // Only a publication that actually started can have left a journal. A request
-                // refused before that point is a read: keep decisions and admit nothing.
-                if let Some(root) = root(app) {
-                    work_items_record::write_finished(app, work_items_record::WriteReport {
-                        root,
-                        started: delivery_write_started,
-                        account: work_items_record::AccountEpoch(app.tickets.account_epoch),
-                        notice: None,
-                    });
-                }
-            }
-            if result.is_ok() && !opening
-                && let Some(paths) = app.tickets.work_items.delivered_paths_in_window(context, id)
-            {
-                if let Some(root) = root(app) {
+            if let Some(root) = recorded_root {
+                let paths = app.tickets.work_items.delivered_paths_in_window(context, id);
+                if let Some(paths) = paths {
                     let notice = delivery.map(|delivery| {
                         let item_name = app.tickets.work_items.item_name(&delivery.item);
                         work_items_record::WriteNotice {
@@ -2978,14 +2965,15 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                         }
                     });
                     queue_reload_paths(app, &root, paths);
-                    work_items_record::write_finished(app, work_items_record::WriteReport {
-                        root,
-                        started: true,
-                        account: work_items_record::AccountEpoch(app.tickets.account_epoch),
-                        notice,
-                    });
+                    work_items_record::write_finished(app, work_items_record::WriteReport::recorded(root, account, notice));
                 } else {
-                    work_items_record::read_again(app);
+                    work_items_record::write_finished(app, work_items_record::WriteReport::recorded(root, account, None));
+                }
+            } else if !opening {
+                match attempt_root {
+                    Some(root) => work_items_record::write_finished(app,
+                        work_items_record::WriteReport::from_outcome(root, may_have_written, account, None)),
+                    None => work_items_record::read_again(app),
                 }
             }
             result

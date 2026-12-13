@@ -539,7 +539,8 @@ impl Comparison {
         }
     }
 
-    pub(super) fn confirm_delivery(&mut self, root: &Path, expected: &str, tree: &str, actor: &str) -> Result<(), super::panel::ComparisonFailure> {
+    pub(super) fn confirm_delivery(&mut self, root: &Path, expected: &str, tree: &str, actor: &str) -> Result<super::panel::ComparisonDeliveryOutcome, super::panel::ComparisonFailure> {
+        use super::panel::ComparisonDeliveryOutcome;
         let candidate = self.candidate.as_ref().filter(|candidate| self.formal_delivery
             && candidate.models.is_some() && candidate.tree == tree && self.target_tip == expected)
             .ok_or_else(|| super::panel::ComparisonFailure::message(super::RefusalReason::NotReady, "confirm only a validated frozen delivery and the target version shown in this comparison"))?;
@@ -547,7 +548,7 @@ impl Comparison {
             return Err(super::panel::ComparisonFailure::message(super::RefusalReason::SignIn, "sign in with the account that prepared this delivery review"));
         }
         if self.delivery.is_some() {
-            return Ok(()); // A replay must not write another receipt.
+            return Ok(ComparisonDeliveryOutcome::Replayed);
         }
         if self.delivery_blocked {
             return Err(super::panel::ComparisonFailure::message(super::RefusalReason::ItemNoLongerListed, "this delivery review is no longer eligible; close it and review again"));
@@ -564,7 +565,7 @@ impl Comparison {
                 may_have_written: failure.may_have_written,
                 ..super::panel::ComparisonFailure::from_delivery(failure.error)
             })?);
-        Ok(())
+        Ok(ComparisonDeliveryOutcome::Recorded { root: root.to_owned() })
     }
 
     pub(super) fn was_published(&self) -> bool {

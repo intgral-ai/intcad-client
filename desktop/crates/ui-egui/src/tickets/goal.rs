@@ -195,8 +195,6 @@ struct Worker {
     epoch: u64,
     /// The account generation that admitted this worker.
     account_epoch: u64,
-    /// A worker thread actually began. A spawn failure is not a started write.
-    started: bool,
     request: Request,
     /// An admitted publication runs to completion and is reconciled even if the view is gone.
     protected: bool,
@@ -531,31 +529,34 @@ fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
 /// page left the view: an uncertain result keeps its hold, and a checked-out delivery queues its
 /// guarded reload. The page text is set only while its own pending reply is still current.
 fn complete_publication(app: &mut SolveApp, mut worker: Worker) {
-    let completion = worker.result.try_recv().ok()
-        .or_else(|| worker.unavailable.take())
-        .expect("an admitted publication always has an unavailable result");
-    apply_publication(app, worker.request, completion, worker.started, worker.account_epoch);
+    let (completion, disconnected) = match worker.result.try_recv() {
+        Ok(completion) => (completion, false),
+        Err(_) => (worker.unavailable.take().expect("an admitted publication has an unavailable result"), true),
+    };
+    let root = worker.root.expect("an admitted publication has a checkout");
+    apply_publication(app, worker.request, completion, root, disconnected, worker.account_epoch);
 }
 
 /// The owner takes one admitted publication result. `request` is the page's corroborating
 /// request; reconciliation does not depend on the view still showing it.
-fn apply_publication(app: &mut SolveApp, request: Request, completion: Completion, started: bool, account_epoch: u64) {
+fn apply_publication(
+    app: &mut SolveApp, request: Request, completion: Completion, root: PathBuf,
+    disconnected: bool, account_epoch: u64,
+) {
     pass_host(app);
     let state = &mut app.tickets;
     let mut reload = None;
-    let mut publication_root: Option<std::path::PathBuf> = None;
     let mut notice = None;
-    let outcome = match completion {
+    let (outcome, may_have_written) = match completion {
         Completion::Publish(result) => {
-            let root = result.root().to_owned();
-            publication_root = Some(root.clone());
+            debug_assert_eq!(root, result.root());
             let publication = state.work_items.complete_goal_publication(result);
             record_goal_publication(state, &request.item, &publication, &root);
-            Outcome::Publication { publication }
+            let may_have_written = matches!(publication, GoalPublication::Recorded { .. } | GoalPublication::Uncertain { .. });
+            (Outcome::Publication { publication }, may_have_written)
         }
         Completion::DeliveryPublish(result) => {
-            let root = result.root().to_owned();
-            publication_root = Some(root.clone());
+            debug_assert_eq!(root, result.root());
             // Keep the typed subject beside the outcome: the completion is consumed to reconcile
             // the hold and the reload, while the notice reports what was written.
             let write = result.write();
@@ -567,7 +568,9 @@ fn apply_publication(app: &mut SolveApp, request: Request, completion: Completio
                 reload = Some((root.clone(), paths.clone()));
             }
             record_delivery_publication(state, &result, &root);
-            Outcome::DeliveryResult { result }
+            let may_have_written = matches!(result, DeliveryChangeOutcome::Recorded { .. }
+                | DeliveryChangeOutcome::Uncertain { .. } | DeliveryChangeOutcome::RecordedNeedsRecovery { .. });
+            (Outcome::DeliveryResult { result }, may_have_written)
         }
         Completion::Review(_) | Completion::Confirm(_) | Completion::History(_)
         | Completion::DeliveryPreview(_) | Completion::DeliveryConfirm(_) => return,
@@ -579,16 +582,25 @@ fn apply_publication(app: &mut SolveApp, request: Request, completion: Completio
         crate::tickets::queue_reload_paths(app, &root, paths);
     }
     // A revoked page reply loses only its text; the hold and reload above remain recorded.
-    if let Some(root) = publication_root {
-        super::work_items_record::write_finished(app, super::work_items_record::WriteReport {
-            root,
-            started,
-            account: super::work_items_record::AccountEpoch(account_epoch),
-            notice,
-        });
+    use super::work_items_record::{AccountEpoch, WriteReport, write_finished};
+    let account = AccountEpoch(account_epoch);
+    let report = if disconnected {
+        WriteReport::disconnected(root, account, notice)
     } else {
-        super::work_items_record::read_again(app);
-    }
+        WriteReport::from_outcome(root, may_have_written, account, notice)
+    };
+    write_finished(app, report);
+}
+
+fn publication_did_not_start(app: &mut SolveApp, request: Request) {
+    let error = PageError::refused(RefusalReason::TryAgain, "the publication worker could not start; nothing was changed");
+    let outcome = if request.delivery() {
+        Outcome::DeliveryResult { result: DeliveryChangeOutcome::Refused { error, identity: false } }
+    } else {
+        Outcome::Publication { publication: GoalPublication::Refused { error, identity: false } }
+    };
+    app.tickets.work_items_goal.reply = Some(Reply { request, outcome });
+    super::work_items_record::read_again(app);
 }
 
 /// The terminal notice an admitted delivery-change publication leaves. A Recorded outcome names
@@ -673,7 +685,7 @@ fn spawn(
     state.work_items_goal.reply = Some(Reply { request: request.clone(), outcome: Outcome::Pending });
     match thread {
         Ok(thread) => state.work_items_goal.worker = Some(Worker {
-            thread, result, epoch, account_epoch: 0, started: false, request, protected: false, root: None, unavailable: None,
+            thread, result, epoch, account_epoch: 0, request, protected: false, root: None, unavailable: None,
         }),
         Err(_) => {
             dismiss(state);
@@ -693,7 +705,7 @@ fn spawn_publication(
     #[cfg(feature = "test-support")]
     if take_test_fail_publication_spawn(&root) {
         // The worker never started: no write may be admitted.
-        apply_publication(app, request, unavailable, false, app.tickets.account_epoch);
+        publication_did_not_start(app, request);
         return;
     }
     let (send, result) = mpsc::channel();
@@ -718,9 +730,9 @@ fn spawn_publication(
     let account_epoch = app.tickets.account_epoch;
     match thread {
         Ok(thread) => app.tickets.work_items_goal.worker = Some(Worker {
-            thread, result, epoch, account_epoch, started: true, request, protected: true, root: Some(root), unavailable: Some(unavailable),
+            thread, result, epoch, account_epoch, request, protected: true, root: Some(root), unavailable: Some(unavailable),
         }),
-        Err(_) => apply_publication(app, request, unavailable, false, account_epoch),
+        Err(_) => publication_did_not_start(app, request),
     }
 }
 
@@ -752,10 +764,6 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
     let page = app.tickets.work_items_goal.page();
     if !visible(app) || closing(app, ctx) || page.as_deref() != Some(field("page")) || app.tickets.work_items.context() != field("context") {
         return Ok(()); // The view is no longer authoritative.
-    }
-    if matches!(operation, Confirm | DeliveryConfirm) {
-        // A new write in this project replaces a recorded terminal result as the latest action.
-        super::work_items_record::write_requested(app);
     }
     let blocked = if matches!(operation, Confirm | DeliveryConfirm)
         && super::work_items_record::owner_operation_busy(app)

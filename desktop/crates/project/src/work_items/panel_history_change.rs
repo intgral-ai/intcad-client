@@ -999,14 +999,15 @@ fn publish_with_ack(
     // Work Items lock, so confirmation requires exclusive repository editing access.
     let checked_out = action::current_ref(&read, &request.target);
     let (ack, paths) = if checked_out {
-        match action::publish_target_outcome(git, update.clone(), &[]) {
+        let mut may_have_written = false;
+        match action::publish_target_tracked(git, update.clone(), &[], || may_have_written = true) {
             Ok(publication) => (receive(Ok(())), publication.paths),
             Err(error) => {
                 let error = match error {
                     action::ActionError::Git(error) => error,
                     other => GitError::Repository(other.to_string()),
                 };
-                let error = if read.ref_target(&request.target).ok().flatten().as_deref() == Some(commit.as_str()) {
+                let error = if may_have_written {
                     DefinitionRefError::PossiblyCommitted(error)
                 } else {
                     DefinitionRefError::BeforeCommit(error)
@@ -1042,7 +1043,10 @@ fn publish_with_ack(
                     ),
                 })
             }
-            Err(error) => Err(GitError::Repository(error.to_string())),
+            Err(error) => Ok(Uncertain {
+                target: target.clone(), commit: commit.clone(),
+                error: super::PageError::interrupted(error.to_string()),
+            }),
         }
     };
     Ok(match ack {
@@ -1053,10 +1057,9 @@ fn publish_with_ack(
         }
         Err(DefinitionRefError::BeforeCommit(error)) => error.into(),
         Err(DefinitionRefError::PossiblyCommitted(error)) => {
-            if checked_out {
-                checked_out_outcome(git)?
-            } else if git.ref_published(&target, &commit).unwrap_or(false) {
-                Recorded { target, commit, paths: Vec::new() }
+            if git.ref_published(&target, &commit).unwrap_or(false) {
+                if checked_out { checked_out_outcome(git)? }
+                else { Recorded { target, commit, paths: Vec::new() } }
             } else {
                 Uncertain { target, commit, error: super::PageError::interrupted(error.to_string()) }
             }

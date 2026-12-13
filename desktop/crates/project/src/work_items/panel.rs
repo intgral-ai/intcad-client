@@ -60,6 +60,12 @@ pub struct ComparisonDelivery {
     pub paths: Vec<String>,
 }
 
+/// A delivery confirmation either recorded a new receipt or replayed a completed request.
+pub enum ComparisonDeliveryOutcome {
+    Recorded { root: PathBuf },
+    Replayed,
+}
+
 impl ComparisonFailure {
     pub fn message(reason: super::RefusalReason, error: impl Into<String>) -> Self {
         Self { error: PageError::refused(reason, error), identity: false, may_have_written: false }
@@ -1633,10 +1639,19 @@ impl Panel {
     }
 
     pub fn confirm_delivery_failure(&mut self, host: &Host, context: &str, id: &str, target_tip: &str, tree: &str) -> Result<(), ComparisonFailure> {
+        self.confirm_delivery_outcome(host, context, id, target_tip, tree).map(|_| ())
+    }
+
+    pub fn confirm_delivery_outcome(&mut self, host: &Host, context: &str, id: &str, target_tip: &str, tree: &str) -> Result<ComparisonDeliveryOutcome, ComparisonFailure> {
         let actor = comparison_account(host).map_err(|message| ComparisonFailure::message(super::RefusalReason::SignIn, message))?;
         let root = self.root.clone().ok_or_else(|| ComparisonFailure::message(super::RefusalReason::ProjectUnavailable, "the project closed"))?;
         self.active_comparison(context, id).map_err(|message| ComparisonFailure::from_string(super::RefusalReason::ComparisonClosed, message))?
             .confirm_delivery(&root, target_tip, tree, actor)
+    }
+
+    /// The checkout owned by this panel's current comparison.
+    pub fn comparison_root(&self, context: &str, id: &str) -> Option<&Path> {
+        self.comparison_matches(context, Some(id)).then(|| self.root.as_deref()).flatten()
     }
 
     /// Explicit native Tickets action: advance only the unchecked-out local task.

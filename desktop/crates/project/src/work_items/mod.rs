@@ -46,6 +46,7 @@ pub use action::{
     RecoveryArchive, RecoveryArchiveFile, RestoreConflict, RestoreOutcome, SavedSnapshot, Writer,
     discard_publication_archive, keep_recovery_archive, record_current, record_saved, recover,
     recovery_archives, restore_recovery_archive, snapshot_saved, unfinished_action,
+    discard_publication_archive_tracked, keep_recovery_archive_tracked, recover_tracked, restore_recovery_archive_tracked,
     unrecorded_changes, try_unrecorded_changes,
 };
 pub use check::{Check, CheckResult, Inputs, Mass, MassOutcome};
