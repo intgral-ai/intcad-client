@@ -238,6 +238,18 @@ fn take_inspect_gate() -> Option<std::sync::mpsc::Receiver<()>> {
     TEST_INSPECT_GATES.lock().expect("test inspect gates").pop()
 }
 
+#[cfg(all(test, feature = "test-support"))]
+#[test]
+fn an_inspect_gate_can_only_be_taken_on_the_arming_thread() {
+    let release = test_inspect_gate();
+    let unrelated = std::thread::spawn(|| take_inspect_gate().is_some()).join().unwrap();
+    assert!(!unrelated, "another test's inspect must not take the gate");
+    let gate = take_inspect_gate().expect("the intended inspect still has its gate");
+    release.send(()).unwrap();
+    gate.try_recv().unwrap();
+    assert!(take_inspect_gate().is_none());
+}
+
 /// Host tests: make the next recovery worker stop with an error instead of reading a journal.
 #[cfg(feature = "test-support")]
 pub(super) fn test_fail_next() {

@@ -5195,6 +5195,28 @@ fn take_test_fail_after_ref() -> bool {
 pub(super) mod tests {
     use super::*;
 
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn replacement_failure_stays_on_the_arming_thread_and_is_consumed_once() {
+        let first = crate::work_items::test_support::scratch_repo();
+        let other = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&first).unwrap();
+        let other_git = Git::open(&other).unwrap();
+        let plans = [("Box.sc".into(), b"saved bytes".to_vec())];
+
+        set_test_replace_failure(0);
+        let unrelated = std::thread::scope(|scope| {
+            scope.spawn(|| write_restored_files(&other_git, &plans)).join().unwrap()
+        });
+        let injected = write_restored_files(&git, &plans);
+        let retried = write_restored_files(&git, &plans);
+        set_test_replace_failure(usize::MAX);
+
+        unrelated.expect("a restore on another thread must not inherit the failure");
+        assert!(injected.unwrap_err().to_string().contains("injected replacement failure at 0"));
+        retried.expect("the replacement loop must consume the failure");
+    }
+
     pub(crate) fn interrupt_at(point: &str) {
         if std::env::var("INTCAD_TEST_ACTION_STOP").as_deref() == Ok(point) {
             // Exit without unwinding the writer or unlinking its lock and journals.
