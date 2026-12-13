@@ -723,7 +723,7 @@ pub fn clear_record_state(app: &mut SolveApp) {
 /// host carries a non-empty signed-in account. The Assistant's ticket, goal and Work Items writes
 /// follow it too (`execution_guard`). The embedded page never supplies an identity.
 pub fn signed_in_writer(app: &mut SolveApp) -> bool {
-    if !app.account.is_installed() {
+    if !app.account.is_installed() || app.account.record_writer_revoked() {
         return false;
     }
     crate::tickets::pass_host(app);
