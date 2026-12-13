@@ -2216,6 +2216,32 @@ fn recovery_on_open_waits_for_a_writer_without_spending_the_open_admission() {
     }
 }
 
+#[test]
+fn an_unreadable_journal_directory_does_not_claim_an_interruption() {
+    let mut host = Host::signed_out("unreadable-journal");
+    let journal = host.root.join(".git/intcad-work-items/journal");
+    std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+    std::fs::write(journal, b"not a directory").unwrap();
+    let state = host.state();
+    assert!(state["workItemsUnrecorded"]["error"]["details"].as_str().unwrap().contains("journal could not be read"));
+    assert_eq!(state["workItemsUnrecorded"]["waitingForWriter"], false, "an unreadable directory is not a confirmed interruption");
+}
+
+#[test]
+fn sign_in_hides_the_recovery_prompt_even_while_a_save_defers_the_scan() {
+    let mut host = Host::signed_out("sign-in-prompt-deferred");
+    let journal = adoption_journal(&host, "deferredprompt", &design_bytes(6.0));
+    assert_eq!(host.state()["workItemsUnrecorded"]["waitingForWriter"], true);
+    let uid = host.app.session.uid;
+    ui::save_job::begin_test_save(&mut host.app, uid);
+    crate::assistant_ticket_writes_tests::sign_in_fixture(&mut host.app);
+    let state = host.state();
+    assert_eq!(state["workItemsUnrecorded"]["recoveryWait"]["waiting"], true);
+    assert!(journal.exists(), "the save must still defer recovery");
+    assert_eq!(state["workItemsUnrecorded"]["waitingForWriter"], false, "the writer is already signed in");
+    ui::save_job::end_test_save(&mut host.app);
+}
+
 /// Make Git root discovery fail for this checkout: `.git` is present but not a repository.
 /// Returns the moved real repository so the test can restore it.
 fn break_git_root(root: &PathBuf) -> PathBuf {
