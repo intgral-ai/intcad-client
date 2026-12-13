@@ -338,7 +338,7 @@ fn an_old_activation_cannot_follow_a_checkout_replaced_at_the_same_path() {
 }
 
 #[test]
-fn observed_legacy_bookkeeping_does_not_transfer_to_a_new_writer_in_the_same_activation() {
+fn observed_legacy_bookkeeping_does_not_transfer_while_the_same_checkout_stays_active() {
     let (project, mut h) = setup(true);
     install(&mut h.app, Who::SignedIn);
     let person = tickets::Person { account: "synthetic-account".into(), name: "Fixture".into() };
