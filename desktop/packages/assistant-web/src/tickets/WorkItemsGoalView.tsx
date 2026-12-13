@@ -81,7 +81,7 @@ export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, b
       page, context, item, request, tip: pin.tip });
   };
   const mayConfirm = !!(reply?.status === 'ready' && review?.canConfirm && review.check?.result === 'pass'
-    && signedIn && !uncertain && !stale && !busy);
+    && signedIn && !uncertain && !stale && !busy && !blocked);
   const confirm = () => {
     if (!mayConfirm || !review) return;
     const request = requestId();

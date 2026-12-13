@@ -14,7 +14,7 @@ import { WorkItemsNotices } from './WorkItemsNotice';
 import { WorkItemDefinitionForm } from './WorkItemDefinitionForm';
 import type { DefinitionEditor } from './WorkItemDefinitionForm';
 import { WorkItemRequirementForm } from './WorkItemRequirementForm';
-import { ErrorNotice, WorkItemsOwned } from './ErrorNotice';
+import { ErrorNotice, WorkItemsCanWrite, WorkItemsOwned } from './ErrorNotice';
 import type { WorkItemsError } from '../host';
 import { CheckoutNote, Filled } from './parts';
 import { GitIdentity } from './GitIdentity';
@@ -26,6 +26,17 @@ function authorLine(template: string, author: string) {
   const at = template.indexOf('{author}');
   if (at < 0) return template;
   return <>{template.slice(0, at)}<bdi>{author}</bdi>{template.slice(at + '{author}'.length)}</>;
+}
+
+/**
+ * A setup failure that may have written. Setup has no saved-change journal, so Recover is a
+ * route the host refuses; the setup check is the existing read of what the attempt left.
+ */
+function SetupFailure({ error, words, context }: { error: WorkItemsError; words: TicketsState['strings']; context?: string }) {
+  const canWrite = useContext(WorkItemsCanWrite);
+  const retry = { label: words.workItemsSetupAction, run: () => ask({ type: 'ticket_work_items_setup' }) };
+  return <ErrorNotice error={canWrite && error.action === 'recover' ? { ...error, action: 'retry_read', next: '' } : error}
+    words={words} context={context} retry={canWrite ? retry : undefined} />;
 }
 
 /** The Work Items surface with no project, or with nothing readable as Work Items. */
@@ -40,7 +51,7 @@ export function WorkItemsUnavailable({ state }: { state: TicketsState }) {
       <ReadOnlyNotice state={state} />
       {state.workItemsSetupError && (
         <div className="shrink-0 border-b border-border bg-card px-3 py-2 text-destructive-foreground">
-          <ErrorNotice error={state.workItemsSetupError} words={words} context={state.workItemsContext ?? undefined} />
+          <SetupFailure error={state.workItemsSetupError} words={words} context={state.workItemsContext ?? undefined} />
         </div>
       )}
       {state.workItemsNotice && <div className="shrink-0 px-4 pt-3">
@@ -379,8 +390,15 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   return (
     <div className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background text-foreground">
       <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-3">
-        {detail && !editor ? (
-          <Button size="sm" variant="ghost" icon={<ChevronLeft />} disabled={waiting || reply?.status === 'uncertain' || comparisonPending || inGoal} onClick={() => { setSubmitted(null); post({ type: 'ticket_work_items_close', context }); }}>
+        {detail || editor ? (
+          <Button size="sm" variant="ghost" icon={<ChevronLeft />}
+            disabled={waiting || (!editor && (reply?.status === 'uncertain' || comparisonPending || inGoal))}
+            onClick={() => {
+              // The form replaces the item page; its header is always the way out of it.
+              if (editor) { closeDefinition(); return; }
+              setSubmitted(null);
+              post({ type: 'ticket_work_items_close', context });
+            }}>
             {words.workItemsTitle}
           </Button>
         ) : <h1 className="min-w-0 truncate text-sm font-semibold">{words.workItemsTitle}</h1>}
@@ -395,7 +413,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
           onViewHistory={!editor && !waiting && !refreshing && !inGoal && !comparisonPending && reply?.status !== 'uncertain'
             ? openNoticeHistory : undefined} />
         <CheckoutNote checkout={view.checkout} words={words} className="mb-3" pending={view.checkoutPending} error={view.checkoutError} context={context} />
-        {setupError && <div className="mb-3 text-destructive-foreground"><ErrorNotice error={setupError} words={words} context={context} /></div>}
+        {setupError && <div className="mb-3 text-destructive-foreground"><SetupFailure error={setupError} words={words} context={context} /></div>}
         {view.baselineMissing && (
           <div role="status" className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-border p-2">
             <p className="min-w-0 flex-1 text-sm">{words.workItemsSetupHint}</p>
@@ -489,8 +507,9 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
               </ul>
             </div>}
             {unrecorded.error && !sameRecordFailure(unrecorded.error) && <ErrorNotice error={unrecorded.error} words={words} context={context} retry={recoveryRunning ? null : undefined} />}
-            {(unrecorded.paths.length > 0 || inspectOpen) && canComment && <div className="flex flex-wrap gap-2">
-              {unrecorded.paths.length > 0 && <Button size="sm" variant="primary" disabled={owned || unrecorded.canRecord === false} onClick={recordNow}>{words.workItemsRecordNow}</Button>}
+            {(unrecorded.paths.length > 0 || inspectOpen) && <div className="flex flex-wrap gap-2">
+              {unrecorded.paths.length > 0 && canComment && <Button size="sm" variant="primary" disabled={owned || unrecorded.canRecord === false} onClick={recordNow}>{words.workItemsRecordNow}</Button>}
+              {/* Inspecting the saved changes is a read: it stays when signed out; Record now does not. */}
               <Button size="sm" disabled={owned} onClick={inspect}>{inspectOpen ? words.workItemsRecordInspectClose : words.workItemsRecordInspect}</Button>
             </div>}
             {unrecorded.paths.length > 0 && !canComment && <p className="text-xs">{words.workItemsRecordSignIn}</p>}
