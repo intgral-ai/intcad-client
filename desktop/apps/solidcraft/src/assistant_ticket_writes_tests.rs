@@ -1076,8 +1076,7 @@ mod disposal {
                     req.params["expectedDocument"] = json!("invalid document stamp");
                 }
                 seam::offload(&mut h.app, req);
-                let expected = if cancelled { "CANCELLED" } else { "INVALID_REQUEST" };
-                assert_eq!(reply.try_recv().unwrap()["errorDetails"]["code"], expected);
+                assert_cancel_or_invalid(reply.try_recv().unwrap(), cancelled);
             });
         }
     }
@@ -1092,11 +1091,18 @@ mod disposal {
                     req.params["expectedDocument"] = json!("invalid document stamp");
                 }
                 seam::queued(&mut h.app, req);
-                let expected = if cancelled { "CANCELLED" } else { "INVALID_REQUEST" };
-                assert_eq!(reply.try_recv().unwrap()["errorDetails"]["code"], expected);
+                assert_cancel_or_invalid(reply.try_recv().unwrap(), cancelled);
             });
         }
         each_disposal(|h, req, _| seam::cancel_reissue(&mut h.app, req));
+    }
+
+    fn assert_cancel_or_invalid(reply: Value, cancelled: bool) {
+        if cancelled {
+            assert_eq!(reply, json!({"ok":false,"error":"not run: the agent chat turn ended or its document tab was left"}));
+        } else {
+            assert_eq!(reply["errorDetails"]["code"], "INVALID_REQUEST");
+        }
     }
 
     #[test]
@@ -1127,5 +1133,19 @@ mod disposal {
         seam::release(&mut h.app, &mut req);
         assert_eq!(original.load(Ordering::Relaxed), 0);
         assert_eq!(replacement.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn an_installed_billing_port_without_the_original_scope_cannot_release() {
+        let mut h = Harness::new();
+        install(&mut h.app, "fixture-account", "fixture-session");
+        let releases = Arc::new(AtomicUsize::new(0));
+        h.app.install_billing(Box::new(CountingBilling(Arc::clone(&releases))), budget());
+        let (mut req, _) = request();
+        seam::admit(&mut h.app, &mut req).unwrap();
+        h.app.clear_commit_authority();
+        seam::release(&mut h.app, &mut req);
+        seam::release(&mut h.app, &mut req);
+        assert_eq!(releases.load(Ordering::Relaxed), 0);
     }
 }
