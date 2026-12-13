@@ -147,6 +147,7 @@ struct WorkItemsHistory {
 #[derive(PartialEq)]
 struct PageOwner {
     root: Option<PathBuf>,
+    checkout: Option<WorkItemsRootKey>,
     design: Option<String>,
     session: u64,
     writer: Option<crate::account::RecordWriter>,
@@ -368,6 +369,7 @@ pub fn root(app: &mut SolveApp) -> Option<PathBuf> {
     {
         let owner = PageOwner {
             root: app.tickets.root.clone(),
+            checkout: work_items_record::readable_checkout(app).cloned(),
             design: app.session.path.clone(),
             session: app.session.uid,
             writer: app.account.record_writer(),
@@ -384,6 +386,12 @@ pub fn root(app: &mut SolveApp) -> Option<PathBuf> {
 pub(crate) fn page_activation(app: &mut SolveApp) -> u64 {
     root(app);
     app.tickets.page_activation
+}
+
+/// Before a write, prove the captured checkout still exists even between identity probes.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn verify_page_activation(app: &mut SolveApp, activation: u64) -> bool {
+    page_activation(app) == activation && work_items_record::verify_shown_checkout(app)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -3087,7 +3095,13 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
     }
     let needs_activation = (kind.starts_with("ticket_") && !kind.starts_with("ticket_work_items_"))
         || matches!(kind, "ticket_work_items_setup" | "ticket_work_items_identity");
-    if needs_activation && action["activation"].as_str().and_then(|value| value.parse::<u64>().ok()) != Some(page_activation(app)) {
+    if needs_activation && !action["activation"].as_str().and_then(|value| value.parse::<u64>().ok()).is_some_and(|activation| {
+        if access == Some(PageMessageAccess::Write) {
+            verify_page_activation(app, activation)
+        } else {
+            page_activation(app) == activation
+        }
+    }) {
         answer(app, (n, ask, false));
         ctx.request_repaint();
         return Err(STALE_PAGE.into());
@@ -3812,7 +3826,7 @@ fn attach(app: &mut SolveApp, to: Option<Target>) {
                 page_sign_in_refusal(app);
                 return;
             }
-            if page_activation(app) != activation {
+            if !verify_page_activation(app, activation) {
                 app.tickets.error = Some(STALE_PAGE.into());
                 return;
             }
