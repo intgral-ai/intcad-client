@@ -18,11 +18,6 @@ use super::work_items_record::{AccountEpoch, CompletionStamp, RootKey, WriteRepo
 // generation's IDs; a new page generation revokes their entire IPC scope.
 const MAX_REQUESTS_PER_GENERATION: usize = 512;
 
-// Host tests stall a worker before it runs, so owner progress and interleavings are observed
-// without timing a real Git command.
-#[cfg(feature = "test-support")]
-static TEST_WORKER_GATES: std::sync::Mutex<Vec<mpsc::Receiver<()>>> = std::sync::Mutex::new(Vec::new());
-
 /// Host tests: make the next admitted publication worker for this checkout stop without a result.
 #[cfg(feature = "test-support")]
 static TEST_PANIC_NEXT_PUBLICATION: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> =
@@ -53,19 +48,18 @@ fn take_test_fail_publication_spawn(root: &PathBuf) -> bool {
 }
 
 #[cfg(feature = "test-support")]
-pub(super) fn test_gate() -> mpsc::Sender<()> {
+pub(super) fn test_gate(state: &mut State) -> mpsc::Sender<()> {
+    assert!(state.test_worker_gate.is_none(), "a worker stall is already armed for this fixture");
     let (send, receive) = mpsc::channel();
-    TEST_WORKER_GATES.lock().expect("test worker gates").push(receive);
+    state.test_worker_gate = Some(receive);
     send
-}
-
-#[cfg(feature = "test-support")]
-fn take_test_gate() -> Option<mpsc::Receiver<()>> {
-    TEST_WORKER_GATES.lock().expect("test worker gates").pop()
 }
 
 #[derive(Default)]
 pub(super) struct State {
+    /// Only the next worker of this fixture can take its stall.
+    #[cfg(feature = "test-support")]
+    test_worker_gate: Option<mpsc::Receiver<()>>,
     epoch: u64,
     ready: bool,
     visible: bool,
@@ -702,7 +696,7 @@ fn spawn(
     let (send, result) = mpsc::channel();
     let repaint = ctx.clone();
     #[cfg(feature = "test-support")]
-    let gate = take_test_gate();
+    let gate = state.work_items_goal.test_worker_gate.take();
     let thread = thread::Builder::new().name("work-item-review".into()).spawn(move || {
         #[cfg(feature = "test-support")]
         if let Some(gate) = gate { let _ = gate.recv(); }
@@ -740,7 +734,7 @@ fn spawn_publication(
     let (send, result) = mpsc::channel();
     let repaint = ctx.clone();
     #[cfg(feature = "test-support")]
-    let gate = take_test_gate();
+    let gate = app.tickets.work_items_goal.test_worker_gate.take();
     #[cfg(feature = "test-support")]
     let panic_root = root.as_path().to_owned();
     let checkout = root.clone();

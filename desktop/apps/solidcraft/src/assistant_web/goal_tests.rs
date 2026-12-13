@@ -207,7 +207,7 @@ impl Goal {
     /// Prepare a confirmation and stop its publication worker, returning the release gate.
     fn start_publication(&mut self) -> std::sync::mpsc::Sender<()> {
         self.prepare_confirmation();
-        let publish = ui::tickets::test_stall_next_tickets_worker();
+        let publish = ui::tickets::test_stall_next_tickets_worker(&mut self.app);
         self.admit_publication();
         publish
     }
@@ -420,7 +420,7 @@ fn a_save_waits_while_an_admitted_publication_owns_the_checkout() {
     let mut goal = Goal::new();
     goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
     goal.prepare_confirmation();
-    let publish = ui::tickets::test_stall_next_tickets_worker();
+    let publish = ui::tickets::test_stall_next_tickets_worker(&mut goal.app);
     let deadline = Instant::now() + Duration::from_secs(15);
     while !ui::tickets::goal_publishing(&goal.app) {
         goal.web.logic(&mut goal.app, &goal.ctx);
@@ -453,7 +453,7 @@ fn a_save_in_flight_refuses_a_goal_publication_admission() {
     confirm["review"] = ready["id"].clone();
     confirm["tree"] = ready["tree"].clone();
     // Prepare the confirmation, then let a save start before the owner admits publication.
-    let prepare = ui::tickets::test_stall_next_tickets_worker();
+    let prepare = ui::tickets::test_stall_next_tickets_worker(&mut goal.app);
     goal.post(confirm);
     let uid = goal.app.session.uid;
     ui::save_job::begin_test_save(&mut goal.app, uid);
@@ -475,7 +475,7 @@ fn a_save_in_flight_refuses_a_goal_publication_admission() {
 fn tickets_page_actions_wait_for_a_running_publication() {
     let mut goal = Goal::new();
     goal.prepare_confirmation();
-    let publish = ui::tickets::test_stall_next_tickets_worker();
+    let publish = ui::tickets::test_stall_next_tickets_worker(&mut goal.app);
     let deadline = Instant::now() + Duration::from_secs(15);
     while !ui::tickets::goal_publishing(&goal.app) {
         goal.web.logic(&mut goal.app, &goal.ctx);
@@ -498,7 +498,7 @@ fn a_hidden_tickets_view_keeps_an_uncertain_publication_hold() {
     let mut goal = Goal::new();
     ui::tickets::test_force_next_goal_publication_uncertain(&goal.root);
     goal.prepare_confirmation();
-    let publish = ui::tickets::test_stall_next_tickets_worker();
+    let publish = ui::tickets::test_stall_next_tickets_worker(&mut goal.app);
     let deadline = Instant::now() + Duration::from_secs(15);
     while !ui::tickets::goal_publishing(&goal.app) {
         goal.web.logic(&mut goal.app, &goal.ctx);
@@ -533,7 +533,7 @@ fn a_direct_file_tree_design_copy_waits_for_a_publication() {
 #[test]
 fn the_always_run_path_never_admits_a_hidden_preparation() {
     let mut goal = Goal::new();
-    let gate = ui::tickets::test_stall_next_tickets_worker();
+    let gate = ui::tickets::test_stall_next_tickets_worker(&mut goal.app);
     let review = goal.request("review", "hidden-review");
     goal.post(review);
     goal.web.page = super::Page::Assistant;
@@ -564,7 +564,7 @@ fn a_checked_out_publication_reloads_only_its_own_root_after_a_switch() {
     let confirm = delivery_confirm(&preview, &view);
     fixture.post(confirm);
     fixture.ready();
-    let publish = ui::tickets::test_stall_next_tickets_worker();
+    let publish = ui::tickets::test_stall_next_tickets_worker(&mut fixture.app);
     let deadline = Instant::now() + Duration::from_secs(15);
     while !ui::tickets::goal_publishing(&fixture.app) {
         fixture.web.logic(&mut fixture.app, &fixture.ctx);
@@ -1346,7 +1346,7 @@ fn a_review_on_another_fixture_cannot_consume_the_publication_stall() {
     let mut other = Goal::new();
     goal.prepare_confirmation();
     let review = other.request("review", "other-review");
-    let publish = ui::tickets::test_stall_next_tickets_worker();
+    let publish = ui::tickets::test_stall_next_tickets_worker(&mut goal.app);
 
     // Both spawns take their test gate on the owner thread. Order the unrelated
     // review's spawn between arming A's gate and admitting A's publication.
@@ -1445,7 +1445,7 @@ fn a_failed_checkout_probe_is_not_proof_the_target_is_unrelated() {
 #[test]
 fn a_publication_completes_on_the_always_run_path_on_the_assistant_page() {
     let (mut fixture, tip, _) = prepare_delivery(|_| {});
-    let publish = ui::tickets::test_stall_next_tickets_worker();
+    let publish = ui::tickets::test_stall_next_tickets_worker(&mut fixture.app);
     let deadline = Instant::now() + Duration::from_secs(15);
     while !ui::tickets::goal_publishing(&fixture.app) {
         fixture.web.logic(&mut fixture.app, &fixture.ctx);
@@ -1557,13 +1557,13 @@ fn tickets_goal_publication_runs_off_the_owner_after_admission_and_survives_clos
     let mut confirm = goal.request("confirm", "confirm");
     confirm["review"] = ready["id"].clone();
     confirm["tree"] = ready["tree"].clone();
-    let prepare = ui::tickets::test_stall_next_tickets_worker();
+    let prepare = ui::tickets::test_stall_next_tickets_worker(&mut goal.app);
     goal.post(confirm);
     assert_eq!(goal.state()["workItemsGoalBusy"], true, "the preparation worker was not admitted");
     assert_eq!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip, "the worker must not publish while preparing");
     prepare.send(()).unwrap();
     goal.ready();
-    let publish = ui::tickets::test_stall_next_tickets_worker();
+    let publish = ui::tickets::test_stall_next_tickets_worker(&mut goal.app);
     let deadline = Instant::now() + Duration::from_secs(15);
     while !ui::tickets::goal_publishing(&goal.app) {
         goal.web.logic(&mut goal.app, &goal.ctx);
@@ -4452,7 +4452,7 @@ fn a_late_restore_notice_uses_its_own_projects_item_title_and_actor() {
     let history = open_goal_history(&mut fixture, &delivery);
     let preview = restore_preview(&mut fixture, &history);
     prepare_notice_change(&mut fixture, preview);
-    let release = ui::tickets::test_stall_next_tickets_worker();
+    let release = ui::tickets::test_stall_next_tickets_worker(&mut fixture.app);
     let until = Instant::now() + Duration::from_secs(15);
     while !ui::tickets::goal_publishing(&fixture.app) {
         fixture.web.logic(&mut fixture.app, &fixture.ctx);
@@ -4502,7 +4502,7 @@ fn an_old_account_warning_for_the_same_target_still_shows_overflow() {
     let history = open_goal_history(&mut fixture, &delivery);
     let preview = restore_preview(&mut fixture, &history);
     prepare_notice_change(&mut fixture, preview);
-    let release = ui::tickets::test_stall_next_tickets_worker();
+    let release = ui::tickets::test_stall_next_tickets_worker(&mut fixture.app);
     let until = Instant::now() + Duration::from_secs(15);
     while !ui::tickets::goal_publishing(&fixture.app) {
         fixture.web.logic(&mut fixture.app, &fixture.ctx);
@@ -4545,7 +4545,7 @@ fn saving_during_a_work_items_write_or_its_reload_says_why_it_is_refused() {
     fixture.ready();
 
     // Stall the admitted publication, so the page is recording the confirmed change.
-    let publish = ui::tickets::test_stall_next_tickets_worker();
+    let publish = ui::tickets::test_stall_next_tickets_worker(&mut fixture.app);
     let until = Instant::now() + Duration::from_secs(15);
     while !ui::tickets::goal_publishing(&fixture.app) {
         fixture.web.logic(&mut fixture.app, &fixture.ctx);
@@ -5352,7 +5352,7 @@ fn check_deferred_delivery_change(undo: bool, newer_receipt: bool, save_copy: bo
     let preview = if undo { delivery_preview(&mut fixture, &history) }
         else { restore_preview(&mut fixture, &history) };
     prepare_notice_change(&mut fixture, preview);
-    let release = ui::tickets::test_stall_next_tickets_worker();
+    let release = ui::tickets::test_stall_next_tickets_worker(&mut fixture.app);
     let until = Instant::now() + Duration::from_secs(15);
     while !ui::tickets::goal_publishing(&fixture.app) {
         fixture.web.logic(&mut fixture.app, &fixture.ctx);
