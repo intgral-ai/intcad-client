@@ -2094,12 +2094,11 @@ fn window_work_save_third_result_editor_saves_and_imports_its_assigned_model() {
     host.change_design();
     assert!(host.app.session.is_dirty());
     let before = std::fs::read(&edit).unwrap();
-    let (request, reply) = ui::control::test_hold_chat_request(
+    let (reply, _turn) = ui::control::test_hold_chat_request(
         &mut host.app, "engine.execute", json!({"command":"file.save","params":{}}), false,
     );
     host.app.logic(&host.ctx);
-    assert_eq!(request.try_recv().unwrap()["ok"], false);
-    drop(reply);
+    assert_eq!(reply.try_recv().unwrap()["ok"], false);
     assert_eq!(std::fs::read(&edit).unwrap(), before);
     host.save("file.save", json!({}));
     assert!(!host.app.session.is_dirty(), "the person's save must write the assigned scratch design");
@@ -4250,12 +4249,16 @@ fn window_work_save_export_rejects_urdf_mesh_sidecar_symlink() {
 #[cfg(unix)]
 fn assert_protected_export_sidecar(format: &str, primary: &str, sidecar: &str) {
     let mut host = Host::new(format);
+    if format == "obj" {
+        let body = host.app.session.model.state().bodies[0].name.clone();
+        host.app.run("appearance.assign", json!({"bodies":[body],"color":"#ff0000"})).unwrap();
+    }
     let destination = host.root.join(primary);
     let target = host.root.join(".intcad/project.toml");
     let expected = std::fs::read(&target).unwrap();
     std::os::unix::fs::symlink(&target, host.root.join(sidecar)).unwrap();
     let response = host.app.run("file.export", json!({"path":destination,"format":format}));
-    assert_eq!(std::fs::read(&target).unwrap(), expected, "{format} wrote through its sidecar");
+    assert!(std::fs::read(&target).unwrap() == expected, "{format} wrote through its sidecar");
     assert!(response.is_err() && !destination.exists(), "{response:?}");
     std::fs::remove_file(host.root.join(sidecar)).unwrap();
     assert!(host.app.run("file.export", json!({"path":destination,"format":format})).is_ok());
