@@ -5146,15 +5146,20 @@ fn tickets_delivery_host_drops_ready_confirmation_on_rail_close_and_rejects_old_
 }
 
 #[test]
-fn tickets_delivery_host_drops_ready_confirmation_on_os_close_with_unsaved_prompt() {
+fn tickets_delivery_host_finishes_ready_confirmation_before_an_unrelated_unsaved_prompt() {
     let (mut fixture, tip, _) = prepare_delivery(|_| {});
+    assert_eq!(Git::checkout_symbolic_ref(&fixture.root).unwrap(), None);
     fixture.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
     fixture.frame(vec![], true, |_| {});
     assert!(!fixture.app.quit_requested && ui::documents::any_dirty(&fixture.app));
-    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
-    assert_eq!(fixture.state()["workItemsGoalBusy"], false);
+    fixture.settle_publication();
+    let recorded = fixture.git.resolve(DELIVERY_REF).unwrap();
+    assert_ne!(recorded, tip, "Quit must finish the confirmed change on the other branch");
+    fixture.app.logic(&fixture.ctx);
+    assert!(fixture.app.docs.closing.is_some(), "Quit must still ask about the dirty design");
     fixture.frame(vec![], false, |app| ui::documents::answer_prompt(app, ui::documents::Answer::Cancel));
-    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
+    assert!(!fixture.app.quit_requested && ui::documents::any_dirty(&fixture.app));
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), recorded);
 }
 
 #[test]
