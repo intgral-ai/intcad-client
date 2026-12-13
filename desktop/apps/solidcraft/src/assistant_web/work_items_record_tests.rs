@@ -1109,6 +1109,10 @@ fn record_save_as_into_the_project_records_and_outside_records_nothing() {
     let outside = outside_root.join("Free.sc");
     let before = outside_host.count();
     outside_host.save("file.save_as", json!({"path": outside.to_string_lossy(), "overwrite": true}));
+    assert!(outside.is_file(), "the save outside the project wrote its design");
+    assert!(!outside_host.app.session.is_dirty(), "the save outside the project succeeded");
+    assert!(outside_host.app.status.as_ref().is_none_or(|(_, _, error)| !*error),
+        "the save outside the project failed: {:?}", outside_host.app.status);
     assert_eq!(outside_host.count(), before, "a save outside Work Items records nothing");
     assert!(ui::save_job::record_status(&outside_host.app).is_none(), "no extra record status outside a repository");
 }
