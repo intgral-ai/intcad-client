@@ -618,10 +618,10 @@ fn report(app: &mut SolveApp, status: RecordStatus) {
             if let Some(warning) = warning {
                 app.set_status(format!(
                     "{}; {warning}",
-                    crate::i18n::format("ui.work_items_record_recorded", &[("commit", &short)])
+                    crate::i18n::format("ui.work_items_record_recorded_plain", &[("commit", &short)])
                 ), true);
             } else {
-                app.set_status(crate::i18n::format("ui.work_items_record_recorded", &[("commit", &short)]), false);
+                app.set_status(crate::i18n::format("ui.work_items_record_recorded_plain", &[("commit", &short)]), false);
             }
         }
         RecordStateView::NoChange => {
@@ -630,8 +630,8 @@ fn report(app: &mut SolveApp, status: RecordStatus) {
         RecordStateView::Superseded => {
             app.set_status(crate::i18n::tr("ui.work_items_record_superseded").to_string(), false);
         }
-        RecordStateView::NotRecorded { reason, .. } => {
-            app.set_status(crate::i18n::format("ui.work_items_record_not_recorded", &[("reason", &reason)]), false);
+        RecordStateView::NotRecorded { .. } => {
+            app.set_status(crate::i18n::tr("ui.work_items_record_not_recorded_plain").to_string(), false);
         }
     }
 }

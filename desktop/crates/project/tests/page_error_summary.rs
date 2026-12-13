@@ -179,6 +179,36 @@ fn visible_words_do_not_name_git_internals() {
 }
 
 #[test]
+fn every_situation_and_refusal_speaks_without_git_words() {
+    let plain = |text: &str, label: &str| {
+        let lower = text.to_ascii_lowercase();
+        for word in ["branch", "commit", "checkout", "worktree", "detached", "repository", "hash", "parent", "merge", "rebase", "blob"] {
+            assert!(
+                !lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|part| part == word),
+                "{label} names Git as {word:?}: {text}"
+            );
+        }
+        for word in ["分支", "引用", "顶端", "检出", "工作树", "分离头", "仓库", "哈希", "父提交", "合并", "变基", "对象"] {
+            assert!(!text.contains(word), "{label} names Git as {word:?}: {text}");
+        }
+    };
+    for situation in Situation::ALL {
+        for zh in [false, true] {
+            let (summary, next) = PageError::new(situation, "details").localized(zh);
+            plain(&summary, situation.code());
+            plain(&next, situation.code());
+        }
+    }
+    for reason in RefusalReason::ALL {
+        for zh in [false, true] {
+            let (summary, next) = PageError::refused(reason, "details").localized(zh);
+            plain(&summary, reason.code());
+            plain(&next, reason.code());
+        }
+    }
+}
+
+#[test]
 fn a_record_status_offers_retry_only_for_a_retryable_save() {
     let retry = PageError::of_record_status(Situation::NotRecorded, true, false, "the record failed");
     assert_eq!(retry.action(), Action::Retry);
