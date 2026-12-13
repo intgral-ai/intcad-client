@@ -209,6 +209,12 @@ impl InitPlan {
     pub fn project_files_commit(&self) -> bool {
         self.create_baseline && self.observed_head.is_some()
     }
+
+    /// The commit the preview read HEAD at, for the folded Technical details. `None` in an
+    /// unborn repository.
+    pub fn observed_head(&self) -> Option<&str> {
+        self.observed_head.as_deref()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
