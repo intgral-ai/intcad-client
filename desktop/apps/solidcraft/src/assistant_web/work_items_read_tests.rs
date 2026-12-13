@@ -359,8 +359,11 @@ fn tickets_stale_form_requests_receive_correlated_refusals_after_a_tab_switch() 
     let context = host.context();
     host.send(json!({"type":"ticket_work_items_comment", "context":context, "id":host.item,
         "tip":host.task_tip, "request":"already-recorded", "text":"First comment"})).unwrap();
+    assert_eq!(host.state()["workItems"]["comment"]["status"], "recorded");
+    host.send(json!({"type":"ticket_work_items_comment", "context":context, "id":host.item,
+        "tip":"0".repeat(40), "request":"already-stale", "text":"Comment from an older version"})).unwrap();
     let old = host.state();
-    assert_eq!(old["workItems"]["comment"]["status"], "recorded");
+    assert_eq!(old["workItems"]["comment"]["status"], "stale");
     let other = host.root.join("Other.sc");
     std::fs::copy(host.root.join("Box.sc"), &other).unwrap();
     let mut session = host.app.session.scratch();
@@ -372,6 +375,7 @@ fn tickets_stale_form_requests_receive_correlated_refusals_after_a_tab_switch() 
     let before = crate::assistant_ticket_writes_tests::project_evidence(&host.root);
     for (kind, request) in [
         ("ticket_work_items_comment", "already-recorded"),
+        ("ticket_work_items_comment", "already-stale"),
         ("ticket_work_items_comment", "comment-draft"),
         ("ticket_work_items_create", "create-draft"),
         ("ticket_work_items_edit", "edit-draft"),
@@ -382,7 +386,7 @@ fn tickets_stale_form_requests_receive_correlated_refusals_after_a_tab_switch() 
         ui::tickets::receive(&mut host.app, &host.ctx, &stale.to_string()).unwrap_err();
         let state = host.state();
         let receipt = state["ticketWriteRefusals"].as_array().unwrap().iter().find(|reply| reply["request"] == request);
-        if request == "already-recorded" {
+        if matches!(request, "already-recorded" | "already-stale") {
             assert!(receipt.is_none(), "a receipt already exists for that request");
         } else {
             assert_eq!(receipt, Some(&json!({"type":kind, "context":context, "request":request, "code":"stale_session"})));
