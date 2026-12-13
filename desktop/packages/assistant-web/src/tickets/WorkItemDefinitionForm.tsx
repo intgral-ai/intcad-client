@@ -4,7 +4,7 @@ import { Button } from '@/ds/components/Button';
 import { Notice } from '@/ds/components/Notice';
 import { Textarea } from '@/ds/components/Textarea';
 import { ask, lastTickets, post, ticketWriteRefusal } from '../host';
-import type { TicketsState, WorkItemDefinitionKind, WorkItemDefinitionPin, WorkItemDefinitionReceipt, WorkItemsSnapshot } from '../host';
+import type { TicketsState, WorkItemDefinitionKind, WorkItemDefinitionPin, WorkItemDefinitionReceipt, WorkItemsDelegationReceipt, WorkItemsDesignChoice, WorkItemsSnapshot } from '../host';
 import { DefinitionNotice } from './WorkItemDefinitionMessages';
 import { GitIdentity } from './GitIdentity';
 import { TechnicalDetails } from './ErrorNotice';
@@ -14,6 +14,74 @@ export type DefinitionEditor = { pin: WorkItemDefinitionPin } & (
   | { operation: 'create'; goalOnly?: boolean; title?: string; description?: string }
   | { operation: 'edit'; item: string; title: string; description: string }
 );
+
+export function GoalHandoffForm({ editor, context, designs, receipt, words, canWrite, visible, onClose, onLocked }: {
+  editor: Extract<DefinitionEditor, { operation: 'create' }>; context: string; designs: WorkItemsDesignChoice[];
+  receipt?: WorkItemsDelegationReceipt | null; words: TicketsState['strings'];
+  canWrite: boolean; visible: boolean; onClose: () => void; onLocked: (locked: boolean) => void;
+}) {
+  const [description, setDescription] = useState([editor.title, editor.description].filter(Boolean).join('\n\n'));
+  const [design, setDesign] = useState(designs[0]?.path ?? '');
+  const [requirements, setRequirements] = useState('');
+  const [extract, setExtract] = useState(false);
+  const [request, setRequest] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const [noAnswer, setNoAnswer] = useState(false);
+  const intent = useRef<HTMLTextAreaElement>(null);
+  const current = receipt?.request === request ? receipt : null;
+  const verificationNeeded = current?.status === 'uncertain' || noAnswer;
+  const busy = (sending && !current) || current?.status === 'recording' || current?.status === 'opening';
+  const saved = current?.status === 'recorded' || current?.status === 'started';
+  const lines = requirements.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const ready = description.trim() && designs.some(choice => choice.path === design) && lines.length <= 64
+    && lines.every(line => new TextEncoder().encode(line).length <= 800);
+  useEffect(() => { if (visible) intent.current?.focus(); }, [visible]);
+  useLayoutEffect(() => { onLocked(busy || verificationNeeded); }, [busy, verificationNeeded, onLocked]);
+
+  return <form hidden={!visible} className="space-y-3 rounded-lg border border-border bg-card p-3" onSubmit={event => {
+    event.preventDefault();
+    if (!canWrite || busy || !ready || current?.status === 'started') return;
+    const id = request ?? crypto.randomUUID();
+    setRequest(id);
+    setNoAnswer(false);
+    setSending(true);
+    const answer = (ok: boolean) => { setSending(false); setNoAnswer(!ok); };
+    if (current) {
+      ask({ type: 'ticket_work_items_resume_goal', context, request: id, goal: current.goal ?? null }, answer);
+    } else {
+      ask({ type: 'ticket_work_items_delegate_goal', context, request: id, description, design, requirements: lines, extract }, answer);
+    }
+  }}>
+    <h2 className="text-sm font-semibold">{words.workItemsGoalNew}</h2>
+    <fieldset disabled={request !== null || !canWrite} className="space-y-2">
+      <label className="block text-sm font-medium" htmlFor="work-item-title">{words.workItemsHandoffIntent}</label>
+      <Textarea ref={intent} id="work-item-title" value={description} maxLength={2000} rows={3} required onChange={event => setDescription(event.target.value)} />
+      <label className="block text-sm font-medium" htmlFor="work-item-goal-design">{words.workItemsHandoffDesign}</label>
+      <select id="work-item-goal-design" value={design} onChange={event => setDesign(event.target.value)}
+        required className="w-full rounded border border-border bg-background px-2 py-1 text-sm">
+        {!designs.length && <option value="">—</option>}
+        {designs.map(choice => <option key={choice.path} value={choice.path}>{choice.name}</option>)}
+      </select>
+      <label className="block text-sm font-medium" htmlFor="work-item-goal-requirements">{words.workItemsHandoffRequirements}</label>
+      <Textarea id="work-item-goal-requirements" value={requirements} rows={3} maxLength={8000} onChange={event => setRequirements(event.target.value)} />
+      <label className="flex items-start gap-2 text-sm">
+        <input type="checkbox" checked={extract} onChange={event => setExtract(event.target.checked)} className="mt-1" />
+        {words.workItemsHandoffExtract}
+      </label>
+    </fieldset>
+    {busy && <p role="status" className="text-sm">{words.workItemsHandoffRecording}</p>}
+    {current?.status === 'recorded' && <p role="status" className="text-sm">{words.workItemsHandoffRecorded}</p>}
+    {current?.status === 'started' && <p role="status" className="text-sm">{words.workItemsHandoffStarted}</p>}
+    {verificationNeeded && <p role="alert" className="text-sm">{words.workItemsHandoffUnverified}</p>}
+    {current?.details && <TechnicalDetails words={words} text={current.details} />}
+    <div className="flex flex-wrap gap-2">
+      {current?.status !== 'started' && <Button type="submit" size="sm" disabled={!canWrite || busy || !ready}>
+        {verificationNeeded ? words.workItemsHandoffRecheck : saved ? words.workItemsHandoffOpen : words.workItemsHandoffSubmit}
+      </Button>}
+      <Button type="button" size="sm" variant="ghost" disabled={busy || (verificationNeeded && !current)} onClick={onClose}>{words.workItemsCancel}</Button>
+    </div>
+  </form>;
+}
 
 type Version = {
   pin: WorkItemDefinitionPin;
@@ -56,7 +124,6 @@ export function WorkItemDefinitionForm({ editor, view, words, visible, canWrite,
 }) {
   const { context } = view;
   const { operation } = editor;
-  const goalOnly = editor.operation === 'create' && editor.goalOnly === true;
   const [pin, setPin] = useState(editor.pin);
   const [title, setTitle] = useState(editor.title ?? '');
   const [description, setDescription] = useState(editor.description ?? '');
@@ -147,7 +214,7 @@ export function WorkItemDefinitionForm({ editor, view, words, visible, canWrite,
     setTimedOut(false);
     const text = { title, description };
     if (editor.operation === 'create') {
-      post({ type: 'ticket_work_items_create', context, request: next, draft: { base: pin, kind: goalOnly ? 'goal' : kind, ...text } });
+      post({ type: 'ticket_work_items_create', context, request: next, draft: { base: pin, kind, ...text } });
     } else {
       post({ type: 'ticket_work_items_edit', context, request: next, draft: { item: editor.item, target: pin, ...text } });
     }
@@ -160,17 +227,15 @@ export function WorkItemDefinitionForm({ editor, view, words, visible, canWrite,
     <form className="space-y-3 rounded-lg border border-border bg-card p-3" aria-labelledby="work-item-definition-heading"
       onSubmit={event => { event.preventDefault(); submit(); }}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 id="work-item-definition-heading" className="text-sm font-semibold">{goalOnly ? words.workItemsGoalNew : operation === 'create' ? words.workItemsNew : words.workItemsEdit}</h2>
+        <h2 id="work-item-definition-heading" className="text-sm font-semibold">{operation === 'create' ? words.workItemsNew : words.workItemsEdit}</h2>
         <Button type="button" size="sm" variant="ghost" icon={<RefreshCw />} disabled={waiting || refreshing || !!view.comparison} onClick={refresh}>{words.workItemsRefresh}</Button>
       </div>
       <Notice variant="warning"><Notice.Message>{words.workItemsDefExclusive}</Notice.Message></Notice>
       {editor.operation === 'edit' && <p className="break-all font-mono text-xs">{editor.item}</p>}
-      {goalOnly ? <TechnicalDetails text={`${pin.reference}\n${pin.tip}`} words={words} />
-        : <Pin pin={pin} label={operation === 'create' ? words.workItemsBase : words.workItemsEditTarget} />}
+      <Pin pin={pin} label={operation === 'create' ? words.workItemsBase : words.workItemsEditTarget} />
       {stale && !locked && <p role="alert" className="text-sm">{words.workItemsDefStale}</p>}
       {!locked && candidate && <section aria-label={words.workItemsUpdatedPin} className="space-y-2">
-        {goalOnly ? <TechnicalDetails text={`${candidate.pin.reference}\n${candidate.pin.tip}`} words={words} />
-          : <Pin pin={candidate.pin} label={words.workItemsUpdatedPin} />}
+        <Pin pin={candidate.pin} label={words.workItemsUpdatedPin} />
         {candidate.definition && <dl className="space-y-1 rounded-md border border-border p-2 text-sm">
           <dt className="font-medium">{words.workItemsFieldTitle}</dt>
           <dd className="whitespace-pre-wrap break-words">{candidate.definition.title}</dd>
@@ -185,7 +250,7 @@ export function WorkItemDefinitionForm({ editor, view, words, visible, canWrite,
         <DefinitionNotice words={words} context={view.context} summary="workItemsDefRefused" detail={reply.error} />
         {reply.identity && <GitIdentity context={view.context} words={words} />}
       </div>}
-      {operation === 'create' && !goalOnly && <div className="space-y-1">
+      {operation === 'create' && <div className="space-y-1">
         <label htmlFor="work-item-kind" className="block text-sm font-medium">{words.workItemsKind}</label>
         <select id="work-item-kind" value={kind} disabled={locked}
           className="w-full rounded border border-border bg-background px-2 py-1 text-sm"

@@ -1,13 +1,96 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/ds/components/Button';
 import { Notice } from '@/ds/components/Notice';
-import { ErrorNotice } from './ErrorNotice';
-import { post, ticketWriteRefusal } from '../host';
+import { ErrorNotice, TechnicalDetails } from './ErrorNotice';
+import { ask, post, ticketWriteRefusal } from '../host';
 import { GitIdentity } from './GitIdentity';
-import type { TicketsState, WorkItemDefinitionPin, WorkItemRequirementReceipt, WorkItemsSnapshot } from '../host';
+import type { TicketsState, WorkItemDefinitionPin, WorkItemRequirementReceipt, WorkItemsDelegationReceipt, WorkItemsDesignChoice, WorkItemsRequirementChange, WorkItemsSnapshot } from '../host';
 
 /** The most a goal's typed whole-design volume may be, in mm³; the native write refuses more. */
 const MAX_VOLUME_MM3 = 1e12;
+
+export type RequirementEditor = { seen: string } & (
+  | { operation: 'create'; goal: string }
+  | { operation: 'edit'; item: string; title: string; volume?: { path: string; max_mm3: number } }
+  | { operation: 'carry'; goal: string; item: string }
+);
+
+export function StandaloneRequirementForm({ editor, context, designs, receipt, words, canWrite, onClose }: {
+  editor: RequirementEditor; context: string; designs: WorkItemsDesignChoice[]; receipt?: WorkItemsDelegationReceipt | null;
+  words: TicketsState['strings']; canWrite: boolean; onClose: () => void;
+}) {
+  const editing = editor.operation === 'edit';
+  const carrying = editor.operation === 'carry';
+  const [title, setTitle] = useState(editing ? editor.title : '');
+  const [volume, setVolume] = useState(editing && !!editor.volume);
+  const [path, setPath] = useState((editing && editor.volume?.path) || designs[0]?.path || '');
+  const [maximum, setMaximum] = useState(editing && editor.volume ? String(editor.volume.max_mm3) : '');
+  const [request, setRequest] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const [noAnswer, setNoAnswer] = useState(false);
+  const reply = receipt?.request === request ? receipt : null;
+  const busy = (sending && !reply) || reply?.status === 'recording';
+  const uncertain = noAnswer || reply?.status === 'uncertain';
+  const saved = reply?.status === 'saved' || reply?.status === 'carryNeeded';
+  const max = Number(maximum);
+  const ready = carrying || (title.trim() && (!volume || (
+    designs.some(choice => choice.path === path) && Number.isFinite(max) && max > 0 && max <= MAX_VOLUME_MM3
+  )));
+  const label = carrying ? words.workItemsRequirementCarry : editing ? words.workItemsRequirementEdit : words.workItemsStandaloneRequirement;
+  return <form data-work-items-standalone-requirement aria-label={label}
+    className="space-y-2 rounded-lg border border-border bg-card p-3" onSubmit={event => {
+      event.preventDefault();
+      if (!canWrite || busy || saved || !ready) return;
+      const id = request ?? crypto.randomUUID();
+      const constraint = volume ? { kind: 'volume' as const, path, max_mm3: max } : { kind: 'manual' as const };
+      let draft: WorkItemsRequirementChange;
+      if (carrying) draft = editor;
+      else if (editing) draft = { operation: 'edit', item: editor.item, seen: editor.seen, title, constraint: editor.volume ? constraint : undefined };
+      else draft = { ...editor, title, constraint };
+      setRequest(id);
+      setNoAnswer(false);
+      setSending(true);
+      ask({ type: 'ticket_work_items_requirement_write', context, request: id, draft }, ok => {
+        setSending(false);
+        setNoAnswer(!ok);
+      });
+    }}>
+    <h2 className="text-sm font-semibold">{label}</h2>
+    {!carrying && <fieldset className="space-y-2" disabled={request !== null || !canWrite}>
+      <label className="block text-sm" htmlFor="standalone-requirement-title">{words.workItemsRequirementTitle}</label>
+      <input id="standalone-requirement-title" value={title} maxLength={200} required
+        className="w-full rounded border border-border bg-background px-2 py-1 text-sm"
+        onChange={event => setTitle(event.target.value)} />
+      {!editing && <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" checked={volume} onChange={event => setVolume(event.target.checked)} />
+        {words.workItemsRequirementVolume}
+      </label>}
+      {volume && <>
+        <label htmlFor="standalone-requirement-design" className="block text-sm">{words.workItemsHandoffDesign}</label>
+        <select id="standalone-requirement-design" value={path} onChange={event => setPath(event.target.value)} required
+          className="w-full rounded border border-border bg-background px-2 py-1 text-sm">
+          {designs.map(choice => <option key={choice.path} value={choice.path}>{choice.name}</option>)}
+        </select>
+        <label htmlFor="standalone-requirement-max" className="block text-sm">{words.workItemsRequirementMaximum}</label>
+        <input id="standalone-requirement-max" type="number" step="any" value={maximum} required
+          className="w-full rounded border border-border bg-background px-2 py-1 text-sm"
+          onChange={event => setMaximum(event.target.value)} />
+      </>}
+    </fieldset>}
+    {busy && <p role="status" className="text-sm">{words.workItemsHandoffRecording}</p>}
+    {uncertain && <p role="alert" className="text-sm">{words.workItemsHandoffUnverified}</p>}
+    {reply?.details && <TechnicalDetails words={words} text={reply.details} />}
+    {saved && <p role="status" className="text-sm">
+      {reply?.status === 'carryNeeded' ? words.workItemsRequirementCarryNeeded : words.workItemsRequirementSaved}
+    </p>}
+    <div className="flex flex-wrap gap-2">
+      {!saved && <Button type="submit" size="sm" disabled={!canWrite || busy || !ready}>
+        {uncertain ? words.workItemsHandoffRecheck : label}
+      </Button>}
+      <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={onClose}>{words.workItemsCancel}</Button>
+    </div>
+  </form>;
+}
 
 /** Decision 6's one typed goal requirement: title, a manifest design, and a volume bound. */
 export function WorkItemRequirementForm({ view, pin, words, canWrite, onClose, writeRefusals }: {

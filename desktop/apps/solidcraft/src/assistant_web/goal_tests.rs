@@ -63,6 +63,31 @@ fn panel_delegate_records_two_requirements_before_chat() {
     }).collect();
     assert_eq!(prompts.len(), 1);
     assert!(prompts[0].contains("documents") && prompts[0].contains("aren’t available"), "{prompts:?}");
+    assert!(fixture.app.agent_chat.open);
+    let inbox = fixture.inbox(|inbox| inbox["goals"].as_array().unwrap().iter().any(|goal| goal["goal"] == id && goal["session"].is_number()));
+    let goal = inbox["goals"].as_array().unwrap().iter().find(|goal| goal["goal"] == id).unwrap();
+    assert_eq!(goal["designName"], "Box");
+    assert_eq!(goal["assistantAvailable"], false);
+}
+
+#[test]
+fn panel_delegate_opens_the_design_from_the_project_inventory() {
+    let mut fixture = Goal::bare();
+    let other = fixture.root.join("Other.sc");
+    std::fs::copy(fixture.root.join("Box.sc"), &other).unwrap();
+    let manifest = fixture.root.join(".intcad/project.toml");
+    let input = std::fs::read_to_string(&manifest).unwrap();
+    assert!(input.contains("designs = [\"Box.sc\"]"));
+    std::fs::write(&manifest, input.replace("designs = [\"Box.sc\"]", "designs = [\"Box.sc\", \"Other.sc\"]")).unwrap();
+    fixture.git.text(&["add", ".intcad/project.toml", "Other.sc"]).unwrap();
+    fixture.git.text(&["commit", "-m", "Add second design"]).unwrap();
+    let state = fixture.state();
+    fixture.send(json!({"type":"ticket_work_items_delegate_goal","context":state["workItemsContext"],"request":"delegate",
+        "description":"Improve the second design","design":"Other.sc","requirements":[]})).unwrap();
+    let receipt = settle_delegation(&mut fixture);
+    assert_eq!(receipt["status"], "started", "{receipt}");
+    assert_eq!(fixture.app.session.path.as_deref(), other.to_str());
+    assert_eq!(ui::documents::open_sessions(&fixture.app).len(), 2);
 }
 
 #[test]

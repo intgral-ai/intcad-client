@@ -303,6 +303,14 @@ impl WindowWork {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn release_owned_by(&mut self, conversation: &std::sync::Arc<()>) {
+        if self.owner.as_ref().is_some_and(|owner| std::sync::Arc::ptr_eq(owner, conversation)) {
+            self.active = None;
+            self.owner = None;
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn inbox_session(&self, live: &WindowContext) -> Option<(String, u64)> {
         self.active.as_ref().filter(|binding| {
             binding.window == live.window && binding.generation == live.generation
@@ -530,11 +538,7 @@ pub fn bind(app: &mut SolveApp, goal: impl Into<String>) -> Result<Binding, Bind
 }
 
 pub(crate) fn release_conversation(app: &mut SolveApp) {
-    let work = &mut app.work_items_session;
-    if work.owner.as_ref().is_some_and(|owner| std::sync::Arc::ptr_eq(owner, &app.agent_chat.conversation)) {
-        work.active = None;
-        work.owner = None;
-    }
+    app.work_items_session.release_owned_by(&app.agent_chat.conversation);
 }
 
 /// Admit work for a binding, observing the live window context exactly once.

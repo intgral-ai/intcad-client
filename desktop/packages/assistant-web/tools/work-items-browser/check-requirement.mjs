@@ -28,3 +28,31 @@ await fixture(async function newGoalHasNoKindPicker(page, push, language) {
   assert.equal(await page.evaluate(() => window.messages.filter(message => message.type === 'ticket_work_items_delegate_goal').length), 1);
   console.log(`newGoalHasNoKindPicker (${language}): passed`);
 });
+
+await fixture(async function standaloneRequirement(page, push, language) {
+  const zh = language === 'zh';
+  const goal = { goal: 'goal', title: 'Goal with typed requirements', description: '', requirements: [], tasks: [] };
+  const editTarget = { reference: 'refs/heads/task/goal', tip: 'goal-tip' };
+  const state = {
+    workItemsInbox: { loaded: true, goals: [goal], requests: [] },
+    workItemsDelegationDesigns: [{ path: 'Box.sc', name: 'Box' }],
+    workItems: { context: '1', items: [], error: null,
+      detail: { id: 'goal', definition: { kind: 'goal', title: goal.title }, editTarget, locations: [editTarget], events: [] } },
+  };
+  await push(state);
+  await page.getByText(zh ? '自己动手' : 'Do it myself', { exact: true }).click();
+  const add = zh ? '添加一条要求' : 'Add a requirement';
+  await page.getByRole('button', { name: add, exact: true }).click();
+  const form = page.locator('[data-work-items-standalone-requirement]');
+  await form.locator('#standalone-requirement-title').fill('Limit volume');
+  await form.getByRole('checkbox').check();
+  await form.locator('#standalone-requirement-max').fill('100');
+  await form.getByRole('button', { name: add, exact: true }).click();
+  const sent = await page.evaluate(() => window.messages.find(message => message.type === 'ticket_work_items_requirement_write'));
+  assert.deepEqual(sent.draft, {
+    operation: 'create', goal: 'goal', seen: 'goal-tip', title: 'Limit volume',
+    constraint: { kind: 'volume', path: 'Box.sc', max_mm3: 100 },
+  });
+  assert.equal(await page.evaluate(() => window.messages.filter(message => message.type === 'ticket_work_items_requirement_add').length), 0);
+  console.log(`standaloneRequirement (${language}): passed`);
+});

@@ -23,7 +23,7 @@ const MAX_ALTERNATIVES: usize = 16;
 
 const REQUIREMENT_MEMBERS: [&str; 6] = ["state", "volume_limit", "envelope", "source", "proposed_by", "confirmed_by"];
 const DECISION_MEMBERS: [&str; 2] = ["alternatives", "choice"];
-const GOAL_MEMBERS: [&str; 1] = ["delivery_target"];
+const GOAL_MEMBERS: [&str; 2] = ["delivery_target", "design_path"];
 
 /// Whether a requirement still waits for a person or already limits the work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +145,8 @@ pub struct DecisionSpec {
 pub struct GoalSpec {
     /// The branch a person chose for delivery, such as `refs/heads/main`.
     pub delivery_target: Option<String>,
+    /// The design selected from the project inventory, relative to the project.
+    pub design_path: Option<String>,
 }
 
 /// Why a kind's typed members could not be read.
@@ -271,7 +273,11 @@ pub fn goal(bytes: &[u8]) -> Result<GoalSpec, KindError> {
             reason: format!("`{target}` must name a branch under `refs/heads/`, outside `task/` and `work/`"),
         });
     }
-    Ok(GoalSpec { delivery_target })
+    let design_path = decode::<String>(&document, "design_path")?;
+    if let Some(path) = &design_path {
+        validate_path(path, "design_path")?;
+    }
+    Ok(GoalSpec { delivery_target, design_path })
 }
 
 /// Write a requirement's typed members, removing the ones whose value is the default.
@@ -316,6 +322,7 @@ pub fn set_decision(item: &mut Item, spec: &DecisionSpec) {
 /// Write a goal's typed members, removing the default delivery target.
 pub fn set_goal(item: &mut Item, spec: &GoalSpec) {
     write_string(&mut item.extra, "delivery_target", spec.delivery_target.as_deref());
+    write_string(&mut item.extra, "design_path", spec.design_path.as_deref());
 }
 
 #[derive(Deserialize)]
@@ -739,7 +746,8 @@ mod tests {
         assert_eq!(
             goal(&bytes).unwrap(),
             GoalSpec {
-                delivery_target: Some("refs/heads/main".into())
+                delivery_target: Some("refs/heads/main".into()),
+                design_path: None,
             }
         );
     }

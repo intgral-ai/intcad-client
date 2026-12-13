@@ -30,6 +30,34 @@ fn panel_delegate_rejects_an_unlisted_design_before_writing() {
 }
 
 #[test]
+fn panel_delegate_standalone_requirement_reuses_the_record_and_carries_exact_edits() {
+    use intcad_project::work_items::{Actor, Item, WorkItems, kinds, store::GoalDelegation};
+    let (root, _) = project();
+    let store = WorkItems::open(&root).unwrap();
+    let actor = Actor::human("alice").unwrap();
+    let goal = store.record_delegated_goal(&actor, "delegated", &GoalDelegation {
+        description: "Improve the bracket".into(), design: "Bracket.sc".into(), requirements: Vec::new(), extract: false,
+    }, false).unwrap();
+    let goal_tip = store.load(&goal).unwrap().tip;
+    let constraint = |max_mm3| kinds::Constraint::VolumeLimit { path: "Bracket.sc".into(), max_mm3 };
+    let requirement = store.create_panel_requirement(&actor, "requirement", &goal, &goal_tip, "Limit volume", constraint(100.0)).unwrap();
+    let refs = store.git().text(&["show-ref"]).unwrap();
+    assert_eq!(store.create_panel_requirement(&actor, "requirement", &goal, &goal_tip, "Limit volume", constraint(100.0)).unwrap(), requirement);
+    assert_eq!(store.git().text(&["show-ref"]).unwrap(), refs);
+    let old = store.load(&requirement).unwrap();
+    let edited = store.edit_panel_requirement(&actor, &requirement, &old.tip, "Keep it lighter", Some(constraint(90.0))).unwrap();
+    assert!(edited.skipped.is_empty(), "{edited:?}");
+    let tip = store.load(&goal).unwrap().tip;
+    let path = Item::path(&requirement);
+    let bytes = store.git().blob(&edited.commit.commit, &path).unwrap().unwrap();
+    assert_eq!(store.git().blob(&tip, &path).unwrap().as_deref(), Some(bytes.as_slice()));
+    assert_eq!(kinds::requirement(&bytes).unwrap().constraint, constraint(90.0));
+    assert!(!store.carry_requirement(&actor, &goal, &requirement, &tip).unwrap().recorded);
+    let goal_bytes = store.git().blob(&tip, &Item::path(&goal)).unwrap().unwrap();
+    assert_eq!(kinds::goal(&goal_bytes).unwrap().design_path.as_deref(), Some("Bracket.sc"));
+}
+
+#[test]
 #[ignore = "subprocess fixture owned by the editor exit regression"]
 fn third_editor_child_waits_for_eof() {
     std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink()).unwrap();

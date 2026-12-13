@@ -150,6 +150,34 @@ pub struct CreateDraft {
     pub extra: Map<String, Value>,
 }
 
+/// A person's handoff, already parsed by the native panel. Request identity is separate.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoalDelegation {
+    pub description: String,
+    pub design: String,
+    pub requirements: Vec<String>,
+    #[serde(default)]
+    pub extract: bool,
+}
+
+fn require_inventory_design(git: &Git, base: &str, path: &str) -> Result<(), StoreError> {
+    if super::panel_definition::requirement_models(git, base)?.iter().any(|design| design == path) {
+        Ok(())
+    } else {
+        Err(StoreError::Refused("the design is not in the project's recorded inventory".into()))
+    }
+}
+
+fn reserved_panel_id(request: &str, part: &str) -> String {
+    let mut digest = Sha256::new();
+    digest.update(b"IntCAD panel creation\0");
+    digest.update(request.as_bytes());
+    digest.update(b"\0");
+    digest.update(part.as_bytes());
+    format!("{:x}", digest.finalize())[..32].to_owned()
+}
+
 /// An item definition now committed on its task branch.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Created {
@@ -664,7 +692,170 @@ impl WorkItems {
     /// Create one definition for an actor: authorize it, base it on the right branch, then
     /// record it with the actor's trailers. The caller cannot choose the base.
     pub fn create_as(&self, actor: &Actor, draft: CreateDraft) -> Result<Created, StoreError> {
-        self.create_as_subject(actor, draft, None, None)
+        self.create_as_subject(actor, draft, None, None, None)
+    }
+
+    /// The same design inventory used by the typed definition forms.
+    pub fn panel_designs(&self) -> Result<Vec<String>, StoreError> {
+        let tip = self.default_branch_tip()?;
+        Ok(super::panel_definition::requirement_models(&self.git, &tip)?)
+    }
+
+    /// A retry looks for exactly the records this request can have made. It never
+    /// retries an uncertain create under a different item id.
+    pub fn record_delegated_goal(
+        &self, actor: &Actor, request: &str, draft: &GoalDelegation, verify_only: bool,
+    ) -> Result<String, StoreError> {
+        format::safe_id(request)?;
+        if actor.is_agent() || draft.description.trim().is_empty() || draft.description.len() > 8_000
+            || draft.requirements.len() > 64 || draft.requirements.iter().any(|text| text.trim().is_empty() || text.len() > 800)
+        {
+            return Err(StoreError::Refused("the handoff needs a person's goal and valid requirement text".into()));
+        }
+        let goal_id = reserved_panel_id(request, "goal");
+        let existing = self.local_definition(&goal_id)?;
+        if existing.is_none() && !verify_only {
+            require_inventory_design(&self.git, &self.default_branch_tip()?, &draft.design)?;
+        }
+        let verify_only = verify_only || existing.is_some();
+        let mut requirements = Vec::new();
+        for (index, text) in draft.requirements.iter().enumerate() {
+            let id = reserved_panel_id(request, &format!("requirement/{index}"));
+            let detached = self.person_requirement_draft(actor, text, "", kinds::Constraint::Manual)?;
+            let (_, bytes, _) = self.ensure_panel_created(actor, &id, detached, verify_only)?;
+            requirements.push((id, bytes));
+        }
+        let description = draft.description.trim();
+        let mut goal = CreateDraft {
+            kind: "goal".into(),
+            title: description.lines().next().unwrap_or_default().chars().take(200).collect(),
+            description: description.into(),
+            links: requirements.iter().map(|(id, _)| Link { rel: "requires".into(), id: id.clone(), extra: Map::new() }).collect(),
+            ..Default::default()
+        };
+        goal.extra.insert("design_path".into(), serde_json::json!(draft.design));
+        let (tip, _, _) = self.ensure_panel_created(actor, &goal_id, goal, verify_only)?;
+        for (id, bytes) in requirements {
+            if self.git.blob(&tip, &Item::path(&id))?.as_deref() != Some(bytes.as_slice()) {
+                return Err(StoreError::Mismatch("the goal does not carry the exact confirmed requirement".into()));
+            }
+        }
+        Ok(goal_id)
+    }
+
+    fn local_definition(&self, id: &str) -> Result<Option<(String, Vec<u8>, Item)>, StoreError> {
+        format::safe_id(id)?;
+        let Some(tip) = self.git.ref_target(&task_ref(id))? else { return Ok(None) };
+        let bytes = self.git.blob(&tip, &Item::path(id))?.ok_or_else(|| StoreError::Missing(id.into()))?;
+        let item = format::parse_item(&bytes)?;
+        if item.id != id {
+            return Err(StoreError::Mismatch("the definition belongs to another Work Item".into()));
+        }
+        Ok(Some((tip, bytes, item)))
+    }
+
+    fn ensure_panel_created(
+        &self, actor: &Actor, id: &str, draft: CreateDraft, verify_only: bool,
+    ) -> Result<(String, Vec<u8>, Item), StoreError> {
+        if self.local_definition(id)?.is_none() && !verify_only {
+            self.create_as_subject(actor, draft.clone(), None, None, Some(id))?;
+        }
+        let (tip, bytes, item) = self.local_definition(id)?.ok_or_else(|| StoreError::Missing(id.into()))?;
+        let commit = self.git.text(&["show", "-s", "--format=%B", &tip])?;
+        if actor_of_commit(&commit).as_ref() != Some(actor) || item.kind != draft.kind
+            || item.title != draft.title.trim() || item.description != draft.description || item.links != draft.links
+            || draft.extra.iter().any(|(key, value)| item.extra.get(key) != Some(value))
+        {
+            return Err(StoreError::Mismatch("the record no longer matches the person's request".into()));
+        }
+        if item.kind == "goal" && kinds::goal(&bytes).ok().and_then(|spec| spec.delivery_target).is_none() {
+            return Err(StoreError::Mismatch("the goal does not have a recorded destination".into()));
+        }
+        Ok((tip, bytes, item))
+    }
+
+    fn person_requirement_draft(
+        &self, actor: &Actor, title: &str, description: &str, constraint: kinds::Constraint,
+    ) -> Result<CreateDraft, StoreError> {
+        if actor.is_agent() || title.trim().is_empty() || title.len() > 800 || description.len() > 8_000 {
+            return Err(StoreError::Refused("a person must provide valid requirement text".into()));
+        }
+        let mut item = Item::new("requirement".into(), "requirement", title.trim().into());
+        kinds::set_requirement(&mut item, &kinds::RequirementSpec {
+            state: kinds::RequirementState::Confirmed, constraint,
+            source: None, proposed_by: Some(actor.label()), confirmed_by: Some(actor.account.clone()),
+        });
+        kinds::requirement(&format::item_bytes(&item)?).map_err(|error| StoreError::Refused(error.to_string()))?;
+        Ok(CreateDraft {
+            kind: item.kind, title: item.title, description: description.into(), extra: item.extra, ..Default::default()
+        })
+    }
+
+    /// A typed requirement lives on its own task ref, then its verified bytes are
+    /// carried to the goal by the ordinary requirement link operation.
+    pub fn create_panel_requirement(
+        &self, actor: &Actor, request: &str, goal: &str, seen: &str,
+        title: &str, constraint: kinds::Constraint,
+    ) -> Result<String, StoreError> {
+        format::safe_id(request)?;
+        let (tip, item) = self.panel_goal(goal)?;
+        let id = reserved_panel_id(request, "standalone requirement");
+        let linked = item.links.iter().any(|link| link.rel == "requires" && link.id == id);
+        if !linked && tip != seen {
+            return Err(StoreError::Conflict { ref_name: task_ref(goal), expected: seen.into(), found: tip });
+        }
+        if let kinds::Constraint::VolumeLimit { path, .. } | kinds::Constraint::Envelope { path, .. } = &constraint {
+            require_inventory_design(&self.git, &self.default_branch_tip()?, path)?;
+        }
+        let draft = self.person_requirement_draft(actor, title, "", constraint)?;
+        let (_, bytes, _) = self.ensure_panel_created(actor, &id, draft, linked)?;
+        let tip = if linked { tip } else { self.link_requirement(actor, goal, &id, seen)?.commit };
+        if self.git.blob(&tip, &Item::path(&id))?.as_deref() != Some(bytes.as_slice()) {
+            return Err(StoreError::Mismatch("the goal does not carry the confirmed requirement".into()));
+        }
+        Ok(id)
+    }
+
+    /// Edit the standalone definition; the existing edit operation carries its exact
+    /// committed revision to each local goal and reports any carry that still needs attention.
+    pub fn edit_panel_requirement(
+        &self, actor: &Actor, id: &str, seen: &str, title: &str, constraint: Option<kinds::Constraint>,
+    ) -> Result<Edited, StoreError> {
+        let (tip, bytes, mut item) = self.local_definition(id)?.ok_or_else(|| StoreError::Missing(id.into()))?;
+        let mut spec = kinds::requirement(&bytes).map_err(|error| StoreError::Refused(error.to_string()))?;
+        if actor.is_agent() || title.trim().is_empty() || title.len() > 800 {
+            return Err(StoreError::Refused("a person must provide valid requirement text".into()));
+        }
+        item.title = title.trim().into();
+        if let Some(constraint) = constraint {
+            if let kinds::Constraint::VolumeLimit { path, .. } | kinds::Constraint::Envelope { path, .. } = &constraint {
+                require_inventory_design(&self.git, &self.default_branch_tip()?, path)?;
+            }
+            spec.constraint = constraint;
+        }
+        kinds::set_requirement(&mut item, &spec);
+        if tip != seen && format::parse_item(&bytes)? == item {
+            // Acknowledgement was lost after the edit. Do not reapply it over an
+            // advanced definition. A missed carry can be retried separately.
+            return Ok(Edited { commit: Commit { ref_name: task_ref(id), tree: self.git.commit_tree(&tip)?,
+                commit: tip, recorded: false }, skipped: self.linked_local_goals(id)?.0.into_iter()
+                    .map(|(goal, _)| (goal, "verify the carry".into())).collect() });
+        }
+        self.edit_as(actor, &item, Some(seen), None)
+    }
+
+    /// Reject old embedded records before taking a standalone writer route.
+    pub fn panel_goal(&self, id: &str) -> Result<(String, Item), StoreError> {
+        let (tip, bytes, item) = self.local_definition(id)?.ok_or_else(|| StoreError::Missing(id.into()))?;
+        let spec = kinds::goal(&bytes).map_err(|error| StoreError::Refused(error.to_string()))?;
+        if !item.editable() || spec.delivery_target.is_none() {
+            return Err(StoreError::Refused("the old goal is read-only".into()));
+        }
+        for link in item.links.iter().filter(|link| link.rel == "requires") {
+            let (_, bytes, _) = self.local_definition(&link.id)?.ok_or_else(|| StoreError::Missing(link.id.clone()))?;
+            kinds::requirement(&bytes).map_err(|error| StoreError::Refused(error.to_string()))?;
+        }
+        Ok((tip, item))
     }
 
     /// Read the enclosing destination when the window puts a phase creation up for approval.
@@ -688,7 +879,7 @@ impl WorkItems {
     pub(crate) fn create_phase_goal(
         &self, actor: &Actor, draft: CreateDraft, enclosing: &str, destination: &str,
     ) -> Result<Created, StoreError> {
-        self.create_as_subject(actor, draft, None, Some((enclosing, destination)))
+        self.create_as_subject(actor, draft, None, Some((enclosing, destination)), None)
     }
 
     /// The one creation path, with an optional exact commit subject. [`Self::create_as`] uses the
@@ -700,6 +891,7 @@ impl WorkItems {
         draft: CreateDraft,
         subject: Option<&str>,
         enclosing: Option<(&str, &str)>,
+        reserved_id: Option<&str>,
     ) -> Result<Created, StoreError> {
         if let Some(member) = format::ITEM_MEMBERS
             .iter()
@@ -709,7 +901,7 @@ impl WorkItems {
                 "extra cannot set {member}"
             )));
         }
-        let (prepared, mut bytes, ref_name) = self.prepare_create(draft)?;
+        let (prepared, mut bytes, ref_name) = self.prepare_create(draft, reserved_id)?;
         // These bytes are authoritative: parse them before any typed kind reader, so a caller
         // that disagrees with them cannot get a different kind past the policy.
         let mut item = format::parse_item(&bytes)?;
@@ -725,18 +917,17 @@ impl WorkItems {
                 after: &bytes,
             },
         )?;
-        let mut delivery_target = if item.kind == "goal" {
-            kinds::goal(&bytes)
-                .map_err(|error| StoreError::Refused(error.to_string()))?
-                .delivery_target
+        let mut goal_spec = if item.kind == "goal" {
+            Some(kinds::goal(&bytes).map_err(|error| StoreError::Refused(error.to_string()))?)
         } else {
             None
         };
         // A goal with no explicit person target records the project default once. The app, not
         // the agent, resolves it, and the branch starts from the exact commit that target names.
-        let held = enclosing.map(|_| lock::Lock::acquire(&self.git)).transpose()?;
+        let carried_goal = reserved_id.is_some() && item.kind == "goal";
+        let held = (enclosing.is_some() || carried_goal).then(|| lock::Lock::acquire(&self.git)).transpose()?;
         let mut pins = Vec::new();
-        let default_base = if item.kind == "goal" && delivery_target.is_none() {
+        let default_base = if let Some(spec) = &mut goal_spec && spec.delivery_target.is_none() {
             let (target, tip) = if let Some((enclosing, expected)) = enclosing {
                 let parent_ref = task_ref(enclosing);
                 let parent_tip = self.git.ref_target(&parent_ref)?.ok_or_else(|| StoreError::Missing(enclosing.into()))?;
@@ -753,10 +944,8 @@ impl WorkItems {
             } else {
                 self.default_branch()?
             };
-            let spec = kinds::GoalSpec {
-                delivery_target: Some(target.clone()),
-            };
-            kinds::set_goal(&mut item, &spec);
+            spec.delivery_target = Some(target);
+            kinds::set_goal(&mut item, spec);
             bytes = format::item_bytes(&item)?;
             let checked = format::parse_item(&bytes)?;
             if checked.id != item.id || checked.kind != "goal" {
@@ -765,15 +954,18 @@ impl WorkItems {
                 ));
             }
             kinds::goal(&bytes).map_err(|error| StoreError::Refused(error.to_string()))?;
-            delivery_target = Some(target);
             Some(tip)
         } else {
             None
         };
         let base = match default_base {
             Some(tip) => tip,
-            None => self.base_for_target(&item.kind, &item.links, delivery_target.as_deref())?,
+            None => self.base_for_target(&item.kind, &item.links,
+                goal_spec.as_ref().and_then(|spec| spec.delivery_target.as_deref()))?,
         };
+        if let Some(design) = goal_spec.as_ref().and_then(|spec| spec.design_path.as_deref()) {
+            require_inventory_design(&self.git, &base, design)?;
+        }
         let message = match subject {
             Some(subject) => super::actor::attributed_message(subject, actor)
                 .map_err(|reason| StoreError::Refused(reason.into()))?,
@@ -788,7 +980,20 @@ impl WorkItems {
             )
             .map_err(|reason| StoreError::Refused(reason.into()))?,
         };
-        let changes = [(Item::path(&item.id), Some(bytes))];
+        let mut changes = vec![(Item::path(&item.id), Some(bytes))];
+        if carried_goal {
+            for link in &item.links {
+                let (tip, bytes, requirement) = self.local_definition(&link.id)?
+                    .ok_or_else(|| StoreError::Missing(link.id.clone()))?;
+                let spec = kinds::requirement(&bytes).map_err(|error| StoreError::Refused(error.to_string()))?;
+                if link.rel != "requires" || requirement.kind != "requirement" || spec.state != kinds::RequirementState::Confirmed {
+                    return Err(StoreError::Refused("only confirmed requirements can be carried into a new goal".into()));
+                }
+                self.require_person_authored_latest_definition(&link.id, &tip)?;
+                pins.push((task_ref(&link.id), tip));
+                changes.push((Item::path(&link.id), Some(bytes)));
+            }
+        }
         let result = if let Some(lock) = held.as_ref() {
             let pins: Vec<_> = pins.iter().map(|(name, tip)| (name.as_str(), tip.as_str())).collect();
             action::commit_on_ref_expecting_held(&self.git, lock, &ref_name, Some(&base), None, &changes, &message, true, &pins)?
@@ -938,7 +1143,7 @@ impl WorkItems {
             links,
             extra: typed.extra,
         };
-        self.create_as_subject(actor, draft, Some("Work Items: open decision"), None)
+        self.create_as_subject(actor, draft, Some("Work Items: open decision"), None, None)
     }
 
     /// Whether a candidate is a commit reachable from a local task or contribution branch.
@@ -967,7 +1172,7 @@ impl WorkItems {
     }
 
     /// Validate a draft and build its definition bytes without writing anything.
-    fn prepare_create(&self, draft: CreateDraft) -> Result<(Item, Vec<u8>, String), StoreError> {
+    fn prepare_create(&self, draft: CreateDraft, reserved_id: Option<&str>) -> Result<(Item, Vec<u8>, String), StoreError> {
         if !KINDS.contains(&draft.kind.as_str()) {
             return Err(StoreError::NotAProject(format!(
                 "`{}` is not a Work Item kind; use goal, ticket, requirement or decision",
@@ -978,7 +1183,7 @@ impl WorkItems {
         if title.is_empty() {
             return Err(StoreError::NotAProject("an item needs a title".into()));
         }
-        let id = format::new_id();
+        let id = reserved_id.map_or_else(format::new_id, str::to_owned);
         let discoveries = self.discover()?;
         let taken: Vec<String> = discoveries
             .iter()

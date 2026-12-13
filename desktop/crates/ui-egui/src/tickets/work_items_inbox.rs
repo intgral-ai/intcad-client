@@ -35,7 +35,10 @@ pub struct GoalProgress {
     pub seen: String,
     pub title: String,
     pub description: String,
+    pub design_name: Option<String>,
+    pub design_path: Option<String>,
     pub session: Option<u64>,
+    pub assistant_available: bool,
     pub current_ticket: Option<String>,
     pub editing_here: bool,
     pub legacy: bool,
@@ -179,6 +182,7 @@ struct Scope {
     live: WindowContext,
     session: Option<(String, u64)>,
     writer: Option<RecordWriter>,
+    assistant_available: bool,
 }
 
 #[derive(Default)]
@@ -239,7 +243,7 @@ fn scope(app: &mut SolveApp) -> Scope {
     let live = work_items_session::context(app);
     let session = app.work_items_session.inbox_session(&live);
     let writer = app.account.record_writer();
-    Scope { live, session, writer }
+    Scope { live, session, writer, assistant_available: work_items_session::dispatch::ready(app) }
 }
 
 fn generation() -> u64 {
@@ -617,6 +621,10 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
         incomplete |= goal_incomplete || unreadable_items;
         goals.push(GoalProgress {
             goal: item.id.clone(), seen: found.tip.clone(), title: item.title.clone(), description: item.description.clone(),
+            design_name: goal_spec.as_ref().and_then(|spec| spec.design_path.as_deref())
+                .and_then(|path| Path::new(path).file_stem()).and_then(|name| name.to_str()).map(str::to_owned),
+            design_path: goal_spec.as_ref().and_then(|spec| spec.design_path.clone()),
+            assistant_available: scope.assistant_available,
             session, current_ticket, editing_here, legacy, read_only, scan_layout: None, requirements, tasks: task_rows,
             open_tickets: gate.map_or(linked, |gate| gate.unintegrated_tickets),
             satisfied, assistant_closure_ready, unknown: goal_unknown, candidate_tree, reviewed_waivers,

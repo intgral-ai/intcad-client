@@ -1,5 +1,11 @@
 {
   "en": {
+    "ui.work_items_standalone_requirement": "Add a requirement",
+    "ui.work_items_requirement_edit": "Edit requirement",
+    "ui.work_items_requirement_carry": "Update the goal’s copy of this requirement",
+    "ui.work_items_requirement_carry_needed": "The requirement is saved. Some goals still need the updated requirement.",
+    "ui.work_items_requirement_saved": "Requirement saved.",
+    "ui.work_items_requirement_volume": "Check maximum volume",
     "ui.work_items_requirement_add": "Add volume requirement",
     "ui.work_items_requirement_heading": "Add a volume requirement",
     "ui.work_items_requirement_title": "Requirement title",
@@ -18,6 +24,12 @@
     "ui.work_items_requirement_unavailable": "This goal cannot take a volume requirement: {reason}"
   },
   "zh": {
+    "ui.work_items_standalone_requirement": "添加一条要求",
+    "ui.work_items_requirement_edit": "编辑要求",
+    "ui.work_items_requirement_carry": "更新此目标中的要求",
+    "ui.work_items_requirement_carry_needed": "要求已保存，部分目标仍需更新此要求。",
+    "ui.work_items_requirement_saved": "要求已保存。",
+    "ui.work_items_requirement_volume": "检查最大体积",
     "ui.work_items_requirement_add": "添加体积要求",
     "ui.work_items_requirement_heading": "添加体积要求",
     "ui.work_items_requirement_title": "要求标题",

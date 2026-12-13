@@ -730,6 +730,8 @@ pub fn close(app: &mut SolveApp, i: usize, force: bool) {
         crate::browser::discard_reveals(app);
         crate::semantic_content::leave_document(app);
         // The last design: a blank one takes its place.
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::work_items_session::release_conversation(app);
         reset_chat(app);
         if let Some(a) = app.autosave.as_mut().and_then(|a| a.active.take()) {
             a.discard();
@@ -761,6 +763,8 @@ pub fn close(app: &mut SolveApp, i: usize, force: bool) {
         switch(app, next);
     }
     if let Some(slot) = app.docs.slots.remove(i) {
+        #[cfg(not(target_arch = "wasm32"))]
+        app.work_items_session.release_owned_by(&slot.agent_chat.conversation);
         slot.session.stop_computing();
         if let Some(a) = slot.autosave {
             a.discard();

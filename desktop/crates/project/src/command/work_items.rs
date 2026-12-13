@@ -226,6 +226,7 @@ struct DecisionInput {
 struct GoalInput {
     #[serde(default)]
     delivery_target: Option<String>,
+    design_path: Option<String>,
 }
 
 fn optional<T: DeserializeOwned + Default>(p: &Value, name: &str, command: &str) -> Result<T> {
@@ -306,6 +307,7 @@ fn create_typed(p: &Value, kind: &str, actor: &Actor, command: &str) -> Result<M
             let input: GoalInput = optional(p, "goal", command)?;
             let spec = GoalSpec {
                 delivery_target: input.delivery_target,
+                design_path: input.design_path,
             };
             typed_extra("goal", command, |item| kinds::set_goal(item, &spec))
         }

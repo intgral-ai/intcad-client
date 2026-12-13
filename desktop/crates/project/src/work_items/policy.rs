@@ -501,6 +501,7 @@ mod tests {
                 item,
                 &GoalSpec {
                     delivery_target: target.map(str::to_owned),
+                    design_path: None,
                 },
             );
             item.links = requires

@@ -2162,6 +2162,7 @@ pub(super) fn unsettled_writes(app: &SolveApp) -> impl Iterator<Item = (&RootKey
         .map(|(report, _)| (&report.root, WriteOwner::Report(report.operation)));
     app.tickets.work_items_goal.unsettled_checkouts().map(|(checkout, operation)| (checkout, WriteOwner::Publication(operation)))
         .chain(app.tickets.work_items_inbox.writing_checkout().map(|checkout| (checkout, WriteOwner::Publication(OwnerOperation::Record))))
+        .chain(app.tickets.work_items_delegation.checkout().map(|checkout| (checkout, WriteOwner::Publication(OwnerOperation::Record))))
         .chain(crate::work_items_session::dispatch::writing_checkout(app).map(|checkout| (checkout, WriteOwner::Publication(OwnerOperation::Record))))
         .chain(recovery.map(|checkout| (checkout, WriteOwner::Recovery)))
         .chain(reports)

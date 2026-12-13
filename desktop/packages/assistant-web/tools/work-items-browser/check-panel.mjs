@@ -89,7 +89,7 @@ await fixture(async function goalHomeAndFlow(page, push, language) {
   await push({ workItems, workItemsInbox: inbox });
   await action(legacy, zh ? '新目标' : 'New goal').click();
   assert.equal(await page.locator('#work-item-kind').count(), 0);
-  assert.ok((await page.locator('input').evaluateAll(inputs => inputs.map(input => input.value))).includes(legacy.title));
+  assert.equal(await page.locator('#work-item-title').inputValue(), legacy.title);
   await page.getByRole('button', { name: zh ? '工作项' : 'Work Items', exact: true }).click();
   await push({ workItems, workItemsCanComment: false, workItemsInbox: inbox });
   assert.equal(await card(legacy).getByRole('button', { name: zh ? '新目标' : 'New goal' }).count(), 0);

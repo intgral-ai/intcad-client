@@ -2224,6 +2224,36 @@ pub fn send(app: &mut SolveApp, ctx: &egui::Context, text: String) {
     let _ = send_with(app, ctx, text, None);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn can_start_goal_handoff(app: &SolveApp) -> bool {
+    !app.work_items_session.session_active()
+        && !new_chat_needs_confirm(app)
+        && app.agent_chat.input.trim().is_empty()
+        && app.agent_chat.queued.is_none()
+        && !app.agent_chat.items.iter().any(|item| matches!(item, Item::User { .. }))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn start_goal_handoff(app: &mut SolveApp, ctx: &egui::Context, goal: &str, extract: bool) -> Result<(), Phrase> {
+    let _language = crate::i18n::scope(&app.preferences.language);
+    let mut text = crate::i18n::tr_reading("ui.work_items_handoff_preset").to_owned();
+    if extract {
+        text.push('\n');
+        text.push_str(crate::i18n::tr_reading("ui.work_items_handoff_extract_preset"));
+    }
+    let binding = crate::work_items_session::bind(app, goal)
+        .map_err(|_| Phrase::id("ui.work_items_handoff_recorded"))?;
+    app.agent_chat.open = true;
+    if crate::right_rail::open(app) == Some(crate::right_rail::Item::Tickets) {
+        crate::right_rail::toggle(app, crate::right_rail::Item::Tickets);
+    }
+    let sent = send_with(app, ctx, text, Some(Context::default()));
+    if sent.is_err() {
+        let _ = crate::work_items_session::end(app, &binding);
+    }
+    sent
+}
+
 /// [`send`], with `only` as the message's whole context when given (Ask Here: exactly the
 /// selection, no files, no picture of the view), instead of what was picked, the files on the
 /// next message and, with Attach selection and Attach view, what is selected and the view.

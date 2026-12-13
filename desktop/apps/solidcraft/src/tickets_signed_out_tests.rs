@@ -11,6 +11,7 @@ const WRITES: &[&str] = &[
     "ticket_assign_parts", "ticket_attach", "ticket_comment", "ticket_comment_attach",
     "ticket_work_items_setup", "ticket_work_items_identity", "ticket_work_items_create_project",
     "ticket_work_items_set_destination",
+    "ticket_work_items_delegate_goal", "ticket_work_items_resume_goal", "ticket_work_items_requirement_write",
     "ticket_work_items_create", "ticket_work_items_edit", "ticket_work_items_comment",
     "ticket_work_items_requirement_add", "ticket_work_items_compare", "ticket_work_items_compare_prepare",
     "ticket_work_items_compare_publish", "ticket_work_items_delivery_open", "ticket_work_items_delivery_confirm",

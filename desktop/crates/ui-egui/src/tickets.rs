@@ -41,6 +41,8 @@ mod work_items_record;
 mod work_items_read;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod work_items_inbox;
+#[cfg(not(target_arch = "wasm32"))]
+mod work_items_delegation;
 
 /// The exact desktop process and arguments that open a started contribution copy. The design path
 /// is the only argument: a normal desktop window, not the restricted third-result editor.
@@ -173,6 +175,8 @@ pub struct State {
     work_items_goal: goal::State,
     #[cfg(not(target_arch = "wasm32"))]
     work_items_inbox: work_items_inbox::State,
+    #[cfg(not(target_arch = "wasm32"))]
+    work_items_delegation: work_items_delegation::State,
     #[cfg(not(target_arch = "wasm32"))]
     work_items_contribution: contribution::State,
     #[cfg(not(target_arch = "wasm32"))]
@@ -700,6 +704,7 @@ pub(crate) fn confirmed_change_pending(app: &SolveApp) -> bool {
 fn confirmed_change_checkouts(app: &SolveApp) -> impl Iterator<Item = &WorkItemsRootKey> {
     app.tickets.work_items_goal.confirmed_change_checkout().into_iter()
         .chain(app.tickets.work_items_inbox.writing_checkout())
+        .chain(app.tickets.work_items_delegation.checkout())
         .chain(crate::work_items_session::dispatch::confirmed_checkouts(app))
         .chain(app.agent_chat.bridge_admission.iter().filter_map(|bridge| bridge.confirmed_checkouts.as_ref()).flatten())
 }
@@ -1239,6 +1244,7 @@ pub fn poll_background(app: &mut SolveApp, ctx: &egui::Context) {
     work_items_record::poll_identities(app, Some(ctx));
     work_items_read::poll(app, ctx);
     work_items_inbox::poll(app, ctx);
+    work_items_delegation::poll(app, ctx);
     // An owner-admitted publication is reaped here even on the Assistant or Home page.
     goal::poll_protected(app, ctx);
     if app.tickets.third_editor.is_none() && app.tickets.work_items_history.is_none()
@@ -2810,6 +2816,15 @@ pub fn page_state(app: &mut SolveApp) -> String {
         }
         let goal = &app.tickets.work_items_goal;
         let contribution = &app.tickets.work_items_contribution;
+        let open_design = app.session.path.as_deref().zip(work_items_record::checkout_path(app))
+            .and_then(|(path, root)| intcad_project::path::relative_within(Path::new(path), root));
+        let mut designs: Vec<_> = work_items["delegationDesigns"].as_array().into_iter().flatten()
+            .filter_map(serde_json::Value::as_str).collect();
+        designs.sort_by_key(|path| open_design.as_deref() != Some(Path::new(path)));
+        let designs: Vec<_> = designs.into_iter().map(|path| {
+                let name = Path::new(path).file_stem().and_then(|name| name.to_str()).unwrap_or_default();
+                serde_json::json!({ "path": path, "name": name })
+            }).collect();
         let mut state = serde_json::json!({
             "view": "tickets", "project": true, "dark": crate::theme::is_dark(),
             "language": app.preferences.language, "strings": page_strings(),
@@ -2820,6 +2835,8 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "ticketWriteRefusals": app.tickets.write_refusals,
             "workItemsCanComment": !read_only && app.tickets.host.enabled && work_items_record::readable_checkout(app).is_some(),
             "workItemsCanReturnToMain": app.tickets.work_items_inbox.has_separate_main(),
+            "workItemsDelegationDesigns": designs,
+            "workItemsDelegation": app.tickets.work_items_delegation.page(app),
             "workItemsAccountEntry": account_entry,
             "workItemsOwned": owner_reason.is_some(),
             "workItemsOwnerReason": owner_reason,
@@ -3234,6 +3251,7 @@ fn page_message_access(kind: &str) -> Option<PageMessageAccess> {
         // These forms can write after confirmation; opening them is a write action.
         | "ticket_work_items_setup" | "ticket_work_items_identity" | "ticket_work_items_create_project"
         | "ticket_work_items_set_destination"
+        | "ticket_work_items_delegate_goal" | "ticket_work_items_resume_goal" | "ticket_work_items_requirement_write"
         | "ticket_work_items_create" | "ticket_work_items_edit" | "ticket_work_items_comment"
         | "ticket_work_items_requirement_add" | "ticket_work_items_compare" | "ticket_work_items_compare_prepare"
         | "ticket_work_items_compare_publish" | "ticket_work_items_delivery_open" | "ticket_work_items_delivery_confirm"
@@ -3364,6 +3382,12 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
         return result;
     }
     observe_work_items(app);
+    if kind == "ticket_work_items_delegate_goal" || kind == "ticket_work_items_resume_goal" || kind == "ticket_work_items_requirement_write" {
+        let result = work_items_delegation::receive(app, ctx, kind, &action);
+        answer(app, (n, ask, result.is_ok()));
+        ctx.request_repaint();
+        return result;
+    }
     if kind == "ticket_work_items_set_destination" {
         let result = if action["context"].as_str() == Some(app.tickets.work_items.context().as_str())
             && work_items_record::verify_shown_checkout(app)
@@ -4454,6 +4478,18 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsEmpty", "ui.work_items_empty"),
         ("workItemsNoProject", "ui.work_items_no_project"),
         ("workItemsFieldTitle", "ui.work_items_field_title"),
+        ("workItemsHandoffIntent", "ui.work_items_handoff_intent"),
+        ("workItemsHandoffDesign", "ui.work_items_handoff_design"),
+        ("workItemsHandoffRequirements", "ui.work_items_handoff_requirements"),
+        ("workItemsHandoffExtract", "ui.work_items_handoff_extract"),
+        ("workItemsHandoffSubmit", "ui.work_items_handoff_submit"),
+        ("workItemsHandoffRecording", "ui.work_items_handoff_recording"),
+        ("workItemsHandoffRecorded", "ui.work_items_handoff_recorded"),
+        ("workItemsHandoffOpen", "ui.work_items_handoff_open"),
+        ("workItemsHandoffStarted", "ui.work_items_handoff_started"),
+        ("workItemsHandoffBound", "ui.work_items_handoff_bound"),
+        ("workItemsHandoffUnverified", "ui.work_items_handoff_unverified"),
+        ("workItemsHandoffRecheck", "ui.work_items_handoff_recheck"),
         ("workItemsActivity", "ui.work_items_activity"),
         ("workItemsComment", "ui.work_items_comment"),
         ("workItemsCancel", "ui.work_items_cancel"),
@@ -4688,6 +4724,12 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsRequirementAdd", "ui.work_items_requirement_add"),
         ("workItemsRequirementHeading", "ui.work_items_requirement_heading"),
         ("workItemsRequirementTitle", "ui.work_items_requirement_title"),
+        ("workItemsStandaloneRequirement", "ui.work_items_standalone_requirement"),
+        ("workItemsRequirementEdit", "ui.work_items_requirement_edit"),
+        ("workItemsRequirementCarry", "ui.work_items_requirement_carry"),
+        ("workItemsRequirementCarryNeeded", "ui.work_items_requirement_carry_needed"),
+        ("workItemsRequirementSaved", "ui.work_items_requirement_saved"),
+        ("workItemsRequirementVolume", "ui.work_items_requirement_volume"),
         ("workItemsRequirementPath", "ui.work_items_requirement_path"),
         ("workItemsRequirementPathHint", "ui.work_items_requirement_path_hint"),
         ("workItemsRequirementMaximum", "ui.work_items_requirement_maximum"),

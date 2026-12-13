@@ -40,6 +40,7 @@ export async function fixture(test) {
           const initial = {
             view: 'tickets', project: true, dark: false, language, strings,
             workItemsCanComment: true, workItemsContext: '1', ticketActivation: '1',
+            workItemsDelegationDesigns: [{ path: 'Box.sc', name: 'Box' }],
             tickets: [], selected: null, record: [], error: null,
           };
           const push = async state => {

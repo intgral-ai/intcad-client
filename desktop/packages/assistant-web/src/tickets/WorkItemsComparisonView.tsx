@@ -7,16 +7,18 @@ import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
 import { ErrorNotice } from './ErrorNotice';
 
-export function WorkItemsComparisonView({ view, checkout, context, words, canChoose, error, identity, checkoutPending, checkoutError, thirdEditor, thirdBusy, thirdRetained, accessNotices, activation }: {
+export function WorkItemsComparisonView({ view, checkout, context, words, canChoose, error, identity, checkoutPending, checkoutError, thirdEditor, thirdBusy, thirdRetained, accessNotices, activation, goalDesign }: {
   view: WorkItemsComparison; checkout?: WorkItemsCheckout | null; context: string; words: TicketsState['strings']; canChoose: boolean; error?: WorkItemsError | null;
   identity?: boolean;
   checkoutPending?: boolean; checkoutError?: WorkItemsError | null;
   thirdEditor?: WorkItemsThirdEditor | null; thirdBusy?: boolean; thirdRetained?: string | null;
   accessNotices?: React.ReactNode;
   activation?: string;
+  goalDesign?: string | null;
 }) {
   const comparison = view.id;
   const candidate = view.candidate;
+  const previewOrder = (a: { path: string }, b: { path: string }) => Number(b.path === goalDesign) - Number(a.path === goalDesign);
   const formalDelivery = view.formalDelivery === true;
   const cancel = () => post({ type: 'ticket_work_items_compare_cancel', context, comparison });
   const heading = useRef<HTMLHeadingElement>(null);
@@ -123,7 +125,7 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
           {candidate.models && <p role="status" className="text-xs">{words.workItemsDeliveryValidated}</p>}
           {!!candidate.models?.length && <section className="space-y-2">
             <h3 className="text-xs font-semibold">{words.workItemsDeliveryModels}</h3>
-            {candidate.models.map(file => {
+            {candidate.models.slice().sort(previewOrder).map(file => {
               const image = view.preview;
               const showImage = image?.stage === 4 && image.path === file.path && image.revision === candidate.commit && image.object === file.object;
               return <div key={file.path} className="space-y-1 border-t border-border pt-2 text-xs">
@@ -170,7 +172,7 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
               </Button>
             </>)}
         </div>}
-        {view.conflicts.map(path => <section key={path.path} className="space-y-2 rounded-lg border border-border p-3" aria-label={path.path}>
+        {view.conflicts.slice().sort(previewOrder).map(path => <section key={path.path} className="space-y-2 rounded-lg border border-border p-3" aria-label={path.path}>
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="min-w-0 flex-1 break-all text-sm font-semibold">{path.path}</h2>
             <Badge variant="neutral" emphasis="subtle" size="sm">{path.choice

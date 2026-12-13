@@ -49,7 +49,8 @@ function describeGoal(goal: Goal, request: Request | undefined, words: Words): N
   }
   const step = !integrated ? 1 : goal.requirements.length ? 2 : 0;
   return goal.session
-    ? { kind: 'progress', group: 'active', state: words.workItemsGoalWorking, action: words.workItemsGoalProgress, step, secondary: true }
+    ? { kind: 'progress', group: 'active', state: goal.assistantAvailable === false ? words.workItemsHandoffBound : words.workItemsGoalWorking,
+      action: words.workItemsGoalProgress, step, secondary: true }
     : { ...stopped, state: words.workItemsGoalStopped, step };
 }
 
@@ -84,6 +85,7 @@ export function GoalHome({ inbox, otherGoals, words, canCreate, canWrite, open, 
         <button type="button" className="text-start underline-offset-2 hover:underline" onClick={() => open(goal.goal)}>{goal.title}</button>
       </h2>
       {goal.editingHere && <p className="text-xs font-medium">{words.workItemsGoalHere}</p>}
+      {goal.designName && <p className="break-words text-xs"><bdi>{goal.designName}</bdi></p>}
       <p className="break-words text-sm">{next.state}</p>
       {task && !goal.unknown && <p className="break-words text-xs">{task.title}</p>}
       {!goal.unknown && <p className="text-xs text-muted-foreground">{progressText(goal, words).join(' · ')}</p>}
@@ -164,6 +166,7 @@ export function WorkItemsGoalFlow({ goal, request, words, language, nextAction }
   ];
   return <section data-goal-flow className="space-y-2">
     <p className="break-words text-sm" role="status">{next.state}</p>
+    {goal.designName && <p className="break-words text-sm"><bdi>{goal.designName}</bdi></p>}
     {steps.map((step, index) => {
       const body = <div className="space-y-2 pt-2 text-sm">{step.content}</div>;
       const classes = 'rounded-md border border-border p-3';
