@@ -396,27 +396,21 @@ mod tests {
     use std::cell::Cell;
 
     #[test]
-    fn bounded_history_drains_output_while_writing_git_stdin() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut command = Command::new("git");
-        command.current_dir(dir.path()).args(["init", "--quiet"]);
-        assert!(command.status().unwrap().success());
-
-        let mut input = String::new();
-        let mut expected = String::new();
-        for index in 0..4096 {
-            let path = format!("models/assembly-{index:04}.sc");
-            input.push_str(&format!("{path}\0"));
-            expected.push_str(&format!("{path}\0work-items-test\0unspecified\0"));
-        }
-        assert!(input.len() > 64 * 1024);
-        let mut command = Command::new("git");
-        command.current_dir(dir.path()).args(["check-attr", "-z", "--stdin", "work-items-test"]);
+    fn bounded_history_drains_output_while_writing_stdin() {
+        // Like a Git batch command, emit a response before reading the next
+        // record. Both the response and the remaining request exceed 64 KiB.
+        const WIDE: usize = 128 * 1024;
+        let mut input = b"first record\n".to_vec();
+        input.extend(std::iter::repeat_n(b'x', WIDE));
+        let mut command = Command::new("sh");
+        command.args(["-c", "IFS= read -r _ && head -c 131072 /dev/zero && exec cat"]);
         let output = capture_history_output_stdin(
-            &mut command, input.as_bytes(), 512 * 1024, Instant::now() + Duration::from_secs(2),
+            &mut command, &input, 512 * 1024, Instant::now() + Duration::from_secs(2),
         ).unwrap();
-        assert!(output.status.success(), "{output:?}");
-        assert!(output.stdout == expected.as_bytes(), "incomplete or unexpected attribute output");
+        assert!(output.status.success());
+        assert_eq!(output.stdout.len(), WIDE * 2);
+        assert!(output.stdout[..WIDE].iter().all(|&byte| byte == 0));
+        assert_eq!(&output.stdout[WIDE..], &input[b"first record\n".len()..]);
     }
 
     #[test]
