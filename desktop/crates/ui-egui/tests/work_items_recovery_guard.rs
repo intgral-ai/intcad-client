@@ -125,6 +125,7 @@ fn the_guard_catches_each_bypass_form() {
     for (source, expected) in [
         ("state.pending_recovery .take()", "pending_recovery"),
         ("state.pending_recovery = Default::default();", "pending_recovery"),
+        ("state.paused_recovery.clear();", "paused_recovery"),
         ("state.project_open.insert(root);", "project_open"),
         ("state.open_roots.insert(root);", "open_roots"),
         ("state.restore_confirm = Some(files);", "restore_confirm"),
@@ -141,7 +142,7 @@ fn the_guard_catches_each_bypass_form() {
         assert!(bypasses(source).contains(&expected), "missed {source}");
     }
     for declaration in ["pub(crate) pending_recovery: SomeSet,", "pub(super) notices: SomeMap,", "pub restore_confirm: Prompt,",
-        "pub(in crate::tickets) pending_recovery: SomeSet,"] {
+        "pub(in crate::tickets) pending_recovery: SomeSet,", "pub(super) paused_recovery: SomeMap,"] {
         assert_eq!(exposed_owner_fields(declaration).len(), 1, "missed {declaration}");
     }
     for comparison in ["root == shown", "worker.root != shown", "shown != root", "shown == root"] {
