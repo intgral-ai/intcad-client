@@ -6125,11 +6125,21 @@ pub(super) mod tests {
             assert_eq!(task_refs().lines().count(), if stop == "publication-ref" { 2 } else { 0 });
             assert_eq!(head != base, stop == "publication-ref", "{stop}");
             assert_eq!(tip.is_some(), stop == "publication-ref", "{stop}");
-            if matches!(stop, "edited-checkout" | "pending-merge" | "competing-task") {
+            if stop == "pending-merge" {
+                let merge = git.git_dir().join("MERGE_HEAD");
+                std::fs::write(&merge, format!("{base}\n")).unwrap();
+                let before = std::fs::read(&marker).unwrap();
+                let path = std::fs::read_dir(git.private("journal").unwrap()).unwrap().next().unwrap().unwrap().path();
+                let journal = std::fs::read(&path).unwrap();
+                without_checkout_writes(&git, || {
+                    assert!(matches!(recover(&git), Err(ActionError::Git(GitError::UnfinishedChanges(_)))));
+                });
+                assert_eq!(std::fs::read(&marker).unwrap(), before);
+                assert_eq!(std::fs::read(path).unwrap(), journal);
+                std::fs::remove_file(merge).unwrap();
+            } else if matches!(stop, "edited-checkout" | "competing-task") {
                 if stop == "edited-checkout" {
                     std::fs::write(&marker, b"external edit").unwrap();
-                } else if stop == "pending-merge" {
-                    std::fs::write(git.git_dir().join("MERGE_HEAD"), format!("{base}\n")).unwrap();
                 } else {
                     git.text(&["update-ref", &task, &base]).unwrap();
                 }
@@ -6200,14 +6210,24 @@ pub(super) mod tests {
                 git.text(&["merge", "--no-commit", "--no-ff", "-s", "ours", &other]).unwrap();
                 assert!(git.status().unwrap().is_empty());
             }
-            let error = migrate::import(&root).unwrap_err();
-            let expected = if case == "merge" { "Git operation" } else { "checkout conversion" };
-            assert!(error.to_string().contains(expected), "{case}: {error}");
+            if case == "merge" {
+                without_checkout_writes(&git, || {
+                    assert!(matches!(migrate::import(&root), Err(migrate::ImportError::Git(GitError::UnfinishedChanges(_)))));
+                });
+            } else {
+                let error = migrate::import(&root).unwrap_err();
+                assert!(error.to_string().contains("checkout conversion"), "{error}");
+            }
             assert_eq!(git.resolve("HEAD").unwrap(), base);
             assert!(git.status().unwrap().is_empty(), "{case}: import must not install anything");
             assert!(!root.join(migrate::LEGACY_READ_ONLY).exists());
             assert!(git.text(&["for-each-ref", "refs/heads/task"]).unwrap().is_empty());
-            assert!(recover(&git).unwrap().is_empty());
+            if case == "merge" {
+                git.text(&["merge", "--abort"]).unwrap();
+                assert!(!migrate::import(&root).unwrap().rerun);
+            } else {
+                assert!(recover(&git).unwrap().is_empty());
+            }
         }
     }
 
