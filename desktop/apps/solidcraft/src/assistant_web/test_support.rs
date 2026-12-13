@@ -39,6 +39,12 @@ impl AsRef<Path> for Temp {
     }
 }
 
+impl AsRef<std::ffi::OsStr> for Temp {
+    fn as_ref(&self) -> &std::ffi::OsStr {
+        self.0.as_os_str()
+    }
+}
+
 impl Drop for Temp {
     fn drop(&mut self) {
         let result = std::fs::remove_dir_all(&self.0);

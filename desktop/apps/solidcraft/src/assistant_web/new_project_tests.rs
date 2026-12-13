@@ -9,22 +9,26 @@ use serde_json::{Value, json};
 use solidcraft_engine::Session;
 use solidcraft_ui_egui as ui;
 
+use super::test_support::Temp;
+
 struct Host {
     app: ui::SolveApp,
     root: PathBuf,
     ctx: egui::Context,
     time: f64,
+    // Fields drop in declaration order; the owned folder goes last.
+    #[allow(dead_code)] // owned for its Drop, never otherwise read
+    root_owner: Temp,
 }
 
 impl Host {
     fn new() -> Self {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "intcad-new-project-host-{}-{}",
-            std::process::id(),
+        let root_owner = Temp::new(&format!(
+            "new-project-host-{}",
             N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = root_owner.to_path_buf();
         let app = ui::SolveApp::new(Session::default(), Default::default());
         let ctx = egui::Context::default();
         ui::fonts::setup_bundled_fonts(&ctx);
@@ -32,7 +36,7 @@ impl Host {
         // the plain words must be there, and the folded technical text must not.
         ctx.enable_accesskit();
         ctx.memory_mut(|memory| memory.options.screen_reader = true);
-        Self { app, root, ctx, time: 0.0 }
+        Self { app, root, ctx, time: 0.0, root_owner }
     }
 
     fn project(&mut self, name: &str) -> PathBuf {
@@ -464,8 +468,7 @@ fn init_repository(root: &Path) {
 
 impl Drop for Host {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
+        }
 }
 
 /// Git's identity comes from this machine's configuration for most tests; the missing-identity
@@ -479,9 +482,8 @@ fn enter_identity(baseline: &mut ui::new_project_baseline::Baseline) {
 
 #[test]
 fn new_project_missing_identity_is_written_to_the_repository_only() {
-    let global = std::env::temp_dir().join(format!("intcad-new-project-identity-{}", std::process::id()));
-    std::fs::create_dir_all(&global).unwrap();
-    let global = global.join("gitconfig");
+    let global_owner = Temp::new("new-project-identity");
+    let global = global_owner.join("gitconfig");
     std::fs::write(&global, "").unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "assistant_web::new_project_tests::new_project_missing_identity_child", "--nocapture", "--test-threads=1"])
@@ -871,9 +873,8 @@ fn new_project_set_identity_action_opens_the_same_form() {
 
 #[test]
 fn new_project_identity_is_offered_for_an_existing_baseline() {
-    let global = std::env::temp_dir().join(format!("intcad-new-project-identity-baseline-{}", std::process::id()));
-    std::fs::create_dir_all(&global).unwrap();
-    let global = global.join("gitconfig");
+    let global_owner = Temp::new("new-project-identity-baseline");
+    let global = global_owner.join("gitconfig");
     std::fs::write(&global, "").unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "assistant_web::new_project_tests::new_project_identity_existing_baseline_child", "--nocapture", "--test-threads=1"])
@@ -946,9 +947,8 @@ fn new_project_identity_existing_baseline_child() {
 
 #[test]
 fn new_project_identity_write_failure_is_plain_and_retries_once() {
-    let global = std::env::temp_dir().join(format!("intcad-identity-write-failure-{}", std::process::id()));
-    std::fs::create_dir_all(&global).unwrap();
-    let global = global.join("gitconfig");
+    let global_owner = Temp::new("identity-write-failure");
+    let global = global_owner.join("gitconfig");
     std::fs::write(&global, "").unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "assistant_web::new_project_tests::new_project_identity_write_failure_child", "--nocapture", "--test-threads=1"])
@@ -1245,7 +1245,8 @@ fn real_git() -> PathBuf {
 fn new_project_read_after_applied_init_is_plain_and_checks_again() {
     use std::os::unix::fs::PermissionsExt;
 
-    let base = std::env::temp_dir().join(format!("intcad-read-after-write-{}", std::process::id()));
+    let base_owner = Temp::new("read-after-write");
+    let base = base_owner.to_path_buf();
     let bin = base.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let marker = base.join("fail-branch-read");
@@ -1276,7 +1277,6 @@ fn new_project_read_after_applied_init_is_plain_and_checks_again() {
         "the isolated read-after-write test did not run:\n{}",
         String::from_utf8_lossy(&output.stdout)
     );
-    let _ = std::fs::remove_dir_all(&base);
 }
 
 #[cfg(unix)]
@@ -1378,7 +1378,8 @@ fn new_project_read_after_applied_init_child() {
 fn new_project_identity_check_found_clears_the_page_failure() {
     use std::os::unix::fs::PermissionsExt;
 
-    let base = std::env::temp_dir().join(format!("intcad-identity-found-{}", std::process::id()));
+    let base_owner = Temp::new("identity-found");
+    let base = base_owner.to_path_buf();
     let bin = base.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let marker = base.join("fail-identity-after-write");
@@ -1417,7 +1418,6 @@ fn new_project_identity_check_found_clears_the_page_failure() {
         "the isolated identity-found test did not run:\n{}",
         String::from_utf8_lossy(&output.stdout)
     );
-    let _ = std::fs::remove_dir_all(&base);
 }
 
 #[cfg(unix)]
@@ -1496,7 +1496,8 @@ fn new_project_identity_check_found_child() {
 fn new_project_write_uncertain_then_unreadable_keeps_one_next_step() {
     use std::os::unix::fs::PermissionsExt;
 
-    let base = std::env::temp_dir().join(format!("intcad-unsettled-unreadable-{}", std::process::id()));
+    let base_owner = Temp::new("unsettled-unreadable");
+    let base = base_owner.to_path_buf();
     let bin = base.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let mode = base.join("mode");
@@ -1529,7 +1530,6 @@ fn new_project_write_uncertain_then_unreadable_keeps_one_next_step() {
         "the isolated unsettled-unreadable test did not run:\n{}",
         String::from_utf8_lossy(&output.stdout)
     );
-    let _ = std::fs::remove_dir_all(&base);
 }
 
 #[cfg(unix)]
@@ -1613,7 +1613,8 @@ fn new_project_write_uncertain_unreadable_child() {
 fn new_project_check_again_with_missing_git_says_so_and_recovers() {
     use std::os::unix::fs::PermissionsExt;
 
-    let base = std::env::temp_dir().join(format!("intcad-check-git-missing-{}", std::process::id()));
+    let base_owner = Temp::new("check-git-missing");
+    let base = base_owner.to_path_buf();
     let bin = base.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let git = bin.join("git");
@@ -1646,7 +1647,6 @@ fn new_project_check_again_with_missing_git_says_so_and_recovers() {
         "the isolated missing-Git check test did not run:\n{}",
         String::from_utf8_lossy(&output.stdout)
     );
-    let _ = std::fs::remove_dir_all(&base);
 }
 
 #[cfg(unix)]
@@ -1719,8 +1719,8 @@ fn new_project_check_again_git_missing_child() {
 
 #[test]
 fn new_project_missing_git_is_reported_by_error_kind() {
-    let empty = std::env::temp_dir().join(format!("intcad-no-git-{}", std::process::id()));
-    std::fs::create_dir_all(&empty).unwrap();
+    let empty_owner = Temp::new("no-git");
+    let empty = empty_owner.to_path_buf();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "assistant_web::new_project_tests::new_project_missing_git_child", "--nocapture", "--test-threads=1"])
         .env("INTCAD_MISSING_GIT_CHILD", "1")
@@ -2674,9 +2674,8 @@ fn new_project_project_files_commit_uses_the_current_non_default_branch() {
 
 #[test]
 fn new_project_identity_mode_never_commits_project_files() {
-    let global = std::env::temp_dir().join(format!("intcad-identity-mode-{}", std::process::id()));
-    std::fs::create_dir_all(&global).unwrap();
-    let global = global.join("gitconfig");
+    let global_owner = Temp::new("identity-mode");
+    let global = global_owner.join("gitconfig");
     std::fs::write(&global, "").unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "assistant_web::new_project_tests::new_project_identity_mode_child", "--nocapture", "--test-threads=1"])
@@ -2744,9 +2743,8 @@ fn new_project_identity_mode_child() {
 
 #[test]
 fn new_project_detached_identity_is_saved_without_a_branch_result() {
-    let global = std::env::temp_dir().join(format!("intcad-detached-identity-{}", std::process::id()));
-    std::fs::create_dir_all(&global).unwrap();
-    let global = global.join("gitconfig");
+    let global_owner = Temp::new("detached-identity");
+    let global = global_owner.join("gitconfig");
     std::fs::write(&global, "").unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "assistant_web::new_project_tests::new_project_detached_identity_child", "--nocapture", "--test-threads=1"])
@@ -2809,10 +2807,11 @@ fn new_project_unreadable_git_directory_is_refused_without_writing() {
 
 #[test]
 fn new_project_broken_git_refuses_creation_instead_of_guessing() {
-    let fake = std::env::temp_dir().join(format!("intcad-broken-git-{}", std::process::id()));
+    let fake_owner = Temp::new("broken-git");
+    let fake = fake_owner.to_path_buf();
     std::fs::create_dir_all(fake.join("git")).unwrap();
-    let parent = std::env::temp_dir().join(format!("intcad-broken-git-root-{}", std::process::id()));
-    std::fs::create_dir_all(&parent).unwrap();
+    let parent_owner = Temp::new("broken-git-root");
+    let parent = parent_owner.to_path_buf();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "assistant_web::new_project_tests::new_project_broken_git_child", "--nocapture", "--test-threads=1"])
         .env("INTCAD_BROKEN_GIT_CHILD", "1")
@@ -2824,8 +2823,6 @@ fn new_project_broken_git_refuses_creation_instead_of_guessing() {
         .unwrap();
     assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"), "{}", String::from_utf8_lossy(&output.stdout));
-    let _ = std::fs::remove_dir_all(&fake);
-    let _ = std::fs::remove_dir_all(&parent);
 }
 
 #[test]
