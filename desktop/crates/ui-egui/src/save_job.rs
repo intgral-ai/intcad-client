@@ -975,6 +975,9 @@ pub fn retry_record(app: &mut SolveApp) -> Result<(), intcad_project::work_items
         RecordStateView::Recording => {
             return Err(PageError::refused(RefusalReason::WaitForSave, "a record is already running"));
         }
+        RecordStateView::CheckSettled => {
+            return Err(PageError::refused(RefusalReason::NothingToRecord, "the check found no saved changes to record"));
+        }
         RecordStateView::Recorded { .. } | RecordStateView::NoChange | RecordStateView::Superseded => {
             return Err(PageError::refused(RefusalReason::AlreadyDone, "the saved design has already been recorded"));
         }
