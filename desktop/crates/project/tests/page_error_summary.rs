@@ -531,19 +531,42 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
     }
     for error in &integration_all { integration_exhaustive(error); }
 
+    let blocked_gate = || Box::new(intcad_project::work_items::GateReport {
+        candidate: text.clone(),
+        candidate_tree: text.clone(),
+        requirements: vec![(text.clone(), intcad_project::work_items::RequirementVerdict::Malformed(text.clone()), None)],
+        unintegrated_tickets: Vec::new(),
+        open_decisions: Vec::new(),
+        unreadable_items: Vec::new(),
+        confirmed_requirements: 0,
+        current: true,
+        satisfied: false,
+    });
+    let policy_refusal = || intcad_project::work_items::policy::Refusal(text.clone());
     let delivery_all = vec![
+        DeliveryError::GateBlocked(blocked_gate(), policy_refusal()),
+        DeliveryError::WriterRevoked,
         DeliveryError::Git(GitError::Failed { command: text.clone(), status: Some(1), stderr: text.clone() }),
         DeliveryError::Lock(LockError::Io { path: text.clone().into(), message: text.clone() }),
         DeliveryError::Invalid(text.clone()), DeliveryError::Undone { source: text.clone(), target: text.clone() },
         DeliveryError::Stale { reference: text.clone(), expected: text.clone(), found: text.clone() },
         DeliveryError::MissingCandidate(text.clone()), DeliveryError::Unresolved(vec![text.clone()]), DeliveryError::Io(text.clone()),
     ];
-    for error in &delivery_all { assert_closed(&PageError::new(Situation::from(error), error.to_string()), "delivery"); }
+    for error in &delivery_all {
+        let page = PageError::new(Situation::from(error), error.to_string());
+        if matches!(error, DeliveryError::WriterRevoked) {
+            assert_words_closed(&page, "delivery");
+            assert_eq!(page.details(), "the original writer is no longer authorized");
+        } else {
+            assert_closed(&page, "delivery");
+        }
+    }
     fn delivery_exhaustive(error: &DeliveryError) {
         match error {
             DeliveryError::Git(_) | DeliveryError::Lock(_) | DeliveryError::Invalid(_)
             | DeliveryError::Undone { .. } | DeliveryError::Stale { .. }
-            | DeliveryError::MissingCandidate(_) | DeliveryError::Unresolved(_) | DeliveryError::Io(_) => {}
+            | DeliveryError::MissingCandidate(_) | DeliveryError::Unresolved(_) | DeliveryError::Io(_)
+            | DeliveryError::GateBlocked(..) | DeliveryError::WriterRevoked => {}
         }
     }
     for error in &delivery_all { delivery_exhaustive(error); }
@@ -590,6 +613,8 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
     for error in &snapshot_all { snapshot_exhaustive(error); }
 
     let work_items_all = vec![
+        WorkItemsError::GateBlocked(blocked_gate(), policy_refusal()),
+        WorkItemsError::WriterRevoked,
         WorkItemsError::Store(StoreError::Io(text.clone())),
         WorkItemsError::Git(GitError::Failed { command: text.clone(), status: Some(1), stderr: text.clone() }),
         WorkItemsError::Lock(LockError::Io { path: text.clone().into(), message: text.clone() }),
@@ -597,9 +622,21 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
         WorkItemsError::Action(ActionError::Io(text.clone())),
         WorkItemsError::Integration(IntegrationError::Invalid(text.clone())),
     ];
-    for error in &work_items_all { assert_closed(&PageError::of_work_items(error), "work-items"); }
+    for error in &work_items_all {
+        let page = PageError::of_work_items(error);
+        if matches!(error, WorkItemsError::WriterRevoked) {
+            assert_words_closed(&page, "work-items");
+            assert_eq!(page.details(), "the original writer is no longer authorized");
+        } else {
+            assert_closed(&page, "work-items");
+        }
+    }
     fn work_items_exhaustive(error: &WorkItemsError) {
-        match error { WorkItemsError::Store(_) | WorkItemsError::Git(_) | WorkItemsError::Lock(_) | WorkItemsError::Format(_) | WorkItemsError::Action(_) | WorkItemsError::Integration(_) => {} }
+        match error {
+            WorkItemsError::Store(_) | WorkItemsError::Git(_) | WorkItemsError::Lock(_) | WorkItemsError::Format(_)
+            | WorkItemsError::Action(_) | WorkItemsError::Integration(_)
+            | WorkItemsError::GateBlocked(..) | WorkItemsError::WriterRevoked => {}
+        }
     }
     for error in &work_items_all { work_items_exhaustive(error); }
 }
