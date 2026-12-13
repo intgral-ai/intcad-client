@@ -3132,7 +3132,7 @@ fn pump_tools(app: &mut SolveApp) {
         }
         let undo_len = app.session.undo.len();
         let previewing = review::running(&app.agent_chat);
-        let Some(turn) = app.agent_chat.turn.as_mut() else {
+        let Some(turn) = app.agent_chat.turn.as_ref() else {
             refuse(req, "the agent chat has no message in progress".into());
             continue;
         };
@@ -3141,6 +3141,14 @@ fn pump_tools(app: &mut SolveApp) {
         if req.chat_turn.is_none() {
             req.chat_turn = Some(Arc::clone(&turn.active));
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if project_command.is_some()
+            && let Err(error) = crate::execution_guard::check_application(app, &req)
+        {
+            crate::work_items_session::dispatch::refuse_guard(app, &mut req, error);
+            continue;
+        }
+        let turn = app.agent_chat.turn.as_mut().expect("the guard does not replace the turn");
         turn.requests += 1;
         // Requests without folders of their own stay inside the chat's working folder.
         if let Some(o) = req.params.as_object_mut()
@@ -3186,15 +3194,16 @@ fn pump_tools(app: &mut SolveApp) {
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 if project_command.is_some() {
-                    req.window_work = Some(crate::work_items_session::dispatch::capture(app));
+                    req.window_work = Some(crate::work_items_session::dispatch::capture(app, &req.params));
                 }
                 hand_over(app, req);
             }
             gate::Verdict::Ask(title) => {
                 #[cfg(not(target_arch = "wasm32"))]
-                if project_command.is_some() {
-                    req.window_work = Some(crate::work_items_session::dispatch::capture(app));
-                }
+                let title = if project_command.is_some() {
+                    req.window_work = Some(crate::work_items_session::dispatch::capture(app, &req.params));
+                    trf("ui.window_work_action_approval", &[])
+                } else { title };
                 let chat = &mut app.agent_chat;
                 chat.next_approval += 1;
                 let id = chat.next_approval;

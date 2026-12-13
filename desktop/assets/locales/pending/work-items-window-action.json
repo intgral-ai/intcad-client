@@ -1,5 +1,6 @@
 {
   "en": {
+    "ui.window_work_action_approval": "Run this Work Items action?",
     "ui.window_work_action_unavailable": "This Work Items action is not available in this window.",
     "ui.window_work_action_invalid": "This action could not use the information it was given.",
     "ui.window_work_action_changed": "The goal or the open design changed. Review it and try again.",
@@ -11,6 +12,7 @@
     "ui.window_work_action_unverified": "The result could not be verified. Check Part Tickets before trying again."
   },
   "zh": {
+    "ui.window_work_action_approval": "是否执行这项工作事项操作？",
     "ui.window_work_action_unavailable": "此窗口无法执行这项工作事项操作。",
     "ui.window_work_action_invalid": "这项操作无法使用所提供的信息。",
     "ui.window_work_action_changed": "目标或打开的设计已更改。请重新查看后再试。",

@@ -2900,8 +2900,10 @@ impl WindowWorkCompletion {
     }
 
     pub(crate) fn finish(self, app: &mut SolveApp, reply: Value, may_have_written: bool) {
-        let evidence = if may_have_written {
-            if reply["ok"] == true { ResultEvidence::Effect } else { ResultEvidence::Unknown }
+        let evidence = if reply["ok"] == true {
+            ResultEvidence::Effect
+        } else if may_have_written {
+            ResultEvidence::Unknown
         } else {
             ResultEvidence::NoEffect
         };

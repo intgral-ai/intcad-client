@@ -161,7 +161,7 @@ impl WorkFailure {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct Review {
     item: String,
     id: String,
@@ -225,16 +225,49 @@ pub(crate) fn recognized(command: &str) -> Option<bool> {
 pub(crate) struct Pending {
     lease: WorkLease,
     document: solidcraft_engine::DocumentStamp,
+    pin: SelectionPin,
 }
 
-pub(crate) fn capture(app: &mut SolveApp) -> Result<Pending, WorkFailure> {
+#[derive(PartialEq, Eq)]
+enum SelectionPin {
+    None,
+    Review(Option<Review>),
+    Integration(Option<String>),
+}
+
+fn selection_pin(app: &SolveApp, lease: &WorkLease, kind: Kind) -> SelectionPin {
+    let state = &app.work_items_session.dispatch;
+    match kind {
+        Kind::CloseGoal | Kind::DeliverGoal | Kind::IntegratePublish => SelectionPin::Review(
+            state
+                .review
+                .as_ref()
+                .filter(|(owner, _)| owner == lease)
+                .map(|(_, review)| review.clone()),
+        ),
+        Kind::IntegrateCancel => SelectionPin::Integration(
+            state
+                .integration
+                .as_ref()
+                .filter(|(owner, _)| owner == lease)
+                .map(|(_, id)| id.clone()),
+        ),
+        _ => SelectionPin::None,
+    }
+}
+
+pub(crate) fn capture(app: &mut SolveApp, params: &Value) -> Result<Pending, WorkFailure> {
     let binding = app
         .work_items_session
         .active
         .clone()
         .ok_or_else(|| WorkFailure::new(Reason::Unavailable))?;
     let lease = super::admit(app, &binding).map_err(|_| WorkFailure::new(Reason::Changed))?;
+    let kind = control::execute_command(params)
+        .and_then(Kind::from_command)
+        .ok_or_else(|| WorkFailure::new(Reason::Unavailable))?;
     Ok(Pending {
+        pin: selection_pin(app, &lease, kind),
         lease,
         document: app.session.document_stamp(),
     })
@@ -242,11 +275,7 @@ pub(crate) fn capture(app: &mut SolveApp) -> Result<Pending, WorkFailure> {
 
 pub(crate) fn submit(app: &mut SolveApp, mut req: ControlRequest) {
     if let Err(error) = execution_guard::admit(app, &mut req) {
-        control::release_unstarted_with(app, &mut req, error.release_code());
-        if matches!(error, execution_guard::GuardRefusal::SignInRequired { .. }) {
-            crate::agent_chat::record_sign_in_notice(app);
-        }
-        let _ = req.reply.send(execution_guard::refusal_json(&error));
+        refuse_guard(app, &mut req, error);
         return;
     }
     let Some(captured) = req.window_work.take() else {
@@ -257,10 +286,13 @@ pub(crate) fn submit(app: &mut SolveApp, mut req: ControlRequest) {
         req.params.get("params").unwrap_or(&Value::Null),
     );
     let (lease, action) = match captured.and_then(|pending| {
-        if pending.document != app.session.document_stamp() {
+        let action = action?;
+        if pending.document != app.session.document_stamp()
+            || pending.pin != selection_pin(app, &pending.lease, action.kind())
+        {
             return Err(WorkFailure::new(Reason::Changed));
         }
-        Ok((pending.lease, action?))
+        Ok((pending.lease, action))
     }) {
         Ok(parts) => parts,
         Err(error) => {
@@ -291,6 +323,18 @@ pub(crate) fn submit(app: &mut SolveApp, mut req: ControlRequest) {
         }
         Err(error) => reply.finish(app, error.response(app), false),
     }
+}
+
+pub(crate) fn refuse_guard(
+    app: &mut SolveApp,
+    req: &mut ControlRequest,
+    error: execution_guard::GuardRefusal,
+) {
+    control::release_unstarted_with(app, req, error.release_code());
+    if matches!(error, execution_guard::GuardRefusal::SignInRequired { .. }) {
+        crate::agent_chat::record_sign_in_notice(app);
+    }
+    let _ = req.reply.send(execution_guard::refusal_json(&error));
 }
 
 pub fn start(app: &mut SolveApp, lease: WorkLease, action: WorkAction) -> Result<(), WorkFailure> {
@@ -790,7 +834,15 @@ pub(crate) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
 }
 
 fn chat_result(kind: Kind, value: Value) -> Value {
-    let item = |item: &Value| json!({"id":item["id"],"title":item["title"],"kind":item["kind"]});
+    let item = |item: &Value| {
+        let links: Vec<_> = item["links"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|link| json!({"rel":link["rel"], "id":link["id"]}))
+            .collect();
+        json!({"id":item["id"],"title":item["title"],"kind":item["kind"],"links":links})
+    };
     let items = |key: &str| {
         value[key].as_array().map(|items| {
             items
@@ -800,13 +852,27 @@ fn chat_result(kind: Kind, value: Value) -> Value {
         })
     };
     match kind {
-        Kind::Create | Kind::Edit | Kind::OpenDecision | Kind::Inspect => {
-            json!({"item":item(&value["item"])})
+        Kind::Create | Kind::Edit | Kind::OpenDecision => {
+            json!({"item":item(&value["item"]), "version": value["commit"]})
+        }
+        Kind::Inspect => {
+            let reference = value["item"]["id"].as_str().map(WorkItems::task_ref_for);
+            let tip = value["tips"].as_array().and_then(|tips| {
+                tips.iter().find(|row| {
+                    row["ref"]
+                        .as_str()
+                        .is_some_and(|name| Some(name) == reference.as_deref())
+                })
+            });
+            json!({"item":item(&value["item"]), "version":tip.map(|tip| &tip["tip"])})
         }
         Kind::List => json!({"items":items("items")}),
         Kind::OpenDecisions => json!({"decisions":items("decisions")}),
         Kind::Gate => {
-            json!({"current":value["current"], "satisfied":value["satisfied"], "openDecisions":value["openDecisions"]})
+            let requirements: Vec<_> = value["requirements"].as_array().into_iter().flatten().map(|row|
+                json!({"id":row["id"], "verdict":row["verdict"], "decision":row["decision"]})
+            ).collect();
+            json!({"current":value["current"], "satisfied":value["satisfied"], "openDecisions":value["openDecisions"], "requirements":requirements})
         }
         Kind::History => json!({"receipts":value["receipts"].as_array().map(Vec::len)}),
         _ => json!({"recorded":value["recorded"]}),
