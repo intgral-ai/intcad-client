@@ -4064,6 +4064,113 @@ fn window_work_save_protects_project_metadata_in_the_common_save_path() {
 }
 
 #[test]
+fn window_work_save_is_recorded() {
+    let mut host = Host::new("window-save");
+    let before = host.count();
+    let (_, lease) = bind_window_save(&mut host);
+    let admitted_actor = lease.actor().clone();
+    let (request, reply) = window_save_request();
+    ui::control::start_work_save(&mut host.app, request, lease);
+    assert!(reply.try_recv().is_err(), "no completion before either worker finishes");
+    ui::save_job::tick(&mut host.app, true);
+    assert!(reply.try_recv().is_err(), "disk-only success is not completion");
+    host.wait_record();
+    assert_eq!(reply.try_recv().unwrap()["result"]["status"], "recorded");
+    assert_eq!(host.count(), before + 1);
+    assert_window_save_actor_and_bytes(&host, &admitted_actor);
+}
+
+#[test]
+fn window_work_save_after_chat_close() {
+    let mut host = Host::new("window-save-chat-close");
+    let (binding, lease) = bind_window_save(&mut host);
+    let admitted_actor = lease.actor().clone();
+    let active = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (request, reply) = window_save_request();
+    let (checked, entered) = std::sync::mpsc::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    ui::save_job::test_after_save_writer_check(move || {
+        checked.send(()).unwrap();
+        wait.recv().unwrap();
+    });
+    ui::control::start_work_save(&mut host.app, request.in_chat_turn(active.clone()), lease);
+    entered.recv_timeout(Duration::from_secs(5)).unwrap();
+    active.store(false, std::sync::atomic::Ordering::Relaxed);
+    ui::work_items_session::end(&mut host.app, &binding).unwrap();
+    host.app.account.request(ui::account::Action::SignOut);
+    host.set_account(Some("bob"));
+    ui::save_job::clear_record_state(&mut host.app);
+    release.send(()).unwrap();
+    ui::save_job::tick(&mut host.app, true);
+    host.wait_record();
+    assert_eq!(reply.try_recv().unwrap()["result"]["status"], "recorded");
+    assert_window_save_actor_and_bytes(&host, &admitted_actor);
+}
+
+#[test]
+fn window_work_saved_not_recorded_on_worker_loss() {
+    let mut host = Host::new("window-save-worker-lost");
+    let before = host.head();
+    let (_, lease) = bind_window_save(&mut host);
+    let (request, reply) = window_save_request();
+    ui::save_job::test_fail_record_spawn();
+    ui::control::start_work_save(&mut host.app, request, lease);
+    ui::save_job::tick(&mut host.app, true);
+    host.wait_record();
+    let actual = reply.try_recv().unwrap();
+    assert_eq!(actual["ok"], false, "{actual}");
+    assert_eq!(actual["result"]["status"], "savedNotRecorded", "{actual}");
+    assert_eq!(host.head(), before);
+    assert_ne!(host.show_bytes("HEAD:Box.sc"), std::fs::read(&host.design).unwrap());
+    assert!(matches!(ui::save_job::record_status(&host.app).unwrap().view,
+        ui::save_job::RecordStateView::NotRecorded { .. }));
+    host.set_account(Some("bob"));
+    assert!(ui::save_job::retry_record(&mut host.app).is_err());
+    assert_eq!(host.head(), before);
+}
+
+#[test]
+fn window_work_saved_not_recorded_when_the_capture_is_superseded() {
+    let mut host = Host::new("window-save-superseded");
+    let before = host.head();
+    let (_, lease) = bind_window_save(&mut host);
+    let (request, reply) = window_save_request();
+    let (release, wait) = std::sync::mpsc::channel();
+    ui::save_job::test_record_worker_hooks(move || wait.recv().unwrap(), || {});
+    ui::control::start_work_save(&mut host.app, request, lease);
+    ui::save_job::tick(&mut host.app, true);
+    let replacement = design_bytes(13.0);
+    std::fs::write(&host.design, &replacement).unwrap();
+    release.send(()).unwrap();
+    host.wait_record();
+    let actual = reply.try_recv().unwrap();
+    assert_eq!(actual["ok"], false);
+    assert_eq!(actual["result"]["status"], "savedNotRecorded");
+    assert_eq!(host.head(), before);
+    assert_eq!(std::fs::read(&host.design).unwrap(), replacement);
+}
+
+fn bind_window_save(host: &mut Host) -> (ui::work_items_session::Binding, ui::work_items_session::WorkLease) {
+    ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
+    let binding = ui::work_items_session::bind(&mut host.app, "g01").unwrap();
+    let lease = ui::work_items_session::admit(&mut host.app, &binding).unwrap();
+    host.change_design();
+    (binding, lease)
+}
+
+fn window_save_request() -> (ui::control::ControlRequest, std::sync::mpsc::Receiver<ui::control::ControlResponse>) {
+    ui::control::ControlRequest::trusted_gui("engine.execute", json!({"command":"file.save","params":{}}))
+}
+
+fn assert_window_save_actor_and_bytes(host: &Host, admitted_actor: &Actor) {
+    let recorded_actor = intcad_project::work_items::actor::actor_of_commit(&host.git_text(&["log", "-1", "--format=%B"])).unwrap();
+    assert_eq!(&recorded_actor, admitted_actor);
+    assert_eq!(host.commit_paths(&host.head()), vec!["Box.sc"]);
+    assert_eq!(host.show_bytes("HEAD:Box.sc"), std::fs::read(&host.design).unwrap());
+    assert_eq!(host.git_text(&["status", "--porcelain"]), "");
+}
+
+#[test]
 fn window_work_one_session() {
     let mut host = Host::new("window-one-session");
     let binding = ui::work_items_session::bind(&mut host.app, "g01")
