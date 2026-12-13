@@ -381,6 +381,9 @@ fn notice_hold_resolved(app: &mut SolveApp, root: &std::path::Path) {
 
 /// The open project's terminal write notice, only while that project is shown.
 fn shown_notice(app: &SolveApp) -> Option<&WriteNotice> {
+    if app.tickets.work_items_record.notices.is_empty() {
+        return None;
+    }
     let root = app.tickets.root.as_deref()?;
     app.tickets.work_items_record.notices.get(&notice_root(root))
 }
