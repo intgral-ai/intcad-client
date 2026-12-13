@@ -416,7 +416,8 @@ mod tests {
     fn a_linked_worktree_waits_for_the_shared_writer_lock() {
         let root = super::super::test_support::scratch_repo();
         let git = Git::open(&root).unwrap();
-        let copy = root.parent().unwrap().join(format!("intcad-lock-worktree-{}", super::super::format::new_id()));
+        let owner = super::super::test_support::Temp::new("lock-worktree");
+        let copy = owner.join("checkout");
         let text = copy.to_string_lossy().into_owned();
         git.text(&["worktree", "add", "--detach", "--quiet", &text, "HEAD"]).unwrap();
         let copy_git = Git::open(&copy).unwrap();
@@ -426,8 +427,6 @@ mod tests {
         drop(first);
         drop(Lock::acquire(&copy_git).unwrap());
         let _ = git.text(&["worktree", "remove", "--force", &text]);
-        let _ = std::fs::remove_dir_all(&copy);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -528,7 +527,6 @@ mod tests {
         assert!(super::super::action::recover(&git).unwrap().is_empty());
         assert!(!marker.exists(), "recovery retires the interrupted marker");
         assert_eq!(Lock::presence(&git).unwrap(), Presence::None);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -537,7 +535,6 @@ mod tests {
         let git = Git::open(&root).unwrap();
         assert_eq!(Lock::presence(&git).unwrap(), Presence::None);
         assert!(!git.common_dir().unwrap().join("intcad-work-items").exists());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -565,7 +562,6 @@ mod tests {
         assert!(ignore_guard_identity_for_test(|| super::super::action::recover(&git)).is_err(),
             "a marker naming another guard is not retired");
         assert_eq!(std::fs::read(&marker).unwrap(), before);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
