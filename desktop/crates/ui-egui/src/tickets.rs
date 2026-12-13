@@ -407,6 +407,11 @@ pub(crate) fn work_items_verify_checkout(app: &mut SolveApp, checkout: &WorkItem
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_items_checkout_was_replaced(app: &mut SolveApp, checkout: &WorkItemsRootKey) -> bool {
+    matches!(work_items_record::verify_checkout(app, checkout), work_items_record::Identity::Different(_))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn work_items_record_write_finished(app: &mut SolveApp, report: WriteReport) {
     work_items_record::write_finished(app, report);
 }

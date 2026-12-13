@@ -449,6 +449,14 @@ fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
         } });
         return;
     };
+    if matches!(&completion, Completion::Confirm(_) | Completion::DeliveryConfirm(_))
+        && !super::work_items_record::verify_shown_checkout(app)
+    {
+        app.tickets.work_items_goal.reply = Some(Reply { request: worker.request, outcome: Outcome::Failed {
+            error: PageError::refused(RefusalReason::CheckoutChanged, "the project checkout could not be verified"),
+        } });
+        return;
+    }
     // A save, load or dirty edit may have started after the request was admitted; check the
     // owner's live window again right before this deferred publication admission.
     if matches!(&completion, Completion::DeliveryConfirm(_))

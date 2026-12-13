@@ -87,6 +87,7 @@ const IDENTITY_INTERVAL: Duration = Duration::from_millis(500);
 #[derive(Default)]
 struct CheckoutCache {
     paths: BTreeMap<String, Option<RootKey>>,
+    known: BTreeMap<PathBuf, RootKey>,
     unavailable: BTreeSet<RootKey>,
     revision: u64,
     next_check: Option<Instant>,
@@ -805,16 +806,23 @@ pub(super) fn rediscover_checkout(app: &mut SolveApp) {
 pub(super) fn sync_open_roots(app: &mut SolveApp) -> Option<PathBuf> {
     let paths: BTreeSet<_> = crate::documents::open_sessions(app).into_iter()
         .filter_map(|session| session.path.as_deref()).collect();
-    let state = &mut app.tickets.work_items_record;
-    if !state.checkout_cache.paths.keys().map(String::as_str).eq(paths.iter().copied()) {
-        state.checkout_cache.paths.retain(|path, _| paths.contains(path.as_str()));
-        for path in paths {
-            if !state.checkout_cache.paths.contains_key(path) {
+    let cache = &app.tickets.work_items_record.checkout_cache;
+    if !cache.paths.keys().map(String::as_str).eq(paths.iter().copied()) {
+        let discovered: Vec<_> = paths.iter().filter(|path| !cache.paths.contains_key(**path))
+            .map(|path| {
                 let checkout = intcad_project::project::Project::locate(std::path::Path::new(path))
                     .map(|path| RootKey::new(&path));
-                state.checkout_cache.paths.insert(path.to_owned(), checkout);
+                ((*path).to_owned(), checkout)
+            }).collect();
+        let paths: BTreeSet<String> = paths.into_iter().map(str::to_owned).collect();
+        for checkout in discovered.iter().filter_map(|(_, checkout)| checkout.as_ref()) {
+            if checkout.project_id.is_some() {
+                register_checkout(app, checkout);
             }
         }
+        let state = &mut app.tickets.work_items_record;
+        state.checkout_cache.paths.retain(|path, _| paths.contains(path.as_str()));
+        state.checkout_cache.paths.extend(discovered);
         let roots: BTreeSet<_> = state.checkout_cache.paths.values().filter_map(Option::as_ref).cloned().collect();
         for previous in state.open_roots.difference(&roots).cloned().collect::<Vec<_>>() {
             project_closed(state, &previous, &roots);
@@ -825,13 +833,21 @@ pub(super) fn sync_open_roots(app: &mut SolveApp) -> Option<PathBuf> {
         state.checkout_cache.revision = state.checkout_cache.revision.wrapping_add(1);
         state.checkout_cache.next_check = None;
     }
+    let state = &mut app.tickets.work_items_record;
     state.shown_root = app.session.path.as_ref().and_then(|path| state.checkout_cache.paths.get(path)).cloned().flatten();
     state.shown_root.as_ref().map(|key| key.as_path().to_owned())
 }
 
-fn retire_checkout(app: &mut SolveApp, old: &RootKey, id: &str) {
+fn register_checkout(app: &mut SolveApp, checkout: &RootKey) {
+    let cache = &mut app.tickets.work_items_record.checkout_cache;
+    let previous = cache.known.insert(checkout.identity().to_owned(), checkout.clone());
+    if let Some(previous) = previous && &previous != checkout {
+        retire_checkout(app, &previous, checkout);
+    }
+}
+
+fn retire_checkout(app: &mut SolveApp, old: &RootKey, new: &RootKey) {
     let state = &mut app.tickets.work_items_record;
-    let new = RootKey { project_id: Some(id.to_owned()), ..old.clone() };
     for key in state.checkout_cache.paths.values_mut() {
         if key.as_ref() == Some(old) {
             *key = Some(new.clone());
@@ -856,7 +872,7 @@ fn retire_checkout(app: &mut SolveApp, old: &RootKey, id: &str) {
     app.tickets.work_items_goal.clear_checkout_holds(old);
     app.tickets.pending_reloads.retain(|path, _| !old.matches_path_spelling(path));
     if state.shown_root.as_ref() == Some(old) {
-        state.shown_root = Some(new);
+        state.shown_root = Some(new.clone());
         if old.project_id.is_some() {
             app.tickets.work_items_setup_error = None;
         }
@@ -866,17 +882,25 @@ fn retire_checkout(app: &mut SolveApp, old: &RootKey, id: &str) {
 }
 
 fn apply_identity(app: &mut SolveApp, checkout: &RootKey, identity: &Identity) {
-    let state = &mut app.tickets.work_items_record;
     match identity {
         Identity::Current => {
+            register_checkout(app, checkout);
+            let state = &mut app.tickets.work_items_record;
             if state.checkout_cache.unavailable.remove(checkout) && state.shown_root.as_ref() == Some(checkout) {
                 state.scanned = None;
             }
         }
         Identity::Unknown => {
-            state.checkout_cache.unavailable.insert(checkout.clone());
+            app.tickets.work_items_record.checkout_cache.unavailable.insert(checkout.clone());
         }
-        Identity::Different(id) => retire_checkout(app, checkout, id),
+        Identity::Different(id) => {
+            let new = RootKey { project_id: Some(id.clone()), ..checkout.clone() };
+            register_checkout(app, &new);
+            if checkout.project_id.is_none() {
+                retire_checkout(app, checkout, &new);
+            }
+            app.tickets.work_items_record.checkout_cache.unavailable.remove(checkout);
+        }
     }
 }
 

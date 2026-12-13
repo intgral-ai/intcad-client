@@ -135,7 +135,7 @@ pub struct RecordState {
     #[cfg(not(target_arch = "wasm32"))]
     running: Option<RunningRecord>,
     #[cfg(not(target_arch = "wasm32"))]
-    queued: Option<RecordTask>,
+    queued: Option<(RecordTask, crate::tickets::WorkItemsRootKey)>,
     /// The task that failed only for a missing Git identity: after the identity form writes the
     /// repository's own `user.name` and `user.email`, run it again.
     #[cfg(not(target_arch = "wasm32"))]
@@ -151,6 +151,9 @@ pub struct RecordState {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn retire_record_checkout(app: &mut SolveApp, checkout: &crate::tickets::WorkItemsRootKey) {
+    if app.save_record.queued.as_ref().is_some_and(|(_, queued)| queued == checkout) {
+        app.save_record.queued = None;
+    }
     if app.save_record.last_checkout.as_ref() == Some(checkout) {
         app.save_record.last = None;
         app.save_record.last_checkout = None;
@@ -358,41 +361,33 @@ fn same_checkout(a: &Path, b: &Path) -> bool {
 
 /// Start one record job, or queue it behind the running one.
 fn start_record(app: &mut SolveApp, task: RecordTask) {
+    let status = RecordStatus {
+        root: task.root(),
+        path: task.path(),
+        view: RecordStateView::Recording,
+    };
+    #[cfg(target_arch = "wasm32")]
+    report(app, status);
     #[cfg(not(target_arch = "wasm32"))]
     {
         // A new save or an explicit retry replaces an older identity retry.
         app.save_record.identity_retry = None;
-    }
-    report(
-        app,
-        RecordStatus {
-            root: task.root(),
-            path: task.path(),
-            view: RecordStateView::Recording,
-        },
-    );
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = task;
-        return;
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
+        let checkout = crate::tickets::WorkItemsRootKey::new(&status.root);
+        report_for_checkout(app, status, checkout.clone());
         if app.save_record.running.is_some() {
-            app.save_record.queued = Some(task);
+            app.save_record.queued = Some((task, checkout));
             return;
         }
-        spawn_record(app, task);
+        spawn_record(app, task, checkout);
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn spawn_record(app: &mut SolveApp, task: RecordTask) {
+fn spawn_record(app: &mut SolveApp, task: RecordTask, captured: crate::tickets::WorkItemsRootKey) {
     let (tx, rx) = std::sync::mpsc::channel();
     let generation = app.save_record.generation;
     let account = crate::tickets::work_items_account_epoch(app);
     let root = task.root();
-    let captured = crate::tickets::WorkItemsRootKey::new(&root);
     let path = task.path();
     if !crate::tickets::work_items_verify_checkout(app, &captured) {
         report_for_checkout(app, RecordStatus {
@@ -467,8 +462,8 @@ pub fn tick_record(app: &mut SolveApp, wait: bool) {
         let reply = {
             let Some(run) = app.save_record.running.as_ref() else {
                 // Nothing runs; start the latest queued job, if any.
-                if let Some(task) = app.save_record.queued.take() {
-                    spawn_record(app, task);
+                if let Some((task, checkout)) = app.save_record.queued.take() {
+                    spawn_record(app, task, checkout);
                     if wait {
                         continue;
                     }
@@ -487,6 +482,9 @@ pub fn tick_record(app: &mut SolveApp, wait: bool) {
         };
         let run = app.save_record.running.take().expect("polled a running record");
         if run.generation != app.save_record.generation {
+            continue;
+        }
+        if crate::tickets::work_items_checkout_was_replaced(app, &run.root) {
             continue;
         }
         let reply = match reply {
@@ -639,8 +637,8 @@ fn complete_record(app: &mut SolveApp, reply: RecordReply, root: crate::tickets:
     let status = RecordStatus { root: reply.root.clone(), path: reply.path, view };
     report_for_checkout(app, status, root);
     crate::tickets::work_items_record_write_finished(app, write);
-    if let Some(task) = app.save_record.queued.take() {
-        spawn_record(app, task);
+    if let Some((task, checkout)) = app.save_record.queued.take() {
+        spawn_record(app, task, checkout);
     }
 }
 
