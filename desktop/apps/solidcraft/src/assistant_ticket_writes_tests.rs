@@ -262,7 +262,7 @@ fn a_sign_out_before_the_held_pop_releases_the_admission_once() {
         false,
     );
     h.frames(1);
-    assert_eq!(plain.try_recv().unwrap()["errorDetails"]["code"], "AUTH_REQUIRED");
+    assert_sign_in(&plain.try_recv().unwrap(), "ticket.update", "a request that was never admitted");
     assert_eq!(releases.load(Ordering::Relaxed), 1, "a request that was never admitted is not released");
 }
 
