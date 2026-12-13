@@ -111,28 +111,25 @@ fn starts_sign_in(action: Option<Action>) -> bool {
     matches!(action, Some(Action::SignIn | Action::SignInWithBrowser { .. } | Action::RetrySignIn { .. }))
 }
 
-/// The state the permanent account entry is in, or `None` when this build offers no entry (no
-/// installed port, or no sign-in action to offer).
+/// The permanent account entry also explains why a configured account cannot be used.
 fn account_state(app: &SolveApp, view: &AccountView) -> Option<AccountButton> {
-    // The entry exists only where this build offers an account: an installed port and either a
-    // signed-in account, an explicit sign-in action or sign-out cleanup.
-    if !app.account.is_installed()
-        || !(view.signed_in
-            || view.sign_in_visible
-            || view.sign_in_state.recovering()
-            || needs_sign_out_attention(view)
-            || upgrade_required(view, app.account.notice().map(|refusal| refusal.code)))
-    {
+    if !app.account.is_installed() {
         return None;
     }
     if view.sign_in_state.recovering() {
         return Some(AccountButton::Checking);
     }
-    if needs_sign_out_attention(view) || upgrade_required(view, app.account.notice().map(|refusal| refusal.code)) {
+    if matches!(view.sign_in_state, SignInState::StorageUnavailable | SignInState::RecoveryFailed)
+        || needs_sign_out_attention(view)
+        || upgrade_required(view, app.account.notice().map(|refusal| refusal.code))
+    {
         return Some(AccountButton::Attention);
     }
     if view.signed_in {
         return Some(AccountButton::Credits { email: view.account_email.clone(), credits: view.available, stale: view.credits_stale });
+    }
+    if !view.sign_in_visible {
+        return None;
     }
     if matches!(view.sign_in_state, SignInState::Starting | SignInState::Waiting | SignInState::Expired | SignInState::Failed)
         || starts_sign_in(app.account.pending_action())
@@ -140,7 +137,7 @@ fn account_state(app: &SolveApp, view: &AccountView) -> Option<AccountButton> {
     {
         return Some(AccountButton::SigningIn);
     }
-    view.sign_in_visible.then_some(AccountButton::SignIn)
+    Some(AccountButton::SignIn)
 }
 
 fn account_email(state: &AccountButton) -> Option<&str> {
@@ -320,7 +317,9 @@ pub(crate) fn account_button(app: &mut SolveApp, ui: &Ui, slot: Rect, compact: b
     if egui::Popup::is_id_open(ui.ctx(), popup_id) {
         if !was_open {
             ui.data_mut(|data| data.insert_temp(reported, true));
-            app.account.request(Action::PanelOpened);
+            if app.account.view().sign_in_state != SignInState::StorageUnavailable {
+                app.account.request(Action::PanelOpened);
+            }
         }
         return;
     }
@@ -442,10 +441,25 @@ fn account_panel(app: &mut SolveApp, ui: &mut Ui, focus: Option<FocusRequest>) -
     let focus_on_open = focus.is_some();
     let title = app.tr("account.panel_title").to_string();
     text(ui, &title, Text::Heading("account_panel_title"));
+    if view.sign_in_state == SignInState::StorageUnavailable {
+        ui.add_space(t.space_16);
+        panel_paragraph(ui, crate::i18n::tr_reading("account.storage_unavailable"), Text::Hint("account_panel_storage_unavailable"));
+        return false;
+    }
     if upgrade_required {
         ui.add_space(t.space_16);
         upgrade_controls(app, ui, focus_on_open);
-    } else if view.sign_in_state.recovering() {
+        let saved_login = view.account_label.is_some() || view.sign_in_state.recovering() || view.sign_in_state == SignInState::RecoveryFailed;
+        if saved_login && !needs_sign_out_attention(&view) {
+            ui.add_space(t.space_8);
+            let sign_out = ui.add_enabled_ui(pending.is_none(), |ui| button(ui, app.tr("account.sign_out"), Button::Small)).inner;
+            publish("account:sign_out", &sign_out);
+            if sign_out.clicked() {
+                app.account.request(Action::SignOut);
+                action = true;
+            }
+        }
+    } else if view.sign_in_state.recovering() || view.sign_in_state == SignInState::RecoveryFailed {
         ui.add_space(t.space_16);
         let (retry, sign_out) = identity_recovery_controls(app, ui, &view, focus_on_open);
         if retry {
@@ -781,7 +795,11 @@ fn needs_sign_out_attention(view: &AccountView) -> bool {
 
 fn identity_recovery_controls(app: &SolveApp, ui: &mut Ui, view: &AccountView, focus_on_open: bool) -> (bool, bool) {
     let t = Tokens::get();
-    let message = if view.sign_in_state == SignInState::PendingVerification { "account.identity_pending" } else { "account.identity_recovering" };
+    let message = match view.sign_in_state {
+        SignInState::RecoveryFailed => "account.identity_recovery_failed",
+        SignInState::PendingVerification => "account.identity_pending",
+        _ => "account.identity_recovering",
+    };
     panel_detail(ui, crate::i18n::tr_reading(message));
     if let Some(label) = &view.account_label {
         panel_detail(ui, label);
@@ -1156,7 +1174,8 @@ fn sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, focus: 
         SignInState::Expired | SignInState::Failed => Some(usize::from(view.sign_in_challenge_received)),
         SignInState::Starting | SignInState::IdentityExpired => Some(0),
         SignInState::Idle if starts_sign_in(pending) => Some(0),
-        SignInState::Idle | SignInState::Recovering | SignInState::PendingVerification => None,
+        SignInState::Idle | SignInState::Recovering | SignInState::PendingVerification
+        | SignInState::RecoveryFailed | SignInState::StorageUnavailable => None,
     };
     if let Some(step) = step {
         sign_in_steps(app, ui, step);
@@ -1165,7 +1184,7 @@ fn sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, focus: 
     let mut described = false;
     let mut retry = false;
     let label = match view.sign_in_state {
-        SignInState::Recovering | SignInState::PendingVerification => return false,
+        SignInState::Recovering | SignInState::PendingVerification | SignInState::RecoveryFailed | SignInState::StorageUnavailable => return false,
         SignInState::IdentityExpired => {
             panel_detail(ui, crate::i18n::tr_reading("account.identity_expired"));
             described = true;
