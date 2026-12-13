@@ -158,8 +158,10 @@ Excluded on purpose:
   ten account-native test modules remain withheld; product authentication checks were not
   removed.
 - All crate `tests/`, `examples/`, `test_data/`, fixtures and corpus files.
-- Other font bundles are withheld. The six frozen Assistant frontend files and
-  their separate third-party notices are imported unchanged under the confirmed private scope.
+- Other font bundles are withheld. At import, the six frozen Assistant frontend files and
+  their separate third-party notices were imported unchanged under the confirmed private
+  scope; later bundle regeneration made `assistant.js` and `style.css` `derived` (the
+  per-file truth is the `disposition` column).
 - `assets/icons/app/windows/exports/solidcraft-executable.ico` (build-only Windows input).
 - The 48 `height.png` maps, the other render catalogs, the SELENE native design, its
   fonts and every other referenced render payload: outside the confirmed 216 + 2
@@ -170,8 +172,10 @@ Excluded on purpose:
 Sixteen paths from `70e6855` were approved for private source intake only.
 `SOURCES.tsv` records each frozen blob and SHA-256 and the destination SHA-256;
 `ATTRIBUTION.md` carries only the relevant packaging/metadata and hicolor export
-credits. The 14 retained inputs are byte-exact. The two adapted scripts are
-`packaging/env.sh` and `packaging/linux/package.sh`.
+credits. At import, the 14 retained inputs were byte-exact and the two adapted scripts were
+`packaging/env.sh` and `packaging/linux/package.sh`. As of 2026-12-13 the inventory records
+10 of the 16 `packaging/` rows as `verbatim` and 6 as `derived`; the per-file truth is the
+`disposition` column of `SOURCES.tsv`.
 
 `packaging/linux/package.sh` is read-only preflight and **always refuses to
 package** (exit 1 for valid invocations, including `--skip-build`). The desktop
@@ -280,7 +284,8 @@ As of 2026-12-13 the inventory records 291 of the 350 frozen `crates/ui-egui` pa
 by Work Items and account work. The per-file truth is the `disposition` column of
 `SOURCES.tsv`; the list above remains the history of what the import itself adapted.
 `tests/test_product_attribution.py`'s
-`test_every_row_matches_its_file_and_disposition` checks every row's hash and disposition.
+`test_every_row_matches_its_file_and_disposition` checks every row's working hash, requires
+every `verbatim`-family row to equal its source hash, and accepts only known dispositions.
 
 Rights basis for these rows is the original INT-1501 migration scope: first-party Client
 production source under the repository's MIT OR Apache-2.0 declaration. This records the

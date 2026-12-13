@@ -350,18 +350,26 @@ class ProvenanceTests(unittest.TestCase):
             lines[0].split("\t"),
         )
         notices = {"LICENSE-APACHE", "LICENSE-MIT", "NOTICE"}
+        dispositions = {
+            "verbatim", "verbatim-private-asset", "verbatim-private-catalog", "verbatim-notice",
+            "derived", "modified-manifest", "locally-authored",
+        }
         seen = set()
         for line in lines[1:]:
             self.assertTrue(line.strip(), f"blank provenance row after {len(seen)} rows")
-            path, source, working, disposition = line.split("\t")[:4]
+            columns = line.split("\t")
+            self.assertEqual(5, len(columns), f"provenance row has {len(columns)} columns: {line[:80]}")
+            path, source, working, disposition, rights = columns
             with self.subTest(path=path):
                 self.assertNotIn(path, seen, f"duplicate provenance row: {path}")
                 seen.add(path)
+                self.assertIn(disposition, dispositions, f"unknown disposition: {path}")
+                self.assertTrue(rights.strip(), f"empty rights basis: {path}")
                 real = (DESKTOP / "assets/render/notices" / path) if path in notices else (DESKTOP / path)
                 self.assertTrue(real.is_file(), f"missing provenance file: {path}")
                 self.assertEqual(sha256(real), working, f"working hash differs: {path}")
-                if disposition == "verbatim" and source not in ("-", ""):
-                    self.assertEqual(source, working, f"verbatim row changed from its source: {path}")
+                if disposition.startswith("verbatim") and source not in ("-", ""):
+                    self.assertEqual(source, working, f"{disposition} row changed from its source: {path}")
         self.assertTrue(seen, "provenance ledger has no rows")
 
     def test_changed_paths_record_their_exact_current_digest(self) -> None:
