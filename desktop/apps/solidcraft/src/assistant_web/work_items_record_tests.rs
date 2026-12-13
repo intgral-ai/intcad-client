@@ -4235,34 +4235,73 @@ fn assert_window_save_actor_and_bytes(host: &Host, admitted_actor: &Actor) {
 }
 
 #[test]
-fn window_work_save_export_rejects_obj_material_sidecar_symlink() {
-    #[cfg(unix)]
-    assert_protected_export_sidecar("obj", "model.mesh", "model.mtl");
+#[cfg(unix)]
+fn window_work_save_export_checks_obj_material_destination() {
+    assert_export_sidecar_destination("obj", "model.mesh", "model.mtl");
 }
 
 #[test]
-fn window_work_save_export_rejects_urdf_mesh_sidecar_symlink() {
-    #[cfg(unix)]
-    assert_protected_export_sidecar("urdf", "my model.urdf", "my_model-base.stl");
+#[cfg(unix)]
+fn window_work_save_export_checks_urdf_mesh_destination() {
+    assert_export_sidecar_destination("urdf", "my model.urdf", "my_model-base.stl");
 }
 
 #[cfg(unix)]
-fn assert_protected_export_sidecar(format: &str, primary: &str, sidecar: &str) {
+fn assert_export_sidecar_destination(format: &str, primary: &str, sidecar: &str) {
     let mut host = Host::new(format);
     if format == "obj" {
         let body = host.app.session.model.state().bodies[0].name.clone();
         host.app.run("appearance.assign", json!({"bodies":[body],"color":"#ff0000"})).unwrap();
     }
     let destination = host.root.join(primary);
-    let target = host.root.join(".intcad/project.toml");
-    let expected = std::fs::read(&target).unwrap();
-    std::os::unix::fs::symlink(&target, host.root.join(sidecar)).unwrap();
-    let response = host.app.run("file.export", json!({"path":destination,"format":format}));
-    assert!(std::fs::read(&target).unwrap() == expected, "{format} wrote through its sidecar");
-    assert!(response.is_err() && !destination.exists(), "{response:?}");
-    std::fs::remove_file(host.root.join(sidecar)).unwrap();
-    assert!(host.app.run("file.export", json!({"path":destination,"format":format})).is_ok());
-    assert!(host.root.join(sidecar).is_file());
+    let link = host.root.join(sidecar);
+    let params = json!({"path":destination,"format":format});
+    for target in [".intcad/project.toml", ".git/new-sidecar"] {
+        let before = std::fs::read(host.root.join(target)).ok();
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        let error = host.app.run("file.export", params.clone()).unwrap_err();
+        assert!(error.contains("holds the project's own records"), "{error}");
+        assert!(std::fs::read(host.root.join(target)).ok() == before, "{format} wrote protected data");
+        assert!(!destination.exists(), "the export wrote its primary file");
+        std::fs::remove_file(&link).unwrap();
+    }
+    std::os::unix::fs::symlink("ordinary-output", &link).unwrap();
+    std::fs::write(host.root.join("ordinary-output"), b"old sidecar").unwrap();
+    host.app.run("file.export", params).unwrap();
+    assert!(destination.is_file());
+    assert_ne!(std::fs::read(host.root.join("ordinary-output")).unwrap(), b"old sidecar");
+}
+
+#[test]
+#[cfg(unix)]
+fn window_work_save_export_ignores_unrelated_urdf_link() {
+    let mut host = Host::new("urdf-unrelated-link");
+    std::os::unix::fs::symlink("untouched.stl", host.root.join("robot-other.stl")).unwrap();
+    host.app.run("file.export_urdf", json!({"path":host.root.join("robot.urdf")})).unwrap();
+    assert!(host.root.join("robot-base.stl").is_file());
+    assert!(!host.root.join("untouched.stl").exists());
+}
+
+#[test]
+#[cfg(unix)]
+fn window_work_save_export_ignores_mtl_when_no_material_is_written() {
+    let mut host = Host::new("obj-no-material");
+    std::os::unix::fs::symlink(".git/new-material", host.root.join("plain.mtl")).unwrap();
+    host.app.run("file.export_obj", json!({"path":host.root.join("plain.obj")})).unwrap();
+    assert!(host.root.join("plain.obj").is_file());
+    assert!(!host.root.join(".git/new-material").exists());
+}
+
+#[test]
+#[cfg(unix)]
+fn window_work_save_export_reports_an_unresolvable_destination() {
+    let mut host = Host::new("obj-loop");
+    let body = host.app.session.model.state().bodies[0].name.clone();
+    host.app.run("appearance.assign", json!({"bodies":[body],"color":"#ff0000"})).unwrap();
+    std::os::unix::fs::symlink("loop.mtl", host.root.join("loop.mtl")).unwrap();
+    let error = host.app.run("file.export_obj", json!({"path":host.root.join("loop.obj")})).unwrap_err();
+    assert!(error.contains("Could not check the export destination"), "{error}");
+    assert!(!host.root.join("loop.obj").exists());
 }
 
 #[test]
