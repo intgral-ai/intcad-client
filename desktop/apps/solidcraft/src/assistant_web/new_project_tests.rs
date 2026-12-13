@@ -1842,7 +1842,13 @@ fn new_project_outdated_git_child() {
             if existing {
                 assert!(git(&root, &["init", "-q", "-b", "main"]).status.success());
                 assert!(git(&root, &["add", "--all"]).status.success());
-                assert!(git(&root, &["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "baseline"]).status.success());
+                // Keep the fixture's own commit from starting background maintenance during
+                // the directory comparison.
+                assert!(git(&root, &[
+                    "-c", "maintenance.auto=false", "-c", "gc.auto=0",
+                    "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                    "commit", "-qm", "baseline",
+                ]).status.success());
             }
             let before = directory_listing(&root);
             let config_before = std::fs::read(root.join(".git/config")).ok();
