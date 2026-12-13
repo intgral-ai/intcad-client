@@ -363,6 +363,304 @@ fn window_work_stops_for_decision() {
     assert_eq!(recorded.kind, "decision");
 }
 
+struct WindowJourney {
+    fixture: Goal,
+    scope: intcad_entitlement::AuthenticatedHostScope,
+}
+
+impl WindowJourney {
+    fn new(mut fixture: Goal) -> Self {
+        bind_window_goal(&mut fixture);
+        let (_, scope) = super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount::install_in(
+            &mut fixture.app, &fixture.root, "alice",
+        );
+        Self { fixture, scope }
+    }
+
+    fn call(&mut self, tool: &str, args: Value, approve: Option<bool>) -> Value {
+        let fixture = &mut self.fixture;
+        let request = ui::agent_chat::test_in_app_tool_request(&mut fixture.app, self.scope.clone(), true, json!({
+            "jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":format!("work_item.{tool}"),"arguments":args}
+        }));
+        let response = super::work_items_record_tests::settle_bridge_tool(&mut fixture.app, &fixture.ctx, request, approve);
+        response.pointer("/result/structuredContent").cloned().unwrap_or(response)
+    }
+
+    fn write(&mut self, tool: &str, args: Value) -> Value {
+        self.call(tool, args, Some(true))
+    }
+
+    fn review(&mut self, args: Value) -> Value {
+        let result = self.write("integrate", args);
+        assert_eq!(result["ok"], true, "{result}");
+        result
+    }
+
+    fn review_tree(&self, review: &Value) -> String {
+        let candidate = format!("refs/intcad/candidates/{}", review["review"].as_str().unwrap());
+        self.fixture.git.commit_tree(&candidate).unwrap()
+    }
+
+    fn gate(&mut self) -> Value {
+        let result = self.call("gate", json!({}), None);
+        assert_eq!(result["ok"], true, "{result}");
+        result
+    }
+
+    fn inbox(&mut self, ready: impl Fn(&Value) -> bool) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let fixture = &mut self.fixture;
+            fixture.app.logic(&fixture.ctx);
+            ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+            let inbox = fixture.state()["workItemsInbox"].clone();
+            if inbox["loaded"] == true && ready(&inbox) { return inbox; }
+            assert!(Instant::now() < deadline, "waiting for inbox: {inbox}");
+            std::thread::yield_now();
+        }
+    }
+
+    fn respond(&mut self, item: &str, action: ui::tickets::work_items_inbox::HumanAction) {
+        use ui::tickets::work_items_inbox::{HumanResponse, apply_human};
+        let inbox = self.inbox(|inbox| inbox["requests"].as_array().unwrap().iter().any(|row| row["item"] == item));
+        let row = inbox["requests"].as_array().unwrap().iter().find(|row| row["item"] == item).unwrap();
+        let response = HumanResponse {
+            generation: inbox["generation"].as_u64().unwrap(), goal: "goal".into(), item: item.into(),
+            seen: row["seen"].as_str().unwrap().into(), action,
+        };
+        apply_human(&mut self.fixture.app, response).unwrap();
+        let after = self.inbox(|inbox| inbox["lastResponse"]["item"] == item);
+        assert!(after["lastResponse"]["error"].is_null(), "{after}");
+    }
+}
+
+fn goal_with_extra_requirement(id: &str, constraint: Option<Value>) -> Goal {
+    let mut fixture = Goal::new();
+    let mut goal = format::parse_item(&fixture.git.blob(&fixture.tip, &Item::path("goal")).unwrap().unwrap()).unwrap();
+    goal.links.push(Link { rel: "requires".into(), id: id.into(), extra: Default::default() });
+    let mut requirement = Item::new(id.into(), "requirement", "Person’s requirement".into());
+    if let Some(constraint) = constraint {
+        requirement.extra.insert("envelope".into(), constraint);
+    }
+    let tree = fixture.git.tree_from(Some(&fixture.tip), &[
+        (Item::path("goal"), Some(format::item_bytes(&goal).unwrap())),
+        (Item::path(id), Some(format::item_bytes(&requirement).unwrap())),
+    ]).unwrap();
+    fixture.tip = fixture.git.commit_object(&tree, &[fixture.tip.clone()], "Person sets a requirement").unwrap();
+    for reference in [GOAL_REF.to_owned(), format!("refs/heads/task/{id}")] {
+        fixture.git.text(&["update-ref", &reference, &fixture.tip]).unwrap();
+    }
+    fixture
+}
+
+#[test]
+fn window_work_end_to_end_measured_pass() {
+    let mut journey = WindowJourney::new(goal_with_extra_requirement(
+        "envelope", Some(json!({"path":"Box.sc","max_mm":[5,5,5]})),
+    ));
+    let created = journey.write("create", json!({"kind":"ticket","title":"Adjust the box"}));
+    assert_eq!(created["ok"], true, "{created}");
+    let ticket = created["item"]["id"].as_str().unwrap();
+    let edited = journey.write("edit", json!({"id":ticket,"seen":created["version"],"description":"Keep the design within both limits."}));
+    assert_eq!(edited["ok"], true, "{edited}");
+    let cancelled = journey.write("integrate_cancel", json!({}));
+    assert_eq!(cancelled["errorDetails"]["code"], "REVIEW_REQUIRED", "{cancelled}");
+    let copy = journey.write("start_contribution", json!({"item":ticket}));
+    assert_eq!(copy, json!({"ok":true}), "{copy}");
+    let design = PathBuf::from(journey.fixture.app.session.path.as_ref().unwrap());
+    journey.fixture.worktrees.push(design.parent().unwrap().to_path_buf());
+    // Replace the design with another single box so both measurements remain covered.
+    let mut changed = Session::default();
+    changed.execute("solid.box", &json!({"length":1,"width":3,"height":4})).unwrap();
+    journey.fixture.app.session.doc = changed.doc;
+    let saved = journey.write("save", json!({}));
+    assert_eq!(saved["result"]["status"], "recorded", "{saved}");
+    let work_commit = Git::open(design.parent().unwrap()).unwrap().resolve("HEAD").unwrap();
+    let checked = journey.write("check", json!({
+        "item":ticket, "paths":["Box.sc"], "result":"pass", "measured":12
+    }));
+    assert_eq!(checked["ok"], true, "{checked}");
+
+    for _ in 0..2 {
+        journey.review(json!({"item":ticket}));
+        let published = journey.write("integrate_publish", json!({}));
+        assert_eq!(published["ok"], true, "{published}");
+    }
+    let review = journey.review(json!({}));
+    let reviewed_tree = journey.review_tree(&review);
+    let gate = journey.gate();
+    assert_eq!(gate["satisfied"], true, "{gate}");
+    assert_eq!(gate["confirmedRequirements"], 2, "{gate}");
+    assert!(gate["requirements"].as_array().unwrap().iter().all(|row| row["verdict"] == "pass"), "{gate}");
+    let closed = journey.write("close_goal", json!({}));
+    assert_eq!(closed["ok"], true, "{closed}");
+    let delivered = journey.write("deliver_goal", json!({}));
+    assert_eq!(delivered["ok"], true, "{delivered}");
+
+    let git = &journey.fixture.git;
+    let tip = git.resolve("refs/heads/main").unwrap();
+    let paths = git.text(&["diff", "--name-only", &reviewed_tree, &tip]).unwrap();
+    assert_eq!(paths.lines().count(), 1, "{paths}");
+    let receipt = format::parse_event(&git.blob(&tip, &paths).unwrap().unwrap()).unwrap();
+    assert_eq!(receipt.kind, "delivery");
+    let delivered_tree = git.tree_from(Some(&tip), &[(paths, None)]).unwrap();
+    assert_eq!(delivered_tree, reviewed_tree);
+    for commit in [created["version"].as_str().unwrap(), &work_commit, &tip, &git.resolve(GOAL_REF).unwrap()] {
+        let message = git.text(&["show", "-s", "--format=%B", commit]).unwrap();
+        let actor = intcad_project::work_items::actor::actor_of_commit(&message).unwrap();
+        assert_eq!(actor.agent.as_deref(), Some("fixture-agent"), "{commit}: {message}");
+    }
+}
+
+#[test]
+fn window_work_end_to_end_uncovered() {
+    let mut journey = WindowJourney::new(goal_with_extra_requirement("manual", None));
+    journey.review(json!({}));
+    let gate = journey.gate();
+    assert!(gate["requirements"].as_array().unwrap().iter().any(|row| row["id"] == "manual" && row["verdict"] == "uncovered"), "{gate}");
+    let closed = journey.write("close_goal", json!({}));
+    assert_eq!(closed["errorDetails"]["code"], "DECISION_REQUIRED", "{closed}");
+    let decision = journey.write("open_decision", json!({
+        "title":"Review the requirement", "resolves":["goal","manual"],
+        "alternatives":[{"id":"measure","title":"Arrange a manual check","note":"Review before continuing"}]
+    }));
+    assert_eq!(decision["ok"], true, "{decision}");
+}
+
+#[test]
+fn window_work_end_to_end_miss_human_waiver_and_changed_tree() {
+    use intcad_project::work_items::kinds::Waiver;
+    use ui::tickets::work_items_inbox::HumanAction;
+    let mut journey = WindowJourney::new(goal_with_extra_requirement(
+        "envelope", Some(json!({"path":"Box.sc","max_mm":[1,9,9]})),
+    ));
+    let review = journey.review(json!({}));
+    let gate = journey.gate();
+    assert!(gate["requirements"].as_array().unwrap().iter().any(|row| row["id"] == "envelope" && row["verdict"] == "miss"), "{gate}");
+    let before = journey.fixture.git.resolve("HEAD").unwrap();
+    for tool in ["close_goal", "deliver_goal"] {
+        let refused = journey.write(tool, json!({}));
+        assert_eq!(refused["errorDetails"]["code"], "DECISION_REQUIRED", "{refused}");
+    }
+    let decision = journey.write("open_decision", json!({
+        "title":"Review the envelope", "resolves":["goal","envelope"],
+        "alternatives":[{"id":"accept","title":"Accept this measured design","review":review["review"],"note":"The box is wider than requested."}]
+    }));
+    let id = decision["item"]["id"].as_str().expect("a recorded Decision");
+    let reviewed_tree = journey.review_tree(&review);
+    assert_eq!(journey.fixture.git.resolve("HEAD").unwrap(), before);
+
+    // Reopen the project in a fresh window state. The pending Decision is read from disk;
+    // the old in-memory review cannot be used to deliver.
+    let fixture = &mut journey.fixture;
+    let mut session = Session::default();
+    session.doc = fixture.app.session.doc.clone();
+    session.path = fixture.app.session.path.clone();
+    session.mark_saved();
+    let mut app = SolveApp::new(session, Default::default());
+    app.preferences = fixture.app.preferences.clone();
+    app.home.open = false;
+    app.account = ui::account::State::with_port(Box::new(Account::signed_in("alice")));
+    ui::tickets::set_host(&mut app, true);
+    ui::tickets::set_host_agent(&mut app, Some("fixture-agent"));
+    ui::work_items_session::bind(&mut app, "goal").unwrap();
+    let (_, scope) = super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount::install_in(&mut app, &fixture.root, "alice");
+    fixture.app = app;
+    journey.scope = scope;
+    assert_eq!(journey.call("open_decisions", json!({}), None)["decisions"][0]["id"], id);
+    let blocked = journey.write("deliver_goal", json!({}));
+    assert_eq!(blocked["errorDetails"]["code"], "REVIEW_REQUIRED", "{blocked}");
+    journey.respond(id, HumanAction::Choose {
+        alternative:"accept".into(), reason:"Accept just this measured result.".into(),
+        waive: Some(Waiver { candidate_tree:reviewed_tree.clone(), requirements:vec!["envelope".into()] }),
+    });
+    let refreshed = journey.review(json!({}));
+    assert_eq!(journey.review_tree(&refreshed), reviewed_tree);
+    assert_eq!(journey.gate()["satisfied"], true);
+
+    let git = &journey.fixture.git;
+    let tip = git.resolve(GOAL_REF).unwrap();
+    let tree = git.tree_from(Some(&tip), &[("changed.txt".into(), Some(b"A change after the decision".to_vec()))]).unwrap();
+    let changed = git.commit_object(&tree, &[tip], "Change after the decision").unwrap();
+    git.text(&["update-ref", GOAL_REF, &changed]).unwrap();
+    journey.review(json!({}));
+    assert_eq!(journey.gate()["satisfied"], false);
+    let refused = journey.write("deliver_goal", json!({}));
+    assert_eq!(refused["errorDetails"]["code"], "DECISION_REQUIRED", "{refused}");
+    assert_eq!(journey.fixture.git.resolve("HEAD").unwrap(), before);
+}
+
+#[test]
+fn window_work_end_to_end_protected_changes() {
+    let mut journey = WindowJourney::new(Goal::new());
+    let before = journey.fixture.git.text(&["show-ref"]).unwrap();
+    let before_status = journey.fixture.git.text(&["status","--porcelain"]).unwrap();
+    let seen = journey.fixture.git.resolve("refs/heads/task/limit").unwrap();
+    let refused = journey.write("edit", json!({
+        "id":"limit","seen":seen,"requirement":{"constraint":{"kind":"manual"}}
+    }));
+    assert_eq!(refused["errorDetails"]["code"], "PERSON_MUST_DECIDE", "{refused}");
+    let refused = journey.write("edit", json!({"id":"goal","seen":journey.fixture.tip,"links":[]}));
+    assert_eq!(refused["errorDetails"]["code"], "PERSON_MUST_DECIDE", "{refused}");
+    for tool in ["confirm_requirement", "choose_decision"] {
+        let refused = journey.call(tool, json!({"id":"limit","seen":seen}), None);
+        assert_eq!(refused["error"]["code"], -32602, "{refused}");
+    }
+    let file = journey.fixture.root.join(".intcad/overwrite.sc");
+    journey.fixture.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
+    let reply = ui::agent_chat::test_in_app_tool_request(&mut journey.fixture.app, journey.scope.clone(), true, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"execute","arguments":{"command":"file.save_as","params":{"path":file}}}
+    }));
+    let result = super::work_items_record_tests::settle_bridge_tool(&mut journey.fixture.app, &journey.fixture.ctx, reply, None);
+    assert_eq!(result["result"]["isError"], true, "{result}");
+    assert!(!file.exists());
+    assert_eq!(journey.fixture.git.text(&["show-ref"]).unwrap(), before);
+    assert_eq!(journey.fixture.git.text(&["status","--porcelain"]).unwrap(), before_status);
+}
+
+#[test]
+fn window_work_end_to_end_pending_then_confirmed() {
+    use ui::tickets::work_items_inbox::HumanAction;
+    let mut journey = WindowJourney::new(Goal::bare());
+    let proposed = journey.write("create", json!({"kind":"requirement","title":"From the brief"}));
+    assert_eq!(proposed["ok"], true, "{proposed}");
+    let id = proposed["item"]["id"].as_str().unwrap();
+    let linked = journey.write("link_requirement", json!({"requirement":id,"seen":journey.fixture.tip}));
+    assert_eq!(linked["ok"], true, "{linked}");
+    assert_eq!(journey.gate()["confirmedRequirements"], 0);
+    journey.respond(id, HumanAction::Confirm);
+    assert_eq!(journey.gate()["confirmedRequirements"], 1);
+}
+
+#[test]
+fn window_work_end_to_end_signed_out() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut fixture = Goal::bare_signed_out();
+    let before = fixture.git.text(&["show-ref"]).unwrap();
+    let (_, scope) = SaveBridgeAccount::install_in(&mut fixture.app, &fixture.root, "alice");
+    let reply = ui::agent_chat::test_in_app_tool_request(&mut fixture.app, scope, true, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.comment",
+            "arguments":{"id":"goal","text":"This must be refused"}}
+    }));
+    let reply = settle_bridge_tool(&mut fixture.app, &fixture.ctx, reply, None);
+    assert_eq!(reply["result"]["structuredContent"]["errorDetails"]["code"], "AUTH_REQUIRED", "{reply}");
+    assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), before);
+}
+
+#[test]
+fn window_work_end_to_end_replayed_comment_request() {
+    let mut journey = WindowJourney::new(Goal::new());
+    let args = json!({"id":"goal","text":"One note","action":"same-request"});
+    let first = journey.write("comment", args.clone());
+    assert_eq!(first["ok"], true, "{first}");
+    let after = journey.fixture.git.resolve(GOAL_REF).unwrap();
+    let replay = journey.write("comment", args);
+    assert_eq!(replay["ok"], true, "{replay}");
+    assert_eq!(journey.fixture.git.resolve(GOAL_REF).unwrap(), after);
+}
+
 #[test]
 fn window_work_phase_goal_inherits_the_enclosing_goals_destination() {
     use intcad_project::work_items::{Actor, WorkItems, kinds};
@@ -492,7 +790,6 @@ fn window_work_successful_retry_clears_the_unapproved_notice() {
     ui::documents::switch(&mut fixture.app, 0);
     let notice = "The assistant's request was not carried out because you switched designs.";
     assert!(shows_design_notice(&mut fixture, notice));
-    ui::work_items_session::bind(&mut fixture.app, "goal").unwrap();
     fixture.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
     let result = ui::agent_chat::test_run_work_command(&mut fixture.app, &fixture.ctx, "work_item.comment", params);
     assert_eq!(result["ok"], true, "{result}");

@@ -4487,14 +4487,14 @@ fn pump_save_bridge(host: &mut Host, ready: std::sync::mpsc::Receiver<()>, reply
     }
 }
 
-mod save_bridge_fixture {
+pub(super) mod save_bridge_fixture {
     use super::*;
     use intcad_entitlement::*;
     use solidcraft_account_native::FileOperationStore;
     use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 
     #[derive(Clone)]
-    pub(super) struct SaveBridgeAccount {
+    pub(crate) struct SaveBridgeAccount {
         root: PathBuf,
         scope: AuthenticatedHostScope,
         pub(super) live: Arc<AtomicBool>,
@@ -4508,13 +4508,17 @@ mod save_bridge_fixture {
         }
 
         pub(super) fn install_for(host: &mut Host, name: &str) -> (Self, AuthenticatedHostScope) {
+            Self::install_in(&mut host.app, &host.root, name)
+        }
+
+        pub(crate) fn install_in(app: &mut SolveApp, root: &std::path::Path, name: &str) -> (Self, AuthenticatedHostScope) {
             let scope = AuthenticatedHostScope::new(AccountId::new(name), InstallationId::new("fixture"), HostSessionBinding::new("save-session"));
-            let authority = Self { root: host.root.join(".git").join(format!("test-billing-{name}")), scope: scope.clone(),
+            let authority = Self { root: root.join(".git").join(format!("test-billing-{name}")), scope: scope.clone(),
                 live: Arc::new(AtomicBool::new(true)), finalized: Arc::default(), begun: Arc::default() };
             let mut budget = BudgetTable::unverified_default();
             budget.set_verified(Capability::Mcp, EntryCategory::GuiBridgeMcp, Duration::from_secs(30));
-            host.app.install_budget(budget);
-            host.app.install_commit_authority(scope.clone(), Box::new(authority.clone()), Box::new(Clock));
+            app.install_budget(budget);
+            app.install_commit_authority(scope.clone(), Box::new(authority.clone()), Box::new(Clock));
             (authority, scope)
         }
 
@@ -4621,6 +4625,11 @@ fn window_work_tool_matrix() {
     assert!(work_tools(Server::new(Box::new(Headless::default())).handle(list.clone()).unwrap()).is_empty());
     let disabled = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope.clone(), false, list.clone());
     assert!(work_tools(disabled.recv_timeout(Duration::from_secs(5)).unwrap()).is_empty());
+    let refused = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope.clone(), false, json!({
+        "jsonrpc":"2.0","id":2,"method":"tools/call",
+        "params":{"name":"work_item.comment","arguments":{"id":goal,"text":"No human controls yet"}}
+    }));
+    assert_eq!(refused.recv_timeout(Duration::from_secs(5)).unwrap()["error"]["code"], -32602);
     let ready = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope.clone(), true, list);
     assert_eq!(work_tools(ready.recv_timeout(Duration::from_secs(5)).unwrap()), offered);
 
@@ -4694,17 +4703,23 @@ fn window_work_tool_matrix() {
 }
 
 fn settle_matrix_tool(host: &mut Host, reply: std::sync::mpsc::Receiver<Value>, approval: Option<bool>) -> Value {
+    settle_bridge_tool(&mut host.app, &host.ctx, reply, approval)
+}
+
+pub(super) fn settle_bridge_tool(
+    app: &mut SolveApp, ctx: &egui::Context, reply: std::sync::mpsc::Receiver<Value>, approval: Option<bool>,
+) -> Value {
     let deadline = Instant::now() + Duration::from_secs(15);
     let mut approved = false;
     loop {
-        if let Some(id) = ui::agent_chat::test_pump_in_app_tools(&mut host.app) {
+        if let Some(id) = ui::agent_chat::test_pump_in_app_tools(app) {
             assert!(!approved, "repeated approval");
             let allow = approval.expect("unexpected approval");
             assert!(matches!(reply.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
-            ui::agent_chat::approve(&mut host.app, id, allow);
+            ui::agent_chat::approve(app, id, allow);
             approved = true;
         }
-        host.app.logic(&host.ctx);
+        app.logic(ctx);
         if let Ok(result) = reply.try_recv() {
             assert_eq!(approved, approval.is_some(), "{result}");
             return result;
@@ -4733,12 +4748,44 @@ fn window_work_refuses_malformed_tool_arguments_before_billing() {
 }
 
 #[test]
+fn window_work_end_to_end_paid_save_and_record_failure() {
+    use intcad_entitlement::{BillingResult, OperationStore, SettlementIntent};
+    for fails in [false, true] {
+        let mut host = Host::new("work-journey-save");
+        let before = host.head();
+        let (_, lease) = bind_window_save(&mut host);
+        let (billing, scope) = SaveBridgeAccount::install(&mut host);
+        if fails {
+            ui::save_job::test_fail_record_spawn();
+        }
+        let reply = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope, true, json!({
+            "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.save","arguments":{}}
+        }));
+        let result = settle_matrix_tool(&mut host, reply, Some(true));
+        let status = &result["result"]["structuredContent"]["result"]["status"];
+        assert_eq!(status, if fails { "savedNotRecorded" } else { "recorded" }, "{result}");
+        let ops = billing.begun.lock().unwrap();
+        assert_eq!(ops.len(), 1);
+        assert_eq!(*billing.finalized.lock().unwrap(), [BillingResult::Succeeded]);
+        assert_eq!(billing.store().settlement_intent(&ops[0]).unwrap(), Some(SettlementIntent::Commit(BillingResult::Succeeded)));
+        if fails {
+            assert_eq!(host.head(), before);
+            assert!(matches!(ui::save_job::record_status(&host.app).unwrap().view,
+                ui::save_job::RecordStateView::NotRecorded { .. }));
+        } else {
+            assert_window_save_actor_and_bytes(&host, lease.actor());
+        }
+    }
+}
+
+#[test]
 fn window_work_names_the_action_and_approval_is_once_only() {
     let mut host = Host::new("work-tool-approval");
     let goal = inbox_goal(&host, "Approval");
     ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
     ui::work_items_session::bind(&mut host.app, &goal).unwrap();
     let (_, scope) = SaveBridgeAccount::install(&mut host);
+    ui::agent_chat::agents::remember(&mut host.app.preferences, "", "work_item.comment");
     for n in 1..=2 {
         let reply = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope.clone(), true, json!({
             "jsonrpc":"2.0","id":n,"method":"tools/call",
