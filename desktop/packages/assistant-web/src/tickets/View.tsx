@@ -14,6 +14,7 @@ import type { Full } from './shared';
 import { TicketView } from './TicketView';
 import { LegacyErrorNotice } from './ErrorNotice';
 import { WorkItemsUnavailable, WorkItemsView } from './WorkItemsView';
+import { WorkItemsNotices } from './WorkItemsNotice';
 import { Button } from '@/ds/components/Button';
 import { Dialog, DialogAction, DialogBody, DialogCancel, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/ds/components/Dialog';
 import { Field, FieldLabel } from '@/ds/components/Field';
@@ -123,7 +124,8 @@ export function Tickets({ state }: { state: TicketsState }) {
     snapshotReply={state.workItemsSnapshot} snapshotRefusals={state.workItemsSnapshotRefusals}
     snapshotRefusalOverflow={state.workItemsSnapshotRefusalOverflow === true} snapshotBusy={state.workItemsSnapshotBusy === true}
     record={state.workItemsRecord} unrecorded={state.workItemsUnrecorded}
-    notice={state.workItemsNotice} language={state.language}
+    notice={state.workItemsNotice} additionalNotices={state.workItemsAdditionalNotices}
+    recordedNotice={state.workItemsRecordedNotice} language={state.language}
     thirdEditor={state.workItemsThirdEditor} thirdBusy={state.workItemsThirdBusy} thirdRetained={state.workItemsThirdRetained} />;
   // The legacy board remains for records it alone can show; otherwise the Work
   // Items surface keeps its own words even before a project or snapshot exists.
@@ -142,6 +144,11 @@ function LegacyTickets({ state }: { state: TicketsState }) {
   return (
     // Large, the page lies over the app's own window, which the dimmed surround lets through.
     <div className={`flex h-dvh flex-col overflow-hidden text-foreground ${large ? '' : 'bg-background'}`}>
+      {state.workItemsNotice && <div className="shrink-0 px-4 pt-3">
+        <WorkItemsNotices notice={state.workItemsNotice} additional={state.workItemsAdditionalNotices}
+          recorded={state.workItemsRecordedNotice} words={state.strings}
+          context={state.workItemsContext ?? ''} language={state.language} />
+      </div>}
       {state.workItemsSetup && (
         <div role="status" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-2">
           <p className="min-w-0 flex-1 text-xs text-muted-foreground">{state.strings.workItemsSetupHint}</p>

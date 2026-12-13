@@ -45,12 +45,11 @@ pub use super::panel_history_snapshot::{
 pub struct ComparisonFailure {
     pub error: PageError,
     pub identity: bool,
-    /// The delivery publication started; a failed result may have written a journal.
-    pub may_have_written: bool,
+    /// The candidate receipt of an attempted delivery. It is not a verified result.
+    pub delivery_attempt: Option<Box<ComparisonDelivery>>,
 }
 
-/// The verified subject of a completed formal delivery comparison, for the owner's terminal
-/// write notice. It is read from the native comparison, never from the page.
+/// The subject of a formal delivery from the native comparison.
 #[derive(Clone, Debug)]
 pub struct ComparisonDelivery {
     pub item: String,
@@ -67,29 +66,39 @@ pub enum ComparisonDeliveryOutcome {
 }
 
 impl ComparisonFailure {
+    pub fn from_page(error: PageError) -> Self {
+        Self { error, identity: false, delivery_attempt: None }
+    }
+
+    /// The publication reached its journal/ref boundary before it failed.
+    pub fn may_have_written(&self) -> bool {
+        self.delivery_attempt.is_some()
+    }
+
     pub fn message(reason: super::RefusalReason, error: impl Into<String>) -> Self {
-        Self { error: PageError::refused(reason, error), identity: false, may_have_written: false }
+        Self::from_page(PageError::refused(reason, error))
     }
 
     fn from_string(reason: super::RefusalReason, error: String) -> Self {
-        Self { error: PageError::refused(reason, error), identity: false, may_have_written: false }
+        Self::from_page(PageError::refused(reason, error))
     }
 
     pub fn from_integration(error: IntegrationError) -> Self {
-        Self { identity: error.is_identity(), error: PageError::new(Situation::from(&error), error.to_string()), may_have_written: false }
+        Self { identity: error.is_identity(),
+            ..Self::from_page(PageError::new(Situation::from(&error), error.to_string())) }
     }
 
     /// Opening, choosing or cancelling a comparison reads the project; a failed Git command
     /// there never claims a partial write.
     pub fn from_integration_read(error: IntegrationError) -> Self {
-        Self { identity: error.is_identity(), error: PageError::of_integration_read(&error), may_have_written: false }
+        Self { identity: error.is_identity(), ..Self::from_page(PageError::of_integration_read(&error)) }
     }
 
     pub fn from_delivery(error: super::deliver::DeliveryError) -> Self {
         Self {
             identity: error.is_identity(),
             error: PageError::new(Situation::from(&error), error.to_string()),
-            may_have_written: false,
+            delivery_attempt: None,
         }
     }
 }
@@ -1654,16 +1663,26 @@ impl Panel {
         self.comparison_matches(context, Some(id)).then_some(self.root.as_deref()).flatten()
     }
 
+    pub fn comparison_item(&self, context: &str, id: &str) -> Option<&str> {
+        let view = self.snapshot.as_ref().filter(|view| view.context == context)?;
+        view.comparison.as_ref().filter(|view| view.id == id).map(|comparison| comparison.item())
+    }
+
     /// Explicit native Tickets action: advance only the unchecked-out local task.
     pub fn publish_comparison(&mut self, host: &Host, context: &str, id: &str, shown_commit: &str) -> Result<(), String> {
         self.publish_comparison_failure(host, context, id, shown_commit).map_err(|failure| failure.error.details().to_string())
     }
 
     pub fn publish_comparison_failure(&mut self, host: &Host, context: &str, id: &str, shown_commit: &str) -> Result<(), ComparisonFailure> {
+        self.publish_comparison_outcome(host, context, id, shown_commit).map(|_| ())
+    }
+
+    pub fn publish_comparison_outcome(&mut self, host: &Host, context: &str, id: &str, shown_commit: &str) -> Result<Option<PathBuf>, ComparisonFailure> {
         comparison_authorized(host).map_err(|message| ComparisonFailure::message(super::RefusalReason::SignIn, message))?;
         let root = self.root.clone().ok_or_else(|| ComparisonFailure::message(super::RefusalReason::ProjectUnavailable, "the project closed"))?;
         self.active_comparison(context, id).map_err(|message| ComparisonFailure::from_string(super::RefusalReason::ComparisonClosed, message))?
-            .publish(&root, shown_commit).map_err(ComparisonFailure::from_integration)
+            .publish(&root, shown_commit).map(|published| published.then_some(root))
+            .map_err(ComparisonFailure::from_integration)
     }
 
     pub fn cancel_comparison(&mut self, context: &str, id: &str) -> Result<(), PageError> {
@@ -1793,20 +1812,29 @@ impl Panel {
     /// Like task publication/delivery, this requires exclusive editing access:
     /// independent Git operations in other worktrees are not serialized here.
     pub fn submit_create(&mut self, host: &Host, context: &str, request: &str, draft: CreateDefinition) {
-        self.submit_definition(host, context, request, DefinitionRequest::Create(draft));
+        self.submit_create_outcome(host, context, request, draft);
+    }
+
+    pub fn submit_create_outcome(&mut self, host: &Host, context: &str, request: &str, draft: CreateDefinition) -> Option<PathBuf> {
+        self.submit_definition(host, context, request, DefinitionRequest::Create(draft))
     }
 
     /// Replace only the selected definition's title and description under the
     /// same exclusive-access requirement as creation.
     pub fn submit_edit(&mut self, host: &Host, context: &str, request: &str, draft: EditDefinition) {
-        self.submit_definition(host, context, request, DefinitionRequest::Edit(draft));
+        self.submit_edit_outcome(host, context, request, draft);
     }
 
-    fn submit_definition(&mut self, host: &Host, context: &str, request: &str, draft: DefinitionRequest) {
-        let Some(view) = self.snapshot.as_ref().filter(|view| view.context == context) else { return };
+    pub fn submit_edit_outcome(&mut self, host: &Host, context: &str, request: &str, draft: EditDefinition) -> Option<PathBuf> {
+        self.submit_definition(host, context, request, DefinitionRequest::Edit(draft))
+    }
+
+    fn submit_definition(&mut self, host: &Host, context: &str, request: &str, draft: DefinitionRequest) -> Option<PathBuf> {
+        let view = self.snapshot.as_ref().filter(|view| view.context == context)?;
         if request.len() > 128 || format::safe_id(request).is_err() {
-            return;
+            return None;
         }
+        let mut wrote = None;
         let mut receipt = DefinitionReceipt {
             request: request.into(), operation: draft.operation(), result: DefinitionResult::Stale,
         };
@@ -1837,6 +1865,9 @@ impl Panel {
                         _ => DefinitionResult::refused(super::RefusalReason::SelectItem, "choose a writable local base or Work Item in this checkout"),
                     };
                     self.definition_receipts.insert(request.into(), (fingerprint, receipt.clone()));
+                    if matches!(receipt.result, DefinitionResult::Recorded { .. } | DefinitionResult::Uncertain { .. }) {
+                        wrote = self.checkout_root();
+                    }
                     if let DefinitionResult::Recorded { item, .. } = &receipt.result {
                         self.read(Some(item));
                     }
@@ -1846,15 +1877,21 @@ impl Panel {
         if let Some(view) = self.snapshot.as_mut() {
             view.definition_receipt = Some(receipt);
         }
+        wrote
     }
 
     /// Add the one typed volume requirement and its goal link under the same
     /// exclusive-access requirement as create and edit.
     pub fn submit_requirement(&mut self, host: &Host, context: &str, request: &str, draft: AddVolumeRequirement) {
-        let Some(view) = self.snapshot.as_ref().filter(|view| view.context == context) else { return };
+        self.submit_requirement_outcome(host, context, request, draft);
+    }
+
+    pub fn submit_requirement_outcome(&mut self, host: &Host, context: &str, request: &str, draft: AddVolumeRequirement) -> Option<PathBuf> {
+        let view = self.snapshot.as_ref().filter(|view| view.context == context)?;
         if request.len() > 128 || format::safe_id(request).is_err() {
-            return;
+            return None;
         }
+        let mut wrote = None;
         let mut receipt = RequirementReceipt { request: request.into(), result: RequirementResult::Stale };
         let identity = panel_definition::actor(host).map_err(str::to_owned)
             .and_then(|actor| draft.fingerprint(actor).map(|digest| (actor, digest)));
@@ -1880,6 +1917,9 @@ impl Panel {
                         _ => RequirementResult::refused(super::RefusalReason::SelectItem, "choose a writable local goal in this checkout"),
                     };
                     self.requirement_receipts.insert(request.into(), (fingerprint, receipt.clone()));
+                    if matches!(receipt.result, RequirementResult::Recorded { .. } | RequirementResult::Uncertain { .. }) {
+                        wrote = self.checkout_root();
+                    }
                     if let RequirementResult::Recorded { item, .. } = &receipt.result {
                         self.read(Some(item));
                     }
@@ -1889,28 +1929,34 @@ impl Panel {
         if let Some(view) = self.snapshot.as_mut() {
             view.requirement_receipt = Some(receipt);
         }
+        wrote
     }
 
     /// This port is for the trusted native Tickets host only. The request
     /// cannot choose an actor, a repository, a branch, or an event path.
     pub fn submit_comment(&mut self, host: &Host, context: &str, id: &str, seen: &str, request: &str, text: &str) {
+        self.submit_comment_outcome(host, context, id, seen, request, text);
+    }
+
+    pub fn submit_comment_outcome(&mut self, host: &Host, context: &str, id: &str, seen: &str, request: &str, text: &str) -> Option<PathBuf> {
         let root = self.checkout_root();
-        let Some(view) = self.snapshot.as_mut().filter(|view| view.context == context) else { return };
+        let view = self.snapshot.as_mut().filter(|view| view.context == context)?;
         if format::safe_id(request).is_err() || format::safe_id(id).is_err() {
-            return;
+            return None;
         }
         let comparing = view.comparison.is_some();
         if comparing && view.detail.as_ref().is_none_or(|detail| detail.id != id) {
-            return;
+            return None;
         }
         if let Some(receipt) = self.comment_receipts.iter().find(|receipt| receipt.request == request) {
             if view.comment.as_ref().is_none_or(|latest| latest.request == request) {
                 view.comment = Some(receipt.clone());
             }
-            return;
+            return None;
         }
         let refuse = |reason, error: &str| CommentResult::Refused { error: PageError::refused(reason, error), identity: false };
         let held = root.as_ref().and_then(|root| self.uncertain_items.get(&(root.clone(), id.to_owned()))).cloned();
+        let replayed = held.is_some();
         let result = if let Some(pending) = held {
             pending.result.clone()
         } else if let Some(person) = host.account.as_ref().filter(|person| host.enabled && !person.account.trim().is_empty()) {
@@ -1931,6 +1977,11 @@ impl Panel {
             refuse(super::RefusalReason::SignIn, "sign in to submit a Work Items comment")
         };
         let reply = CommentReply { request: request.into(), item: id.into(), result };
+        let wrote = if !replayed && matches!(reply.result, CommentResult::Recorded { .. } | CommentResult::Uncertain { .. }) {
+            root.clone()
+        } else {
+            None
+        };
         if matches!(reply.result, CommentResult::Uncertain { .. })
             && let Some(root) = root
         {
@@ -1948,6 +1999,7 @@ impl Panel {
         if let Some(view) = self.snapshot.as_mut() {
             view.comment = Some(reply);
         }
+        wrote
     }
 
     pub fn observe(&mut self, root: Option<&Path>) {
@@ -2139,6 +2191,11 @@ impl Panel {
             view.checkout_error = Some(error.clone());
             Err(error)
         }
+    }
+
+    pub fn can_open_item(&self, context: &str, id: &str) -> bool {
+        self.snapshot.as_ref().is_some_and(|view| view.context == context && view.comparison.is_none())
+            && self.store.is_some() && self.discovered.iter().any(|item| item.id == id)
     }
 
     pub fn open(&mut self, context: &str, id: &str) -> bool {

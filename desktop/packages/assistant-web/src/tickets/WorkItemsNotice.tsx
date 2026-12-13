@@ -10,24 +10,29 @@ type Words = TicketsState['strings'];
  * state a design reload destroys. Recorded results offer the existing history route and a
  * dismiss control; uncertain or incomplete ones keep one check/recover action and never read as
  * success. Only the collapsed disclosure holds raw technical text. */
-export function WorkItemsNotice({ notice, words, canWrite, context, language, onViewHistory }: {
-  notice: WorkItemsWriteNotice;
+export function WorkItemsNotices({ notice, additional, recorded, ...props }: NoticeContext & {
+  notice?: WorkItemsWriteNotice | null;
+  additional?: WorkItemsWriteNotice[];
+  recorded?: WorkItemsWriteNotice | null;
+}) {
+  const notices = [notice, ...(additional ?? []), recorded];
+  return notices.map((entry, index) => entry && (
+    <WorkItemsNotice key={`${entry.root}:${entry.commit}:${entry.at}:${index}`} notice={entry} {...props} />
+  ));
+}
+
+interface NoticeContext {
   words: Words;
-  canWrite: boolean;
   context: string;
   language: string;
-  onViewHistory?: () => void;
+  onViewHistory?: (item: string) => void;
+}
+
+function WorkItemsNotice({ notice, words, context, language, onViewHistory }: NoticeContext & {
+  notice: WorkItemsWriteNotice;
 }) {
   const details = useId();
   const [open, setOpen] = useState(false);
-  const named = notice.operation === 'file_restored' ? (notice.file ?? notice.paths[0]) : notice.paths[0];
-  const item = notice.itemName ?? named ?? words.workItemsNoticeProject;
-  const text = notice.operation === 'delivered' ? fill(words.workItemsNoticeDelivered, { item })
-    : notice.operation === 'delivery_undone' ? fill(words.workItemsNoticeUndone, { item })
-    : fill(words.workItemsNoticeRestored, { item });
-  const outcome = notice.outcome === 'recorded' ? words.workItemsNoticeRecorded
-    : notice.outcome === 'uncertain' ? words.workItemsNoticeUncertain
-    : words.workItemsNoticeNeedsRecovery;
   const at = Number.isFinite(notice.at) && notice.at > 0
     ? new Intl.DateTimeFormat(language === 'system' ? undefined : language, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(notice.at))
     : '';
@@ -50,16 +55,19 @@ export function WorkItemsNotice({ notice, words, canWrite, context, language, on
       aria-label={words.workItemsNoticeTitle}
       className="mb-3 space-y-2 rounded-md border border-border bg-card px-3 py-2 text-sm">
       <h2 className="text-sm font-semibold">{words.workItemsNoticeTitle}</h2>
-      <p className="break-words">{text}</p>
-      <p className="break-words text-muted-foreground">{outcome}</p>
+      <p className="break-words">{notice.headline}</p>
+      <p className="break-words text-muted-foreground">{notice.summary}</p>
       <p className="break-words text-xs text-muted-foreground">{meta}</p>
       <div className="flex flex-wrap items-center gap-2">
-        {notice.outcome === 'recorded'
-          ? <Button size="sm" variant="primary" data-primary-action disabled={!onViewHistory} onClick={onViewHistory}>{words.workItemsNoticeHistory}</Button>
-          : <Button size="sm" variant="primary" data-primary-action disabled={!canWrite}
-              onClick={() => post({ type: 'ticket_work_items_recovery_run', context })}>{words.workItemsNoticeRecover}</Button>}
+        {notice.primaryAction === 'history' && onViewHistory &&
+          <Button size="sm" variant="primary" data-primary-action onClick={() => onViewHistory(notice.item)}>{words.workItemsNoticeHistory}</Button>}
+        {notice.primaryAction === 'recover' &&
+          <Button size="sm" variant="primary" data-primary-action
+            onClick={() => post({ type: 'ticket_work_items_recovery_run', context })}>{words.workItemsNoticeRecover}</Button>}
         {notice.outcome === 'recorded' && <Button size="sm" variant="ghost"
-          onClick={() => post({ type: 'ticket_work_items_notice_dismiss', context })}>{words.workItemsNoticeDismiss}</Button>}
+          onClick={() => post({ type: 'ticket_work_items_notice_dismiss', context, root: notice.root, commit: notice.commit, at: notice.at })}>
+          {words.workItemsNoticeDismiss}
+        </Button>}
       </div>
       <button type="button" aria-expanded={open} aria-controls={details} onClick={() => setOpen(value => !value)}
         className="inline-flex items-center gap-1 text-start text-xs underline underline-offset-2">

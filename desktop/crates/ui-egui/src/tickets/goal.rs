@@ -138,6 +138,10 @@ impl State {
         self.delivery_holds.get(&(self.checkout.as_ref()?.clone(), target.to_owned()))
     }
 
+    pub(super) fn clear_delivery_holds(&mut self, root: &std::path::Path) {
+        self.delivery_holds.retain(|(held, _), _| held != root);
+    }
+
     fn hold(&self, item: &str) -> Option<&Uncertain> {
         self.uncertain.get(&(self.checkout.as_ref()?.clone(), item.to_owned()))
     }
@@ -201,6 +205,12 @@ struct Worker {
     /// The checkout admitted with a protected publication; later observation cannot change it.
     root: Option<PathBuf>,
     unavailable: Option<Completion>,
+    notice: Option<PublicationNotice>,
+}
+
+struct PublicationNotice {
+    subject: super::work_items_record::NoticeSubject,
+    receipt_path: String,
 }
 
 fn dismiss(state: &mut super::State) {
@@ -515,12 +525,13 @@ fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
         Admitted::Goal(job) => {
             let root = job.root().to_owned();
             let unavailable = Completion::Publish(job.unavailable());
-            spawn_publication(app, ctx, worker.request, root, move || Completion::Publish(job.run()), unavailable);
+            spawn_publication(app, ctx, worker.request, root, move || Completion::Publish(job.run()), unavailable, None);
         }
         Admitted::Delivery(job) => {
             let root = job.root().to_owned();
             let unavailable = Completion::DeliveryPublish(job.unavailable());
-            spawn_publication(app, ctx, worker.request, root, move || Completion::DeliveryPublish(job.run()), unavailable);
+            let notice = publication_notice(&app.tickets, job.write());
+            spawn_publication(app, ctx, worker.request, root, move || Completion::DeliveryPublish(job.run()), unavailable, Some(notice));
         }
     }
 }
@@ -534,7 +545,7 @@ fn complete_publication(app: &mut SolveApp, mut worker: Worker) {
         Err(_) => (worker.unavailable.take().expect("an admitted publication has an unavailable result"), true),
     };
     let root = worker.root.expect("an admitted publication has a checkout");
-    apply_publication(app, worker.request, completion, root, disconnected, worker.account);
+    apply_publication(app, worker.request, completion, root, disconnected, worker.account, worker.notice);
 }
 
 /// The owner takes one admitted publication result. `request` is the page's corroborating
@@ -542,6 +553,7 @@ fn complete_publication(app: &mut SolveApp, mut worker: Worker) {
 fn apply_publication(
     app: &mut SolveApp, request: Request, completion: Completion, root: PathBuf,
     disconnected: bool, account: super::work_items_record::AccountEpoch,
+    publication_notice: Option<PublicationNotice>,
 ) {
     pass_host(app);
     let state = &mut app.tickets;
@@ -557,11 +569,8 @@ fn apply_publication(
         }
         Completion::DeliveryPublish(result) => {
             debug_assert_eq!(root, result.root());
-            // Keep the typed subject beside the outcome: the completion is consumed to reconcile
-            // the hold and the reload, while the notice reports what was written.
-            let write = result.write();
             let result = state.work_items.complete_delivery_change_publication(result);
-            notice = delivery_change_notice(state, &write, &result);
+            notice = publication_notice.and_then(|notice| delivery_change_notice(notice, &result));
             if let DeliveryChangeOutcome::Recorded { paths, .. } = &result
                 && !paths.is_empty()
             {
@@ -602,13 +611,25 @@ fn publication_did_not_start(app: &mut SolveApp, request: Request) {
     super::work_items_record::read_again(app);
 }
 
+fn publication_notice(state: &super::State, write: DeliveryChangeWrite) -> PublicationNotice {
+    use super::work_items_record::{NoticeOperation, NoticeSubject};
+    let (operation, file) = match write.operation {
+        DeliveryChange::Undo => (NoticeOperation::DeliveryUndone, None),
+        DeliveryChange::Restore { path, .. } => (NoticeOperation::FileRestored, Some(path)),
+    };
+    PublicationNotice {
+        subject: NoticeSubject::capture(state, operation, write.item, file),
+        receipt_path: write.receipt_path,
+    }
+}
+
 /// The terminal notice an admitted delivery-change publication leaves. A Recorded outcome names
 /// the new change commit and the installed files; an Uncertain or NeedsRecovery outcome keeps the
 /// same subject and its typed warning, never as success.
 fn delivery_change_notice(
-    state: &super::State, write: &DeliveryChangeWrite, outcome: &DeliveryChangeOutcome,
+    notice: PublicationNotice, outcome: &DeliveryChangeOutcome,
 ) -> Option<super::work_items_record::WriteNotice> {
-    use super::work_items_record::{NoticeOperation, NoticeOutcome, WriteNotice};
+    use super::work_items_record::NoticeOutcome;
     let (notice_outcome, target, commit, error, paths) = match outcome {
         DeliveryChangeOutcome::Recorded { target, commit, paths } => (
             NoticeOutcome::Recorded, target.clone(), commit.clone(), None,
@@ -624,27 +645,7 @@ fn delivery_change_notice(
         }
         _ => return None,
     };
-    let (operation, file) = match &write.operation {
-        DeliveryChange::Undo => (NoticeOperation::DeliveryUndone, None),
-        DeliveryChange::Restore { path, .. } => (NoticeOperation::FileRestored, Some(path.clone())),
-    };
-    Some(WriteNotice {
-        operation,
-        outcome: notice_outcome,
-        item: write.item.clone(),
-        item_name: state.work_items.item_name(&write.item),
-        paths,
-        file,
-        actor: state.host.account.as_ref()
-            .filter(|_| state.host.enabled)
-            .and_then(|person| person.shown())
-            .map(str::to_string),
-        at: super::work_items_record::notice_now(),
-        commit,
-        receipt_path: write.receipt_path.clone(),
-        target,
-        error,
-    })
+    Some(notice.subject.finish(notice_outcome, target, commit, notice.receipt_path, paths, error))
 }
 
 fn record_goal_publication(state: &mut super::State, item: &str, publication: &GoalPublication, root: &std::path::Path) {
@@ -684,7 +685,7 @@ fn spawn(
     state.work_items_goal.reply = Some(Reply { request: request.clone(), outcome: Outcome::Pending });
     match thread {
         Ok(thread) => state.work_items_goal.worker = Some(Worker {
-            thread, result, epoch, account: super::work_items_record::AccountEpoch::default(), request, protected: false, root: None, unavailable: None,
+            thread, result, epoch, account: super::work_items_record::AccountEpoch::default(), request, protected: false, root: None, unavailable: None, notice: None,
         }),
         Err(_) => {
             dismiss(state);
@@ -700,6 +701,7 @@ fn spawn(
 fn spawn_publication(
     app: &mut SolveApp, ctx: &egui::Context, request: Request, root: PathBuf,
     run: impl FnOnce() -> Completion + Send + 'static, unavailable: Completion,
+    notice: Option<PublicationNotice>,
 ) {
     #[cfg(feature = "test-support")]
     if take_test_fail_publication_spawn(&root) {
@@ -729,7 +731,7 @@ fn spawn_publication(
     let account = super::work_items_record::account_epoch(app);
     match thread {
         Ok(thread) => app.tickets.work_items_goal.worker = Some(Worker {
-            thread, result, epoch, account, request, protected: true, root: Some(root), unavailable: Some(unavailable),
+            thread, result, epoch, account, request, protected: true, root: Some(root), unavailable: Some(unavailable), notice,
         }),
         Err(_) => publication_did_not_start(app, request),
     }

@@ -514,7 +514,7 @@ impl Comparison {
         }
     }
 
-    pub(super) fn publish(&mut self, root: &Path, seen: &str) -> Result<(), IntegrationError> {
+    pub(super) fn publish(&mut self, root: &Path, seen: &str) -> Result<bool, IntegrationError> {
         if self.formal_delivery {
             return Err(IntegrationError::Invalid("use the formal delivery confirmation for this comparison".into()));
         }
@@ -522,12 +522,12 @@ impl Comparison {
             .ok_or_else(|| IntegrationError::Invalid("publish only the candidate shown in this comparison".into()))?;
         if self.published {
             // Duplicate delivery of this UI action is only a replay of its receipt.
-            return Ok(());
+            return Ok(false);
         }
         let shown = self.review(candidate);
         publish_panel_task(root, &self.item, &candidate.review, &shown)?;
         self.published = true;
-        Ok(())
+        Ok(true)
     }
 
     fn review(&self, candidate: &Frozen) -> FrozenReview {
@@ -561,9 +561,15 @@ impl Comparison {
         // returns to its previous OID. Do not rebase or retry the old approval.
         self.delivery_blocked = true;
         self.delivery = Some(deliver::deliver_panel(root, &confirm, &shown, actor)
-            .map_err(|failure| super::panel::ComparisonFailure {
-                may_have_written: failure.may_have_written,
-                ..super::panel::ComparisonFailure::from_delivery(failure.error)
+            .map_err(|failure| {
+                let delivery_attempt = failure.proposal.map(|proposal| Box::new(super::panel::ComparisonDelivery {
+                    item: self.item.clone(), target: proposal.target, commit: proposal.commit,
+                    receipt: proposal.receipt, paths: Vec::new(),
+                }));
+                super::panel::ComparisonFailure {
+                    delivery_attempt,
+                    ..super::panel::ComparisonFailure::from_delivery(failure.error)
+                }
             })?);
         Ok(ComparisonDeliveryOutcome::Recorded { root: root.to_owned() })
     }

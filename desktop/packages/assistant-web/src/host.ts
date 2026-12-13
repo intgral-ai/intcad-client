@@ -595,6 +595,10 @@ export type WorkItemsRecord =
 /** The terminal result of one Work Items write, kept by the host across the design reload that
  * destroys the view state. `recorded` is success; the other outcomes keep their retry hold. */
 export interface WorkItemsWriteNotice {
+  root: string;
+  headline: string;
+  summary: string;
+  primaryAction: 'history' | 'recover' | null;
   operation: 'delivered' | 'delivery_undone' | 'file_restored';
   outcome: 'recorded' | 'uncertain' | 'needs_recovery';
   item: string;
@@ -967,7 +971,7 @@ type WorkItemsPanelAction = (
   | { type: 'ticket_work_items_record_retry' | 'ticket_work_items_record_now' | 'ticket_work_items_record_inspect'
       | 'ticket_work_items_lock_recover' | 'ticket_work_items_identity'; context: string }
   /** Local dismissal of the open project's terminal write result; it is not a write or a recovery. */
-  | { type: 'ticket_work_items_notice_dismiss'; context: string }
+  | { type: 'ticket_work_items_notice_dismiss'; context: string; root: string; commit: string; at: number }
 ) & { ask?: number };
 
 export interface TicketsState {
@@ -991,6 +995,8 @@ export interface TicketsState {
   /** The open project's last terminal write result, above the list/detail until dismissed or
    * replaced. A project never shows another project's result. */
   workItemsNotice?: WorkItemsWriteNotice | null;
+  workItemsAdditionalNotices?: WorkItemsWriteNotice[];
+  workItemsRecordedNotice?: WorkItemsWriteNotice | null;
   workItemsHistoryBusy?: boolean;
   workItemsGoalPage?: string | null;
   workItemsGoalBusy?: boolean;

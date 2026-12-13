@@ -152,33 +152,32 @@ pub fn deliver(
 
 /// A refused delivery together with the one typed fact the caller needs: did the
 /// publication step start? A request refused before that point wrote nothing.
-pub struct DeliveryAttemptError {
-    pub error: DeliveryError,
-    pub may_have_written: bool,
+pub(super) struct DeliveryAttemptError {
+    pub(super) error: DeliveryError,
+    pub(super) proposal: Option<Box<DeliveryProposal>>,
 }
 
-impl From<DeliveryError> for DeliveryAttemptError {
-    fn from(error: DeliveryError) -> Self {
-        Self { error, may_have_written: false }
-    }
+pub(super) struct DeliveryProposal {
+    pub(super) target: String,
+    pub(super) commit: String,
+    pub(super) receipt: String,
 }
 
 pub(super) fn deliver_panel(root: &Path, confirm: &Confirm, shown: &FrozenReview, actor: &str) -> Result<Delivery, DeliveryAttemptError> {
-    let mut may_have_written = false;
-    deliver_with_review_tracked(root, confirm, actor, "approved", Some(shown), &mut may_have_written)
-        .map_err(|error| DeliveryAttemptError { error, may_have_written })
+    let mut proposal = None;
+    deliver_with_review_tracked(root, confirm, actor, "approved", Some(shown), |value| proposal = Some(Box::new(value)))
+        .map_err(|error| DeliveryAttemptError { error, proposal })
 }
 
 fn deliver_with_review(
     root: &Path, confirm: &Confirm, actor: &str, decision: &str, shown: Option<&FrozenReview>,
 ) -> Result<Delivery, DeliveryError> {
-    let mut may_have_written = false;
-    deliver_with_review_tracked(root, confirm, actor, decision, shown, &mut may_have_written)
+    deliver_with_review_tracked(root, confirm, actor, decision, shown, |_| {})
 }
 
 fn deliver_with_review_tracked(
     root: &Path, confirm: &Confirm, actor: &str, decision: &str, shown: Option<&FrozenReview>,
-    may_have_written: &mut bool,
+    began: impl FnOnce(DeliveryProposal),
 ) -> Result<Delivery, DeliveryError> {
     format::safe_id(&confirm.item).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
     if decision != "approved" {
@@ -292,7 +291,7 @@ fn deliver_with_review_tracked(
             (&frozen.source_ref, &frozen.source),
             (&format!("refs/intcad/candidates/{}", confirm.review), &frozen.commit),
         ],
-        || *may_have_written = true,
+        || began(DeliveryProposal { target: target_ref.clone(), commit: commit.clone(), receipt: path.clone() }),
     )?;
     Ok(Delivery {
         commit,

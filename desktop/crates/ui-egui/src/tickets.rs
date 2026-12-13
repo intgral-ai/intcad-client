@@ -330,6 +330,8 @@ pub fn root(app: &mut SolveApp) -> Option<PathBuf> {
     if app.tickets.path != app.session.path {
         app.tickets.path = app.session.path.clone();
         app.tickets.root = app.session.path.as_deref().and_then(|path| intcad_project::project::Project::locate(std::path::Path::new(path)));
+        #[cfg(not(target_arch = "wasm32"))]
+        work_items_record::observe_notice_root(&mut app.tickets.work_items_record, app.tickets.root.as_deref());
         app.tickets.seen = None;
         app.tickets.last_states = None;
         app.tickets.started_bodies.clear();
@@ -342,6 +344,8 @@ pub fn root(app: &mut SolveApp) -> Option<PathBuf> {
 pub fn project_changed(app: &mut SolveApp) {
     app.tickets.path = None;
     app.tickets.root = None;
+    #[cfg(not(target_arch = "wasm32"))]
+    work_items_record::observe_notice_root(&mut app.tickets.work_items_record, None);
     app.tickets.seen = None;
     app.tickets.last_states = None;
     app.tickets.started_bodies.clear();
@@ -2425,6 +2429,18 @@ pub(crate) fn attach_wanted_view(app: &mut SolveApp, picture: impl FnOnce(&Solve
 #[cfg(not(target_arch = "wasm32"))]
 const VIEW_PICTURE: (u32, u32) = (1280, 800);
 
+#[cfg(not(target_arch = "wasm32"))]
+fn notice_history_available(app: &SolveApp, item: &str) -> bool {
+    let state = &app.tickets;
+    state.work_items.can_open_item(&state.work_items.context(), item)
+        && !state.work_items_goal.blocking_review()
+        && !state.work_items_snapshot.open()
+        && !state.work_items_snapshot.busy()
+        && !state.work_items_contribution.busy()
+        && state.work_items_history.is_none()
+        && state.third_editor.is_none()
+}
+
 /// The tickets view's state as JSON (`TicketsState` in packages/assistant-web/src/host.ts): the
 /// project's tickets as the store keeps them, with what the store says of each (why it cannot be
 /// finished, the tickets it still waits for), the open ticket and its record, the last refusal and
@@ -2456,7 +2472,9 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "workItemsCanComment": app.account.is_installed() && app.tickets.host.enabled && app.tickets.host.account.is_some(),
             "workItemsRecord": crate::save_job::record_page(app),
             "workItemsUnrecorded": work_items_record::page(app),
-            "workItemsNotice": notice,
+            "workItemsNotice": notice.first,
+            "workItemsAdditionalNotices": notice.additional,
+            "workItemsRecordedNotice": notice.recorded,
             "expanded": app.tickets.work_items.has_open_comparison(),
             "workItemsThirdEditor": third_editor, "workItemsThirdRetained": app.tickets.third_retained,
             "workItemsThirdBusy": app.tickets.third_editor.is_some(),
@@ -2514,7 +2532,9 @@ pub fn page_state(app: &mut SolveApp) -> String {
     let state = serde_json::json!({
         "view": "tickets",
         "workItemsContext": tickets.work_items.context(),
-        "workItemsNotice": notice,
+        "workItemsNotice": notice.first,
+        "workItemsAdditionalNotices": notice.additional,
+        "workItemsRecordedNotice": notice.recorded,
         "workItemsThirdRetained": tickets.third_retained,
         "workItemsSetup": work_items_setup,
         "workItemsSetupError": tickets.work_items_setup_error,
@@ -2841,7 +2861,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
         observe_work_items(app);
         let context = action.get("context").and_then(serde_json::Value::as_str).unwrap_or_default();
         if app.tickets.work_items.context() == context {
-            work_items_record::dismiss_notice(app);
+            work_items_record::dismiss_notice(app, &action);
         }
         ctx.request_repaint();
         return Ok(());
@@ -2897,7 +2917,8 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             }
         }
         "ticket_work_items_delivery_open" | "ticket_work_items_delivery_confirm" => {
-            use intcad_project::work_items::panel::ComparisonDeliveryOutcome;
+            use intcad_project::work_items::panel::{ComparisonDeliveryOutcome, ComparisonFailure};
+            use work_items_record::{NoticeOperation, NoticeOutcome, NoticeSubject, WriteReport, write_finished};
             let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
             let context = field("context");
             let opening = kind == "ticket_work_items_delivery_open";
@@ -2918,12 +2939,18 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             let mut failure = None;
             let mut blocked_error = None;
             let mut recorded_root = None;
+            let mut subject = None;
             let result = if let Some(blocker) = blocked {
                 let details = blocker.details().to_string();
                 blocked_error = Some(blocker);
                 Err(details)
             } else if app.account.is_installed() {
                 pass_host(app);
+                if !opening {
+                    subject = app.tickets.work_items.comparison_item(context, id).map(|item| {
+                        NoticeSubject::capture(&app.tickets, NoticeOperation::Delivered, item.to_owned(), None)
+                    });
+                }
                 let host = &app.tickets.host;
                 let panel = &mut app.tickets.work_items;
                 if opening {
@@ -2931,7 +2958,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                         Ok(()) => Ok(()),
                         Err(error) => {
                             let details = error.details().to_string();
-                            failure = Some(intcad_project::work_items::panel::ComparisonFailure { error, identity: false, may_have_written: false });
+                            failure = Some(ComparisonFailure::from_page(error));
                             Err(details)
                         }
                     }
@@ -2952,10 +2979,24 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             } else {
                 Err("sign in to review a formal delivery".into())
             };
-            let delivery = recorded_root.is_some()
-                .then(|| app.tickets.work_items.comparison_delivery(context, id))
-                .flatten();
-            let may_have_written = failure.as_ref().is_some_and(|failure| failure.may_have_written);
+            let may_have_written = failure.as_ref().is_some_and(ComparisonFailure::may_have_written);
+            let notice = if let Some(subject) = subject {
+                if recorded_root.is_some() {
+                    app.tickets.work_items.comparison_delivery(context, id).map(|delivery| {
+                        subject.finish(NoticeOutcome::Recorded,
+                            delivery.target, delivery.commit, delivery.receipt, delivery.paths, None)
+                    })
+                } else {
+                    failure.as_ref().and_then(|failure| {
+                        failure.delivery_attempt.as_ref().map(|delivery| {
+                            subject.finish(NoticeOutcome::Uncertain, delivery.target.clone(),
+                                delivery.commit.clone(), delivery.receipt.clone(), Vec::new(), Some(failure.error.clone()))
+                        })
+                    })
+                }
+            } else {
+                None
+            };
             if response_current {
                 if failure.is_some() {
                     app.tickets.work_items.comparison_refused(context, failure);
@@ -2968,37 +3009,13 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                 }
             }
             if let Some(root) = recorded_root {
-                let paths = app.tickets.work_items.delivered_paths_in_window(context, id);
-                if let Some(paths) = paths {
-                    let notice = delivery.map(|delivery| {
-                        let item_name = app.tickets.work_items.item_name(&delivery.item);
-                        work_items_record::WriteNotice {
-                            operation: work_items_record::NoticeOperation::Delivered,
-                            outcome: work_items_record::NoticeOutcome::Recorded,
-                            item: delivery.item,
-                            item_name,
-                            paths: delivery.paths,
-                            file: None,
-                            actor: app.tickets.host.account.as_ref()
-                                .filter(|_| app.tickets.host.enabled)
-                                .and_then(|person| person.shown())
-                                .map(str::to_string),
-                            at: work_items_record::notice_now(),
-                            commit: delivery.commit,
-                            receipt_path: delivery.receipt,
-                            target: delivery.target,
-                            error: None,
-                        }
-                    });
+                if let Some(paths) = app.tickets.work_items.delivered_paths_in_window(context, id) {
                     queue_reload_paths(app, &root, paths);
-                    work_items_record::write_finished(app, work_items_record::WriteReport::recorded(root, account, notice));
-                } else {
-                    work_items_record::write_finished(app, work_items_record::WriteReport::recorded(root, account, None));
                 }
+                write_finished(app, WriteReport::recorded(root, account, notice));
             } else if !opening {
                 match attempt_root {
-                    Some(root) => work_items_record::write_finished(app,
-                        work_items_record::WriteReport::from_outcome(root, may_have_written, account, None)),
+                    Some(root) => write_finished(app, WriteReport::from_outcome(root, may_have_written, account, notice)),
                     None => work_items_record::read_again(app),
                 }
             }
@@ -3039,9 +3056,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
             let context = field("context");
             let id = field("comparison");
-            if matches!(kind, "ticket_work_items_compare_prepare" | "ticket_work_items_compare_publish") {
-                work_items_record::write_requested(app);
-            }
+            let account = work_items_record::account_epoch(app);
             let blocked = if matches!(kind, "ticket_work_items_compare_prepare" | "ticket_work_items_compare_publish") {
                 app.tickets.work_items.comparison_target_checked_out(context, id)
                     .and_then(|target| root(app).and_then(|root| session_update_blocker_error(app, &root, &target)))
@@ -3053,6 +3068,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             let mut failure = None;
             let mut blocked_error = None;
             let mut typed_error = None;
+            let mut wrote = None;
             let result = if let Some(blocker) = blocked {
                 let details = blocker.details().to_string();
                 blocked_error = Some(blocker);
@@ -3072,7 +3088,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                         Ok(()) => Ok(()),
                         Err(error) => {
                             let details = error.details().to_string();
-                            failure = Some(intcad_project::work_items::panel::ComparisonFailure { error, identity: false, may_have_written: false });
+                            failure = Some(intcad_project::work_items::panel::ComparisonFailure::from_page(error));
                             Err(details)
                         }
                     },
@@ -3082,8 +3098,11 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                             typed_error = Some(error);
                             details
                         }),
-                    "ticket_work_items_compare_publish" => match panel.publish_comparison_failure(host, context, id, field("candidate")) {
-                        Ok(()) => Ok(()),
+                    "ticket_work_items_compare_publish" => match panel.publish_comparison_outcome(host, context, id, field("candidate")) {
+                        Ok(root) => {
+                            wrote = root;
+                            Ok(())
+                        }
                         Err(refused) => {
                             let details = refused.error.details().to_string();
                             failure = Some(refused);
@@ -3113,6 +3132,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                     }));
                 }
             }
+            work_items_record::report_new_notice_only_write(app, wrote, account);
             result
         }
         "ticket_work_items_record_retry" | "ticket_work_items_record_now"
@@ -3128,7 +3148,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             if app.tickets.work_items.snapshot().is_none() || app.tickets.work_items.context() != context {
                 return Ok(()); // Delayed IPC from a different activation.
             }
-            work_items_record::write_requested(app);
+            let account = work_items_record::account_epoch(app);
             let signed_in_host = app.account.is_installed();
             if signed_in_host {
                 pass_host(app);
@@ -3138,11 +3158,13 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             let host = if signed_in_host { &app.tickets.host } else { &unavailable };
             let panel = &mut app.tickets.work_items;
             let draft = action.get("draft").cloned().unwrap_or_default();
-            if kind == "ticket_work_items_create" {
-                serde_json::from_value(draft).map(|draft| panel.submit_create(host, context, field("request"), draft))
+            let outcome = if kind == "ticket_work_items_create" {
+                serde_json::from_value(draft).map(|draft| panel.submit_create_outcome(host, context, field("request"), draft))
             } else {
-                serde_json::from_value(draft).map(|draft| panel.submit_edit(host, context, field("request"), draft))
-            }.map_err(|error| format!("invalid Work Item definition draft: {error}"))
+                serde_json::from_value(draft).map(|draft| panel.submit_edit_outcome(host, context, field("request"), draft))
+            }.map_err(|error| format!("invalid Work Item definition draft: {error}"))?;
+            work_items_record::report_new_notice_only_write(app, outcome, account);
+            Ok(())
         }
         "ticket_work_items_requirement_add" => {
             let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
@@ -3150,7 +3172,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             if app.tickets.work_items.snapshot().is_none() || app.tickets.work_items.context() != context {
                 return Ok(()); // Delayed IPC from a different activation.
             }
-            work_items_record::write_requested(app);
+            let account = work_items_record::account_epoch(app);
             let signed_in_host = app.account.is_installed();
             if signed_in_host {
                 pass_host(app);
@@ -3159,18 +3181,21 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             let host = if signed_in_host { &app.tickets.host } else { &unavailable };
             let panel = &mut app.tickets.work_items;
             let draft = action.get("draft").cloned().unwrap_or_default();
-            serde_json::from_value(draft)
-                .map(|draft| panel.submit_requirement(host, context, field("request"), draft))
-                .map_err(|error| format!("invalid Work Item requirement draft: {error}"))
+            let outcome = serde_json::from_value(draft)
+                .map(|draft| panel.submit_requirement_outcome(host, context, field("request"), draft))
+                .map_err(|error| format!("invalid Work Item requirement draft: {error}"))?;
+            work_items_record::report_new_notice_only_write(app, outcome, account);
+            Ok(())
         }
         "ticket_work_items_comment" if app.account.is_installed() => {
             // Re-read the native signed-in identity at dispatch. No account,
             // ref, or file path is accepted from the embedded page.
-            work_items_record::write_requested(app);
             pass_host(app);
+            let account = work_items_record::account_epoch(app);
             let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
-            app.tickets.work_items.submit_comment(&app.tickets.host, field("context"), field("id"),
+            let outcome = app.tickets.work_items.submit_comment_outcome(&app.tickets.host, field("context"), field("id"),
                 field("tip"), field("request"), field("text"));
+            work_items_record::report_new_notice_only_write(app, outcome, account);
             Ok(())
         }
         "ticket_work_items_setup" => {

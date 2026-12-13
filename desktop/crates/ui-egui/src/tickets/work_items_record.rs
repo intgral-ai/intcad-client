@@ -6,6 +6,7 @@
 //! read-only until the person clicks **Record now**; the record worker re-reads the list right
 //! before recording, so no path is accepted from the page or from an older refresh.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -213,7 +214,8 @@ pub struct State {
     pub test_recovery: Option<Vec<Recovery>>,
     /// The last terminal result of a write in each project. It outlives the view that reported
     /// it: a reload, a tab switch, a context bump and a hidden panel do not clear it.
-    pub(crate) notices: BTreeMap<PathBuf, WriteNotice>,
+    notices: BTreeMap<PathBuf, ProjectNotices>,
+    shown_notice_root: Option<PathBuf>,
 }
 
 /// The account generation that earned a write. A job captures it when it starts; a completion
@@ -235,20 +237,38 @@ pub struct WriteReport {
     /// known. It is text about the project, never an admission: a stale account's completion may
     /// still report its bytes.
     notice: Option<WriteNotice>,
+    effect: WriteEffect,
+}
+
+#[derive(Clone, Copy)]
+enum WriteEffect {
+    JournalCapable,
+    ResolveJournal,
+    NoticeOnly,
 }
 
 impl WriteReport {
     pub(crate) fn from_outcome(root: PathBuf, may_have_written: bool, account: AccountEpoch, notice: Option<WriteNotice>) -> Self {
-        Self { root, started: may_have_written, account, notice }
+        Self { root, started: may_have_written, account, notice, effect: WriteEffect::JournalCapable }
     }
 
     /// A successfully spawned worker lost its reply. It may have written.
     pub(crate) fn disconnected(root: PathBuf, account: AccountEpoch, notice: Option<WriteNotice>) -> Self {
-        Self { root, started: true, account, notice }
+        Self::from_outcome(root, true, account, notice)
     }
 
     pub(crate) fn recorded(root: PathBuf, account: AccountEpoch, notice: Option<WriteNotice>) -> Self {
-        Self { root, started: true, account, notice }
+        Self::from_outcome(root, true, account, notice)
+    }
+
+    fn recovery(root: PathBuf, may_have_written: bool, account: AccountEpoch) -> Self {
+        Self { effect: WriteEffect::ResolveJournal, ..Self::from_outcome(root, may_have_written, account, None) }
+    }
+
+    /// The operation manages its existing admission/settlement independently; this report
+    /// records only the effect on the last-change notice.
+    pub(super) fn notice_only(root: PathBuf, may_have_written: bool, account: AccountEpoch) -> Self {
+        Self { effect: WriteEffect::NoticeOnly, ..Self::from_outcome(root, may_have_written, account, None) }
     }
 }
 
@@ -297,6 +317,104 @@ pub struct WriteNotice {
     pub error: Option<PageError>,
 }
 
+#[derive(Default)]
+struct ProjectNotices {
+    warnings: Vec<NoticeEntry>,
+    recorded: Option<NoticeEntry>,
+}
+
+struct NoticeEntry {
+    notice: WriteNotice,
+    /// Facts and wording stay stable until the locale changes. Only action availability
+    /// is derived from live state each frame.
+    cached_page: RefCell<Option<(&'static str, Value)>>,
+}
+
+impl From<WriteNotice> for NoticeEntry {
+    fn from(notice: WriteNotice) -> Self {
+        Self { notice, cached_page: RefCell::new(None) }
+    }
+}
+
+impl WriteNotice {
+    fn message_ids(&self) -> (&'static str, &'static str) {
+        use NoticeOperation::*;
+        use NoticeOutcome::*;
+        let headline = match (self.operation, self.outcome) {
+            (Delivered, Recorded) => "ui.work_items_notice_delivered",
+            (DeliveryUndone, Recorded) => "ui.work_items_notice_undone",
+            (FileRestored, Recorded) => "ui.work_items_notice_restored",
+            (Delivered, Uncertain | NeedsRecovery) => "ui.work_items_notice_attempt_delivery",
+            (DeliveryUndone, Uncertain | NeedsRecovery) => "ui.work_items_notice_attempt_undo",
+            (FileRestored, Uncertain | NeedsRecovery) => "ui.work_items_notice_attempt_restore",
+        };
+        let summary = match self.outcome {
+            Recorded => "ui.work_items_notice_recorded",
+            Uncertain => "ui.work_items_notice_uncertain",
+            NeedsRecovery => "ui.work_items_notice_needs_recovery",
+        };
+        (headline, summary)
+    }
+}
+
+/// Display identity of a confirmed operation, pinned before publication can leave the view.
+pub(super) struct NoticeSubject {
+    operation: NoticeOperation,
+    item: String,
+    item_name: Option<String>,
+    file: Option<String>,
+    actor: Option<String>,
+}
+
+impl NoticeSubject {
+    pub(super) fn capture(state: &super::State, operation: NoticeOperation, item: String, file: Option<String>) -> Self {
+        Self {
+            operation,
+            item_name: state.work_items.item_name(&item),
+            item,
+            file,
+            actor: state.host.account.as_ref().filter(|_| state.host.enabled)
+                .and_then(|person| person.shown()).map(str::to_owned),
+        }
+    }
+
+    pub(super) fn finish(
+        self, outcome: NoticeOutcome, target: String, commit: String, receipt_path: String,
+        paths: Vec<String>, error: Option<PageError>,
+    ) -> WriteNotice {
+        WriteNotice {
+            operation: self.operation, outcome, item: self.item, item_name: self.item_name,
+            file: self.file, actor: self.actor, at: notice_now(), target, commit, receipt_path, paths, error,
+        }
+    }
+}
+
+impl NoticeEntry {
+    fn page(&self, root: &std::path::Path, primary_action: Option<&str>) -> Value {
+        let language = crate::i18n::language();
+        let mut cached = self.cached_page.borrow_mut();
+        if cached.as_ref().is_none_or(|(written, _)| *written != language) {
+            let (headline, summary) = self.notice.message_ids();
+            let filename = |path: &str| std::path::Path::new(path).file_name()
+                .and_then(|name| name.to_str()).map(str::to_owned);
+            let file = self.notice.file.as_deref().and_then(filename);
+            let item = self.notice.item_name.clone().or_else(|| self.notice.paths.first().and_then(|path| filename(path)));
+            let project = crate::i18n::tr_reading("ui.work_items_notice_project");
+            let mut page = serde_json::to_value(&self.notice).expect("serializable write notice");
+            page["root"] = json!(root);
+            page["headline"] = json!(crate::i18n::format_reading(headline, &[
+                ("item", item.as_deref().unwrap_or(project)),
+                ("file", file.as_deref().unwrap_or(project)),
+            ]));
+            page["summary"] = json!(crate::i18n::tr_reading(summary));
+            *cached = Some((language, page));
+        }
+        let mut page = cached.as_ref().expect("notice presentation was prepared").1.clone();
+        page["primaryAction"] = json!(primary_action);
+        page
+    }
+}
+
 /// The current time a notice records, in milliseconds since the Unix epoch.
 pub fn notice_now() -> u64 {
     std::time::SystemTime::now()
@@ -331,18 +449,14 @@ pub fn read_again(app: &mut SolveApp) {
 /// kept even when its account has since changed: the bytes are a fact about the project, not an
 /// admission to act under the new account.
 pub fn write_finished(app: &mut SolveApp, report: WriteReport) {
-    let WriteReport { root, started, account, notice } = report;
-    read_again(app);
-    if started {
-        let notices = &mut app.tickets.work_items_record.notices;
-        let key = notice_root(&root);
-        if let Some(notice) = notice {
-            notices.insert(key, notice);
-        } else if notices.get(&key).is_some_and(|notice| notice.outcome == NoticeOutcome::Recorded) {
-            notices.remove(&key);
-        }
+    let WriteReport { root, started, account, notice, effect } = report;
+    if !matches!(effect, WriteEffect::NoticeOnly) {
+        read_again(app);
     }
-    if !started || account != account_epoch(app) {
+    if started {
+        update_notices(&mut app.tickets.work_items_record, &root, notice, effect);
+    }
+    if !started || matches!(effect, WriteEffect::NoticeOnly) || account != account_epoch(app) {
         return;
     }
     let state = &mut app.tickets.work_items_record;
@@ -351,45 +465,94 @@ pub fn write_finished(app: &mut SolveApp, report: WriteReport) {
     state.pending_recovery.insert(root);
 }
 
-/// Another Work Items write is starting in the open project: a recorded result is no longer the
-/// latest thing that happened there. An uncertain or incomplete result stays until its hold is
-/// resolved, because it still tells the person what to check.
-pub fn write_requested(app: &mut SolveApp) {
-    let Some(root) = crate::tickets::root(app) else { return };
-    let key = notice_root(&root);
-    if app.tickets.work_items_record.notices.get(&key).is_some_and(|notice| notice.outcome == NoticeOutcome::Recorded) {
-        app.tickets.work_items_record.notices.remove(&key);
+pub(super) fn report_new_notice_only_write(app: &mut SolveApp, root: Option<PathBuf>, account: AccountEpoch) {
+    if let Some(root) = root {
+        write_finished(app, WriteReport::notice_only(root, true, account));
     }
 }
 
-/// The person dismissed the open project's terminal result. This is local text, not a write or a
-/// recovery decision, so it is allowed while signed out.
-pub fn dismiss_notice(app: &mut SolveApp) {
-    let Some(root) = crate::tickets::root(app) else { return };
-    app.tickets.work_items_record.notices.remove(&notice_root(&root));
-}
-
-/// A successful recovery released this checkout's holds: the uncertain or incomplete result it
-/// described is resolved, so its warning ends. A recorded result is not a hold and stays.
-fn notice_hold_resolved(app: &mut SolveApp, root: &std::path::Path) {
+fn update_notices(state: &mut State, root: &std::path::Path, notice: Option<WriteNotice>, effect: WriteEffect) {
     let key = notice_root(root);
-    if app.tickets.work_items_record.notices.get(&key).is_some_and(|notice| notice.outcome != NoticeOutcome::Recorded) {
-        app.tickets.work_items_record.notices.remove(&key);
+    match notice {
+        Some(notice) => {
+            let project = state.notices.entry(key).or_default();
+            if notice.outcome == NoticeOutcome::Recorded {
+                project.recorded = Some(notice.into());
+            } else {
+                project.recorded = None;
+                project.warnings.push(notice.into());
+            }
+        }
+        None if !matches!(effect, WriteEffect::ResolveJournal) => {
+            if let Some(project) = state.notices.get_mut(&key) {
+                project.recorded = None;
+            }
+        }
+        None => {}
     }
 }
 
-/// The open project's terminal write notice, only while that project is shown.
-fn shown_notice(app: &SolveApp) -> Option<&WriteNotice> {
-    if app.tickets.work_items_record.notices.is_empty() {
-        return None;
-    }
-    let root = app.tickets.root.as_deref()?;
-    app.tickets.work_items_record.notices.get(&notice_root(root))
+pub(super) fn observe_notice_root(state: &mut State, root: Option<&std::path::Path>) {
+    state.shown_notice_root = root.map(notice_root);
 }
 
-/// The open project's notice as the page reads it, or `null` for another project.
-pub fn notice_page(app: &SolveApp) -> Option<Value> {
-    shown_notice(app).and_then(|notice| serde_json::to_value(notice).ok())
+/// Dismiss only the exact recorded result currently displayed in this checkout.
+pub(super) fn dismiss_notice(app: &mut SolveApp, request: &Value) {
+    let state = &mut app.tickets.work_items_record;
+    let Some(root) = state.shown_notice_root.as_ref() else { return };
+    if request["root"].as_str().map(std::path::Path::new) != Some(root.as_path()) {
+        return;
+    }
+    if let Some(project) = state.notices.get_mut(root)
+        && project.recorded.as_ref().is_some_and(|entry| {
+            request["commit"].as_str() == Some(entry.notice.commit.as_str())
+                && request["at"].as_u64() == Some(entry.notice.at)
+        })
+    {
+        project.recorded = None;
+    }
+}
+
+/// Release the panel's retry hold, the history warning and its notice at one settlement point.
+fn resolve_recovery_holds(state: &mut super::State, root: &std::path::Path) {
+    state.work_items.clear_recovery_holds(root);
+    state.work_items_goal.clear_delivery_holds(root);
+    let key = notice_root(root);
+    if key != root {
+        state.work_items.clear_recovery_holds(&key);
+        state.work_items_goal.clear_delivery_holds(&key);
+    }
+    if let Some(project) = state.work_items_record.notices.get_mut(&key) {
+        project.warnings.clear();
+    }
+}
+
+#[derive(Default)]
+pub(super) struct NoticePage {
+    pub(super) first: Option<Value>,
+    pub(super) additional: Vec<Value>,
+    pub(super) recorded: Option<Value>,
+}
+
+pub(super) fn notice_page(app: &SolveApp) -> NoticePage {
+    let state = &app.tickets.work_items_record;
+    let Some(root) = state.shown_notice_root.as_deref() else { return NoticePage::default() };
+    let Some(project) = state.notices.get(root) else { return NoticePage::default() };
+    if let Some((warning, more)) = project.warnings.split_first() {
+        let can_recover = app.tickets.work_items.snapshot().is_some()
+            && crate::save_job::panel_write_available(app)
+            && !owner_operation_busy(app)
+            && save_or_edit_busy(app, root).is_none();
+        return NoticePage {
+            first: Some(warning.page(root, can_recover.then_some("recover"))),
+            additional: more.iter().map(|notice| notice.page(root, None)).collect(),
+            recorded: project.recorded.as_ref().map(|notice| notice.page(root, None)),
+        };
+    }
+    let recorded = project.recorded.as_ref().map(|notice| {
+        notice.page(root, super::notice_history_available(app, &notice.notice.item).then_some("history"))
+    });
+    NoticePage { first: recorded, ..NoticePage::default() }
 }
 
 /// A root's first design opened in this window: the one automatic project-open recovery.
@@ -591,12 +754,9 @@ pub fn tick(app: &mut SolveApp) {
         Vec::new()
     };
     if !recovered.is_empty() {
-        app.tickets.work_items.clear_recovery_holds(&root);
-        let key = notice_root(&root);
-        if state.notices.get(&key).is_some_and(|notice| notice.outcome != NoticeOutcome::Recorded) {
-            state.notices.remove(&key);
-        }
+        resolve_recovery_holds(&mut app.tickets, &root);
     }
+    let state = &mut app.tickets.work_items_record;
     state.lock = lock;
     let (notice, reload_paths) = apply_recovery(state, recovered);
     state.recovered = notice;
@@ -1036,9 +1196,9 @@ fn poll_recovery_kind(app: &mut SolveApp, kind: RecoveryKind) {
     };
     let RecoveryRun { root, account, .. } = slot.take().expect("polled a running recovery");
     let (report, result) = match result {
-        Ok(reply) => (WriteReport::from_outcome(root.clone(), reply.may_have_written, account, None), reply.result),
+        Ok(reply) => (WriteReport::recovery(root.clone(), reply.may_have_written, account), reply.result),
         Err(TryRecvError::Disconnected) => (
-            WriteReport::disconnected(root.clone(), account, None),
+            WriteReport::recovery(root.clone(), true, account),
             Err(PageError::incomplete("the recovery worker stopped")),
         ),
         Err(TryRecvError::Empty) => unreachable!("a running recovery remains in its slot"),
@@ -1048,8 +1208,7 @@ fn poll_recovery_kind(app: &mut SolveApp, kind: RecoveryKind) {
     match result {
         Ok(outcomes) => {
             // Proven success: only this checkout's holds may be released.
-            app.tickets.work_items.clear_recovery_holds(&root);
-            notice_hold_resolved(app, &root);
+            resolve_recovery_holds(&mut app.tickets, &root);
             // Installed paths belong to the checkout that admitted the recovery, even when the
             // page has moved to another project.
             let reload_paths = recovery_reload_paths(&outcomes);

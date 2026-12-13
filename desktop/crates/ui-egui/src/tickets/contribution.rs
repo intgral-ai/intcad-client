@@ -6,6 +6,7 @@
 
 use std::{
     collections::BTreeSet,
+    path::PathBuf,
     sync::mpsc,
     thread,
     time::Duration,
@@ -68,6 +69,7 @@ struct Worker {
     result: mpsc::Receiver<Completion>,
     epoch: u64,
     request: Request,
+    write: Option<(PathBuf, super::work_items_record::AccountEpoch)>,
 }
 
 /// The plan the page is waiting for, or the last one it may show.
@@ -226,7 +228,7 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context, frame_settled: bool)
         return;
     }
     let worker = contribution.worker.take().expect("observed contribution worker");
-    complete(&mut app.tickets, worker);
+    complete(app, worker);
     ctx.request_repaint();
 }
 
@@ -234,31 +236,37 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context, frame_settled: bool)
 /// completion is imported while its page generation and checkout are still current, so a
 /// started copy's Open button is there when the page is shown again. A revoked result is dropped.
 pub(super) fn poll_hidden(app: &mut SolveApp) {
-    let (worker, current) = {
+    let worker = {
         let contribution = &mut app.tickets.work_items_contribution;
         let Some(worker) = &contribution.worker else { return };
         if !worker.thread.is_finished() {
             return;
         }
-        let current = contribution.ready && contribution.epoch == worker.epoch;
-        (contribution.worker.take().expect("observed contribution worker"), current)
+        contribution.worker.take().expect("observed contribution worker")
     };
-    let context = worker.request.context.clone();
-    if current {
-        complete(&mut app.tickets, worker);
-    } else {
-        app.tickets.work_items.cancel_contribution(&context);
-    }
+    complete(app, worker);
     app.tickets.work_items_contribution.open_error = None;
 }
 
-fn complete(state: &mut super::State, worker: Worker) {
+fn complete(app: &mut SolveApp, worker: Worker) {
+    let result = worker.result.try_recv();
+    if let Some((root, account)) = worker.write {
+        use super::work_items_record::{WriteReport, write_finished};
+        let may_have_written = match &result {
+            Ok(Completion::Start(completion)) => completion.may_have_written(),
+            Err(mpsc::TryRecvError::Disconnected) => true,
+            _ => false,
+        };
+        write_finished(app, WriteReport::notice_only(root, may_have_written, account));
+    }
+    let state = &mut app.tickets;
     let current = state.work_items_contribution.ready
         && state.work_items_contribution.epoch == worker.epoch;
     if !current {
+        state.work_items.cancel_contribution(&worker.request.context);
         return;
     }
-    let Ok(completion) = worker.result.try_recv() else {
+    let Ok(completion) = result else {
         state.work_items.cancel_contribution(&worker.request.context);
         match worker.request.kind {
             Kind::Plan => state.work_items_contribution.plan = Some(PlanReply::Refused {
@@ -304,6 +312,7 @@ fn spawn(
     request: Request,
     ctx: &egui::Context,
     run: impl FnOnce() -> Completion + Send + 'static,
+    write: Option<(PathBuf, super::work_items_record::AccountEpoch)>,
 ) {
     let (send, result) = mpsc::channel();
     let repaint = ctx.clone();
@@ -313,7 +322,7 @@ fn spawn(
     });
     let epoch = state.work_items_contribution.epoch;
     match thread {
-        Ok(thread) => state.work_items_contribution.worker = Some(Worker { thread, result, epoch, request }),
+        Ok(thread) => state.work_items_contribution.worker = Some(Worker { thread, result, epoch, request, write }),
         Err(_) => {
             state.work_items.cancel_contribution(&request.context);
             match request.kind {
@@ -381,10 +390,6 @@ pub(super) fn receive(
     } else if !request_valid {
         return Err("invalid contribution request ID".into());
     }
-    if operation == Operation::Start {
-        // Starting a contribution is a new Work Items write in this project.
-        super::work_items_record::write_requested(app);
-    }
     if operation != Operation::Open {
         if app.tickets.work_items_contribution.accepted.contains(request) {
             return Ok(());
@@ -429,7 +434,7 @@ pub(super) fn receive(
             let request = Request {
                 context: context.into(), item: item.into(), request: request.into(), kind: Kind::Plan,
             };
-            spawn(&mut app.tickets, request, ctx, move || Completion::Plan(job.run()));
+            spawn(&mut app.tickets, request, ctx, move || Completion::Plan(job.run()), None);
             Ok(())
         }
         Operation::Start => {
@@ -453,7 +458,8 @@ pub(super) fn receive(
             let request = Request {
                 context: context.into(), item: item.into(), request: request.into(), kind: Kind::Start,
             };
-            spawn(&mut app.tickets, request, ctx, move || Completion::Start(job.run()));
+            let write = (job.root().to_owned(), super::work_items_record::account_epoch(app));
+            spawn(&mut app.tickets, request, ctx, move || Completion::Start(job.run()), Some(write));
             Ok(())
         }
         Operation::Open => {

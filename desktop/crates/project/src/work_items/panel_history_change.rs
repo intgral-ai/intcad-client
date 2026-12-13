@@ -256,6 +256,11 @@ impl DeliveryChangePublicationJob {
         &self.root
     }
 
+    /// The subject is fixed when this publication is admitted.
+    pub fn write(&self) -> DeliveryChangeWrite {
+        DeliveryChangeWrite::from_request(&self.request)
+    }
+
     pub(super) fn new(git: Git, request: Request, prepared: Prepared, flight: Arc<()>) -> Self {
         let root = git.root().to_owned();
         Self { git, request, prepared: Some(prepared), flight, root }
@@ -271,17 +276,13 @@ impl DeliveryChangePublicationJob {
         }
     }
 
-    /// The worker stopped after admission. If it had a commit to publish, the ref or checkout may
-    /// have changed; report that as uncertain instead of a success or a safe retry.
+    /// The worker stopped after admission. Reconcile the lost result as uncertain; a
+    /// preparation with no candidate does not claim a change commit.
     pub fn unavailable(&self) -> DeliveryChangePublicationCompletion {
-        let target = self.request.target.clone();
-        let result = match self.prepared.as_ref().and_then(|prepared| prepared.commit.clone()) {
-            Some(commit) => DeliveryChangeOutcome::Uncertain {
-                target,
-                commit,
-                error: super::PageError::incomplete("the delivery publication worker stopped"),
-            },
-            None => DeliveryChangeOutcome::NoChange,
+        let result = DeliveryChangeOutcome::Uncertain {
+            target: self.request.target.clone(),
+            commit: self.prepared.as_ref().and_then(|prepared| prepared.commit.clone()).unwrap_or_default(),
+            error: super::PageError::incomplete("the delivery publication worker stopped"),
         };
         DeliveryChangePublicationCompletion {
             request: self.request.clone(), result, root: self.root.clone(), _flight: self.flight.clone(),
@@ -305,14 +306,7 @@ impl DeliveryChangePublicationCompletion {
     /// What this confirmation was about, as the owner knows it before the typed outcome is
     /// consumed. The commit is the receipt's delivery commit, not the new change commit.
     pub fn write(&self) -> DeliveryChangeWrite {
-        DeliveryChangeWrite {
-            item: self.request.item.clone(),
-            target: self.request.target.clone(),
-            receipt_commit: self.request.commit.clone(),
-            receipt_path: self.request.receipt_path.clone(),
-            operation: self.request.operation.clone(),
-            tip: self.request.tip.clone(),
-        }
+        DeliveryChangeWrite::from_request(&self.request)
     }
 }
 
@@ -326,6 +320,19 @@ pub struct DeliveryChangeWrite {
     pub receipt_path: String,
     pub operation: DeliveryChange,
     pub tip: String,
+}
+
+impl DeliveryChangeWrite {
+    fn from_request(request: &Request) -> Self {
+        Self {
+            item: request.item.clone(),
+            target: request.target.clone(),
+            receipt_commit: request.commit.clone(),
+            receipt_path: request.receipt_path.clone(),
+            operation: request.operation.clone(),
+            tip: request.tip.clone(),
+        }
+    }
 }
 
 pub(super) struct Prepared {

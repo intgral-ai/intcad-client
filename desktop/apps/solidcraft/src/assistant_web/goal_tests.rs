@@ -3935,7 +3935,7 @@ fn tickets_delivery_notice_is_per_project_and_dismisses_without_a_sign_in() {
     assert_eq!(signed_out["workItemsCanComment"], false, "signing out did not re-gate the controls");
     let context = signed_out["workItemsContext"].clone();
     fixture.send(json!({"type":"ticket_work_items_notice_dismiss","context":context,
-        "root":fixture.root,"commit":shown["commit"],"at":shown["at"]})).unwrap();
+        "root":shown["root"],"commit":shown["commit"],"at":shown["at"]})).unwrap();
     assert!(fixture.state()["workItemsNotice"].is_null(), "the result could not be dismissed while signed out");
     std::fs::remove_dir_all(root_b).unwrap();
 }
@@ -4008,7 +4008,7 @@ fn a_notice_control_needs_the_exact_recorded_identity_and_available_history() {
     let offered_history = notice["primaryAction"].clone();
     let context = &state["workItemsContext"];
     fixture.send(json!({"type":"ticket_work_items_notice_dismiss","context":context,
-        "root":fixture.root,"commit":commit,"at":0})).unwrap();
+        "root":notice["root"],"commit":commit,"at":0})).unwrap();
     let retained = fixture.state()["workItemsNotice"].clone();
     // Open a new comparison while keeping the notice around.
     change_goal_design(&mut fixture);
@@ -4053,6 +4053,12 @@ fn a_comparison_failure_after_the_journal_reports_an_unverified_result() {
     let result = fixture.send(confirm);
     intcad_project::work_items::set_test_publication_failure(false);
     assert!(result.unwrap_err().contains("after the journal"));
+    // A later save defers the first recovery scan. Verify what the publication reported
+    // while its real journal is still unresolved, then let the normal scan settle it.
+    let uid = fixture.app.session.uid;
+    ui::save_job::begin_test_save(&mut fixture.app, uid);
+    let journal = fixture.git.private("journal").unwrap();
+    assert!(std::fs::read_dir(journal).unwrap().any(|entry| entry.unwrap().path().extension().is_some_and(|ext| ext == "json")));
     let state = fixture.state();
     let notice = &state["workItemsNotice"];
     assert_eq!(fixture.git.resolve("HEAD").unwrap(), tip);
@@ -4061,6 +4067,9 @@ fn a_comparison_failure_after_the_journal_reports_an_unverified_result() {
     assert_eq!(notice["outcome"], "uncertain");
     assert_eq!(notice["target"], DELIVERY_REF);
     assert!(notice["error"].is_object());
+    assert!(notice["primaryAction"].is_null(), "the save would refuse recovery");
+    ui::save_job::end_test_save(&mut fixture.app);
+    assert!(fixture.state()["workItemsNotice"].is_null(), "the recovered attempt kept an unresolved warning");
 }
 
 #[test]
@@ -4091,8 +4100,18 @@ fn an_unverified_notice_and_its_hold_outlive_a_newer_delivery() {
     assert!(state["workItemsDeliveryHold"].is_object());
 
     fixture.send(json!({"type":"ticket_work_items_notice_dismiss","context":state["workItemsContext"],
-        "root":fixture.root,"commit":warning["commit"],"at":warning["at"]})).unwrap();
+        "root":warning["root"],"commit":warning["commit"],"at":warning["at"]})).unwrap();
     let after_dismiss = fixture.state()["workItemsNotice"].clone();
+    fixture.app.account = ui::account::State::with_port(Box::new(Account::lifecycle(
+        "", ui::account::LifecycleEvent::SignedOut,
+    )));
+    fixture.app.drain_account_lifecycle();
+    let signed_out = fixture.state();
+    assert_eq!(signed_out["workItemsNotice"]["commit"], warning["commit"]);
+    assert!(signed_out["workItemsNotice"]["primaryAction"].is_null());
+    assert!(ui::tickets::test_delivery_change_held(&fixture.app, &fixture.root, DELIVERY_REF));
+    fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("alice")));
+    ui::tickets::pass_host(&mut fixture.app);
     // Retire the terminal history view and open the currently installed design again.
     ui::tickets::tick(&mut fixture.app);
     let disk = std::fs::read(fixture.root.join("Box.sc")).unwrap();
@@ -4213,6 +4232,7 @@ fn saving_during_a_work_items_write_or_its_reload_says_why_it_is_refused() {
     ui::toolbar::test_save_as_action(&mut fixture.app);
     assert_eq!(fixture.app.status.as_ref().map(|(text, _, error)| (text.as_str(), *error)), Some((expected.as_str(), true)),
         "the Save As button during recording was refused silently: {:?}", fixture.app.status);
+    assert!(!fixture.app.file_picker_busy(), "the refused Save As opened a picker");
 
     // Hold the reload that the publication queues, as a real window shows while its design reloads.
     let (started, release) = ui::tickets::test_hold_next_file_load(&mut fixture.app);

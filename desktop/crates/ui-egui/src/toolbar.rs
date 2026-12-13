@@ -960,6 +960,11 @@ fn save_as_with_extension(app: &mut SolveApp, extension: &str) {
 }
 
 fn save_as_named(app: &mut SolveApp, name: &str, extension: &str) {
+    if crate::tickets::work_items_save_blocked(app, "file.save_as", &json!({})) {
+        app.set_status(crate::i18n::format("ui.work_items_owner_operation_save", &[]), true);
+        crate::documents::saved_for_close(app);
+        return;
+    }
     let name = format!("{name}.{extension}");
     app.pick_save(&name, &[solidcraft_engine::io::DESIGN_EXT, "json"], |app, path| {
         // A save under way answers a closing tab when it ends.
@@ -3671,13 +3676,7 @@ pub fn shortcuts(app: &mut SolveApp, ctx: &egui::Context) {
                 Key::C | Key::X if !mods.shift && !mods.alt => {}
                 Key::V if !mods.alt => {}
                 // Ctrl+Shift+S is Save As; Ctrl+S keeps saving over the current file (#6558).
-                Key::S if mods.shift && !mods.alt => {
-                    if crate::tickets::work_items_save_blocked(app, "file.save_as", &json!({})) {
-                        app.set_status(crate::i18n::format("ui.work_items_owner_operation_save", &[]), true);
-                    } else {
-                        save_as(app);
-                    }
-                }
+                Key::S if mods.shift && !mods.alt => save_as(app),
                 Key::S => save(app),
                 _ => crate::keymap::press(app, &crate::keymap::key_name(k, mods), repeat),
             }

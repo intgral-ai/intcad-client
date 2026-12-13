@@ -183,6 +183,13 @@ pub struct ContributionStartJob {
 pub struct ContributionStartCompletion {
     pub(super) request: ContributionStartRequest,
     pub(super) result: Result<ContributionStarted, ContributionError>,
+    may_have_written: bool,
+}
+
+impl ContributionStartCompletion {
+    pub fn may_have_written(&self) -> bool {
+        self.may_have_written
+    }
 }
 
 impl ContributionStartJob {
@@ -194,7 +201,12 @@ impl ContributionStartJob {
         &self.request
     }
 
+    pub fn root(&self) -> &Path {
+        self.git.root()
+    }
+
     pub fn run(self) -> ContributionStartCompletion {
+        let mut may_have_written = false;
         let result = (|| {
             let task_ref = WorkItems::task_ref_for(&self.request.item);
             let current = self.git.ref_target(&task_ref)?;
@@ -209,9 +221,12 @@ impl ContributionStartJob {
                 &self.request.label,
                 Some(&self.request.directory),
             )?;
-            start_contribution(&self.git, &plan)
+            start_contribution_tracked(&self.git, &plan,
+                |git, directory, branch| git.worktree_add_branch(directory, branch),
+                || may_have_written = true,
+            )
         })();
-        ContributionStartCompletion { request: self.request, result }
+        ContributionStartCompletion { request: self.request, result, may_have_written }
     }
 }
 
@@ -278,6 +293,15 @@ fn start_contribution_with(
     git: &Git,
     plan: &ContributionPlan,
     add_worktree: impl FnOnce(&Git, &Path, &str) -> Result<(), GitError>,
+) -> Result<ContributionStarted, ContributionError> {
+    start_contribution_tracked(git, plan, add_worktree, || {})
+}
+
+fn start_contribution_tracked(
+    git: &Git,
+    plan: &ContributionPlan,
+    add_worktree: impl FnOnce(&Git, &Path, &str) -> Result<(), GitError>,
+    begin: impl FnOnce(),
 ) -> Result<ContributionStarted, ContributionError> {
     format::safe_id(&plan.item).map_err(|error| refused(super::RefusalReason::ItemUnavailable, error.to_string()))?;
     let label = clean_label(&plan.label)?;
@@ -350,6 +374,7 @@ fn start_contribution_with(
     // A crash between this ref and `worktree add` leaves an orphan contribution branch with no
     // checkout. That is tracked, not auto-repaired: the row is still listed (the label comes from
     // the start commit) but offers no Open, because no registered worktree exists for it.
+    begin();
     git.update_ref(&RefUpdate {
         name: plan.reference.clone(),
         new: commit.clone(),

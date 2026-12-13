@@ -10,7 +10,7 @@ import { fill } from './shared';
 import { WorkItemsComparisonView } from './WorkItemsComparisonView';
 import { WorkItemsHistoryView } from './WorkItemsHistoryView';
 import { WorkItemsGoalView } from './WorkItemsGoalView';
-import { WorkItemsNotice } from './WorkItemsNotice';
+import { WorkItemsNotices } from './WorkItemsNotice';
 import { WorkItemDefinitionForm } from './WorkItemDefinitionForm';
 import type { DefinitionEditor } from './WorkItemDefinitionForm';
 import { WorkItemRequirementForm } from './WorkItemRequirementForm';
@@ -42,9 +42,8 @@ export function WorkItemsUnavailable({ state }: { state: TicketsState }) {
         </div>
       )}
       {state.workItemsNotice && <div className="shrink-0 px-4 pt-3">
-        <WorkItemsNotice notice={state.workItemsNotice} words={words}
-          canWrite={state.workItemsCanComment === true} context={state.workItemsContext ?? ''}
-          language={state.language} />
+        <WorkItemsNotices notice={state.workItemsNotice} additional={state.workItemsAdditionalNotices}
+          recorded={state.workItemsRecordedNotice} words={words} context={state.workItemsContext ?? ''} language={state.language} />
       </div>}
       {state.workItemsSetup && (
         <div role="status" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-2">
@@ -66,7 +65,8 @@ export function WorkItemsUnavailable({ state }: { state: TicketsState }) {
 
 export function WorkItemsView({ view, words, canComment, setupError, historyBusy: scanBusy, answers, thirdEditor, thirdBusy, thirdRetained,
   goalPage, goalBusy, goalReply, goalUncertain, deliveryReply, deliveryHold, snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy,
-  contributionPage, contributionPlan, contribution, contributionOpenError, record, unrecorded, notice, language }: {
+  contributionPage, contributionPlan, contribution, contributionOpenError, record, unrecorded,
+  notice, additionalNotices, recordedNotice, language }: {
   view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean; setupError?: WorkItemsError | null;
   historyBusy: boolean;
   answers: TicketsState['answered'];
@@ -81,7 +81,8 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
   snapshotReply: TicketsState['workItemsSnapshot']; snapshotRefusals: TicketsState['workItemsSnapshotRefusals'];
   snapshotRefusalOverflow: boolean; snapshotBusy: boolean;
   record?: WorkItemsRecord | null; unrecorded?: WorkItemsUnrecorded | null;
-  notice?: WorkItemsWriteNotice | null; language: string;
+  notice?: WorkItemsWriteNotice | null; additionalNotices?: WorkItemsWriteNotice[];
+  recordedNotice?: WorkItemsWriteNotice | null; language: string;
 }) {
   const historyBusy = scanBusy || snapshotBusy;
   const { context, detail, items } = view;
@@ -386,8 +387,10 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
         </Button>}
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
-        {notice && <WorkItemsNotice notice={notice} words={words} canWrite={canComment} context={context} language={language}
-          onViewHistory={() => openNoticeHistory(notice.item)} />}
+        <WorkItemsNotices notice={notice} additional={additionalNotices} recorded={recordedNotice}
+          words={words} context={context} language={language}
+          onViewHistory={!editor && !waiting && !refreshing && !inGoal && !comparisonPending && reply?.status !== 'uncertain'
+            ? openNoticeHistory : undefined} />
         <CheckoutNote checkout={view.checkout} words={words} className="mb-3" pending={view.checkoutPending} error={view.checkoutError} context={context} />
         {setupError && <div className="mb-3 text-destructive-foreground"><ErrorNotice error={setupError} words={words} context={context} /></div>}
         {view.baselineMissing && (

@@ -737,13 +737,13 @@ pub fn panel_write_allowed(app: &mut SolveApp) -> bool {
         return false;
     }
     crate::tickets::pass_host(app);
-    app.tickets.host.enabled
-        && app
-            .tickets
-            .host
-            .account
-            .as_ref()
-            .is_some_and(|person| !person.account.trim().is_empty())
+    panel_write_available(app)
+}
+
+pub(crate) fn panel_write_available(app: &SolveApp) -> bool {
+    let account = app.account.view();
+    app.account.is_installed() && app.preferences.part_tickets && account.signed_in
+        && account.account_label.as_deref().is_some_and(|label| !label.trim().is_empty())
 }
 
 /// The last record state for the Work Items page, when it belongs to the open checkout and the
