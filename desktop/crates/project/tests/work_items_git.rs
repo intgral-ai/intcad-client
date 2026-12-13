@@ -278,7 +278,7 @@ fn a_dirty_work_tree_stops_before_mutation_but_runtime_cache_does_not() {
     let (repo, git) = project("dirty");
     repo.write("uncommitted.txt", b"mine");
     let error = action::Writer::begin(&git).unwrap_err();
-    assert!(matches!(error, action::ActionError::Dirty(_)), "{error}");
+    assert!(matches!(error, action::ActionError::OtherChanges(_)), "an untracked note is not a saved change Record now can record: {error}");
     std::fs::remove_file(repo.path.join("uncommitted.txt")).unwrap();
     repo.write(".intcad/cache/temp.bin", b"cache");
     let writer = action::Writer::begin(&git);
