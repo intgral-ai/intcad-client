@@ -197,8 +197,8 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   const reply = submitted?.request === view.comment?.request ? view.comment : null;
   useEffect(() => {
     // The host can refuse at the page door after sign-out, before a comment receipt exists.
-    if (!canComment && submitted && !reply) setSubmitted(null);
-  }, [canComment, submitted, reply]);
+    if (readOnly && submitted && !reply) setSubmitted(null);
+  }, [readOnly, submitted, reply]);
   const waiting = submitted !== null && !reply;
   const commentBlocksDefinition = waiting || refreshing || reply?.status === 'uncertain' || comparisonPending || goalBlocks;
   const openDefinition = (next: DefinitionEditor) => {

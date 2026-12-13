@@ -3881,6 +3881,7 @@ fn show_parts(app: &mut SolveApp, id: &str) {
 fn page_strings() -> serde_json::Map<String, serde_json::Value> {
     [
         ("ticketsSignInToChange", "ui.tickets_sign_in_to_change"),
+        ("ticketsSignInAction", "account.prompt_sign_in"),
         ("workItemsTitle", "ui.work_items_title"),
         ("workItemsNoticeTitle", "ui.work_items_notice_title"),
         ("workItemsNoticeDelivered", "ui.work_items_notice_delivered"),
