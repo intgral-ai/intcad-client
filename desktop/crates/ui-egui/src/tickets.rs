@@ -2516,8 +2516,8 @@ pub fn tick(app: &mut SolveApp) {
     let replaced = state.legacy_writer.as_ref().is_some_and(|previous| !previous.may_start());
     state.legacy_writer.clone_from(&writer);
     if writer.is_none() || replaced {
-        // Old automatic work must not be picked up by a subsequent writer. Keep the
-        // current store as the baseline for moves and mark these picture requests seen.
+        // While this checkout stays active, reset the move baseline and mark its current
+        // picture requests seen. Reopening a checkout can discover stored requests again.
         state.last_states = None;
         state.followed = None;
         state.started_bodies.clear();
