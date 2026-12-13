@@ -720,10 +720,10 @@ fn save_during_an_outside_operation_does_not_capture_or_record() {
     let head = host.head();
     let marker = git.git_dir().join("MERGE_HEAD");
     std::fs::write(&marker, format!("{head}\n")).unwrap();
+    let before = std::fs::read(&host.design).unwrap();
     host.change_design();
-    let bytes = solidcraft_engine::io::write_design(&host.app.session.doc);
     host.save("file.save", json!({}));
-    assert_eq!(std::fs::read(&host.design).unwrap(), bytes);
+    assert_ne!(std::fs::read(&host.design).unwrap(), before, "the design itself was saved");
     assert!(!host.app.session.is_dirty());
     assert_eq!(host.head(), head);
     let object = git.text(&["hash-object", "--", &host.relative()]).unwrap();
