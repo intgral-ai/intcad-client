@@ -1607,19 +1607,22 @@ impl Panel {
     pub fn start_delivery(&mut self, host: &Host, context: &str, target: &str, expected: &str) -> Result<(), PageError> {
         comparison_authorized(host).map_err(|message| PageError::refused(super::RefusalReason::SignIn, message))?;
         let store = self.store.as_ref().ok_or_else(|| PageError::refused(super::RefusalReason::ProjectUnavailable, "the local project is unavailable"))?;
-        let view = self.snapshot.as_mut().filter(|view| view.context == context).ok_or_else(|| PageError::refused(super::RefusalReason::CheckoutChanged, "the checkout changed"))?;
+        let view = self.snapshot.as_ref().filter(|view| view.context == context).ok_or_else(|| PageError::refused(super::RefusalReason::CheckoutChanged, "the checkout changed"))?;
         if view.comparison.is_some() {
             return Err(PageError::refused(super::RefusalReason::CloseComparison, "close the open comparison first"));
         }
         let detail = view.detail.as_ref().filter(|detail| detail.definition.is_some()).ok_or_else(|| PageError::refused(super::RefusalReason::SelectItem, "open a local Work Item first"))?;
         let destination = detail.delivery_targets.iter().find(|branch| branch.reference == target && branch.tip == expected)
             .ok_or_else(|| PageError::refused(super::RefusalReason::SelectItem, "choose a listed local delivery branch"))?;
+        self.require_delivery_target_unheld(target)?;
+        action::require_no_publication_archive(store.git(), target).map_err(|error| PageError::of_action_read(&error))?;
         let task = format!("refs/heads/task/{}", detail.id);
         let source = detail.locations.iter().find(|location| location.reference == task)
             .ok_or_else(|| PageError::refused(super::RefusalReason::ItemUnavailable, "the item has no local task branch"))?;
         let branch = Branch { reference: task, tip: source.tip.clone() };
         let comparison = Comparison::start(store, &detail.id, &branch, (&destination.reference, &destination.tip), true)
             .map_err(|error| PageError::of_integration_read(&error))?;
+        let view = self.snapshot.as_mut().expect("the delivery snapshot is still present");
         view.comparison_error = None;
         view.comparison_identity = false;
         view.comparison = Some(comparison);
@@ -1661,8 +1664,20 @@ impl Panel {
     pub fn confirm_delivery_outcome(&mut self, host: &Host, context: &str, id: &str, target_tip: &str, tree: &str) -> Result<ComparisonDeliveryOutcome, ComparisonFailure> {
         let actor = comparison_account(host).map_err(|message| ComparisonFailure::message(super::RefusalReason::SignIn, message))?;
         let root = self.root.clone().ok_or_else(|| ComparisonFailure::message(super::RefusalReason::ProjectUnavailable, "the project closed"))?;
+        if self.comparison_matches(context, Some(id))
+            && let Some(comparison) = self.snapshot.as_ref().and_then(|view| view.comparison.as_ref())
+        {
+            self.require_delivery_target_unheld(comparison.target_ref()).map_err(ComparisonFailure::from_page)?;
+        }
         self.active_comparison(context, id).map_err(|message| ComparisonFailure::from_string(super::RefusalReason::ComparisonClosed, message))?
             .confirm_delivery(&root, target_tip, tree, actor)
+    }
+
+    fn require_delivery_target_unheld(&self, target: &str) -> Result<(), PageError> {
+        if self.checkout_root().is_some_and(|root| self.uncertain_delivery_targets.contains(&(root, target.to_owned()))) {
+            return Err(PageError::interrupted("a delivery change may have been recorded; recover it before starting a new delivery"));
+        }
+        Ok(())
     }
 
     /// The checkout owned by this panel's current comparison.

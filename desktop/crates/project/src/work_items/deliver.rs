@@ -252,6 +252,7 @@ fn deliver_with_review_tracked(
     let target_ref = full_ref(&git, &confirm.target_ref)?
         .ok_or_else(|| DeliveryError::Invalid(format!("`{}` does not exist", confirm.target_ref)))?;
     ensure_delivery_checkout(&git, &target_ref)?;
+    super::action::require_no_publication_archive(&git, &target_ref)?;
     if current_ref(&git, &target_ref) {
         super::action::require_checkout_idle(&git, super::action::CheckoutAdmission::HoldingLock)?;
     }

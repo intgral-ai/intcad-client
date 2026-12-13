@@ -4188,8 +4188,33 @@ fn recover_journals(git: &Git) -> Result<Vec<Recovery>, ActionError> {
 /// journal. A target ref still at the journal's old is rolled back; a target at the new commit is
 /// completed. Archives whose checkout cannot be proven are left for Discard.
 fn recover_archived_publications(git: &Git, outcomes: &mut Vec<Recovery>) -> Result<(), ActionError> {
-    let directory = git.private("recovery")?;
-    let Ok(entries) = std::fs::read_dir(&directory) else { return Ok(()) };
+    let mut archives = unresolved_publication_archives(git)?;
+    archives.sort_by(|left, right| left.journal.action.cmp(&right.journal.action));
+    for manifest in archives {
+        if let Some(outcome) = resolve_archived_publication(git, &manifest)? {
+            outcomes.push(outcome);
+        }
+    }
+    Ok(())
+}
+
+/// Formal delivery must not move a target while its earlier publication can still be discarded.
+pub(super) fn require_no_publication_archive(git: &Git, target: &str) -> Result<(), ActionError> {
+    if unresolved_publication_archives(git)?.iter().any(|manifest| {
+        manifest.journal.publication.as_ref().is_some_and(|guard| guard.reference == target)
+    }) {
+        return Err(GitError::InterruptedAction("the delivery target has a publication archive awaiting recovery".into()).into());
+    }
+    Ok(())
+}
+
+fn unresolved_publication_archives(git: &Git) -> Result<Vec<ArchiveManifest>, ActionError> {
+    let directory = git.private_read_path("recovery");
+    let entries = match std::fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(GitError::CheckoutRead(error.to_string()).into()),
+    };
     let mut archives = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|error| ActionError::Io(error.to_string()))?;
@@ -4209,13 +4234,7 @@ fn recover_archived_publications(git: &Git, outcomes: &mut Vec<Recovery>) -> Res
         format::safe_id(&manifest.journal.action)?;
         archives.push(manifest);
     }
-    archives.sort_by(|left, right| left.journal.action.cmp(&right.journal.action));
-    for manifest in archives {
-        if let Some(outcome) = resolve_archived_publication(git, &manifest)? {
-            outcomes.push(outcome);
-        }
-    }
-    Ok(())
+    Ok(archives)
 }
 
 fn resolve_archived_publication(git: &Git, manifest: &ArchiveManifest) -> Result<Option<Recovery>, ActionError> {
