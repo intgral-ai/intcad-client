@@ -424,14 +424,15 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
         IntegrationError::Git(GitError::Failed { command: text.clone(), status: Some(1), stderr: text.clone() }),
         IntegrationError::Lock(LockError::Io { path: text.clone().into(), message: text.clone() }),
         IntegrationError::Missing(text.clone()), IntegrationError::Unrelated { source: text.clone(), target: text.clone() },
-        IntegrationError::Unresolved(vec![text.clone()]), IntegrationError::Invalid(text.clone()), IntegrationError::Io(text.clone()),
+        IntegrationError::Unresolved(vec![text.clone()]), IntegrationError::Invalid(text.clone()),
+        IntegrationError::DeliveryUndone { source: text.clone(), target: text.clone() }, IntegrationError::Io(text.clone()),
     ];
     for error in &integration_all { assert_closed(&PageError::new(Situation::from(error), error.to_string()), "integration"); }
     fn integration_exhaustive(error: &IntegrationError) {
         match error {
             IntegrationError::Git(_) | IntegrationError::Lock(_) | IntegrationError::Missing(_)
             | IntegrationError::Unrelated { .. } | IntegrationError::Unresolved(_) | IntegrationError::Invalid(_)
-            | IntegrationError::Io(_) => {}
+            | IntegrationError::DeliveryUndone { .. } | IntegrationError::Io(_) => {}
         }
     }
     for error in &integration_all { integration_exhaustive(error); }
@@ -439,13 +440,15 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
     let delivery_all = vec![
         DeliveryError::Git(GitError::Failed { command: text.clone(), status: Some(1), stderr: text.clone() }),
         DeliveryError::Lock(LockError::Io { path: text.clone().into(), message: text.clone() }),
-        DeliveryError::Invalid(text.clone()), DeliveryError::Stale { reference: text.clone(), expected: text.clone(), found: text.clone() },
+        DeliveryError::Invalid(text.clone()), DeliveryError::Undone { source: text.clone(), target: text.clone() },
+        DeliveryError::Stale { reference: text.clone(), expected: text.clone(), found: text.clone() },
         DeliveryError::MissingCandidate(text.clone()), DeliveryError::Unresolved(vec![text.clone()]), DeliveryError::Io(text.clone()),
     ];
     for error in &delivery_all { assert_closed(&PageError::new(Situation::from(error), error.to_string()), "delivery"); }
     fn delivery_exhaustive(error: &DeliveryError) {
         match error {
-            DeliveryError::Git(_) | DeliveryError::Lock(_) | DeliveryError::Invalid(_) | DeliveryError::Stale { .. }
+            DeliveryError::Git(_) | DeliveryError::Lock(_) | DeliveryError::Invalid(_)
+            | DeliveryError::Undone { .. } | DeliveryError::Stale { .. }
             | DeliveryError::MissingCandidate(_) | DeliveryError::Unresolved(_) | DeliveryError::Io(_) => {}
         }
     }

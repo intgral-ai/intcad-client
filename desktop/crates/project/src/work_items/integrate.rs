@@ -27,6 +27,8 @@ pub enum IntegrationError {
     Unresolved(Vec<String>),
     /// The choice or path is not valid for this integration.
     Invalid(String),
+    /// This exact task was delivered to the target and that delivery is still undone.
+    DeliveryUndone { source: String, target: String },
     /// Files could not be read or written.
     Io(String),
 }
@@ -47,6 +49,10 @@ impl fmt::Display for IntegrationError {
                 paths.join(", ")
             ),
             Self::Invalid(message) => write!(f, "{message}"),
+            Self::DeliveryUndone { source, target } => write!(
+                f,
+                "this task's delivery was undone for {source} to {target}; change the task and review it again, or restore the delivered files from its history"
+            ),
             Self::Io(message) => write!(f, "{message}"),
         }
     }
@@ -85,6 +91,23 @@ impl From<ActionError> for IntegrationError {
             ActionError::Lock(error) => Self::Lock(error),
             ActionError::Path(path) => Self::Invalid(format!("`{path}` is not a safe path")),
             other => Self::Io(other.to_string()),
+        }
+    }
+}
+
+impl From<super::deliver::DeliveryError> for IntegrationError {
+    fn from(error: super::deliver::DeliveryError) -> Self {
+        use super::deliver::DeliveryError;
+        match error {
+            DeliveryError::Git(error) => Self::Git(error),
+            DeliveryError::Lock(error) => Self::Lock(error),
+            DeliveryError::Invalid(message) => Self::Invalid(message),
+            DeliveryError::Undone { source, target } => Self::DeliveryUndone { source, target },
+            DeliveryError::Io(message) => Self::Io(message),
+            DeliveryError::Unresolved(paths) => Self::Unresolved(paths),
+            other @ (DeliveryError::MissingCandidate(_) | DeliveryError::Stale { .. }) => {
+                Self::Invalid(other.to_string())
+            }
         }
     }
 }
@@ -640,6 +663,15 @@ impl Integration {
     pub fn finish_review(&mut self, item: Option<&str>, message: &str) -> Result<Candidate, IntegrationError> {
         self.bind_review_item(item)?;
         let admin = self.verify_before_edit()?;
+        if let Some(item) = item
+            && super::deliver::prior_delivery(&self.git, item, &self.target, &self.target_tip, &self.source_tip)?
+                == Some(super::deliver::PriorDelivery::Undone)
+        {
+            return Err(IntegrationError::DeliveryUndone {
+                source: self.source_tip.clone(),
+                target: self.target.clone(),
+            });
+        }
         let item = self.item.as_deref();
         if let Some(item) = item {
             format::safe_id(item).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
