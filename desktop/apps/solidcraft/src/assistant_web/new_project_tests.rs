@@ -1587,14 +1587,15 @@ fn new_project_check_again_git_missing_child() {
         std::fs::rename(&git_path, &hidden_git).unwrap();
         click_dialog(&mut initial, language, size, "dialog:ok");
         let install = if language == "zh" {
-            "请先安装 Git，然后选择“关闭”并重新打开此步骤。"
+            "请为此系统安装最新版 Git，然后重启 IntCAD。"
         } else {
-            "Install Git, then choose “Close” and reopen this step."
+            "Install a current version of Git for this system, then restart IntCAD."
         };
         let output = settle_dialog(&mut initial, language, size);
         assert!(says(&output, summary));
         assert!(ui::scenario::rect_of("dialog:report:baseline_confirm_error").is_none());
-        assert_dialog_step(&mut initial, language, size, install, Some("dialog:cancel"));
+        assert_dialog_step(&mut initial, language, size, install, None);
+        click_dialog(&mut initial, language, size, "dialog:cancel");
         assert!(initial.app.new_project_baseline.is_none());
         assert!(!initial_root.join(".git").exists());
         std::fs::rename(&hidden_git, &git_path).unwrap();
@@ -1622,7 +1623,8 @@ fn new_project_check_again_git_missing_child() {
             let output = settle_dialog(&mut identity, language, size);
             assert!(says(&output, summary));
             assert!(ui::scenario::rect_of("dialog:report:baseline_confirm_error").is_none());
-            assert_dialog_step(&mut identity, language, size, install, Some("dialog:cancel"));
+            assert_dialog_step(&mut identity, language, size, install, None);
+            click_dialog(&mut identity, language, size, "dialog:cancel");
             assert!(identity.app.new_project_baseline.is_none());
             std::fs::rename(&hidden_git, &git_path).unwrap();
             assert!(!git(&root, &["config", "--local", "user.name"]).status.success());
@@ -1706,38 +1708,216 @@ fn new_project_missing_git_child() {
     assert!(baseline.plan.is_none());
     assert!(!root.join(".git").exists());
 
-    for (language, summary, install, close) in [
-        (
-            "en",
-            "Git is not installed or is unavailable.",
-            "Install Git, then choose “Close” and reopen this step.",
-            "Close",
-        ),
-        (
-            "zh",
-            "未安装 Git 或 Git 不可用。",
-            "请先安装 Git，然后选择“关闭”并重新打开此步骤。",
-            "关闭",
-        ),
-    ] {
-        host.app.new_project_baseline = Some(ui::new_project_baseline::Baseline::new(&root));
-        let output = settle_dialog(&mut host, language, egui::vec2(1400.0, 1000.0));
-        assert!(says(&output, summary), "{language}: the failure is explained in plain words: {:?}", accessible_texts(&output));
-        assert!(says(&output, install), "{language}: the dedicated Git install guidance is the one next step: {:?}", accessible_texts(&output));
-        assert!(ui::scenario::rect_of("dialog:report:baseline_error_next").is_none(), "{language}: no second next-step sentence competes with the install guidance");
-        assert!(says(&output, close), "{language}: the next step names the Close control");
-        assert!(ui::scenario::handle_at("dialog:cancel").is_some(), "{language}: Close is on screen");
-        no_recover(&output);
-        let raw = check_folded_details(&mut host, language, "baseline_error", "could not run");
-        assert!(raw.contains("git"), "{language}: the folded details keep Git's own probe text: {raw}");
-        assert_dialog_step(&mut host, language, egui::vec2(1400.0, 1000.0), install, Some("dialog:cancel"));
-        assert!(host.app.new_project_baseline.is_none());
+    for language in ["en", "zh"] {
+        for os in [egui::os::OperatingSystem::Windows, egui::os::OperatingSystem::Nix] {
+            host.ctx.set_os(os);
+            ui::new_project_baseline::open(&mut host.app, &root);
+            assert_git_install_step(&mut host, language, false, os);
+        }
     }
 
     // Without Git, an IntCAD project marker still makes the target root ambiguous.
     let error = intcad_project::project::create(&root, "Nested", "Nested").unwrap_err();
     assert!(error.to_string().contains("IntCAD project") || error.to_string().contains("inside another project"), "{error}");
     assert!(!root.join("Nested").exists(), "no nested project is written");
+}
+
+fn assert_git_install_step(host: &mut Host, language: &str, outdated: bool, os: egui::os::OperatingSystem) {
+    let size = egui::vec2(1024.0, 720.0);
+    let zh = language == "zh";
+    let windows = os == egui::os::OperatingSystem::Windows;
+    let summary = match (zh, outdated) {
+        (true, true) => "此电脑上的 Git 版本为 2.25.9，版本过旧，无法用于版本历史。未写入任何内容。",
+        (false, true) => "This computer has Git 2.25.9, which is too old for version history. Nothing was written.",
+        (true, false) => "未安装 Git 或 Git 不可用。",
+        (false, false) => "Git is not installed or is unavailable.",
+    };
+    let next = match (zh, windows) {
+        (true, true) => "请使用默认选项安装最新版 Git for Windows，然后重启 IntCAD。",
+        (false, true) => "Install the current Git for Windows using the default options, then restart IntCAD.",
+        (true, false) => "请为此系统安装最新版 Git，然后重启 IntCAD。",
+        (false, false) => "Install a current version of Git for this system, then restart IntCAD.",
+    };
+    let versions = if zh {
+        "版本历史需要 Git 2.26 或更高版本。在工作项面板中记录更改（例如定义、目标和任务）需要 Git 2.34 或更高版本。"
+    } else {
+        "Version history needs Git 2.26 or later. Recording changes in the Work Items panel, such as definitions, goals and tickets, needs Git 2.34 or later."
+    };
+    let urls = |output: &egui::FullOutput| output.platform_output.commands.iter()
+        .filter_map(|command| match command {
+            egui::OutputCommand::OpenUrl(url) => Some(url.url.clone()),
+            _ => None,
+        }).collect::<Vec<_>>();
+    for _ in 0..2 {
+        let frame = host.dialog_frame(language, size, Vec::new());
+        assert!(urls(&frame).is_empty(), "no automatic navigation");
+    }
+    let output = settle_dialog(host, language, size);
+    assert!(says(&output, summary), "{language}: {summary}: {:?}", accessible_texts(&output));
+    assert!(says(&output, versions), "{language}: {versions}: {:?}", accessible_texts(&output));
+    assert!(accessible_texts(&output).iter().all(|text| !text.contains("PATH")));
+    assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(0.0));
+    assert!(ui::scenario::handle_at("dialog:check_again").is_none());
+    assert!(ui::scenario::rect_of("dialog:details_text:baseline_error").is_none());
+    let link = "dialog:baseline:git_for_windows";
+    if windows {
+        let label = if zh {
+            "打开 Git for Windows 官方网站（gitforwindows.org）"
+        } else {
+            "Open the Git for Windows website (gitforwindows.org)"
+        };
+        assert!(says(&output, label));
+        let at = ui::scenario::handle_at(link).expect("the official download link is visible");
+        assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains(at));
+        assert_eq!(urls(&click_dialog(host, language, size, link)), ["https://gitforwindows.org/"]);
+        assert!(urls(&settle_dialog(host, language, size)).is_empty(), "one click opens exactly once");
+    } else {
+        assert!(ui::scenario::handle_at(link).is_none());
+    }
+    let needle = if outdated { "Work Items needs Git" } else { "could not run" };
+    let raw = check_folded_details(host, language, "baseline_error", needle);
+    assert!(raw.contains(needle) && raw.contains("Git"));
+    assert_dialog_step(host, language, size, next, None);
+    click_dialog(host, language, size, "dialog:cancel");
+    assert!(host.app.new_project_baseline.is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn new_project_outdated_git_disables_confirm_before_any_write() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Host::new();
+    let wrapper = dir.root.join("git");
+    std::fs::write(&wrapper,
+        b"#!/bin/sh\nif [ -f \"$INTCAD_OLD_GIT_DIR/old\" ]; then\n\
+          for last; do :; done\n\
+          case \"$last\" in version|--version) echo 'git version 2.25.9'; exit 0;; esac\n\
+          fi\nexec \"$INTCAD_REAL_GIT\" \"$@\"\n").unwrap();
+    std::fs::set_permissions(wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let config = dir.root.join("gitconfig");
+    std::fs::write(&config, "").unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "assistant_web::new_project_tests::new_project_outdated_git_child", "--nocapture", "--test-threads=1"])
+        .env("INTCAD_OLD_GIT_DIR", &dir.root)
+        .env("INTCAD_REAL_GIT", real_git())
+        .env("PATH", &dir.root)
+        .env("GIT_CONFIG_GLOBAL", config)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_AUTHOR_NAME").env_remove("GIT_AUTHOR_EMAIL")
+        .env_remove("GIT_COMMITTER_NAME").env_remove("GIT_COMMITTER_EMAIL")
+        .output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+}
+
+#[cfg(unix)]
+#[test]
+fn new_project_outdated_git_child() {
+    let Some(dir) = std::env::var_os("INTCAD_OLD_GIT_DIR").map(PathBuf::from) else { return };
+    let marker = dir.join("old");
+    let size = egui::vec2(1024.0, 720.0);
+    for language in ["en", "zh"] {
+        for (existing, changed_after_preview, os) in [
+            (false, false, egui::os::OperatingSystem::Windows),
+            (true, false, egui::os::OperatingSystem::Nix),
+            (false, true, egui::os::OperatingSystem::Nix),
+            (true, true, egui::os::OperatingSystem::Windows),
+        ] {
+            let mut host = Host::new();
+            host.ctx.set_os(os);
+            let root = host.project("OldGit");
+            if existing {
+                assert!(git(&root, &["init", "-q", "-b", "main"]).status.success());
+                assert!(git(&root, &["add", "--all"]).status.success());
+                assert!(git(&root, &["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "baseline"]).status.success());
+            }
+            let before = tree_files(&root);
+            let config_before = std::fs::read(root.join(".git/config")).ok();
+            if !changed_after_preview {
+                std::fs::write(&marker, "").unwrap();
+            }
+            ui::new_project_baseline::open(&mut host.app, &root);
+            if changed_after_preview {
+                let baseline = host.app.new_project_baseline.as_mut().unwrap();
+                assert_eq!(baseline.identity_only(), existing);
+                enter_identity(baseline);
+                assert!(baseline.ready());
+                settle_dialog(&mut host, language, size);
+                std::fs::write(&marker, "").unwrap();
+                click_dialog(&mut host, language, size, "dialog:ok");
+            }
+            assert_eq!(tree_files(&root), before, "nothing was created");
+            assert_eq!(std::fs::read(root.join(".git/config")).ok(), config_before, "identity was not changed");
+            assert_eq!(root.join(".git").exists(), existing);
+            assert!(host.app.new_project_baseline.as_ref().unwrap().confirm_error.is_none());
+            if existing && !changed_after_preview {
+                host.app.preferences.language = language.into();
+                let state = host.state();
+                let notice = &state["workItems"]["error"];
+                assert_eq!(notice["situation"], "git_too_old", "{state}");
+                let (summary, next) = if language == "zh" {
+                    ("已安装的 Git 版本过旧。", "请安装较新版本的 Git，然后重启 IntCAD。")
+                } else {
+                    ("The installed Git is too old.", "Install a newer version of Git, then restart IntCAD.")
+                };
+                assert_eq!(notice["summary"], summary);
+                assert_eq!(notice["next"], next);
+                assert!(notice["details"].as_str().unwrap().contains("2.25.9"));
+            }
+            assert_git_install_step(&mut host, language, true, os);
+            std::fs::remove_file(&marker).unwrap();
+        }
+
+        let mut host = Host::new();
+        let root = host.project("OldGitDuringVerification");
+        assert!(git(&root, &["init", "-q", "-b", "main"]).status.success());
+        let blocker = root.join(".git/intcad-work-items");
+        std::fs::write(&blocker, "").unwrap();
+        ui::new_project_baseline::open(&mut host.app, &root);
+        enter_identity(host.app.new_project_baseline.as_mut().unwrap());
+        settle_dialog(&mut host, language, size);
+        click_dialog(&mut host, language, size, "dialog:ok");
+        assert!(host.app.new_project_baseline.as_ref().unwrap().confirm_error.is_some());
+        std::fs::write(&marker, "").unwrap();
+        click_dialog(&mut host, language, size, "dialog:check_again");
+        let output = settle_dialog(&mut host, language, size);
+        let (busy, old, missing) = if language == "zh" {
+            (
+                "另一个程序正在使用此项目。没有丢失任何内容。",
+                "Git 2.25.9 版本过旧，无法检查已写入的内容。请安装较新版本的 Git，然后选择“检查”。",
+                "仍然无法检查，因为未安装 Git。请先安装 Git，然后选择“检查”。",
+            )
+        } else {
+            (
+                "Another program is using this project. Nothing was lost.",
+                "Git 2.25.9 is too old to check what was written. Install a newer version of Git, then choose “Check again”.",
+                "It still could not be checked because Git is not installed. Install Git, then choose “Check again”.",
+            )
+        };
+        assert!(says(&output, busy));
+        assert!(ui::scenario::rect_of("dialog:report:baseline_install").is_none());
+        let wrapper = dir.join("git");
+        let hidden = dir.join("disabled-git");
+        std::fs::rename(&wrapper, &hidden).unwrap();
+        let output = assert_dialog_step(&mut host, language, size, old, Some("dialog:check_again")).unwrap();
+        assert!(says(&output, busy));
+        assert!(!accessible_texts(&output).iter().any(|text| text.contains("2.25.9")));
+        std::fs::remove_file(&marker).unwrap();
+        std::fs::rename(&hidden, &wrapper).unwrap();
+        let output = assert_dialog_step(&mut host, language, size, missing, Some("dialog:check_again")).unwrap();
+        assert!(!git(&root, &["rev-parse", "--verify", "HEAD"]).status.success());
+        let not_found = if language == "zh" {
+            "尚未创建版本历史。请查看当前预览，然后选择“创建仓库和基线”。"
+        } else {
+            "No version history was created. Review the current preview, then choose “Create repository and baseline”."
+        };
+        assert!(says(&output, not_found));
+        std::fs::remove_file(blocker).unwrap();
+        assert_dialog_step(&mut host, language, size, not_found, Some("dialog:ok"));
+        assert_eq!(git_text(&root, &["rev-list", "--count", "HEAD"]), "1");
+        assert_close_step(&mut host, language, size);
+    }
 }
 
 fn assert_preview_failure_is_plain(language: &str) {
