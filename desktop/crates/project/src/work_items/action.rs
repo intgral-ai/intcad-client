@@ -6483,6 +6483,10 @@ pub(super) mod tests {
         assert_eq!(git.resolve("HEAD").unwrap(), base);
         assert_eq!(git.resolve(source).unwrap(), commit);
         assert_eq!(git.text(&["write-tree"]).unwrap(), tree);
+        // Changing only the installed file's timestamp is equivalent to a stale
+        // stat cache after restoring the interrupted project from a copy.
+        std::fs::File::open(root.join("model.txt")).unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(10)).unwrap();
         let outcomes = recover(&git).unwrap();
         let [Recovery::PublicationRestored { action, paths }] = outcomes.as_slice() else { panic!("{outcomes:?}") };
         assert!(paths.iter().any(|path| path == "model.txt"), "{paths:?}");

@@ -4170,6 +4170,63 @@ fn tickets_caption_quit_waits_for_an_admitted_restore_but_not_for_checkout_verif
 }
 
 #[test]
+fn tickets_checked_out_delivery_accepts_stale_index_stat_data() {
+    let mut fixture = Goal::new();
+    let (_, delivered) = change_goal_design(&mut fixture);
+    let confirm = prepare_notice_comparison(&mut fixture, DELIVERY_REF);
+    make_box_index_stat_stale(&fixture);
+    fixture.send(confirm).unwrap();
+    let state = fixture.state();
+    assert_eq!(state["workItemsNotice"]["outcome"], "recorded", "delivery should not need recovery: {}", state["workItems"]["comparison"]);
+    settle_delivery_reload(&mut fixture);
+    assert_design_matches(&fixture, &delivered);
+}
+
+fn make_box_index_stat_stale(fixture: &Goal) {
+    std::fs::File::open(fixture.root.join("Box.sc")).unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(10)).unwrap();
+}
+
+#[test]
+fn tickets_checked_out_undo_and_restore_accept_stale_index_stat_data() {
+    for undo in [true, false] {
+        let mut fixture = Goal::new();
+        let (delivery, _, base, _) = deliver_checked_out_change(&mut fixture);
+        settle_delivery_reload(&mut fixture);
+        let history = open_goal_history(&mut fixture, &delivery);
+        let preview = if undo { delivery_preview(&mut fixture, &history) }
+            else { restore_preview(&mut fixture, &history) };
+        fixture.post(preview.clone());
+        fixture.settle();
+        let review = fixture.state()["workItemsDeliveryChange"]["review"].clone();
+        make_box_index_stat_stale(&fixture);
+        fixture.post(delivery_confirm(&preview, &review));
+        fixture.settle();
+        let state = fixture.state();
+        assert_eq!(state["workItemsDeliveryChange"]["result"]["status"], "recorded",
+            "undo={undo}: {}", state["workItemsDeliveryChange"]);
+        assert_ne!(fixture.git.resolve(DELIVERY_REF).unwrap(), delivery);
+        settle_delivery_reload(&mut fixture);
+        assert_design_matches(&fixture, &base);
+    }
+}
+
+#[test]
+fn tickets_checked_out_delivery_still_refuses_changed_file_bytes() {
+    let mut fixture = Goal::new();
+    let base = fixture.git.resolve(DELIVERY_REF).unwrap();
+    change_goal_design(&mut fixture);
+    let confirm = prepare_notice_comparison(&mut fixture, DELIVERY_REF);
+    let external = b"external edit, do not replace\n";
+    std::fs::write(fixture.root.join("Box.sc"), external).unwrap();
+    assert!(fixture.send(confirm).is_err());
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), base);
+    assert_eq!(std::fs::read(fixture.root.join("Box.sc")).unwrap(), external);
+    let journal = fixture.git.git_dir().join("intcad-work-items/journal");
+    assert!(!journal.exists() || std::fs::read_dir(journal).unwrap().next().is_none());
+}
+
+#[test]
 fn tickets_undo_notice_replaces_the_delivery_notice_after_the_reload() {
     let mut fixture = Goal::with_branches(&[]);
     let uid = fixture.app.session.uid;
@@ -4191,6 +4248,17 @@ fn tickets_undo_notice_replaces_the_delivery_notice_after_the_reload() {
     assert_eq!(notice["commit"], undo, "{state}");
     assert_eq!(notice["receiptPath"], receipt, "{state}");
     assert_eq!(notice["paths"], json!(["Box.sc"]), "{state}");
+    for language in ["en", "zh"] {
+        fixture.app.preferences.language = language.into();
+        let notice = fixture.state()["workItemsNotice"].clone();
+        let item = notice["itemName"].as_str().unwrap();
+        let expected = if language == "zh" {
+            format!("对 {item} 的交付已撤销。涉及的设计：Box.sc。")
+        } else {
+            format!("The delivery to {item} was undone. Changed designs: Box.sc.")
+        };
+        assert_eq!(notice["headline"], expected, "{language}");
+    }
 }
 
 #[test]
