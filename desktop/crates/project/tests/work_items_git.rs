@@ -4,9 +4,6 @@ mod common;
 
 use common::Temp;
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicU32, Ordering};
-
-static COUNTER: AtomicU32 = AtomicU32::new(0);
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -706,15 +703,11 @@ fn legacy_import_accepts_a_symlinked_project_root() {
     let id = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
     repo.write(&format!(".intcad/tickets/{id}.json"), json!({"uid": id, "id": "T-1", "title": "Linked root"}).to_string().as_bytes());
     repo.commit_all("legacy store");
-    let alias = std::env::temp_dir().join(format!(
-        "intcad-project-alias-{}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
+    let owner = Temp::new("project-alias");
+    let alias = owner.join("alias");
     std::os::unix::fs::symlink(&repo.path, &alias).unwrap();
     let report = migrate::import(&alias).unwrap();
     assert_eq!(report.items, 1);
-    std::fs::remove_file(&alias).unwrap();
 }
 
 #[test]
@@ -735,12 +728,7 @@ fn initialization_refuses_an_oversized_baseline_file() {
 fn legacy_import_refuses_a_symlinked_legacy_record_and_reads_nothing_outside() {
     let (repo, git) = project("import-symlink-record");
     let id = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
-    let outside = std::env::temp_dir().join(format!(
-        "intcad-legacy-outside-{}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&outside).unwrap();
+    let outside = Temp::new("legacy-outside");
     let outside_file = outside.join("record.json");
     std::fs::write(&outside_file, json!({"uid": id, "id": "T-1", "title": "Outside"}).to_string()).unwrap();
     let legacy = repo.path.join(format!(".intcad/tickets/{id}.json"));
@@ -756,7 +744,6 @@ fn legacy_import_refuses_a_symlinked_legacy_record_and_reads_nothing_outside() {
     );
     assert_eq!(git.resolve("HEAD").unwrap(), head);
     assert!(git.text(&["for-each-ref", "refs/heads/task"]).unwrap().is_empty());
-    std::fs::remove_dir_all(&outside).unwrap();
 }
 
 #[test]
@@ -1019,12 +1006,7 @@ fn integration_third_choice_replaces_a_hard_link_without_changing_the_other_name
     let (repo, _git, _source, _target) = resumable_conflicts("integration-third-hardlink");
     let mut integration = integrate::Integration::start(&repo.path, "incoming", "main").unwrap();
     let scratch = integration.worktree().to_path_buf();
-    let outside = std::env::temp_dir().join(format!(
-        "intcad-third-outside-{}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&outside).unwrap();
+    let outside = Temp::new("third-outside");
     let conflict = scratch.join("first.txt");
     let original = std::fs::read(&conflict).unwrap();
     let outside_file = outside.join("first.txt");
@@ -1035,7 +1017,6 @@ fn integration_third_choice_replaces_a_hard_link_without_changing_the_other_name
     integration.resolve("first.txt", integrate::Choice::Third(b"third\n".to_vec())).unwrap();
     assert_eq!(std::fs::read(&outside_file).unwrap(), original, "the other hard link keeps the original bytes");
     assert_eq!(std::fs::read(&conflict).unwrap(), b"third\n");
-    std::fs::remove_dir_all(&outside).unwrap();
 }
 
 #[cfg(unix)]
@@ -1453,12 +1434,7 @@ fn file_object(repo: &Repo, path: &str) -> String {
 
 #[test]
 fn project_creation_and_attachment_refuse_an_existing_intcad_project_root_without_git() {
-    let parent = std::env::temp_dir().join(format!(
-        "intcad-intcad-nested-{}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&parent).unwrap();
+    let parent = Temp::new("intcad-nested");
     let outer = project::create(&parent, "Outer", "Outer").unwrap();
     let outer_root = outer.project.root().to_path_buf();
     let error = project::create(&outer_root, "Inner", "Inner").unwrap_err();
@@ -1473,22 +1449,15 @@ fn project_creation_and_attachment_refuse_an_existing_intcad_project_root_withou
     assert!(error.to_string().contains("already inside a project"), "{error}");
     assert!(!designs.join(".intcad").exists());
     assert_eq!(std::fs::read(&design).unwrap(), b"design\n");
-    std::fs::remove_dir_all(&parent).unwrap();
 }
 
 #[test]
 fn create_saved_removes_the_project_when_the_save_fails() {
-    let parent = std::env::temp_dir().join(format!(
-        "intcad-create-saved-{}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&parent).unwrap();
+    let parent = Temp::new("create-saved");
     let error = project::create_saved(&parent, "Broken", "Broken", |_| Err("the design disk is full".into()))
         .unwrap_err();
     assert!(error.to_string().contains("the design disk is full"), "{error}");
     assert!(!parent.join("Broken").exists(), "a failed save must leave no partial project");
-    std::fs::remove_dir_all(&parent).unwrap();
 }
 
 #[cfg(unix)]
@@ -1507,12 +1476,7 @@ fn create_saved_reports_a_cleanup_failure_instead_of_hiding_it() {
     if running_as_root() {
         return;
     }
-    let parent = std::env::temp_dir().join(format!(
-        "intcad-create-saved-cleanup-{}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&parent).unwrap();
+    let parent = Temp::new("create-saved-cleanup");
     let error = project::create_saved(&parent, "Stuck", "Stuck", |design| {
         let root = design.parent().expect("the design is inside the project");
         std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o555)).unwrap();
@@ -1525,20 +1489,13 @@ fn create_saved_reports_a_cleanup_failure_instead_of_hiding_it() {
     let root = parent.join("Stuck");
     assert!(root.exists());
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::fs::remove_dir_all(&root).unwrap();
-    std::fs::remove_dir_all(&parent).unwrap();
 }
 
 #[cfg(unix)]
 #[test]
 fn initialization_refuses_a_symlinked_or_fifo_baseline_file() {
     let repo = unborn_project("init-baseline-symlink");
-    let outside = std::env::temp_dir().join(format!(
-        "intcad-baseline-outside-{}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&outside).unwrap();
+    let outside = Temp::new("baseline-outside");
     let outside_file = outside.join("requirements.md");
     std::fs::write(&outside_file, b"outside requirements\n").unwrap();
     std::fs::remove_file(repo.path.join("requirements.md")).unwrap();
@@ -1546,7 +1503,6 @@ fn initialization_refuses_a_symlinked_or_fifo_baseline_file() {
     let error = WorkItems::plan_init(&repo.path).unwrap_err();
     assert!(error.to_string().contains("link") || error.to_string().contains("regular"), "{error}");
     assert_eq!(std::fs::read(&outside_file).unwrap(), b"outside requirements\n");
-    std::fs::remove_dir_all(&outside).unwrap();
 
     let repo = unborn_project("init-baseline-fifo");
     std::fs::remove_file(repo.path.join("requirements.md")).unwrap();
@@ -1650,13 +1606,12 @@ fn a_project_inside_another_repository_is_refused_as_ambiguous() {
     let repo = Repo::new("nested");
     // Creation inside this repository is refused now; an older checkout can still present the
     // shape, so build the project outside and move it in before planning.
-    let building = repo.path.parent().unwrap().join(format!("intcad-wi-nested-build-{}", repo.path.file_name().unwrap().to_string_lossy()));
-    std::fs::create_dir_all(&building).unwrap();
+    let owner = Temp::new("nested-build");
+    let building = owner.join("build");
     let made = project::create(&building, "Bracket", "Bracket").unwrap();
     let inner = repo.path.join("designs");
     std::fs::create_dir_all(&inner).unwrap();
     std::fs::rename(made.project.root(), inner.join("inner")).unwrap();
-    std::fs::remove_dir_all(&building).unwrap();
     let made_root = inner.join("inner");
     let error = WorkItems::plan_init(&made_root).unwrap_err();
     assert!(
