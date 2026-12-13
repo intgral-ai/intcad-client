@@ -338,7 +338,7 @@ fn an_old_activation_cannot_follow_a_checkout_replaced_at_the_same_path() {
 }
 
 #[test]
-fn observed_legacy_bookkeeping_does_not_transfer_while_the_same_checkout_stays_active() {
+fn legacy_bookkeeping_pauses_while_signed_out_and_completes_once_as_the_app() {
     let (project, mut h) = setup(true);
     install(&mut h.app, Who::SignedIn);
     let person = tickets::Person { account: "synthetic-account".into(), name: "Fixture".into() };
@@ -362,14 +362,56 @@ fn observed_legacy_bookkeeping_does_not_transfer_while_the_same_checkout_stays_a
     assert!(tickets::load(&project.root, &picture.id).unwrap().wants_view);
     assert_eq!(tickets::round_pictures_wanted(&project.root).unwrap(), [goal.id]);
     without_project_changes(&project, || {
-        ui::tickets::tick(&mut h.app);
+        ui::tickets::test_tick_with_picture(&mut h.app, |_| panic!("no picture capture while signed out"));
         let error = receive(&mut h, json!({"type":"ticket_comment_attach", "id":ticket.id, "view":true})).unwrap_err();
         assert_eq!(error, SIGN_IN);
-        install(&mut h.app, Who::SignedIn);
-        ui::tickets::tick(&mut h.app);
-        ui::save_job::tick(&mut h.app, true);
     });
-    assert!(h.app.session.is_dirty());
+    install(&mut h.app, Who::SignedIn);
+    ui::tickets::test_tick_with_picture(&mut h.app, |_| Ok(b"synthetic picture".to_vec()));
+    ui::save_job::tick(&mut h.app, true);
+    let events = tickets::events(&project.root, None).unwrap();
+    for (id, action) in [
+        (ticket.id.as_str(), "parts"),
+        (ticket.id.as_str(), "comment_view"),
+        (picture.id.as_str(), "view_attached"),
+        ("G-1", "round_picture"),
+    ] {
+        let matches: Vec<_> = events.iter().filter(|event| event.ticket == id && event.action == action).collect();
+        assert_eq!(matches.len(), 1, "{id}: expected exactly one {action}");
+        assert_eq!(matches[0].actor, tickets::Actor::App);
+        assert!(matches[0].by.as_ref().unwrap().account.is_empty());
+    }
+    without_project_changes(&project, || {
+        for _ in 0..3 {
+            ui::tickets::test_tick_with_picture(&mut h.app, |_| panic!("a completed request was captured twice"));
+            ui::save_job::tick(&mut h.app, true);
+        }
+    });
+}
+
+#[test]
+fn a_picture_captured_by_a_revoked_writer_is_discarded_and_can_be_recaptured() {
+    let (project, mut h) = setup(true);
+    let agent = tickets::Who::of(tickets::Actor::Agent, Some(&tickets::Person {
+        account: "synthetic-account".into(), name: "Fixture".into(),
+    }));
+    let ticket = tickets::draft(&project.root, tickets::Draft {
+        title: "Needs a picture".into(), view: true, ..Default::default()
+    }, &agent, &tickets::Limit::default()).unwrap();
+    install(&mut h.app, Who::SignedIn);
+    without_project_changes(&project, || {
+        ui::tickets::test_tick_with_picture(&mut h.app, |app| {
+            install(app, Who::SignedOut);
+            Ok(b"old writer's picture".to_vec())
+        });
+    });
+    assert_eq!(h.app.tickets.refusal, Some(json!({"kind":"sign_in_to_make_changes"})));
+    install(&mut h.app, Who::SignedIn);
+    ui::tickets::test_tick_with_picture(&mut h.app, |_| Ok(b"new writer's picture".to_vec()));
+    let ticket = tickets::load(&project.root, &ticket.id).unwrap();
+    assert!(!ticket.wants_view);
+    let [path] = ticket.attachments.as_slice() else { panic!("expected one new picture") };
+    assert_eq!(std::fs::read(project.root.join(path)).unwrap(), b"new writer's picture");
 }
 
 fn accepted(h: &mut Harness, mut action: Value) -> Value {

@@ -1986,7 +1986,7 @@ fn save_on_close(app: &mut SolveApp, writer: crate::account::RecordWriter) {
 
 /// A goal's round closed with no picture: the app takes one of the whole design, once per round.
 #[cfg(not(target_arch = "wasm32"))]
-fn attach_round_pictures(app: &mut SolveApp, writer: &crate::account::RecordWriter, picture: impl Fn(&SolveApp) -> Result<Vec<u8>, String>) {
+fn attach_round_pictures(app: &mut SolveApp, writer: &crate::account::RecordWriter, mut picture: impl FnMut(&mut SolveApp) -> Result<Vec<u8>, String>) {
     let Some(root) = root(app) else { return };
     refresh(app);
     for goal in app.tickets.rounds_wanted.clone() {
@@ -2499,6 +2499,22 @@ pub fn test_apply_recovery_for_root(
 /// the agent asked for taken.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn tick(app: &mut SolveApp) {
+    tick_with_picture(app, |app, whole_design| {
+        if whole_design {
+            crate::control::whole_design_png(app, VIEW_PICTURE.0, VIEW_PICTURE.1)
+        } else {
+            crate::control::view_png(app, VIEW_PICTURE.0, VIEW_PICTURE.1)
+        }
+    });
+}
+
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_tick_with_picture(app: &mut SolveApp, mut picture: impl FnMut(&mut SolveApp) -> Result<Vec<u8>, String>) {
+    tick_with_picture(app, |app, _| picture(app));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn tick_with_picture(app: &mut SolveApp, mut picture: impl FnMut(&mut SolveApp, bool) -> Result<Vec<u8>, String>) {
     pump_current_pending_reload(app);
     observe_work_items(app);
     if app.tickets.work_items.snapshot().is_some() {
@@ -2527,9 +2543,9 @@ pub fn tick(app: &mut SolveApp) {
         app.tickets.followed = Some(app.tickets.reads);
         follow_moves(app, &root, &writer);
     }
-    attach_wanted_view(app, &writer, |app| crate::control::view_png(app, VIEW_PICTURE.0, VIEW_PICTURE.1));
-    attach_comment_views(app, &writer, |app| crate::control::view_png(app, VIEW_PICTURE.0, VIEW_PICTURE.1));
-    attach_round_pictures(app, &writer, |app| crate::control::whole_design_png(app, VIEW_PICTURE.0, VIEW_PICTURE.1));
+    attach_wanted_view(app, &writer, |app| picture(app, false));
+    attach_comment_views(app, &writer, |app| picture(app, false));
+    attach_round_pictures(app, &writer, |app| picture(app, true));
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -2549,7 +2565,7 @@ pub fn work_items_record_read_again(_app: &mut SolveApp) {}
 /// is now, once per ticket (a picture that cannot be taken is not tried again every frame), and the
 /// store attaches it under the project's `attachments/`.
 #[cfg(not(target_arch = "wasm32"))]
-fn attach_wanted_view(app: &mut SolveApp, writer: &crate::account::RecordWriter, picture: impl FnOnce(&SolveApp) -> Result<Vec<u8>, String>) {
+fn attach_wanted_view(app: &mut SolveApp, writer: &crate::account::RecordWriter, picture: impl FnOnce(&mut SolveApp) -> Result<Vec<u8>, String>) {
     let wanted = app.tickets.tickets.iter().find(|t| t.wants_view && !t.deleted && !app.tickets.viewed.contains(&t.id)).map(|t| t.id.clone());
     let Some(id) = wanted else { return };
     app.tickets.viewed.insert(id.clone());
@@ -3893,7 +3909,7 @@ pub(crate) fn comment_view_now(app: &mut SolveApp, id: &str, picture: impl FnOnc
 /// The agent asked, with a comment or with "finished", for a picture of the 3D view: `picture`
 /// takes it as the view is now, once per line, and the store adds it to that line.
 #[cfg(not(target_arch = "wasm32"))]
-fn attach_comment_views(app: &mut SolveApp, writer: &crate::account::RecordWriter, picture: impl FnOnce(&SolveApp) -> Result<Vec<u8>, String>) {
+fn attach_comment_views(app: &mut SolveApp, writer: &crate::account::RecordWriter, picture: impl FnOnce(&mut SolveApp) -> Result<Vec<u8>, String>) {
     let Some(wanted) = app.tickets.views.iter().find(|line| !app.tickets.views_tried.contains(line)).cloned() else { return };
     app.tickets.views_tried.insert(wanted.clone());
     let Some(root) = root(app) else { return };
