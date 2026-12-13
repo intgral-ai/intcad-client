@@ -7184,6 +7184,56 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn adoption_reads_back_a_failed_ref_update() {
+        for (point, hide_ref, landed) in [
+            ("update-ref-before", false, false),
+            ("update-ref-after", false, true),
+            ("update-ref-after", true, true),
+        ] {
+            let (_parent, root, design) = scratch_project("adoption-ref-acknowledgment");
+            let git = Git::open(&root).unwrap();
+            let base = git.resolve("HEAD").unwrap();
+            std::fs::write(&design, b"saved across the ref update\n").unwrap();
+            let outcome_path = root.join(".git/outcome.json");
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args(["--ignored", "--exact", "work_items::action::tests::adoption_after_ref_child"])
+                .env("INTCAD_TEST_ADOPTION_ROOT", &root)
+                .env("INTCAD_TEST_ADOPTION_DESIGN", &design)
+                .env("INTCAD_TEST_ADOPTION_OUTCOME", &outcome_path)
+                .env("INTCAD_TEST_ACTION_FAIL", point);
+            if hide_ref {
+                child.env("INTCAD_TEST_HIDE_REF", "1");
+            }
+            assert!(child.status().unwrap().success());
+            let value: serde_json::Value = serde_json::from_slice(&std::fs::read(outcome_path).unwrap()).unwrap();
+            let head = git.resolve("HEAD").unwrap();
+            assert_eq!(head != base, landed, "{point}");
+            assert_eq!(std::fs::read(&design).unwrap(), b"saved across the ref update\n");
+            assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&head).unwrap(), "{point}: {value}");
+            if hide_ref {
+                assert_eq!(value["published"], true, "{value}");
+                assert_eq!(value["retryable"], false, "{value}");
+                let (path, _) = only_adoption_journal(&git);
+                assert!(matches!(recover(&git).unwrap().as_slice(), [Recovery::Cleaned(_)]));
+                assert!(!path.exists());
+            } else if landed {
+                assert_eq!(value["status"], "recorded", "{value}");
+                assert_eq!(value["commit"], head);
+            } else {
+                assert_eq!(value["status"], "notRecorded", "{value}");
+                assert_eq!(value["published"], false, "{value}");
+                assert_eq!(value["retryable"], true, "{value}");
+            }
+            if landed {
+                assert_eq!(git.parents(&head).unwrap(), [base]);
+                assert_eq!(git.resolve("HEAD").unwrap(), head);
+            }
+            assert_eq!(std::fs::read_dir(git.private("journal").unwrap()).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
     fn adoption_keeps_the_index_and_journal_when_a_read_after_the_ref_update_fails() {
         let (parent, root, design) = scratch_project("adopt-ref-read-fail");
         let git = Git::open(&root).unwrap();

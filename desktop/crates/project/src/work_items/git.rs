@@ -1370,11 +1370,19 @@ impl Git {
 
     /// Update one ref only if it still has the expected object; 40 zeroes require absence.
     pub fn update_ref(&self, update: &RefUpdate) -> Result<(), GitError> {
+        #[cfg(test)]
+        if std::env::var("INTCAD_TEST_ACTION_FAIL").as_deref() == Ok("update-ref-before") {
+            return Err(injected_read_failure("update-ref before landing"));
+        }
         // A single expected-old update does not need the newer explicit transaction commands.
         self.text(&[
             OsStr::new("-c"), self.no_hooks_option().as_os_str(), OsStr::new("update-ref"),
             OsStr::new("--no-deref"), update.name.as_ref(), update.new.as_ref(), update.old.as_ref(),
         ])?;
+        #[cfg(test)]
+        if std::env::var("INTCAD_TEST_ACTION_FAIL").as_deref() == Ok("update-ref-after") {
+            return Err(injected_read_failure("update-ref after landing"));
+        }
         Ok(())
     }
 
