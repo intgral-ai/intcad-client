@@ -143,11 +143,11 @@ impl State {
     pub(super) fn clear_checkout_holds(&mut self, checkout: &RootKey) {
         self.clear_delivery_holds(checkout);
         self.uncertain.retain(|(held, _), _| held != checkout);
-        self.deferred_publications.retain(|result| &result.root != checkout);
+        self.deferred_publications.retain(|result| &result.checkout != checkout);
     }
 
     pub(super) fn deferred_checkouts(&self) -> impl Iterator<Item = &RootKey> {
-        self.deferred_publications.iter().map(|result| &result.root)
+        self.deferred_publications.iter().map(|result| &result.checkout)
     }
 
     fn hold(&self, item: &str) -> Option<&Uncertain> {
@@ -203,7 +203,7 @@ enum Completion {
 }
 
 struct CompletedPublication {
-    root: RootKey,
+    checkout: RootKey,
     account: AccountEpoch,
     request: Request,
     completion: Completion,
@@ -375,12 +375,12 @@ pub(super) fn visibility(app: &mut SolveApp, shown: bool) {
 /// Reap exactly one finished, owner-admitted publication on the always-run path. Unadmitted
 /// preparations are never completed here: they belong to the visible page's own frame.
 pub(super) fn poll_protected(app: &mut SolveApp, ctx: &egui::Context) {
-    use super::work_items_record::{Identity, unverified, verify_checkout};
+    use super::work_items_record::{Identity, recheck_deferred, verify_checkout};
     for result in std::mem::take(&mut app.tickets.work_items_goal.deferred_publications) {
-        if unverified(app, &result.root) {
-            app.tickets.work_items_goal.deferred_publications.push(result);
-        } else {
-            apply_publication(app, result);
+        match recheck_deferred(app, &result.checkout) {
+            Identity::Unknown => app.tickets.work_items_goal.deferred_publications.push(result),
+            Identity::Current => apply_publication(app, result),
+            Identity::Different(_) => {}
         }
     }
     let Some(worker) = app.tickets.work_items_goal.worker.as_ref().filter(|worker| worker.protected) else {
@@ -395,12 +395,12 @@ pub(super) fn poll_protected(app: &mut SolveApp, ctx: &egui::Context) {
         worker.unavailable.take().expect("an admitted publication has an unavailable result")
     });
     let result = CompletedPublication {
-        root: worker.root.expect("an admitted publication has a checkout"),
+        checkout: worker.root.expect("an admitted publication has a checkout"),
         account: worker.account, request: worker.request, completion,
         notice: worker.notice, stamp: capture_completion(app),
     };
     let refused = matches!(result.completion, Completion::PublicationRefused(_));
-    match verify_checkout(app, &result.root) {
+    match verify_checkout(app, &result.checkout) {
         Identity::Current => apply_publication(app, result),
         Identity::Unknown if !refused => app.tickets.work_items_goal.deferred_publications.push(result),
         Identity::Unknown => apply_publication(app, result),
@@ -586,7 +586,7 @@ fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
 /// The owner takes one admitted publication result. `request` is the page's corroborating
 /// request; reconciliation does not depend on the view still showing it.
 fn apply_publication(app: &mut SolveApp, result: CompletedPublication) {
-    let CompletedPublication { root, request, completion, notice: publication_notice, account, stamp } = result;
+    let CompletedPublication { checkout: root, request, completion, notice: publication_notice, account, stamp } = result;
     pass_host(app);
     let state = &mut app.tickets;
     let mut reload = None;

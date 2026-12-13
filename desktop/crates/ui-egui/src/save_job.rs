@@ -565,6 +565,9 @@ fn run_record_task(
                 if paths.is_empty() && !unfinished_action(&git) {
                     RecordOutcome::NoChange
                 } else {
+                    if !checkout.verifies_opened(git.root()) {
+                        return Err(crate::tickets::work_items_checkout_changed_error());
+                    }
                     // An unfinished journal hides the path list; `record_current` reports the
                     // recovery refusal instead of pretending there was nothing to record.
                     record_current(&git, &paths)

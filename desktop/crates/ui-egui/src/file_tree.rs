@@ -1715,7 +1715,7 @@ pub(crate) fn save_copies(app: &mut SolveApp, paths: &[PathBuf]) -> Result<usize
     if crate::documents::open_sessions(app).into_iter().any(|session| {
             session.is_dirty()
                 && session.path.as_deref().is_some_and(|path| {
-                    crate::tickets::work_items_path_has_unsettled_write(app, std::path::Path::new(path))
+                    crate::tickets::work_items_edit_blocked_path(app, std::path::Path::new(path))
                 })
         })
     {

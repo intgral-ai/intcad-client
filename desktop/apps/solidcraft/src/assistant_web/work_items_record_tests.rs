@@ -382,6 +382,7 @@ fn an_unreadable_checkout_defers_a_recovery_result_and_its_reload() {
     let mut host = Host::new("recovery-unreadable");
     host.context();
     let root_a = host.root.clone();
+    let old_uid = host.app.session.uid;
     ui::tickets::test_mark_goal_uncertain(&mut host.app, "goal");
     assert!(ui::tickets::test_goal_held_at(&host.app, &root_a, "goal"));
     ui::tickets::test_set_recovery_worker_outcomes(&root_a, vec![
@@ -393,6 +394,8 @@ fn an_unreadable_checkout_defers_a_recovery_result_and_its_reload() {
     ui::tickets::test_start_recovery_worker(&mut host.app, &host.ctx).unwrap();
     let manifest = root_a.join(".intcad/project.toml");
     let original = std::fs::read(&manifest).unwrap();
+    let installed = design_bytes(11.0);
+    std::fs::write(&host.design, &installed).unwrap();
     std::fs::write(&manifest, b"[incomplete").unwrap();
     gate.send(()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -407,17 +410,34 @@ fn an_unreadable_checkout_defers_a_recovery_result_and_its_reload() {
     assert!(!ui::save_job::start(&mut host.app, "file.save", json!({})));
     assert!(!ui::save_job::start(&mut host.app, "file.save_as", json!({"path": root_a.join("Copy.sc")})));
     assert!(ui::tickets::test_edit_blocked_path(&host.app, &host.design));
-    assert!(host.app.run("edit.undo", json!({})).unwrap_err().contains("recording"));
+    assert_eq!(host.app.run("edit.undo", json!({})).unwrap_err(), "a file operation is in progress");
     let (root_b, _) = open_second_project(&mut host.app);
     std::fs::write(manifest, original).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while !ui::tickets::test_pending_reload_roots(&host.app).contains(&root_a) {
+        assert!(ui::tickets::test_save_blocked(
+            &host.app, "file.save_as", &json!({"path": root_a.join("Copy.sc")}),
+        ));
         host.app.logic(&host.ctx);
         assert!(Instant::now() < deadline, "the deferred recovery did not queue its reload");
         std::thread::yield_now();
     }
     assert!(!ui::tickets::test_goal_held_at(&host.app, &root_a, "goal"));
     assert!(!ui::tickets::test_pending_reload_roots(&host.app).contains(&root_b));
+    activate_root(&mut host.app, &root_a);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while host.app.session.uid == old_uid || !host.app.file_load.idle() {
+        assert!(ui::tickets::test_save_blocked(
+            &host.app, "file.save_as", &json!({"path": root_a.join("Copy.sc")}),
+        ));
+        ui::tickets::tick(&mut host.app);
+        host.app.logic(&host.ctx);
+        assert!(Instant::now() < deadline, "the installed design did not reload");
+        std::thread::yield_now();
+    }
+    let mut expected = solidcraft_engine::io::read_design(&installed).unwrap();
+    expected.name.clone_from(&host.app.session.doc.name);
+    assert_eq!(solidcraft_engine::io::write_design(&host.app.session.doc), solidcraft_engine::io::write_design(&expected));
     std::fs::remove_dir_all(root_b).unwrap();
 }
 

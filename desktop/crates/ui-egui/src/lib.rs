@@ -1516,14 +1516,15 @@ impl SolveApp {
             if let Some(reason) = crate::tickets::work_items_save_block_reason(self, id, &params) {
                 return Err(crate::i18n::format(reason, &[]));
             }
-        } else if !navigation && crate::tickets::work_items_edit_blocked(self) {
-            return Err(crate::i18n::format("ui.work_items_owner_operation_edit", &[]));
         }
         if self.file_load.busy() || self.file_picker.is_some() || self.saving.is_some()
             || (!save && !navigation
                 && (crate::tickets::work_items_publication_busy(self) || crate::tickets::work_items_recovery_busy(self)))
         {
             return Err("a file operation is in progress".into());
+        }
+        if !save && !navigation && crate::tickets::work_items_edit_blocked(self) {
+            return Err(crate::i18n::format("ui.work_items_owner_operation_edit", &[]));
         }
         // The editor's own marker moves come through here, so only Undo, Redo and Play close it.
         if matches!(id, "edit.undo" | "edit.redo" | "timeline.play") {

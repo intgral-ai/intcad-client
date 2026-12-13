@@ -490,12 +490,14 @@ impl ProjectNotices {
             }
             self.warnings.remove(index);
         }
-        // Within an account, display results in reverse completion order. A late
-        // result from an earlier account cannot displace a newer account's warning.
-        let index = self.warnings.partition_point(|old| old.order > entry.order);
+        // Display time is distinct from retention priority: keep newer account
+        // evidence when space runs out, but list the kept results by completion.
+        let index = self.warnings.partition_point(|old| old.order.1 > entry.order.1);
         self.warnings.insert(index, entry);
         if self.warnings.len() > MAX_UNVERIFIED_NOTICES {
-            self.warnings.truncate(MAX_UNVERIFIED_NOTICES);
+            let oldest = self.warnings.iter().enumerate().min_by_key(|(_, entry)| entry.order)
+                .expect("the warning list exceeded its limit").0;
+            self.warnings.remove(oldest);
             self.warnings_overflow = true;
         }
     }
@@ -982,22 +984,26 @@ pub(super) fn verify_checkout(app: &mut SolveApp, checkout: &RootKey) -> Identit
 fn settle_deferred(app: &mut SolveApp) {
     if !app.tickets.work_items_record.deferred_writes.is_empty() {
         for (report, stamp) in std::mem::take(&mut app.tickets.work_items_record.deferred_writes) {
-            if unverified(app, &report.root) {
-                app.tickets.work_items_record.deferred_writes.push((report, stamp));
-            } else {
-                apply_write_report(app, report, stamp);
+            match recheck_deferred(app, &report.root) {
+                Identity::Unknown => app.tickets.work_items_record.deferred_writes.push((report, stamp)),
+                Identity::Current => apply_write_report(app, report, stamp),
+                Identity::Different(_) => {}
             }
         }
     }
     if !app.tickets.work_items_record.deferred_recoveries.is_empty() {
         for settlement in std::mem::take(&mut app.tickets.work_items_record.deferred_recoveries) {
-            if unverified(app, &settlement.root) {
-                app.tickets.work_items_record.deferred_recoveries.push(settlement);
-            } else {
-                settle_recovery(app, settlement);
+            match recheck_deferred(app, &settlement.root) {
+                Identity::Unknown => app.tickets.work_items_record.deferred_recoveries.push(settlement),
+                Identity::Current => settle_recovery(app, settlement),
+                Identity::Different(_) => {}
             }
         }
     }
+}
+
+pub(super) fn recheck_deferred(app: &mut SolveApp, checkout: &RootKey) -> Identity {
+    if unverified(app, checkout) { Identity::Unknown } else { verify_checkout(app, checkout) }
 }
 
 pub(super) fn verify_shown_checkout(app: &mut SolveApp) -> bool {
@@ -1386,7 +1392,7 @@ pub fn page(app: &SolveApp) -> Value {
         "lock": state.lock,
         "recovered": state.recovered,
         "recoveryWait": state.wait,
-        "recoveryRunning": state.recovering.is_some() || state.inspecting.is_some() || state.locking.is_some(),
+        "recoveryRunning": recovery_busy(app) || state.inspecting.is_some(),
         "recoveryArchives": state.archives,
         "restoreConfirm": restore,
         "discardConfirm": discard,
@@ -2004,12 +2010,6 @@ pub(super) fn unsettled_writes(app: &SolveApp) -> impl Iterator<Item = (&RootKey
 pub(super) fn shown_write_unsettled(app: &SolveApp) -> bool {
     let shown = app.tickets.work_items_record.shown_root.as_ref();
     unsettled_writes(app).any(|(checkout, _)| Some(checkout) == shown)
-}
-
-/// The checkout a recovery or lock-recovery owns until settlement.
-pub(crate) fn recovery_owner_root(app: &SolveApp) -> Option<PathBuf> {
-    unsettled_writes(app).find(|(_, kind)| *kind == WriteOwner::Recovery)
-        .map(|(checkout, _)| checkout.as_path().to_owned())
 }
 
 #[cfg(feature = "test-support")]

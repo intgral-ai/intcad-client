@@ -630,12 +630,6 @@ pub fn test_recovery_worker_running(app: &SolveApp) -> bool {
     work_items_record::test_recovery_worker_running(app)
 }
 
-/// The checkout a recovery or lock-recovery worker owns, if one is running.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn work_items_recovery_root(app: &SolveApp) -> Option<std::path::PathBuf> {
-    work_items_record::recovery_owner_root(app)
-}
-
 /// A checkout path key: existing roots are canonical, so equal checkouts share one entry.
 #[cfg(not(target_arch = "wasm32"))]
 fn canonical_root(root: &std::path::Path) -> PathBuf {
@@ -786,16 +780,11 @@ fn pending_reload_owns(app: &SolveApp, target: Option<&std::path::Path>) -> bool
             intcad_project::path::relative_within(path, checkout).is_some()
         });
     }
-    let project = |path: &std::path::Path| {
-        intcad_project::project::Project::locate(path)
-            .or_else(|| path.parent().map(std::path::Path::to_path_buf))
-    };
-    let target_project = target.and_then(project)
-        .or_else(|| app.tickets.root.clone())
-        .or_else(|| app.file_tree.root.clone());
+    let target_project = app.tickets.root.as_ref().or(app.file_tree.root.as_ref());
     let Some(target_project) = target_project else { return false };
-    let target_project = canonical_root(&target_project);
-    app.tickets.pending_reloads.keys().any(|root| roots_match(root, &target_project))
+    let target_project = canonical_root(target_project);
+    app.tickets.pending_reloads.contains_key(&target_project)
+        || app.tickets.pending_reloads.keys().any(|root| roots_match(root, &target_project))
 }
 
 /// Whether a direct UI model edit would change a design that a running publication or recovery
@@ -810,14 +799,9 @@ pub(crate) fn work_items_edit_blocked(app: &SolveApp) -> bool {
 /// Whether an edit or file write at this exact destination is under an owner or pending reload.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn work_items_edit_blocked_path(app: &SolveApp, path: &std::path::Path) -> bool {
-    work_items_path_has_unsettled_write(app, path) || pending_reload_owns(app, Some(path))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn work_items_path_has_unsettled_write(app: &SolveApp, path: &std::path::Path) -> bool {
     work_items_record::unsettled_writes(app).any(|(checkout, _)| {
         intcad_project::path::relative_within(path, checkout).is_some()
-    })
+    }) || pending_reload_owns(app, Some(path))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -830,9 +814,6 @@ pub(crate) fn work_items_edit_blocked_path(_app: &SolveApp, _path: &std::path::P
 pub(crate) fn work_items_save_blocked(
     _app: &SolveApp, _command: &str, _params: &serde_json::Value,
 ) -> bool { false }
-
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn work_items_path_has_unsettled_write(_app: &SolveApp, _path: &std::path::Path) -> bool { false }
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn work_items_save_block_reason(_app: &SolveApp, _command: &str, _params: &serde_json::Value) -> Option<&'static str> { None }
@@ -2562,7 +2543,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "workItemsThirdBusy": app.tickets.third_editor.is_some(),
             "workItemsHistoryBusy": app.tickets.work_items_history.is_some(),
             "workItemsGoalPage": goal.page(),
-            "workItemsGoalBusy": goal.busy(),
+            "workItemsGoalBusy": goal.busy() || work_items_publication_busy(app),
             "workItemsGoal": goal.reply(false),
             "workItemsGoalUncertain": goal.uncertain(&work_items),
             "workItemsContributionPage": contribution.page(),

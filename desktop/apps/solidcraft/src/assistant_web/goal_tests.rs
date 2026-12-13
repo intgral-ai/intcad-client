@@ -5047,6 +5047,40 @@ fn a_proven_replacement_releases_the_old_checkouts_panel_goal_hold() {
 }
 
 #[test]
+fn an_installed_delivery_waits_to_reload_while_the_project_is_unreadable() {
+    let mut fixture = Goal::with_branches(&[]);
+    let uid = fixture.app.session.uid;
+    let (_, _, _, installed) = deliver_checked_out_change(&mut fixture);
+    assert!(ui::tickets::test_reload_pending(&fixture.app));
+    let context = fixture.state()["workItemsContext"].clone();
+    let manifest = fixture.root.join(".intcad/project.toml");
+    let original = std::fs::read(&manifest).unwrap();
+    std::fs::write(&manifest, b"[incomplete").unwrap();
+    assert!(fixture.send(json!({"type": "ticket_work_items_refresh", "context": context})).is_err());
+    for _ in 0..3 {
+        ui::tickets::tick(&mut fixture.app);
+        fixture.app.logic(&fixture.ctx);
+        assert_eq!(fixture.app.session.uid, uid, "the reload started while identity was unknown");
+        assert!(!ui::save_job::start(&mut fixture.app, "file.save", json!({})));
+        assert!(fixture.app.status.as_ref().is_some_and(|(text, _, _)| text.contains("cannot be read")));
+    }
+    std::fs::write(&manifest, original).unwrap();
+    let until = Instant::now() + Duration::from_secs(5);
+    while fixture.app.session.uid == uid {
+        assert!(ui::tickets::test_save_blocked(&fixture.app, "file.save", &json!({})));
+        assert!(ui::tickets::test_save_blocked(
+            &fixture.app, "file.save_as", &json!({"path": fixture.root.join("nested/Copy.sc")}),
+        ));
+        fixture.app.logic(&fixture.ctx);
+        ui::tickets::tick(&mut fixture.app);
+        assert!(Instant::now() < until, "the delivery failed to reload after the project came back");
+        std::thread::yield_now();
+    }
+    settle_delivery_reload(&mut fixture);
+    assert_design_matches(&fixture, &installed);
+}
+
+#[test]
 fn an_unreadable_manifest_does_not_lose_a_started_delivery_completion() {
     check_deferred_delivery_change(false, false, false);
 }
@@ -5104,7 +5138,7 @@ fn check_deferred_delivery_change(undo: bool, newer_receipt: bool, save_copy: bo
         for (command, params) in [
             ("solid.sphere", json!({"diameter": 9})), ("edit.undo", json!({})), ("edit.redo", json!({})),
         ] {
-            assert!(fixture.app.run(command, params).unwrap_err().contains("recording"));
+            assert_eq!(fixture.app.run(command, params).unwrap_err(), "a file operation is in progress");
         }
     }
     if save_copy {
