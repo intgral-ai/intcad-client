@@ -587,6 +587,7 @@ export interface WorkItemsError {
   summary: string;
   next: string;
   details: string;
+  refusal?: string;
 }
 
 /** The Work Items page's record status: the latest save adoption attempt for the open checkout. */
