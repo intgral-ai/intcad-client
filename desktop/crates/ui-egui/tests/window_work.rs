@@ -365,7 +365,7 @@ fn window_work_cached_context_cannot_admit_an_old_binding() {
     let _rebound = open_and_rebind(&mut window, &binding, &contribution_started(&copy)).unwrap();
     assert_eq!(
         window_work::admit_with(&mut window.app, &binding, &stale).unwrap_err(),
-        BindError::StaleBinding,
+        BindError::CopyChanged,
         "a cached old context must not re-admit the old binding after a rebind"
     );
 }
