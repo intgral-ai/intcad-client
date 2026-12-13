@@ -512,6 +512,7 @@ export type TicketStringKey =
   | 'workItemsGoalContinue' | 'workItemsGoalWorking' | 'workItemsGoalProgress' | 'workItemsGoalConfirmRequirements'
   | 'workItemsGoalDecide' | 'workItemsGoalReviewWork' | 'workItemsGoalViewResult' | 'workItemsGoalDelivered'
   | 'workItemsGoalUndone' | 'workItemsGoalProblem' | 'workItemsGoalReviewReady' | 'workItemsGoalReadyToClose'
+  | 'workItemsGoalFetched' | 'workItemsGoalDestinationMissing' | 'workItemsGoalChooseDestination' | 'workItemsGoalDestinationUnverified'
   | 'workItemsGoalRequirementsStep' | 'workItemsGoalTasksStep' | 'workItemsGoalChecksStep' | 'workItemsGoalDeliveryStep'
   | 'workItemsGoalRequirementsLater' | 'workItemsGoalTasksLater' | 'workItemsGoalChecksLater' | 'workItemsGoalDeliveryLater'
   | 'workItemsGoalRequirementsMet' | 'workItemsGoalTaskCount' | 'workItemsGoalWaiverCount'
@@ -671,11 +672,13 @@ export interface WorkItemsUnrecorded {
 }
 
 export interface WorkItemsInbox {
+  generation?: number;
   loaded: boolean;
   refreshing?: boolean;
   readNotice?: string | null;
   goals: WorkItemsGoalProgress[];
-  requests: { goal: string; item: string; kind: 'confirm' | 'choose' | 'setTarget'; title: string }[];
+  requests: { goal: string; item: string; seen?: string; answerable?: boolean; kind: 'confirm' | 'choose' | 'setTarget'; title: string }[];
+  lastResponse?: { item: string; error?: string | null } | null;
 }
 
 type GoalVerdict = 'pending' | 'pass' | 'miss' | 'waived' | 'uncovered' | 'unknown';
@@ -688,6 +691,8 @@ export interface WorkItemsGoalProgress {
   currentTicket?: string | null;
   editingHere?: boolean;
   legacy?: boolean;
+  readOnly?: boolean;
+  scanLayout?: { outcome?: 'closed' | 'delivered' | 'undone' | null; allTasksIntegrated: boolean };
   unknown?: boolean;
   satisfied: boolean;
   assistantClosureReady: boolean;
@@ -699,6 +704,7 @@ export interface WorkItemsGoalProgress {
   }[];
   tasks: { item: string; title: string; integrated: boolean }[];
   target?: { name: string } | null;
+  targetChoices?: { name: string }[];
   outcome?: { kind: 'closed' | 'delivered' | 'undone'; actor?: string | null; at?: string | null; destination?: string | null } | null;
 }
 
@@ -1018,8 +1024,10 @@ type WorkItemsNavigation =
   | { type: 'ticket_work_items_create_project' }
   | { type: 'ticket_work_items_return_to_main'; context: string };
 
+type WorkItemsSetDestination = { type: 'ticket_work_items_set_destination'; context: string; generation: number; goal: string; seen: string; name: string };
+
 type WorkItemsPanelAction = (
-  | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsGoalAction | WorkItemsDeliveryChangeAction | WorkItemsNavigation
+  | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsGoalAction | WorkItemsDeliveryChangeAction | WorkItemsNavigation | WorkItemsSetDestination
   | DeliveredSnapshotAction | DeliveredResultAction
   | { type: 'ticket_work_items_history_close'; context: string }
   | { type: 'ticket_work_items_open'; context: string; id: string }
@@ -1227,7 +1235,7 @@ let latest: TicketsState | null = null;
 const ANSWER_WAIT_MS = 10_000;
 
 /** Send a tickets view request with a number of its own; `then` hears once whether the host took it. */
-export function ask(action: TicketAction | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsNavigation
+export function ask(action: TicketAction | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsNavigation | WorkItemsSetDestination
   | Extract<WorkItemsPanelAction, { type: 'ticket_work_items_refresh' | 'ticket_work_items_close' }>, then?: (ok: boolean) => void) {
   // A reloaded WebView starts numbering again, but the native host retains
   // previous answers. Only answers beyond the pre-send host sequence count.

@@ -17,30 +17,46 @@ function counts(goal: Goal) {
   };
 }
 
-type GoalAction = 'new' | 'retry' | 'result' | 'confirm' | 'choose' | 'continue' | 'review' | 'progress';
+type GoalAction = 'new' | 'retry' | 'result' | 'confirm' | 'choose' | 'setTarget' | 'review' | 'progress';
+type Group = 'pending' | 'active' | 'completed';
+type NextStep = { kind: GoalAction; group: Group; state: string; action: string; step: number; secondary?: boolean; verifying?: boolean };
 
-export function goalNextStep(goal: Goal, request: Request | undefined, words: Words): {
-  kind: GoalAction; state: string; action: string; step: number; secondary?: boolean;
-} {
-  if (goal.legacy) return { kind: 'new', state: words.workItemsGoalLegacy, action: words.workItemsGoalNew, step: 0 };
-  if (goal.unknown || request?.kind === 'setTarget') return { kind: 'retry', state: words.workItemsGoalProblem, action: words.workItemsRetryRead, step: 2 };
-  if (goal.outcome?.kind === 'delivered') return { kind: 'result', state: words.workItemsGoalDelivered, action: words.workItemsGoalViewResult, step: 3, secondary: true };
-  if (request?.kind === 'confirm') return { kind: 'confirm', state: request.title, action: words.workItemsGoalConfirmRequirements, step: 0 };
-  if (request?.kind === 'choose') return { kind: 'choose', state: request.title, action: words.workItemsGoalDecide, step: 2 };
-  if (goal.outcome?.kind === 'undone') return { kind: 'continue', state: words.workItemsGoalUndone, action: words.workItemsGoalContinue, step: 3 };
-  if (goal.outcome?.kind === 'closed' || (!goal.session && goal.tasks.length > 0 && goal.tasks.every(task => task.integrated)
-    && !goal.requirements.some(row => row.confirmed && row.constraint && row.constraint.kind !== 'manual'))) {
-    return { kind: 'review', state: words.workItemsGoalReviewReady, action: words.workItemsGoalReviewWork, step: 3 };
+export function goalNextStep(goal: Goal, request: Request | undefined, words: Words): NextStep {
+  const next = describeGoal(goal, request, words);
+  return goal.scanLayout ? { ...next, state: words.workItemsGoalProblem, verifying: true } : next;
+}
+
+function describeGoal(goal: Goal, request: Request | undefined, words: Words): NextStep {
+  if (goal.legacy) return { kind: 'new', group: 'active', state: words.workItemsGoalLegacy, action: words.workItemsGoalNew, step: 0 };
+  if (request?.kind === 'setTarget' && !goal.readOnly) {
+    return { kind: 'setTarget', group: 'pending', state: words.workItemsGoalDestinationMissing, action: words.workItemsGoalChooseDestination, step: 3 };
   }
-  const step = goal.tasks.some(task => !task.integrated) ? 1 : goal.requirements.length ? 2 : 0;
+  if (goal.unknown && !goal.scanLayout) return {
+    kind: 'retry', group: 'active',
+    state: words.workItemsGoalProblem, action: words.workItemsRetryRead, step: 2,
+  };
+  const outcome = goal.outcome?.kind ?? goal.scanLayout?.outcome;
+  const integrated = goal.scanLayout?.allTasksIntegrated ?? goal.tasks.every(task => task.integrated);
+  if (outcome === 'delivered') return { kind: 'result', group: 'completed', state: words.workItemsGoalDelivered, action: words.workItemsGoalViewResult, step: 3, secondary: true };
+  if (request?.kind === 'confirm') return { kind: 'confirm', group: 'pending', state: request.title, action: words.workItemsGoalConfirmRequirements, step: 0 };
+  if (request?.kind === 'choose') return { kind: 'choose', group: 'pending', state: request.title, action: words.workItemsGoalDecide, step: 2 };
+  // Task 11 switches the stopped/undone label and action together when continuation is enabled.
+  const stopped = { kind: 'progress', group: 'active', action: words.workItemsGoalProgress } as const;
+  if (outcome === 'undone') return { ...stopped, state: words.workItemsGoalUndone, step: 3 };
+  if (outcome === 'closed' || (!goal.session && goal.tasks.length > 0 && integrated
+    && !goal.requirements.some(row => row.confirmed && row.constraint && row.constraint.kind !== 'manual'))) {
+    return { kind: 'review', group: 'active', state: words.workItemsGoalReviewReady, action: words.workItemsGoalReviewWork, step: 3 };
+  }
+  const step = !integrated ? 1 : goal.requirements.length ? 2 : 0;
   return goal.session
-    ? { kind: 'progress', state: words.workItemsGoalWorking, action: words.workItemsGoalProgress, step, secondary: true }
-    : { kind: 'continue', state: words.workItemsGoalStopped, action: words.workItemsGoalContinue, step };
+    ? { kind: 'progress', group: 'active', state: words.workItemsGoalWorking, action: words.workItemsGoalProgress, step, secondary: true }
+    : { ...stopped, state: words.workItemsGoalStopped, step };
 }
 
 export function goalRequest(inbox: WorkItemsInbox, goal: Goal) {
-  return inbox.requests.find(request => request.goal === goal.goal && request.kind === 'confirm')
-    ?? inbox.requests.find(request => request.goal === goal.goal);
+  const requests = inbox.requests.filter(request => request.goal === goal.goal);
+  return requests.find(request => request.kind === 'setTarget')
+    ?? requests.find(request => request.kind === 'confirm') ?? requests[0];
 }
 
 function progressText(goal: Goal, words: Words) {
@@ -52,16 +68,16 @@ function progressText(goal: Goal, words: Words) {
   ];
 }
 
-export function GoalHome({ inbox, words, canCreate, canWrite, open, openResult, create, retry }: {
+export function GoalHome({ inbox, otherGoals, words, canCreate, canWrite, open, openResult, create, retry }: {
   inbox: WorkItemsInbox; words: Words; canCreate: boolean; canWrite: boolean;
+  otherGoals: { id: string; title: string | null; fetched: boolean }[];
   open: (id: string) => void; openResult: (id: string) => void; create: (goal?: Goal) => void; retry: () => void;
 }) {
-  const complete = (goal: Goal) => !goal.legacy && goal.outcome?.kind === 'delivered' && !goal.unknown;
-  const pending = (goal: Goal) => !goal.legacy && !goal.unknown && !!goalRequest(inbox, goal);
-  const active = inbox.goals.filter(goal => !complete(goal)).sort((a, b) => Number(pending(b)) - Number(pending(a)));
-  const finished = inbox.goals.filter(complete);
-  const card = (goal: Goal) => {
-    const next = goalNextStep(goal, goalRequest(inbox, goal), words);
+  const cards = inbox.goals.map(goal => ({ goal, next: goalNextStep(goal, goalRequest(inbox, goal), words) }));
+  const active = cards.filter(({ next }) => next.group !== 'completed')
+    .sort((a, b) => Number(b.next.group === 'pending') - Number(a.next.group === 'pending'));
+  const finished = cards.filter(({ next }) => next.group === 'completed');
+  const card = ({ goal, next }: typeof cards[number]) => {
     const task = goal.tasks.find(task => task.item === goal.currentTicket);
     return <article key={goal.goal} data-goal-card="" className="space-y-2 rounded-md border border-border bg-card p-3">
       <h2 className="break-words text-sm font-semibold">
@@ -71,13 +87,14 @@ export function GoalHome({ inbox, words, canCreate, canWrite, open, openResult, 
       <p className="break-words text-sm">{next.state}</p>
       {task && !goal.unknown && <p className="break-words text-xs">{task.title}</p>}
       {!goal.unknown && <p className="text-xs text-muted-foreground">{progressText(goal, words).join(' · ')}</p>}
-      {(next.kind !== 'new' || canWrite) && <Button size="sm" variant={next.secondary ? 'ghost' : 'primary'}
+      {(!['new', 'setTarget'].includes(next.kind) || canWrite) && <Button size="sm" variant={next.secondary ? 'ghost' : 'primary'}
         disabled={next.kind === 'new' && !canCreate}
+        aria-disabled={next.verifying && next.kind === 'result' ? true : undefined}
         onClick={() => {
           switch (next.kind) {
             case 'new': return create(goal);
             case 'retry': return retry();
-            case 'result': return openResult(goal.goal);
+            case 'result': return next.verifying ? undefined : openResult(goal.goal);
             default: return open(goal.goal);
           }
         }}>{next.action}</Button>}
@@ -86,11 +103,17 @@ export function GoalHome({ inbox, words, canCreate, canWrite, open, openResult, 
   return <div className="space-y-3" aria-busy={!inbox.loaded}>
     {inbox.readNotice && <p role="status" className="text-sm">{inbox.readNotice}</p>}
     {active.map(card)}
+    {otherGoals.map(goal => <article key={goal.id} data-goal-card="" className="space-y-2 rounded-md border border-border bg-card p-3">
+      <h2 className="break-words text-sm font-semibold">
+        <button type="button" className="text-start underline-offset-2 hover:underline" onClick={() => open(goal.id)}>{goal.title ?? words.workItemsRepair}</button>
+      </h2>
+      <p className="text-sm">{goal.fetched ? words.workItemsGoalFetched : words.workItemsGoalProblem}</p>
+    </article>)}
     {finished.length > 0 && <details className="space-y-2">
       <summary className="cursor-pointer text-sm font-medium">{words.workItemsGoalCompleted}</summary>
       {finished.map(card)}
     </details>}
-    {!inbox.goals.length && !inbox.readNotice && <p role="status" className="text-sm text-muted-foreground">
+    {!cards.length && !otherGoals.length && !inbox.readNotice && <p role="status" className="text-sm text-muted-foreground">
       {inbox.loaded ? words.workItemsGoalHomeEmpty : words.workItemsGoalHomeLoading}
     </p>}
     {canWrite && <Button size="sm" disabled={!canCreate} onClick={() => create()}>{words.workItemsGoalNew}</Button>}
@@ -137,7 +160,7 @@ export function WorkItemsGoalFlow({ goal, request, words, language, nextAction }
         </li>)}</ul></> },
     { id: 'delivery', title: words.workItemsGoalDeliveryStep, later: words.workItemsGoalDeliveryLater, content:
       <>{fact && <p>{[outcome?.actor, at, fact].filter(Boolean).join(' · ')}</p>}
-        {!goal.target && <p>{words.workItemsGoalNoDestination}</p>}</> },
+        {!goal.target && next.kind !== 'setTarget' && <p>{words.workItemsGoalNoDestination}</p>}</> },
   ];
   return <section data-goal-flow className="space-y-2">
     <p className="break-words text-sm" role="status">{next.state}</p>

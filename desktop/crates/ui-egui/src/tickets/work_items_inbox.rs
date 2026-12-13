@@ -1,5 +1,4 @@
-//! One window-owned projection. The two views get the same snapshot; neither wire
-//! handler is a caller of the native response contract.
+//! One window-owned projection and response contract shared by the native panels.
 
 use std::{collections::{BTreeMap, BTreeSet}, path::Path, sync::{atomic::{AtomicU64, Ordering}, mpsc}, time::{Duration, Instant}};
 
@@ -40,6 +39,10 @@ pub struct GoalProgress {
     pub current_ticket: Option<String>,
     pub editing_here: bool,
     pub legacy: bool,
+    pub read_only: bool,
+    /// Layout only, while a routine scan is running. Never an available result.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scan_layout: Option<ScanLayout>,
     pub requirements: Vec<RequirementProgress>,
     pub tasks: Vec<TaskProgress>,
     pub open_tickets: Vec<String>,
@@ -53,6 +56,13 @@ pub struct GoalProgress {
     pub outcome: Option<RecordedOutcome>,
     #[serde(skip)]
     incomplete: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanLayout {
+    outcome: Option<OutcomeKind>,
+    all_tasks_integrated: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -124,7 +134,7 @@ pub struct HumanRequest {
 #[serde(rename_all = "camelCase")]
 pub enum RequestKind { Confirm, Choose, SetTarget }
 
-/// Native only. There is no serde decoder or command registration for responses.
+/// Constructed by native panels after their own admission checks.
 pub struct HumanResponse {
     pub generation: u64,
     pub item: String,
@@ -257,6 +267,14 @@ pub(super) fn page(app: &mut SolveApp) -> InboxSnapshot {
     if state.reading.is_some() {
         snapshot.refreshing = true;
         snapshot.loaded = false;
+        for goal in &mut snapshot.goals {
+            if !goal.unknown {
+                goal.scan_layout = Some(ScanLayout {
+                    outcome: goal.outcome.as_ref().map(|outcome| outcome.kind),
+                    all_tasks_integrated: goal.tasks.iter().all(|task| task.integrated),
+                });
+            }
+        }
         suppress_success(&mut snapshot);
     }
     snapshot
@@ -297,6 +315,7 @@ fn read_failed(state: &mut State, limited: bool) {
     suppress_success(&mut state.snapshot);
     for goal in &mut state.snapshot.goals {
         goal.incomplete = true;
+        goal.read_only = true;
     }
     state.refs = None;
 }
@@ -343,7 +362,7 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
                             if !data.goals.iter().any(|goal| goal.goal == previous.goal)
                                 && data.refs.iter().any(|(name, _)| name == &WorkItems::task_ref_for(&previous.goal))
                             {
-                                data.goals.push(GoalProgress { incomplete: true, ..previous.clone() });
+                                data.goals.push(GoalProgress { incomplete: true, read_only: true, ..previous.clone() });
                                 data.requests.extend(state.snapshot.requests.iter().filter(|request| request.goal == previous.goal).cloned());
                             }
                         }
@@ -456,6 +475,7 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
         let first_request = requests.len();
         let goal_spec = found.bytes.as_deref().and_then(|bytes| kinds::goal(bytes).ok());
         let mut legacy = goal_spec.as_ref().is_some_and(|spec| spec.delivery_target.is_none());
+        let mut read_only = goal_spec.is_none();
         let target = goal_spec.as_ref().and_then(|spec| spec.delivery_target.as_deref())
             .and_then(|reference| targets.iter().find(|target| target.reference == reference)).cloned();
         let gate = if inventory_limited { None } else {
@@ -488,10 +508,12 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
                 Some((found, item, spec))
             });
             let evidence = gate.as_ref().and_then(|gate| gate.requirements.iter().find(|(id, _, _)| id == &link.id));
-            let embedded = if matches!(evidence, Some((_, gate::RequirementVerdict::MissingTaskBranch, _))) {
-                legacy = true;
+            // The format is a property of the definition and carried records, even
+            // if a gate read failed. An unreadable link cannot authorize panel writes.
+            let embedded = if definition.is_none() {
                 match git.blob(&found.tip, &Item::path(&link.id)) {
-                    Ok(Some(bytes)) => format::parse_item(&bytes).ok().zip(kinds::requirement(&bytes).ok()),
+                    Ok(Some(bytes)) => format::parse_item(&bytes).ok().zip(kinds::requirement(&bytes).ok())
+                        .filter(|(item, _)| item.id == link.id && item.kind == "requirement"),
                     Err(GitError::ReadLimited) => {
                         limited = true;
                         None
@@ -499,6 +521,8 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
                     _ => None,
                 }
             } else { None };
+            legacy |= embedded.is_some() && !items.contains_key(link.id.as_str());
+            read_only |= definition.is_none();
             let (mut verdict, mut waiver) = match evidence.map(|(_, verdict, _)| verdict) {
                 Some(gate::RequirementVerdict::Pass) => (Verdict::Pass, None),
                 Some(gate::RequirementVerdict::Miss) => (Verdict::Miss, None),
@@ -552,9 +576,11 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
             incomplete_waivers.contains(id) || items.get(id.as_str()).is_some_and(|task| task.item.is_none())
         });
         if goal_spec.is_some() && target.is_none() && !destinations_limited {
-            requests.push(request(item, found, item, RequestKind::SetTarget, Vec::new()));
+            let mut missing = request(item, found, item, RequestKind::SetTarget, Vec::new());
+            missing.answerable = !goal_incomplete && !targets.is_empty();
+            requests.push(missing);
         }
-        if legacy {
+        if legacy || read_only {
             requests.truncate(first_request);
         }
         let outcome = match recorded_outcome(git, &item.id, &found.tip, target.as_ref(), &targets, &history) {
@@ -591,7 +617,7 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
         incomplete |= goal_incomplete || unreadable_items;
         goals.push(GoalProgress {
             goal: item.id.clone(), seen: found.tip.clone(), title: item.title.clone(), description: item.description.clone(),
-            session, current_ticket, editing_here, legacy, requirements, tasks: task_rows,
+            session, current_ticket, editing_here, legacy, read_only, scan_layout: None, requirements, tasks: task_rows,
             open_tickets: gate.map_or(linked, |gate| gate.unintegrated_tickets),
             satisfied, assistant_closure_ready, unknown: goal_unknown, candidate_tree, reviewed_waivers,
             target, target_choices: targets.clone(), outcome: outcome.filter(|_| !goal_unknown),
@@ -678,7 +704,7 @@ pub fn apply_human(app: &mut SolveApp, response: HumanResponse) -> Result<(), Re
     if state.snapshot.generation != response.generation { return Err(ResponseError::Changed) }
     let goal = state.snapshot.goals.iter().find(|goal| goal.goal == response.goal).ok_or(ResponseError::Changed)?.clone();
     if !open && goal.incomplete { return Err(ResponseError::Unavailable) }
-    if !open && goal.legacy { return Err(ResponseError::Refused) }
+    if !open && (goal.legacy || goal.read_only) { return Err(ResponseError::Refused) }
     let request = state.snapshot.requests.iter().find(|request| {
         request.item == response.item && request.seen == response.seen && request.goal == response.goal
     }).cloned();
@@ -719,6 +745,25 @@ pub fn apply_human(app: &mut SolveApp, response: HumanResponse) -> Result<(), Re
     suppress_success(&mut state.snapshot);
     state.snapshot.last_response = None;
     Ok(())
+}
+
+/// Set a missing destination from the current Tickets page, using the exact inbox request.
+pub(super) fn set_missing_destination(app: &mut SolveApp, action: &serde_json::Value) -> Result<(), ResponseError> {
+    let generation = action["generation"].as_u64().ok_or(ResponseError::Changed)?;
+    let item = action["goal"].as_str().ok_or(ResponseError::Changed)?;
+    let seen = action["seen"].as_str().ok_or(ResponseError::Changed)?;
+    let name = action["name"].as_str().ok_or(ResponseError::Changed)?;
+    observe(app);
+    let snapshot = &app.tickets.work_items_inbox.snapshot;
+    if snapshot.generation != generation || !snapshot.requests.iter().any(|request| {
+        request.kind == RequestKind::SetTarget && request.goal == item && request.item == item && request.seen == seen
+    }) {
+        return Err(ResponseError::Changed);
+    }
+    apply_human(app, HumanResponse {
+        generation, item: item.into(), goal: item.into(), seen: seen.into(),
+        action: HumanAction::SetTarget { name: name.into() },
+    })
 }
 
 fn write(

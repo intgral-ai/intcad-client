@@ -18,9 +18,9 @@ function requestId() {
   return Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('');
 }
 
-export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, blocked, busy, nativeReply, nativeUncertain, setActive, focusDetail }: {
+export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, showEntry, blocked, busy, nativeReply, nativeUncertain, setActive, focusDetail }: {
   page: string; context: string; item: string; pin?: WorkItemDefinitionPin; words: Words;
-  signedIn: boolean; blocked: boolean; busy: boolean; nativeReply: TicketsState['workItemsGoal'];
+  signedIn: boolean; showEntry: boolean; blocked: boolean; busy: boolean; nativeReply: TicketsState['workItemsGoal'];
   nativeUncertain: TicketsState['workItemsGoalUncertain']; setActive: (active: boolean) => void; focusDetail: () => void;
 }) {
   const [sheet, setSheet] = useState<Sheet | null>(null);
@@ -62,7 +62,7 @@ export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, b
     if (shown) heading.current?.focus();
     else if (focusBack.current) {
       const trigger = focusBack.current === 'review' ? reviewButton.current : historyButton.current;
-      if (trigger && !trigger.disabled) trigger.focus();
+      if (trigger && trigger.getAttribute('aria-disabled') !== 'true') trigger.focus();
       else focusDetail();
       focusBack.current = null;
     }
@@ -104,11 +104,12 @@ export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, b
     setActive(false);
   };
 
+  if (!shown && !showEntry && !uncertain) return null;
   if (!shown) return <div className="space-y-2">
     <div className="flex flex-wrap gap-1">
-      {signedIn && <Button ref={reviewButton} size="sm" variant="ghost" disabled={!pin || blocked || busy || !!uncertain}
+      {signedIn && <Button ref={reviewButton} size="sm" variant="ghost" aria-disabled={!pin || blocked || busy || !!uncertain}
         onClick={() => start('review')}>{words.workItemsGoalReview}</Button>}
-      <Button ref={historyButton} size="sm" variant="ghost" disabled={!pin || blocked || busy}
+      <Button ref={historyButton} size="sm" variant="ghost" aria-disabled={!pin || blocked || busy}
         onClick={() => start('history')}>{words.workItemsGoalHistory}</Button>
     </div>
     {uncertain && <Uncertain value={uncertain} words={words} context={context} />}
@@ -153,7 +154,7 @@ export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, b
       </>}
     </div>
     <div className="flex flex-wrap gap-2">
-      {review && <Button size="sm" variant="primary" disabled={!mayConfirm} onClick={confirm}>{words.workItemsGoalConfirm}</Button>}
+      {review && <Button size="sm" variant="primary" aria-disabled={!mayConfirm} onClick={confirm}>{words.workItemsGoalConfirm}</Button>}
       <Button size="sm" variant="ghost" onClick={close}>{history ? words.workItemsGoalHistoryClose : words.workItemsGoalClose}</Button>
     </div>
   </section>;

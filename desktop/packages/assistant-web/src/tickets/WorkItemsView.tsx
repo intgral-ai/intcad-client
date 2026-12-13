@@ -188,7 +188,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   const flowGoal = inbox?.goals.find(goal => goal.goal === detailId);
   const flowRequest = inbox && flowGoal ? goalRequest(inbox, flowGoal) : undefined;
   const editingGoal = inbox?.goals.find(goal => goal.editingHere);
-  const goalReadOnly = flowGoal?.legacy || (!!inbox && detail?.definition?.kind === 'goal' && !flowGoal);
+  const goalReadOnly = flowGoal?.legacy || flowGoal?.readOnly || (!!inbox && detail?.definition?.kind === 'goal' && !flowGoal);
   const [activeGoal, setActiveGoal] = useState<{ page: string; item: string } | null>(null);
   const inGoal = activeGoal !== null && activeGoal.page === goalPage && (!detail || detail.id === activeGoal.item);
   // A Refresh may remove the selected goal or make it ambiguous. Keep the
@@ -423,22 +423,30 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   const hasRequirement = links.some(link => link.rel === 'requires');
   const Manual = inbox ? 'details' : 'div';
   const manualRows = inbox ? items.filter(row => row.kind !== 'goal' && !inbox.goals.some(goal => goal.goal === row.id)) : items;
-  const review = goalItem && goalPage && !goalReadOnly && <WorkItemsGoalView
-    key={`${goalPage}/${goalItem}`} page={goalPage} context={context} item={goalItem} pin={goalPin || undefined}
-    words={words} signedIn={canComment} busy={goalBusy}
-    blocked={owned || waiting || refreshing || reply?.status === 'uncertain' || comparisonPending || historyBusy || !!thirdBusy}
-    nativeReply={goalReply} nativeUncertain={goalUncertain} focusDetail={focusDetail} setActive={setGoalOpen} />;
+  const fetched = (row: { locations: { reference: string }[] }) => row.locations.length > 0
+    && row.locations.every(location => location.reference.startsWith('refs/remotes/'));
+  const otherGoals = inbox ? items.filter(row => row.kind === 'goal' && !inbox.goals.some(goal => goal.goal === row.id))
+    .map(row => ({ id: row.id, title: row.title, fetched: fetched(row) })) : [];
   const next = flowGoal && goalNextStep(flowGoal, flowRequest, words);
+  const review = goalItem && goalPage && <WorkItemsGoalView
+    key={`${goalPage}/${goalItem}`} page={goalPage} context={context} item={goalItem} pin={goalPin || undefined}
+    words={words} signedIn={canComment && !goalReadOnly} busy={goalBusy}
+    showEntry={!goalReadOnly && (!inbox || next?.kind === 'review')}
+    blocked={owned || waiting || refreshing || !!inbox?.refreshing || !!flowGoal?.unknown || reply?.status === 'uncertain' || comparisonPending || historyBusy || !!thirdBusy}
+    nativeReply={goalReply} nativeUncertain={goalUncertain} focusDetail={focusDetail} setActive={setGoalOpen} />;
   const goalAction = () => {
     if (!flowGoal || !next) return null;
     switch (next.kind) {
       case 'new': return canWrite && <Button size="sm" variant="primary" disabled={!view.createBase || owned}
         onClick={() => createGoal(flowGoal)}>{next.action}</Button>;
       case 'retry': return <Button size="sm" onClick={refresh}>{next.action}</Button>;
-      case 'result': return <Button size="sm" variant="ghost" onClick={() => setHistoryItem(flowGoal.goal)}>{next.action}</Button>;
+      case 'result': return <Button size="sm" variant="ghost" aria-disabled={next.verifying}
+        onClick={() => { if (!next.verifying) setHistoryItem(flowGoal.goal); }}>{next.action}</Button>;
       case 'confirm':
       case 'choose': return flowRequest && <Button size="sm" onClick={() => open(flowRequest.item)}>{next.action}</Button>;
-      case 'review': return review;
+      case 'setTarget': return canWrite && inbox && flowRequest && <MissingDestination
+        key={`${context}/${flowGoal.goal}`} goal={flowGoal} request={flowRequest} inbox={inbox} context={context}
+        blocked={owned || goalBlocks} words={words} />;
       default: return null;
     }
   };
@@ -610,7 +618,6 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
           </div>
         )}
         {reply?.status === 'uncertain' && <div className="space-y-1"><p className="text-xs">{words.workItemsCommentUncertain}</p><ErrorNotice error={reply.error} words={words} context={context} /></div>}
-        {!flowGoal && review}
         {Array.from(drafts).filter(([id, text]) => text.trim() && !byId.has(id)).map(([id, text]) => (
           <section className="mb-3 space-y-2 rounded-lg border border-border bg-card p-3" key={id} aria-label={words.workItemsOrphanDraft}>
             <h2 className="text-sm font-medium">{words.workItemsOrphanDraft}</h2>
@@ -621,7 +628,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
         ))}
         {!detail ? (
           <>
-          {inbox && <GoalHome inbox={inbox} words={words} canCreate={!!view.createBase && canWrite && !owned}
+          {inbox && <GoalHome inbox={inbox} otherGoals={otherGoals} words={words} canCreate={!!view.createBase && canWrite && !owned}
             canWrite={canWrite} open={open} openResult={openNoticeHistory} create={createGoal} retry={refresh} />}
           <Manual className="mt-3 space-y-2">
           {inbox && <summary className="cursor-pointer text-sm font-medium">{words.workItemsGoalManual}</summary>}
@@ -659,7 +666,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
           </>
         ) : (
           <article className="space-y-4" data-work-items-item-card>
-            {(!canWrite || !detail.editTarget || !detail.definition) &&
+            {(!canWrite || goalReadOnly || !detail.editTarget || !detail.definition) &&
               <Badge variant="neutral" emphasis="subtle" size="sm">{words.workItemsReadOnly}</Badge>}
             <h1 ref={heading} tabIndex={-1} className="break-words text-lg font-semibold focus-visible:outline-2 focus-visible:outline-border-focus">
               {detail.definition?.title ?? (byId.get(detail.id)?.divergent ? words.workItemsDivergent : words.workItemsRepair)}
@@ -670,10 +677,9 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
             {detail.definition?.description && <p className="whitespace-pre-wrap break-words text-sm">{detail.definition.description}</p>}
             {flowGoal && <WorkItemsGoalFlow goal={flowGoal} request={flowRequest} words={words} language={language}
               nextAction={goalAction()} />}
-            {goalReadOnly && !flowGoal && !detail.error && <p role="status">{words.workItemsGoalProblem}</p>}
+            {goalReadOnly && !flowGoal && !detail.error && <p role="status">{fetched(detail) ? words.workItemsGoalFetched : words.workItemsGoalProblem}</p>}
             {!goalReadOnly && <Manual className="space-y-3">
             {inbox && <summary className="cursor-pointer text-sm font-medium">{words.workItemsGoalManual}</summary>}
-            {flowGoal && next?.kind !== 'review' && review}
             <Button ref={historyButton} size="sm" variant="ghost" disabled={!!editor || historyBusy || commentBlocksDefinition}
               onClick={() => setHistoryItem(detail.id)}>{words.workItemsHistoryOpen}</Button>
             {canWrite && !editor && detail.editTarget && detail.definition && (
@@ -865,8 +871,42 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
             </form>}
           </article>
         )}
+        {review}
         </>}
       </div>
     </div>
   );
+}
+
+function MissingDestination({ goal, request, inbox, context, blocked, words }: {
+  goal: WorkItemsGoalProgress; request: WorkItemsInbox['requests'][number]; inbox: WorkItemsInbox;
+  context: string; blocked: boolean; words: TicketsState['strings'];
+}) {
+  const [name, setName] = useState('');
+  const [sending, setSending] = useState(false);
+  const [refused, setRefused] = useState(false);
+  const choices = goal.targetChoices ?? [];
+  const unavailable = blocked || sending || !inbox.loaded || request.answerable === false;
+  const generation = inbox.generation;
+  const seen = request.seen;
+  return <form className="space-y-2 pt-2" onSubmit={event => {
+    event.preventDefault();
+    if (unavailable || generation == null || !seen || !choices.some(choice => choice.name === name)) return;
+    setSending(true);
+    setRefused(false);
+    ask({ type: 'ticket_work_items_set_destination', context, generation, goal: goal.goal, seen, name }, ok => {
+      setSending(false);
+      setRefused(!ok);
+    });
+  }}>
+    <label className="block text-sm" htmlFor="work-item-missing-destination">{words.workItemsGoalChooseDestination}</label>
+    <select id="work-item-missing-destination" value={name} disabled={unavailable} onChange={event => setName(event.target.value)}
+      className="w-full rounded border border-border bg-background px-2 py-1 text-sm">
+      <option value="">—</option>
+      {choices.map(choice => <option key={choice.name} value={choice.name}>{choice.name}</option>)}
+    </select>
+    <Button type="submit" size="sm" disabled={unavailable || !name}>{words.workItemsGoalChooseDestination}</Button>
+    {(refused || (inbox.lastResponse?.item === goal.goal && inbox.lastResponse.error)) &&
+      <p role="alert" className="text-sm">{words.workItemsGoalDestinationUnverified}</p>}
+  </form>;
 }

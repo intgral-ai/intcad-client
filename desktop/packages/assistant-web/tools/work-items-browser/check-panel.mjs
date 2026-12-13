@@ -46,7 +46,8 @@ await fixture(async function goalHomeAndFlow(page, push, language) {
   const finishedTitle = card(done).getByRole('button', { name: done.title });
   await finishedTitle.focus();
   const scan = { ...inbox, loaded: false, refreshing: true, goals: goals.map(goal => ({
-    ...goal, outcome: null, unknown: true, keepInCompleted: goal === done,
+    ...goal, outcome: null, unknown: true,
+    scanLayout: { outcome: goal.outcome?.kind, allTasksIntegrated: goal.tasks.every(task => task.integrated) },
   })) };
   await push({ workItems, workItemsInbox: scan });
   assert.ok(await finishedTitle.isVisible(), 'goalHomeAndFlow: routine scans keep Completed open');
@@ -81,7 +82,7 @@ await fixture(async function goalHomeAndFlow(page, push, language) {
   const closeReview = page.getByRole('button', { name: zh ? '关闭目标检查' : 'Close goal review', exact: true });
   await closeReview.focus();
   await push({ workItems: reviewView, workItemsGoalPage: 'review-page',
-    workItemsInbox: { ...reviewInbox, loaded: false, refreshing: true, goals: [{ ...reviewGoal, outcome: null, unknown: true }] } });
+    workItemsInbox: { ...reviewInbox, loaded: false, refreshing: true, goals: [{ ...reviewGoal, outcome: null, unknown: true, scanLayout: { outcome: 'closed', allTasksIntegrated: false } }] } });
   assert.equal(await closeReview.count(), 1, 'goalHomeAndFlow: routine scans never remount an open review');
   assert.equal(await closeReview.evaluate(button => button === document.activeElement), true);
   await closeReview.click();

@@ -3233,6 +3233,7 @@ fn page_message_access(kind: &str) -> Option<PageMessageAccess> {
         | "ticket_comment" | "ticket_comment_attach"
         // These forms can write after confirmation; opening them is a write action.
         | "ticket_work_items_setup" | "ticket_work_items_identity" | "ticket_work_items_create_project"
+        | "ticket_work_items_set_destination"
         | "ticket_work_items_create" | "ticket_work_items_edit" | "ticket_work_items_comment"
         | "ticket_work_items_requirement_add" | "ticket_work_items_compare" | "ticket_work_items_compare_prepare"
         | "ticket_work_items_compare_publish" | "ticket_work_items_delivery_open" | "ticket_work_items_delivery_confirm"
@@ -3363,6 +3364,19 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
         return result;
     }
     observe_work_items(app);
+    if kind == "ticket_work_items_set_destination" {
+        let result = if action["context"].as_str() == Some(app.tickets.work_items.context().as_str())
+            && work_items_record::verify_shown_checkout(app)
+        {
+            work_items_inbox::set_missing_destination(app, &action)
+                .map_err(|error| crate::i18n::tr_reading(error.message_key()).to_string())
+        } else {
+            Err(STALE_PAGE.into())
+        };
+        answer(app, (n, ask, result.is_ok()));
+        ctx.request_repaint();
+        return result;
+    }
     if kind == "ticket_work_items_return_to_main" {
         // Read navigation may be refused by a live writer. Do not invalidate its review
         // before the same checks used by ordinary window opens have run.
@@ -4347,6 +4361,10 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsGoalDelivered", "ui.work_items_goal_delivered"),
         ("workItemsGoalUndone", "ui.work_items_goal_undone"),
         ("workItemsGoalProblem", "ui.work_items_goal_problem"),
+        ("workItemsGoalFetched", "ui.work_items_goal_fetched"),
+        ("workItemsGoalDestinationMissing", "ui.work_items_goal_destination_missing"),
+        ("workItemsGoalChooseDestination", "ui.work_items_goal_choose_destination"),
+        ("workItemsGoalDestinationUnverified", "ui.work_items_goal_destination_unverified"),
         ("workItemsGoalReviewReady", "ui.work_items_goal_review_ready"),
         ("workItemsGoalReadyToClose", "ui.work_items_goal_ready_to_close"),
         ("workItemsGoalRequirementsStep", "ui.work_items_goal_requirements_step"),
