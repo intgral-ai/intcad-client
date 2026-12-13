@@ -20,8 +20,8 @@ const GIT_FOR_WINDOWS_URL: &str = "https://gitforwindows.org/";
 
 // Only these store errors prove the version check failed before any write was attempted.
 fn git_version_block(error: &StoreError) -> bool {
-    matches!(error, StoreError::GitMissing(_) | StoreError::GitTooOld { .. }
-        | StoreError::Git(GitError::VersionUnknown(_)))
+    matches!(error, StoreError::GitMissing(_)
+        | StoreError::Git(GitError::TooOld { .. } | GitError::VersionUnknown(_)))
 }
 
 /// How far a confirmation attempt got before it failed.
@@ -175,7 +175,7 @@ impl Baseline {
         self.plan = None;
         self.needs_identity = false;
         self.git_too_old = match error {
-            StoreError::GitTooOld { found, .. } => Some(*found),
+            StoreError::Git(GitError::TooOld { found, .. }) => Some(*found),
             _ => None,
         };
         self.preview_details_open = false;
@@ -514,14 +514,10 @@ fn dialog_step(baseline: &Baseline, windows: bool) -> DialogStep {
         let (summary, next) = if unresolved {
             (
                 localize("ui.work_items_baseline_git_write_unverified", &[("cause", &cause)]),
-                localize("ui.work_items_baseline_git_install_reopen_setup", &[("install", install)]),
+                localize("ui.work_items_baseline_git_install_reopen_outcome", &[("install", install)]),
             )
         } else {
-            let summary = if baseline.git_missing {
-                cause
-            } else {
-                localize("ui.work_items_baseline_git_write_refused", &[("cause", &cause)])
-            };
+            let summary = localize("ui.work_items_baseline_git_write_refused", &[("cause", &cause)]);
             (summary, install.to_owned())
         };
         let floor = |version: Version| {
