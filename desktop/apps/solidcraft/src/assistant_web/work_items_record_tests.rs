@@ -1137,6 +1137,7 @@ fn record_quit_drains_the_save_and_its_record_on_the_exit_path() {
 
 #[test]
 fn record_quit_keeps_the_save_queued_behind_a_running_record() {
+    use super::AssistantWeb;
     const EXIT_CHILD: &str = "INTCAD_TEST_QUEUED_SAVE_EXIT_CHILD";
     if std::env::var_os(EXIT_CHILD).is_none() {
         // The real exit path shuts down process-wide services. Exercise it in this test alone.
