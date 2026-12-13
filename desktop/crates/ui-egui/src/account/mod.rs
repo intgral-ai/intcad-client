@@ -461,6 +461,8 @@ pub struct State {
     guide: Option<DeleteAccountGuide>,
     /// Explicit actions awaiting [`State::process_actions`] outside a frame.
     pending: Vec<Action>,
+    /// A polled end-of-session event awaiting the window's lifecycle drain.
+    lifecycle: Option<LifecycleEvent>,
     notice: Option<Refusal>,
     /// Sampled before the cached view is adopted on each logic tick, so a bounded startup check
     /// that finishes with the new view still requests one more wake.
@@ -549,6 +551,7 @@ impl State {
             view,
             guide: Some(guide),
             pending: Vec::new(),
+            lifecycle: None,
             notice: None,
             startup_waiting,
             signed_in_event: false,
@@ -573,6 +576,7 @@ impl State {
         self.guide = Some(port.delete_account_guide());
         self.port = Some(port);
         self.pending.clear();
+        self.lifecycle = None;
         self.notice = None;
         self.signed_in_event = false;
         self.confirmation = Confirmation::None;
@@ -592,6 +596,18 @@ impl State {
     /// The cached snapshot the render path reads; it never calls the port.
     pub fn view(&self) -> &AccountView {
         &self.view
+    }
+
+    /// The cached label cannot authorize a record write while the old identity is being retired.
+    pub(crate) fn record_writer_revoked(&self) -> bool {
+        self.lifecycle.is_some()
+            || self.view.sign_out_pending
+            || self.view.sign_out_recovery
+            || self.view.sign_out_error.is_some()
+            || self.view.switch_account_pending
+            || self.view.sign_in_state.pending()
+            || self.view.sign_in_state.recovering()
+            || self.pending.iter().any(|action| matches!(action, Action::SignOut | Action::SwitchAccount | Action::SwitchAccountWithBrowser { .. }))
     }
 
     pub fn notice(&self) -> Option<&Refusal> {
@@ -709,6 +725,9 @@ impl State {
         if let Some(view) = port.finish_actions() {
             adopt_view(&mut self.view, &mut self.signed_in_event, &mut self.confirmation, view);
         }
+        if self.lifecycle.is_none() {
+            self.lifecycle = port.take_lifecycle_event();
+        }
         self.startup_waiting = port.startup_waiting();
     }
 
@@ -754,7 +773,7 @@ impl State {
     /// delete still closes authority. Re-reading the port's view here keeps the panel truthful
     /// even when the action itself surfaced a storage refusal.
     pub fn take_lifecycle_event(&mut self) -> Option<LifecycleEvent> {
-        let event = self.port.as_mut()?.take_lifecycle_event()?;
+        let event = self.lifecycle.take().or_else(|| self.port.as_mut()?.take_lifecycle_event())?;
         self.confirmation = Confirmation::None;
         if let Some(port) = self.port.as_ref() {
             self.view = port.view();
