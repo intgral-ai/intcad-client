@@ -165,6 +165,24 @@ fn visible_words_do_not_name_git_internals() {
 }
 
 #[test]
+fn missing_git_on_a_store_read_offers_restart_and_no_retry() {
+    let error = StoreError::GitMissing("could not run `git`: installer-path".to_owned());
+    for notice in [PageError::of_store_read(&error), PageError::of_store(&error)] {
+        assert_eq!(notice.situation(), Situation::GitMissing);
+        assert_eq!(notice.action(), Action::None);
+        assert_eq!(notice.localized(false), (
+            "Git is not installed.".into(),
+            "Install a current version of Git, then restart IntCAD.".into(),
+        ));
+        assert_eq!(notice.localized(true), (
+            "未安装 Git。".into(),
+            "请安装最新版 Git，然后重启 IntCAD。".into(),
+        ));
+        assert!(notice.details().contains("installer-path"));
+    }
+}
+
+#[test]
 fn a_record_status_offers_retry_only_for_a_retryable_save() {
     let retry = PageError::of_record_status(Situation::NotRecorded, true, false, "the record failed");
     assert_eq!(retry.action(), Action::Retry);
