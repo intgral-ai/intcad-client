@@ -30,13 +30,20 @@ function authorLine(template: string, author: string) {
 
 /**
  * A setup failure that may have written. Setup has no saved-change journal, so Recover is a
- * route the host refuses; the setup check is the existing read of what the attempt left.
+ * route the host refuses; signed in, the failure's read is the setup check. That check follows
+ * the adjacent setup button's hold (another write, or read-only) and stays out of the way when
+ * that button is already on screen, so one setup action is offered, never two.
  */
-function SetupFailure({ error, words, context }: { error: WorkItemsError; words: TicketsState['strings']; context?: string }) {
+function SetupFailure({ error, words, context, disabled, covered }: {
+  error: WorkItemsError; words: TicketsState['strings']; context?: string; disabled: boolean; covered: boolean;
+}) {
   const canWrite = useContext(WorkItemsCanWrite);
-  const retry = { label: words.workItemsSetupAction, run: () => ask({ type: 'ticket_work_items_setup' }) };
-  return <ErrorNotice error={canWrite && error.action === 'recover' ? { ...error, action: 'retry_read', next: '' } : error}
-    words={words} context={context} retry={canWrite ? retry : undefined} />;
+  const setupCheck = canWrite && !covered;
+  const shown = canWrite && error.action === 'recover'
+    ? { ...error, action: setupCheck ? 'retry_read' as const : 'none' as const, next: '' }
+    : error;
+  return <ErrorNotice error={shown} words={words} context={context}
+    retry={setupCheck ? { label: words.workItemsSetupAction, run: () => ask({ type: 'ticket_work_items_setup' }), disabled } : undefined} />;
 }
 
 /** The Work Items surface with no project, or with nothing readable as Work Items. */
@@ -51,7 +58,8 @@ export function WorkItemsUnavailable({ state }: { state: TicketsState }) {
       <ReadOnlyNotice state={state} />
       {state.workItemsSetupError && (
         <div className="shrink-0 border-b border-border bg-card px-3 py-2 text-destructive-foreground">
-          <SetupFailure error={state.workItemsSetupError} words={words} context={state.workItemsContext ?? undefined} />
+          <SetupFailure error={state.workItemsSetupError} words={words} context={state.workItemsContext ?? undefined}
+            disabled={!!(state.workItemsOwned || state.ticketPanelReadOnly)} covered={!!state.workItemsSetup} />
         </div>
       )}
       {state.workItemsNotice && <div className="shrink-0 px-4 pt-3">
@@ -196,6 +204,8 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   const [submitted, setSubmitted] = useState<{ id: string; request: string; text: string } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [editor, setEditor] = useState<DefinitionEditor | null>(null);
+  // A create/edit whose receipt has not settled: the page must not discard its draft and request.
+  const [definitionUncertain, setDefinitionUncertain] = useState(false);
   const [recorded, setRecorded] = useState<Extract<WorkItemDefinitionReceipt, { status: 'recorded' }> | null>(null);
   const newDefinition = useRef<HTMLElement>(null);
   const editDefinition = useRef<HTMLElement>(null);
@@ -205,6 +215,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   const closeDefinition = useCallback((receipt?: Extract<WorkItemDefinitionReceipt, { status: 'recorded' }>) => {
     returnFromDefinition.current = receipt ? 'recorded' : editor?.operation ?? null;
     setRecorded(receipt ?? null);
+    setDefinitionUncertain(false);
     setEditor(null);
   }, [editor]);
   const reply = submitted?.request === view.comment?.request ? view.comment : null;
@@ -220,6 +231,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
     // Settle that matching request now, without changing any comment draft.
     if (reply) setSubmitted(null);
     setRecorded(null);
+    setDefinitionUncertain(false);
     setEditor(next);
   };
   const tip = detail?.definition && detail.locations.find(location => location.reference === `refs/heads/task/${detail.id}`)?.tip;
@@ -390,11 +402,12 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   return (
     <div className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background text-foreground">
       <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-3">
-        {detail || editor ? (
+        {(detail && !editor) || (editor && !definitionUncertain) ? (
           <Button size="sm" variant="ghost" icon={<ChevronLeft />}
             disabled={waiting || (!editor && (reply?.status === 'uncertain' || comparisonPending || inGoal))}
             onClick={() => {
-              // The form replaces the item page; its header is always the way out of it.
+              // The form replaces the item page; its header leaves it, except while the form
+              // holds an unknown definition write and the page must keep that draft and request.
               if (editor) { closeDefinition(); return; }
               setSubmitted(null);
               post({ type: 'ticket_work_items_close', context });
@@ -413,7 +426,9 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
           onViewHistory={!editor && !waiting && !refreshing && !inGoal && !comparisonPending && reply?.status !== 'uncertain'
             ? openNoticeHistory : undefined} />
         <CheckoutNote checkout={view.checkout} words={words} className="mb-3" pending={view.checkoutPending} error={view.checkoutError} context={context} />
-        {setupError && <div className="mb-3 text-destructive-foreground"><SetupFailure error={setupError} words={words} context={context} /></div>}
+        {setupError && <div className="mb-3 text-destructive-foreground">
+          <SetupFailure error={setupError} words={words} context={context} disabled={owned || readOnly} covered={view.baselineMissing === true} />
+        </div>}
         {view.baselineMissing && (
           <div role="status" className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-border p-2">
             <p className="min-w-0 flex-1 text-sm">{words.workItemsSetupHint}</p>
@@ -523,7 +538,8 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
           </section>
         )}
         {view.definitionAdmissionError && <DefinitionNotice words={words} context={view.context} summary="workItemsDefAdmission" detail={view.definitionAdmissionError} />}
-        {editor ? <WorkItemDefinitionForm editor={editor} view={view} words={words} canWrite={canWrite && !owned} writeRefusals={writeRefusals} onClose={closeDefinition} /> : <>
+        {editor ? <WorkItemDefinitionForm editor={editor} view={view} words={words} canWrite={canWrite && !owned} writeRefusals={writeRefusals}
+          onUncertain={setDefinitionUncertain} onClose={closeDefinition} /> : <>
         {recorded && <div role="status" className="mb-3 space-y-1 text-sm">
           <p>{words.workItemsDefRecorded}</p>
           <p className="break-all font-mono text-xs">{recorded.item}</p>

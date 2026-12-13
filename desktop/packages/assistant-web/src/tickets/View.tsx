@@ -3,7 +3,7 @@
 // (`selected`, `goal`) and whether it is large (`expanded`), and checks every step against the
 // ticket's state and the revision the person saw.
 import { FileText, Paperclip, Plus } from 'lucide-react';
-import { useLayoutEffect, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import type { TicketsState } from '../host';
 import { ask, hear, pictureUrl } from '../host';
 import { Board } from './Board';
@@ -12,6 +12,7 @@ import { StateMark } from './icons';
 import { full, lines, MAX_TEXT, MAX_TITLE, refusalText } from './shared';
 import type { Full } from './shared';
 import { TicketView } from './TicketView';
+import { retireSessionToasts } from './steps';
 import { AccountEntry, LegacyErrorNotice, WorkItemsOwned, WorkItemsCanWrite } from './ErrorNotice';
 import { WorkItemsUnavailable, WorkItemsView } from './WorkItemsView';
 import { WorkItemsNotices } from './WorkItemsNotice';
@@ -113,6 +114,14 @@ function NewTicket({ state, parent, tickets, onClose }: { state: TicketsState; p
 export function Tickets({ state }: { state: TicketsState }) {
   // Record the host's answer sequence before child effects can send requests.
   useLayoutEffect(() => hear(state), [state]);
+  // An offer made in a previous session must not survive into the next one: its action is bound
+  // to the session that made it. Plain notifications (a dropped edit) carry no action and stay.
+  const activation = useRef(state.ticketActivation);
+  useLayoutEffect(() => {
+    if (activation.current === state.ticketActivation) return;
+    activation.current = state.ticketActivation;
+    retireSessionToasts();
+  }, [state.ticketActivation]);
   return <div className="flex h-dvh flex-col">
     {state.workItemsOwnerReason && <p role="status" className="shrink-0 border-b border-border bg-card px-4 py-2 text-sm">
       {state.workItemsOwnerReason}

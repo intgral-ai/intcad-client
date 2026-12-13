@@ -12,8 +12,9 @@ export const WorkItemsCanWrite = createContext(true);
 /** Whether the native Work Items owner slot blocks new page writes. */
 export const WorkItemsOwned = createContext(false);
 
-/** A view's own read retry, for a notice whose read can be repeated exactly. */
-export type ErrorRetry = { label?: string; run: () => void };
+/** A view's own read retry, for a notice whose read can be repeated exactly. `disabled` keeps the
+ * control visible while the host would refuse it (the same rule as the view's own action). */
+export type ErrorRetry = { label?: string; run: () => void; disabled?: boolean };
 
 /** `retry`: customize a read retry, or `null` to offer no button when the view cannot repeat
  * its read. The record Retry route is never reachable from a read-only notice. */
@@ -25,7 +26,7 @@ const actionButton = (action: WorkItemsError['action'], words: TicketsState['str
     case 'retry': return { label: words.workItemsRecordRetry, disabled: owned,
       run: () => post({ type: 'ticket_work_items_record_retry', context }) };
     case 'retry_read': return retry === null ? null
-      : retry ? { label: retry.label ?? words.workItemsRetryRead, disabled: false, run: retry.run }
+      : retry ? { label: retry.label ?? words.workItemsRetryRead, disabled: retry.disabled === true, run: retry.run }
       : { label: words.workItemsRetryRead, disabled: false, run: () => post({ type: 'ticket_work_items_refresh', context }) };
     case 'refresh': return { label: words.workItemsRefresh, disabled: false, run: () => post({ type: 'ticket_work_items_refresh', context }) };
     case 'record_now': return { label: words.workItemsRecordNow, disabled: owned, run: () => post({ type: 'ticket_work_items_record_now', context }) };

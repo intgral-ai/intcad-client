@@ -45,10 +45,12 @@ function Pin({ pin, label }: { pin: WorkItemDefinitionPin; label: string }) {
   </dl>;
 }
 
-export function WorkItemDefinitionForm({ editor, view, words, canWrite, onClose, writeRefusals }: {
+export function WorkItemDefinitionForm({ editor, view, words, canWrite, onClose, writeRefusals, onUncertain }: {
   editor: DefinitionEditor; view: WorkItemsSnapshot; words: TicketsState['strings']; canWrite: boolean;
   onClose: (receipt?: Recorded) => void;
   writeRefusals?: TicketsState['ticketWriteRefusals'];
+  /** Whether the form holds a write whose outcome is unknown; the page keeps its draft then. */
+  onUncertain?: (uncertain: boolean) => void;
 }) {
   const { context } = view;
   const { operation } = editor;
@@ -83,6 +85,9 @@ export function WorkItemDefinitionForm({ editor, view, words, canWrite, onClose,
   const candidate = stale && !reviewOutdated ? reviewed : null;
 
   useEffect(() => { titleInput.current?.focus(); }, []);
+  useEffect(() => {
+    onUncertain?.(uncertain);
+  }, [onUncertain, uncertain]);
   useEffect(() => {
     if (matched) setLastReply(matched);
   }, [matched]);
