@@ -366,6 +366,19 @@ impl Backend for ChatBackend {
     }
 }
 
+#[cfg(feature = "test-support")]
+pub(super) fn test_in_app_server(
+    tools: Sender<ControlRequest>, active: Arc<AtomicBool>, scope: AuthenticatedHostScope,
+    _work_ready: bool,
+) -> Server {
+    let state = Arc::new(BridgeState { turn: Mutex::new(None), generation: AtomicU64::new(0) });
+    state.begin(active);
+    Server::with_forwarded_authority(Box::new(ChatBackend {
+        tools, state, events: Arc::default(), next_call: Arc::default(),
+        provenance: Some(HostProvenance::new(scope)), forwarded: None, helper: None, acp_document: None,
+    }))
+}
+
 /// Serve one ACP reverse request on a worker. The child supplies only the
 /// tool and arguments; transport, account scope, document, and cancellation
 /// are supplied by the desktop. This uses the same server as the inherited lane.

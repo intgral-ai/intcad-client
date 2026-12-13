@@ -4499,6 +4499,7 @@ mod save_bridge_fixture {
         scope: AuthenticatedHostScope,
         pub(super) live: Arc<AtomicBool>,
         pub(super) finalized: Arc<Mutex<Vec<BillingResult>>>,
+        pub(super) begun: Arc<Mutex<Vec<OperationId>>>,
     }
 
     impl SaveBridgeAccount {
@@ -4509,7 +4510,7 @@ mod save_bridge_fixture {
         pub(super) fn install_for(host: &mut Host, name: &str) -> (Self, AuthenticatedHostScope) {
             let scope = AuthenticatedHostScope::new(AccountId::new(name), InstallationId::new("fixture"), HostSessionBinding::new("save-session"));
             let authority = Self { root: host.root.join(".git").join(format!("test-billing-{name}")), scope: scope.clone(),
-                live: Arc::new(AtomicBool::new(true)), finalized: Arc::default() };
+                live: Arc::new(AtomicBool::new(true)), finalized: Arc::default(), begun: Arc::default() };
             let mut budget = BudgetTable::unverified_default();
             budget.set_verified(Capability::Mcp, EntryCategory::GuiBridgeMcp, Duration::from_secs(30));
             host.app.install_budget(budget);
@@ -4535,6 +4536,7 @@ mod save_bridge_fixture {
         fn begin_covered_bridge(&mut self, scope: &AuthenticatedHostScope, operation: &OperationId, _: Duration,
             _: Option<&ConservativeDeadline>) -> Result<Admission, Refusal> {
             assert_eq!(scope, &self.scope);
+            self.begun.lock().unwrap().push(operation.clone());
             Ok(Admission::NewlyAdmitted { operation: operation.clone(),
                 grant: Grant::from_server(GrantId::new("bridge-save"), Capability::Mcp, MonotonicInstant::from_millis(60_000)) })
         }
@@ -4564,6 +4566,132 @@ mod save_bridge_fixture {
 }
 
 use save_bridge_fixture::SaveBridgeAccount;
+
+#[test]
+fn window_work_tool_matrix() {
+    use intcad_entitlement::{BillingResult, OperationStore, SettlementIntent};
+    use solidcraft_mcp::{Backend, Headless, Remote, Server};
+
+    let mut host = Host::new("window-work-tool-matrix");
+    let goal = inbox_goal(&host, "Tool matrix");
+    ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
+    ui::work_items_session::bind(&mut host.app, &goal).unwrap();
+    let (billing, scope) = SaveBridgeAccount::install(&mut host);
+    let rows = [
+        ("list", true), ("inspect", true), ("history", true), ("gate", true), ("open_decisions", true),
+        ("create", false), ("comment", false), ("edit", false), ("link_requirement", false),
+        ("open_decision", false), ("check", false), ("integrate", false), ("integrate_publish", false),
+        ("integrate_cancel", false), ("close_goal", false), ("deliver_goal", false), ("save", false),
+        ("start_contribution", false),
+    ];
+    let offered: std::collections::BTreeMap<_, _> = rows.iter()
+        .map(|(suffix, read)| (format!("work_item.{suffix}"), *read)).collect();
+    let refs = host.git_text(&["show-ref"]);
+    let mut generic_write_count = 0;
+    // The generic desktop and MCP doors stay held even for names dedicated to the Assistant.
+    for id in offered.keys().filter(|id| !offered[*id]).map(String::as_str)
+        .chain(intcad_project::command::RECORD_COMMANDS.iter().filter_map(|(id, access)|
+            (*access == intcad_project::command::RecordAccess::Write && !offered.contains_key(*id)).then_some(*id)))
+        .chain(["work_item.unknown"])
+    {
+        for (method, params) in [
+            ("engine.execute", json!({"command":id,"params":{}})),
+            ("engine.batch", json!({"commands":[{"id":id,"params":{}}]})),
+        ] {
+            let (reply, _turn) = ui::control::test_hold_chat_request(&mut host.app, method, params.clone(), false);
+            host.app.logic(&host.ctx);
+            assert_eq!(reply.try_recv().unwrap()["errorDetails"]["code"], "UNSUPPORTED_CAPABILITY", "{method}: {id}");
+            let mut headless = Headless::default();
+            let mut remote = Remote::new("127.0.0.1:0", None);
+            for backend in [&mut headless as &mut dyn Backend, &mut remote] {
+                assert!(backend.call(method, params.clone()).unwrap_err().contains("ticket writes are not available"), "{method}: {id}");
+            }
+            generic_write_count += usize::from(host.git_text(&["show-ref"]) != refs);
+        }
+    }
+    assert_eq!(generic_write_count, 0);
+
+    let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+    let work_tools = |reply: Value| -> std::collections::BTreeMap<String, bool> {
+        reply["result"]["tools"].as_array().unwrap().iter().filter_map(|tool| {
+            let name = tool["name"].as_str()?;
+            name.starts_with("work_item.").then(|| (name.into(), tool["annotations"]["readOnlyHint"].as_bool().unwrap()))
+        }).collect()
+    };
+    assert!(work_tools(Server::new(Box::new(Headless::default())).handle(list.clone()).unwrap()).is_empty());
+    let disabled = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope.clone(), false, list.clone());
+    assert!(work_tools(disabled.recv_timeout(Duration::from_secs(5)).unwrap()).is_empty());
+    let ready = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope.clone(), true, list);
+    assert_eq!(work_tools(ready.recv_timeout(Duration::from_secs(5)).unwrap()), offered);
+
+    // Every named tool reaches the dedicated decoder. Authority fields are never accepted.
+    for (suffix, read) in rows {
+        let id = format!("work_item.{suffix}");
+        let params = if read {
+            match suffix {
+                "inspect" => json!({"id":goal}),
+                "history" => json!({"item":goal}),
+                _ => json!({}),
+            }
+        } else {
+            json!({"project":host.root, "account":"bob", "copy":"elsewhere", "source":"another", "destination":"another"})
+        };
+        let result = ui::agent_chat::test_run_work_command(&mut host.app, &host.ctx, &id, params);
+        if read {
+            assert_eq!(result["ok"], true, "{id}: {result}");
+        } else {
+            assert_eq!(result["errorDetails"]["code"], "INVALID_REQUEST", "{id}: {result}");
+        }
+    }
+    for id in ["work_item.commit", "work_item.confirm_requirement", "work_item.choose_decision",
+        "work_item.set_delivery_target", "work_item.fetch", "work_item.migrate", "work_item.recover",
+        "work_item.revert", "work_item.deliver", "work_item.init_preview", "work_item.unknown"]
+    {
+        let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":id,"arguments":{}}});
+        let reply = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope.clone(), true, call);
+        assert_eq!(reply.recv_timeout(Duration::from_secs(5)).unwrap()["error"]["code"], -32602, "{id}");
+    }
+
+    let call = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+        "name":"work_item.comment","arguments":{"id":goal,"text":"Paid and approved once"},
+    }});
+    let mut signed_out = Host::signed_out("tool-matrix-signed-out");
+    let refused = ui::agent_chat::test_in_app_tool_request(&mut signed_out.app, scope.clone(), true, call.clone());
+    let refusal = settle_matrix_tool(&mut signed_out, refused, false);
+    assert_eq!(refusal["result"]["structuredContent"]["errorDetails"]["code"], "AUTH_REQUIRED", "{refusal}");
+    assert_eq!(host.git_text(&["show-ref"]), refs);
+
+    host.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
+    let paid = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope, true, call);
+    let result = settle_matrix_tool(&mut host, paid, true);
+    assert_eq!(result["result"]["structuredContent"]["ok"], true, "{result}");
+    let operations = billing.begun.lock().unwrap();
+    assert_eq!(operations.len(), 1);
+    assert_eq!(*billing.finalized.lock().unwrap(), [BillingResult::Succeeded]);
+    assert_eq!(billing.store().settlement_intent(&operations[0]).unwrap(), Some(SettlementIntent::Commit(BillingResult::Succeeded)));
+    let events = WorkItems::open(&host.root).unwrap().events(&goal).unwrap();
+    assert_eq!(events.iter().filter(|event| serde_json::to_string(event).unwrap().contains("Paid and approved once")).count(), 1);
+}
+
+fn settle_matrix_tool(host: &mut Host, reply: std::sync::mpsc::Receiver<Value>, needs_approval: bool) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut approved = false;
+    loop {
+        if let Some(id) = ui::agent_chat::test_pump_in_app_tools(&mut host.app) {
+            assert!(needs_approval && !approved, "unexpected or repeated approval");
+            assert!(matches!(reply.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+            ui::agent_chat::approve(&mut host.app, id, true);
+            approved = true;
+        }
+        host.app.logic(&host.ctx);
+        if let Ok(result) = reply.try_recv() {
+            assert_eq!(approved, needs_approval, "{result}");
+            return result;
+        }
+        assert!(Instant::now() < deadline, "the Assistant tool did not answer");
+        std::thread::yield_now();
+    }
+}
 
 #[test]
 fn window_work_inbox_shared_revision() {

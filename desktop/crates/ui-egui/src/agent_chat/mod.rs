@@ -3064,20 +3064,7 @@ pub fn test_pump_work_command(
     command: &str,
     params: Value,
 ) -> std::sync::mpsc::Receiver<crate::control::ControlResponse> {
-    app.agent_chat.turn = Some(Turn {
-        id: 1,
-        active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
-        start_doc: app.session.doc.clone(),
-        start_undo: app.session.undo.len(),
-        changes: 0,
-        requests: 0,
-        limit_told: false,
-        tools_available: true,
-        tool_called: false,
-        replied: false,
-        edit_requested: true,
-        label: "Work Items test".into(),
-    });
+    test_work_turn(app);
     crate::work_items_session::dispatch::test_ready(app);
     // The fixture models a ready local window; the pump still attaches its actual chat turn.
     let (mut req, reply) = ControlRequest::trusted_gui(
@@ -3089,6 +3076,52 @@ pub fn test_pump_work_command(
     app.agent_chat.tools_rx = Some(recv);
     pump_tools(app);
     reply
+}
+
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+fn test_work_turn(app: &mut SolveApp) -> Arc<std::sync::atomic::AtomicBool> {
+    let active = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    app.agent_chat.turn = Some(Turn {
+        id: 1,
+        active: Arc::clone(&active),
+        start_doc: app.session.doc.clone(),
+        start_undo: app.session.undo.len(),
+        changes: 0,
+        requests: 0,
+        limit_told: false,
+        tools_available: true,
+        tool_called: false,
+        replied: false,
+        edit_requested: true,
+        label: "Work Items test".into(),
+    });
+    active
+}
+
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_in_app_tool_request(
+    app: &mut SolveApp, scope: intcad_entitlement::AuthenticatedHostScope, ready: bool, request: Value,
+) -> std::sync::mpsc::Receiver<Value> {
+    let active = test_work_turn(app);
+    if ready {
+        crate::work_items_session::dispatch::test_ready(app);
+    }
+    let (tools, queue) = std::sync::mpsc::channel();
+    app.agent_chat.tools_rx = Some(queue);
+    let (send, reply) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let answer = host_bridge::test_in_app_server(tools, active, scope, ready).handle(request);
+        let _ = send.send(answer.expect("the fixture sends a request with an id"));
+    });
+    reply
+}
+
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_pump_in_app_tools(app: &mut SolveApp) -> Option<u64> {
+    pump_tools(app);
+    app.agent_chat.held.first().map(|held| held.id)
 }
 
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
