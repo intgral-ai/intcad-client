@@ -621,6 +621,11 @@ pub fn account_changed(app: &mut SolveApp) {
     state.pending_recovery.clear();
 }
 
+#[cfg(feature = "test-support")]
+pub(super) fn test_write_recovery_admitted(app: &SolveApp) -> bool {
+    !app.tickets.work_items_record.pending_recovery.is_empty()
+}
+
 /// A read, retry or refused request: invalidate the scan only. Never admits recovery and never
 /// touches a pending decision.
 pub fn read_again(app: &mut SolveApp) {

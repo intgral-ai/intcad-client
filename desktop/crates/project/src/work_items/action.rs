@@ -5404,6 +5404,45 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_live_journal_is_busy_for_capture_and_both_record_forms() {
+        let (parent, root, design) = scratch_project("live-record-journal");
+        let git = Git::open(&root).unwrap();
+        let writer = Git::open(&root).unwrap();
+        std::fs::write(&design, b"saved before the other writer").unwrap();
+        let snapshot = snapshot_saved(&design).unwrap().unwrap();
+        let refs = git.text(&["show-ref"]).unwrap();
+        let index = git.git_dir().join("index");
+        let baseline = std::fs::read(&index).unwrap();
+        let held = Lock::acquire(&writer).unwrap();
+        let marker = writer.private("lock").unwrap().join("writer.lock");
+        let marker_bytes = std::fs::read(&marker).unwrap();
+        let journal = writer.private("journal").unwrap().join("active.json");
+        std::fs::write(&journal, b"{}").unwrap();
+        assert!(matches!(snapshot_saved(&design), Err(ActionError::Lock(LockError::Busy { .. }))));
+        for result in [record_saved(&git, &snapshot, "Save"), record_current_changes(&git, || true)] {
+            assert!(matches!(result, RecordOutcome::NotRecorded {
+                situation: super::super::Situation::Busy, retryable: true, published: false, ..
+            }), "{result:?}");
+        }
+        drop(held);
+        for stale in [false, true] {
+            if stale {
+                std::fs::write(&marker, &marker_bytes).unwrap();
+            }
+            assert!(matches!(snapshot_saved(&design), Err(ActionError::Git(GitError::InterruptedAction(_)))));
+            for result in [record_saved(&git, &snapshot, "Save"), record_current_changes(&git, || true)] {
+                assert!(matches!(result, RecordOutcome::NotRecorded {
+                    situation: super::super::Situation::Interrupted, retryable: false, published: false, ..
+                }), "{result:?}");
+            }
+        }
+        assert_eq!(git.text(&["show-ref"]).unwrap(), refs);
+        assert_eq!(std::fs::read(index).unwrap(), baseline);
+        assert_eq!(std::fs::read(journal).unwrap(), b"{}");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
     fn saved_record_rechecks_each_outside_operation_after_capture() {
         for marker in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD",
             "rebase-merge", "rebase-apply", "sequencer", "BISECT_START"]

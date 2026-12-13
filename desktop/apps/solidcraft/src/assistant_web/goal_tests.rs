@@ -5350,6 +5350,7 @@ fn check_deferred_delivery_change(undo: bool, newer_receipt: bool, save_copy: bo
     let hidden = fixture.state();
     assert!(hidden["workItemsNotice"]["primaryAction"].is_null());
     assert_eq!(hidden["workItemsOwned"], true, "a deferred publication still owns the project");
+    assert_eq!(hidden["workItemsOwnerReason"], ui::i18n::tr_reading("ui.work_items_owner_operation_unreadable"));
     let inside = fixture.root.join("Another.sc");
     let outside = fixture.root.with_extension("copy.sc");
     if !newer_receipt {
@@ -5407,6 +5408,70 @@ fn check_deferred_delivery_change(undo: bool, newer_receipt: bool, save_copy: bo
         assert_eq!(state["workItemsNotice"]["commit"], restored);
         assert_eq!(state["workItemsNotice"]["operation"], if undo { "delivery_undone" } else { "file_restored" });
     }
+}
+
+#[test]
+fn a_new_account_can_explicitly_recover_an_old_accounts_warning() {
+    fn project_bytes(path: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+        let mut files = std::collections::BTreeMap::new();
+        for entry in std::fs::read_dir(path).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_name() == ".git" { continue; }
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                files.extend(project_bytes(&path));
+            } else {
+                files.insert(path.clone(), std::fs::read(path).unwrap());
+            }
+        }
+        files
+    }
+    let mut goal = failed_delivery_with_journal();
+    assert_eq!(goal.app.account.view().account_label.as_deref(), Some("alice"));
+    let journal = std::fs::read_dir(goal.git.private("journal").unwrap()).unwrap().next().unwrap().unwrap().path();
+    let journal_bytes = std::fs::read(&journal).unwrap();
+    let refs = goal.git.text(&["show-ref"]).unwrap();
+    let index = goal.git.git_dir().join("index");
+    let index_bytes = std::fs::read(&index).unwrap();
+    let files = project_bytes(&goal.root);
+    goal.app.account = ui::account::State::with_port(Box::new(Account::lifecycle("", ui::account::LifecycleEvent::SignedOut)));
+    goal.app.drain_account_lifecycle();
+    for (label, signed_in) in [("signed out", false), ("bob", true)] {
+        if signed_in {
+            goal.app.account = ui::account::State::with_port(Box::new(Account::signed_in(label)));
+            ui::tickets::pass_host(&mut goal.app);
+        }
+        for _ in 0..4 {
+            goal.web.logic(&mut goal.app, &goal.ctx);
+            goal.web.finish_goal_frame(&mut goal.app, &goal.ctx);
+            ui::tickets::tick(&mut goal.app);
+            assert!(!ui::tickets::test_write_recovery_admitted(&goal.app), "{label}");
+            assert!(!ui::tickets::work_items_recovery_busy(&goal.app), "{label}");
+        }
+        let state = goal.state();
+        assert_eq!(state["workItemsCanComment"], signed_in);
+        assert_eq!(state["workItemsNotice"]["outcome"], "uncertain");
+        assert_eq!(state["workItemsNotice"]["primaryAction"], "recover");
+        assert!(!ui::tickets::test_write_recovery_admitted(&goal.app), "{label}");
+        assert_eq!(project_bytes(&goal.root), files, "{label}");
+        assert_eq!(goal.git.text(&["show-ref"]).unwrap(), refs, "{label}");
+        assert_eq!(std::fs::read(&index).unwrap(), index_bytes, "{label}");
+        assert_eq!(std::fs::read(&journal).unwrap(), journal_bytes, "{label}");
+        if !signed_in {
+            assert!(goal.send(json!({"type":"ticket_work_items_recovery_run","context":state["workItemsContext"]})).unwrap_err().contains("sign in"));
+        }
+    }
+    let state = goal.state();
+    assert_eq!(goal.app.account.view().account_label.as_deref(), Some("bob"));
+    goal.send(json!({"type":"ticket_work_items_recovery_run","context":state["workItemsContext"]})).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::work_items_recovery_busy(&goal.app) {
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < deadline, "Bob's recovery did not finish");
+        std::thread::yield_now();
+    }
+    assert!(!journal.exists());
+    assert_eq!(goal.git.text(&["show-ref"]).unwrap(), refs, "repair does not add a commit attributed to either account");
 }
 
 #[test]

@@ -33,7 +33,7 @@ struct LifecycleAccount(std::sync::Arc<std::sync::Mutex<Option<ui::account::Life
 
 impl AccountPort for LifecycleAccount {
     fn view(&self) -> AccountView {
-        AccountView { signed_in: true, account_label: Some("alice".into()), ..AccountView::signed_out() }
+        AccountView { signed_in: true, account_label: Some("bob".into()), ..AccountView::signed_out() }
     }
     fn refresh_status(&mut self) -> Result<AccountView, Refusal> { Ok(self.view()) }
     fn delete_account_guide(&self) -> DeleteAccountGuide { DeleteAccountGuide { help_url: "", steps: &[] } }
@@ -714,6 +714,70 @@ fn a_record_that_wrote_nothing_names_only_its_available_next_step() {
 }
 
 #[test]
+fn a_live_journal_reports_busy_before_recovery_is_available() {
+    use intcad_project::work_items::{Git, Lock};
+    let mut host = Host::new("record-live-journal");
+    host.state(); // Spend the project-open admission before the journal appears.
+    let writer = Git::open(&host.root).unwrap();
+    let held = Lock::acquire(&writer).unwrap();
+    let journal = writer.private("journal").unwrap().join("active.json");
+    std::fs::write(&journal, b"{}").unwrap();
+    let head = host.head();
+    let context = host.context();
+    host.change_design();
+    host.save("file.save", json!({}));
+    assert!(!host.app.session.is_dirty());
+    for (route, expected_action) in [(None, "retry"), (Some("ticket_work_items_record_now"), "retry_read")] {
+        if let Some(route) = route {
+            host.send(json!({"type":route,"context":context})).unwrap();
+            host.wait_record();
+        }
+        let state = host.state();
+        let reason = &state["workItemsRecord"]["reason"];
+        assert_eq!(reason["situation"], "busy", "{reason}");
+        assert_eq!(reason["action"], expected_action, "{reason}");
+        assert!(state["workItemsUnrecorded"]["lock"].is_null(), "a known live writer must not offer Recover");
+        assert_ne!(state["workItemsUnrecorded"]["error"]["action"], "recover");
+        assert_eq!(host.head(), head);
+        assert_eq!(std::fs::read(&journal).unwrap(), b"{}");
+    }
+    drop(held);
+    host.send(json!({"type":"ticket_work_items_record_now","context":context})).unwrap();
+    host.wait_record();
+    let state = host.state();
+    assert_eq!(state["workItemsRecord"]["status"], "unverified");
+    assert_eq!(state["workItemsRecord"]["reason"]["action"], "recover");
+    assert_eq!(host.head(), head);
+    assert_eq!(std::fs::read(&journal).unwrap(), b"{}");
+}
+
+#[test]
+fn capture_read_failures_offer_the_read_again_control() {
+    use intcad_project::work_items::{ActionError, GitError};
+    let mut host = Host::new("record-capture-read");
+    let head = host.head();
+    for (failure, situation, summaries) in [
+        (|| GitError::CheckoutRead("injected capture read".into()), "checkout_read",
+            ["The project folder could not be checked.", "无法检查项目文件夹。"]),
+        ((|| GitError::ReadLimited) as fn() -> GitError, "slow",
+            ["Reading the project history took too long.", "读取项目历史耗时过长。"]),
+    ] {
+        for (index, language) in ["en", "zh"].into_iter().enumerate() {
+            host.app.preferences.language = language.into();
+            ui::save_job::after_save(&mut host.app, Some(Err(ActionError::Git(failure()))));
+            let page = host.state();
+            let reason = &page["workItemsRecord"]["reason"];
+            assert_eq!(reason["situation"], situation);
+            assert_eq!(reason["action"], "retry_read");
+            assert_eq!(reason["summary"], summaries[index]);
+            host.send(json!({"type":"ticket_work_items_refresh","context":page["workItemsContext"]})).unwrap();
+            assert!(!ui::save_job::record_busy(&host.app));
+            assert_eq!(host.head(), head);
+        }
+    }
+}
+
+#[test]
 fn save_during_an_outside_operation_does_not_capture_or_record() {
     let mut host = Host::new("save-with-operation");
     let git = intcad_project::work_items::Git::open(&host.root).unwrap();
@@ -1155,10 +1219,14 @@ fn record_page_state_clears_on_an_account_lifecycle() {
     let event = std::sync::Arc::new(std::sync::Mutex::new(Some(ui::account::LifecycleEvent::AccountSwitched)));
     host.app.account = ui::account::State::with_port(Box::new(LifecycleAccount(event)));
     host.app.drain_account_lifecycle();
+    assert_eq!(host.app.account.view().account_label.as_deref(), Some("bob"));
     assert!(ui::save_job::record_status(&host.app).is_none(), "an account change clears the record page state");
-    assert!(host.state()["workItemsRecord"].is_null(), "the page no longer shows the previous account's record status");
+    let bob = host.state();
+    assert_eq!(bob["workItemsCanComment"], true);
+    assert!(bob["workItemsRecord"].is_null(), "the page no longer shows the previous account's record status");
     let head = host.head();
     assert!(host.send(json!({"type":"ticket_work_items_record_retry","context":page["workItemsContext"]})).is_err());
+    assert!(host.send(json!({"type":"ticket_work_items_record_retry","context":bob["workItemsContext"]})).is_err());
     assert!(!ui::save_job::record_busy(&host.app));
     assert_eq!(host.head(), head);
 }

@@ -2376,6 +2376,11 @@ pub fn test_recovery_pending(app: &SolveApp) -> bool {
     app.tickets.work_items_record.test_recovery.is_some()
 }
 
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_write_recovery_admitted(app: &SolveApp) -> bool {
+    work_items_record::test_write_recovery_admitted(app)
+}
+
 #[cfg(feature = "test-support")]
 pub fn test_set_file_tree_root(app: &mut SolveApp, root: Option<std::path::PathBuf>) {
     app.file_tree.set_root(root);
