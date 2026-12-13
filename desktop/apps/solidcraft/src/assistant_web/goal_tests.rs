@@ -5352,7 +5352,7 @@ fn assert_revoked_publication(goal: &mut Goal, gate: std::sync::mpsc::Sender<()>
     gate.send(()).unwrap();
     goal.settle_publication();
     assert_eq!(goal.git.text(&objects()).unwrap(), before_objects, "a revoked worker wrote candidate objects");
-    assert!(project_evidence(&goal.root) == before, "a revoked publication changed the project");
+    assert_eq!(project_evidence(&goal.root), before, "a revoked publication changed the project");
     let state = goal.state();
     let reply = &state[if delivery { "workItemsDeliveryChange" } else { "workItemsGoal" }];
     assert_eq!(reply["error"]["refusal"], "sign_in", "{reply}");
@@ -5741,8 +5741,7 @@ fn an_in_flight_publication_does_not_admit_under_the_new_account() {
         ("switch", ui::account::State::with_port(Box::new(Account::signed_in("bob")))),
     ] {
         let mut goal = Goal::new();
-        goal.prepare_confirmation();
-        let gate = goal.park_after_publication_writer_check();
+        let gate = goal.start_publication();
         goal_pending_decisions(&mut goal, &format!("inflight{label}"));
         goal_adoption_journal(&mut goal, &format!("inflightjournal{label}"), b"journal design\n");
         let journal = goal.root.join(format!(".git/intcad-work-items/journal/inflightjournal{label}.json"));
