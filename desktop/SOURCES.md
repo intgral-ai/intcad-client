@@ -248,8 +248,8 @@ SHA-256, the working SHA-256, the disposition and the rights basis.
 | Imported files | 350 |
 | Production `.rs` | 347 (346 under `src/`, plus `build.rs`) |
 | Other imported files | 3 (`Cargo.toml`, `src/blur.wgsl`, `src/update/trusted-release-key.pub`) |
-| Byte-faithful to `70e6855` (at `8675306d`) | 291 |
-| Derived changes (at `8675306d`) | 59 |
+| Byte-faithful to `70e6855` (as of 2026-12-13) | 291 |
+| Derived changes (as of 2026-12-13) | 59 |
 | Excluded frozen files | 326 (174 `tests/`, 3 `examples/`, 147 test-only `src` modules, 2 `src/test_data` files) |
 
 The 19 import-time derived files are:
@@ -275,10 +275,12 @@ The 19 import-time derived files are:
    the approved `solidcraft-mcp` crate is declared under the native target.
    No default feature or replacement production dependency was invented.
 
-At `8675306d` the inventory records 291 of the 350 frozen `crates/ui-egui` paths as
+As of 2026-12-13 the inventory records 291 of the 350 frozen `crates/ui-egui` paths as
 `verbatim` and 59 as `derived`. The files beyond the original 19 were changed after import
 by Work Items and account work. The per-file truth is the `disposition` column of
 `SOURCES.tsv`; the list above remains the history of what the import itself adapted.
+`tests/test_product_attribution.py`'s
+`test_every_row_matches_its_file_and_disposition` checks every row's hash and disposition.
 
 Rights basis for these rows is the original INT-1501 migration scope: first-party Client
 production source under the repository's MIT OR Apache-2.0 declaration. This records the
