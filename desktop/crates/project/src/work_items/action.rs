@@ -5306,7 +5306,10 @@ pub(super) mod tests {
             git.text(&["update-ref", "-d", "refs/heads/main"]).unwrap();
             git.text_without_hooks(&["read-tree", "--empty"]).unwrap();
         } else {
-            std::fs::write(root.join(".intcad/ci.toml"), b"# include project files\n").unwrap();
+            let path = root.join(".intcad/ci.toml");
+            let mut bytes = std::fs::read(&path).unwrap();
+            bytes.extend_from_slice(b"\n# include project files\n");
+            std::fs::write(path, bytes).unwrap();
         }
         let head = git.ref_target("refs/heads/main").unwrap();
         let plan = WorkItems::plan_init(&root).unwrap();
