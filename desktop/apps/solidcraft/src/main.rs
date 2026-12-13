@@ -371,10 +371,9 @@ impl eframe::App for App {
         self.prefs_writer.written = Some(prefs);
     }
     fn on_exit(&mut self) {
-        // Exit ends the session's authority before Agent work or saves wind down. The secure
-        // credential store keeps the session for the next start; only in-memory scheduling and
-        // the commit gate are closed here.
-        self.solve.end_controlled_session();
+        // Release unused admissions before closing the commit gate. The credential store
+        // keeps the session for the next start.
+        self.solve.end_desktop_controlled_session();
         // A sign-out cleanup still running on its worker finishes before the process leaves, so
         // its durable tombstone/delete result is not lost on a normal exit.
         self.solve.account.shutdown();
