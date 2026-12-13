@@ -378,6 +378,9 @@ impl WorkItems {
                     files.insert(path, file);
                 }
             }
+            if files.is_empty() && !init_index_matches(git, head)? {
+                return Err(GitError::OtherChanges("the index does not match the existing project history".into()).into());
+            }
             (!files.is_empty(), files)
         } else {
             let files = baseline_paths(&root, &project, &additional_paths)?.into_iter()
@@ -518,44 +521,49 @@ impl WorkItems {
             if plan.target_ref.as_deref() != Some(branch.as_str()) {
                 return Err(StoreError::NotAProject("the target branch changed after the preview".into()));
             }
-            if let Some(parent) = head.as_deref() {
+            let (tree, message, old) = if let Some(parent) = head.as_deref() {
                 // Existing history: commit exactly the previewed project files on top of HEAD.
                 // Anything else dirty in the repository refuses with the list; no other path is
                 // ever part of this commit.
+                let tree = git.tree_with_base(parent, &selected)?;
+                let staged_baseline = init_index_matches(&git, &tree)?;
                 let status = git.blocking_status().map_err(|error| GitError::CheckoutRead(error.to_string()))?;
                 let unexpected: Vec<_> = status
-                    .iter()
+                    .into_iter()
                     .filter(|entry| {
                         !plan.baseline_files.contains_key(&entry.path)
-                            || !matches!(entry.code.as_str(), " M" | "??")
+                            || !(matches!(entry.code.as_str(), " M" | "??")
+                                || staged_baseline && matches!(entry.code.as_str(), "M " | "A "))
                     })
-                    .cloned()
                     .collect();
                 if !unexpected.is_empty() {
                     return Err(StoreError::Action(super::action::dirty_action(&git, unexpected)));
                 }
-                let tree = git.tree_with_base(parent, &selected)?;
-                let commit = git.commit_object(&tree, &[parent.to_string()], "Commit the project files\n")?;
-                git.update_ref(&super::git::RefUpdate {
-                    name: branch,
-                    new: commit,
-                    old: parent.to_string(),
-                })?;
-                git.text_without_hooks(&["read-tree", &tree])?;
+                (tree, "Commit the project files\n", Some(parent.to_string()))
             } else {
+                let tree = git.baseline_tree(&selected)?;
+                let staged_baseline = init_index_matches(&git, &tree)?;
                 let status = git.status()?;
-                if status.iter().any(|entry| entry.code != "??") || !git.text(&["ls-files", "-z"])?.is_empty() {
+                if status.iter().any(|entry| !(entry.code == "??" || staged_baseline && entry.code == "A "))
+                    || !staged_baseline && !git.text(&["ls-files", "-z"])?.is_empty()
+                {
                     return Err(StoreError::NotAProject("the index already contains staged files; commit or review them before initializing Work Items".into()));
                 }
-                let tree = git.baseline_tree(&selected)?;
-                let commit = git.commit_object(&tree, &[], "Initialize the project baseline\n")?;
-                git.update_ref(&super::git::RefUpdate {
-                    name: branch,
-                    new: commit,
-                    old: "0".repeat(40),
-                })?;
-                git.text_without_hooks(&["read-tree", &tree])?;
+                (tree, "Initialize the project baseline\n", None)
+            };
+            let commit = git.commit_object(&tree, old.as_slice(), message)?;
+            // Install and verify the index before advertising the baseline in history. If the
+            // ref did not advance, the next preview still shows these project files. Its
+            // confirmation accepts the already staged tree only if it exactly matches that plan.
+            git.text_without_hooks(&["read-tree", &tree])?;
+            if !init_index_matches(&git, &tree)? {
+                return Err(GitError::OtherChanges("the index does not match the reviewed project baseline".into()).into());
             }
+            git.update_ref(&super::git::RefUpdate {
+                name: branch,
+                old: old.unwrap_or_else(|| "0".repeat(commit.len())),
+                new: commit,
+            })?;
         } else if identity.is_none() {
             // A bare no-op confirmation keeps the old refusal for a dirty existing repository;
             // the identity-only form must be usable precisely when a write is refused for a
@@ -915,6 +923,15 @@ pub(super) fn task_ref_parts(name: &str) -> Option<(Source, String)> {
         return None;
     }
     Some((Source::Remote(remote.to_string()), id.to_string()))
+}
+
+fn init_index_matches(git: &Git, tree: &str) -> Result<bool, GitError> {
+    let output = git.output(&["diff-index", "--cached", "--quiet", "--ignore-submodules=none", tree, "--"])?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(GitError::CheckoutRead(String::from_utf8_lossy(&output.stderr).trim().to_string())),
+    }
 }
 
 fn baseline_paths(root: &Path, project: &crate::project::Project, extra: &[String]) -> Result<BTreeSet<String>, StoreError> {
