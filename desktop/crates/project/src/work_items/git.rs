@@ -2132,7 +2132,6 @@ mod tests {
         let error = Git::open_bounded(&root, Instant::now() + Duration::from_secs(60), 2)
             .expect_err("a two-command allowance opened a three-command project");
         assert!(matches!(error, GitError::ReadLimited), "{error:?}");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2143,7 +2142,6 @@ mod tests {
         let error = read.output_stdin(&["hash-object", "--stdin"], b"design\n")
             .expect_err("an exhausted budget still ran a stdin read");
         assert!(matches!(error, GitError::ReadLimited), "{error:?}");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2166,17 +2164,12 @@ mod tests {
     fn worktree_paths_with_newlines_are_read_literally() {
         let root = crate::work_items::test_support::scratch_repo();
         let git = Git::open(&root).unwrap();
-        let other = root.parent().unwrap().join(format!(
-            "line\nbreak-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-        ));
+        let owner = crate::work_items::test_support::Temp::new("newline-worktree");
+        let other = owner.join("line\nbreak");
         git.text(&["worktree", "add", "--quiet", "--detach", other.to_str().unwrap(), "HEAD"]).unwrap();
         let entries = git.worktrees().unwrap();
         assert!(entries.iter().any(|entry| entry.path == other), "{entries:?}");
         let _ = git.text(&["worktree", "remove", "--force", other.to_str().unwrap()]);
-        let _ = std::fs::remove_dir_all(&other);
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -2237,7 +2230,6 @@ mod tests {
         git.delete_ref_expected("refs/heads/alias", &main).unwrap();
         assert_eq!(git.resolve("refs/heads/main").unwrap(), main, "the symbolic ref's target stays");
         assert!(git.ref_target("refs/heads/alias").unwrap().is_none(), "the symbolic ref itself was removed");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2558,7 +2550,6 @@ mod tests {
             found.iter().any(|entry| entry.contains("filter.guard.clean")),
             "{found:?}"
         );
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2573,7 +2564,6 @@ mod tests {
             found.iter().any(|entry| entry.contains("filter.included.clean")),
             "{found:?}"
         );
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2587,7 +2577,6 @@ mod tests {
             found.iter().any(|entry| entry.contains("filter.worktree.clean")),
             "{found:?}"
         );
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2605,7 +2594,6 @@ mod tests {
             found.iter().any(|entry| entry.contains("line one\nline two")),
             "{found:?}"
         );
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2663,7 +2651,7 @@ mod tests {
     #[test]
     fn git_open_refuses_a_git_older_than_2_26() {
         use std::os::unix::fs::PermissionsExt;
-        let parent = crate::work_items::test_support::Temp::new("old-git-floor").keep();
+        let parent = crate::work_items::test_support::Temp::new("old-git-floor");
         let bin = parent.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let fake = bin.join("git");
@@ -2698,7 +2686,6 @@ mod tests {
             .env("INTCAD_REAL_GIT", git)
             .output()
             .unwrap();
-        std::fs::remove_dir_all(parent).unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(output.status.success() && stdout.contains("1 passed"),
             "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
@@ -2719,7 +2706,6 @@ mod tests {
         let _lock = crate::work_items::Lock::acquire(&git).unwrap();
         assert!(git.unsafe_configuration().unwrap().iter().any(|entry| entry.contains("filter.fixture.smudge")),
             "the writer lock must start with fresh repository facts");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
