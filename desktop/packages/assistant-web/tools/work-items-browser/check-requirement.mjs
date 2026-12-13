@@ -78,3 +78,45 @@ await fixture(async function standaloneRequirement(page, push, language) {
   assert.equal(await page.evaluate(() => window.messages.filter(message => message.type === 'ticket_work_items_requirement_add').length), 0);
   console.log(`standaloneRequirement (${language}): passed`);
 });
+
+await fixture(async function partialConfirmationUpdatesBothSurfaces(page, push, language) {
+  const zh = language === 'zh';
+  const goal = { goal: 'goal', title: 'Bracket', requirements: [], tasks: [], session: 12 };
+  const request = (item, title) => ({
+    item, title, goal: goal.goal, seen: `${item}-first`, kind: 'confirm', answerable: true,
+    source: { kind: 'person', quote: title }, constraint: { kind: 'manual' },
+  });
+  const holes = request('holes', 'Keep the mounting holes');
+  const finish = request('finish', 'Inspect the finish');
+  const inbox = { loaded: true, humanControlsReady: true, generation: 2, goals: [goal], requests: [holes, finish] };
+  const sidebar = { workItems: { context: '1', items: [], error: null, detail: null }, workItemsInbox: inbox };
+  await push(sidebar);
+  const cards = page.locator('[data-work-items-request]');
+  assert.equal(await cards.count(), 2, 'partialConfirmationUpdatesBothSurfaces: the sidebar exposes each exact pending request');
+  const confirm = zh ? '确认这条要求' : 'Confirm requirement';
+  await cards.filter({ hasText: holes.title }).getByRole('button', { name: confirm, exact: true }).click();
+  const sent = await page.evaluate(() => window.messages.find(message => message.type === 'ticket_work_items_request_respond'));
+  assert.equal(sent.seen, holes.seen);
+  assert.equal(sent.response.kind, 'confirm');
+  const next = { ...inbox, generation: 3, requests: [finish] };
+  await push({ ...sidebar, workItemsInbox: next });
+  assert.equal(await cards.count(), 1);
+  const chat = {
+    view: 'assistant', workItemsInbox: next, state: 'ready', items: [], pending: [], notes: [],
+    attachments: [], loading: [], picked: { groups: [], count: 0 }, selection: { groups: [], count: 0 },
+    agents: [], modes: [], models: [], missing: [], skills: [], commands: [], running: true,
+    dfm: { display: 'off', selected: null }, permissions: 'ask', radius: 0,
+  };
+  await push(chat);
+  assert.equal(await cards.count(), 1);
+  assert.equal(await cards.getByRole('button', { name: confirm, exact: true }).count(), 1);
+  await cards.getByRole('button', { name: zh ? '编辑要求' : 'Edit requirement', exact: true }).click();
+  const title = cards.getByRole('textbox');
+  await title.fill('Draft revision');
+  await push({ ...chat, workItemsInbox: { ...next, loaded: false, refreshing: true } });
+  assert.equal(await title.inputValue(), 'Draft revision');
+  assert.equal(await title.evaluate(node => node === document.activeElement), true);
+  await push({ ...chat, workItemsInbox: { ...next, requests: [] } });
+  assert.equal(await cards.count(), 0);
+  console.log(`partialConfirmationUpdatesBothSurfaces (${language}): passed`);
+});

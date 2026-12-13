@@ -12,6 +12,83 @@ use super::{AssistantWeb, SolveApp};
 
 const GOAL_REF: &str = "refs/heads/task/goal";
 
+#[test]
+fn panel_partial_confirmation_and_stale_card() {
+    use intcad_project::work_items::{Actor, CreateDraft, WorkItems};
+    use ui::tickets::work_items_inbox::{HumanAction, HumanResponse, apply_human};
+
+    let mut fixture = Goal::bare();
+    let store = WorkItems::open(&fixture.root).unwrap();
+    let person = Actor::human("alice").unwrap();
+    let ideas: Vec<_> = ["Keep the mounting holes", "Inspect the finish"].into_iter().map(|title| {
+        store.create_as(&person, CreateDraft {
+            kind: "requirement".into(), title: title.into(),
+            extra: serde_json::from_value(json!({"state":"pending","source":{"kind":"person","quote":title}})).unwrap(),
+            ..Default::default()
+        }).unwrap().item.id
+    }).collect();
+    let goal = store.create_as(&person, CreateDraft {
+        kind: "goal".into(), title: "Bracket".into(), links: ideas.iter().map(|id| Link {
+            rel: "requires".into(), id: id.clone(), extra: Default::default(),
+        }).collect(), ..Default::default()
+    }).unwrap();
+    let id = &goal.item.id;
+    // An already-open task branch lets confirmation land but prevents its tree-only carry.
+    let owner = Temp::new("pending-carry");
+    let copy = owner.join("copy");
+    fixture.git.text(&["worktree", "add", copy.to_str().unwrap(), &format!("task/{id}")]).unwrap();
+    fixture.worktrees.push(copy.clone());
+    fixture.worktree_owners.push(owner);
+    ui::work_items_session::bind(&mut fixture.app, id).unwrap();
+    let first = fixture.inbox(|inbox| inbox["requests"].as_array().unwrap().iter().filter(|row| row["goal"] == *id).count() == 2);
+    let request = first["requests"].as_array().unwrap().iter().find(|row| row["item"] == ideas[0]).unwrap();
+    let saved = |action| HumanResponse {
+        generation: first["generation"].as_u64().unwrap(), goal: id.clone(), item: ideas[0].clone(),
+        seen: request["seen"].as_str().unwrap().into(), action,
+    };
+    apply_human(&mut fixture.app, saved(HumanAction::Confirm)).unwrap();
+    let partial = fixture.inbox(|inbox| inbox["lastResponse"]["item"] == ideas[0]);
+    assert_eq!(partial["lastResponse"]["skippedGoals"], json!([id]));
+    let outstanding = partial["requests"].as_array().unwrap();
+    assert!(outstanding.iter().any(|row| row["item"] == ideas[1] && row["kind"] == "confirm"));
+    let carry = outstanding.iter().find(|row| row["item"] == ideas[0] && row["kind"] == "carry")
+        .expect("panel_partial_confirmation: the confirmed requirement still has a derived carry request");
+    let before = fixture.git.text(&["show-ref"]).unwrap();
+    let stale = json!({"type":"ticket_work_items_request_respond","generation":first["generation"],"goal":id,
+        "item":ideas[0],"seen":request["seen"],"response":{"kind":"confirm"}});
+    assert!(ui::agent_chat::web::act(&mut fixture.app, &fixture.ctx, &stale.to_string()).is_err());
+    assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), before);
+    assert!(!fixture.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })));
+
+    fixture.git.text(&["worktree", "remove", copy.to_str().unwrap()]).unwrap();
+    let response = |row: &Value, action: Value| json!({
+        "type":"ticket_work_items_request_respond","generation":partial["generation"],"goal":id,
+        "item":row["item"],"seen":row["seen"],"response":action,
+    });
+    let mut retry = response(carry, json!({"kind":"carry"}));
+    retry["context"] = fixture.state()["workItemsContext"].clone();
+    fixture.send(retry).unwrap();
+    let after = fixture.inbox(|inbox| inbox["requests"].as_array().unwrap().iter().all(|row| row["kind"] != "carry"));
+    let definition = store.load(&ideas[0]).unwrap();
+    let tip = store.load(id).unwrap().tip;
+    let path = Item::path(&ideas[0]);
+    assert_eq!(fixture.git.blob(&tip, &path).unwrap(), fixture.git.blob(&definition.tip, &path).unwrap());
+    let pending = after["requests"].as_array().unwrap().iter().find(|row| row["item"] == ideas[1]).unwrap();
+    let edit = json!({"type":"ticket_work_items_request_respond","generation":after["generation"],"goal":id,
+        "item":ideas[1],"seen":pending["seen"],"response":{"kind":"edit","title":"Keep the finish intact",
+        "constraint":{"kind":"volume","design":"Box.sc","max_mm3":123.0}}});
+    ui::agent_chat::web::act(&mut fixture.app, &fixture.ctx, &edit.to_string()).unwrap();
+    let edited = fixture.inbox(|inbox| inbox["requests"].as_array().unwrap().iter().any(|row| row["item"] == ideas[1] && row["edited"] == true));
+    let row = edited["requests"].as_array().unwrap().iter().find(|row| row["item"] == ideas[1]).unwrap();
+    assert_eq!(row["kind"], "confirm");
+    assert_eq!(row["source"]["quote"], "Inspect the finish");
+    assert_eq!(row["constraint"]["max_mm3"], 123.0);
+    let chat: Value = serde_json::from_str(&ui::agent_chat::web::state(&mut fixture.app)).unwrap();
+    assert_eq!(chat["workItemsInbox"], edited);
+    fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("")));
+    assert!(ui::agent_chat::web::act(&mut fixture.app, &fixture.ctx, &edit.to_string()).is_err());
+}
+
 fn delegate(fixture: &mut Goal) -> Value {
     let state = fixture.state();
     let context = &state["workItemsContext"];
