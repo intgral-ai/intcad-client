@@ -12,7 +12,7 @@ import { StateMark } from './icons';
 import { full, lines, MAX_TEXT, MAX_TITLE, refusalText } from './shared';
 import type { Full } from './shared';
 import { TicketView } from './TicketView';
-import { LegacyErrorNotice } from './ErrorNotice';
+import { AccountEntry, LegacyErrorNotice } from './ErrorNotice';
 import { WorkItemsUnavailable, WorkItemsView } from './WorkItemsView';
 import { WorkItemsNotices } from './WorkItemsNotice';
 import { Button } from '@/ds/components/Button';
@@ -112,21 +112,23 @@ function NewTicket({ state, parent, tickets, onClose }: { state: TicketsState; p
 export function Tickets({ state }: { state: TicketsState }) {
   // Record the host's answer sequence before child effects can send requests.
   useLayoutEffect(() => hear(state), [state]);
-  if (state.workItems) return <WorkItemsView key={state.workItems.context} view={state.workItems} words={state.strings} canComment={state.workItemsCanComment === true}
-    setupError={state.workItemsSetupError}
-    historyBusy={state.workItemsHistoryBusy === true} answers={state.answered}
-    goalPage={state.workItemsGoalPage} goalBusy={state.workItemsGoalBusy === true}
-    goalReply={state.workItemsGoal} goalUncertain={state.workItemsGoalUncertain}
-    contributionPage={state.workItemsContributionPage}
-    contributionPlan={state.workItemsContributionPlan} contribution={state.workItemsContribution}
-    contributionOpenError={state.workItemsContributionOpenError}
-    deliveryReply={state.workItemsDeliveryChange} deliveryHold={state.workItemsDeliveryHold}
-    snapshotReply={state.workItemsSnapshot} snapshotRefusals={state.workItemsSnapshotRefusals}
-    snapshotRefusalOverflow={state.workItemsSnapshotRefusalOverflow === true} snapshotBusy={state.workItemsSnapshotBusy === true}
-    record={state.workItemsRecord} unrecorded={state.workItemsUnrecorded}
-    notice={state.workItemsNotice} additionalNotices={state.workItemsAdditionalNotices}
-    recordedNotice={state.workItemsRecordedNotice} language={state.language}
-    thirdEditor={state.workItemsThirdEditor} thirdBusy={state.workItemsThirdBusy} thirdRetained={state.workItemsThirdRetained} />;
+  if (state.workItems) return <AccountEntry.Provider value={state.workItemsAccountEntry !== false}>
+    <WorkItemsView key={state.workItems.context} view={state.workItems} words={state.strings} canComment={state.workItemsCanComment === true}
+      setupError={state.workItemsSetupError}
+      historyBusy={state.workItemsHistoryBusy === true} answers={state.answered}
+      goalPage={state.workItemsGoalPage} goalBusy={state.workItemsGoalBusy === true}
+      goalReply={state.workItemsGoal} goalUncertain={state.workItemsGoalUncertain}
+      contributionPage={state.workItemsContributionPage}
+      contributionPlan={state.workItemsContributionPlan} contribution={state.workItemsContribution}
+      contributionOpenError={state.workItemsContributionOpenError}
+      deliveryReply={state.workItemsDeliveryChange} deliveryHold={state.workItemsDeliveryHold}
+      snapshotReply={state.workItemsSnapshot} snapshotRefusals={state.workItemsSnapshotRefusals}
+      snapshotRefusalOverflow={state.workItemsSnapshotRefusalOverflow === true} snapshotBusy={state.workItemsSnapshotBusy === true}
+      record={state.workItemsRecord} unrecorded={state.workItemsUnrecorded}
+      notice={state.workItemsNotice} additionalNotices={state.workItemsAdditionalNotices}
+      recordedNotice={state.workItemsRecordedNotice} language={state.language}
+      thirdEditor={state.workItemsThirdEditor} thirdBusy={state.workItemsThirdBusy} thirdRetained={state.workItemsThirdRetained} />
+  </AccountEntry.Provider>;
   // The legacy board remains for records it alone can show; otherwise the Work
   // Items surface keeps its own words even before a project or snapshot exists.
   const legacy = state.tickets.length > 0 || (state.goals?.length ?? 0) > 0;

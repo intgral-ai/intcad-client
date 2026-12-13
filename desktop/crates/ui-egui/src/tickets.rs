@@ -2522,6 +2522,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "workItemsSetupError": app.tickets.work_items_setup_error,
             "workItemsCanComment": work_items_record::readable_checkout(app).is_some()
                 && app.account.is_installed() && app.tickets.host.enabled && app.tickets.host.account.is_some(),
+            "workItemsAccountEntry": crate::account::account_entry_shown(app),
             "workItemsRecord": crate::save_job::record_page(app),
             "workItemsUnrecorded": work_items_record::page(app),
             "workItemsNotice": notice.first,
@@ -2894,10 +2895,10 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
     let action: serde_json::Value = serde_json::from_str(message).map_err(|error| format!("not JSON: {error}"))?;
     let ask = action.get("ask").and_then(serde_json::Value::as_u64);
     let kind = action.get("type").and_then(serde_json::Value::as_str).ok_or("no type")?;
-    // The notice's Sign in action opens the Assistant's account entry.
+    // The notice's Sign in action leads to the one account entry: the title-bar panel. It never
+    // starts sign-in from a page-originated message; only the panel's own trusted press may.
     if kind == "ticket_work_items_sign_in" {
-        app.agent_chat.open = true;
-        app.preferences.agent_chat_minimized = false;
+        crate::account::request_account_panel(ctx);
         return Ok(());
     }
     // The Tickets page's Copy control uses the same egui clipboard command as the Assistant.
@@ -3846,6 +3847,7 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsRecordSignIn", "ui.work_items_record_sign_in"),
         ("workItemsRecordSignInSummary", "ui.work_items_record_sign_in_summary"),
         ("workItemsRecordSignInNext", "ui.work_items_record_sign_in_next"),
+        ("workItemsSignInUnavailable", "ui.work_items_sign_in_unavailable"),
         ("workItemsLockNotice", "ui.work_items_lock_notice"),
         ("workItemsLockRecover", "ui.work_items_lock_recover"),
         ("workItemsSessionEditing", "ui.work_items_session_editing"),
