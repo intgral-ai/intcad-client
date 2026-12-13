@@ -208,6 +208,8 @@ fn assert_closure_save_after_sign_out(legacy: bool) {
     if !legacy {
         assert!(intcad_project::work_items::snapshot_saved(&project.design).unwrap().is_some(),
             "the design must be eligible for the Work Items save snapshot");
+        git_text(&project.root, &["config", "user.name", "Fixture"]);
+        git_text(&project.root, &["config", "user.email", "fixture@example.invalid"]);
     }
     install(&mut h.app, Who::SignedIn);
     ui::tickets::tick(&mut h.app);
@@ -221,14 +223,12 @@ fn assert_closure_save_after_sign_out(legacy: bool) {
     });
     if legacy {
         receive(&mut h, json!({"type":"ticket_done", "id":"T-1", "revision":revision})).unwrap();
+        ui::tickets::tick(&mut h.app);
     } else {
-        // The Work Items page refuses legacy actions. Observe a closure made by another
-        // signed-in client through the ticket store instead.
-        let person = tickets::Person { account: "synthetic-account".into(), name: "Fixture".into() };
-        let by = tickets::Who::of(tickets::Actor::Person, Some(&person));
-        tickets::done(&project.root, "T-1", revision, &by, &tickets::Limit::default()).unwrap();
+        // The Work Items view suppresses legacy automation, so enter at the closure worker
+        // boundary to exercise its post-save snapshot and record handling with a real baseline.
+        ui::save_job::test_start_for_ticket_closure(&mut h.app);
     }
-    ui::tickets::tick(&mut h.app);
     started.recv_timeout(Duration::from_secs(5)).expect("the save passed its writer check");
     let original = std::fs::read(&project.design).unwrap();
     let design = tickets::relative_design(&project.root, &project.design).unwrap();
