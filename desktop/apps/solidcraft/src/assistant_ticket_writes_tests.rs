@@ -737,8 +737,8 @@ fn a_signed_out_assistant_still_reads_tickets_and_work_items() {
         ),
         ("work_item.init_preview", json!({}), "", true),
         ("work_item.migrate_preview", json!({}), "", true),
-        ("work_item.gate", json!({"goal":"G-1"}), "", false),
-        ("work_item.open_decisions", json!({}), "", false),
+        ("work_item.gate", json!({"goal":"G-1"}), "", true),
+        ("work_item.open_decisions", json!({}), "", true),
     ] {
         assert_unknown_today(&project, &mut h, id, &params, hints, id);
         let reply = without_project_changes(&project, || {
