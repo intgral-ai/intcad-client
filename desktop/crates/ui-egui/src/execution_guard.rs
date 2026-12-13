@@ -222,7 +222,7 @@ fn first_record_write(method: &str, envelope: &Value, depth: usize) -> Option<St
 /// The assistant writes tickets, goals and Work Items only while someone is signed in to Intcad,
 /// by the Work Items panel's account rule ([`crate::save_job::signed_in_writer`]). Reads and
 /// requests without a chat turn (a person's own panel actions, the control channel) pass.
-pub(crate) fn check_assistant_record_write(app: &mut SolveApp, req: &ControlRequest) -> Result<(), GuardRefusal> {
+fn check_assistant_record_write(app: &mut SolveApp, req: &ControlRequest) -> Result<(), GuardRefusal> {
     if req.chat_turn.is_none() {
         return Ok(());
     }
@@ -230,6 +230,15 @@ pub(crate) fn check_assistant_record_write(app: &mut SolveApp, req: &ControlRequ
         Some(command) if !crate::save_job::signed_in_writer(app) => Err(GuardRefusal::SignInRequired { command }),
         _ => Ok(()),
     }
+}
+
+/// Hold every record write at the desktop command door, regardless of its origin.
+/// A future project executor must independently require reviewed window-bound authority;
+/// it must not rely on its callers to enforce this hold.
+pub(crate) fn record_dispatch_refusal(app: &mut SolveApp, req: &ControlRequest) -> Option<GuardRefusal> {
+    let capability = first_record_write(&req.method, &req.params, 0)?;
+    // Preserve the Assistant's sign-in refusal and the existing guarded-request checks.
+    Some(check_application(app, req).err().unwrap_or(GuardRefusal::Unsupported { capability }))
 }
 
 fn check_step(step: &Value, raw: Option<&str>) -> Result<(), GuardRefusal> {
