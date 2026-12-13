@@ -485,6 +485,9 @@ pub fn setup_available(app: &mut SolveApp) -> bool {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn observe_work_items(app: &mut SolveApp) {
+    if work_items_record::checkout_replaced(app) {
+        project_changed(app);
+    }
     let root = root(app);
     app.tickets.work_items.observe(root.as_deref());
     // A closed selection discards its completion, but not the occupied slot.

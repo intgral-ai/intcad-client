@@ -4875,6 +4875,29 @@ fn a_moved_checkout_does_not_offer_its_notice_on_another_project() {
 }
 
 #[test]
+fn replacing_a_checkout_at_the_same_path_does_not_inherit_its_notice_or_decisions() {
+    let mut goal = Goal::new();
+    goal_pending_decisions(&mut goal, "replacedcheckout");
+    ui::tickets::test_write_notice(&mut goal.app, "deliver", "recorded");
+    let original = goal.state();
+    assert!(original["workItemsNotice"].is_object());
+    // Repopulate the prompts after the successful write invalidated them.
+    ui::tickets::test_set_pending_archive_decisions(&mut goal.app, "replacedcheckout");
+    assert!(goal.state()["workItemsUnrecorded"]["restoreConfirm"].is_array());
+    let other = Goal::new();
+    let moved = goal.root.with_extension("replaced");
+    std::fs::rename(&goal.root, &moved).unwrap();
+    std::fs::rename(&other.root, &goal.root).unwrap();
+    let replacement = goal.state();
+    assert_ne!(replacement["workItemsContext"], original["workItemsContext"]);
+    assert!(replacement["workItemsNotice"].is_null());
+    assert!(replacement["workItemsUnrecorded"]["restoreConfirm"].is_null());
+    assert!(replacement["workItemsUnrecorded"]["discardConfirm"].is_null());
+    std::fs::rename(&goal.root, &other.root).unwrap();
+    std::fs::rename(moved, &goal.root).unwrap();
+}
+
+#[test]
 fn signing_back_into_the_same_account_does_not_restore_its_write_admission() {
     let mut goal = failed_delivery_with_journal();
     let account = goal.app.account.view().account_label.clone().unwrap();

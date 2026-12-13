@@ -27,6 +27,7 @@ use crate::SolveApp;
 #[derive(Clone, Debug)]
 pub(crate) struct RootKey {
     path: PathBuf,
+    project_id: Option<String>,
     #[cfg(windows)]
     identity: PathBuf,
 }
@@ -38,6 +39,7 @@ impl RootKey {
         Self {
             #[cfg(windows)]
             identity: PathBuf::from(path.to_string_lossy().replace('\\', "/").to_lowercase()),
+            project_id: intcad_project::project::Project::manifest_id(&path),
             path,
         }
     }
@@ -50,6 +52,11 @@ impl RootKey {
     }
 
     pub(crate) fn as_path(&self) -> &std::path::Path { &self.path }
+
+    fn is_current(&self) -> bool {
+        self.path.is_dir()
+            && self.project_id == intcad_project::project::Project::manifest_id(&self.path)
+    }
 }
 
 impl std::ops::Deref for RootKey {
@@ -58,7 +65,9 @@ impl std::ops::Deref for RootKey {
 }
 
 impl PartialEq for RootKey {
-    fn eq(&self, other: &Self) -> bool { self.identity() == other.identity() }
+    fn eq(&self, other: &Self) -> bool {
+        self.identity() == other.identity() && self.project_id == other.project_id
+    }
 }
 
 impl Eq for RootKey {}
@@ -68,7 +77,9 @@ impl PartialOrd for RootKey {
 }
 
 impl Ord for RootKey {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering { self.identity().cmp(other.identity()) }
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.identity().cmp(other.identity()).then_with(|| self.project_id.cmp(&other.project_id))
+    }
 }
 
 /// One file in **Inspect**: its committed blob and the blob of the bytes in the checkout now.
@@ -520,7 +531,7 @@ pub fn read_again(app: &mut SolveApp) {
 /// admission to act under the new account.
 pub fn write_finished(app: &mut SolveApp, report: WriteReport) {
     let WriteReport { root, started, account, notice, effect } = report;
-    if !root.is_dir() {
+    if !root.is_current() {
         return;
     }
     if account != account_epoch(app) {
@@ -583,9 +594,13 @@ pub(super) fn observe_checkout(state: &mut State, root: Option<RootKey>) {
     state.shown_root = root;
 }
 
+pub(super) fn checkout_replaced(app: &SolveApp) -> bool {
+    app.tickets.work_items_record.shown_root.as_ref().is_some_and(|key| !key.is_current())
+}
+
 fn shown_checkout(app: &mut SolveApp) -> Option<RootKey> {
     super::root(app);
-    app.tickets.work_items_record.shown_root.as_ref().filter(|key| key.is_dir()).cloned()
+    app.tickets.work_items_record.shown_root.as_ref().filter(|key| key.is_current()).cloned()
 }
 
 pub(super) fn checkout_path(app: &SolveApp) -> Option<&std::path::Path> {
@@ -682,7 +697,7 @@ pub(crate) fn project_closed(app: &mut SolveApp, root: &RootKey) {
     state.pending_recovery.remove(root);
     state.restore_confirm.remove(root);
     state.discard_confirm.remove(root);
-    if !root.is_dir() {
+    if !root.is_current() {
         state.notices.remove(root);
         state.owner_errors.remove(root);
     }
@@ -1317,6 +1332,9 @@ fn poll_recovery_kind(app: &mut SolveApp, kind: RecoveryKind) {
         Err(error @ TryRecvError::Disconnected) => Err(error),
     };
     let RecoveryRun { root, account, .. } = slot.take().expect("polled a running recovery");
+    if !root.is_current() {
+        return;
+    }
     let (report, result) = match result {
         Ok(reply) => (WriteReport::recovery(root.clone(), reply.may_have_written, account), reply.result),
         Err(TryRecvError::Disconnected) => (

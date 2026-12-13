@@ -87,8 +87,10 @@ fn bypasses(source: &str) -> Vec<&'static str> {
 
 fn exposed_owner_fields(source: &str) -> Vec<&str> {
     source.lines().filter_map(|line| {
-        let (declaration, _) = line.split_once(':')?;
-        let (visibility, field) = declaration.trim().rsplit_once(' ')?;
+        let (at, _) = line.match_indices(':').find(|(at, _)| {
+            !line[..*at].ends_with(':') && !line[*at + 1..].starts_with(':')
+        })?;
+        let (visibility, field) = line[..at].trim().rsplit_once(char::is_whitespace)?;
         (visibility.starts_with("pub") && matches!(field,
             "pending_recovery" | "project_open" | "open_roots" | "restore_confirm" | "restore_confirm_root"
             | "discard_confirm" | "discard_confirm_root" | "notices" | "shown_root" | "account_epoch"
@@ -127,7 +129,8 @@ fn the_guard_catches_each_bypass_form() {
     ] {
         assert!(bypasses(source).contains(&expected), "missed {source}");
     }
-    for declaration in ["pub(crate) pending_recovery: SomeSet,", "pub(super) notices: SomeMap,", "pub restore_confirm: Prompt,"] {
+    for declaration in ["pub(crate) pending_recovery: SomeSet,", "pub(super) notices: SomeMap,", "pub restore_confirm: Prompt,",
+        "pub(in crate::tickets) pending_recovery: SomeSet,"] {
         assert_eq!(exposed_owner_fields(declaration).len(), 1, "missed {declaration}");
     }
     for comparison in ["root == shown", "worker.root != shown", "shown != root", "shown == root"] {

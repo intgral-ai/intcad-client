@@ -325,6 +325,16 @@ impl Project {
         &self.manifest
     }
 
+    /// The on-disk project identity, read without loading other settings or opening Git.
+    pub fn manifest_id(root: &Path) -> Option<String> {
+        let path = root.join(FOLDER).join(MANIFEST);
+        if !path.is_file() {
+            return None;
+        }
+        let manifest: ProjectManifest = read_toml(&path).ok()?;
+        Some(manifest.id)
+    }
+
     pub fn ci(&self) -> &CiConfig {
         &self.ci
     }
