@@ -37,6 +37,9 @@ pub enum GitError {
     },
     /// Git has no author or committer identity to create a commit.
     Identity(String),
+    /// The checkout has saved changes that are not recorded; a write admission refused before
+    /// anything was written.
+    UnrecordedChanges(String),
     /// The repository does not have the shape Work Items requires.
     Repository(String),
     /// The requested path is not inside this repository.
@@ -75,6 +78,7 @@ impl fmt::Display for GitError {
                 }
             }
             Self::Identity(message) => write!(f, "Git has no author identity: {message}"),
+            Self::UnrecordedChanges(message) => write!(f, "{message}"),
             Self::Repository(message) | Self::OutsideRepository(message) => write!(f, "{message}"),
             Self::ReadLimited => write!(f, "reading the project history took too long; try again"),
         }

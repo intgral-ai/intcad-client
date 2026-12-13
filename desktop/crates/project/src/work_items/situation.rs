@@ -40,6 +40,8 @@ pub enum Situation {
     GitVersionUnknown,
     /// The design was saved but not recorded as a version.
     NotRecorded,
+    /// The checkout has saved changes that would not be part of this write.
+    UnrecordedChanges,
     /// Something changed since the page looked.
     Changed,
     /// The project is not a usable Work Items repository.
@@ -69,6 +71,7 @@ impl Situation {
             Self::GitTooOld => "git_too_old",
             Self::GitVersionUnknown => "git_version_unknown",
             Self::NotRecorded => "not_recorded",
+            Self::UnrecordedChanges => "unrecorded_changes",
             Self::Changed => "changed",
             Self::ProjectUnusable => "project_unusable",
             Self::Identity => "identity",
@@ -89,6 +92,7 @@ impl Situation {
             "git_too_old" => Self::GitTooOld,
             "git_version_unknown" => Self::GitVersionUnknown,
             "not_recorded" => Self::NotRecorded,
+            "unrecorded_changes" => Self::UnrecordedChanges,
             "changed" => Self::Changed,
             "project_unusable" => Self::ProjectUnusable,
             "identity" => Self::Identity,
@@ -127,6 +131,10 @@ impl Situation {
             Self::NotRecorded => (
                 "Your file is saved. It has not been recorded as a version yet.",
                 "文件已保存，但尚未记录为版本。",
+            ),
+            Self::UnrecordedChanges => (
+                "The project has saved changes that are not recorded yet.",
+                "项目中存在已保存但尚未记录的更改。",
             ),
             Self::Changed => (
                 "Something changed since you looked.",
@@ -185,6 +193,10 @@ impl Situation {
             Self::NotRecorded => (
                 "Use Recover or Record now to record the saved file.",
                 "请使用“恢复”或“立即记录”来记录已保存的文件。",
+            ),
+            Self::UnrecordedChanges => (
+                "Use Record now to record the saved changes, then try again.",
+                "请使用“立即记录”记录这些已保存的更改，然后重试。",
             ),
             Self::Changed => (
                 "Refresh, then review it again.",
@@ -695,8 +707,8 @@ impl RefusalReason {
 }
 
 impl Situation {
-    pub const ALL: [Self; 14] = [
-        Self::Busy, Self::ForeignChanges, Self::GitMissing, Self::GitTooOld, Self::GitVersionUnknown, Self::NotRecorded, Self::Changed,
+    pub const ALL: [Self; 15] = [
+        Self::Busy, Self::ForeignChanges, Self::GitMissing, Self::GitTooOld, Self::GitVersionUnknown, Self::NotRecorded, Self::UnrecordedChanges, Self::Changed,
         Self::ProjectUnusable, Self::Identity, Self::Slow, Self::Interrupted, Self::Incomplete,
         Self::Refused, Self::Unknown,
     ];
@@ -706,7 +718,7 @@ impl Situation {
             Self::Busy => Action::RetryRead,
             Self::ForeignChanges => Action::Recover,
             Self::GitMissing | Self::GitTooOld | Self::GitVersionUnknown => Action::None,
-            Self::NotRecorded => Action::RecordNow,
+            Self::NotRecorded | Self::UnrecordedChanges => Action::RecordNow,
             Self::Changed => Action::Refresh,
             Self::ProjectUnusable => Action::Refresh,
             Self::Identity => Action::Identity,
@@ -1088,6 +1100,7 @@ impl Situation {
             // A failed Git command may follow a write whose position is unknown.
             GitError::Failed { .. } => Self::Incomplete,
             GitError::Identity(_) => Self::Identity,
+            GitError::UnrecordedChanges(_) => Self::UnrecordedChanges,
             GitError::Repository(_) | GitError::OutsideRepository(_) => Self::ProjectUnusable,
             GitError::ReadLimited => Self::Slow,
         }
@@ -1176,7 +1189,7 @@ impl Situation {
             ActionError::Lock(error) => Self::of_lock(error),
             ActionError::UnsafeConfiguration(_) => Self::ProjectUnusable,
             ActionError::UnsupportedCheckout(_) => Self::ProjectUnusable,
-            ActionError::Dirty(_) => Self::ForeignChanges,
+            ActionError::Dirty(_) => Self::UnrecordedChanges,
             ActionError::Identity(_) => Self::Identity,
             // Path validation happens before a write.
             ActionError::Path(_) => Self::Unknown,
