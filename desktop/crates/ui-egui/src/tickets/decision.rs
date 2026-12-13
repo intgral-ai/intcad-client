@@ -92,6 +92,7 @@ impl Review {
                         RequirementVerdict::Uncovered(_) => "uncovered",
                         RequirementVerdict::Waived { .. } => "waived",
                         RequirementVerdict::Pending => "pending",
+                        RequirementVerdict::NeedsCarry | RequirementVerdict::NotInCandidate => "requirement_changed",
                         _ => "unknown",
                     };
                     json!({ "title": title, "verdict": verdict, "waiver": waiver,

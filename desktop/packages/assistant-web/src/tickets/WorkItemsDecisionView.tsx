@@ -1,4 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
+import type { PointerEvent } from 'react';
 import { Button } from '@/ds/components/Button';
 import { ask, post } from '../host';
 import type { TicketsState, WorkItemsDecision } from '../host';
@@ -41,7 +42,15 @@ export function WorkItemsDecisionView({ decision, context, words, refreshing }: 
     if (!preview || (!dx && !dy)) return;
     const target = { ...pin, option: preview.option };
     if (mode === 'zoom') post({ type: 'ticket_work_items_preview_zoom', ...target, dy });
-    else post({ type: mode === 'pan' ? 'ticket_work_items_preview_pan' : 'ticket_work_items_preview_orbit', ...target, dx, dy });
+    else {
+      // The native camera bounds each message. Subdivide a large coalesced gesture
+      // instead of letting it discard part of the distance.
+      const steps = Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) / 120);
+      for (let step = 0; step < steps; step++) {
+        post({ type: mode === 'pan' ? 'ticket_work_items_preview_pan' : 'ticket_work_items_preview_orbit', ...target,
+          dx: dx / steps, dy: dy / steps });
+      }
+    }
   };
   const flushMotion = () => {
     const motion = pendingMotion.current;
@@ -58,6 +67,19 @@ export function WorkItemsDecisionView({ decision, context, words, refreshing }: 
   const resetView = () => {
     clearMotion();
     if (preview) post({ type: 'ticket_work_items_preview_reset', ...pin, option: preview.option });
+  };
+  const trackDrag = (event: PointerEvent<HTMLDivElement>) => {
+    const start = drag.current;
+    if (!start || event.pointerId !== start.pointer) return;
+    const scale = start.mode === 'pan' ? 400 / Math.max(event.currentTarget.clientHeight, 1) : 1;
+    queueMotion(start.mode, (event.clientX - start.x) * scale, (event.clientY - start.y) * scale);
+    start.x = event.clientX;
+    start.y = event.clientY;
+  };
+  const finishDrag = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.pointerId !== drag.current?.pointer) return;
+    drag.current = undefined;
+    flushMotion();
   };
   useLayoutEffect(() => {
     const surface = orbitSurface.current;
@@ -82,6 +104,7 @@ export function WorkItemsDecisionView({ decision, context, words, refreshing }: 
   const verdicts = {
     pending: words.workItemsGoalCheckPending, pass: words.workItemsGoalCheckPass, miss: words.workItemsGoalCheckMiss,
     waived: words.workItemsGoalCheckWaived, uncovered: words.workItemsGoalCheckUncovered, unknown: words.workItemsGoalCheckUnknown,
+    requirement_changed: words.workItemsDecisionCheckChanged,
   };
   return <WorkItemsReview title={preview?.title ?? decision.title}
     back={preview ? { label: words.workItemsDecisionBack, run: closePreview }
@@ -109,18 +132,11 @@ export function WorkItemsDecisionView({ decision, context, words, refreshing }: 
         drag.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY,
           mode: event.button === 1 || event.shiftKey ? 'pan' : 'orbit' };
       }}
-      onPointerMove={event => {
-        const start = drag.current;
-        if (!start || event.pointerId !== start.pointer) return;
-        const scale = start.mode === 'pan' ? 400 / Math.max(event.currentTarget.clientHeight, 1) : 1;
-        queueMotion(start.mode, (event.clientX - start.x) * scale, (event.clientY - start.y) * scale);
-        start.x = event.clientX;
-        start.y = event.clientY;
-      }}
-      onLostPointerCapture={() => { drag.current = undefined; }}
-      onPointerUp={event => {
-        if (event.pointerId === drag.current?.pointer) drag.current = undefined;
-      }}
+      onPointerMove={trackDrag}
+      onPointerUp={event => { trackDrag(event); finishDrag(event); }}
+      onPointerCancel={finishDrag}
+      onLostPointerCapture={finishDrag}
+      onPointerLeave={flushMotion}
       onKeyDown={event => {
         const direction = arrows[event.key];
         const zoom = event.key === '+' || event.key === '=' ? -60 : event.key === '-' ? 60 : 0;
@@ -139,6 +155,7 @@ export function WorkItemsDecisionView({ decision, context, words, refreshing }: 
       <Button className="shrink-0" type="button" size="sm" variant="secondary" onClick={resetView}>{words.workItemsDecisionResetView}</Button>
     </div>}
     <div hidden={!!preview} className="space-y-4">
+      {decision.choosing && <p role="status">{words.workItemsDecisionRecording}</p>}
       {decision.description && <p className="whitespace-pre-wrap break-words">{decision.description}</p>}
       {decision.loading && <p role="status">{words.workItemsGoalHomeLoading}</p>}
       {(decision.error || refused || decision.current === false || (!decision.loading && !decision.options.length)) &&
@@ -160,7 +177,7 @@ export function WorkItemsDecisionView({ decision, context, words, refreshing }: 
           {!row.ready && <p className="text-sm">{row.requirementChanged
             ? words.workItemsDecisionRequirementChanged : words.workItemsDecisionUnverified}</p>}
           <ul className="space-y-1 text-sm">{row.checks.map((check, index) => <li key={index} className="break-words">
-            {check.title && <bdi>{check.title}: </bdi>}{verdicts[check.verdict]}
+            {check.title && <bdi>{check.title}: </bdi>}<span>{verdicts[check.verdict]}</span>
             {check.measured != null && ` · ${check.measured} mm³`}
             {check.extents?.length && ` · ${check.extents.join(' × ')} mm`}
             {check.waiver && <strong className="block">{words.workItemsDecisionWaiver}</strong>}

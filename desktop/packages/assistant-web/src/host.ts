@@ -702,7 +702,7 @@ export interface WorkItemsInbox {
 export type WorkItemsRequestWords = Record<
   'confirm' | 'edit' | 'carry' | 'review' | 'target' | 'open' | 'edited' | 'automatic' | 'manual' |
   'save' | 'cancel' | 'title' | 'description' | 'type' | 'design' | 'volume' | 'envelope' | 'units' |
-  'axisX' | 'axisY' | 'axisZ' | 'recorded' | 'partial' | 'changed' | 'signIn' | 'busy' | 'unavailable' | 'refused' |
+  'axisX' | 'axisY' | 'axisZ' | 'recorded' | 'partial' | 'changed' | 'signIn' | 'busy' | 'unavailable' | 'refused' | 'uncertain' |
   'workItemsAcceptMain' | 'workItemsAcceptRedirected', string>;
 
 export type RequestConstraint = { kind: 'manual' } | { kind: 'volume'; design: string; max_mm3: number } |
@@ -736,7 +736,7 @@ export interface WorkItemsDecision {
     requirementChanged?: boolean;
     canPreview: boolean;
     picture?: string | null;
-    checks: { title?: string | null; verdict: GoalVerdict; waiver: boolean; measured?: number | null; extents?: number[] | null }[];
+    checks: { title?: string | null; verdict: GoalVerdict | 'requirement_changed'; waiver: boolean; measured?: number | null; extents?: number[] | null }[];
   }[];
   preview?: { option: string; title: string; picture?: string | null } | null;
 }

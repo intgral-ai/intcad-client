@@ -197,7 +197,7 @@ impl HumanAction {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub enum ResponseError { SignIn, Changed, Busy, Unavailable, Refused }
+pub enum ResponseError { SignIn, Changed, Busy, Unavailable, Refused, Uncertain }
 
 impl ResponseError {
     pub fn message_key(self) -> &'static str {
@@ -207,6 +207,7 @@ impl ResponseError {
             Self::Busy => "ui.work_items_inbox_busy",
             Self::Unavailable => "ui.work_items_inbox_unavailable",
             Self::Refused => "ui.work_items_inbox_refused",
+            Self::Uncertain => "ui.work_items_decision_uncertain",
         }
     }
 }
@@ -387,6 +388,7 @@ fn request_words() -> BTreeMap<&'static str, String> {
         ("busy", "ui.work_items_inbox_busy"),
         ("unavailable", "ui.work_items_inbox_unavailable"),
         ("refused", "ui.work_items_inbox_refused"),
+        ("uncertain", "ui.work_items_decision_uncertain"),
     ].into_iter().map(|(name, id)| (name, crate::i18n::tr_reading(id).to_owned())).collect()
 }
 
@@ -464,7 +466,8 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
                         goal: abandoned_review.map_or_else(String::new, |review| review.goal.goal.clone()),
                         operation: abandoned_review.map_or("", |_| "choose"),
                         submission: abandoned_review.map(|review| review.id.clone()),
-                        error: Some(ResponseError::Unavailable), skipped_goals: Vec::new(),
+                        error: Some(if abandoned_review.is_some() { ResponseError::Uncertain } else { ResponseError::Unavailable }),
+                        skipped_goals: Vec::new(),
                     });
                     if let Some(review) = &mut state.decision
                         && review.choosing && response.operation == "choose"
@@ -1054,6 +1057,7 @@ pub(super) fn receive_preview(app: &mut SolveApp, kind: &str, action: &serde_jso
         .filter(|review| review.visible && action["review"].as_str() == Some(&review.id))
         .ok_or(ResponseError::Changed)?;
     if kind == "ticket_work_items_decision_close" {
+        if review.choosing { return Err(ResponseError::Busy); }
         close_decision(app);
         return Ok(());
     }
@@ -1154,6 +1158,7 @@ fn write(
     };
     result.map_err(|error| match error {
         StoreError::Conflict { .. } | StoreError::Missing(_) => ResponseError::Changed,
+        StoreError::Git(_) | StoreError::Action(_) if matches!(response.action, HumanAction::Choose { .. }) => ResponseError::Uncertain,
         StoreError::Git(_) | StoreError::Action(_) => ResponseError::Unavailable,
         _ => ResponseError::Refused,
     })

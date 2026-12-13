@@ -4471,6 +4471,8 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsDecisionNoPicture", "ui.work_items_decision_no_picture"),
         ("workItemsDecisionUnverified", "ui.work_items_decision_unverified"),
         ("workItemsDecisionRequirementChanged", "ui.work_items_decision_requirement_changed"),
+        ("workItemsDecisionCheckChanged", "ui.work_items_decision_check_changed"),
+        ("workItemsDecisionRecording", "ui.work_items_decision_recording"),
         ("workItemsDecisionWaiver", "ui.work_items_decision_waiver"),
         ("workItemsDecisionPreview", "ui.work_items_decision_preview"),
         ("workItemsDecisionBack", "ui.work_items_decision_back"),
