@@ -375,7 +375,7 @@ fn signed_in_legacy_write_routes_accept_valid_page_payloads() {
 
 #[test]
 fn signed_in_definition_routes_accept_valid_page_payloads() {
-    let (project, mut h) = setup(false);
+    let (_project, mut h) = setup(false);
     install(&mut h.app, Who::SignedIn);
     let state = page(&mut h);
     let context = &state["workItemsContext"];
@@ -387,14 +387,25 @@ fn signed_in_definition_routes_accept_valid_page_payloads() {
     }));
     let receipt = &state["workItems"]["definitionReceipt"];
     assert_eq!(receipt["status"], "recorded", "{receipt}");
-    let item = &project.item.item.id;
-    let reference = format!("refs/heads/task/{item}");
-    let tip = git_text(&project.root, &["rev-parse", &reference]);
+    let item = receipt["item"].as_str().unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let pin = loop {
+        h.app.logic(&h.ctx);
+        ui::tickets::poll_background(&mut h.app, &h.ctx);
+        let state = page(&mut h);
+        let detail = &state["workItems"]["detail"];
+        if detail["id"] == item && detail["editTarget"].is_object() {
+            break detail["editTarget"].clone();
+        }
+        assert!(std::time::Instant::now() < deadline, "{detail}");
+        std::thread::yield_now();
+    };
     let state = accepted(&mut h, json!({
         "type":"ticket_work_items_edit", "context":context, "request":"valid-edit",
-        "draft":{"item":item,"target":{"reference":reference,"tip":tip.trim()},"title":"Edited from Tickets","description":"Revised"},
+        "draft":{"item":item,"target":pin,"title":"Edited from Tickets","description":"Revised"},
     }));
-    assert_eq!(state["workItems"]["definitionReceipt"]["status"], "recorded", "{state}");
+    let receipt = &state["workItems"]["definitionReceipt"];
+    assert_eq!(receipt["status"], "recorded", "{receipt}");
 }
 
 #[test]
