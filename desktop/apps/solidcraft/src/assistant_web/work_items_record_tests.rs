@@ -5217,7 +5217,7 @@ fn window_work_inbox_native_responses() {
 #[test]
 fn window_work_chat_pump_requires_sign_in_and_writes_when_signed_in() {
     let mut host = Host::signed_out("window-work-chat-pump");
-    host.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
+    host.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::Ask;
     let goal = inbox_goal(&host, "A bound goal");
     let item_ref = WorkItems::task_ref_for(&goal);
     let git = |root: &std::path::Path, args: &[&str]| {
@@ -5239,6 +5239,7 @@ fn window_work_chat_pump_requires_sign_in_and_writes_when_signed_in() {
     assert_eq!(git(&host.root, &["ls-tree", "-rz", &item_ref, "--", ".intcad"]), item_files);
 
     host.app.account = ui::account::State::with_port(Box::new(Account));
+    host.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
     ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
     ui::work_items_session::bind(&mut host.app, &goal).unwrap();
     let reply = ui::agent_chat::test_pump_work_command(&mut host.app, "work_item.comment", params.clone());

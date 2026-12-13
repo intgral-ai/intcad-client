@@ -287,6 +287,9 @@ pub(crate) fn submit(app: &mut SolveApp, mut req: ControlRequest) {
     );
     let (lease, action) = match captured.and_then(|pending| {
         let action = action?;
+        if app.quit_requested || app.docs.quitting.is_some() {
+            return Err(WorkFailure::new(Reason::Busy));
+        }
         if pending.document != app.session.document_stamp()
             || pending.pin != selection_pin(app, &pending.lease, action.kind())
         {
@@ -349,6 +352,9 @@ fn start_with_effect(
 ) -> Result<(), WorkFailure> {
     if !ready(app) {
         return Err(WorkFailure::new(Reason::Unavailable));
+    }
+    if app.quit_requested || app.docs.quitting.is_some() {
+        return Err(WorkFailure::new(Reason::Busy));
     }
     check_save_lease(app, &lease).map_err(|_| WorkFailure::new(Reason::Changed))?;
     if !lease.actor().is_agent() {
@@ -569,7 +575,12 @@ fn execute(
             params.insert("goal".into(), json!(goal));
         }
         Kind::Integrate | Kind::StartContribution => {
-            let id = params.get("item").and_then(Value::as_str).unwrap_or(goal);
+            let id = match params.get("item") {
+                None => goal,
+                Some(item) => item
+                    .as_str()
+                    .ok_or_else(|| WorkFailure::new(Reason::Invalid))?,
+            };
             let item = scoped_item(id)?;
             if kind == Kind::StartContribution {
                 let label = lease
@@ -744,7 +755,9 @@ fn check_complete(kind: Kind, value: &Value) -> Result<(), WorkFailure> {
         }
         Kind::OpenDecisions => rows("decisions")?.iter().any(|row| !row["error"].is_null()),
         Kind::Gate => {
-            !rows("unreadableItems")?.is_empty()
+            !value["current"].is_boolean()
+                || !value["satisfied"].is_boolean()
+                || !rows("unreadableItems")?.is_empty()
                 || rows("requirements")?
                     .iter()
                     .any(|row| row["verdict"] == "malformed")
