@@ -11,6 +11,8 @@ use std::{
 use intcad_entitlement::Refusal;
 use intcad_project::work_items::{CreateDraft, Git, WorkItems, format};
 use serde_json::{Value, json};
+
+use super::test_support::Temp;
 use solidcraft_engine::Session;
 use solidcraft_ui_egui::{self as ui, account::{AccountPort, AccountView, DeleteAccountGuide, DeviceCode, OwnModelView}};
 
@@ -39,18 +41,15 @@ struct ReadHost {
     git: Git,
     item: String,
     task_tip: String,
-}
-
-impl Drop for ReadHost {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
+    // Fields drop after Drop::drop in declaration order; the owned folder goes last.
+    #[allow(dead_code)] // owned for its Drop, never otherwise read
+    root_owner: Temp,
 }
 
 impl ReadHost {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("intcad-read-host-{}", format::new_id()));
-        std::fs::create_dir(&root).unwrap();
+        let root_owner = Temp::new("read-host");
+        let root = root_owner.to_path_buf();
         let output = std::process::Command::new("git").current_dir(&root).args(["init", "-qb", "main"]).output().unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let git = Git::open(&root).unwrap();
@@ -86,7 +85,7 @@ impl ReadHost {
         ui::tickets::pass_host(&mut app);
         app.logic(&ctx);
         let _ = ui::tickets::receive(&mut app, &ctx, r#"{"type":"ready"}"#);
-        let mut host = Self { app, ctx, root, git, item, task_tip };
+        let mut host = Self { app, ctx, root, git, item, task_tip, root_owner };
         let context = host.context();
         let item = host.item.clone();
         host.open(&context, &item);
