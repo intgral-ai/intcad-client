@@ -453,3 +453,100 @@ fn the_panel_write_rule_is_unchanged() {
         assert!(!ui::save_job::panel_write_allowed(&mut h.app), "{who:?}: no panel write");
     }
 }
+
+
+
+/// The unknown command the engine answers for `id` (the one a read or a passed-through write
+/// has today), suggestions included.
+fn unknown_command(id: &str, hints: &str) -> String {
+    if hints.is_empty() { format!("unknown command `{id}`") } else { format!("unknown command `{id}` (did you mean {hints}?)") }
+}
+
+/// The exact reply today for `id` in each unguarded shape: the unknown-command diagnostic the
+/// engine gives before any project route exists.
+fn assert_unknown_today(h: &mut Harness, id: &str, params: &Value, hints: &str, what: &str) {
+    let error = unknown_command(id, hints);
+    let execute = json!({"command":id,"params":params});
+    assert_eq!(send(h, "engine.execute", execute.clone(), true), json!({"ok":false,"error":error}), "{what}: execute");
+    assert_eq!(
+        send(h, "engine.batch", json!({"commands":[{"command":"document.inspect"},execute.clone()]}), true),
+        json!({"ok":true,"result":{"completed":0,"failed":{"command":id,"error":error,"index":1},"not_run":[0,1],"note":"nothing was run: the batch was checked before its first step","results":[],"rolled_back":false,"undone":0}}),
+        "{what}: batch"
+    );
+    assert_eq!(
+        send(h, "engine.script", json!({"commands":[execute]}), true),
+        json!({"ok":false,"error":format!("step 1 ({id}): {error}")}),
+        "{what}: script"
+    );
+}
+
+#[test]
+fn unknown_record_ids_are_writes_in_every_shape() {
+    for who in [Who::SignedOut, Who::NoPort, Who::Unnamed] {
+        let mut h = app(who);
+        let stamp = stamp(&mut h);
+        for (command, sent) in [
+            ("ticket.archive", "ticket.archive"),
+            ("goal.archive", "goal.archive"),
+            ("work_item.archive", "work_item.archive"),
+            ("work_item.new_write", "work_item.new_write"),
+            ("ticket.archive", " TICKET.Archive "),
+        ] {
+            for (what, method, envelope) in shapes(sent, &json!({}), &stamp) {
+                assert_sign_in(&send(&mut h, method, envelope, true), command, &format!("{who:?}, {command} via {what}"));
+            }
+        }
+    }
+}
+
+#[test]
+fn bare_script_wrappers_find_record_writes() {
+    let mut h = app(Who::SignedOut);
+    let cases = [
+        ("ticket.archive", "engine.execute", json!({"command":"script","params":{"commands":[{"command":"ticket.archive","params":{}}]}})),
+        (
+            "goal.archive",
+            "engine.execute",
+            json!({"command":"engine.execute","params":{"command":"script","params":{"commands":[{"command":"goal.archive","params":{}}]}}}),
+        ),
+        (
+            "work_item.new_write",
+            "engine.batch",
+            json!({"commands":[{"command":"script","params":{"commands":[{"command":"work_item.new_write","params":{}}]}}]}),
+        ),
+    ];
+    for (command, method, envelope) in cases {
+        assert_sign_in(&send(&mut h, method, envelope, true), command, "bare script");
+    }
+}
+
+#[test]
+fn record_reads_stay_open_signed_out_with_todays_exact_outcome() {
+    let mut h = app(Who::SignedOut);
+    for (id, params, hints) in [
+        ("ticket.list", json!({}), "`view.list`, `joint.list` or `panel.list`"),
+        ("ticket.inspect", json!({"id":"T-1"}), "`document.inspect`, `joint.inspect` or `sketch.inspect`"),
+        ("work_item.list", json!({}), "`contact.list`, `joint.list` or `motion.list`"),
+        ("work_item.inspect", json!({"id":"item"}), "`joint.inspect`, `sketch.inspect` or `timeline.inspect`"),
+        ("work_item.history", json!({"item":"item"}), ""),
+        (
+            "work_item.verify_volume",
+            json!({"item":"i","current":"c","evidence":"e","event":"v","requirement":"r"}),
+            "",
+        ),
+        ("work_item.init_preview", json!({}), ""),
+        ("work_item.migrate_preview", json!({}), ""),
+        ("work_item.gate", json!({"goal":"G-1"}), ""),
+        ("work_item.open_decisions", json!({}), ""),
+    ] {
+        assert_unknown_today(&mut h, id, &params, hints, id);
+    }
+}
+
+#[test]
+fn non_record_prefixes_are_not_writes() {
+    let mut h = app(Who::SignedOut);
+    for (id, hints) in [("tickets.archive", ""), ("project.archive", ""), ("workitems.archive", "")] {
+        assert_unknown_today(&mut h, id, &json!({}), hints, id);
+    }
+}
