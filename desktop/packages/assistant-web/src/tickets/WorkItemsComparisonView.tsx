@@ -7,11 +7,12 @@ import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
 import { ErrorNotice } from './ErrorNotice';
 
-export function WorkItemsComparisonView({ view, checkout, context, words, canChoose, error, identity, checkoutPending, checkoutError, thirdEditor, thirdBusy, thirdRetained }: {
+export function WorkItemsComparisonView({ view, checkout, context, words, canChoose, error, identity, checkoutPending, checkoutError, thirdEditor, thirdBusy, thirdRetained, accessNotices }: {
   view: WorkItemsComparison; checkout?: WorkItemsCheckout | null; context: string; words: TicketsState['strings']; canChoose: boolean; error?: WorkItemsError | null;
   identity?: boolean;
   checkoutPending?: boolean; checkoutError?: WorkItemsError | null;
   thirdEditor?: WorkItemsThirdEditor | null; thirdBusy?: boolean; thirdRetained?: string | null;
+  accessNotices?: React.ReactNode;
 }) {
   const comparison = view.id;
   const candidate = view.candidate;
@@ -39,6 +40,7 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
   ];
   return (
     <div className="flex h-dvh flex-col bg-background text-foreground">
+      {accessNotices}
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
         <div className="min-w-0">
           <h1 ref={heading} tabIndex={-1} className="text-lg font-semibold focus-visible:outline-2 focus-visible:outline-border-focus">

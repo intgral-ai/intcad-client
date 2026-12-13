@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/ds/components/Button';
 import { Notice } from '@/ds/components/Notice';
 import { Textarea } from '@/ds/components/Textarea';
-import { ask, lastTickets, post } from '../host';
+import { ask, lastTickets, post, ticketWriteRefusal } from '../host';
 import type { TicketsState, WorkItemDefinitionKind, WorkItemDefinitionPin, WorkItemDefinitionReceipt, WorkItemsSnapshot } from '../host';
 import { DefinitionNotice } from './WorkItemDefinitionMessages';
 import { GitIdentity } from './GitIdentity';
@@ -45,9 +45,10 @@ function Pin({ pin, label }: { pin: WorkItemDefinitionPin; label: string }) {
   </dl>;
 }
 
-export function WorkItemDefinitionForm({ editor, view, words, canWrite, onClose }: {
+export function WorkItemDefinitionForm({ editor, view, words, canWrite, onClose, writeRefusals }: {
   editor: DefinitionEditor; view: WorkItemsSnapshot; words: TicketsState['strings']; canWrite: boolean;
   onClose: (receipt?: Recorded) => void;
+  writeRefusals?: TicketsState['ticketWriteRefusals'];
 }) {
   const { context } = view;
   const { operation } = editor;
@@ -65,7 +66,9 @@ export function WorkItemDefinitionForm({ editor, view, words, canWrite, onClose 
   const live = currentVersion(view, editor);
   const received = view.definitionReceipt;
   const matched = received?.request === request && received.operation === operation ? received : null;
-  const reply = matched ?? lastReply;
+  const denied = ticketWriteRefusal(writeRefusals, operation === 'create' ? 'ticket_work_items_create' : 'ticket_work_items_edit', context, request, words);
+  const reply = matched ?? (denied && request
+    ? { request, operation, status: 'refused' as const, error: denied, identity: false } : lastReply);
   const waiting = request !== null && !reply && !timedOut;
   const missingReceipt = request !== null && !reply && timedOut;
   const uncertain = reply?.status === 'uncertain' || missingReceipt;

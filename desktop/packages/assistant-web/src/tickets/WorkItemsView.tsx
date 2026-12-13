@@ -68,9 +68,10 @@ export function WorkItemsUnavailable({ state }: { state: TicketsState }) {
 export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotice, setupError, historyBusy: scanBusy, answers, thirdEditor, thirdBusy, thirdRetained,
   goalPage, goalBusy, goalReply, goalUncertain, deliveryReply, deliveryHold, snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy,
   contributionPage, contributionPlan, contribution, contributionOpenError, record, unrecorded,
-  notice, additionalNotices, recordedNotice, language }: {
+  notice, additionalNotices, recordedNotice, language, writeRefusals }: {
   view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean; setupError?: WorkItemsError | null;
   readOnly: boolean; readOnlyNotice?: React.ReactNode;
+  writeRefusals?: TicketsState['ticketWriteRefusals'];
   historyBusy: boolean;
   answers: TicketsState['answered'];
   thirdEditor?: WorkItemsThirdEditor | null; thirdBusy?: boolean; thirdRetained?: string | null;
@@ -355,11 +356,15 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
       returnToComparison.current = null;
     }
   }, [view.comparison?.id]);
-  if (view.comparison && !editor) return <WorkItemsComparisonView view={view.comparison} checkout={view.checkout} context={context} words={words}
+  const accessNotices = <>
+    {readOnlyNotice}
+    {unrecorded?.waitingForWriter && <p role="status" className="shrink-0 border-b border-border px-3 py-2 text-sm">{words.workItemsRecoverySignInWait}</p>}
+  </>;
+  if (view.comparison && !editor) return <WorkItemsComparisonView accessNotices={accessNotices} view={view.comparison} checkout={view.checkout} context={context} words={words}
     canChoose={canComment && !owned} error={view.comparisonError} identity={view.comparisonIdentity}
     checkoutPending={view.checkoutPending} checkoutError={view.checkoutError}
     thirdEditor={thirdEditor} thirdBusy={thirdBusy} thirdRetained={thirdRetained} />;
-  if (inHistory) return <WorkItemsHistoryView view={view} item={historyItem} busy={scanBusy} words={words} answers={answers}
+  if (inHistory) return <WorkItemsHistoryView accessNotices={accessNotices} view={view} item={historyItem} busy={scanBusy} words={words} answers={answers}
     page={goalPage} reviewBusy={goalBusy || owned} signedIn={canComment} nativeReply={deliveryReply} nativeHold={deliveryHold}
     snapshotReply={snapshotReply} snapshotRefusals={snapshotRefusals} snapshotRefusalOverflow={snapshotRefusalOverflow} snapshotBusy={snapshotBusy}
     onClose={() => {
@@ -382,8 +387,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
           {words.workItemsRefresh}
         </Button>}
       </header>
-      {readOnlyNotice}
-      {unrecorded?.waitingForWriter && <p role="status" className="shrink-0 border-b border-border px-3 py-2 text-sm">{words.workItemsRecoverySignInWait}</p>}
+      {accessNotices}
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
         <WorkItemsNotices notice={notice} additional={additionalNotices} recorded={recordedNotice}
           words={words} context={context} language={language}
@@ -499,7 +503,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
           </section>
         )}
         {view.definitionAdmissionError && <DefinitionNotice words={words} context={view.context} summary="workItemsDefAdmission" detail={view.definitionAdmissionError} />}
-        {editor ? <WorkItemDefinitionForm editor={editor} view={view} words={words} canWrite={canWrite && !owned} onClose={closeDefinition} /> : <>
+        {editor ? <WorkItemDefinitionForm editor={editor} view={view} words={words} canWrite={canWrite && !owned} writeRefusals={writeRefusals} onClose={closeDefinition} /> : <>
         {recorded && <div role="status" className="mb-3 space-y-1 text-sm">
           <p>{words.workItemsDefRecorded}</p>
           <p className="break-all font-mono text-xs">{recorded.item}</p>
@@ -592,8 +596,8 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
             {detail.definition?.kind === 'goal' && !hasRequirement && detail.requirementError && (
               <ErrorNotice error={detail.requirementError} words={words} role="status" context={context} />
             )}
-            {requirementOpen && canWrite && detail.editTarget && detail.definition?.kind === 'goal' && (
-              <WorkItemRequirementForm view={view} pin={detail.editTarget} words={words} canWrite={canWrite && !owned}
+            {requirementOpen && detail.editTarget && detail.definition?.kind === 'goal' && (
+              <WorkItemRequirementForm view={view} pin={detail.editTarget} words={words} canWrite={canWrite && !owned} writeRefusals={writeRefusals}
                 onClose={() => setRequirementOpen(false)} />
             )}
             {canComment && tip && contributionPage && (

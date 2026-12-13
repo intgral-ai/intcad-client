@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/ds/components/Button';
 import { Notice } from '@/ds/components/Notice';
 import { ErrorNotice } from './ErrorNotice';
-import { post } from '../host';
+import { post, ticketWriteRefusal } from '../host';
 import { GitIdentity } from './GitIdentity';
 import type { TicketsState, WorkItemDefinitionPin, WorkItemRequirementReceipt, WorkItemsSnapshot } from '../host';
 
@@ -10,9 +10,10 @@ import type { TicketsState, WorkItemDefinitionPin, WorkItemRequirementReceipt, W
 const MAX_VOLUME_MM3 = 1e12;
 
 /** Decision 6's one typed goal requirement: title, a manifest design, and a volume bound. */
-export function WorkItemRequirementForm({ view, pin, words, canWrite, onClose }: {
+export function WorkItemRequirementForm({ view, pin, words, canWrite, onClose, writeRefusals }: {
   view: WorkItemsSnapshot; pin: WorkItemDefinitionPin; words: TicketsState['strings'];
   canWrite: boolean; onClose: () => void;
+  writeRefusals?: TicketsState['ticketWriteRefusals'];
 }) {
   const { context } = view;
   const models = view.detail?.requirementModels ?? [];
@@ -23,7 +24,9 @@ export function WorkItemRequirementForm({ view, pin, words, canWrite, onClose }:
   const [timedOut, setTimedOut] = useState(false);
   const titleInput = useRef<HTMLInputElement>(null);
   const received = view.requirementReceipt;
-  const reply: WorkItemRequirementReceipt | null = request && received?.request === request ? received : null;
+  const denied = ticketWriteRefusal(writeRefusals, 'ticket_work_items_requirement_add', context, request, words);
+  const reply: WorkItemRequirementReceipt | null = request && received?.request === request ? received
+    : denied && request ? { request, status: 'refused', error: denied, identity: false } : null;
   const waiting = request !== null && !reply && !timedOut;
   const missingReceipt = request !== null && !reply && timedOut;
   const max = Number(maximum);
