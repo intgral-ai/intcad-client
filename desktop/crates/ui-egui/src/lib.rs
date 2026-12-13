@@ -3756,10 +3756,12 @@ impl SolveApp {
             let held = if waits || shot_waits { None } else { self.control_held.pop_front() };
             let Some(mut req) = held.or_else(|| rx.as_ref().and_then(|rx| rx.try_recv().ok())) else { break };
             if req.refuse_cancelled_chat() {
+                control::release_unstarted(self, &mut req);
                 continue;
             }
             if let Err(error) = execution_guard::admit(self, &mut req) {
                 let _ = req.reply.send(execution_guard::refusal_json(&error));
+                control::release_unstarted_with(self, &mut req, error.release_code());
                 continue;
             }
             if shot_waits {
