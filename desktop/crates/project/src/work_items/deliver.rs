@@ -995,7 +995,7 @@ mod delivery_tests {
     use super::*;
     use crate::work_items::{Item, Recovery, WorkItems, integrate, recover, test_support::Temp};
 
-    fn fixture() -> (PathBuf, Git, Confirm, Temp) {
+    fn fixture() -> (Temp, PathBuf, Git, Confirm) {
         let parent = Temp::new("deliver-checked-out");
         let created = crate::project::create(&parent, "project", "Box").unwrap();
         let root = created.project.root().to_path_buf();
@@ -1031,12 +1031,12 @@ mod delivery_tests {
             item, source, target_ref: "refs/heads/main".into(), target: base,
             candidate: candidate.tree, review: candidate.review,
         };
-        (root, git, confirm, parent)
+        (parent, root, git, confirm)
     }
 
     #[test]
     fn an_undone_delivery_refuses_a_new_review_without_a_candidate() {
-        let (root, git, confirm, _parent) = fixture();
+        let (_parent, root, git, confirm) = fixture();
         let delivery = deliver(&root, &confirm, "reported-actor", "approved").unwrap();
         let undo = revert(&root, "refs/heads/main", &delivery.commit, Some(1)).unwrap();
         let candidates = git.refs(&["refs/intcad/candidates"]).unwrap();
@@ -1098,7 +1098,7 @@ mod delivery_tests {
 
     #[test]
     fn a_checked_out_delivery_refuses_saved_changes_without_publishing() {
-        let (root, git, confirm, _parent) = fixture();
+        let (_parent, root, git, confirm) = fixture();
         let base = git.resolve("refs/heads/main").unwrap();
         let mut changed = solidcraft_engine::Session::default();
         changed.execute("solid.box", &serde_json::json!({"length": 9, "width": 4, "height": 3})).unwrap();
@@ -1134,7 +1134,7 @@ mod delivery_tests {
             ("publication-checkout", false), ("publication-checkout-guard", true),
             ("publication-ref", false), ("publication-retire", false),
         ] {
-            let (root, git, confirm, _parent) = fixture();
+            let (_parent, root, git, confirm) = fixture();
             let base = git.resolve("refs/heads/main").unwrap();
             let delivered = git.blob(&confirm.candidate, "Box.sc").unwrap().unwrap();
             let checkpoint = stop.strip_suffix("-guard").unwrap_or(stop);

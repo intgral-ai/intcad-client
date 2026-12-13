@@ -860,7 +860,7 @@ mod tests {
     use crate::work_items::Link;
     use crate::work_items::panel_goal;
 
-    fn requirement_project() -> (std::path::PathBuf, Git, String, crate::work_items::test_support::Temp) {
+    fn requirement_project() -> (crate::work_items::test_support::Temp, std::path::PathBuf, Git, String) {
         let owner = crate::work_items::test_support::scratch_repo();
         let root = owner.to_path_buf();
         let design = root.join("Bracket.sc");
@@ -878,7 +878,7 @@ mod tests {
         ]).unwrap();
         let tip = git.commit_object(&tree, std::slice::from_ref(&head), "goal").unwrap();
         git.text(&["update-ref", "refs/heads/task/goal", &tip]).unwrap();
-        (root, git, tip, owner)
+        (owner, root, git, tip)
     }
 
     fn draft(tip: &str, path: &str, max_mm3: f64) -> AddVolumeRequirement {
@@ -893,7 +893,7 @@ mod tests {
 
     #[test]
     fn requirement_models_refuses_a_noncanonical_design_path() {
-        let (_root, git, tip, _owner) = requirement_project();
+        let (_owner, _root, git, tip) = requirement_project();
         let manifest_path = ".intcad/project.toml";
         let manifest = git.blob(&tip, manifest_path).unwrap().unwrap();
         let manifest = String::from_utf8(manifest).unwrap().replace(
@@ -916,7 +916,7 @@ mod tests {
             ("other link", (|goal: &mut Item| goal.links.push(Link { rel: "parent".into(), id: "other".into(), extra: Default::default() })) as fn(&mut Item)),
             ("extra", (|goal: &mut Item| { goal.extra.insert("future".into(), serde_json::json!(true)); }) as fn(&mut Item)),
         ] {
-            let (root, git, tip, _owner) = requirement_project();
+            let (_owner, root, git, tip) = requirement_project();
             let mut goal = format::parse_item(&git.blob(&tip, &Item::path("goal")).unwrap().unwrap()).unwrap();
             edit(&mut goal);
             let tree = git.tree_from(Some(&tip), &[
@@ -935,7 +935,7 @@ mod tests {
 
     #[test]
     fn volume_requirement_ignores_a_requirement_closure_cannot_accept() {
-        let (_root, git, tip, _owner) = requirement_project();
+        let (_owner, _root, git, tip) = requirement_project();
         let mut goal = format::parse_item(&git.blob(&tip, &Item::path("goal")).unwrap().unwrap()).unwrap();
         goal.links.push(Link { rel: "requires".into(), id: "limit".into(), extra: Default::default() });
         let mut requirement = Item::new("limit".into(), "requirement", "Bound".into());
@@ -952,7 +952,7 @@ mod tests {
 
     #[test]
     fn requirement_add_commits_the_closure_shape_and_a_goal_review_confirms() {
-        let (root, git, tip, _owner) = requirement_project();
+        let (_owner, root, git, tip) = requirement_project();
         let store = WorkItems::open(&root).unwrap();
         let result = record_requirement(&store, "alice", &draft(&tip, "Bracket.sc", 25.0)).unwrap();
         let RequirementResult::Recorded { item, requirement, reference, commit } = result else {
@@ -1005,7 +1005,7 @@ mod tests {
 
     #[test]
     fn requirement_add_refuses_a_second_requirement_a_moved_pin_and_an_invalid_input() {
-        let (root, git, tip, _owner) = requirement_project();
+        let (_owner, root, git, tip) = requirement_project();
         let store = WorkItems::open(&root).unwrap();
         let RequirementResult::Recorded { commit, .. } =
             record_requirement(&store, "alice", &draft(&tip, "Bracket.sc", 25.0)).unwrap() else {
@@ -1068,7 +1068,7 @@ mod tests {
 
     #[test]
     fn requirement_add_requires_a_configured_identity() {
-        let (root, git, tip, _owner) = requirement_project();
+        let (_owner, root, git, tip) = requirement_project();
         git.text(&["config", "user.name", ""]).unwrap();
         git.text(&["config", "user.email", ""]).unwrap();
         let store = WorkItems::open(&root).unwrap();
@@ -1086,7 +1086,7 @@ mod tests {
 
     #[test]
     fn requirement_add_refuses_bad_paths_on_a_fresh_goal_before_any_requirement() {
-        let (root, git, tip, _owner) = requirement_project();
+        let (_owner, root, git, tip) = requirement_project();
         let manifest_path = ".intcad/project.toml";
         let manifest = String::from_utf8(git.blob(&tip, manifest_path).unwrap().unwrap()).unwrap().replace(
             "designs = [\"Bracket.sc\"]",
@@ -1110,7 +1110,7 @@ mod tests {
     #[test]
     fn requirement_add_refuses_a_non_goal_unfinished_action_and_bad_title() {
         // A task branch that holds a ticket, not a goal.
-        let (root, git, tip, _owner) = requirement_project();
+        let (_owner, root, git, tip) = requirement_project();
         let ticket = Item::new("goal".into(), "ticket", "Not a goal".into());
         let tree = git.tree_from(Some(&tip), &[(Item::path("goal"), Some(format::item_bytes(&ticket).unwrap()))]).unwrap();
         let moved = git.commit_object(&tree, &[tip.clone()], "ticket\n").unwrap();
@@ -1171,7 +1171,7 @@ mod tests {
 
     #[test]
     fn requirement_uncertainty_reconciles_from_the_exact_branch_without_writing() {
-        let (root, git, tip, _owner) = requirement_project();
+        let (_owner, root, git, tip) = requirement_project();
         let store = WorkItems::open(&root).unwrap();
         let RequirementResult::Recorded { commit, requirement, .. } =
             record_requirement(&store, "alice", &draft(&tip, "Bracket.sc", 25.0)).unwrap() else {

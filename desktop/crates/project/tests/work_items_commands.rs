@@ -1550,7 +1550,7 @@ fn panel_history_reads_a_pinned_checked_out_target_without_writing() {
     assert_eq!(restored["undone"], true);
 }
 
-fn checked_out_delivery() -> (PathBuf, intcad_project::work_items::Git, String, intcad_project::work_items::deliver::Confirm, Temp) {
+fn checked_out_delivery() -> (Temp, PathBuf, intcad_project::work_items::Git, String, intcad_project::work_items::deliver::Confirm) {
     use intcad_project::work_items::{Git, deliver::Confirm, integrate};
     let (root, mut session) = project();
     let git = Git::open(&root).unwrap();
@@ -1572,13 +1572,14 @@ fn checked_out_delivery() -> (PathBuf, intcad_project::work_items::Git, String, 
         item: item.clone(), source, target_ref: "refs/heads/main".into(), target: main,
         candidate: candidate.tree, review: candidate.review,
     };
-    (root.to_path_buf(), git, item, confirm, root)
+    let root_path = root.to_path_buf();
+    (root, root_path, git, item, confirm)
 }
 
 #[test]
 fn delivery_into_the_checked_out_main_installs_the_delivery_tree_and_keeps_head() {
     use intcad_project::work_items::deliver;
-    let (root, git, _item, confirm, _owner) = checked_out_delivery();
+    let (_owner, root, git, _item, confirm) = checked_out_delivery();
     let delivered_bytes = git.blob(&confirm.candidate, "Bracket.sc").unwrap().unwrap();
     let delivery = deliver::deliver(&root, &confirm, "reported-actor", "approved").unwrap();
     assert!(delivery.checked_out);
@@ -1595,7 +1596,7 @@ fn delivery_into_the_checked_out_main_installs_the_delivery_tree_and_keeps_head(
 #[test]
 fn delivery_into_a_dirty_checked_out_main_changes_nothing() {
     use intcad_project::work_items::deliver;
-    let (root, git, _item, confirm, _owner) = checked_out_delivery();
+    let (_owner, root, git, _item, confirm) = checked_out_delivery();
     let main = git.resolve("refs/heads/main").unwrap();
     std::fs::write(root.join("Bracket.sc"), b"dirty local edit\n").unwrap();
     let error = deliver::deliver(&root, &confirm, "reported-actor", "approved").unwrap_err().to_string();
@@ -1607,7 +1608,7 @@ fn delivery_into_a_dirty_checked_out_main_changes_nothing() {
 #[test]
 fn delivery_into_main_checked_out_in_another_worktree_names_that_folder() {
     use intcad_project::work_items::{Git, deliver};
-    let (root, git, _item, mut confirm, _owner) = checked_out_delivery();
+    let (_owner, root, git, _item, mut confirm) = checked_out_delivery();
     let owner = Temp::new("checked-out-other");
     let other = owner.join("checkout");
     let main = git.resolve("refs/heads/main").unwrap();
@@ -1629,7 +1630,7 @@ fn delivery_into_main_checked_out_in_another_worktree_names_that_folder() {
 #[test]
 fn a_stale_delivery_target_is_refused_before_any_install() {
     use intcad_project::work_items::deliver;
-    let (root, git, _item, mut confirm, _owner) = checked_out_delivery();
+    let (_owner, root, git, _item, mut confirm) = checked_out_delivery();
     let main = git.resolve("refs/heads/main").unwrap();
     confirm.target = "0".repeat(40);
     let error = deliver::deliver(&root, &confirm, "reported-actor", "approved").unwrap_err();
@@ -1641,7 +1642,7 @@ fn a_stale_delivery_target_is_refused_before_any_install() {
 #[test]
 fn undo_and_one_path_restore_install_on_the_checked_out_main() {
     use intcad_project::work_items::deliver;
-    let (root, git, _item, confirm, _owner) = checked_out_delivery();
+    let (_owner, root, git, _item, confirm) = checked_out_delivery();
     let old_bytes = std::fs::read(root.join("Bracket.sc")).unwrap();
     let delivered_bytes = git.blob(&confirm.candidate, "Bracket.sc").unwrap().unwrap();
     let delivery = deliver::deliver(&root, &confirm, "reported-actor", "approved").unwrap();
