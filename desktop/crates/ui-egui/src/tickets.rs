@@ -2654,7 +2654,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
         app.tickets.write_refusals.retain(|refusal| {
             refusal["context"] == context
                 && refusal["request"].as_str().is_some_and(|request| {
-                    !app.tickets.work_items.has_definition_or_requirement_receipt(request)
+                    !app.tickets.work_items.has_form_receipt(request)
                 })
         });
         if work_items["checkout"].is_object() {
@@ -3102,6 +3102,23 @@ pub(crate) fn page_sign_in_refusal(app: &mut SolveApp) -> String {
     crate::i18n::format_reading("ui.tickets_sign_in_to_change", &[])
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn refuse_page_form(app: &mut SolveApp, kind: &str, action: &serde_json::Value, code: &str) {
+    if matches!(kind, "ticket_work_items_comment" | "ticket_work_items_create" | "ticket_work_items_edit" | "ticket_work_items_requirement_add")
+        && let (Some(request), Some(context)) = (action["request"].as_str(), action["context"].as_str())
+        && context == app.tickets.work_items.context()
+        && request.len() <= 128
+        && !app.tickets.work_items.has_form_receipt(request)
+    {
+        let receipts = &mut app.tickets.write_refusals;
+        receipts.retain(|reply| reply["request"] != request || reply["type"] != kind || reply["context"] != context);
+        if receipts.len() >= 32 {
+            receipts.remove(0);
+        }
+        receipts.push(serde_json::json!({ "type": kind, "request": request, "context": context, "code": code }));
+    }
+}
+
 /// One message from the tickets view's own web view, as JSON. Only the tickets view's requests are
 /// taken here ([`act`]); the Assistant's view has no way to them (its `web::act` refuses them).
 /// Every message is answered in the next state (`answered`, the latest few): the page's own number for it (`ask`)
@@ -3121,20 +3138,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
     let kind = action.get("type").and_then(serde_json::Value::as_str).ok_or("no type")?;
     let access = page_message_access(kind);
     if access != Some(PageMessageAccess::Read) && !crate::save_job::signed_in_writer(app) {
-        if matches!(kind, "ticket_work_items_create" | "ticket_work_items_edit" | "ticket_work_items_requirement_add")
-            && let (Some(request), Some(context)) = (action["request"].as_str(), action["context"].as_str())
-            && context == app.tickets.work_items.context()
-            && request.len() <= 128
-            && !app.tickets.work_items.has_definition_or_requirement_receipt(request)
-        {
-            let receipts = &mut app.tickets.write_refusals;
-            if receipts.len() >= 32 {
-                receipts.remove(0);
-            }
-            receipts.push(serde_json::json!({
-                "type": kind, "request": request, "context": context, "code": "sign_in_to_make_changes",
-            }));
-        }
+        refuse_page_form(app, kind, &action, "sign_in_to_make_changes");
         answer(app, (n, ask, false));
         ctx.request_repaint();
         return Err(page_sign_in_refusal(app));
@@ -3153,6 +3157,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             page_activation(app) == activation
         }
     }) {
+        refuse_page_form(app, kind, &action, "stale_session");
         answer(app, (n, ask, false));
         ctx.request_repaint();
         return Err(STALE_PAGE.into());

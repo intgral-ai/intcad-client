@@ -1077,16 +1077,18 @@ export interface TicketsState {
 }
 
 export interface TicketWriteRefusal {
-  type: 'ticket_work_items_create' | 'ticket_work_items_edit' | 'ticket_work_items_requirement_add';
+  type: 'ticket_work_items_comment' | 'ticket_work_items_create' | 'ticket_work_items_edit' | 'ticket_work_items_requirement_add';
   context: string;
   request: string;
-  code: 'sign_in_to_make_changes';
+  code: 'sign_in_to_make_changes' | 'stale_session';
 }
 
 export function ticketWriteRefusal(refusals: TicketWriteRefusal[] | undefined, type: TicketWriteRefusal['type'],
   context: string, request: string | null, words: TicketsState['strings']): WorkItemsError | null {
-  if (!refusals?.some(reply => reply.context === context && reply.type === type && reply.request === request)) return null;
-  return { situation: 'refused', action: 'none', summary: words.ticketsSignInToChange, next: '', details: '' };
+  const refusal = refusals?.find(reply => reply.context === context && reply.type === type && reply.request === request);
+  if (!refusal) return null;
+  const summary = refusal.code === 'stale_session' ? words.ticketsProjectChanged : words.ticketsSignInToChange;
+  return { situation: 'refused', action: 'none', summary, next: '', details: '' };
 }
 
 /** What the host pushes: the Assistant's state, or the tickets view's. */

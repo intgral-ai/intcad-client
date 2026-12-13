@@ -1,6 +1,6 @@
 import { ChevronLeft, ChevronRight, Plus, RefreshCw } from 'lucide-react';
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { ask, post } from '../host';
+import { ask, post, ticketWriteRefusal } from '../host';
 import type { TicketsState, WorkItemDefinitionReceipt, WorkItemsComparisonOpen, WorkItemsContributionPlanReply, WorkItemsContributionReply, WorkItemsRecord, WorkItemsSnapshot, WorkItemsThirdEditor, WorkItemsUnrecorded, WorkItemsWriteNotice } from '../host';
 import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
@@ -218,7 +218,9 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
     setDefinitionUncertain(false);
     setEditor(null);
   }, [editor]);
-  const reply = submitted?.request === view.comment?.request ? view.comment : null;
+  const deniedComment = submitted && ticketWriteRefusal(writeRefusals, 'ticket_work_items_comment', context, submitted.request, words);
+  const reply = submitted?.request === view.comment?.request ? view.comment : deniedComment
+    ? { status: 'refused' as const, error: deniedComment, identity: false } : null;
   useEffect(() => {
     // The host can refuse at the page door after sign-out, before a comment receipt exists.
     if (readOnly && submitted && !reply) setSubmitted(null);

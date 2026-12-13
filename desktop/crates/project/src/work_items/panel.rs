@@ -1928,8 +1928,9 @@ impl Panel {
     }
 
     /// The door can refuse a replay without rewriting a cached operation's outcome.
-    pub fn has_definition_or_requirement_receipt(&self, request: &str) -> bool {
+    pub fn has_form_receipt(&self, request: &str) -> bool {
         self.definition_receipts.contains_key(request) || self.requirement_receipts.contains_key(request)
+            || self.comment_receipts.iter().any(|receipt| receipt.request == request)
     }
 
     /// Add the one typed volume requirement and its goal link under the same
