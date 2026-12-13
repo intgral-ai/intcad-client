@@ -4884,7 +4884,9 @@ fn replacing_a_checkout_at_the_same_path_does_not_inherit_its_notice_or_decision
     // Repopulate the prompts after the successful write invalidated them.
     ui::tickets::test_set_pending_archive_decisions(&mut goal.app, "replacedcheckout");
     assert!(goal.state()["workItemsUnrecorded"]["restoreConfirm"].is_array());
-    let other = Goal::new();
+    let mut other = Goal::new();
+    let replacement_bytes = std::fs::read(other.root.join("Box.sc")).unwrap();
+    goal_adoption_journal(&mut other, "replacementjournal", &replacement_bytes);
     let moved = goal.root.with_extension("replaced");
     std::fs::rename(&goal.root, &moved).unwrap();
     std::fs::rename(&other.root, &goal.root).unwrap();
@@ -4893,6 +4895,9 @@ fn replacing_a_checkout_at_the_same_path_does_not_inherit_its_notice_or_decision
     assert!(replacement["workItemsNotice"].is_null());
     assert!(replacement["workItemsUnrecorded"]["restoreConfirm"].is_null());
     assert!(replacement["workItemsUnrecorded"]["discardConfirm"].is_null());
+    assert!(goal.root.join(".git/intcad-work-items/journal/replacementjournal.json").exists(),
+        "the old design tab was mistaken for opening the replacement project");
+    assert_eq!(std::fs::read(goal.root.join("Box.sc")).unwrap(), replacement_bytes);
     std::fs::rename(&goal.root, &other.root).unwrap();
     std::fs::rename(moved, &goal.root).unwrap();
 }
