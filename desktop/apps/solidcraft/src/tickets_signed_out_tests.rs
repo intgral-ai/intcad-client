@@ -254,6 +254,32 @@ fn a_door_refusal_identifies_the_exact_definition_or_requirement_request() {
 }
 
 #[test]
+fn a_signed_out_replay_does_not_claim_a_cached_definition_wrote_nothing() {
+    let (project, mut h) = setup(false);
+    install(&mut h.app, Who::SignedIn);
+    let state = page(&mut h);
+    let context = &state["workItemsContext"];
+    let base = &state["workItems"]["createBase"];
+    let first = json!({
+        "type":"ticket_work_items_create", "context":context, "request":"first-recorded",
+        "draft":{"base":base,"kind":"ticket","title":"First definition","description":""},
+    });
+    let state = accepted(&mut h, first.clone());
+    assert_eq!(state["workItems"]["definitionReceipt"]["status"], "recorded");
+    let mut second = first.clone();
+    second["request"] = json!("second-recorded");
+    second["draft"]["title"] = json!("Second definition");
+    let state = accepted(&mut h, second);
+    assert_eq!(state["workItems"]["definitionReceipt"]["request"], "second-recorded");
+    assert_eq!(state["workItems"]["definitionReceipt"]["status"], "recorded");
+    install(&mut h.app, Who::SignedOut);
+    assert_eq!(without_project_changes(&project, || receive(&mut h, first)).unwrap_err(), SIGN_IN);
+    let state = page(&mut h);
+    assert!(!state["ticketWriteRefusals"].as_array().unwrap().iter().any(|reply| reply["request"] == "first-recorded"),
+        "a replay of a recorded operation was treated as a fresh refusal");
+}
+
+#[test]
 fn queued_legacy_bookkeeping_does_not_transfer_to_a_new_writer() {
     let (project, mut h) = setup(true);
     install(&mut h.app, Who::SignedIn);
