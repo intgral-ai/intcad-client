@@ -417,18 +417,23 @@ fn tickets_goal_host_ready_worker_cannot_publish_on_the_rail_close_frame() {
 }
 
 #[test]
-fn tickets_goal_host_ready_worker_cannot_publish_on_os_close_with_unsaved_prompt() {
+fn tickets_goal_host_finishes_confirmed_closure_before_the_os_close_unsaved_prompt() {
     let mut goal = Goal::new();
+    assert_ne!(Git::checkout_symbolic_ref(&goal.root).unwrap().as_deref(), Some(GOAL_REF));
     goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
     assert!(goal.app.session.is_dirty());
     goal.prepare_confirmation();
     goal.frame(vec![], true, |_| {});
-    assert!(!goal.app.quit_requested, "OS close asked about the unsaved design");
+    assert!(!goal.app.quit_requested, "OS close is waiting for the confirmed closure");
     assert!(ui::documents::any_dirty(&goal.app));
-    goal.assert_not_published();
-    assert_eq!(goal.state()["workItemsGoalBusy"], false);
+    goal.settle_publication();
+    let recorded = goal.git.resolve(GOAL_REF).unwrap();
+    assert_ne!(recorded, goal.tip);
+    goal.app.logic(&goal.ctx);
+    assert!(goal.app.docs.closing.is_some(), "Quit still asks about the unrelated dirty design");
     goal.frame(vec![], false, |app| ui::documents::answer_prompt(app, ui::documents::Answer::Cancel));
-    goal.assert_not_published();
+    assert!(!goal.app.quit_requested && ui::documents::any_dirty(&goal.app));
+    assert_eq!(goal.git.resolve(GOAL_REF).unwrap(), recorded);
 }
 
 #[test]

@@ -112,7 +112,7 @@ impl State {
 
     /// A publication owns its checkout from admission through settlement.
     pub(super) fn unsettled_checkouts(&self) -> impl Iterator<Item = (&RootKey, super::work_items_record::OwnerOperation)> {
-        self.worker.as_ref().filter(|worker| worker.protected)
+        self.worker.as_ref().filter(|worker| worker.phase == WorkerPhase::Publication)
             .and_then(|worker| worker.root.as_ref().map(|root| (root, worker.request.owner_operation())))
             .into_iter()
             .chain(self.deferred_publications.iter().map(|result| (&result.checkout, result.request.owner_operation())))
@@ -156,15 +156,20 @@ impl State {
         self.deferred_publications.retain(|result| &result.checkout != checkout);
     }
 
-    /// A confirmed undo or restore owns its checkout during preparation as well as publication.
-    /// An already-admitted goal publication also keeps its existing ownership until reaped.
+    /// A live confirmation owns its checkout during preparation. Once admitted, a publication
+    /// keeps that checkout until reaped even if the original page goes away.
     pub(super) fn confirmed_change_checkout(&self) -> Option<&RootKey> {
         let worker = self.worker.as_ref()?;
-        (worker.protected || (worker.request.operation == Operation::DeliveryConfirm
-            && worker.epoch == self.epoch
-            && self.reply.as_ref().is_some_and(|reply|
-                reply.request == worker.request && matches!(reply.outcome, Outcome::Pending))))
-            .then_some(worker.root.as_ref()).flatten()
+        match worker.phase {
+            WorkerPhase::Publication => worker.root.as_ref(),
+            WorkerPhase::Confirmation if worker.epoch == self.epoch
+                && self.reply.as_ref().is_some_and(|reply|
+                    reply.request == worker.request && matches!(reply.outcome, Outcome::Pending)) =>
+            {
+                worker.root.as_ref()
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn deferred_checkouts(&self) -> impl Iterator<Item = &RootKey> {
@@ -237,6 +242,13 @@ struct CompletedPublication {
     stamp: CompletionStamp,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WorkerPhase {
+    Read,
+    Confirmation,
+    Publication,
+}
+
 struct Worker {
     thread: thread::JoinHandle<()>,
     result: mpsc::Receiver<Completion>,
@@ -245,7 +257,7 @@ struct Worker {
     account: super::work_items_record::AccountEpoch,
     request: Request,
     /// An admitted publication runs to completion and is reconciled even if the view is gone.
-    protected: bool,
+    phase: WorkerPhase,
     /// The checkout admitted with a protected publication; later observation cannot change it.
     root: Option<RootKey>,
     unavailable: Option<Completion>,
@@ -273,7 +285,7 @@ fn invalidate_from_design(state: &mut super::State, current: Option<&str>) {
     // The page may go away between confirmation and admission. Revoke the
     // decision as before, but keep the result with the design that was shown.
     if let Some(root) = goal.confirmed_change_checkout().cloned()
-        && goal.worker.as_ref().is_some_and(|worker| !worker.protected)
+        && goal.worker.as_ref().is_some_and(|worker| worker.phase == WorkerPhase::Confirmation)
         && let Some(live) = goal.live.as_ref()
         && let (Some(design), Some(account)) = (live.design.clone(), live.actor.clone())
     {
@@ -453,7 +465,7 @@ pub(super) fn poll_protected(app: &mut SolveApp, ctx: &egui::Context) {
             Identity::Different(_) => {}
         }
     }
-    let Some(worker) = app.tickets.work_items_goal.worker.as_ref().filter(|worker| worker.protected) else {
+    let Some(worker) = app.tickets.work_items_goal.worker.as_ref().filter(|worker| worker.phase == WorkerPhase::Publication) else {
         return;
     };
     if !worker.thread.is_finished() {
@@ -497,8 +509,7 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context, frame_settled: bool)
         ctx.request_repaint_after(Duration::from_millis(50));
         return;
     }
-    let protected = goal.worker.as_ref().is_some_and(|worker| worker.protected);
-    if protected {
+    if goal.worker.as_ref().is_some_and(|worker| worker.phase == WorkerPhase::Publication) {
         // Once admitted, the publication cannot be cancelled by navigation, a page generation
         // or an account change. The owner takes its result now and reconciles it even hidden.
         poll_protected(app, ctx);
@@ -805,7 +816,7 @@ fn record_delivery_publication(state: &mut super::State, result: &DeliveryChange
 }
 
 fn spawn(
-    state: &mut super::State, request: Request, ctx: &egui::Context,
+    state: &mut super::State, request: Request, phase: WorkerPhase, ctx: &egui::Context,
     run: impl FnOnce() -> Completion + Send + 'static,
 ) {
     let (send, result) = mpsc::channel();
@@ -818,12 +829,18 @@ fn spawn(
         let _ = send.send(run());
         repaint.request_repaint();
     });
-    let epoch = state.work_items_goal.epoch;
-    state.work_items_goal.reply = Some(Reply { request: request.clone(), outcome: Outcome::Pending });
+    let goal = &mut state.work_items_goal;
+    if phase == WorkerPhase::Confirmation
+        && let (Some(checkout), Some(design)) = (goal.checkout.clone(), goal.live.as_ref().and_then(|live| live.design.clone()))
+    {
+        goal.cancelled_delivery.remove(&(checkout, design));
+    }
+    let epoch = goal.epoch;
+    goal.reply = Some(Reply { request: request.clone(), outcome: Outcome::Pending });
     match thread {
-        Ok(thread) => state.work_items_goal.worker = Some(Worker {
-            thread, result, epoch, account: super::work_items_record::AccountEpoch::default(), request, protected: false,
-            root: state.work_items_goal.checkout.clone(), unavailable: None, notice: None,
+        Ok(thread) => goal.worker = Some(Worker {
+            thread, result, epoch, account: super::work_items_record::AccountEpoch::default(), request, phase,
+            root: goal.checkout.clone(), unavailable: None, notice: None,
         }),
         Err(_) => {
             dismiss(state);
@@ -881,7 +898,7 @@ fn spawn_publication(
     let account = super::work_items_record::account_epoch(app);
     match thread {
         Ok(thread) => app.tickets.work_items_goal.worker = Some(Worker {
-            thread, result, epoch, account, request, protected: true, root: Some(root), unavailable: Some(unavailable), notice,
+            thread, result, epoch, account, request, phase: WorkerPhase::Publication, root: Some(root), unavailable: Some(unavailable), notice,
         }),
         Err(_) => publication_did_not_start(app, request),
     }
@@ -1000,7 +1017,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
                 &host, &request.context, field("generation"), field("commit"), field("receiptPath"), change,
             ) {
                 Ok(job) => {
-                    spawn(state, request, ctx, || Completion::DeliveryPreview(job.run()));
+                    spawn(state, request, WorkerPhase::Read, ctx, || Completion::DeliveryPreview(job.run()));
                     return Ok(());
                 }
                 Err(result) => Outcome::DeliveryResult { result },
@@ -1018,14 +1035,11 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
                 Value::Number(value) if value.as_u64() == Some(1) => Some(1),
                 _ => return Err("invalid delivery mainline".into()),
             };
-            if let (Some(root), Some(design)) = (state.work_items_goal.checkout.clone(), app.session.path.clone()) {
-                state.work_items_goal.cancelled_delivery.remove(&(root, design));
-            }
             match state.work_items.begin_delivery_change_confirmation(
                 &host, &request.context, field("review"), mainline, action["exclusive"].as_bool() == Some(true),
             ) {
                 Ok(job) => {
-                    spawn(state, request, ctx, || checked_write(writer, || {}, |check| Completion::DeliveryConfirm(job.run_checked(check))));
+                    spawn(state, request, WorkerPhase::Confirmation, ctx, || checked_write(writer, || {}, |check| Completion::DeliveryConfirm(job.run_checked(check))));
                     return Ok(());
                 }
                 Err(result) => {
@@ -1038,7 +1052,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
             dismiss(state);
             match state.work_items.begin_goal_review(&host, &request.context, &request.item, &request.tip) {
                 Ok(job) => {
-                    spawn(state, request, ctx, || Completion::Review(job.run()));
+                    spawn(state, request, WorkerPhase::Read, ctx, || Completion::Review(job.run()));
                     return Ok(());
                 }
                 Err(error) => Outcome::Failed { error },
@@ -1061,7 +1075,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
             } else {
                 match state.work_items.begin_goal_confirmation(&host, &request.context, field("review"), &request.item, &request.tip, field("tree")) {
                     Ok(job) => {
-                        spawn(state, request, ctx, || checked_write(writer, || {}, |check| Completion::Confirm(job.run_checked(check))));
+                        spawn(state, request, WorkerPhase::Confirmation, ctx, || checked_write(writer, || {}, |check| Completion::Confirm(job.run_checked(check))));
                         return Ok(());
                     }
                     Err(publication) => Outcome::Publication { publication },
@@ -1072,7 +1086,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
             let root = state.root.clone().ok_or("the local project is unavailable")?;
             dismiss(state);
             let (item, tip) = (request.item.clone(), request.tip.clone());
-            spawn(state, request, ctx, move || Completion::History(read_goal_history(&root, &item, &tip)));
+            spawn(state, request, WorkerPhase::Read, ctx, move || Completion::History(read_goal_history(&root, &item, &tip)));
             return Ok(());
         }
         History => Outcome::Stale,
