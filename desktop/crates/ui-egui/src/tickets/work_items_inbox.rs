@@ -190,9 +190,7 @@ impl State {
     }
 
     pub(super) fn has_separate_main(&self) -> bool {
-        self.scope.as_ref().is_some_and(|scope| {
-            scope.live.copy().is_some_and(|copy| scope.live.project().is_some_and(|root| root != copy.root()))
-        })
+        self.scope.as_ref().and_then(|scope| scope.live.separate_main()).is_some()
     }
 }
 

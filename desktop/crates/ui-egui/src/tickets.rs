@@ -412,7 +412,7 @@ fn return_to_main_design(app: &mut SolveApp) -> Result<(), String> {
     let unavailable = || crate::i18n::tr_reading("ui.work_items_copy_main_unavailable").to_owned();
     let context = crate::work_items_session::context(app);
     let copy = context.copy().ok_or_else(unavailable)?;
-    let main = context.project().filter(|root| *root != copy.root()).ok_or_else(unavailable)?;
+    let main = context.separate_main().ok_or_else(unavailable)?;
     let path = app.session.path.as_deref().ok_or_else(unavailable)?;
     let relative = relative_within(Path::new(path), copy.root()).ok_or_else(unavailable)?;
     let destination = main.join(relative);

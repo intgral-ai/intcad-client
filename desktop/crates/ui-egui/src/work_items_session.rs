@@ -89,6 +89,12 @@ impl WindowContext {
         self.identity.project.as_deref()
     }
 
+    /// A distinct main checkout can be opened without replacing the editing copy.
+    pub(crate) fn separate_main(&self) -> Option<&Path> {
+        let copy = self.copy()?.root().to_str()?;
+        self.project().filter(|root| root.to_str().is_some_and(|main| !crate::documents::same_path(main, copy)))
+    }
+
     /// The active editing copy, if a design of the project is open.
     pub fn copy(&self) -> Option<&ActiveCopy> {
         self.identity.copy.as_ref()
