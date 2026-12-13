@@ -424,6 +424,37 @@ fn window_work_bound_goal_scope_and_decisions() {
     assert_eq!(journey.fixture.git.text(&["show-ref"]).unwrap(), before);
 }
 
+#[test]
+fn window_work_binding_belongs_to_one_conversation_even_on_the_same_design() {
+    let mut fixture = Goal::new();
+    bind_window_goal(&mut fixture);
+    let owner = std::mem::take(&mut fixture.app.agent_chat);
+    let run = ui::agent_chat::test_run_work_command;
+    let refused = run(&mut fixture.app, &fixture.ctx, "work_item.gate", json!({}));
+    assert_eq!(refused["errorDetails"]["code"], "WORK_CONVERSATION_ACTIVE", "{refused}");
+    fixture.app.agent_chat = owner;
+    assert_eq!(run(&mut fixture.app, &fixture.ctx, "work_item.gate", json!({}))["ok"], true);
+    ui::agent_chat::new_chat(&mut fixture.app);
+    assert!(ui::work_items_session::bind(&mut fixture.app, "goal").is_ok());
+}
+
+#[test]
+fn window_work_recorded_save_notice_follows_its_design_and_account() {
+    let mut journey = WindowJourney::new(Goal::new());
+    journey.fixture.app.session.execute("solid.sphere", &json!({"diameter":1})).unwrap();
+    let saved = journey.write("save", json!({}));
+    assert_eq!(saved["result"]["status"], "recorded", "{saved}");
+    let message = saved["result"]["message"].as_str().unwrap();
+    assert!(shows_design_notice(&mut journey.fixture, message));
+    open_other_work_design(&mut journey.fixture);
+    assert!(!shows_design_notice(&mut journey.fixture, message));
+    ui::documents::switch(&mut journey.fixture.app, 0);
+    journey.fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
+    assert!(!shows_design_notice(&mut journey.fixture, message));
+    journey.fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("alice")));
+    assert!(shows_design_notice(&mut journey.fixture, message));
+}
+
 impl WindowJourney {
     fn new(mut fixture: Goal) -> Self {
         bind_window_goal(&mut fixture);

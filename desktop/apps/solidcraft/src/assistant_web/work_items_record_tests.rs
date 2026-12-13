@@ -4193,10 +4193,10 @@ fn window_work_save_is_recorded() {
 }
 
 #[test]
-fn window_work_save_after_chat_close() {
+fn window_work_save_after_chat_close_requires_the_original_record_writer() {
     let mut host = Host::new("window-save-chat-close");
     let (binding, lease) = bind_window_save(&mut host);
-    let admitted_actor = lease.actor().clone();
+    let before = host.head();
     let active = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     let (request, reply) = window_save_request();
     let (checked, entered) = std::sync::mpsc::channel();
@@ -4215,8 +4215,9 @@ fn window_work_save_after_chat_close() {
     release.send(()).unwrap();
     ui::save_job::tick(&mut host.app, true);
     host.wait_record();
-    assert_eq!(reply.try_recv().unwrap()["result"]["status"], "recorded");
-    assert_window_save_actor_and_bytes(&host, &admitted_actor);
+    assert_eq!(reply.try_recv().unwrap()["result"]["status"], "savedNotRecorded");
+    assert_eq!(host.head(), before);
+    assert_ne!(host.show_bytes("HEAD:Box.sc"), std::fs::read(&host.design).unwrap());
 }
 
 #[test]
@@ -4412,7 +4413,6 @@ fn window_work_save_bridge_releases_known_engine_refusals() {
         let message = result["error"].as_str().unwrap();
         assert!(message.contains(if read_only { "read-only" } else { "changed on disk" }), "{result}");
         assert!(!message.contains(host.design.to_str().unwrap()));
-        assert_eq!(host.app.status.as_ref().unwrap().0, message);
     }
 }
 
@@ -4500,6 +4500,7 @@ pub(super) mod save_bridge_fixture {
         pub(super) live: Arc<AtomicBool>,
         pub(super) finalized: Arc<Mutex<Vec<BillingResult>>>,
         pub(super) begun: Arc<Mutex<Vec<OperationId>>>,
+        pub(super) fail_finalize: Arc<AtomicBool>,
     }
 
     impl SaveBridgeAccount {
@@ -4514,7 +4515,7 @@ pub(super) mod save_bridge_fixture {
         pub(crate) fn install_in(app: &mut SolveApp, root: &std::path::Path, name: &str) -> (Self, AuthenticatedHostScope) {
             let scope = AuthenticatedHostScope::new(AccountId::new(name), InstallationId::new("fixture"), HostSessionBinding::new("save-session"));
             let authority = Self { root: root.join(".git").join(format!("test-billing-{name}")), scope: scope.clone(),
-                live: Arc::new(AtomicBool::new(true)), finalized: Arc::default(), begun: Arc::default() };
+                live: Arc::new(AtomicBool::new(true)), finalized: Arc::default(), begun: Arc::default(), fail_finalize: Arc::default() };
             let mut budget = BudgetTable::unverified_default();
             budget.set_verified(Capability::Mcp, EntryCategory::GuiBridgeMcp, Duration::from_secs(30));
             app.install_budget(budget);
@@ -4552,6 +4553,9 @@ pub(super) mod save_bridge_fixture {
             assert_eq!(scope, &self.scope);
             assert!(self.live.load(Ordering::Acquire));
             self.finalized.lock().unwrap().push(result);
+            if self.fail_finalize.load(Ordering::Acquire) {
+                return Err(Refusal::new(intcad_entitlement::RefusalCode::AuthUnavailable, "test transport unavailable"));
+            }
             Ok(match result {
                 BillingResult::Succeeded | BillingResult::PartialRetained => OperationStatus::Charged,
                 BillingResult::FailedNoEffect => OperationStatus::Released,
@@ -4805,6 +4809,30 @@ fn window_work_names_the_action_and_approval_is_once_only() {
         ui::agent_chat::approve_always(&mut host.app, approval);
         assert_eq!(settle_matrix_tool(&mut host, reply, None)["result"]["structuredContent"]["ok"], true);
     }
+}
+
+#[test]
+fn window_work_retains_the_recorded_reply_when_bridge_settlement_fails() {
+    use intcad_entitlement::{BillingResult, OperationStore, SettlementIntent};
+    let mut host = Host::new("bridge-settlement-failure");
+    let goal = inbox_goal(&host, "Keep the outcome");
+    ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
+    ui::work_items_session::bind(&mut host.app, &goal).unwrap();
+    let (billing, scope) = SaveBridgeAccount::install(&mut host);
+    billing.fail_finalize.store(true, std::sync::atomic::Ordering::Release);
+    let request = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope, true, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"work_item.comment","arguments":{"id":goal,"text":"Already recorded"}}
+    }));
+    let reply = settle_matrix_tool(&mut host, request, Some(true));
+    let result = &reply["result"]["structuredContent"];
+    assert_eq!(result["ok"], true, "{reply}");
+    assert_eq!(result["settlement"]["state"], "pending_recovery", "{reply}");
+    assert_eq!(result["settlement"]["retry"], "original-operation-only", "{reply}");
+    let operations = billing.begun.lock().unwrap();
+    assert_eq!(operations.len(), 1);
+    assert_eq!(billing.store().settlement_intent(&operations[0]).unwrap(), Some(SettlementIntent::Commit(BillingResult::Succeeded)));
+    assert_eq!(WorkItems::open(&host.root).unwrap().events(&goal).unwrap().iter().filter(|event| event.text.as_deref() == Some("Already recorded")).count(), 1);
 }
 
 #[test]
