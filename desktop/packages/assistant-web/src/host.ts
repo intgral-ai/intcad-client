@@ -1003,6 +1003,7 @@ export interface TicketsState {
   workItemsOwnerReason?: string | null;
   /** Live host account state, shared by both Tickets surfaces. */
   ticketPanelReadOnly?: boolean;
+  ticketActivation?: string;
   /** This build shows the title-bar account entry, so a page Sign in action can lead there. */
   workItemsAccountEntry?: boolean;
   /** The last saved-design record job, when it belongs to the open checkout. */
@@ -1125,7 +1126,11 @@ export function pictureUrl(key: string) {
 }
 
 export function post(action: Action | TicketAction | WorkItemsPanelAction) {
-  window.ipc?.postMessage(JSON.stringify(action));
+  const kind = action.type;
+  const fromTicketProject = (kind.startsWith('ticket_') && !kind.startsWith('ticket_work_items_'))
+    || kind === 'ticket_work_items_setup' || kind === 'ticket_work_items_identity';
+  const activation = fromTicketProject ? latest?.ticketActivation : undefined;
+  window.ipc?.postMessage(JSON.stringify(activation === undefined ? action : { ...action, activation }));
 }
 
 export type TicketRequest = { ask: number; after: number };
