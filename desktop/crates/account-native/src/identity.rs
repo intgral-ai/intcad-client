@@ -29,6 +29,7 @@ const BATCH_BUDGET: Duration = Duration::from_secs(20);
 const MAX_SENDS: u8 = 3;
 const REPLAY_WINDOW: Duration = Duration::from_secs(30);
 const COOLDOWN_BASE: Duration = Duration::from_secs(5);
+const MANUAL_RETRY_INTERVAL: Duration = Duration::from_secs(2);
 const MAX_COOLDOWN_STEP: u8 = 3;
 // Reserved values in the durable attempt format; neither permits automatic replay.
 const PROTOCOL_BLOCKED: u8 = u8::MAX;
@@ -198,6 +199,8 @@ pub enum IdentityError {
     NotConfigured,
     SignedOut,
     Transient,
+    /// The next request was not sent. Retry after the remaining cooldown.
+    Throttled(Duration),
     VerificationPending,
     SessionChanged,
     Rejected,
@@ -213,6 +216,7 @@ impl fmt::Display for IdentityError {
             Self::NotConfigured => "identity is not configured",
             Self::SignedOut => "identity is signed out",
             Self::Transient => "identity service is temporarily unavailable",
+            Self::Throttled(_) => "identity check deferred by cooldown",
             Self::VerificationPending => "identity verification is pending",
             Self::SessionChanged => "identity session changed",
             Self::Rejected => "identity verification was rejected",
@@ -340,6 +344,7 @@ pub struct IdentityLifecycle {
     last_login_generation: Arc<AtomicU64>,
     readiness: Arc<Mutex<Readiness>>,
     last_now_unix: Arc<AtomicU64>,
+    last_manual_send: Arc<Mutex<Option<Duration>>>,
     refresh_preserves_binding: bool,
 }
 
@@ -409,6 +414,7 @@ impl IdentityLifecycle {
             last_login_generation: Arc::new(AtomicU64::new(0)),
             readiness: Arc::new(Mutex::new(Readiness::default())),
             last_now_unix: Arc::new(AtomicU64::new(0)),
+            last_manual_send: Arc::new(Mutex::new(None)),
             refresh_preserves_binding: false,
         })
     }
@@ -607,20 +613,38 @@ impl IdentityLifecycle {
             }
             snapshot
         };
-        let check_active = snapshot.attempt.is_none()
+        // The refresh locks serialize the entire press, including verification
+        // after a rotation. Apply the floor between presses, not within one.
+        if trigger == IdentityTrigger::UserRetry
+            && let Some(last) = *self.last_manual_send.lock().map_err(|_| IdentityError::Storage)?
+        {
+            let remaining = MANUAL_RETRY_INTERVAL.saturating_sub(self.clock.monotonic_now().saturating_sub(last));
+            if !remaining.is_zero() {
+                return Err(IdentityError::Throttled(remaining));
+            }
+        }
+        if snapshot.attempt.is_none()
             && !snapshot.record.pending
             && self.unexpired(&snapshot.record)
-            && (trigger == IdentityTrigger::Resume || self.fresh(&snapshot.record) || !self.clock_is_safe(&snapshot.record));
-        if check_active && let Some(lease) = self.verify_active(&snapshot, &wait, trigger)? {
+            && (trigger == IdentityTrigger::Resume || self.fresh(&snapshot.record) || !self.clock_is_safe(&snapshot.record))
+            && let Some(lease) = self.verify_active(&snapshot, &wait, trigger)?
+        {
             return Ok(lease);
         }
         if snapshot.record.pending && self.unexpired(&snapshot.record) && snapshot.attempt.is_none() {
             return self.verify_pending(&snapshot, &wait, trigger);
         }
-        self.refresh(snapshot, trigger, &wait, check_active)
+        self.refresh(snapshot, trigger, &wait)
     }
 
-    /// A user press may send one status read even during the automatic status cooldown.
+    fn record_manual_send(&self, trigger: IdentityTrigger) -> Result<(), IdentityError> {
+        if trigger == IdentityTrigger::UserRetry {
+            *self.last_manual_send.lock().map_err(|_| IdentityError::Storage)? = Some(self.clock.monotonic_now());
+        }
+        Ok(())
+    }
+
+    /// One explicit check may verify both the original and its replacement during cooldown.
     pub fn recheck_status(&self, wait: Duration) -> Result<IdentityLease, IdentityError> {
         self.invalidate_readiness()?;
         self.ensure(IdentityTrigger::UserRetry, wait)
@@ -838,7 +862,7 @@ impl IdentityLifecycle {
         }
     }
 
-    fn refresh(&self, old: Snapshot, trigger: IdentityTrigger, wait: &LockWait, checked_active: bool) -> Result<IdentityLease, IdentityError> {
+    fn refresh(&self, old: Snapshot, trigger: IdentityTrigger, wait: &LockWait) -> Result<IdentityLease, IdentityError> {
         wait.require_request()?;
         let (attempt, batch_start) = {
             let _barrier = self.barrier_lock(wait)?;
@@ -854,6 +878,7 @@ impl IdentityLifecycle {
             // The durable reservation is consumed even when the journal sync used up the window.
             return Err(IdentityError::Transient);
         }
+        self.record_manual_send(trigger)?;
         // Network latency consumes part of the replacement's lifetime.
         let sent_at = self.clock.now_unix_seconds();
         let response = self
@@ -899,11 +924,6 @@ impl IdentityLifecycle {
                 }
             }
         };
-        if trigger == IdentityTrigger::UserRetry && checked_active {
-            // This press already sent a status read. Retain the replacement but do not
-            // grant a lease or spend another read until the next check.
-            return Err(IdentityError::VerificationPending);
-        }
         self.verify_pending(&pending, wait, trigger)
     }
 
@@ -915,7 +935,7 @@ impl IdentityLifecycle {
         let fresh_batch = current.attempt.is_none();
         let mut attempt = if let Some(mut attempt) = current.attempt {
             if now < attempt.cooldown_until_unix {
-                return Err(IdentityError::Transient);
+                return Err(IdentityError::Throttled(Duration::from_secs(attempt.cooldown_until_unix - now)));
             }
             if trigger == IdentityTrigger::UserRetry {
                 // An old record cannot prove that its spent diagnostic was automatic, so it
@@ -1139,7 +1159,7 @@ impl IdentityLifecycle {
             let elapsed = now.saturating_sub(attempt.started);
             if now < attempt.next {
                 if trigger != IdentityTrigger::UserRetry {
-                    return Err(IdentityError::Transient);
+                    return Err(IdentityError::Throttled(Duration::from_secs(attempt.next - now)));
                 }
                 // A manual exception reserves only the last slot. It must not reopen
                 // the automatic batch or shorten an existing Retry-After.
@@ -1167,6 +1187,7 @@ impl IdentityLifecycle {
         {
             return Err(IdentityError::Transient);
         }
+        self.record_manual_send(trigger)?;
         let result = self.verifier.verify(&Secret::new(snapshot.record.access_token.clone()));
         let now = self.clock.now_unix_seconds();
         // Count the rejected active bearer against the batch, but allow the replacement

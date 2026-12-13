@@ -1696,12 +1696,7 @@ fn hebrew_waiting_rows_mirror() {
 #[test]
 fn recovery_failed_keeps_an_attention_entry_and_offers_only_retry_and_sign_out() {
     for width in [700.0, 800.0, 1100.0, 1600.0] {
-        // A version notice from the last status check must not hide the saved-login controls.
-        let view = AccountView {
-            sign_in_state: SignInState::RecoveryFailed,
-            tool_blocked: (width == 1600.0).then_some(RefusalCode::VersionUnsupported),
-            ..AccountView::unavailable()
-        };
+        let view = AccountView { sign_in_state: SignInState::RecoveryFailed, ..AccountView::unavailable() };
         let (mut h, _, calls) = harness(view, width);
         tick(&mut h, 3);
         assert!(h.widget("Account: Needs attention").is_some(), "{width}: no attention entry");
@@ -1716,6 +1711,26 @@ fn recovery_failed_keeps_an_attention_entry_and_offers_only_retry_and_sign_out()
         click(&mut h, handle);
         tick(&mut h, 2);
         assert_eq!(calls.lock().unwrap().as_slice(), ["panel_opened", action]);
+    }
+}
+
+#[test]
+fn version_denial_keeps_upgrade_and_sign_out_instead_of_retry() {
+    for state in [SignInState::RecoveryFailed, SignInState::Idle] {
+        let view = AccountView {
+            account_label: (state == SignInState::Idle).then(|| "acct_saved".to_owned()),
+            sign_in_state: state,
+            tool_blocked: Some(RefusalCode::VersionUnsupported),
+            ..AccountView::unavailable()
+        };
+        let (mut h, _, calls) = harness(view, 700.0);
+        open_panel(&mut h);
+        assert!(scenario::handle_at("account:upgrade").is_some());
+        assert!(scenario::handle_at("account:identity_retry").is_none());
+        assert!(scenario::handle_at("account:sign_out").is_some());
+        click(&mut h, "account:sign_out");
+        tick(&mut h, 2);
+        assert_eq!(calls.lock().unwrap().as_slice(), ["panel_opened", "sign_out"]);
     }
 }
 
