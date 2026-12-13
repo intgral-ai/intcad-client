@@ -593,6 +593,27 @@ fn a_late_lock_recovery_queues_its_reload_for_its_admitted_root_only() {
 }
 
 #[test]
+fn another_projects_inspect_does_not_take_the_arming_threads_gate() {
+    let gate = ui::tickets::test_stall_next_inspect_worker();
+    let completed = std::thread::spawn(|| {
+        let mut host = Host::new("inspect-independent");
+        host.change_design();
+        std::fs::write(&host.design, solidcraft_engine::io::write_design(&host.app.session.doc)).unwrap();
+        ui::tickets::tick(&mut host.app);
+        let context = host.context();
+        host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while ui::tickets::work_items_inspect_busy(&host.app) && Instant::now() < deadline {
+            host.app.logic(&host.ctx);
+            std::thread::yield_now();
+        }
+        !ui::tickets::work_items_inspect_busy(&host.app)
+    }).join().unwrap();
+    drop(gate);
+    assert!(completed, "an unrelated Inspect waited on the arming thread's gate");
+}
+
+#[test]
 fn inspect_reads_the_reported_blobs_on_a_worker() {
     let mut host = Host::new("inspect-worker");
     host.change_design();
