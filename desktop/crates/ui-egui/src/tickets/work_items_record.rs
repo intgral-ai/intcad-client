@@ -290,6 +290,8 @@ pub struct State {
     owner_errors: BTreeMap<RootKey, PageError>,
     /// A live or interrupted writer lock the page must show with its **Recover** action.
     pub lock: Option<LockNotice>,
+    /// A journal whose writer has not been proved to have stopped.
+    journal_recovery_blocked: bool,
     /// A checked-out publication this scan finished or restored.
     pub recovered: Option<RecoveryNotice>,
     /// When a scan first found a save or load still writing.
@@ -794,6 +796,7 @@ pub(super) fn notice_page(app: &SolveApp) -> NoticePage {
         // Supply the intended action so the notice can replace it with sign-in or disable
         // it for the shared slot. A save or edit outside that slot still withholds recovery.
         let show_primary = app.tickets.work_items.snapshot().is_some()
+            && !state.journal_recovery_blocked
             && (!crate::save_job::panel_write_available(app) || slot_owner(app).is_some()
                 || save_or_edit_busy(app, root).is_none());
         let mut additional: Vec<_> = more.iter().map(|notice| notice.page(root, None)).collect();
@@ -1168,6 +1171,7 @@ pub fn tick(app: &mut SolveApp) {
     app.tickets.work_items_record.error = None;
     app.tickets.work_items_record.lock = None;
     let state = &mut app.tickets.work_items_record;
+    state.journal_recovery_blocked = false;
     let store = match WorkItems::open(&root) {
         Ok(store) => store,
         Err(error) => {
@@ -1193,9 +1197,16 @@ pub fn tick(app: &mut SolveApp) {
     // may resolve an interrupted journal. Read scans do not.
     // A marker without a journal is a writer that exited after taking the lock and before it
     // wrote anything: automatic recovery is safe only when no process holds the guard. That is
-    // certain for `Stale`; `Live` and every unverifiable state wait for the page's Recover action.
-    let mut lock = match Lock::presence(git) {
+    // certain for `Stale`. A journal with a still-live writer stays busy until it can be read again.
+    let presence = Lock::presence(git);
+    let journal_recovery_blocked = journals && !matches!(presence, Ok(Presence::None | Presence::Stale { .. }));
+    state.journal_recovery_blocked = journal_recovery_blocked;
+    let mut lock = match presence {
         Ok(Presence::None) => None,
+        Ok(Presence::Live { .. }) if journal_recovery_blocked => {
+            state.error = Some(PageError::new(Situation::Busy, "another writer still holds the journal's lock"));
+            None
+        }
         Ok(Presence::Live { pid }) => Some(LockNotice { pid, error: None }),
         Ok(Presence::Stale { pid }) => {
             if journals {
@@ -1218,13 +1229,17 @@ pub fn tick(app: &mut SolveApp) {
                 Some(LockNotice { pid, error: None })
             }
         }
+        Err(error) if journal_recovery_blocked => {
+            state.error = Some(PageError::new(Situation::CheckoutRead, error.to_string()));
+            None
+        }
         Err(error) => {
             let error = PageError::new(Situation::Busy, error.to_string());
             state.error = Some(error.clone());
             Some(LockNotice { pid: None, error: Some(error) })
         }
     };
-    if lock.is_none() && journals && !admitted {
+    if lock.is_none() && journals && !admitted && !journal_recovery_blocked {
         // A journal without a marker still needs the person's explicit Recover after a read.
         lock = Some(LockNotice { pid: None, error: None });
     }
@@ -1238,7 +1253,7 @@ pub fn tick(app: &mut SolveApp) {
     // a second record for the person to make. With no journal this only reads a directory.
     let recovered = if let Some(outcomes) = injected {
         outcomes
-    } else if journals && admitted {
+    } else if journals && admitted && !journal_recovery_blocked {
         match store.recover() {
             Ok(outcomes) => {
                 lock = None;
@@ -1367,6 +1382,7 @@ fn clear(state: &mut State) {
     state.inspect = None;
     state.error = None;
     state.lock = None;
+    state.journal_recovery_blocked = false;
 }
 
 /// Directories under the private recovery area. `recover` moves only ambiguous journals there,
@@ -2059,6 +2075,9 @@ fn slot_owner(app: &SolveApp) -> Option<(Option<&RootKey>, OwnerOperation)> {
 
 pub(super) fn owner_reason(app: &SolveApp) -> Option<String> {
     let (owner, operation) = slot_owner(app)?;
+    if owner.is_some_and(|checkout| unverified(app, checkout)) {
+        return Some(crate::i18n::tr_reading("ui.work_items_owner_operation_unreadable").into());
+    }
     let other = app.tickets.work_items_record.shown_root.as_ref().is_some_and(|shown| Some(shown) != owner);
     Some(operation.reason(other))
 }

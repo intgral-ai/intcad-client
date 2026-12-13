@@ -136,7 +136,7 @@ fn every_public_constructor_and_mapping_keeps_dynamic_text_out_of_summary_and_ne
     }));
     let (busy_summary, busy_next) = busy_record.localized(false);
     assert_eq!(busy_summary, "Your file is saved. Another program was using the project, so it has not been recorded as a version yet.");
-    assert_eq!(busy_next, "Wait a moment, then use Retry to record it.");
+    assert_eq!(busy_next, "Wait for the other operation to finish, then use Retry to record it.");
     let conversion = PageError::of_action(&ActionError::UnsupportedCheckout(
         ".gitattributes converts this file through C:\\x\\Box.sc".to_string(),
     ));

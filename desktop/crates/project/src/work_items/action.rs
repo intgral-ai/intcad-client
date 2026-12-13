@@ -39,7 +39,7 @@ use sha2::{Digest, Sha256};
 
 use super::format::{self, FormatError};
 use super::git::{Git, GitError, RefUpdate, StatusEntry, UNSAFE_CHECKOUT_CONFIG};
-use super::lock::{Lock, LockError};
+use super::lock::{Lock, LockError, Presence};
 
 /// Why an action was not recorded.
 #[derive(Debug)]
@@ -901,13 +901,37 @@ pub(super) fn checkout_operation_active(git: &Git) -> Result<bool, ActionError> 
     Ok(false)
 }
 
+#[derive(Clone, Copy)]
+enum RecordAdmission {
+    BeforeLock,
+    HoldingLock,
+}
+
+fn record_journal_refusal(git: &Git, admission: RecordAdmission) -> ActionError {
+    if matches!(admission, RecordAdmission::BeforeLock) {
+        match Lock::presence(git) {
+            Ok(Presence::Live { pid }) => {
+                let path = match git.common_dir() {
+                    Ok(common) => common.join("intcad-work-items/lock/writer.lock"),
+                    Err(error) => return GitError::CheckoutRead(error.to_string()).into(),
+                };
+                return LockError::Busy { pid, path }.into();
+            }
+            Ok(Presence::None | Presence::Stale { .. }) => {}
+            Err(error) => return GitError::CheckoutRead(error.to_string()).into(),
+        }
+    }
+    // Once we hold the lock, its live marker is ours. Any journal still blocks the write.
+    GitError::InterruptedAction("an earlier Work Items action still has a journal; recover it before recording".into()).into()
+}
+
 /// Read-only admission shared by capture and both record forms.
-fn require_record_checkout_idle(git: &Git) -> Result<(), GitError> {
+fn require_record_checkout_idle(git: &Git, admission: RecordAdmission) -> Result<(), ActionError> {
     if journal_pending(git, std::time::Instant::now() + std::time::Duration::from_secs(2))? {
-        return Err(GitError::InterruptedAction("an earlier Work Items action still has a journal; recover it before recording".into()));
+        return Err(record_journal_refusal(git, admission));
     }
     if checkout_operation_active(git).map_err(|error| GitError::CheckoutRead(error.to_string()))? {
-        return Err(GitError::UnfinishedChanges("an outside operation is still active".into()));
+        return Err(GitError::UnfinishedChanges("an outside operation is still active".into()).into());
     }
     Ok(())
 }
@@ -1421,7 +1445,7 @@ pub fn snapshot_saved(design_path: &Path) -> Result<Option<SavedSnapshot>, Actio
     if !matches!(git.has_head(), Ok(true)) {
         return Ok(None);
     }
-    require_record_checkout_idle(git)?;
+    require_record_checkout_idle(git, RecordAdmission::BeforeLock)?;
     let Ok(branch) = git.branch() else {
         return Ok(None);
     };
@@ -1492,7 +1516,7 @@ pub fn snapshot_saved(design_path: &Path) -> Result<Option<SavedSnapshot>, Actio
     if !native_design {
         return Ok(None);
     }
-    require_record_checkout_idle(git)?;
+    require_record_checkout_idle(git, RecordAdmission::BeforeLock)?;
     let blob = git.write_blob(&bytes)?;
     Ok(Some(SavedSnapshot {
         root: git.root().to_path_buf(),
@@ -2003,7 +2027,7 @@ fn record_current_selection(git: &Git, paths: Option<&[String]>, same_checkout: 
         Err(error) => return not_recorded_situation(error.to_string(), super::Situation::CheckoutRead, false),
     };
     match classify_dirty(&read, &entries) {
-        Ok(DirtyKind::Interrupted) => return not_recorded_situation("an earlier Work Items action still has a journal; recover it before recording", super::Situation::Interrupted, false),
+        Ok(DirtyKind::Interrupted) => return record_admission_failure(record_journal_refusal(&read, RecordAdmission::BeforeLock)),
         Ok(DirtyKind::Unfinished) => return not_recorded_situation("an outside operation is still active", super::Situation::UnfinishedProject, false),
         Ok(DirtyKind::Other) if entries.is_empty() && paths.is_none() => return RecordOutcome::NoChange,
         Ok(DirtyKind::Other) if paths.is_none() => return not_recorded_situation("other project changes are present", super::Situation::OtherProjectChanges, false),
@@ -2062,6 +2086,11 @@ fn not_recorded_situation(reason: impl Into<String>, situation: super::Situation
         retryable,
         identity: false,
     }
+}
+
+fn record_admission_failure(error: ActionError) -> RecordOutcome {
+    let retryable = matches!(error, ActionError::Lock(LockError::Busy { .. }));
+    not_recorded_situation(error.to_string(), super::PageError::of_action_read(&error).situation(), retryable)
 }
 
 fn not_recorded_flag(reason: impl Into<String>, retryable: bool, identity: bool) -> RecordOutcome {
@@ -2139,15 +2168,15 @@ fn record_adoption(
     requests: Vec<(String, Option<String>)>,
     message: &str,
 ) -> RecordOutcome {
-    if let Err(error) = require_record_checkout_idle(git) {
-        return not_recorded_situation(error.to_string(), super::Situation::of_git_read(&error), false);
+    if let Err(error) = require_record_checkout_idle(git, RecordAdmission::BeforeLock) {
+        return record_admission_failure(error);
     }
     let _lock = match Lock::acquire(git) {
         Ok(lock) => lock,
-        Err(error) => return not_recorded(error.to_string(), true),
+        Err(error) => return not_recorded_error(&error.into(), true),
     };
-    if let Err(error) = require_record_checkout_idle(git) {
-        return not_recorded_situation(error.to_string(), super::Situation::of_git_read(&error), false);
+    if let Err(error) = require_record_checkout_idle(git, RecordAdmission::HoldingLock) {
+        return record_admission_failure(error);
     }
     if !matches!(git.has_head(), Ok(true)) {
         return not_recorded(

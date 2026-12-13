@@ -208,8 +208,8 @@ impl Situation {
     pub fn next(self) -> (&'static str, &'static str) {
         match self {
             Self::Busy => (
-                "Wait a moment, then try again.",
-                "请稍等片刻，然后重试。",
+                "Wait for the other operation to finish, then try again.",
+                "请等另一个操作完成后重试。",
             ),
             Self::ForeignChanges => (
                 "Use Recover, or review the files, then try again.",
@@ -729,8 +729,8 @@ impl RefusalReason {
                 "请检查或放回这些更改，然后使用“重试”。",
             ),
             Self::SavedNotRecordedBusy => (
-                "Wait a moment, then use Retry to record it.",
-                "请稍等片刻，然后重试记录。",
+                "Wait for the other operation to finish, then use Retry to record it.",
+                "请等另一个操作完成后，再使用“重试”来记录。",
             ),
             Self::SavedNotRecordedNoRetry => (
                 "Save the design again, then try recording it.",
@@ -1146,13 +1146,16 @@ impl PageError {
         if situation == Situation::Changed {
             return Self::new(situation, details);
         }
+        if !retryable && matches!(situation, Situation::CheckoutRead | Situation::Slow) {
+            return Self::new(situation, details);
+        }
         if identity {
             let mut error = Self::new(Situation::Identity, details);
             error.action = Action::Identity;
             return error;
         }
         if !saved_design {
-            if matches!(situation, Situation::Unknown | Situation::Slow | Situation::CheckoutRead) {
+            if matches!(situation, Situation::Unknown | Situation::Slow | Situation::CheckoutRead | Situation::Busy) {
                 return Self::new(situation, details);
             }
             let mut error = match situation {
