@@ -3179,7 +3179,17 @@ fn recovery_archive_restore_requires_confirmation_for_a_differing_file() {
 
 #[test]
 fn recovery_archive_restores_saved_bytes_and_records_them() {
+    for inactive in [false, true] {
+        assert_archive_restores_the_open_model(inactive);
+    }
+}
+
+fn assert_archive_restores_the_open_model(inactive: bool) {
     let mut host = Host::new("archive-restore");
+    let sibling = host.root.join("Sibling.sc");
+    std::fs::copy(&host.design, &sibling).unwrap();
+    host.git_text(&["add", "Sibling.sc"]);
+    host.git_text(&["commit", "-qm", "Another open design"]);
     let mut saved = Session::default();
     saved.execute("solid.sphere", &json!({"diameter": 7})).unwrap();
     let saved = solidcraft_engine::io::write_design(&saved.doc);
@@ -3188,6 +3198,29 @@ fn recovery_archive_restores_saved_bytes_and_records_them() {
     let worktree = solidcraft_engine::io::write_design(&worktree.doc);
     manual_adoption(&mut host, "restoretest", &saved, &worktree);
     assert_eq!(std::fs::read(&host.design).unwrap(), worktree);
+    let design = host.design.to_string_lossy().into_owned();
+    let sibling = sibling.to_string_lossy().into_owned();
+    let wait_for_open = |host: &mut Host, path: &str| {
+        host.app.open_path_async(path);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while host.app.file_load.busy() {
+            host.app.logic(&host.ctx);
+            assert!(Instant::now() < deadline, "the dialog design did not open");
+            std::thread::yield_now();
+        }
+        assert_eq!(host.app.session.path.as_deref(), Some(path));
+    };
+    wait_for_open(&mut host, &sibling);
+    let index = ui::documents::open_sessions(&host.app).iter()
+        .position(|session| session.path.as_deref() == Some(&design)).unwrap();
+    ui::documents::close(&mut host.app, index, true);
+    wait_for_open(&mut host, &design);
+    assert_eq!(solidcraft_engine::io::write_design(&host.app.session.doc), worktree);
+    if inactive {
+        let index = ui::documents::open_sessions(&host.app).iter()
+            .position(|session| session.path.as_deref() == Some(&sibling)).unwrap();
+        ui::documents::switch(&mut host.app, index);
+    }
     let context = host.context();
     host.send_archive(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"restoretest"})).unwrap();
     assert_eq!(std::fs::read(&host.design).unwrap(), worktree, "nothing written before confirmation");
@@ -3197,6 +3230,17 @@ fn recovery_archive_restores_saved_bytes_and_records_them() {
     host.send_archive(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"restoretest","confirm":true,"currentSha256":pins})).unwrap();
     assert_eq!(std::fs::read(&host.design).unwrap(), saved, "the saved version is back");
     host.wait_record();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !ui::tickets::test_pending_reload_roots(&host.app).is_empty() || host.app.file_load.busy() {
+        host.app.logic(&host.ctx);
+        ui::tickets::tick(&mut host.app);
+        assert!(Instant::now() < deadline, "the archive's reload did not settle");
+        std::thread::yield_now();
+    }
+    let restored = ui::documents::open_sessions(&host.app).into_iter()
+        .find(|session| session.path.as_deref() == Some(&design)).unwrap();
+    assert_eq!(solidcraft_engine::io::write_design(&restored.doc), saved, "the open design still shows the old model");
+    assert_eq!(host.app.session.path.as_deref(), Some(if inactive { &*sibling } else { &*design }));
     let committed = host.git_text(&["show", &format!("HEAD:{}", host.relative())]);
     assert_eq!(committed.as_bytes(), saved.as_slice(), "the restored bytes were recorded");
     let state = host.state();
