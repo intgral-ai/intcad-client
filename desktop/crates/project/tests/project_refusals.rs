@@ -38,11 +38,17 @@ fn create_and_attach_decide_each_refusal_by_type() {
     assert_eq!(exists.refusal(), Refusal::FolderExists);
     assert!(exists.to_string().contains("already exists"), "{exists}");
 
+    // The window disables Create for an empty name, so it maps to Other there; the project
+    // layer still carries the typed rule for the CLI.
+    let empty = project::create(&temp, "", "").unwrap_err();
+    assert!(matches!(empty, ProjectError::Name { rule: NameRule::Empty, .. }), "{empty}");
+    assert_eq!(empty.refusal(), Refusal::Other);
     let long = "n".repeat(project::MAX_NAME_CHARS + 1);
     for (name, design, rule) in [
-        ("", "", NameRule::Empty),
         (long.as_str(), "", NameRule::TooLong { max: project::MAX_NAME_CHARS }),
         ("Bad/Name", "", NameRule::PathSeparator),
+        (".", "", NameRule::PathSeparator),
+        ("..", "", NameRule::PathSeparator),
         ("Named", "CON", NameRule::UnusableHere),
     ] {
         let error = project::create(&temp, name, design).unwrap_err();
@@ -94,6 +100,20 @@ fn create_and_attach_decide_each_refusal_by_type() {
     let refused = project::attach(&unfinished_design).unwrap_err();
     assert_eq!(refused.refusal(), Refusal::FolderExists);
     assert!(!unfinished.join("requirements.md").exists());
+
+    // Only a half-written `.intcad.new` exists: Technical details must name that path, not `.intcad`.
+    let half = temp.join("half-written");
+    fs::create_dir(&half).unwrap();
+    fs::create_dir(half.join(".intcad.new")).unwrap();
+    let half_design = half.join("Half.sc");
+    fs::write(&half_design, b"design").unwrap();
+    let refused = project::attach(&half_design).unwrap_err();
+    assert_eq!(refused.refusal(), Refusal::FolderExists);
+    match &refused {
+        ProjectError::TargetExists { path } => assert!(path.ends_with(".intcad.new"), "{path}"),
+        other => panic!("expected the existing path: {other}"),
+    }
+    assert!(refused.to_string().contains(".intcad.new"), "{refused}");
 
     let missing = temp.join("missing-parent");
     let io = project::create(&missing, "Inner", "Inner").unwrap_err();
