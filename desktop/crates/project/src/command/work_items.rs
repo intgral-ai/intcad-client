@@ -7,9 +7,9 @@ use serde_json::{Value, json};
 use super::CommandSpec;
 use crate::project::Project;
 use crate::project::tickets::Host;
-use crate::work_items::{self, CreateDraft, Link, WorkItems};
+use crate::work_items::{self, CreateDraft, Link, StoreError, WorkItems};
 use solidcraft_engine::params::{bad, str_};
-use solidcraft_engine::{Result, Session};
+use solidcraft_engine::{EngineError, Result, Session};
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("work_item.list", "Work Items", |s, host, p| list(s, host, p))
@@ -263,7 +263,7 @@ fn edit(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 fn init_preview(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     let root = root(s, host, p, "work_item.init_preview")?;
     let plan = WorkItems::plan_init_with_paths(&root, &init_paths(p, "work_item.init_preview")?)
-        .map_err(|error| bad("work_item.init_preview", error.to_string()))?;
+        .map_err(|error| init_error("work_item.init_preview", error))?;
     let confirmation = plan.confirmation().map_err(|error| bad("work_item.init_preview", error.to_string()))?;
     reply(json!({
         "root": plan.root.display().to_string(), "createRepository": plan.create_repository,
@@ -277,14 +277,24 @@ fn init(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     let root = root(s, host, p, "work_item.init")?;
     let expected = str_(p, "confirmation").ok_or_else(|| bad("work_item.init", "review work_item.init_preview first and supply its confirmation"))?;
     let plan = WorkItems::plan_init_with_paths(&root, &init_paths(p, "work_item.init")?)
-        .map_err(|error| bad("work_item.init", error.to_string()))?;
+        .map_err(|error| init_error("work_item.init", error))?;
     let actual = plan.confirmation().map_err(|error| bad("work_item.init", error.to_string()))?;
     if expected != actual {
         return Err(bad("work_item.init", "the preview no longer matches; review a new initialization plan"));
     }
-    let store = WorkItems::apply_init(&plan).map_err(|error| bad("work_item.init", error.to_string()))?;
+    let store = WorkItems::apply_init(&plan).map_err(|error| init_error("work_item.init", error))?;
     let commit = store.git().resolve("HEAD").map_err(|error| bad("work_item.init", error.to_string()))?;
     reply(json!({"root": root.display().to_string(), "createRepository": plan.create_repository, "commit": commit}), "work_item.init")
+}
+
+fn init_error(cmd: &str, error: StoreError) -> EngineError {
+    if matches!(error, StoreError::GitTooOld { .. }) {
+        return EngineError::Refused {
+            cmd: cmd.into(),
+            reason: format!("{error}. Install a newer version of Git, then restart IntCAD."),
+        };
+    }
+    bad(cmd, error.to_string())
 }
 
 fn init_paths(p: &Value, command: &str) -> Result<Vec<String>> {
