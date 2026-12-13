@@ -253,6 +253,8 @@ fn panel_decision_refuses_an_older_requirement_definition() {
     let option = &review["options"][0];
     assert_eq!(option["ready"], false, "panel_decision: an older requirement cannot be waived by this review");
     assert_eq!(option["requirementChanged"], true, "the person needs to know why this review is stale");
+    assert!(option["checks"].as_array().unwrap().iter().any(|check| check["verdict"] == "requirement_changed"),
+        "panel_decision: the check row must explain the changed requirement");
     let context = fixture.state()["workItemsContext"].clone();
     assert!(fixture.send(json!({"type":"ticket_work_items_decision_choose","context":context,"review":review["id"],
         "option":"reviewed","reason":"Accept it"})).is_err());
