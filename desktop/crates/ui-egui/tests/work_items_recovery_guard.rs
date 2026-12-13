@@ -27,19 +27,6 @@ fn relative(path: &Path) -> String {
 #[test]
 fn only_the_record_entry_point_admits_recovery_or_clears_decisions() {
     let owner = "src/tickets/work_items_record.rs";
-    // Assembled so this guard file itself does not match the grep it enforces.
-    let api = ["work_items_record::", "work_items_record_"].map(str::to_owned);
-    let forbidden = vec![
-        format!("{}{}", api[0], "changed_for_root"),
-        format!("{}{}", api[0], "changed"),
-        format!("{}{}", api[0], "refresh"),
-        format!("{}{}", api[1], "changed"),
-        format!("{}{}", "pending_recovery.", "insert"),
-        format!("{}{}", "pending_recovery.", "remove"),
-        format!("{}{}", "pending_recovery.", "clear"),
-        format!("{}{}", "restore_confirm", " = None"),
-        format!("{}{}", "discard_confirm", " = None"),
-    ];
     let mut violations = Vec::new();
     for file in source_files() {
         let relative = relative(&file);
@@ -47,11 +34,58 @@ fn only_the_record_entry_point_admits_recovery_or_clears_decisions() {
             continue;
         }
         let source = std::fs::read_to_string(&file).unwrap();
-        for pattern in &forbidden {
-            if source.contains(pattern.as_str()) {
-                violations.push(format!("{relative}: {pattern}"));
-            }
+        for pattern in bypasses(&source) {
+            violations.push(format!("{relative}: {pattern}"));
         }
     }
     assert!(violations.is_empty(), "recovery state must go through the typed entry point:\n{}", violations.join("\n"));
+}
+
+fn bypasses(source: &str) -> Vec<&'static str> {
+    // The control protocol has a distinct wire state with this name.
+    let source = source.replace("\"pending_recovery\"", "\"\"");
+    let words: Vec<_> = source.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|word| !word.is_empty()).collect();
+    let mut found = Vec::new();
+    for name in [
+        "pending_recovery", "project_open", "restore_confirm", "restore_confirm_root",
+        "discard_confirm", "discard_confirm_root", "work_items_record_changed",
+    ] {
+        if words.contains(&name) {
+            found.push(name);
+        }
+    }
+    if words.windows(2).any(|pair| pair[0] == "work_items_record"
+        && matches!(pair[1], "changed" | "changed_for_root" | "refresh"))
+    {
+        found.push("legacy write entry point");
+    }
+    if source.match_indices("WriteReport").any(|(index, _)| {
+        source[index + "WriteReport".len()..].trim_start().strip_prefix('{')
+            .and_then(|fields| fields.split('}').next())
+            .is_some_and(|fields| {
+                let fields: String = fields.chars().filter(|c| !c.is_whitespace()).collect();
+                fields.contains("started:true") || fields.contains("started:false")
+            })
+    }) {
+        found.push("literal write report");
+    }
+    found
+}
+
+#[test]
+fn the_guard_catches_each_bypass_form() {
+    for (source, expected) in [
+        ("state.pending_recovery .take()", "pending_recovery"),
+        ("state.pending_recovery = Default::default();", "pending_recovery"),
+        ("state.project_open.insert(root);", "project_open"),
+        ("state.restore_confirm = Some(files);", "restore_confirm"),
+        ("state.restore_confirm_root.take();", "restore_confirm_root"),
+        ("state.discard_confirm.clear();", "discard_confirm"),
+        ("state.discard_confirm_root = None;", "discard_confirm_root"),
+        ("WriteReport { root, started :\n true, account, notice }", "literal write report"),
+        ("WriteReport { started:false, root, account, notice }", "literal write report"),
+    ] {
+        assert!(bypasses(source).contains(&expected), "missed {source}");
+    }
 }

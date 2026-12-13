@@ -1190,6 +1190,7 @@ fn recovery_wait_is_visible_and_can_be_forced_after_timeout() {
     let state = host.state();
     assert_eq!(state["workItemsUnrecorded"]["recoveryWait"]["canForce"], true, "{state}");
     host.send(json!({"type":"ticket_work_items_recovery_force","context":context})).unwrap();
+    host.wait_recovery();
     assert!(!ui::tickets::test_recovery_pending(&host.app), "the forced action runs recovery");
     assert_eq!(ui::tickets::test_recovery_page(&host.app)["recovered"]["completed"], true);
     ui::save_job::end_test_save(&mut host.app);
@@ -1286,6 +1287,28 @@ fn forced_recovery_refuses_before_thirty_seconds() {
 }
 
 #[test]
+fn forced_recovery_waits_for_its_worker_result_to_admit_a_write() {
+    let mut host = Host::new("force-worker");
+    let context = host.context();
+    let bytes = std::fs::read(&host.design).unwrap();
+    let journal = adoption_journal(&host, "forceworker", &bytes);
+    ui::tickets::work_items_record_read_again(&mut host.app);
+    let uid = host.app.session.uid;
+    ui::save_job::begin_test_save(&mut host.app, uid);
+    ui::tickets::tick(&mut host.app);
+    ui::tickets::test_age_recovery_wait(&mut host.app);
+    let gate = ui::tickets::test_stall_next_recovery_worker();
+    host.send(json!({"type":"ticket_work_items_recovery_force","context":context})).unwrap();
+    assert!(journal.exists(), "force resolved the journal before its worker ran");
+    assert!(ui::tickets::work_items_recovery_busy(&host.app));
+    gate.send(()).unwrap();
+    host.wait_recovery();
+    assert!(!journal.exists(), "force did not run recovery");
+    assert_eq!(std::fs::read(&host.design).unwrap(), bytes);
+    ui::save_job::end_test_save(&mut host.app);
+}
+
+#[test]
 fn recovery_force_is_signed_in_and_has_no_assistant_or_control_route() {
     let mut signed_out = Host::signed_out("force-out");
     let context = signed_out.context();
@@ -1336,10 +1359,17 @@ fn manual_adoption(host: &mut Host, action: &str, saved: &[u8], worktree: &[u8])
 }
 
 fn adoption_archive(host: &mut Host, action: &str, files: &[(&str, &[u8], &[u8], Option<&[u8]>)]) {
-    let git = intcad_project::work_items::Git::open(&host.root).unwrap();
+    write_adoption_archive(&host.root, action, files);
+    let state = host.state();
+    assert!(state["workItemsUnrecorded"]["recoveryArchives"].as_array().unwrap().iter()
+        .any(|archive| archive["action"] == action), "{state}");
+}
+
+fn write_adoption_archive(root: &std::path::Path, action: &str, files: &[(&str, &[u8], &[u8], Option<&[u8]>)]) {
+    let git = intcad_project::work_items::Git::open(root).unwrap();
     let mut paths = Vec::new();
     for (path, saved, worktree, old) in files {
-        let destination = host.root.join(path);
+        let destination = root.join(path);
         if let Some(parent) = destination.parent() {
             std::fs::create_dir_all(parent).unwrap();
         }
@@ -1361,9 +1391,6 @@ fn adoption_archive(host: &mut Host, action: &str, files: &[(&str, &[u8], &[u8],
         "commit": null, "tree": null, "paths": paths, "started_unix_nanos": 0,
     });
     std::fs::write(git.private("journal").unwrap().join(format!("{action}.json")), serde_json::to_vec(&journal).unwrap()).unwrap();
-    let state = host.state();
-    assert!(state["workItemsUnrecorded"]["recoveryArchives"].as_array().unwrap().iter()
-        .any(|archive| archive["action"] == action), "{state}");
 }
 
 fn publication_archive(host: &mut Host, action: &str) -> String {
@@ -1843,6 +1870,65 @@ fn a_record_refused_before_writing_does_not_admit_recovery() {
 }
 
 #[test]
+fn a_record_worker_git_read_failure_leaves_an_unrelated_journal() {
+    let mut host = Host::new("record-read-failure");
+    let context = host.context();
+    let tip = host.head();
+    let bytes = design_bytes(5.0);
+    let journal = adoption_journal(&host, "readfailure", &bytes);
+    let (release, wait) = std::sync::mpsc::channel();
+    ui::save_job::test_record_worker_hooks(move || wait.recv().unwrap(), || {});
+    host.send(json!({"type":"ticket_work_items_record_now","context":context})).unwrap();
+    let git = host.root.join(".git");
+    let hidden = host.root.join(".git-test-hidden");
+    std::fs::rename(&git, &hidden).unwrap();
+    release.send(()).unwrap();
+    host.wait_record();
+    std::fs::rename(hidden, git).unwrap();
+    let state = host.state();
+    assert_eq!(state["workItemsRecord"]["reason"]["situation"], "incomplete", "{}", state["workItemsRecord"]);
+    for _ in 0..3 { host.state(); }
+    assert!(journal.exists(), "a Git read failure admitted recovery");
+    assert_eq!(host.head(), tip);
+    assert_eq!(std::fs::read(&host.design).unwrap(), bytes);
+}
+
+#[test]
+fn a_disconnected_record_worker_admits_its_own_root() {
+    let mut host = Host::new("record-disconnect");
+    let context = host.context();
+    let root_a = host.root.clone();
+    let before = host.head();
+    host.change_design();
+    let bytes_a = solidcraft_engine::io::write_design(&host.app.session.doc);
+    std::fs::write(&host.design, &bytes_a).unwrap();
+    let (release, wait) = std::sync::mpsc::channel();
+    ui::save_job::test_record_worker_hooks(|| {}, move || {
+        wait.recv().unwrap();
+        panic!("the record worker stopped after recording without reporting");
+    });
+    host.send(json!({"type":"ticket_work_items_record_now","context":context})).unwrap();
+    let (root_b, _) = open_second_project(&mut host.app);
+    let bytes_b = std::fs::read(root_b.join("Box.sc")).unwrap();
+    let git_b = intcad_project::work_items::Git::open(&root_b).unwrap();
+    let tip_b = git_b.resolve("HEAD").unwrap();
+    release.send(()).unwrap();
+    host.wait_record();
+    let tip_a = host.head();
+    assert_ne!(tip_a, before, "the worker did not record before disconnecting");
+    let journal_a = adoption_journal(&host, "afterdisconnect", &bytes_a);
+    host.state();
+    activate_root(&mut host.app, &root_a);
+    let state = host.state();
+    assert!(!journal_a.exists(), "the disconnected worker did not admit its own root: {state}");
+    assert_eq!(host.head(), tip_a);
+    assert_eq!(git_b.resolve("HEAD").unwrap(), tip_b);
+    assert_eq!(std::fs::read(root_b.join("Box.sc")).unwrap(), bytes_b);
+    assert_eq!(std::fs::read(&host.design).unwrap(), bytes_a);
+    std::fs::remove_dir_all(root_b).unwrap();
+}
+
+#[test]
 fn pending_decisions_are_not_offered_or_acted_on_for_another_root() {
     let mut host = Host::new("cross-root-decisions");
     let saved = design_bytes(7.0);
@@ -1861,6 +1947,22 @@ fn pending_decisions_are_not_offered_or_acted_on_for_another_root() {
         "context":context,"action":"crossroot","root":root_b.to_string_lossy()}))
         .unwrap_err();
     assert!(error.contains("current") || error.contains("archive") || error.contains("root") || error.contains("belongs"), "{error}");
+    let tip_a = host.head();
+    let git_b = intcad_project::work_items::Git::open(&root_b).unwrap();
+    let tip_b = git_b.resolve("HEAD").unwrap();
+    let design_b = std::fs::read(root_b.join("Box.sc")).unwrap();
+    let mut results = Vec::new();
+    for route in ["restore", "discard", "keep"] {
+        let result = host.send(json!({"type":format!("ticket_work_items_recovery_{route}"),
+            "context":context,"action":"crossroot","root":host.root,"confirm":true}));
+        results.push((route, result));
+    }
+    assert!(results.iter().all(|(_, result)| result.as_ref().is_err_and(|error| error.contains("another project"))),
+        "the mismatched shown root must be refused before looking up the archive: {results:?}");
+    assert_eq!(host.head(), tip_a);
+    assert_eq!(std::fs::read(&host.design).unwrap(), worktree);
+    assert_eq!(git_b.resolve("HEAD").unwrap(), tip_b);
+    assert_eq!(std::fs::read(root_b.join("Box.sc")).unwrap(), design_b);
     assert!(host.state()["workItemsUnrecorded"]["restoreConfirm"].is_null());
     activate_root(&mut host.app, &host.root);
     let a = host.state();
@@ -1880,21 +1982,65 @@ fn a_record_in_root_b_does_not_drop_root_as_decisions() {
     ui::tickets::test_set_pending_archive_decisions(&mut host.app, "recordcross");
     assert!(host.state()["workItemsUnrecorded"]["restoreConfirm"].is_array());
     let (root_b, _) = open_second_project(&mut host.app);
+    let bytes_b = std::fs::read(root_b.join("Box.sc")).unwrap();
+    write_adoption_archive(&root_b, "recordcrossb", &[("Box.sc", &saved, &bytes_b, Some(&base))]);
     let context = host.state()["workItemsContext"].as_str().unwrap().to_string();
+    ui::tickets::test_set_pending_archive_decisions(&mut host.app, "recordcrossb");
+    let git_b = intcad_project::work_items::Git::open(&root_b).unwrap();
+    let tip_b = git_b.resolve("HEAD").unwrap();
+    let tip_a = host.head();
     host.send(json!({"type":"ticket_work_items_record_now","context":context})).unwrap();
     host.wait_record();
     for _ in 0..3 { host.app.logic(&host.ctx); }
+    let b = host.state();
+    assert!(b["workItemsUnrecorded"]["restoreConfirm"].is_array(), "{b}");
+    assert!(b["workItemsUnrecorded"]["discardConfirm"].is_object(), "{b}");
     // A landed record in B clears only B's decisions; A's prompts must survive.
     host.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
     let design_b = host.app.session.path.clone().expect("B design");
     std::fs::write(&design_b, solidcraft_engine::io::write_design(&host.app.session.doc)).unwrap();
     host.save("file.save", json!({}));
+    let b = host.state();
+    assert_eq!(b["workItemsRecord"]["status"], "recorded", "{b}");
+    assert_ne!(git_b.resolve("HEAD").unwrap(), tip_b);
+    assert!(b["workItemsUnrecorded"]["restoreConfirm"].is_null(), "{b}");
+    assert!(b["workItemsUnrecorded"]["discardConfirm"].is_null(), "{b}");
     activate_root(&mut host.app, &host.root);
     let a = host.state();
     assert!(a["workItemsUnrecorded"]["restoreConfirm"].is_array(),
         "a record in B dropped A's restore decision: {a}");
     assert!(a["workItemsUnrecorded"]["discardConfirm"].is_object(), "{a}");
+    assert_eq!(host.head(), tip_a);
+    assert_eq!(std::fs::read(&host.design).unwrap(), worktree);
     std::fs::remove_dir_all(root_b).unwrap();
+}
+
+#[test]
+fn a_failed_lock_recovery_reports_its_started_write() {
+    let mut host = Host::new("lock-failed");
+    let saved = design_bytes(7.0);
+    let worktree = design_bytes(8.0);
+    let base = design_bytes(9.0);
+    adoption_archive(&mut host, "lockarchive", &[("Box.sc", &saved, &worktree, Some(&base))]);
+    ui::tickets::test_set_pending_archive_decisions(&mut host.app, "lockarchive");
+    let tip = host.head();
+    let context = host.context();
+    let journal = adoption_journal(&host, "brokenlock", &worktree);
+    std::fs::write(&journal, b"invalid journal").unwrap();
+    host.send(json!({"type":"ticket_work_items_lock_recover","context":context})).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::work_items_lock_busy(&host.app) {
+        host.app.logic(&host.ctx);
+        assert!(Instant::now() < deadline, "the lock worker did not finish");
+        std::thread::yield_now();
+    }
+    let state = host.state();
+    assert!(state["workItemsUnrecorded"]["error"].is_object(), "{state}");
+    assert_eq!(std::fs::read(&journal).unwrap(), b"invalid journal");
+    assert_eq!(std::fs::read(&host.design).unwrap(), worktree);
+    assert_eq!(host.head(), tip);
+    assert!(state["workItemsUnrecorded"]["restoreConfirm"].is_null(), "{state}");
+    assert!(state["workItemsUnrecorded"]["discardConfirm"].is_null(), "{state}");
 }
 
 #[test]

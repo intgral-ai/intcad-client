@@ -374,8 +374,18 @@ fn start_record(app: &mut SolveApp, task: RecordTask) {
 fn spawn_record(app: &mut SolveApp, task: RecordTask) {
     let (tx, rx) = std::sync::mpsc::channel();
     let generation = app.save_record.generation;
+    #[cfg(feature = "test-support")]
+    let hooks = TEST_RECORD_HOOKS.take();
     let spawned = std::thread::Builder::new().name("work-item-record".into()).spawn(move || {
-        let _ = tx.send(run_record_task(task, generation));
+        #[cfg(feature = "test-support")]
+        let after = hooks.map(|(before, after)| {
+            before();
+            after
+        });
+        let reply = run_record_task(task, generation);
+        #[cfg(feature = "test-support")]
+        if let Some(after) = after { after(); }
+        let _ = tx.send(reply);
     });
     match spawned {
         Ok(_) => {
@@ -400,6 +410,20 @@ fn spawn_record(app: &mut SolveApp, task: RecordTask) {
             );
         }
     }
+}
+
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+type TestRecordHook = Box<dyn FnOnce() + Send>;
+
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+thread_local! {
+    static TEST_RECORD_HOOKS: std::cell::Cell<Option<(TestRecordHook, TestRecordHook)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_record_worker_hooks(before: impl FnOnce() + Send + 'static, after: impl FnOnce() + Send + 'static) {
+    TEST_RECORD_HOOKS.set(Some((Box::new(before), Box::new(after))));
 }
 
 /// Poll the record worker from the owner thread (`wait`: block until the running and queued

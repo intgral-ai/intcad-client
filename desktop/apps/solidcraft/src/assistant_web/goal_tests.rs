@@ -4504,17 +4504,67 @@ fn a_pending_write_admission_does_not_survive_an_account_transition() {
 
 #[test]
 fn a_publication_spawn_failure_never_admits_recovery() {
-    let (mut goal, _tip, confirm) = prepare_delivery(|_| {});
+    let (mut goal, tip, _) = prepare_delivery(|_| {});
     goal_pending_decisions(&mut goal, "spawnfailure");
     goal_adoption_journal(&mut goal, "spawnfailurejournal", b"journal design\n");
     let journal = goal.root.join(".git/intcad-work-items/journal/spawnfailurejournal.json");
     ui::tickets::test_fail_next_publication_spawn(&goal.root);
-    goal.post(confirm);
-    for _ in 0..4 { goal.web.logic(&mut goal.app, &goal.ctx); goal.web.finish_goal_frame(&mut goal.app, &goal.ctx); }
+    goal.settle();
     let state = goal.state();
     assert!(journal.exists(), "a publication that never spawned recovered the journal: {state}");
     assert!(state["workItemsUnrecorded"]["restoreConfirm"].is_array());
     assert!(state["workItemsUnrecorded"]["discardConfirm"].is_object());
+    assert_eq!(goal.git.resolve(DELIVERY_REF).unwrap(), tip);
+    assert!(state["workItemsNotice"].is_null(), "{state}");
+    assert_eq!(state["workItemsDeliveryChange"]["result"]["status"], "refused", "{state}");
+    assert!(!ui::tickets::test_delivery_change_held(&goal.app, &goal.root, DELIVERY_REF));
+    std::fs::remove_file(journal).unwrap();
+    goal.git.text(&["checkout", "HEAD", "--", "Box.sc"]).unwrap();
+    let history = open_goal_history(&mut goal, &tip);
+    let preview = delivery_preview(&mut goal, &history);
+    goal.post(preview);
+    goal.settle();
+    let state = goal.state();
+    assert_eq!(state["workItemsDeliveryChange"]["status"], "delivery_ready", "{state}");
+}
+
+#[test]
+fn a_goal_spawn_failure_leaves_no_uncertain_hold() {
+    let mut goal = Goal::new();
+    goal.prepare_confirmation();
+    ui::tickets::test_fail_next_publication_spawn(&goal.root);
+    goal.settle();
+    let state = goal.state();
+    goal.assert_not_published();
+    assert!(state["workItemsGoalUncertain"].is_null(), "{state}");
+    assert!(state["workItemsNotice"].is_null(), "{state}");
+    assert!(!ui::tickets::test_goal_held_at(&goal.app, &goal.root, "goal"));
+    goal.prepare_confirmation();
+    goal.settle();
+    assert_ne!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip);
+}
+
+#[test]
+fn signing_back_into_the_same_account_does_not_restore_its_write_admission() {
+    let mut goal = failed_delivery_with_journal();
+    let journal = std::fs::read_dir(goal.git.private("journal").unwrap()).unwrap()
+        .next().unwrap().unwrap().path();
+    goal.app.account = ui::account::State::with_port(Box::new(Account::lifecycle(
+        "", ui::account::LifecycleEvent::SignedOut,
+    )));
+    goal.app.drain_account_lifecycle();
+    goal.app.account = ui::account::State::with_port(Box::new(Account::signed_in("ada")));
+    for _ in 0..3 { goal.state(); }
+    assert!(journal.exists(), "signing in again restored the old write admission");
+    let context = goal.state()["workItemsContext"].clone();
+    goal.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::work_items_recovery_busy(&goal.app) {
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < deadline, "explicit recovery did not finish");
+        std::thread::yield_now();
+    }
+    assert!(!journal.exists());
 }
 
 #[test]
