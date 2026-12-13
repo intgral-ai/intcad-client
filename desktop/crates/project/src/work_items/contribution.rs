@@ -206,6 +206,12 @@ impl ContributionStartJob {
     }
 
     pub fn run(self) -> ContributionStartCompletion {
+        self.run_verified(|_| true)
+    }
+
+    /// The native worker checks the checkout it captured before taking the writer lock
+    /// and again after the store is opened, before creating any Git objects or refs.
+    pub fn run_verified(self, verify: impl Fn(&Path) -> bool) -> ContributionStartCompletion {
         let mut may_have_written = false;
         let result = (|| {
             let task_ref = WorkItems::task_ref_for(&self.request.item);
@@ -224,6 +230,7 @@ impl ContributionStartJob {
             start_contribution_tracked(&self.git, &plan,
                 |git, directory, branch| git.worktree_add_branch(directory, branch),
                 || may_have_written = true,
+                verify,
             )
         })();
         ContributionStartCompletion { request: self.request, result, may_have_written }
@@ -294,7 +301,7 @@ fn start_contribution_with(
     plan: &ContributionPlan,
     add_worktree: impl FnOnce(&Git, &Path, &str) -> Result<(), GitError>,
 ) -> Result<ContributionStarted, ContributionError> {
-    start_contribution_tracked(git, plan, add_worktree, || {})
+    start_contribution_tracked(git, plan, add_worktree, || {}, |_| true)
 }
 
 fn start_contribution_tracked(
@@ -302,6 +309,7 @@ fn start_contribution_tracked(
     plan: &ContributionPlan,
     add_worktree: impl FnOnce(&Git, &Path, &str) -> Result<(), GitError>,
     begin: impl FnOnce(),
+    verify: impl Fn(&Path) -> bool,
 ) -> Result<ContributionStarted, ContributionError> {
     format::safe_id(&plan.item).map_err(|error| refused(super::RefusalReason::ItemUnavailable, error.to_string()))?;
     let label = clean_label(&plan.label)?;
@@ -321,6 +329,9 @@ fn start_contribution_tracked(
     validate_directory(git, &plan.directory)?;
     #[cfg(test)]
     tests::before_lock_gate();
+    if !verify(git.root()) {
+        return Err(refused(super::RefusalReason::CheckoutChanged, "the project checkout changed before creating the contribution"));
+    }
     let _lock = Lock::acquire(git)?;
     // The folder is re-validated under the lock. Between the first look and this point another
     // start may have created and registered its worktree here; that copy must be left alone.
@@ -345,6 +356,9 @@ fn start_contribution_tracked(
         None => return Err(refused(super::RefusalReason::ItemUnavailable, "the Work Item has no local task branch to contribute to")),
     }
     let store = WorkItems::open(git.root())?;
+    if !verify(store.git().root()) {
+        return Err(refused(super::RefusalReason::CheckoutChanged, "the project checkout changed before creating the contribution"));
+    }
     let item = store.load_at(&plan.item, &plan.task_tip)?;
     if item.key != plan.key {
         return Err(stale(

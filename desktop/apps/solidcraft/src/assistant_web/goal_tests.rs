@@ -5048,20 +5048,25 @@ fn a_proven_replacement_releases_the_old_checkouts_panel_goal_hold() {
 
 #[test]
 fn an_unreadable_manifest_does_not_lose_a_started_delivery_completion() {
-    check_deferred_delivery_change(false, false);
+    check_deferred_delivery_change(false, false, false);
 }
 
 #[test]
 fn an_unreadable_manifest_keeps_the_design_owned_through_undo_and_reload() {
-    check_deferred_delivery_change(true, false);
+    check_deferred_delivery_change(true, false, false);
 }
 
 #[test]
 fn a_deferred_restore_does_not_replace_a_newer_same_account_receipt() {
-    check_deferred_delivery_change(false, true);
+    check_deferred_delivery_change(false, true, false);
 }
 
-fn check_deferred_delivery_change(undo: bool, newer_receipt: bool) {
+#[test]
+fn an_unreadable_project_can_save_a_copy_outside_while_the_delivery_is_deferred() {
+    check_deferred_delivery_change(false, false, true);
+}
+
+fn check_deferred_delivery_change(undo: bool, newer_receipt: bool, save_copy: bool) {
     let mut fixture = Goal::new();
     let (delivery, _, _, _) = deliver_checked_out_change(&mut fixture);
     settle_delivery_reload(&mut fixture);
@@ -5101,6 +5106,17 @@ fn check_deferred_delivery_change(undo: bool, newer_receipt: bool) {
         ] {
             assert!(fixture.app.run(command, params).unwrap_err().contains("recording"));
         }
+    }
+    if save_copy {
+        let installed = std::fs::read(fixture.root.join("Box.sc")).unwrap();
+        assert!(ui::save_job::start(&mut fixture.app, "file.save_as", json!({"path": outside})));
+        ui::save_job::tick(&mut fixture.app, true);
+        assert!(outside.is_file());
+        assert_eq!(std::fs::read(fixture.root.join("Box.sc")).unwrap(), installed);
+        assert!(ui::tickets::goal_publishing(&fixture.app), "the copy released the original checkout");
+        std::fs::remove_file(outside).unwrap();
+        std::fs::write(&manifest, original).unwrap();
+        return;
     }
     std::fs::write(&manifest, original).unwrap();
     if newer_receipt {

@@ -1510,9 +1510,18 @@ impl SolveApp {
         if solidcraft_engine::panels::commands::is_command(id) {
             return self.run_panel_command(id, &params).map_err(solidcraft_engine::panels::commands::error_text);
         }
+        let save = matches!(id, "file.save" | "file.save_as");
+        let navigation = matches!(id, "doc.open" | "doc.close");
+        if save {
+            if let Some(reason) = crate::tickets::work_items_save_block_reason(self, id, &params) {
+                return Err(crate::i18n::format(reason, &[]));
+            }
+        } else if !navigation && crate::tickets::work_items_edit_blocked(self) {
+            return Err(crate::i18n::format("ui.work_items_owner_operation_edit", &[]));
+        }
         if self.file_load.busy() || self.file_picker.is_some() || self.saving.is_some()
-            || crate::tickets::work_items_publication_busy(self)
-            || crate::tickets::work_items_recovery_busy(self)
+            || (!save && !navigation
+                && (crate::tickets::work_items_publication_busy(self) || crate::tickets::work_items_recovery_busy(self)))
         {
             return Err("a file operation is in progress".into());
         }
@@ -3749,7 +3758,8 @@ impl SolveApp {
                 self.file_load.busy() || self.file_picker.is_some() || self.saving.is_some()
                 || self.control_job.is_some() || self.agent.busy()
                 || crate::tickets::work_items_publication_busy(self)
-                || crate::tickets::work_items_recovery_busy(self);
+                || crate::tickets::work_items_recovery_busy(self)
+                || crate::tickets::work_items_edit_blocked(self);
             // A screenshot waiting for an opened design to be meshed holds what came after it.
             let shot_waits = open_meshing::active(self) && self.control_held.front().is_some_and(|r| r.method == "ui.screenshot");
             // Held requests go first, in order, once nothing makes them wait.

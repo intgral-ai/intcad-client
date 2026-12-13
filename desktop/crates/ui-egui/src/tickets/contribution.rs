@@ -458,8 +458,12 @@ pub(super) fn receive(
             let request = Request {
                 context: context.into(), item: item.into(), request: request.into(), kind: Kind::Start,
             };
-            let write = (RootKey::new(job.root()), super::work_items_record::account_epoch(app));
-            spawn(&mut app.tickets, request, ctx, move || Completion::Start(job.run()), Some(write));
+            let checkout = super::work_items_record::readable_checkout(app).cloned()
+                .ok_or("the project checkout could not be verified")?;
+            let write = (checkout.clone(), super::work_items_record::account_epoch(app));
+            spawn(&mut app.tickets, request, ctx, move || {
+                Completion::Start(job.run_verified(|path| checkout.verifies_opened(path)))
+            }, Some(write));
             Ok(())
         }
         Operation::Open => {

@@ -960,10 +960,14 @@ fn save_as_with_extension(app: &mut SolveApp, extension: &str) {
 }
 
 fn save_as_named(app: &mut SolveApp, name: &str, extension: &str) {
-    if crate::tickets::work_items_save_blocked(app, "file.save_as", &json!({})) {
-        app.set_status(crate::i18n::format("ui.work_items_owner_operation_save", &[]), true);
-        crate::documents::saved_for_close(app);
-        return;
+    if let Some(reason) = crate::tickets::work_items_save_block_reason(app, "file.save_as", &json!({})) {
+        app.set_status(crate::i18n::format(reason, &[]), true);
+        // The picker itself writes nothing. During an unreadable-project wait it
+        // can offer a copy elsewhere; the chosen destination is checked on return.
+        if reason != "ui.work_items_owner_operation_unreadable" {
+            crate::documents::saved_for_close(app);
+            return;
+        }
     }
     let name = format!("{name}.{extension}");
     app.pick_save(&name, &[solidcraft_engine::io::DESIGN_EXT, "json"], |app, path| {
@@ -3501,7 +3505,9 @@ pub fn shortcuts(app: &mut SolveApp, ctx: &egui::Context) {
                 if modifiers.command
         )));
         if owner_blocks_save && save_key {
-            app.set_status(crate::i18n::format("ui.work_items_owner_operation_save", &[]), true);
+            let reason = crate::tickets::work_items_save_block_reason(app, "file.save", &json!({}))
+                .unwrap_or("ui.work_items_owner_operation_save");
+            app.set_status(crate::i18n::format(reason, &[]), true);
         }
         return;
     }

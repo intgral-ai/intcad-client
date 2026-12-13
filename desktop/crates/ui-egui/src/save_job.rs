@@ -117,7 +117,7 @@ struct RecordReply {
     task: RecordTask,
     root: PathBuf,
     path: Option<String>,
-    outcome: intcad_project::work_items::RecordOutcome,
+    outcome: Result<intcad_project::work_items::RecordOutcome, intcad_project::work_items::PageError>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -186,8 +186,8 @@ pub fn start(app: &mut SolveApp, command: &'static str, mut params: Value) -> bo
     // While a publication or recovery worker owns this checkout, a save would race the
     // publication's bytes and could land after its verification. Refuse every save entry point.
     #[cfg(not(target_arch = "wasm32"))]
-    if crate::tickets::work_items_save_blocked(app, command, &params) {
-        app.set_status(crate::i18n::format("ui.work_items_owner_operation_save", &[]), true);
+    if let Some(reason) = crate::tickets::work_items_save_block_reason(app, command, &params) {
+        app.set_status(crate::i18n::format(reason, &[]), true);
         return false;
     }
     // An assembly reading its links for a part edited in place takes them up when the read is
@@ -389,6 +389,17 @@ fn spawn_record(app: &mut SolveApp, task: RecordTask, captured: crate::tickets::
     let account = crate::tickets::work_items_account_epoch(app);
     let root = task.root();
     let path = task.path();
+    if crate::tickets::work_items_checkout_is_owned(app, &captured) {
+        report_for_checkout(app, RecordStatus {
+            root, path, view: RecordStateView::NotRecorded {
+                reason: crate::i18n::format("ui.work_items_owner_operation_wait", &[]),
+                situation: intcad_project::work_items::Situation::Busy,
+                retryable: true,
+                identity: false,
+            },
+        }, captured);
+        return;
+    }
     if !crate::tickets::work_items_verify_checkout(app, &captured) {
         report_for_checkout(app, RecordStatus {
             root, path, view: RecordStateView::NotRecorded {
@@ -402,13 +413,14 @@ fn spawn_record(app: &mut SolveApp, task: RecordTask, captured: crate::tickets::
     }
     #[cfg(feature = "test-support")]
     let hooks = TEST_RECORD_HOOKS.take();
+    let checkout = captured.clone();
     let spawned = std::thread::Builder::new().name("work-item-record".into()).spawn(move || {
         #[cfg(feature = "test-support")]
         let after = hooks.map(|(before, after)| {
             before();
             after
         });
-        let reply = run_record_task(task);
+        let reply = RecordReply { root: task.root(), path: task.path(), outcome: run_record_task(&task, &checkout), task };
         #[cfg(feature = "test-support")]
         if let Some(after) = after { after(); }
         let _ = tx.send(reply);
@@ -518,14 +530,14 @@ pub fn tick_record(app: &mut SolveApp, wait: bool) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn run_record_task(task: RecordTask) -> RecordReply {
+fn run_record_task(
+    task: &RecordTask, checkout: &crate::tickets::WorkItemsRootKey,
+) -> Result<intcad_project::work_items::RecordOutcome, intcad_project::work_items::PageError> {
     use intcad_project::work_items::{Git, RecordOutcome, record_current, snapshot_saved, unfinished_action, unrecorded_changes};
-    let root = task.root();
-    let path = task.path();
-    let outcome = match task.clone() {
-        RecordTask::Snapshot(snapshot) => run_snapshot(&snapshot),
-        RecordTask::Resnapshot { root, path } => match snapshot_saved(&path) {
-            Ok(Some(snapshot)) if same_checkout(&snapshot.root, &root) => run_snapshot(&snapshot),
+    let outcome = match task {
+        RecordTask::Snapshot(snapshot) => run_snapshot(snapshot, checkout)?,
+        RecordTask::Resnapshot { root, path } => match snapshot_saved(path) {
+            Ok(Some(snapshot)) if same_checkout(&snapshot.root, root) => run_snapshot(&snapshot, checkout)?,
             Ok(Some(_)) => RecordOutcome::Superseded,
             Ok(None) => RecordOutcome::NotRecorded {
                 published: false,
@@ -542,8 +554,11 @@ fn run_record_task(task: RecordTask) -> RecordReply {
                 identity: error.is_identity(),
             },
         },
-        RecordTask::Current(root) => match Git::open(&root) {
+        RecordTask::Current(root) => match Git::open(root) {
             Ok(git) => {
+                if !checkout.verifies_opened(git.root()) {
+                    return Err(crate::tickets::work_items_checkout_changed_error());
+                }
                 // Read the banner's list again right before recording: only tracked modifications
                 // returned here may ever be passed to `record_current`.
                 let paths = unrecorded_changes(&git);
@@ -564,37 +579,45 @@ fn run_record_task(task: RecordTask) -> RecordReply {
             },
         },
     };
-    RecordReply { task, root, path, outcome }
+    Ok(outcome)
 }
 
 /// Record one saved snapshot. A retryable refusal takes one fresh snapshot, but only while the
 /// same branch is still checked out; the fresh snapshot must hold the same bytes, or the newer
 /// save records itself (`Superseded`). A changed checkout is never adopted on another branch.
 #[cfg(not(target_arch = "wasm32"))]
-fn run_snapshot(snapshot: &intcad_project::work_items::SavedSnapshot) -> intcad_project::work_items::RecordOutcome {
+fn run_snapshot(
+    snapshot: &intcad_project::work_items::SavedSnapshot, checkout: &crate::tickets::WorkItemsRootKey,
+) -> Result<intcad_project::work_items::RecordOutcome, intcad_project::work_items::PageError> {
     use intcad_project::work_items::{Git, RecordOutcome, record_saved, snapshot_saved};
     let Ok(git) = Git::open(&snapshot.root) else {
-        return RecordOutcome::NotRecorded {
+        return Ok(RecordOutcome::NotRecorded {
             published: false,
             reason: "the saved design belongs to a checkout that is no longer readable".into(),
             situation: intcad_project::work_items::Situation::ProjectUnusable,
             retryable: false,
             identity: false,
-        };
+        });
     };
+    if !checkout.verifies_opened(git.root()) {
+        return Err(crate::tickets::work_items_checkout_changed_error());
+    }
     let message = format!("Save {}", snapshot.path);
     let outcome = record_saved(&git, snapshot, &message);
-    let RecordOutcome::NotRecorded { retryable: true, .. } = outcome else { return outcome };
+    let RecordOutcome::NotRecorded { retryable: true, .. } = outcome else { return Ok(outcome) };
     let same_branch = git.branch().ok()
         .is_some_and(|branch| format!("refs/heads/{branch}") == snapshot.branch_ref);
     if !same_branch {
-        return outcome;
+        return Ok(outcome);
     }
     let path = snapshot.root.join(&snapshot.path);
-    match snapshot_saved(&path) {
+    Ok(match snapshot_saved(&path) {
         // The branch can change between the check above and this fresh snapshot. A snapshot on
         // another branch is not the one the save was taken on: never record it there.
         Ok(Some(fresh)) if fresh.blob == snapshot.blob && fresh.branch_ref == snapshot.branch_ref => {
+            if !checkout.verifies_opened(&fresh.root) {
+                return Err(crate::tickets::work_items_checkout_changed_error());
+            }
             record_saved(&git, &fresh, &message)
         }
         Ok(Some(_)) => RecordOutcome::Superseded,
@@ -606,19 +629,31 @@ fn run_snapshot(snapshot: &intcad_project::work_items::SavedSnapshot) -> intcad_
             retryable: true,
             identity: error.is_identity(),
         },
-    }
+    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn complete_record(app: &mut SolveApp, reply: RecordReply, root: crate::tickets::WorkItemsRootKey, account: crate::tickets::AccountEpoch) {
+    let outcome = match reply.outcome {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            report_for_checkout(app, RecordStatus {
+                root: reply.root, path: reply.path,
+                view: RecordStateView::NotRecorded {
+                    reason: error.details().to_owned(), situation: error.situation(), retryable: false, identity: false,
+                },
+            }, root);
+            return;
+        }
+    };
     let identity = matches!(
-        &reply.outcome,
+        &outcome,
         intcad_project::work_items::RecordOutcome::NotRecorded { identity: true, .. }
     );
     if identity {
         app.save_record.identity_retry = Some(reply.task.clone());
     }
-    let view = match &reply.outcome {
+    let view = match &outcome {
         intcad_project::work_items::RecordOutcome::Recorded { commit, warning, .. } => {
             RecordStateView::Recorded { commit: commit.clone(), warning: warning.clone() }
         }
@@ -633,7 +668,7 @@ fn complete_record(app: &mut SolveApp, reply: RecordReply, root: crate::tickets:
             }
         }
     };
-    let write = crate::tickets::WriteReport::record(root.clone(), Ok(&reply.outcome), account);
+    let write = crate::tickets::WriteReport::record(root.clone(), Ok(&outcome), account);
     let status = RecordStatus { root: reply.root.clone(), path: reply.path, view };
     report_for_checkout(app, status, root);
     crate::tickets::work_items_record_write_finished(app, write);
@@ -964,7 +999,7 @@ mod tests {
         let root = std::env::temp_dir();
         super::RecordReply {
             task: super::RecordTask::Current(root.clone()), root,
-            path: Some("Box.sc".into()), outcome,
+            path: Some("Box.sc".into()), outcome: Ok(outcome),
         }
     }
 

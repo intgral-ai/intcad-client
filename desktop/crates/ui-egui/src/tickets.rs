@@ -412,6 +412,16 @@ pub(crate) fn work_items_checkout_was_replaced(app: &mut SolveApp, checkout: &Wo
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_items_checkout_changed_error() -> intcad_project::work_items::PageError {
+    work_items_record::changed_checkout()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_items_checkout_is_owned(app: &SolveApp, checkout: &WorkItemsRootKey) -> bool {
+    work_items_record::unsettled_writes(app).any(|(owned, _)| owned == checkout)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn work_items_record_write_finished(app: &mut SolveApp, report: WriteReport) {
     work_items_record::write_finished(app, report);
 }
@@ -581,7 +591,9 @@ pub fn goal_completion_ready(app: &SolveApp) -> bool {
 /// Whether an owner-admitted publication still owns the affected design.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn work_items_publication_busy(app: &SolveApp) -> bool {
-    app.tickets.work_items_goal.publishing()
+    work_items_record::unsettled_writes(app).any(|(_, kind)| {
+        matches!(kind, work_items_record::WriteOwner::Publication | work_items_record::WriteOwner::Report)
+    })
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -596,7 +608,7 @@ pub fn goal_busy(app: &SolveApp) -> bool {
 /// Whether an owner-admitted publication worker is running, for host tests.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub fn goal_publishing(app: &SolveApp) -> bool {
-    app.tickets.work_items_goal.publishing()
+    work_items_record::unsettled_writes(app).any(|(_, kind)| kind == work_items_record::WriteOwner::Publication)
 }
 
 /// Poll every record/recovery worker from the always-run frame path, not only the Tickets frame.
@@ -622,16 +634,6 @@ pub fn test_recovery_worker_running(app: &SolveApp) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn work_items_recovery_root(app: &SolveApp) -> Option<std::path::PathBuf> {
     work_items_record::recovery_owner_root(app)
-}
-
-/// The checkout of a running publication or recovery worker.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn work_items_running_owner(app: &SolveApp) -> Option<std::path::PathBuf> {
-    if let Some(root) = work_items_recovery_root(app) {
-        Some(root)
-    } else {
-        app.tickets.work_items_goal.publishing_root()
-    }
 }
 
 /// A checkout path key: existing roots are canonical, so equal checkouts share one entry.
@@ -744,6 +746,11 @@ pub(crate) fn queue_reload_paths(app: &mut SolveApp, root: &std::path::Path, pat
 /// Whether a save would write a design that a publication, recovery or its queued reload owns.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn work_items_save_blocked(app: &SolveApp, command: &str, params: &serde_json::Value) -> bool {
+    work_items_save_block_reason(app, command, params).is_some()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_items_save_block_reason(app: &SolveApp, command: &str, params: &serde_json::Value) -> Option<&'static str> {
     let target = if command == "file.save_as" {
         params.get("path").and_then(serde_json::Value::as_str).map(std::path::PathBuf::from)
     } else {
@@ -751,16 +758,21 @@ pub(crate) fn work_items_save_blocked(app: &SolveApp, command: &str, params: &se
     };
     // The two conditions are independent: another checkout's writer must not mask a reload that
     // still owns this save's destination.
-    if let Some(root) = work_items_running_owner(app)
-        && match &target {
-            Some(path) => intcad_project::path::relative_within(path, &root).is_some(),
-            // An unsaved design in this project would be written into the same checkout.
-            None => app.tickets.root.as_ref().is_some_and(|project| roots_match(project, &root)),
-        }
+    let target = target.as_deref();
+    let owners = || work_items_record::unsettled_writes(app).filter(|(checkout, _)| {
+        let active_destination = target.is_none()
+            || target == app.session.path.as_deref().map(std::path::Path::new);
+        (active_destination && app.tickets.root.as_ref().is_some_and(|project| roots_match(project, checkout)))
+            || target.is_some_and(|path| intcad_project::path::relative_within(path, checkout).is_some())
+    });
+    let unreadable = owners().any(|(checkout, _)| work_items_record::unverified(app, checkout));
+    if unreadable || (pending_reload_owns(app, target)
+        && work_items_record::unverified_reload_destination(app, target))
     {
-        return true;
+        return Some("ui.work_items_owner_operation_unreadable");
     }
-    pending_reload_owns(app, target.as_deref())
+    (owners().next().is_some() || pending_reload_owns(app, target))
+        .then_some("ui.work_items_owner_operation_save")
 }
 
 /// Whether a queued design reload covers the project this save would write.
@@ -768,6 +780,11 @@ pub(crate) fn work_items_save_blocked(app: &SolveApp, command: &str, params: &se
 fn pending_reload_owns(app: &SolveApp, target: Option<&std::path::Path>) -> bool {
     if app.tickets.pending_reloads.is_empty() {
         return false;
+    }
+    if let Some(path) = target {
+        return app.tickets.pending_reloads.keys().any(|checkout| {
+            intcad_project::path::relative_within(path, checkout).is_some()
+        });
     }
     let project = |path: &std::path::Path| {
         intcad_project::project::Project::locate(path)
@@ -793,12 +810,14 @@ pub(crate) fn work_items_edit_blocked(app: &SolveApp) -> bool {
 /// Whether an edit or file write at this exact destination is under an owner or pending reload.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn work_items_edit_blocked_path(app: &SolveApp, path: &std::path::Path) -> bool {
-    if let Some(root) = work_items_running_owner(app)
-        && intcad_project::path::relative_within(path, &root).is_some()
-    {
-        return true;
-    }
-    pending_reload_owns(app, Some(path))
+    work_items_path_has_unsettled_write(app, path) || pending_reload_owns(app, Some(path))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_items_path_has_unsettled_write(app: &SolveApp, path: &std::path::Path) -> bool {
+    work_items_record::unsettled_writes(app).any(|(checkout, _)| {
+        intcad_project::path::relative_within(path, checkout).is_some()
+    })
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -813,7 +832,10 @@ pub(crate) fn work_items_save_blocked(
 ) -> bool { false }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn work_items_running_owner(_app: &SolveApp) -> Option<std::path::PathBuf> { None }
+pub(crate) fn work_items_path_has_unsettled_write(_app: &SolveApp, _path: &std::path::Path) -> bool { false }
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn work_items_save_block_reason(_app: &SolveApp, _command: &str, _params: &serde_json::Value) -> Option<&'static str> { None }
 
 #[cfg(target_arch = "wasm32")]
 pub fn work_items_recovery_busy(_app: &SolveApp) -> bool { false }
@@ -2173,6 +2195,9 @@ fn pump_current_pending_reload(app: &mut SolveApp) {
         None => None,
     };
     let Some(key) = key else { return };
+    if work_items_record::unverified_reload_root(app, &key) {
+        return;
+    }
     if let Some(mut entry) = app.tickets.pending_reloads.get(&key).cloned() {
         reload_after_delivery_entry(app, &key, &mut entry);
         if let Some(current) = app.tickets.pending_reloads.get_mut(&key) {
@@ -2237,7 +2262,7 @@ fn settle_pending_reloads(app: &mut SolveApp) {
         }))
         .collect();
     for (root, entry) in roots {
-        if reload_settled_for_root(app, &root, &entry) {
+        if !work_items_record::unverified_reload_root(app, &root) && reload_settled_for_root(app, &root, &entry) {
             app.tickets.pending_reloads.remove(&root);
         }
     }
@@ -2934,6 +2959,17 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
         answer(app, (n, ask, false));
         ctx.request_repaint();
         return Err("the project checkout could not be verified; check it again".into());
+    }
+    if matches!(kind,
+        "ticket_work_items_delivery_confirm" | "ticket_work_items_compare_publish"
+        | "ticket_work_items_contribution_start" | "ticket_work_items_create" | "ticket_work_items_edit"
+        | "ticket_work_items_comment" | "ticket_work_items_requirement_add"
+        | "ticket_work_items_setup" | "ticket_work_items_identity")
+        && work_items_record::shown_write_unsettled(app)
+    {
+        answer(app, (n, ask, false));
+        ctx.request_repaint();
+        return Err(crate::i18n::format_reading("ui.work_items_owner_operation_wait", &[]));
     }
     if let Some(operation) = contribution::Operation::from_wire(kind) {
         let result = contribution::receive(app, ctx, operation, &action);

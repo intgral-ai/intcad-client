@@ -1712,11 +1712,10 @@ pub(crate) fn open_path(app: &mut SolveApp, path: &Path) {
 /// Answers the copies made, or the failures that stopped the delete.
 pub(crate) fn save_copies(app: &mut SolveApp, paths: &[PathBuf]) -> Result<usize, String> {
     // A publication or recovery owns this checkout: do not write a stale dirty design beside it.
-    if let Some(owner) = crate::tickets::work_items_running_owner(app)
-        && crate::documents::open_sessions(app).into_iter().any(|session| {
+    if crate::documents::open_sessions(app).into_iter().any(|session| {
             session.is_dirty()
                 && session.path.as_deref().is_some_and(|path| {
-                    intcad_project::path::relative_within(std::path::Path::new(path), &owner).is_some()
+                    crate::tickets::work_items_path_has_unsettled_write(app, std::path::Path::new(path))
                 })
         })
     {

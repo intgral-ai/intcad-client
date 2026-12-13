@@ -12,7 +12,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::{SolveApp, pass_host, root, snapshot, tickets};
-use super::work_items_record::{RootKey, WriteReport, write_finished};
+use super::work_items_record::{AccountEpoch, CompletionStamp, RootKey, WriteReport, apply_write_report, capture_completion};
 
 // An accepted ID may be replayed after its reply is gone. Never evict a live
 // generation's IDs; a new page generation revokes their entire IPC scope.
@@ -72,7 +72,7 @@ pub(super) struct State {
     live: Option<Live>,
     checkout: Option<RootKey>,
     worker: Option<Worker>,
-    deferred_publications: Vec<Worker>,
+    deferred_publications: Vec<CompletedPublication>,
     accepted: BTreeSet<String>,
     reply: Option<Reply>,
     // Keep a hold even if the person leaves this checkout and returns in the
@@ -103,19 +103,14 @@ impl State {
         self.worker.is_some()
     }
 
-    /// An owner-admitted publication worker still owns the affected design and result.
-    pub(super) fn publishing(&self) -> bool {
-        self.worker.as_ref().is_some_and(|worker| worker.protected)
-    }
-
     pub(super) fn completion_ready(&self) -> bool {
         self.worker.as_ref().is_some_and(|worker| worker.thread.is_finished())
     }
 
-    /// The checkout an owner-admitted publication owns, fixed at admission.
-    pub(super) fn publishing_root(&self) -> Option<PathBuf> {
+    /// A publication owns its checkout from admission through settlement.
+    pub(super) fn unsettled_checkouts(&self) -> impl Iterator<Item = &RootKey> {
         self.worker.as_ref().filter(|worker| worker.protected)
-            .and_then(|worker| worker.root.as_ref()).map(|key| key.as_path().to_owned())
+            .and_then(|worker| worker.root.as_ref()).into_iter().chain(self.deferred_checkouts())
     }
 
     pub(super) fn uncertain(&self, snapshot: &Value) -> Option<&Uncertain> {
@@ -148,11 +143,11 @@ impl State {
     pub(super) fn clear_checkout_holds(&mut self, checkout: &RootKey) {
         self.clear_delivery_holds(checkout);
         self.uncertain.retain(|(held, _), _| held != checkout);
-        self.deferred_publications.retain(|worker| worker.root.as_ref() != Some(checkout));
+        self.deferred_publications.retain(|result| &result.root != checkout);
     }
 
     pub(super) fn deferred_checkouts(&self) -> impl Iterator<Item = &RootKey> {
-        self.deferred_publications.iter().filter_map(|worker| worker.root.as_ref())
+        self.deferred_publications.iter().map(|result| &result.root)
     }
 
     fn hold(&self, item: &str) -> Option<&Uncertain> {
@@ -204,6 +199,16 @@ enum Completion {
     DeliveryPreview(DeliveryChangePreviewCompletion),
     DeliveryConfirm(DeliveryChangeConfirmCompletion),
     DeliveryPublish(DeliveryChangePublicationCompletion),
+    PublicationRefused(PageError),
+}
+
+struct CompletedPublication {
+    root: RootKey,
+    account: AccountEpoch,
+    request: Request,
+    completion: Completion,
+    notice: Option<PublicationNotice>,
+    stamp: CompletionStamp,
 }
 
 struct Worker {
@@ -371,12 +376,11 @@ pub(super) fn visibility(app: &mut SolveApp, shown: bool) {
 /// preparations are never completed here: they belong to the visible page's own frame.
 pub(super) fn poll_protected(app: &mut SolveApp, ctx: &egui::Context) {
     use super::work_items_record::{Identity, unverified, verify_checkout};
-    for worker in std::mem::take(&mut app.tickets.work_items_goal.deferred_publications) {
-        let checkout = worker.root.as_ref().expect("protected worker owns a checkout");
-        if unverified(app, checkout) {
-            app.tickets.work_items_goal.deferred_publications.push(worker);
+    for result in std::mem::take(&mut app.tickets.work_items_goal.deferred_publications) {
+        if unverified(app, &result.root) {
+            app.tickets.work_items_goal.deferred_publications.push(result);
         } else {
-            complete_publication(app, worker);
+            apply_publication(app, result);
         }
     }
     let Some(worker) = app.tickets.work_items_goal.worker.as_ref().filter(|worker| worker.protected) else {
@@ -386,11 +390,20 @@ pub(super) fn poll_protected(app: &mut SolveApp, ctx: &egui::Context) {
         ctx.request_repaint_after(Duration::from_millis(50));
         return;
     }
-    let worker = app.tickets.work_items_goal.worker.take().expect("observed protected goal worker");
-    let checkout = worker.root.as_ref().expect("protected worker owns a checkout");
-    match verify_checkout(app, checkout) {
-        Identity::Current => complete_publication(app, worker),
-        Identity::Unknown => app.tickets.work_items_goal.deferred_publications.push(worker),
+    let mut worker = app.tickets.work_items_goal.worker.take().expect("observed protected goal worker");
+    let completion = worker.result.try_recv().unwrap_or_else(|_| {
+        worker.unavailable.take().expect("an admitted publication has an unavailable result")
+    });
+    let result = CompletedPublication {
+        root: worker.root.expect("an admitted publication has a checkout"),
+        account: worker.account, request: worker.request, completion,
+        notice: worker.notice, stamp: capture_completion(app),
+    };
+    let refused = matches!(result.completion, Completion::PublicationRefused(_));
+    match verify_checkout(app, &result.root) {
+        Identity::Current => apply_publication(app, result),
+        Identity::Unknown if !refused => app.tickets.work_items_goal.deferred_publications.push(result),
+        Identity::Unknown => apply_publication(app, result),
         Identity::Different(_) => {}
     }
     ctx.request_repaint();
@@ -542,7 +555,7 @@ fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
                     Admitted::Reply(Outcome::DeliveryResult { result })
                 }
             },
-            Completion::Publish(_) | Completion::DeliveryPublish(_) => return,
+            Completion::Publish(_) | Completion::DeliveryPublish(_) | Completion::PublicationRefused(_) => return,
         }
     };
     match admitted {
@@ -551,12 +564,18 @@ fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
             super::work_items_record::read_again(app);
         }
         Admitted::Goal(job) => {
-            let root = RootKey::new(job.root());
+            let Some(root) = super::work_items_record::readable_checkout(app).cloned() else {
+                publication_did_not_start(app, worker.request);
+                return;
+            };
             let unavailable = Completion::Publish(job.unavailable());
             spawn_publication(app, ctx, worker.request, root, move || Completion::Publish(job.run()), unavailable, None);
         }
         Admitted::Delivery(job) => {
-            let root = RootKey::new(job.root());
+            let Some(root) = super::work_items_record::readable_checkout(app).cloned() else {
+                publication_did_not_start(app, worker.request);
+                return;
+            };
             let unavailable = Completion::DeliveryPublish(job.unavailable());
             let notice = publication_notice(&app.tickets, job.write());
             spawn_publication(app, ctx, worker.request, root, move || Completion::DeliveryPublish(job.run()), unavailable, Some(notice));
@@ -564,29 +583,20 @@ fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
     }
 }
 
-/// The owner takes an admitted publication's result exactly once. It is reconciled even when the
-/// page left the view: an uncertain result keeps its hold, and a checked-out delivery queues its
-/// guarded reload. The page text is set only while its own pending reply is still current.
-fn complete_publication(app: &mut SolveApp, mut worker: Worker) {
-    // The typed unavailable outcome of an admitted publication is Uncertain.
-    let completion = worker.result.try_recv().unwrap_or_else(|_| {
-        worker.unavailable.take().expect("an admitted publication has an unavailable result")
-    });
-    let root = worker.root.expect("an admitted publication has a checkout");
-    apply_publication(app, worker.request, completion, root, worker.account, worker.notice);
-}
-
 /// The owner takes one admitted publication result. `request` is the page's corroborating
 /// request; reconciliation does not depend on the view still showing it.
-fn apply_publication(
-    app: &mut SolveApp, request: Request, completion: Completion, root: RootKey,
-    account: super::work_items_record::AccountEpoch,
-    publication_notice: Option<PublicationNotice>,
-) {
+fn apply_publication(app: &mut SolveApp, result: CompletedPublication) {
+    let CompletedPublication { root, request, completion, notice: publication_notice, account, stamp } = result;
     pass_host(app);
     let state = &mut app.tickets;
     let mut reload = None;
     let (outcome, report) = match completion {
+        Completion::PublicationRefused(error) => {
+            if state.work_items_goal.reply.as_ref().is_some_and(|reply| reply.request == request) {
+                state.work_items_goal.reply = Some(Reply { request, outcome: Outcome::Failed { error } });
+            }
+            return;
+        }
         Completion::Publish(result) => {
             let publication = state.work_items.complete_goal_publication(result);
             record_goal_publication(state, &request.item, &publication, &root);
@@ -615,7 +625,7 @@ fn apply_publication(
         crate::tickets::queue_reload_paths(app, &root, paths);
     }
     // A revoked page reply loses only its text; the hold and reload above remain recorded.
-    write_finished(app, report);
+    apply_write_report(app, report, stamp);
 }
 
 fn publication_did_not_start(app: &mut SolveApp, request: Request) {
@@ -733,6 +743,7 @@ fn spawn_publication(
     let gate = take_test_gate();
     #[cfg(feature = "test-support")]
     let panic_root = root.as_path().to_owned();
+    let checkout = root.clone();
     let thread = thread::Builder::new().name("work-item-publication".into()).spawn(move || {
         #[cfg(feature = "test-support")]
         if let Some(gate) = gate { let _ = gate.recv(); }
@@ -741,7 +752,12 @@ fn spawn_publication(
             repaint.request_repaint();
             panic!("test publication worker stopped without a result");
         }
-        let _ = send.send(run());
+        let completion = if checkout.verifies_opened(checkout.as_path()) {
+            run()
+        } else {
+            Completion::PublicationRefused(super::work_items_record::changed_checkout())
+        };
+        let _ = send.send(completion);
         repaint.request_repaint();
     });
     let epoch = app.tickets.work_items_goal.epoch;

@@ -55,6 +55,11 @@ impl RootKey {
 
     pub(crate) fn as_path(&self) -> &std::path::Path { &self.path }
 
+    /// A path-based worker must prove the same valid project after opening it.
+    pub(crate) fn verifies_opened(&self, path: &std::path::Path) -> bool {
+        self.project_id.is_some() && Self::new(path) == *self
+    }
+
     pub(super) fn matches_path_spelling(&self, path: &std::path::Path) -> bool {
         #[cfg(windows)]
         {
@@ -164,6 +169,7 @@ struct RecoverySettlement {
     root: RootKey,
     account: AccountEpoch,
     reply: RecoveryReply,
+    stamp: CompletionStamp,
 }
 
 /// The Inspect action reading the reported paths on a worker, so the window never waits on Git.
@@ -311,7 +317,8 @@ pub struct State {
     notices: BTreeMap<RootKey, ProjectNotices>,
     shown_root: Option<RootKey>,
     checkout_cache: CheckoutCache,
-    deferred_writes: Vec<WriteReport>,
+    next_completion: u64,
+    deferred_writes: Vec<(WriteReport, CompletionStamp)>,
     deferred_recoveries: Vec<RecoverySettlement>,
 }
 
@@ -319,6 +326,22 @@ pub struct State {
 /// from another account may report its bytes but cannot admit recovery under the new session.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct AccountEpoch(u64);
+
+#[derive(Clone, Copy)]
+pub(super) struct CompletionStamp {
+    sequence: u64,
+    at: u64,
+}
+
+pub(super) fn capture_completion(app: &mut SolveApp) -> CompletionStamp {
+    let next = &mut app.tickets.work_items_record.next_completion;
+    *next = next.checked_add(1).expect("Work Items completion sequence exhausted");
+    CompletionStamp { sequence: *next, at: notice_now() }
+}
+
+pub(super) fn changed_checkout() -> PageError {
+    PageError::refused(RefusalReason::CheckoutChanged, "the project checkout changed before the recording began")
+}
 
 pub(crate) fn account_epoch(app: &SolveApp) -> AccountEpoch {
     app.tickets.work_items_record.account_epoch
@@ -453,14 +476,15 @@ struct ProjectNotices {
     warnings: Vec<NoticeEntry>,
     warnings_overflow: bool,
     recorded: Option<NoticeEntry>,
+    latest_result: Option<(AccountEpoch, u64)>,
 }
 
 const MAX_UNVERIFIED_NOTICES: usize = 4;
 
 impl ProjectNotices {
-    fn add_warning(&mut self, notice: WriteNotice, account: AccountEpoch) {
-        if let Some(index) = self.warnings.iter().position(|entry| entry.notice.target == notice.target) {
-            if self.warnings[index].account > account {
+    fn add_warning(&mut self, entry: NoticeEntry) {
+        if let Some(index) = self.warnings.iter().position(|old| old.notice.target == entry.notice.target) {
+            if self.warnings[index].order > entry.order {
                 self.warnings_overflow = true;
                 return;
             }
@@ -468,8 +492,8 @@ impl ProjectNotices {
         }
         // Within an account, display results in reverse completion order. A late
         // result from an earlier account cannot displace a newer account's warning.
-        let index = self.warnings.partition_point(|entry| entry.account > account);
-        self.warnings.insert(index, NoticeEntry::new(notice, account));
+        let index = self.warnings.partition_point(|old| old.order > entry.order);
+        self.warnings.insert(index, entry);
         if self.warnings.len() > MAX_UNVERIFIED_NOTICES {
             self.warnings.truncate(MAX_UNVERIFIED_NOTICES);
             self.warnings_overflow = true;
@@ -479,15 +503,16 @@ impl ProjectNotices {
 
 struct NoticeEntry {
     notice: WriteNotice,
-    account: AccountEpoch,
+    order: (AccountEpoch, u64),
     /// Facts and wording stay stable until the locale changes. Only action availability
     /// is derived from live state each frame.
     cached_page: RefCell<Option<(&'static str, Value)>>,
 }
 
 impl NoticeEntry {
-    fn new(notice: WriteNotice, account: AccountEpoch) -> Self {
-        Self { notice, account, cached_page: RefCell::new(None) }
+    fn new(mut notice: WriteNotice, account: AccountEpoch, stamp: CompletionStamp) -> Self {
+        notice.at = stamp.at;
+        Self { notice, order: (account, stamp.sequence), cached_page: RefCell::new(None) }
     }
 }
 
@@ -604,24 +629,27 @@ pub fn read_again(app: &mut SolveApp) {
 /// kept even when its account has since changed: the bytes are a fact about the project, not an
 /// admission to act under the new account.
 pub fn write_finished(app: &mut SolveApp, report: WriteReport) {
+    let stamp = capture_completion(app);
     match verify_checkout(app, &report.root) {
-        Identity::Current => apply_write_report(app, report),
-        Identity::Unknown if report.started => app.tickets.work_items_record.deferred_writes.push(report),
+        Identity::Current => apply_write_report(app, report, stamp),
+        Identity::Unknown if report.started => app.tickets.work_items_record.deferred_writes.push((report, stamp)),
         _ => {}
     }
 }
 
-fn apply_write_report(app: &mut SolveApp, report: WriteReport) {
+pub(super) fn apply_write_report(app: &mut SolveApp, report: WriteReport, stamp: CompletionStamp) {
     let WriteReport { root, started, account, notice, effect } = report;
     if account != account_epoch(app) {
         if started && let Some(notice) = notice {
             let project = app.tickets.work_items_record.notices.entry(root).or_default();
-            if notice.outcome == NoticeOutcome::Recorded {
-                if project.recorded.as_ref().is_none_or(|entry| entry.account <= account) {
-                    project.recorded = Some(NoticeEntry::new(notice, account));
+            let entry = NoticeEntry::new(notice, account, stamp);
+            if entry.notice.outcome == NoticeOutcome::Recorded {
+                if project.latest_result.is_none_or(|order| order <= entry.order) {
+                    project.latest_result = Some(entry.order);
+                    project.recorded = Some(entry);
                 }
             } else {
-                project.add_warning(notice, account);
+                project.add_warning(entry);
             }
         }
         return;
@@ -630,7 +658,7 @@ fn apply_write_report(app: &mut SolveApp, report: WriteReport) {
         read_again(app);
     }
     if started {
-        update_notices(&mut app.tickets.work_items_record, &root, notice, effect, account);
+        update_notices(&mut app.tickets.work_items_record, &root, notice, effect, account, stamp);
     }
     if !started || matches!(effect, WriteEffect::NoticeOnly) {
         return;
@@ -649,23 +677,26 @@ pub(super) fn report_new_notice_only_write(
     }
 }
 
-fn update_notices(state: &mut State, root: &RootKey, notice: Option<WriteNotice>, effect: WriteEffect, account: AccountEpoch) {
-    match notice {
-        Some(notice) => {
-            let project = state.notices.entry(root.clone()).or_default();
-            if notice.outcome == NoticeOutcome::Recorded {
-                project.recorded = Some(NoticeEntry::new(notice, account));
-            } else {
-                project.recorded = None;
-                project.add_warning(notice, account);
-            }
-        }
-        None if !matches!(effect, WriteEffect::ResolveJournal) => {
-            if let Some(project) = state.notices.get_mut(root) {
-                project.recorded = None;
-            }
-        }
-        None => {}
+fn update_notices(
+    state: &mut State, root: &RootKey, notice: Option<WriteNotice>, effect: WriteEffect,
+    account: AccountEpoch, stamp: CompletionStamp,
+) {
+    if notice.is_none() && matches!(effect, WriteEffect::ResolveJournal) {
+        return;
+    }
+    let project = state.notices.entry(root.clone()).or_default();
+    let order = (account, stamp.sequence);
+    let notice = notice.map(|notice| NoticeEntry::new(notice, account, stamp));
+    let (recorded, warning) = match notice {
+        Some(entry) if entry.notice.outcome == NoticeOutcome::Recorded => (Some(entry), None),
+        warning => (None, warning),
+    };
+    if project.latest_result.is_none_or(|latest| latest <= order) {
+        project.latest_result = Some(order);
+        project.recorded = recorded;
+    }
+    if let Some(warning) = warning {
+        project.add_warning(warning);
     }
 }
 
@@ -683,6 +714,22 @@ pub(super) fn readable_checkout(app: &SolveApp) -> Option<&RootKey> {
 
 pub(super) fn unverified(app: &SolveApp, checkout: &RootKey) -> bool {
     app.tickets.work_items_record.checkout_cache.unavailable.contains(checkout)
+}
+
+pub(super) fn unverified_reload_destination(app: &SolveApp, target: Option<&std::path::Path>) -> bool {
+    let state = &app.tickets.work_items_record;
+    state.checkout_cache.unavailable.iter().any(|checkout| {
+        app.tickets.pending_reloads.keys().any(|path| checkout.matches_path_spelling(path))
+            && target.map_or_else(
+                || state.shown_root.as_ref() == Some(checkout),
+                |path| intcad_project::path::relative_within(path, checkout).is_some(),
+            )
+    })
+}
+
+pub(super) fn unverified_reload_root(app: &SolveApp, path: &std::path::Path) -> bool {
+    app.tickets.work_items_record.checkout_cache.unavailable.iter()
+        .any(|checkout| checkout.matches_path_spelling(path))
 }
 
 pub(super) fn checkout_path(app: &SolveApp) -> Option<&std::path::Path> {
@@ -873,7 +920,7 @@ fn retire_checkout(app: &mut SolveApp, old: &RootKey, new: &RootKey) {
     state.discard_confirm.remove(old);
     state.notices.remove(old);
     state.owner_errors.remove(old);
-    state.deferred_writes.retain(|report| &report.root != old);
+    state.deferred_writes.retain(|(report, _)| &report.root != old);
     state.deferred_recoveries.retain(|settlement| &settlement.root != old);
     if state.deferred_root.as_ref() == Some(old) {
         state.deferred_root = None;
@@ -934,11 +981,11 @@ pub(super) fn verify_checkout(app: &mut SolveApp, checkout: &RootKey) -> Identit
 
 fn settle_deferred(app: &mut SolveApp) {
     if !app.tickets.work_items_record.deferred_writes.is_empty() {
-        for report in std::mem::take(&mut app.tickets.work_items_record.deferred_writes) {
+        for (report, stamp) in std::mem::take(&mut app.tickets.work_items_record.deferred_writes) {
             if unverified(app, &report.root) {
-                app.tickets.work_items_record.deferred_writes.push(report);
+                app.tickets.work_items_record.deferred_writes.push((report, stamp));
             } else {
-                apply_write_report(app, report);
+                apply_write_report(app, report, stamp);
             }
         }
     }
@@ -995,9 +1042,12 @@ pub(super) fn poll_identities(app: &mut SolveApp, ctx: Option<&egui::Context>) {
         return;
     }
     let checks: BTreeSet<_> = state.open_roots.iter()
-        .chain(state.deferred_writes.iter().map(|report| &report.root))
+        .chain(state.deferred_writes.iter().map(|(report, _)| &report.root))
         .chain(state.deferred_recoveries.iter().map(|settlement| &settlement.root))
         .chain(app.tickets.work_items_goal.deferred_checkouts())
+        .chain(state.checkout_cache.known.values().filter(|checkout| {
+            app.tickets.pending_reloads.keys().any(|path| checkout.matches_path_spelling(path))
+        }))
         .cloned().collect();
     if checks.is_empty() {
         return;
@@ -1368,6 +1418,8 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, kind: &str, action: &Val
         "ticket_work_items_record_retry" | "ticket_work_items_record_now"
             | "ticket_work_items_record_inspect" | "ticket_work_items_recovery_run"
             | "ticket_work_items_lock_recover" | "ticket_work_items_recovery_force"
+            | "ticket_work_items_recovery_restore" | "ticket_work_items_recovery_keep"
+            | "ticket_work_items_recovery_discard"
     );
     if owner_gated && owner_operation_busy(app) {
         let error = owner_wait();
@@ -1596,8 +1648,13 @@ fn start_recovery(app: &mut SolveApp, ctx: &egui::Context, kind: RecoveryKind) -
             } else {
                 WorkItems::open_bounded(&root, std::time::Instant::now() + std::time::Duration::from_secs(60), 2048)
                     .map_err(|error| PageError::of_store_read(&error))
-                    .and_then(|store| intcad_project::work_items::recover_tracked(store.git(), || may_have_written = true)
-                        .map_err(|error| PageError::of_action(&error)))
+                    .and_then(|store| {
+                        if !root.verifies_opened(store.git().root()) {
+                            return Err(changed_checkout());
+                        }
+                        intcad_project::work_items::recover_tracked(store.git(), || may_have_written = true)
+                            .map_err(|error| PageError::of_action(&error))
+                    })
             };
             let _ = send.send(RecoveryReply { result, may_have_written });
             repaint.request_repaint();
@@ -1640,8 +1697,9 @@ fn poll_recovery_kind(app: &mut SolveApp, kind: RecoveryKind) {
         },
     };
     let RecoveryRun { root, account, .. } = slot.take().expect("polled a running recovery");
+    let stamp = capture_completion(app);
     let identity = verify_checkout(app, &root);
-    let settlement = RecoverySettlement { root, account, reply };
+    let settlement = RecoverySettlement { root, account, reply, stamp };
     match identity {
         Identity::Current => settle_recovery(app, settlement),
         Identity::Unknown => app.tickets.work_items_record.deferred_recoveries.push(settlement),
@@ -1650,8 +1708,8 @@ fn poll_recovery_kind(app: &mut SolveApp, kind: RecoveryKind) {
 }
 
 fn settle_recovery(app: &mut SolveApp, settlement: RecoverySettlement) {
-    let RecoverySettlement { root, account, reply } = settlement;
-    apply_write_report(app, WriteReport::recovery(root.clone(), reply.may_have_written, account));
+    let RecoverySettlement { root, account, reply, stamp } = settlement;
+    apply_write_report(app, WriteReport::recovery(root.clone(), reply.may_have_written, account), stamp);
     let current = shown_checkout(app);
     let current_account = account == account_epoch(app);
     match reply.result {
@@ -1720,7 +1778,7 @@ pub(super) fn test_age_recovery_wait(app: &mut SolveApp) {
 }
 
 pub(super) fn recovery_busy(app: &SolveApp) -> bool {
-    app.tickets.work_items_record.recovering.is_some()
+    unsettled_writes(app).any(|(_, kind)| kind == WriteOwner::Recovery)
 }
 
 /// The page's **Recover anyway** action: run recovery despite a writer that has not settled.
@@ -1919,16 +1977,39 @@ fn owner_wait() -> PageError {
 
 /// Whether a publication or recovery worker currently owns the checkout.
 pub(crate) fn owner_operation_busy(app: &SolveApp) -> bool {
-    app.tickets.work_items_record.recovering.is_some()
-        || app.tickets.work_items_record.inspecting.is_some()
-        || app.tickets.work_items_record.locking.is_some()
-        || crate::tickets::work_items_publication_busy(app)
+    app.tickets.work_items_record.inspecting.is_some() || unsettled_writes(app).next().is_some()
 }
 
-/// The checkout a recovery or lock-recovery worker owns, if one is running.
-pub(crate) fn recovery_owner_root(app: &SolveApp) -> Option<PathBuf> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum WriteOwner { Publication, Recovery, Report }
+
+/// Every checkout whose started write has yet to hand ownership to the reload guard.
+/// A result leaving its worker slot is not a release. Only owner-thread settlement
+/// (with any reload queued in that call) or a proven replacement ends ownership.
+pub(super) fn unsettled_writes(app: &SolveApp) -> impl Iterator<Item = (&RootKey, WriteOwner)> {
     let state = &app.tickets.work_items_record;
-    state.recovering.as_ref().or(state.locking.as_ref()).map(|run| run.root.as_path().to_owned())
+    let recovery = state.recovering.iter().chain(&state.locking).map(|run| &run.root)
+        .chain(state.deferred_recoveries.iter().map(|result| &result.root));
+    let reports = state.deferred_writes.iter()
+        .filter(|(report, _)| !matches!(report.effect, WriteEffect::NoticeOnly))
+        .map(|(report, _)| (&report.root, WriteOwner::Report));
+    app.tickets.work_items_goal.unsettled_checkouts().map(|checkout| (checkout, WriteOwner::Publication))
+        .chain(recovery.map(|checkout| (checkout, WriteOwner::Recovery)))
+        .chain(reports)
+        .filter(|(checkout, _)| {
+            state.checkout_cache.known.get(checkout.identity()).is_none_or(|known| known == *checkout)
+        })
+}
+
+pub(super) fn shown_write_unsettled(app: &SolveApp) -> bool {
+    let shown = app.tickets.work_items_record.shown_root.as_ref();
+    unsettled_writes(app).any(|(checkout, _)| Some(checkout) == shown)
+}
+
+/// The checkout a recovery or lock-recovery owns until settlement.
+pub(crate) fn recovery_owner_root(app: &SolveApp) -> Option<PathBuf> {
+    unsettled_writes(app).find(|(_, kind)| *kind == WriteOwner::Recovery)
+        .map(|(checkout, _)| checkout.as_path().to_owned())
 }
 
 #[cfg(feature = "test-support")]
