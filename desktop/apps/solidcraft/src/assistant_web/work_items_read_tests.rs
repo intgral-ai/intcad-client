@@ -354,6 +354,44 @@ fn tickets_signed_in_comparison_prepares_and_publishes_the_exact_candidate() {
 }
 
 #[test]
+fn tickets_stale_form_requests_receive_correlated_refusals_after_a_tab_switch() {
+    let mut host = ReadHost::new();
+    let context = host.context();
+    host.send(json!({"type":"ticket_work_items_comment", "context":context, "id":host.item,
+        "tip":host.task_tip, "request":"already-recorded", "text":"First comment"})).unwrap();
+    let old = host.state();
+    assert_eq!(old["workItems"]["comment"]["status"], "recorded");
+    let other = host.root.join("Other.sc");
+    std::fs::copy(host.root.join("Box.sc"), &other).unwrap();
+    let mut session = host.app.session.scratch();
+    session.path = Some(other.to_string_lossy().into_owned());
+    ui::documents::open_tab(&mut host.app, session).unwrap();
+    let live = host.state();
+    assert_ne!(old["ticketActivation"], live["ticketActivation"]);
+    assert_eq!(live["workItemsContext"], context);
+    let before = crate::assistant_ticket_writes_tests::project_evidence(&host.root);
+    for (kind, request) in [
+        ("ticket_work_items_comment", "already-recorded"),
+        ("ticket_work_items_comment", "comment-draft"),
+        ("ticket_work_items_create", "create-draft"),
+        ("ticket_work_items_edit", "edit-draft"),
+        ("ticket_work_items_requirement_add", "requirement-draft"),
+    ] {
+        let stale = json!({"type":kind, "context":context, "activation":old["ticketActivation"],
+            "id":host.item, "tip":host.task_tip, "request":request, "text":"Retained draft"});
+        ui::tickets::receive(&mut host.app, &host.ctx, &stale.to_string()).unwrap_err();
+        let state = host.state();
+        let receipt = state["ticketWriteRefusals"].as_array().unwrap().iter().find(|reply| reply["request"] == request);
+        if request == "already-recorded" {
+            assert!(receipt.is_none(), "a receipt already exists for that request");
+        } else {
+            assert_eq!(receipt, Some(&json!({"type":kind, "context":context, "request":request, "code":"stale_session"})));
+        }
+    }
+    assert_eq!(crate::assistant_ticket_writes_tests::project_evidence(&host.root), before);
+}
+
+#[test]
 fn tickets_read_version_advances_for_a_fresh_item_list_not_a_state_push() {
     let mut host = ReadHost::new();
     let before = host.state()["workItems"]["readVersion"].as_u64().expect("verified read version");
