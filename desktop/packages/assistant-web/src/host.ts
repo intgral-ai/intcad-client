@@ -505,6 +505,7 @@ export type TicketStringKey =
   | 'workItemsRecoveryRestore' | 'workItemsRecoveryKeep' | 'workItemsRecoveryKept' | 'workItemsPublishOpenTask'
   | 'workItemsRecoveryReplace' | 'workItemsRecoveryDiffer' | 'workItemsRecoveryManualOnly'
   | 'workItemsLockNotice' | 'workItemsLockRecover' | 'workItemsTechnicalDetails' | 'workItemsTechnicalCopy' | 'workItemsErrorIncomplete' | 'workItemsErrorIncompleteNext' | 'workItemsErrorLegacyWrite' | 'workItemsErrorLegacyWriteNext' | 'workItemsRetryRead'
+  | 'workItemsRecordFileSaved' | 'workItemsRecordVersionMissing' | 'workItemsRecordVersionUnverified'
   | 'workItemsNew' | 'workItemsEdit' | 'workItemsCreate' | 'workItemsSave' | 'workItemsDescription'
   | 'workItemsKind' | 'workItemsKindGoal' | 'workItemsKindTicket' | 'workItemsKindRequirement' | 'workItemsKindDecision'
   | 'workItemsBase' | 'workItemsEditTarget' | 'workItemsUpdatedPin' | 'workItemsUseUpdated'
@@ -591,13 +592,17 @@ export interface WorkItemsError {
 }
 
 /** The Work Items page's record status: the latest save adoption attempt for the open checkout. */
-export type WorkItemsRecord =
+export type WorkItemsRecord = {
+  fileOutcome?: 'saved' | 'unverified';
+  versionOutcome?: 'notAttempted';
+} & (
   | { status: 'recording'; path?: string | null }
   | { status: 'recorded'; path?: string | null; commit: string; shortCommit: string; warning?: WorkItemsError | null }
   | { status: 'recordedIncomplete'; path?: string | null; warning: WorkItemsError }
   | { status: 'unverified'; path?: string | null; reason: WorkItemsError }
   | { status: 'noChange' | 'superseded' | 'checkSettled'; path?: string | null }
-  | { status: 'notRecorded'; path?: string | null; reason: WorkItemsError; retryable: boolean; identity: boolean };
+  | { status: 'notRecorded'; path?: string | null; reason: WorkItemsError; retryable: boolean; identity: boolean }
+);
 
 /** The terminal result of one Work Items write, kept by the host across the design reload that
  * destroys the view state. `recorded` is success; the other outcomes keep their retry hold. */

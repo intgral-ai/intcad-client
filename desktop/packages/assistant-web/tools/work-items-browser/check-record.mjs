@@ -81,6 +81,36 @@ async function saveFailureOffersOneAction(browser, language) {
     const messages = await page.evaluate(() => window.messages);
     assert.ok(messages.some(message => message.type === 'copy' && message.text === details));
     assert.ok(messages.some(message => message.type === 'ticket_work_items_record_retry' && message.context === '1'));
+
+    const uncertain = {
+      situation: 'incomplete', action: 'recover', details,
+      summary: zh ? '无法确认发生了哪些更改。' : "We couldn't verify what changed.",
+      next: zh ? '请先使用“恢复”检查，再重试。' : 'Use Recover to check before trying again.',
+    };
+    state.workItemsRecord = { status: 'unverified', fileOutcome: 'saved', reason: uncertain };
+    await page.evaluate(value => window.__assistantHost.state(value), state);
+    await notice.getByText(uncertain.summary, { exact: true }).waitFor();
+    await notice.getByText(strings.workItemsRecordVersionUnverified, { exact: true }).waitFor();
+    const recover = notice.getByRole('button', { name: strings.workItemsRecordInspect, exact: true });
+    assert.equal(await retry.count(), 0);
+    await recover.press('Enter');
+    assert.ok(await page.evaluate(() => window.messages.some(message =>
+      message.type === 'ticket_work_items_recovery_run' && message.context === '1')));
+    await page.evaluate(value => window.__assistantHost.state(value), { ...state, workItemsCanComment: false });
+    await recover.waitFor({ state: 'hidden' });
+
+    const projectError = { ...uncertain, action: 'refresh', summary: 'Project failure' };
+    const goalError = { ...uncertain, action: 'refresh', summary: 'Goal failure' };
+    const id = '11111111-1111-1111-1111-111111111111';
+    state.workItems = {
+      ...state.workItems,
+      error: projectError,
+      detail: { id, locations: [], events: [], error: goalError, definition: { id, title: 'Example goal', kind: 'goal' } },
+    };
+    await page.evaluate(value => window.__assistantHost.state(value), { ...state, workItemsRecord: null, workItemsUnrecorded: null });
+    await page.locator('[data-work-items-project-error]').getByText(projectError.summary, { exact: true }).waitFor();
+    await page.locator('[data-work-items-item-card]').getByText(goalError.summary, { exact: true }).waitFor();
+    assert.ok(!(await page.locator('body').innerText()).includes(id));
     console.log(`saveFailureOffersOneAction (${language}): passed`);
   } finally {
     await page.close();

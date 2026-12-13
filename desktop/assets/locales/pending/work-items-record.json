@@ -1,6 +1,9 @@
 {
   "en": {
     "ui.work_items_record_recording": "Recording locally…",
+    "ui.work_items_record_file_saved": "Your file was saved.",
+    "ui.work_items_record_version_missing": "No version was recorded.",
+    "ui.work_items_record_version_unverified": "We couldn't confirm whether a version was recorded.",
     "ui.work_items_record_recorded_plain": "Recorded locally.",
     "ui.work_items_record_no_change": "No change to record",
     "ui.work_items_record_check_settled": "No saved changes are waiting to be recorded. The earlier recording could not be verified.",
@@ -44,6 +47,9 @@
     "ui.work_items_record_not_recorded_plain": "Saved, but not recorded."
   },
   "zh": {
+    "ui.work_items_record_file_saved": "文件已保存。",
+    "ui.work_items_record_version_missing": "尚未记录为版本。",
+    "ui.work_items_record_version_unverified": "无法确认是否已记录为版本。",
     "ui.work_items_record_recording": "正在本地记录…",
     "ui.work_items_record_recorded_plain": "已在本地记录。",
     "ui.work_items_record_no_change": "没有需要记录的更改",

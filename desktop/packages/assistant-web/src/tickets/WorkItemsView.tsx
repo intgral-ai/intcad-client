@@ -14,7 +14,7 @@ import { WorkItemsNotices } from './WorkItemsNotice';
 import { WorkItemDefinitionForm } from './WorkItemDefinitionForm';
 import type { DefinitionEditor } from './WorkItemDefinitionForm';
 import { WorkItemRequirementForm } from './WorkItemRequirementForm';
-import { ErrorNotice, WorkItemsCanWrite, WorkItemsOwned } from './ErrorNotice';
+import { ErrorNotice, TechnicalDetails, WorkItemsCanWrite, WorkItemsOwned } from './ErrorNotice';
 import type { WorkItemsError } from '../host';
 import { CheckoutNote, Filled } from './parts';
 import { GitIdentity } from './GitIdentity';
@@ -112,11 +112,6 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   const owned = useContext(WorkItemsOwned);
   const { context, detail, items } = view;
   const byId = new Map(items.map(row => [row.id, row]));
-  const prefixCounts = new Map<string, number>();
-  for (const { id } of items) {
-    const prefix = id.slice(0, 8);
-    prefixCounts.set(prefix, (prefixCounts.get(prefix) ?? 0) + 1);
-  }
   const open = (id: string) => post({ type: 'ticket_work_items_open', context, id });
   const heading = useRef<HTMLHeadingElement>(null);
   const focusDetail = useCallback(() => heading.current?.focus(), []);
@@ -145,6 +140,13 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   const recordFailure = record?.status === 'notRecorded' || record?.status === 'unverified' ? record.reason : null;
   const recordNotice = record?.status === 'recorded' || record?.status === 'recordedIncomplete'
     ? record.warning : recordFailure;
+  const savedFile = record?.fileOutcome === 'saved';
+  const recordHasAction = recordNotice?.action === 'retry' || recordNotice?.action === 'identity'
+    || recordNotice?.action === 'recover' || recordNotice?.action === 'record_now';
+  const ordinaryRetry = savedFile && recordNotice?.situation === 'not_recorded' && recordNotice.action === 'retry';
+  const recordSummary = ordinaryRetry
+    ? { ...recordNotice, summary: words.workItemsRecordVersionMissing }
+    : recordNotice;
   const recordBusy = recordFailure?.situation === 'busy';
   const sameRecordFailure = (error?: WorkItemsError | null) =>
     !!error && !!recordFailure && error.situation === recordFailure.situation
@@ -406,7 +408,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
       setHistoryItem(null);
       post({ type: 'ticket_work_items_history_close', context });
     }} />;
-  const error = view.error ?? detail?.error;
+  const error = view.error;
   const links = detail?.definition?.links ?? [];
   const hasRequirement = links.some(link => link.rel === 'requires');
   return (
@@ -449,17 +451,19 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
             </Button>
           </div>
         )}
-        {error && <div className="mb-3"><ErrorNotice error={error} words={words} context={context} /></div>}
-        {detail?.probeError && <div className="mb-3"><ErrorNotice error={detail.probeError} words={words} context={context} /></div>}
+        {error && <div data-work-items-project-error className="mb-3 rounded-md border border-border p-3">
+          <ErrorNotice error={error} words={words} context={context} />
+        </div>}
         {(recordText || recordNotice) && (
           <div role="status" data-work-items-record className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-sm">
+            {savedFile && recordNotice && <p className="w-full">{words.workItemsRecordFileSaved}</p>}
+            {(record?.versionOutcome === 'notAttempted' || (savedFile && record?.status === 'notRecorded' && !ordinaryRetry)) &&
+              <p className="w-full">{words.workItemsRecordVersionMissing}</p>}
+            {savedFile && record?.status === 'unverified' && <p className="w-full">{words.workItemsRecordVersionUnverified}</p>}
             {recordText && <p className="min-w-0 flex-1 break-words">{recordText}</p>}
-            {recordNotice && <div className="w-full"><ErrorNotice error={recordNotice} words={words} context={context} /></div>}
-            {record?.status === 'recorded' && !record.warning && <details className="w-full text-xs">
-              <summary>{words.workItemsTechnicalDetails}</summary>
-              <pre className="break-all whitespace-pre-wrap">{record.commit}</pre>
-              <Button size="sm" onClick={() => post({ type: 'copy', text: record.commit })}>{words.workItemsTechnicalCopy}</Button>
-            </details>}
+            {recordSummary && <div className="w-full"><ErrorNotice error={recordSummary} words={words} context={context} /></div>}
+            {record?.status === 'recorded' && !record.warning &&
+              <TechnicalDetails text={record.commit} words={words} />}
           </div>
         )}
         {banner && unrecorded && (
@@ -475,17 +479,13 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
               </>}
             </div>}
             {unrecorded.recoveryArchives?.map(archive => <div key={archive.action} data-work-items-recovery-archive className="space-y-1 border-t border-border pt-2">
-              <ul className="space-y-1">
-                {archive.files.map(file => <li key={file.path} className="break-all font-mono text-xs"><bdi>{file.path}</bdi></li>)}
-              </ul>
+              <TechnicalDetails text={archive.files.map(file => file.path).join('\n')} words={words} />
               {archive.decisions?.includes('discard')
                 && <div className="space-y-1" data-work-items-recovery-discard>
                   {discardPending === archive.action && unrecorded.discardConfirm?.action === archive.action
                     ? <>
                       <p className="text-xs">{words.workItemsRecoveryDiscardConfirm}</p>
-                      <ul className="space-y-1">{unrecorded.discardConfirm.paths.map(path => <li key={path} className="break-all font-mono text-xs">
-                        <bdi>{path}</bdi>
-                      </li>)}</ul>
+                      <TechnicalDetails text={unrecorded.discardConfirm.paths.join('\n')} words={words} />
                       <div className="flex flex-wrap gap-2">
                         <Button size="sm" variant="primary" disabled={!canComment || owned} onClick={() => confirmDiscard(archive.action)}>{words.workItemsRecoveryDiscardAction}</Button>
                         <Button size="sm" disabled={!canComment} onClick={() => setDiscardPending(null)}>{words.workItemsRecoveryDiscardCancel}</Button>
@@ -495,25 +495,23 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
                 </div>}
               {archive.manualOnly && <div role="status" className="space-y-1">
                   <p className="text-xs">{words.workItemsRecoveryManualOnly}</p>
-                  <ul className="space-y-1">{archive.manual?.map(file => <li key={file.path} className="break-all font-mono text-xs">
-                    <bdi>{file.path}</bdi> — {file.reason === 'too large' ? 'too large' : file.reason === 'not a design' ? 'not a design' : 'cannot be read'}
-                  </li>)}</ul>
+                  {!!archive.manual?.length &&
+                    <TechnicalDetails text={archive.manual.map(file => `${file.path} — ${file.reason}`).join('\n')} words={words} />}
                 </div>}
               <div className="flex flex-wrap gap-2">
                 {archive.decisions?.includes('restore') && <Button size="sm" variant="primary" disabled={!canComment || owned} onClick={() => restoreArchive(archive.action)}>{words.workItemsRecoveryRestore}</Button>}
                 {archive.decisions?.includes('keep') && <Button size="sm" disabled={!canComment || owned} onClick={() => keepArchive(archive.action)}>{words.workItemsRecoveryKeep}</Button>}
               </div>
             </div>)}
-            {unrecorded.keptArchive && <p role="status" className="break-words text-xs">
-              {words.workItemsRecoveryKept} <bdi>{unrecorded.keptArchive}</bdi>
-            </p>}
+            {unrecorded.keptArchive && <div role="status" className="text-xs">
+              <p>{words.workItemsRecoveryKept}</p>
+              <TechnicalDetails text={unrecorded.keptArchive} words={words} />
+            </div>}
             {unrecorded.restoreConfirm?.length ? <div role="alert" data-work-items-recovery-confirm className="space-y-1 border-t border-border pt-2">
               <p className="text-xs">{words.workItemsRecoveryDiffer}</p>
-              <ul className="space-y-1">
-                {unrecorded.restoreConfirm.map(file => <li key={file.path} className="break-all font-mono text-xs">
-                  <bdi>{file.path}</bdi> · {file.currentSize ?? 0} → {file.savedSize} bytes · {(file.currentSha256 ?? '').slice(0, 12)} → {file.savedSha256.slice(0, 12)}
-                </li>)}
-              </ul>
+              <TechnicalDetails text={unrecorded.restoreConfirm.map(file =>
+                `${file.path}: ${file.currentSize ?? 0} → ${file.savedSize}\n${file.currentSha256 ?? '—'} → ${file.savedSha256}`
+              ).join('\n\n')} words={words} />
               <Button size="sm" variant="primary" disabled={!canComment || owned}
                 onClick={() => replaceArchive(unrecorded.restoreConfirm![0].action, Object.fromEntries(unrecorded.restoreConfirm!.map(file => [file.path, file.currentSha256])))}>{words.workItemsRecoveryReplace}</Button>
             </div> : null}
@@ -526,29 +524,23 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
               {!canComment && <p className="w-full break-words text-xs">{words.workItemsRecordSignIn}</p>}
             </div>}
             {unrecorded.paths.length > 0 && <p className="text-xs text-muted-foreground">{words.workItemsRecordUnrecordedHint}</p>}
-            {unrecorded.paths.length > 0 && <ul className="space-y-1">
-              {unrecorded.paths.map(path => <li key={path} className="break-all font-mono text-xs">{path}</li>)}
-            </ul>}
+            {unrecorded.paths.length > 0 && !recordHasAction &&
+              <TechnicalDetails text={unrecorded.paths.join('\n')} words={words} />}
             {unrecorded.manual.length > 0 && <div className="space-y-1">
               <p className="break-words text-xs">{words.workItemsRecordManual}</p>
-              <ul className="space-y-1">
-                {unrecorded.manual.map(path => <li key={path} className="break-all font-mono text-xs">{path}</li>)}
-              </ul>
+              <TechnicalDetails text={unrecorded.manual.join('\n')} words={words} />
             </div>}
             {unrecorded.error && !sameRecordFailure(unrecorded.error) && <ErrorNotice error={unrecorded.error} words={words} context={context} retry={recoveryRunning ? null : undefined} />}
-            {(unrecorded.paths.length > 0 || inspectOpen) && <div className="flex flex-wrap gap-2">
+            {!recordHasAction && (unrecorded.paths.length > 0 || inspectOpen) && <div className="flex flex-wrap gap-2">
               {unrecorded.paths.length > 0 && canComment && <Button size="sm" variant="primary" disabled={owned || unrecorded.canRecord === false} onClick={recordNow}>{words.workItemsRecordNow}</Button>}
               {/* Inspecting the saved changes is a read: it stays when signed out; Record now does not. */}
               <Button size="sm" disabled={owned} onClick={inspect}>{inspectOpen ? words.workItemsRecordInspectClose : words.workItemsRecordInspect}</Button>
             </div>}
             {unrecorded.paths.length > 0 && !canComment && <p className="text-xs">{words.workItemsRecordSignIn}</p>}
-            {inspectOpen && unrecorded.inspect?.length ? <ul className="space-y-2 border-t border-border pt-2">
-              {unrecorded.inspect.map(entry => <li key={entry.path} className="space-y-1">
-                <p className="break-all font-mono text-xs">{entry.path}</p>
-                <p className="break-all font-mono text-xs text-muted-foreground">{words.workItemsRecordBase}: {entry.base ?? '—'}</p>
-                <p className="break-all font-mono text-xs text-muted-foreground">{words.workItemsRecordCurrent}: {entry.current ?? '—'}</p>
-              </li>)}
-            </ul> : null}
+            {inspectOpen && !!unrecorded.inspect?.length &&
+              <TechnicalDetails text={unrecorded.inspect.map(entry =>
+                `${entry.path}\n${words.workItemsRecordBase}: ${entry.base ?? '—'}\n${words.workItemsRecordCurrent}: ${entry.current ?? '—'}`
+              ).join('\n\n')} words={words} />}
           </section>
         )}
         {view.definitionAdmissionError && <DefinitionNotice words={words} context={view.context} summary="workItemsDefAdmission" detail={view.definitionAdmissionError} />}
@@ -609,32 +601,34 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
             {!items.length && !error && <li className="text-sm text-muted-foreground">{words.workItemsEmpty}</li>}
             {items.map(row => {
               const diagnostic = row.divergent ? words.workItemsDivergent : row.locations.some(location => location.error) ? words.workItemsRepair : null;
-              const prefix = row.id.slice(0, 8);
-              const label = prefixCounts.get(prefix) === 1 ? prefix : row.id;
+              const problem = row.locations.find(location => location.error)?.error;
               return (
                 <li key={row.id}>
                   <button type="button" data-work-item={row.id} ref={node => { if (node) rows.current.set(row.id, node); else rows.current.delete(row.id); }}
                     onClick={() => open(row.id)} className="flex min-h-11 w-full items-center gap-2 rounded px-1 py-2 text-left hover:bg-fill-subtle focus-visible:outline-2 focus-visible:outline-border-focus">
                     <span className="min-w-0 flex-1">
-                      <span className="block break-all text-xs text-muted-foreground" title={row.id}>{row.key ? `${row.key} · ${label}` : row.id}</span>
+                      {row.key && <span className="block text-xs text-muted-foreground">{row.key}</span>}
                       <span className="block break-words text-sm font-medium">{diagnostic ?? row.title}</span>
                     </span>
                     {row.kind && <Badge variant="neutral" emphasis="subtle" size="sm">{row.kind}</Badge>}
                     <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden />
                   </button>
+                  {row.kind === 'goal' && problem && <ErrorNotice error={problem} words={words} context={context} />}
                 </li>
               );
             })}
           </ul>
           </>
         ) : (
-          <article className="space-y-4">
+          <article className="space-y-4" data-work-items-item-card>
             {(!canWrite || !detail.editTarget || !detail.definition) &&
               <Badge variant="neutral" emphasis="subtle" size="sm">{words.workItemsReadOnly}</Badge>}
             <h1 ref={heading} tabIndex={-1} className="break-words text-lg font-semibold focus-visible:outline-2 focus-visible:outline-border-focus">
               {detail.definition?.title ?? (byId.get(detail.id)?.divergent ? words.workItemsDivergent : words.workItemsRepair)}
             </h1>
-            <p className="break-all font-mono text-xs text-muted-foreground">{detail.definition?.key ? `${detail.definition.key} · ` : ''}{detail.id}</p>
+            {detail.definition?.key && <p className="text-xs text-muted-foreground">{detail.definition.key}</p>}
+            {detail.error && <ErrorNotice error={detail.error} words={words} context={context} />}
+            {detail.probeError && !detail.error && <ErrorNotice error={detail.probeError} words={words} context={context} />}
             {detail.definition?.description && <p className="whitespace-pre-wrap break-words text-sm">{detail.definition.description}</p>}
             <Button ref={historyButton} size="sm" variant="ghost" disabled={!!editor || historyBusy || commentBlocksDefinition}
               onClick={() => setHistoryItem(detail.id)}>{words.workItemsHistoryOpen}</Button>

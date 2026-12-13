@@ -51,8 +51,6 @@ export function ErrorNotice({ error, words, role = 'alert', context, retry }: {
   context?: string;
   retry?: ErrorRetry | null;
 }) {
-  const [open, setOpen] = useState(false);
-  const details = useId();
   const signIn = useNoticeSignIn(words);
   const owned = useContext(WorkItemsOwned);
   // Signed out, the banner replaces every write route with the sign-in route; the notice uses
@@ -81,6 +79,16 @@ export function ErrorNotice({ error, words, role = 'alert', context, retry }: {
             {action.label}
           </button>}
       </div>
+      <TechnicalDetails key={error.details} text={error.details} words={words} />
+    </div>
+  );
+}
+
+export function TechnicalDetails({ text, words }: { text: string; words: TicketsState['strings'] }) {
+  const [open, setOpen] = useState(false);
+  const details = useId();
+  return (
+    <>
       <button
         type="button"
         aria-expanded={open}
@@ -92,17 +100,17 @@ export function ErrorNotice({ error, words, role = 'alert', context, retry }: {
       </button>
       {open && (
         <div id={details} data-error-details className="mt-1">
-          <pre dir="auto" tabIndex={0} className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded border border-border bg-muted p-2 font-mono text-[11px]">{error.details}</pre>
+          <pre dir="auto" tabIndex={0} className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded border border-border bg-muted p-2 font-mono text-[11px]">{text}</pre>
           <button
             type="button"
-            onClick={() => post({ type: 'copy', text: error.details })}
+            onClick={() => post({ type: 'copy', text })}
             className="mt-1 inline-flex text-start underline underline-offset-2"
           >
             {words.workItemsTechnicalCopy}
           </button>
         </div>
       )}
-    </div>
+    </>
   );
 }
 

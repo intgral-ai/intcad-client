@@ -915,8 +915,8 @@ fn uncertain_record_outcomes_never_offer_to_save_again() {
             assert_eq!(state["workItemsRecord"]["status"], "unverified", "{state}");
             assert_eq!(reason["action"], "recover");
             assert_eq!(reason["summary"], if language == "en" {
-                "The app could not check whether your change was recorded."
-            } else { "应用无法确认你的更改是否已记录。" });
+                "We couldn't verify what changed."
+            } else { "无法确认发生了哪些更改。" });
             assert_eq!(reason["next"], if language == "en" {
                 "Use Recover to check before trying again."
             } else { "请先使用“恢复”检查，再重试。" });
@@ -1124,13 +1124,14 @@ fn panel_save_failure_reports_disk_failure_without_claiming_rollback() {
         std::fs::remove_file(&design).unwrap();
         std::fs::create_dir(&design).unwrap();
     });
-    host.save("file.save", json!({}));
+    host.save("file.save", json!({"overwrite": true}));
     assert!(host.design.is_dir());
     assert!(host.app.session.is_dirty());
     assert_eq!(host.head(), before);
     let record = &host.state()["workItemsRecord"];
     assert_eq!(record["status"], "unverified", "disk failure must be visible: {record}");
     assert_eq!(record["fileOutcome"], "unverified", "{record}");
+    assert_eq!(record["versionOutcome"], "notAttempted", "{record}");
     assert_eq!(record["reason"]["summary"], "We couldn't verify what changed.");
     assert_eq!(record["reason"]["action"], "refresh");
 }

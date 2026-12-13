@@ -154,6 +154,7 @@ pub enum RecordStateView {
     NoChange,
     CheckSettled,
     Superseded,
+    SaveUnverified { reason: String },
     Unverified { reason: String },
     Refused(intcad_project::work_items::PageError),
     NotRecorded { reason: String, situation: intcad_project::work_items::Situation, retryable: bool, identity: bool },
@@ -609,7 +610,14 @@ pub fn tick(app: &mut SolveApp, wait: bool) {
             Some((_, Err(SaveError::ProtectedDestination), _)) => work.finish(app, WorkSaveResult::Refused("ui.work_items_save_project_records")),
             Some((_, Err(SaveError::Cancelled), _)) => work.finish(app, WorkSaveResult::Refused("ui.window_work_save_cancelled")),
             Some((_, Err(SaveError::Refused(reason)), _)) => work.finish(app, WorkSaveResult::Refused(reason)),
-            Some((_, Err(SaveError::Engine(_)), _)) | None => work.finish(app, WorkSaveResult::SaveUnverified),
+            Some((_, Err(SaveError::Engine(reason)), _)) => {
+                work.report(app, RecordStateView::SaveUnverified { reason });
+                work.finish(app, WorkSaveResult::SaveUnverified);
+            }
+            None => {
+                work.report(app, RecordStateView::SaveUnverified { reason: "the save worker stopped".into() });
+                work.finish(app, WorkSaveResult::SaveUnverified);
+            }
         }
         return;
     }
@@ -619,6 +627,8 @@ pub fn tick(app: &mut SolveApp, wait: bool) {
         app.finish_command(command, &Err("the save belonged to a design that was replaced".into()));
         return;
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    let disk_outcome_unverified = outcome.as_ref().is_none_or(|(_, result, _)| matches!(result, Err(SaveError::Engine(_))));
     let (r, capture, copy) = match outcome {
         Some((copy, Ok(v), capture)) => (Ok(v), capture, Some(copy)),
         Some((_, Err(SaveError::Engine(error)), _)) => (Err(error), None, None),
@@ -639,6 +649,18 @@ pub fn tick(app: &mut SolveApp, wait: bool) {
         }
         None => (Err(format!("{command}: the save stopped")), None, None),
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    let r = if app.preferences.part_tickets && session_uid == app.session.uid
+        && matches!(command, "file.save" | "file.save_as")
+        && disk_outcome_unverified
+        && let Err(reason) = &r
+        && let (Some(path), Some(root)) = (app.session.path.clone(), current_root(app))
+    {
+        let view = RecordStateView::SaveUnverified { reason: reason.clone() };
+        report(app, RecordStatus { root, path: Some(path), view });
+        Err(crate::i18n::Locale::for_language(&app.preferences.language)
+            .format("ui.work_items_outcome_unverified", &[]))
+    } else { r };
     if let Some(copy) = &copy {
         adopt_saved_copy(app, session_uid, copy);
     }
@@ -1345,7 +1367,8 @@ fn show_record_status(app: &mut SolveApp, status: RecordStatus) {
         RecordStateView::Superseded => {
             app.set_status(crate::i18n::tr("ui.work_items_record_superseded").to_string(), false);
         }
-        RecordStateView::NotRecorded { .. } | RecordStateView::Unverified { .. } | RecordStateView::Refused(_) => unreachable!("handled by the record notice"),
+        RecordStateView::NotRecorded { .. } | RecordStateView::Unverified { .. }
+        | RecordStateView::SaveUnverified { .. } | RecordStateView::Refused(_) => unreachable!("handled by the record notice"),
     }
 }
 
@@ -1358,6 +1381,7 @@ fn same_saved_design(app: &SolveApp, status: &RecordStatus) -> bool {
 fn record_notice(app: &SolveApp, status: &RecordStatus) -> Option<intcad_project::work_items::PageError> {
     use intcad_project::work_items::{Action, PageError, RefusalReason};
     Some(match &status.view {
+        RecordStateView::SaveUnverified { reason } => PageError::refused(RefusalReason::SaveUnverified, reason),
         RecordStateView::Unverified { reason } => PageError::unverified_record(reason),
         RecordStateView::Refused(error) => error.clone(),
         RecordStateView::Recorded { commit, warning: Some(warning) } =>
@@ -1410,6 +1434,7 @@ pub fn retry_record(app: &mut SolveApp) -> Result<(), intcad_project::work_items
         RecordStateView::NotRecorded { .. }
             if record_notice(app, status).is_some_and(|notice| notice.action() == intcad_project::work_items::Action::Retry) => {}
         RecordStateView::Unverified { .. } => return Err(PageError::incomplete("check the unverified record before trying again")),
+        RecordStateView::SaveUnverified { reason } => return Err(PageError::refused(RefusalReason::SaveUnverified, reason)),
         RecordStateView::Refused(error) => return Err(error.clone()),
         RecordStateView::NotRecorded { .. } => {
             return Err(PageError::refused(RefusalReason::Unspecified, "the failed save cannot be retried; use Recover or Record now"));
@@ -1516,15 +1541,15 @@ pub fn record_page(app: &SolveApp) -> Option<serde_json::Value> {
     }
     let notice = record_notice(app, status);
     if status.path.is_some() && !same_saved_design(app, status)
-        && !notice.as_ref().is_some_and(|error| {
+        && (matches!(status.view, RecordStateView::SaveUnverified { .. }) || !notice.as_ref().is_some_and(|error| {
             matches!(error.action(), intcad_project::work_items::Action::Recover | intcad_project::work_items::Action::Refresh)
                 || error.refusal() == Some(intcad_project::work_items::RefusalReason::RecordOpenDesign)
-        })
+        }))
     {
         return None;
     }
     let short = |commit: &str| commit.chars().take(7).collect::<String>();
-    Some(match &status.view {
+    let mut page = match &status.view {
         RecordStateView::Recording => serde_json::json!({ "status": "recording", "path": status.path }),
         RecordStateView::Recorded { commit, warning } => serde_json::json!({
             "status": if warning.is_some() { "recordedIncomplete" } else { "recorded" },
@@ -1543,11 +1568,18 @@ pub fn record_page(app: &SolveApp) -> Option<serde_json::Value> {
                 "retryable": retryable, "identity": identity,
             })
         },
-        RecordStateView::Unverified { .. } => serde_json::json!({
+        RecordStateView::SaveUnverified { .. } | RecordStateView::Unverified { .. } => serde_json::json!({
             "status": "unverified", "path": status.path,
             "reason": notice.as_ref().map(|error| localized_record_error(app, error)),
         }),
-    })
+    };
+    if matches!(status.view, RecordStateView::SaveUnverified { .. }) {
+        page["fileOutcome"] = "unverified".into();
+        page["versionOutcome"] = "notAttempted".into();
+    } else if status.path.is_some() {
+        page["fileOutcome"] = "saved".into();
+    }
+    Some(page)
 }
 
 fn localized_record_error(app: &SolveApp, error: &intcad_project::work_items::PageError) -> serde_json::Value {

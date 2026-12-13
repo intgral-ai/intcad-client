@@ -190,8 +190,8 @@ impl Situation {
                 "之前的一次 IntCAD 更改未完成。",
             ),
             Self::Incomplete => (
-                "This may have been only partly done.",
-                "此操作可能只完成了一部分。",
+                "We couldn't verify what changed.",
+                "无法确认发生了哪些更改。",
             ),
             Self::Refused => (
                 "This cannot be done right now.",
@@ -336,6 +336,7 @@ pub enum RefusalReason {
     /// saved design.
     RecordNowNoRetry,
     RecordUnverified,
+    SaveUnverified,
     RecordFilesIncomplete,
     RecordOpenDesign,
     RecordUnfinishedProject,
@@ -402,6 +403,7 @@ impl RefusalReason {
             Self::PublishOpenTask => "publish_open_task",
             Self::RecordNowNoRetry => "record_now_no_retry",
             Self::RecordUnverified => "record_unverified",
+            Self::SaveUnverified => "save_unverified",
             Self::RecordFilesIncomplete => "record_files_incomplete",
             Self::RecordOpenDesign => "record_open_design",
             Self::RecordUnfinishedProject => "record_unfinished_project",
@@ -452,6 +454,7 @@ impl RefusalReason {
             "publish_open_task" => Self::PublishOpenTask,
             "record_now_no_retry" => Self::RecordNowNoRetry,
             "record_unverified" => Self::RecordUnverified,
+            "save_unverified" => Self::SaveUnverified,
             "record_files_incomplete" => Self::RecordFilesIncomplete,
             "record_open_design" => Self::RecordOpenDesign,
             "record_unfinished_project" => Self::RecordUnfinishedProject,
@@ -570,10 +573,7 @@ impl RefusalReason {
                 "更改已保存，但无法记录。",
             ),
             Self::PublishOpenTask => Self::CheckoutMoved.summary(),
-            Self::RecordUnverified => (
-                "The app could not check whether your change was recorded.",
-                "应用无法确认你的更改是否已记录。",
-            ),
+            Self::RecordUnverified | Self::SaveUnverified => Situation::Incomplete.summary(),
             Self::RecordFilesIncomplete => (
                 "Your change was recorded, but some project files may be incomplete.",
                 "你的更改已记录，但部分项目文件可能不完整。",
@@ -744,6 +744,10 @@ impl RefusalReason {
                 "请重新保存设计，然后再次尝试记录。",
             ),
             Self::SavedDesignName | Self::PublishOpenTask => ("", ""),
+            Self::SaveUnverified => (
+                "Refresh to check the design before saving again.",
+                "请先刷新并检查设计，再重新保存。",
+            ),
             Self::RecordUnverified | Self::RecordFilesIncomplete => (
                 "Use Recover to check before trying again.",
                 "请先使用“恢复”检查，再重试。",
@@ -849,14 +853,14 @@ impl Situation {
 }
 
 impl RefusalReason {
-    pub const ALL: [Self; 45] = [
+    pub const ALL: [Self; 46] = [
         Self::SaveOrDiscardChanges, Self::FinishEditing, Self::WaitForSave, Self::SignIn,
         Self::AlreadyDone, Self::Folder, Self::FileChanged, Self::LineEndings, Self::PersonOnly,
         Self::CloseComparison, Self::SelectItem, Self::ProjectUnavailable, Self::CheckoutChanged,
         Self::WaitForOperation, Self::ItemUnavailable, Self::RecoveryManual, Self::RecoveryNotDelivery,
         Self::DeliveryMoved, Self::CheckoutMoved, Self::SavedNotRecorded, Self::SavedNotRecordedForeignChanges,
         Self::SavedNotRecordedBusy, Self::SavedNotRecordedNoRetry, Self::SavedDesignName, Self::PublishOpenTask, Self::RecordNowNoRetry, Self::ContributionLabel,
-        Self::RecordUnverified, Self::RecordFilesIncomplete, Self::RecordOpenDesign, Self::RecordUnfinishedProject,
+        Self::RecordUnverified, Self::SaveUnverified, Self::RecordFilesIncomplete, Self::RecordOpenDesign, Self::RecordUnfinishedProject,
         Self::NameTaken, Self::ChooseEachFile, Self::NothingToRecord, Self::NothingToRecover,
         Self::ItemNoLongerListed, Self::ComparisonClosed, Self::SelectVersion, Self::CannotUndo,
         Self::NotReady, Self::TryAgain, Self::ConfirmReplacement, Self::SelectMainline,
@@ -874,6 +878,7 @@ impl RefusalReason {
             | Self::SavedNotRecordedNoRetry | Self::SavedDesignName | Self::PublishOpenTask | Self::RecordNowNoRetry | Self::RecordOpenDesign
             | Self::RecordUnfinishedProject => Action::None,
             Self::RecordUnverified | Self::RecordFilesIncomplete => Action::Recover,
+            Self::SaveUnverified => Action::Refresh,
             Self::WaitForSave | Self::WaitForOperation | Self::NotReady | Self::TryAgain => Action::RetryRead,
             Self::SavedNotRecorded | Self::SavedNotRecordedForeignChanges | Self::SavedNotRecordedBusy => Action::Retry,
             Self::SignIn => Action::SignIn,

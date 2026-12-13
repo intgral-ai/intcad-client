@@ -339,7 +339,7 @@ fn incomplete_and_unknown_words_state_the_right_write_position() {
     let incomplete = PageError::incomplete("the write may have landed");
     assert_eq!(incomplete.situation(), Situation::Incomplete);
     let (summary, next) = incomplete.localized(false);
-    assert_eq!(summary, "This may have been only partly done.");
+    assert_eq!(summary, "We couldn't verify what changed.");
     assert_eq!(next, "Use Recover to check before trying again.");
 
     let read_only = PageError::unknown("the preview failed");

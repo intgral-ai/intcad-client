@@ -5343,9 +5343,9 @@ fn an_unverified_notice_and_its_hold_outlive_a_newer_delivery() {
         "target":DELIVERY_REF, "targetTip":tip,
     });
     for (language, summary, next, recover, check) in [
-        ("en", "The app could not check whether your change was recorded.",
+        ("en", "We couldn't verify what changed.",
             "Use Recover to check before trying again.", "Recover", "Check and recover"),
-        ("zh", "应用无法确认你的更改是否已记录。", "请先使用“恢复”检查，再重试。", "恢复", "检查并恢复"),
+        ("zh", "无法确认发生了哪些更改。", "请先使用“恢复”检查，再重试。", "恢复", "检查并恢复"),
     ] {
         fixture.app.preferences.language = language.into();
         let previous = fixture.state();

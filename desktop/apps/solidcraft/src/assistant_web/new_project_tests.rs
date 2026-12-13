@@ -1446,7 +1446,7 @@ fn new_project_identity_write_failure_child() {
     ] {
         let (summary, next, check, not_saved, save, create, name_label, email_label, invalid_note) = if language == "zh" {
             (
-                "此操作可能只完成了一部分。",
+                "无法确认发生了哪些更改。",
                 "请选择“检查”查看已写入的内容，然后再重试。",
                 "检查",
                 "姓名和邮箱未保存。请检查表单，然后选择“保存姓名和邮箱”。",
@@ -1458,7 +1458,7 @@ fn new_project_identity_write_failure_child() {
             )
         } else {
             (
-                "This may have been only partly done.",
+                "We couldn't verify what changed.",
                 "Choose “Check again” to see what was written before trying again.",
                 "Check again",
                 "Your name and email were not saved. Review the form, then choose “Save name and email”.",
@@ -2005,7 +2005,7 @@ fn new_project_write_uncertain_unreadable_child() {
         for language in ["en", "zh"] {
             let (summary, next, still) = if language == "zh" {
                 let summary = if mode == "init" {
-                    "此操作可能只完成了一部分。"
+                    "无法确认发生了哪些更改。"
                 } else {
                     "版本历史已创建，但无法确认。"
                 };
@@ -2017,7 +2017,7 @@ fn new_project_write_uncertain_unreadable_child() {
                 (summary, next, "仍然无法检查。请解决问题后再次选择“检查”。")
             } else {
                 let summary = if mode == "init" {
-                    "This may have been only partly done."
+                    "We couldn't verify what changed."
                 } else {
                     "Version history was created, but it could not be confirmed."
                 };
