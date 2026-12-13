@@ -1213,20 +1213,24 @@ mod record_exec_tests {
         let root = made.project.root();
         let plan = WorkItems::plan_init(root).unwrap();
         WorkItems::apply_init_with_identity(&plan, Some(("CLI tests", "cli@example.invalid"))).unwrap();
-        let before = snapshot(root);
         let mut unexpected = Vec::new();
+        let mut changed = Vec::new();
         for id in RECORD_COMMANDS.iter().filter_map(|&(id, access)| {
             (access == RecordAccess::Write).then_some(id)
         }).chain(["ticket.x"]) {
+            let before = snapshot(root);
             let result = exec_record(&made.design, id, json!({}));
             if result.as_ref().err().map(String::as_str)
                 != Some("This command changes project records. Do it in the IntCAD window, signed in.")
             {
                 unexpected.push((id, result));
             }
-            assert!(snapshot(root) == before, "{id} changed the project files or Git state");
+            if snapshot(root) != before {
+                changed.push(id);
+            }
         }
-        assert!(unexpected.is_empty(), "record writes without the CLI refusal: {unexpected:?}");
+        assert!(unexpected.is_empty() && changed.is_empty(),
+            "record writes without the CLI refusal: {unexpected:?}; changed project files or Git state: {changed:?}");
     }
 
     #[test]
@@ -1236,7 +1240,10 @@ mod record_exec_tests {
         let root = made.project.root();
         let plan = WorkItems::plan_init(root).unwrap();
         let store = WorkItems::apply_init_with_identity(&plan, Some(("CLI tests", "cli@example.invalid"))).unwrap();
-        let host = tickets::Host::default();
+        let host = tickets::Host {
+            account: Some(tickets::Person { account: "test-account".into(), name: "CLI tests".into() }),
+            ..Default::default()
+        };
         let ticket = tickets::create(root, tickets::Draft {
             title: "Legacy ticket".into(),
             ..Default::default()
