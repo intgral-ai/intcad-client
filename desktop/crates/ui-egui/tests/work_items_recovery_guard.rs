@@ -3,6 +3,15 @@
 
 use std::path::{Path, PathBuf};
 
+#[test]
+fn tickets_frames_do_not_synchronously_verify_checkout_manifests() {
+    let host = include_str!("../src/tickets.rs");
+    let owner = include_str!("../src/tickets/work_items_record.rs");
+    assert!(!host.contains("checkout_replaced(app)"), "frame probes the shown manifest directly");
+    let shown = owner.split("fn shown_checkout(").nth(1).unwrap().split("\n}").next().unwrap();
+    assert!(!shown.contains("is_current()"), "each use of the shown checkout probes its manifest");
+}
+
 fn source_files() -> Vec<PathBuf> {
     fn visit(path: &Path, found: &mut Vec<PathBuf>) {
         for entry in std::fs::read_dir(path).unwrap().filter_map(Result::ok) {

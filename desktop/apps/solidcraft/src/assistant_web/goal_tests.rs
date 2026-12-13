@@ -4251,6 +4251,42 @@ fn a_late_restore_notice_uses_its_own_projects_item_title_and_actor() {
 }
 
 #[test]
+fn an_old_account_warning_for_the_same_target_still_shows_overflow() {
+    let mut fixture = Goal::new();
+    let (delivery, _, _, _) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    let history = open_goal_history(&mut fixture, &delivery);
+    let preview = restore_preview(&mut fixture, &history);
+    prepare_notice_change(&mut fixture, preview);
+    let release = ui::tickets::test_stall_next_tickets_worker();
+    let until = Instant::now() + Duration::from_secs(15);
+    while !ui::tickets::goal_publishing(&fixture.app) {
+        fixture.web.logic(&mut fixture.app, &fixture.ctx);
+        fixture.web.finish_goal_frame(&mut fixture.app, &fixture.ctx);
+        assert!(Instant::now() < until, "restore did not reach publication");
+    }
+    ui::tickets::test_force_next_delivery_change_uncertain(&fixture.root);
+    ui::tickets::test_account_changed(&mut fixture.app);
+    fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
+    ui::tickets::test_write_notice(&mut fixture.app, "deliver", "uncertain");
+    release.send(()).unwrap();
+    fixture.settle_publication();
+    let page = fixture.state();
+    assert_eq!(page["workItemsNotice"]["commit"], "test-commit");
+    assert!(page["workItemsAdditionalNotices"].as_array().unwrap().is_empty());
+    assert!(page["workItemsNotice"]["moreUnverified"].is_string(), "{page}");
+    let context = page["workItemsContext"].clone();
+    fixture.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+    let until = Instant::now() + Duration::from_secs(15);
+    while ui::tickets::work_items_recovery_busy(&fixture.app) {
+        fixture.app.logic(&fixture.ctx);
+        assert!(Instant::now() < until, "recovery did not finish");
+    }
+    assert!(fixture.state()["workItemsNotice"]["moreUnverified"].is_null());
+    assert!(!ui::tickets::test_delivery_change_held(&fixture.app, &fixture.root, DELIVERY_REF));
+}
+
+#[test]
 fn saving_during_a_work_items_write_or_its_reload_says_why_it_is_refused() {
     let mut fixture = Goal::with_branches(&[]);
     let (delivery, _receipt, _base, _delivered) = deliver_checked_out_change(&mut fixture);
@@ -4966,6 +5002,67 @@ fn replacing_a_checkout_at_the_same_path_does_not_inherit_its_notice_or_decision
     assert_eq!(std::fs::read(goal.root.join("Box.sc")).unwrap(), replacement_bytes);
     std::fs::rename(&goal.root, &other.root).unwrap();
     std::fs::rename(moved, &goal.root).unwrap();
+}
+
+#[test]
+fn a_proven_replacement_releases_the_old_checkouts_panel_goal_hold() {
+    let mut goal = Goal::new();
+    open_goal_page(&mut goal);
+    ui::tickets::test_mark_goal_uncertain(&mut goal.app, "goal");
+    assert!(ui::tickets::test_goal_held_at(&goal.app, &goal.root, "goal"));
+    let replacement = Goal::new();
+    let away = goal.root.with_extension("held-away");
+    std::fs::rename(&goal.root, &away).unwrap();
+    std::fs::rename(&replacement.root, &goal.root).unwrap();
+    let context = goal.state()["workItemsContext"].clone();
+    let until = Instant::now() + Duration::from_secs(3);
+    while ui::tickets::test_goal_held_at(&goal.app, &goal.root, "goal") && Instant::now() < until {
+        goal.state();
+        std::thread::yield_now();
+    }
+    let held = ui::tickets::test_goal_held_at(&goal.app, &goal.root, "goal");
+    std::fs::rename(&goal.root, &replacement.root).unwrap();
+    std::fs::rename(&away, &goal.root).unwrap();
+    assert!(!held, "the replacement inherited a goal hold (context {context})");
+}
+
+#[test]
+fn an_unreadable_manifest_does_not_lose_a_started_delivery_completion() {
+    let mut fixture = Goal::new();
+    let (delivery, _, _, _) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    let history = open_goal_history(&mut fixture, &delivery);
+    let preview = restore_preview(&mut fixture, &history);
+    prepare_notice_change(&mut fixture, preview);
+    let release = ui::tickets::test_stall_next_tickets_worker();
+    let until = Instant::now() + Duration::from_secs(15);
+    while !ui::tickets::goal_publishing(&fixture.app) {
+        fixture.web.logic(&mut fixture.app, &fixture.ctx);
+        fixture.web.finish_goal_frame(&mut fixture.app, &fixture.ctx);
+        assert!(Instant::now() < until, "restore did not reach publication");
+    }
+    release.send(()).unwrap();
+    fixture.ready();
+    let restored = fixture.git.resolve(DELIVERY_REF).unwrap();
+    assert_ne!(restored, delivery);
+    let manifest = fixture.root.join(".intcad/project.toml");
+    let original = std::fs::read(&manifest).unwrap();
+    std::fs::write(&manifest, b"[incomplete").unwrap();
+    ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+    let hidden = fixture.state();
+    assert!(hidden["workItemsNotice"]["primaryAction"].is_null());
+    std::fs::write(&manifest, original).unwrap();
+    let until = Instant::now() + Duration::from_secs(3);
+    loop {
+        ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+        let state = fixture.state();
+        if state["workItemsNotice"]["operation"] == "file_restored" {
+            assert_eq!(state["workItemsNotice"]["commit"], restored);
+            break;
+        }
+        assert!(Instant::now() < until, "a started restore was lost: {}", state["workItemsNotice"]);
+        std::thread::yield_now();
+    }
 }
 
 #[test]
