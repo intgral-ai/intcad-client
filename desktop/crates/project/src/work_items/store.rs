@@ -761,12 +761,19 @@ impl WorkItems {
             self.create_as_subject(actor, draft.clone(), None, None, Some(id))?;
         }
         let (tip, bytes, item) = self.local_definition(id)?.ok_or_else(|| StoreError::Missing(id.into()))?;
-        let commit = self.git.text(&["show", "-s", "--format=%B", &tip])?;
+        // Comments move the task tip without publishing a definition. Match the
+        // actor of the actual definition so they do not invalidate a handoff retry.
+        let definition = latest_definition_commit(&self.git, &tip, &Item::path(id))?
+            .ok_or_else(|| StoreError::Missing(id.into()))?;
+        let commit = self.git.text(&["show", "-s", "--format=%B", &definition])?;
         if actor_of_commit(&commit).as_ref() != Some(actor) || item.kind != draft.kind
             || item.title != draft.title.trim() || item.description != draft.description || item.links != draft.links
             || draft.extra.iter().any(|(key, value)| item.extra.get(key) != Some(value))
         {
             return Err(StoreError::Mismatch("the record no longer matches the person's request".into()));
+        }
+        if item.kind == "requirement" && item.extra != draft.extra {
+            return Err(StoreError::Mismatch("the requirement has changed since it was recorded".into()));
         }
         if item.kind == "goal" && kinds::goal(&bytes).ok().and_then(|spec| spec.delivery_target).is_none() {
             return Err(StoreError::Mismatch("the goal does not have a recorded destination".into()));

@@ -4,6 +4,7 @@ import { Notice } from '@/ds/components/Notice';
 import { ErrorNotice, TechnicalDetails } from './ErrorNotice';
 import { ask, post, ticketWriteRefusal } from '../host';
 import { GitIdentity } from './GitIdentity';
+import { workItemRequestId } from './shared';
 import type { TicketsState, WorkItemDefinitionPin, WorkItemRequirementReceipt, WorkItemsDelegationReceipt, WorkItemsDesignChoice, WorkItemsRequirementChange, WorkItemsSnapshot } from '../host';
 
 /** The most a goal's typed whole-design volume may be, in mm³; the native write refuses more. */
@@ -41,7 +42,7 @@ export function StandaloneRequirementForm({ editor, context, designs, receipt, w
     className="space-y-2 rounded-lg border border-border bg-card p-3" onSubmit={event => {
       event.preventDefault();
       if (!canWrite || busy || saved || !ready) return;
-      const id = request ?? crypto.randomUUID();
+      const id = request ?? workItemRequestId();
       const constraint = volume ? { kind: 'volume' as const, path, max_mm3: max } : { kind: 'manual' as const };
       let draft: WorkItemsRequirementChange;
       if (carrying) draft = editor;

@@ -8,6 +8,7 @@ import type { TicketsState, WorkItemDefinitionKind, WorkItemDefinitionPin, WorkI
 import { DefinitionNotice } from './WorkItemDefinitionMessages';
 import { GitIdentity } from './GitIdentity';
 import { TechnicalDetails } from './ErrorNotice';
+import { workItemRequestId } from './shared';
 
 type Recorded = Extract<WorkItemDefinitionReceipt, { status: 'recorded' }>;
 export type DefinitionEditor = { pin: WorkItemDefinitionPin } & (
@@ -41,7 +42,7 @@ export function GoalHandoffForm({ editor, context, designs, receipt, words, canW
   return <form hidden={!visible} className="space-y-3 rounded-lg border border-border bg-card p-3" onSubmit={event => {
     event.preventDefault();
     if (!canWrite || busy || !ready || current?.status === 'started') return;
-    const id = request ?? crypto.randomUUID();
+    const id = request ?? workItemRequestId();
     setRequest(id);
     setNoAnswer(false);
     setSending(true);

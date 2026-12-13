@@ -6,6 +6,11 @@ import { GROUPS } from './icons';
 
 export type Words = TicketsState['strings'];
 
+/** A request stays unique across reloads, including in WebViews without a secure context. */
+export function workItemRequestId() {
+  return Array.from(crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16).padStart(8, '0')).join('');
+}
+
 type Filled = 'parts' | 'attachments' | 'waits' | 'worker' | 'deleted' | 'whyNotDone' | 'openWaits';
 
 /** A ticket with every optional field filled in, as a ticket without it reads. */

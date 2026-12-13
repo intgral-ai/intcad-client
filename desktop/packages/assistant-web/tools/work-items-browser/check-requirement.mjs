@@ -9,6 +9,7 @@ await fixture(async function newGoalHasNoKindPicker(page, push, language) {
     workItemsDelegationDesigns: [{ path: 'Box.sc', name: 'Box' }],
   };
   await push(initial);
+  await page.evaluate(() => Object.defineProperty(crypto, 'randomUUID', { value: undefined }));
   await page.getByRole('button', { name: zh ? '新目标' : 'New goal', exact: true }).click();
   assert.equal(await page.locator('#work-item-kind').count(), 0);
   const handoff = page.getByRole('button', { name: zh ? '交给助手' : 'Hand to the assistant', exact: true });

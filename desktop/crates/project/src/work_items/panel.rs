@@ -126,6 +126,7 @@ pub struct Snapshot {
     /// The repository exists but has no commit yet: its Work Items baseline is missing.
     baseline_missing: bool,
     create_base: Option<DefinitionPin>,
+    #[serde(skip)]
     delegation_designs: Vec<String>,
     definition_admission_error: Option<PageError>,
     definition_receipt: Option<DefinitionReceipt>,
@@ -142,6 +143,12 @@ pub struct Snapshot {
     checkout_pending: bool,
     /// Why the header read failed or reached its budget. The page shows a read-only retry notice.
     checkout_error: Option<PageError>,
+}
+
+impl Snapshot {
+    pub fn delegation_designs(&self) -> &[String] {
+        &self.delegation_designs
+    }
 }
 
 /// The open copy's Git checkout, so the page can say which copy is being edited.

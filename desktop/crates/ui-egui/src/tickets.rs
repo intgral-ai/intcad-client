@@ -2802,8 +2802,8 @@ pub fn page_state(app: &mut SolveApp) -> String {
     let third_editor = app.tickets.third_editor.as_mut()
         .filter(|editor| app.tickets.work_items.comparison_matches(editor.context(), Some(editor.comparison())))
         .map(|editor| editor.status().unwrap_or(intcad_project::work_items::panel::ThirdEditorStatus::Running));
-    if let Some(work_items) = app.tickets.work_items.snapshot() {
-        let mut work_items = serde_json::to_value(work_items).expect("serializable Work Items snapshot");
+    if let Some(snapshot) = app.tickets.work_items.snapshot() {
+        let mut work_items = serde_json::to_value(snapshot).expect("serializable Work Items snapshot");
         let context = app.tickets.work_items.context();
         app.tickets.write_refusals.retain(|refusal| {
             refusal["context"] == context
@@ -2818,13 +2818,12 @@ pub fn page_state(app: &mut SolveApp) -> String {
         let contribution = &app.tickets.work_items_contribution;
         let open_design = app.session.path.as_deref().zip(work_items_record::checkout_path(app))
             .and_then(|(path, root)| intcad_project::path::relative_within(Path::new(path), root));
-        let mut designs: Vec<_> = work_items["delegationDesigns"].as_array().into_iter().flatten()
-            .filter_map(serde_json::Value::as_str).collect();
+        let mut designs: Vec<_> = snapshot.delegation_designs().iter().map(String::as_str).collect();
         designs.sort_by_key(|path| open_design.as_deref() != Some(Path::new(path)));
         let designs: Vec<_> = designs.into_iter().map(|path| {
-                let name = Path::new(path).file_stem().and_then(|name| name.to_str()).unwrap_or_default();
-                serde_json::json!({ "path": path, "name": name })
-            }).collect();
+            let name = Path::new(path).file_stem().and_then(|name| name.to_str()).unwrap_or_default();
+            serde_json::json!({ "path": path, "name": name })
+        }).collect();
         let mut state = serde_json::json!({
             "view": "tickets", "project": true, "dark": crate::theme::is_dark(),
             "language": app.preferences.language, "strings": page_strings(),
