@@ -3282,7 +3282,11 @@ fn assert_archive_restores_the_open_model(inactive: bool) {
     while !ui::tickets::test_pending_reload_roots(&host.app).is_empty() || host.app.file_load.busy() {
         host.app.logic(&host.ctx);
         ui::tickets::tick(&mut host.app);
-        assert!(Instant::now() < deadline, "the archive's reload did not settle");
+        assert!(Instant::now() < deadline, "archive reload did not settle (inactive={inactive}): \
+            status={:?}, prompts={:?}, open={:?}, loads={:?}",
+            host.app.status, ui::tickets::test_reload_queue(&host.app),
+            ui::documents::open_sessions(&host.app).iter().map(|session| (&session.path, session.uid, session.is_dirty())).collect::<Vec<_>>(),
+            host.app.file_load.busy_paths().collect::<Vec<_>>());
         std::thread::yield_now();
     }
     let restored = ui::documents::open_sessions(&host.app).into_iter()
