@@ -784,6 +784,58 @@ fn report_for_checkout(app: &mut SolveApp, status: RecordStatus, checkout: crate
     show_record_status(app, status);
 }
 
+/// Replace a stale record warning only with facts checked during this checkout's recovery.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn settle_recovered_record(
+    app: &mut SolveApp, checkout: &crate::tickets::WorkItemsRootKey,
+    git: &intcad_project::work_items::Git, outcomes: &[intcad_project::work_items::Recovery],
+) {
+    use intcad_project::work_items::{Recovery, Situation};
+    if app.save_record.last_checkout.as_ref() != Some(checkout) {
+        return;
+    }
+    let Some(status) = app.save_record.last.as_ref() else { return };
+    if !matches!(status.view, RecordStateView::Unverified { .. }) {
+        return;
+    }
+    let path = status.path.as_deref().and_then(|path| {
+        intcad_project::path::relative_within(Path::new(path), git.root())
+            .and_then(|relative| relative.to_str().map(str::to_owned))
+    });
+    #[cfg(windows)]
+    let path = path.map(|path| path.replace('\\', "/"));
+    if status.path.is_some() && path.is_none() {
+        return;
+    }
+    let view = if outcomes.iter().any(|outcome| matches!(outcome,
+        Recovery::SavedNotRecorded { paths, .. } if path.as_ref().is_none_or(|path| paths.contains(path))
+    )) {
+        RecordStateView::NotRecorded {
+            reason: "recovery confirmed the saved changes were not recorded".into(),
+            situation: Situation::NotRecorded, retryable: path.is_some(), identity: false,
+        }
+    } else if outcomes.iter().any(|outcome| matches!(outcome, Recovery::Cleaned(_))) {
+        let git = git.bounded_reads(std::time::Instant::now() + std::time::Duration::from_secs(2), 32);
+        let Ok(entries) = git.blocking_status() else { return };
+        let commit = if let Some(path) = path.as_deref() {
+            if entries.iter().any(|entry| entry.path == path) {
+                return;
+            }
+            git.text(&["log", "-1", "--format=%H", "HEAD", "--", path]).ok()
+        } else if entries.is_empty() {
+            git.resolve("HEAD").ok()
+        } else {
+            None
+        };
+        let Some(commit) = commit.filter(|commit| !commit.is_empty()) else { return };
+        RecordStateView::Recorded { commit, warning: None }
+    } else {
+        return;
+    };
+    let status = RecordStatus { view, ..status.clone() };
+    report_for_checkout(app, status, checkout.clone());
+}
+
 fn show_record_status(app: &mut SolveApp, status: RecordStatus) {
     let _language = crate::i18n::scope(&app.preferences.language);
     let notice = record_notice(app, &status);
