@@ -905,10 +905,13 @@ fn write_admission(git: &Git, reference: &str) -> Result<(), GitError> {
     panel_definition::available(git).map_err(|error| invalid(error.to_string()))?;
     action::require_no_unfinished_action(git).map_err(|error| invalid(error.to_string()))?;
     require_unchecked(git, reference)?;
-    if !git.blocking_status()?.is_empty() {
-        return Err(invalid(
-            "save or recover checkout changes before confirming goal closure",
-        ));
+    let dirty = git.blocking_status()?;
+    if !dirty.is_empty() {
+        let paths: Vec<_> = dirty.iter().take(8).map(|entry| format!("{} {}", entry.code, entry.path)).collect();
+        return Err(GitError::UnrecordedChanges(format!(
+            "save or recover checkout changes before confirming goal closure ({})",
+            paths.join(", ")
+        )));
     }
     Ok(())
 }

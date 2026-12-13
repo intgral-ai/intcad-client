@@ -1010,9 +1010,13 @@ fn publish_with_ack(
         match action::publish_target_tracked(git, update.clone(), &[], || may_have_written = true) {
             Ok(publication) => (receive(Ok(())), publication.paths),
             Err(error) => {
-                let error = match error {
-                    action::ActionError::Git(error) => error,
-                    other => GitError::Repository(other.to_string()),
+                let error = if matches!(error, action::ActionError::Dirty(_)) {
+                    GitError::UnrecordedChanges(error.to_string())
+                } else {
+                    match error {
+                        action::ActionError::Git(error) => error,
+                        other => GitError::Repository(other.to_string()),
+                    }
                 };
                 let error = if may_have_written {
                     DefinitionRefError::PossiblyCommitted(error)
