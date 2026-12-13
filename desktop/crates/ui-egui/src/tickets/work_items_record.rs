@@ -307,8 +307,9 @@ pub struct State {
     project_open: BTreeSet<RootKey>,
     /// Roots whose admitted write or explicit recovery waits for the first real scan.
     pending_recovery: BTreeSet<RootKey>,
-    /// Interrupted operations observed with a live admission but no writer.
-    waiting_for_writer: BTreeSet<RootKey>,
+    /// Checkouts that could not settle a live recovery admission while signed out.
+    /// The value says whether an interruption was confirmed (rather than unreadable).
+    paused_recovery: BTreeMap<RootKey, bool>,
     account_epoch: AccountEpoch,
     /// The page's Recover action after an incomplete publication, running on a worker.
     recovering: Option<RecoveryRun>,
@@ -624,7 +625,7 @@ pub fn account_changed(app: &mut SolveApp) {
     let state = &mut app.tickets.work_items_record;
     state.account_epoch = AccountEpoch(state.account_epoch.0.wrapping_add(1));
     state.pending_recovery.clear();
-    state.waiting_for_writer.retain(|root| state.project_open.contains(root));
+    state.paused_recovery.retain(|root, _| state.project_open.contains(root));
 }
 
 #[cfg(feature = "test-support")]
@@ -850,7 +851,7 @@ fn project_closed(state: &mut State, root: &RootKey, roots: &BTreeSet<RootKey>) 
     state.open_roots.remove(root);
     state.project_open.remove(root);
     state.pending_recovery.remove(root);
-    state.waiting_for_writer.remove(root);
+    state.paused_recovery.remove(root);
     state.restore_confirm.remove(root);
     state.discard_confirm.remove(root);
 }
@@ -935,7 +936,7 @@ fn retire_checkout(app: &mut SolveApp, old: &RootKey, new: &RootKey) {
     rebind_open_checkout(state, old, new);
     state.project_open.remove(old);
     state.pending_recovery.remove(old);
-    state.waiting_for_writer.remove(old);
+    state.paused_recovery.remove(old);
     state.restore_confirm.remove(old);
     state.discard_confirm.remove(old);
     state.notices.remove(old);
@@ -1185,7 +1186,7 @@ pub fn tick(app: &mut SolveApp) {
     let state = &mut app.tickets.work_items_record;
     state.journal_recovery_blocked = false;
     if writer {
-        state.waiting_for_writer.remove(&root);
+        state.paused_recovery.remove(&root);
     }
     let store = match WorkItems::open(&root) {
         Ok(store) => store,
@@ -1218,11 +1219,11 @@ pub fn tick(app: &mut SolveApp) {
     let presence = Lock::presence(git);
     let journal_recovery_blocked = journals && !matches!(presence, Ok(Presence::None | Presence::Stale { .. }));
     state.journal_recovery_blocked = journal_recovery_blocked;
-    let interrupted = journals || journal_error.is_some() || matches!(&presence, Ok(Presence::Stale { .. }));
-    if !writer && interrupted && (state.project_open.contains(&root) || pending_recovery) {
-        state.waiting_for_writer.insert(root.clone());
+    let interrupted = journal_error.is_none() && (journals || matches!(&presence, Ok(Presence::Stale { .. })));
+    if !writer && (interrupted || journal_error.is_some()) && (state.project_open.contains(&root) || pending_recovery) {
+        state.paused_recovery.insert(root.clone(), interrupted);
     } else if !writer {
-        state.waiting_for_writer.remove(&root);
+        state.paused_recovery.remove(&root);
     }
     let mut lock = match presence {
         Ok(Presence::None) => None,
@@ -1441,7 +1442,8 @@ pub fn page(app: &SolveApp) -> Value {
         "lock": state.lock,
         "recovered": state.recovered,
         "recoveryWait": state.wait,
-        "waitingForWriter": shown.is_some_and(|root| state.waiting_for_writer.contains(root)),
+        "waitingForWriter": app.account.record_writer_account().is_none()
+            && shown.is_some_and(|root| state.paused_recovery.get(root) == Some(&true)),
         "recoveryRunning": recovery_busy(app) || state.inspecting.is_some(),
         "recoveryArchives": state.archives,
         "restoreConfirm": restore,
@@ -2112,8 +2114,17 @@ pub(super) fn checkout_owner_reason(app: &SolveApp, target: &RootKey) -> Option<
     unsettled_writes(app).find(|(checkout, _)| *checkout == target).map(|(_, kind)| kind.operation().reason(false))
 }
 
-pub(super) fn recovery_waiting_for_writer(app: &SolveApp) -> impl Iterator<Item = &RootKey> {
-    app.tickets.work_items_record.waiting_for_writer.iter()
+pub(super) fn paused_recovery_save_holds(app: &SolveApp) -> impl Iterator<Item = (&RootKey, &'static str)> {
+    app.tickets.work_items_record.paused_recovery.iter().map(|(root, interrupted)| {
+        let reason = if *interrupted && app.account.record_writer_account().is_none() {
+            "ui.work_items_recovery_sign_in_wait"
+        } else if *interrupted {
+            "ui.work_items_owner_operation_save"
+        } else {
+            "ui.work_items_owner_operation_unreadable"
+        };
+        (root, reason)
+    })
 }
 
 #[cfg(feature = "test-support")]
