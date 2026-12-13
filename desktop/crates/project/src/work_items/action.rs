@@ -962,6 +962,15 @@ pub(super) fn checkout_write_set(git: &Git, from: &str, to: &str) -> Result<Vec<
     Ok(names.split_terminator('\0').map(str::to_owned).collect())
 }
 
+/// Install between two trees under the caller's writer lock. A copied or restored
+/// checkout can have identical bytes with stale cached stat data. Refresh only
+/// that cache; the two-tree merge must still refuse real worktree changes.
+fn checkout_two_trees(git: &Git, old: &str, new: &str) -> Result<(), ActionError> {
+    let _ = git.text_without_hooks(&["update-index", "-q", "--refresh"]);
+    git.text_without_hooks(&["read-tree", "-m", "-u", old, new])?;
+    Ok(())
+}
+
 fn publish_checkout(
     git: &Git,
     update: &RefUpdate,
@@ -1065,7 +1074,7 @@ fn publish_checkout_tracked(
         return Err(ActionError::Verification("the checked-out target changed; the publication was not installed".into()));
     }
     // Two-tree checkout refuses overwriting worktree changes instead of forcing a reset.
-    git.text_without_hooks(&["read-tree", "-m", "-u", &update.old, &update.new])?;
+    checkout_two_trees(git, &update.old, &update.new)?;
     #[cfg(test)]
     tests::interrupt_at("publication-checkout");
     after_checkout()?;
@@ -4189,7 +4198,7 @@ fn recover_publication_checkout(
         return Ok(None);
     }
     let paths = checkout_write_set(git, &guard.new, &guard.old)?;
-    git.text_without_hooks(&["read-tree", "-m", "-u", &guard.new, &guard.old])?;
+    checkout_two_trees(git, &guard.new, &guard.old)?;
     if !checkout_matches_old(git, journal, &guard.old)? {
         return Ok(None);
     }
@@ -4355,7 +4364,7 @@ fn resolve_archived_publication(git: &Git, manifest: &ArchiveManifest) -> Result
         return Ok(None);
     }
     let paths = checkout_write_set(git, &guard.new, &guard.old)?;
-    git.text_without_hooks(&["read-tree", "-m", "-u", &guard.new, &guard.old])?;
+    checkout_two_trees(git, &guard.new, &guard.old)?;
     if git.text_without_hooks(&["write-tree"]).ok().as_deref()
             != Some(git.commit_tree(&guard.old)?.as_str())
         || !checkout_matches_old(git, journal, &guard.old)?
@@ -4391,7 +4400,7 @@ fn rollback_unpublished_import(git: &Git, journal: &Journal, backups: &Path) -> 
         }
     }
     // No forced reset: even a last-minute worktree edit must block the rollback.
-    git.text_without_hooks(&["read-tree", "-m", "-u", commit, &journal.base])?;
+    checkout_two_trees(git, commit, &journal.base)?;
     original_is_intact(git, journal, backups)
 }
 
