@@ -1384,6 +1384,37 @@ mod delivery_tests {
     }
 
     #[test]
+    fn foundation_delivery_history_accepts_a_legacy_encoded_commit_body() {
+        let (_parent, root, git, confirm) = fixture();
+        let delivery = deliver(&root, &confirm, &actor(), "approved").unwrap();
+        let output = git.output_stdin(
+            &["-c", "i18n.commitEncoding=ISO-8859-1", "commit-tree", &delivery.tree, "-p", &delivery.commit, "-F", "-"],
+            b"Caf\xe9 notes\n",
+        ).unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let tip = String::from_utf8(output.stdout).unwrap().trim().to_owned();
+        git.text(&["config", "i18n.logOutputEncoding", "ISO-8859-1"]).unwrap();
+        git.text(&["update-ref", &confirm.target_ref, &tip]).unwrap();
+        let body = git.output(&["log", "-1", "--format=%B", &tip]).unwrap();
+        assert!(body.status.success() && std::str::from_utf8(&body.stdout).is_err(), "{body:?}");
+        let result = panel_history(&git, &confirm.item, &confirm.target_ref, &tip);
+        assert!(matches!(result, PanelHistoryResult::Verified(history) if history.receipts.len() == 1));
+    }
+
+    #[test]
+    fn foundation_delivery_history_accepts_an_ordinary_git_warning() {
+        let (_parent, root, git, confirm) = fixture();
+        let delivery = deliver(&root, &confirm, &actor(), "approved").unwrap();
+        git.text(&["update-ref", &format!("refs/tags/{}", delivery.commit), &delivery.commit]).unwrap();
+        let log = git.output(&["log", "-1", "--format=%B", &delivery.commit]).unwrap();
+        assert!(log.status.success() && String::from_utf8_lossy(&log.stderr).contains("ambiguous"), "{log:?}");
+        // Read the same exact receipt through the bounded foundation reader. The panel's
+        // stricter ref picker independently rejects ambiguous presentation names.
+        let history = history_at(&git.evidence_reads(), &confirm.item, &confirm.target_ref, &delivery.commit).unwrap();
+        assert_eq!(history.receipts.len(), 1);
+    }
+
+    #[test]
     fn an_undone_delivery_refuses_a_new_review_without_a_candidate() {
         let (_parent, root, git, confirm) = fixture();
         let delivery = deliver(&root, &confirm, &Actor::human("reported-actor").unwrap(), "approved").unwrap();

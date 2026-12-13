@@ -520,6 +520,55 @@ fn closure_evidence_distinguishes_malformed_and_stale_records() {
 }
 
 #[test]
+fn foundation_closure_evidence_classifies_a_candidate_read_failure() {
+    use intcad_project::work_items::panel::{ClosureEvidenceStatus, read_closure_evidence};
+
+    let project = Project::new("closure-evidence-missing-candidate-object");
+    let (_, candidate) = build_passing(&project, "refs/heads/main", false);
+    let closed = close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
+    let mut event = project.closure(&closed.commit);
+    event.extra.insert("candidate".into(), json!("0".repeat(candidate.commit.len())));
+    let tip = project.advance(
+        GOAL, &[(Item::event_path(GOAL, "bad-candidate"), Some(format::event_bytes(&event).unwrap()))],
+        "Record an unreadable candidate claim", human(),
+    );
+    let evidence = read_closure_evidence(&project.root, GOAL, &tip).unwrap();
+    assert!(matches!(evidence[0].status, ClosureEvidenceStatus::Verified), "{evidence:?}");
+    assert!(matches!(evidence[1].status, ClosureEvidenceStatus::Malformed(_)), "{evidence:?}");
+}
+
+#[test]
+fn foundation_closure_evidence_classifies_review_io_failure() {
+    use intcad_project::work_items::panel::{ClosureEvidenceStatus, read_closure_evidence};
+
+    let project = Project::new("closure-evidence-review-io");
+    let (_, candidate) = build_passing(&project, "refs/heads/main", false);
+    let closed = close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
+    let directory = project.git.git_dir().join("intcad-work-items/reviews");
+    std::fs::rename(&directory, directory.with_extension("saved")).unwrap();
+    std::fs::write(&directory, "fixture: no directory here").unwrap();
+    let evidence = read_closure_evidence(&project.root, GOAL, &closed.commit).unwrap();
+    assert_eq!(evidence.len(), 1, "{evidence:?}");
+    assert!(matches!(evidence[0].status, ClosureEvidenceStatus::Stale(_)), "{evidence:?}");
+}
+
+#[test]
+fn foundation_closure_evidence_keeps_the_classified_carried_merge() {
+    use intcad_project::work_items::panel::{ClosureEvidenceStatus, read_closure_evidence};
+
+    let project = Project::new("closure-evidence-carried-merge");
+    let (goal_tip, candidate) = build_passing(&project, "refs/heads/main", false);
+    let closed = close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
+    let side = project.git.commit_object(&project.git.commit_tree(&goal_tip).unwrap(), &[goal_tip], "Side").unwrap();
+    let merged = project.git.commit_object(
+        &project.git.commit_tree(&closed.commit).unwrap(), &[closed.commit.clone(), side], "Carry closure through a merge",
+    ).unwrap();
+    let evidence = read_closure_evidence(&project.root, GOAL, &merged).unwrap();
+    assert!(evidence.iter().any(|row| row.commit == closed.commit && row.status == ClosureEvidenceStatus::Verified), "{evidence:?}");
+    assert!(evidence.iter().any(|row| row.commit == merged && matches!(row.status, ClosureEvidenceStatus::Malformed(_))), "{evidence:?}");
+}
+
+#[test]
 fn an_agent_is_refused_on_a_miss_and_succeeds_after_a_waiver() {
     let project = Project::new("miss-waiver");
     let requirement_tip = project.task(
