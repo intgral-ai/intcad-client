@@ -577,7 +577,7 @@ export type WorkItemsThirdEditor = 'running' | 'ready' | 'failed';
 /** One Work Items page error: the typed situation, the plain summary and next step, and the
  * original technical text behind the disclosure. */
 export interface WorkItemsError {
-  situation: 'busy' | 'foreign_changes' | 'git_missing' | 'git_too_old' | 'not_recorded' | 'changed' | 'project_unusable'
+  situation: 'busy' | 'foreign_changes' | 'git_missing' | 'git_too_old' | 'git_version_unknown' | 'not_recorded' | 'changed' | 'project_unusable'
     | 'identity' | 'slow' | 'interrupted' | 'incomplete' | 'refused' | 'unknown';
   action: 'recover' | 'retry' | 'retry_read' | 'refresh' | 'record_now' | 'sign_in' | 'identity' | 'none';
   summary: string;
