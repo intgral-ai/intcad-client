@@ -2,6 +2,18 @@
   "en": {
     "ui.tickets_sign_in_to_change": "Sign in to make changes"
   },
+  "ar": {
+    "ui.tickets_sign_in_to_change": "سجّل الدخول لإجراء تغييرات"
+  },
+  "he": {
+    "ui.tickets_sign_in_to_change": "יש להיכנס לחשבון כדי לבצע שינויים"
+  },
+  "ja": {
+    "ui.tickets_sign_in_to_change": "変更するにはサインインしてください"
+  },
+  "vi": {
+    "ui.tickets_sign_in_to_change": "Đăng nhập để thực hiện thay đổi"
+  },
   "zh": {
     "ui.tickets_sign_in_to_change": "登录后才能修改"
   }
