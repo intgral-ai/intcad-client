@@ -1274,6 +1274,34 @@ mod tests {
     }
 
     #[test]
+    fn goal_closure_admission_names_saved_changes_that_are_not_recorded() {
+        let root = super::super::test_support::scratch_repo();
+        std::fs::write(root.join("Bracket.sc"), b"design bytes").unwrap();
+        let git = Git::open(&root).unwrap();
+        git.text(&["add", "Bracket.sc"]).unwrap();
+        git.text(&["commit", "-qm", "design"]).unwrap();
+        let head = git.resolve("HEAD").unwrap();
+        let goal = "refs/heads/task/goal";
+        git.text(&["update-ref", goal, &head]).unwrap();
+        std::fs::write(root.join("Bracket.sc"), b"saved design bytes").unwrap();
+
+        let error = write_admission(&git, goal).unwrap_err();
+        let page = super::super::PageError::of_git(&error);
+        assert_eq!(page.situation().code(), "unrecorded_changes", "{page:?}");
+        assert_eq!(page.action(), super::super::Action::RecordNow);
+        let (summary, next) = page.localized(false);
+        assert_eq!(summary, "The project has saved changes that are not recorded yet.");
+        assert_eq!(next, "Use Record now to record the saved changes, then try again.");
+        let (summary_zh, next_zh) = page.localized(true);
+        assert_eq!(summary_zh, "项目中存在已保存但尚未记录的更改。");
+        assert_eq!(next_zh, "请使用“立即记录”记录这些已保存的更改，然后重试。");
+        assert!(page.details().contains("save or recover checkout changes"), "{page:?}");
+        assert!(page.details().contains("Bracket.sc"), "{page:?}");
+        assert_eq!(git.resolve("HEAD").unwrap(), head, "the refusal wrote nothing");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn panel_delivery_result_goal_closure_recomputes_then_stales() {
         let root = super::super::test_support::scratch_repo();
         let git = Git::open(&root).unwrap();
