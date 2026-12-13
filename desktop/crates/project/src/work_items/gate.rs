@@ -499,10 +499,8 @@ fn child_tickets(
                     .links
                     .iter()
                     .any(|link| link.rel == "parent" && link.id == goal);
-                if child {
-                    if !is_ancestor(git, &task.tip, candidate)? {
-                        unintegrated.push(task.id.clone());
-                    }
+                if child && !is_ancestor(git, &task.tip, candidate)? {
+                    unintegrated.push(task.id.clone());
                 }
             }
             Some(_) => {}
