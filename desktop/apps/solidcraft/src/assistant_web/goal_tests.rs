@@ -4927,6 +4927,7 @@ fn tickets_goal_closure_hold_releases_on_refusal_tab_switch_and_account_change()
                 preparation.send(()).unwrap();
                 goal.settle();
                 assert_eq!(goal.state()["workItemsGoal"]["status"], "failed");
+                ui::save_job::end_test_save(&mut goal.app);
             }
             "tab switch" => {
                 let b = ui::documents::open_sessions(&goal.app).iter()
@@ -4954,7 +4955,8 @@ fn tickets_goal_closure_hold_releases_on_refusal_tab_switch_and_account_change()
 }
 
 fn park_goal_closure(goal: &mut Goal) -> std::sync::mpsc::Sender<()> {
-    goal.post(goal.request("review", "closure-review"));
+    let review = goal.request("review", "closure-review");
+    goal.post(review);
     goal.settle();
     let preparation = ui::tickets::test_stall_next_tickets_worker(&mut goal.app);
     goal.submit_confirmation("closure-confirm");
