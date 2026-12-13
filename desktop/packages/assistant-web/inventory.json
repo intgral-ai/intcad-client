@@ -266,6 +266,7 @@
     "src/tickets/WorkItemsDeliveryChangeView.tsx",
     "src/tickets/WorkItemsGoalView.tsx",
     "src/tickets/WorkItemsHistoryView.tsx",
+    "src/tickets/WorkItemsNotice.tsx",
     "src/tickets/WorkItemsSnapshotView.tsx",
     "src/tickets/WorkItemsView.tsx",
     "src/tickets/icons.tsx",
@@ -1543,8 +1544,8 @@
       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
     },
     "assistant.js": {
-      "bytes": 1965353,
-      "sha256": "ee5b8dabef8b069b25574b1cdb47057758979fe810b33de2fb5af8cafdff7ff1"
+      "bytes": 1968806,
+      "sha256": "f2e97374c8e314c37b977ee1eb01e0dc868a6fb28298b821a8e26e828fbb913c"
     },
     "index.html": {
       "bytes": 822,

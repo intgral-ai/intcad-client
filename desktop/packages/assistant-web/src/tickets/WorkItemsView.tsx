@@ -1,7 +1,7 @@
 import { ChevronLeft, ChevronRight, Plus, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ask, post } from '../host';
-import type { TicketsState, WorkItemDefinitionReceipt, WorkItemsComparisonOpen, WorkItemsContributionPlanReply, WorkItemsContributionReply, WorkItemsRecord, WorkItemsSnapshot, WorkItemsThirdEditor, WorkItemsUnrecorded } from '../host';
+import type { TicketsState, WorkItemDefinitionReceipt, WorkItemsComparisonOpen, WorkItemsContributionPlanReply, WorkItemsContributionReply, WorkItemsRecord, WorkItemsSnapshot, WorkItemsThirdEditor, WorkItemsUnrecorded, WorkItemsWriteNotice } from '../host';
 import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
 import { Notice } from '@/ds/components/Notice';
@@ -10,6 +10,7 @@ import { fill } from './shared';
 import { WorkItemsComparisonView } from './WorkItemsComparisonView';
 import { WorkItemsHistoryView } from './WorkItemsHistoryView';
 import { WorkItemsGoalView } from './WorkItemsGoalView';
+import { WorkItemsNotice } from './WorkItemsNotice';
 import { WorkItemDefinitionForm } from './WorkItemDefinitionForm';
 import type { DefinitionEditor } from './WorkItemDefinitionForm';
 import { WorkItemRequirementForm } from './WorkItemRequirementForm';
@@ -40,6 +41,11 @@ export function WorkItemsUnavailable({ state }: { state: TicketsState }) {
           <ErrorNotice error={state.workItemsSetupError} words={words} context={state.workItemsContext ?? undefined} />
         </div>
       )}
+      {state.workItemsNotice && <div className="shrink-0 px-4 pt-3">
+        <WorkItemsNotice notice={state.workItemsNotice} words={words}
+          canWrite={state.workItemsCanComment === true} context={state.workItemsContext ?? ''}
+          language={state.language} />
+      </div>}
       {state.workItemsSetup && (
         <div role="status" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-2">
           <p className="min-w-0 flex-1 text-xs text-muted-foreground">{words.workItemsSetupHint}</p>
@@ -60,7 +66,7 @@ export function WorkItemsUnavailable({ state }: { state: TicketsState }) {
 
 export function WorkItemsView({ view, words, canComment, setupError, historyBusy: scanBusy, answers, thirdEditor, thirdBusy, thirdRetained,
   goalPage, goalBusy, goalReply, goalUncertain, deliveryReply, deliveryHold, snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy,
-  contributionPage, contributionPlan, contribution, contributionOpenError, record, unrecorded }: {
+  contributionPage, contributionPlan, contribution, contributionOpenError, record, unrecorded, notice, language }: {
   view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean; setupError?: WorkItemsError | null;
   historyBusy: boolean;
   answers: TicketsState['answered'];
@@ -75,6 +81,7 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
   snapshotReply: TicketsState['workItemsSnapshot']; snapshotRefusals: TicketsState['workItemsSnapshotRefusals'];
   snapshotRefusalOverflow: boolean; snapshotBusy: boolean;
   record?: WorkItemsRecord | null; unrecorded?: WorkItemsUnrecorded | null;
+  notice?: WorkItemsWriteNotice | null; language: string;
 }) {
   const historyBusy = scanBusy || snapshotBusy;
   const { context, detail, items } = view;
@@ -170,6 +177,7 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
     setActiveGoal(active && goalPage && goalItem ? { page: goalPage, item: goalItem } : null), [goalPage, goalItem]);
   const goalBlocks = inGoal || goalBusy;
   const [historyItem, setHistoryItem] = useState<string | null>(null);
+  const [noticeHistoryItem, setNoticeHistoryItem] = useState<string | null>(null);
   const historyButton = useRef<HTMLElement>(null);
   const returnFromHistory = useRef(false);
   const [comparisonPending, setComparisonPending] = useState(false);
@@ -311,6 +319,21 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
     else if (previous.current) rows.current.get(previous.current)?.focus();
     previous.current = detailId;
   }, [detailId]);
+  // The notice's history route needs the item selected first. Once the host opens it, show the
+  // same history screen the item's own delivery-history button opens.
+  useEffect(() => {
+    if (noticeHistoryItem && detailId === noticeHistoryItem) {
+      setHistoryItem(noticeHistoryItem);
+      setNoticeHistoryItem(null);
+    }
+  }, [detailId, noticeHistoryItem]);
+  const openNoticeHistory = (item: string) => {
+    if (detailId === item) setHistoryItem(item);
+    else {
+      setNoticeHistoryItem(item);
+      post({ type: 'ticket_work_items_open', context, id: item });
+    }
+  };
   // The shared review worker may belong to this very history screen. Keep
   // history mounted during preparation, but still gate unrelated entry points.
   const inHistory = historyItem !== null && detailId === historyItem && !view.comparison && !editor
@@ -363,6 +386,8 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
         </Button>}
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+        {notice && <WorkItemsNotice notice={notice} words={words} canWrite={canComment} context={context} language={language}
+          onViewHistory={() => openNoticeHistory(notice.item)} />}
         <CheckoutNote checkout={view.checkout} words={words} className="mb-3" pending={view.checkoutPending} error={view.checkoutError} context={context} />
         {setupError && <div className="mb-3 text-destructive-foreground"><ErrorNotice error={setupError} words={words} context={context} /></div>}
         {view.baselineMissing && (

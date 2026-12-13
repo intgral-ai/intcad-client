@@ -592,9 +592,25 @@ export type WorkItemsRecord =
   | { status: 'noChange' | 'superseded'; path?: string | null }
   | { status: 'notRecorded'; path?: string | null; reason: WorkItemsError; retryable: boolean; identity: boolean };
 
-/** The saved-changes banner: tracked modifications `record_current` may adopt, plus recovery notes. */
-export interface WorkItemsUnrecorded {
+/** The terminal result of one Work Items write, kept by the host across the design reload that
+ * destroys the view state. `recorded` is success; the other outcomes keep their retry hold. */
+export interface WorkItemsWriteNotice {
+  operation: 'delivered' | 'delivery_undone' | 'file_restored';
+  outcome: 'recorded' | 'uncertain' | 'needs_recovery';
+  item: string;
+  itemName?: string | null;
   paths: string[];
+  file?: string | null;
+  actor?: string | null;
+  at: number;
+  commit: string;
+  receiptPath: string;
+  target: string;
+  error?: WorkItemsError | null;
+}
+
+/** The saved-changes banner: tracked modifications `record_current` may adopt, plus recovery notes. */
+export interface WorkItemsUnrecorded {  paths: string[];
   manual: string[];
   inspect?: { path: string; base: string | null; current: string | null }[] | null;
   error?: WorkItemsError | null;
@@ -950,6 +966,8 @@ type WorkItemsPanelAction = (
   /** Record routes accept only the signed-in native host (the `workItemsCanComment` rule); they are IPC names, never Engine commands. */
   | { type: 'ticket_work_items_record_retry' | 'ticket_work_items_record_now' | 'ticket_work_items_record_inspect'
       | 'ticket_work_items_lock_recover' | 'ticket_work_items_identity'; context: string }
+  /** Local dismissal of the open project's terminal write result; it is not a write or a recovery. */
+  | { type: 'ticket_work_items_notice_dismiss'; context: string }
 ) & { ask?: number };
 
 export interface TicketsState {
@@ -970,6 +988,9 @@ export interface TicketsState {
   workItemsRecord?: WorkItemsRecord | null;
   /** Saved tracked changes left in the checkout without a record. */
   workItemsUnrecorded?: WorkItemsUnrecorded | null;
+  /** The open project's last terminal write result, above the list/detail until dismissed or
+   * replaced. A project never shows another project's result. */
+  workItemsNotice?: WorkItemsWriteNotice | null;
   workItemsHistoryBusy?: boolean;
   workItemsGoalPage?: string | null;
   workItemsGoalBusy?: boolean;
