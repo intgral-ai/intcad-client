@@ -4648,6 +4648,33 @@ fn window_work_inbox_budget_retains_read_goals() {
 }
 
 #[test]
+fn window_work_inbox_budget_retries_timeout_without_ref_change() {
+    use ui::tickets::work_items_inbox::{HumanAction, HumanResponse, ResponseError, apply_human, test_final_probe_timeout};
+
+    let mut host = Host::new("inbox-retry-timeout");
+    let (goal, requirements, _) = inbox_records(&host);
+    let item = &requirements[0];
+    let before = host.git_text(&["for-each-ref"]);
+    inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
+    test_final_probe_timeout(&mut host.app, &host.ctx);
+    let limited = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
+    assert_eq!(limited["readLimited"], true);
+    let response = |inbox: &Value| {
+        let request = inbox["requests"].as_array().unwrap().iter().find(|row| row["item"] == *item).unwrap();
+        HumanResponse {
+            generation: inbox["generation"].as_u64().unwrap(), item: item.clone(), goal: goal.clone(),
+            seen: request["seen"].as_str().unwrap().to_owned(), action: HumanAction::Confirm,
+        }
+    };
+    assert_eq!(apply_human(&mut host.app, response(&limited)), Err(ResponseError::Unavailable));
+    let recovered = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["readLimited"] == false);
+    assert_eq!(host.git_text(&["for-each-ref"]), before);
+    apply_human(&mut host.app, response(&recovered)).unwrap();
+    let confirmed = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["lastResponse"]["item"] == *item);
+    assert!(confirmed["lastResponse"]["error"].is_null(), "{confirmed}");
+}
+
+#[test]
 fn window_work_inbox_budget_only_blocks_the_incomplete_goal() {
     use std::{io::Write, process::{Command, Stdio}};
     use ui::tickets::work_items_inbox::{HumanAction, HumanResponse, ResponseError, apply_human};

@@ -178,33 +178,24 @@ impl State {
 
 type Refs = Vec<(String, String)>;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn window_work_inbox_budget_retries_timeout_without_ref_change() {
-        let mut app = SolveApp::new(Default::default(), Default::default());
-        let ctx = egui::Context::default();
-        let refs = vec![("refs/heads/main".to_owned(), "captured-tip".to_owned())];
-        for limited in [true, false] {
-            let current = page(&mut app).generation;
-            let (send, read) = mpsc::channel();
-            send.send(Ok(Some(Projection {
-                refs: refs.clone(), goals: Vec::new(), requests: Vec::new(),
-                unknown: false, limited,
-                #[cfg(feature = "test-support")]
-                spawn_count: 0,
-            }))).unwrap();
-            app.tickets.work_items_inbox.reading = Some((current, read));
-            poll(&mut app, &ctx);
-            let snapshot = page(&mut app);
-            assert_eq!(snapshot.read_limited, limited);
-            assert_eq!(snapshot.unknown, limited);
-            assert_eq!(app.tickets.work_items_inbox.refs.as_ref(), (!limited).then_some(&refs),
-                "caching a timed-out projection suppresses its next read of unchanged refs");
-        }
-    }
+/// Feed the owner the projection a worker would return if only its final ref probe timed out.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn test_final_probe_timeout(app: &mut SolveApp, ctx: &egui::Context) {
+    let state = &mut app.tickets.work_items_inbox;
+    let (send, read) = mpsc::channel();
+    send.send(Ok(Some(Projection {
+        refs: state.refs.clone().expect("the fixture needs a completed projection"),
+        goals: state.snapshot.goals.iter().map(|goal| GoalProgress {
+            write_ready: false, ..goal.clone()
+        }).collect(),
+        requests: state.snapshot.requests.clone(),
+        unknown: state.snapshot.unknown,
+        limited: true,
+        spawn_count: state.snapshot.test_spawn_count,
+    }))).unwrap();
+    state.reading = Some((state.snapshot.generation, read));
+    poll(app, ctx);
 }
 
 struct Projection {
