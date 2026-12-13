@@ -4167,8 +4167,158 @@ fn assert_window_save_actor_and_bytes(host: &Host, admitted_actor: &Actor) {
     assert_eq!(&recorded_actor, admitted_actor);
     assert_eq!(host.commit_paths(&host.head()), vec!["Box.sc"]);
     assert_eq!(host.show_bytes("HEAD:Box.sc"), std::fs::read(&host.design).unwrap());
-    assert_eq!(host.git_text(&["status", "--porcelain"]), "");
+    let git = intcad_project::work_items::Git::open(&host.root).unwrap();
+    assert!(git.blocking_status().unwrap().is_empty(), "the native backup is local-only");
+    assert_eq!(host.git_text(&["status", "--porcelain"]), "?? Box.sc.bak");
 }
+
+#[test]
+fn window_work_save_bridge_settles_once_after_the_record() {
+    use intcad_entitlement::{BillingResult, OperationStatus, OperationStore};
+    let mut host = Host::new("window-save-bridge");
+    let (binding, lease) = bind_window_save(&mut host);
+    let admitted_actor = lease.actor().clone();
+    let (authority, scope) = SaveBridgeAccount::install(&mut host);
+    let (request, reply) = ui::control::test_forwarded_work_save(&scope);
+    let operation = request.operation().unwrap().clone();
+    let active = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (checked, entered) = std::sync::mpsc::channel();
+    let (resume, wait) = std::sync::mpsc::channel();
+    ui::save_job::test_after_save_writer_check(move || { checked.send(()).unwrap(); wait.recv().unwrap(); });
+    ui::control::start_work_save(&mut host.app, request.in_chat_turn(active.clone()), lease);
+    pump_save_bridge(&mut host, entered);
+    active.store(false, std::sync::atomic::Ordering::Relaxed);
+    ui::work_items_session::end(&mut host.app, &binding).unwrap();
+    assert!(authority.finalized.lock().unwrap().is_empty());
+    resume.send(()).unwrap();
+    ui::save_job::tick(&mut host.app, true);
+    assert!(authority.finalized.lock().unwrap().is_empty(), "disk success alone did not settle");
+    host.wait_record();
+    let result = reply.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(result["result"]["status"], "recorded", "{result}");
+    assert_eq!(*authority.finalized.lock().unwrap(), vec![BillingResult::Succeeded]);
+    assert_eq!(authority.store().load(&operation).unwrap().unwrap().status, OperationStatus::Charged);
+    assert_window_save_actor_and_bytes(&host, &admitted_actor);
+}
+
+#[test]
+fn window_work_save_bridge_releases_only_under_its_original_account() {
+    use intcad_entitlement::{OperationStore, RefusalCode, SettlementIntent};
+    let mut host = Host::new("window-save-bridge-revoked");
+    let before = host.head();
+    let bytes = std::fs::read(&host.design).unwrap();
+    let (_, lease) = bind_window_save(&mut host);
+    let (authority, scope) = SaveBridgeAccount::install(&mut host);
+    let (request, reply) = ui::control::test_forwarded_work_save(&scope);
+    let operation = request.operation().unwrap().clone();
+    let (waiting, entered) = std::sync::mpsc::channel();
+    let (resume, wait) = std::sync::mpsc::channel();
+    ui::save_job::test_before_save(move || { waiting.send(()).unwrap(); wait.recv().unwrap(); });
+    ui::control::start_work_save(&mut host.app, request, lease);
+    pump_save_bridge(&mut host, entered);
+    host.app.account.request(ui::account::Action::SignOut);
+    host.set_account(Some("bob"));
+    authority.live.store(false, std::sync::atomic::Ordering::Release);
+    let (new_authority, _) = SaveBridgeAccount::install_for(&mut host, "bob");
+    resume.send(()).unwrap();
+    ui::save_job::tick(&mut host.app, true);
+    assert_eq!(reply.recv_timeout(Duration::from_secs(5)).unwrap()["ok"], false);
+    assert_eq!(authority.store().settlement_intent(&operation).unwrap(),
+        Some(SettlementIntent::Release(RefusalCode::UnsafeToStart)));
+    assert!(new_authority.store().load(&operation).unwrap().is_none());
+    assert!(authority.finalized.lock().unwrap().is_empty());
+    assert!(new_authority.finalized.lock().unwrap().is_empty());
+    assert_eq!(std::fs::read(&host.design).unwrap(), bytes);
+    assert_eq!(host.head(), before);
+}
+
+fn pump_save_bridge(host: &mut Host, ready: std::sync::mpsc::Receiver<()>) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        host.app.logic(&host.ctx);
+        if ready.try_recv().is_ok() { return }
+        assert!(Instant::now() < deadline, "the admitted bridge save did not reach the worker");
+        std::thread::yield_now();
+    }
+}
+
+mod save_bridge_fixture {
+    use super::*;
+    use intcad_entitlement::*;
+    use solidcraft_account_native::FileOperationStore;
+    use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
+
+    #[derive(Clone)]
+    pub(super) struct SaveBridgeAccount {
+        root: PathBuf,
+        scope: AuthenticatedHostScope,
+        pub(super) live: Arc<AtomicBool>,
+        pub(super) finalized: Arc<Mutex<Vec<BillingResult>>>,
+    }
+
+    impl SaveBridgeAccount {
+        pub(super) fn install(host: &mut Host) -> (Self, AuthenticatedHostScope) {
+            Self::install_for(host, "alice")
+        }
+
+        pub(super) fn install_for(host: &mut Host, name: &str) -> (Self, AuthenticatedHostScope) {
+            let scope = AuthenticatedHostScope::new(AccountId::new(name), InstallationId::new("fixture"), HostSessionBinding::new("save-session"));
+            let authority = Self { root: host.root.join(".git").join(format!("test-billing-{name}")), scope: scope.clone(),
+                live: Arc::new(AtomicBool::new(true)), finalized: Arc::default() };
+            let mut budget = BudgetTable::unverified_default();
+            budget.set_verified(Capability::Mcp, EntryCategory::GuiBridgeMcp, Duration::from_secs(30));
+            host.app.install_budget(budget);
+            host.app.install_commit_authority(scope.clone(), Box::new(authority.clone()), Box::new(Clock));
+            (authority, scope)
+        }
+
+        pub(super) fn store(&self) -> FileOperationStore { FileOperationStore::open(&self.root).unwrap() }
+    }
+
+    struct Clock;
+    impl MonotonicClock for Clock {
+        fn now(&self) -> MonotonicInstant { MonotonicInstant::from_millis(0) }
+        fn wall_now(&self) -> std::time::SystemTime { std::time::UNIX_EPOCH }
+    }
+
+    impl AccountService for SaveBridgeAccount {
+        fn status(&self) -> Result<Availability, Refusal> {
+            Ok(Availability { online: true, version_supported: true, model_available: true, balance: 100, held: 0, reasons: Vec::new() })
+        }
+        fn authorize(&mut self, _: &AuthenticatedHostScope, _: Capability) -> Result<Grant, Refusal> { unreachable!() }
+        fn begin(&mut self, _: &AuthenticatedHostScope, _: &OperationId, _: Capability, _: EntryCategory) -> Result<Admission, Refusal> { unreachable!() }
+        fn begin_covered_bridge(&mut self, scope: &AuthenticatedHostScope, operation: &OperationId, _: Duration,
+            _: Option<&ConservativeDeadline>) -> Result<Admission, Refusal> {
+            assert_eq!(scope, &self.scope);
+            Ok(Admission::NewlyAdmitted { operation: operation.clone(),
+                grant: Grant::from_server(GrantId::new("bridge-save"), Capability::Mcp, MonotonicInstant::from_millis(60_000)) })
+        }
+        fn operation(&self, scope: &AuthenticatedHostScope, operation: &OperationId) -> Result<OperationStatus, Refusal> {
+            assert_eq!(scope, &self.scope);
+            Ok(self.store().load(operation).unwrap().expect("the durable bridge row exists").status)
+        }
+        fn finalize(&mut self, scope: &AuthenticatedHostScope, _: &OperationId, result: BillingResult) -> Result<OperationStatus, Refusal> {
+            assert_eq!(scope, &self.scope);
+            assert!(self.live.load(Ordering::Acquire));
+            self.finalized.lock().unwrap().push(result);
+            Ok(match result {
+                BillingResult::Succeeded | BillingResult::PartialRetained => OperationStatus::Charged,
+                BillingResult::FailedNoEffect => OperationStatus::Released,
+                other => panic!("unexpected settlement: {other:?}"),
+            })
+        }
+        fn bridge_generation_matches(&self, scope: &AuthenticatedHostScope) -> bool {
+            scope == &self.scope && self.live.load(Ordering::Acquire)
+        }
+        fn bridge_worker_account(&self) -> Option<Box<dyn AccountService + Send>> { Some(Box::new(self.clone())) }
+        fn bridge_journal(&self) -> Option<BridgeJournal> {
+            let root = self.root.clone();
+            Some(Arc::new(move || FileOperationStore::open(&root).ok().map(|store| Box::new(store) as Box<dyn OperationStore>)))
+        }
+    }
+}
+
+use save_bridge_fixture::SaveBridgeAccount;
 
 #[test]
 fn window_work_one_session() {
