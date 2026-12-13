@@ -101,3 +101,43 @@ await fixture(async function goalHomeAndFlow(page, push, language) {
   assert.ok(await page.evaluate(() => window.messages.some(message => message.type === 'ticket_work_items_create_project')));
   console.log(`goalHomeAndFlow (${language}): passed`);
 });
+
+const reviewFollowup = await Promise.allSettled([
+  fixture(async function readFailureKeepsGoalDraftReadOnly(page, push, language) {
+    const zh = language === 'zh';
+    const goal = { goal: 'goal', title: 'Editable goal', requirements: [], tasks: [] };
+    const pin = { reference: 'refs/heads/task/goal', tip: 'shown' };
+    const workItems = { context: '1', items: [{ id: 'goal', kind: 'goal', locations: [pin] }], error: null,
+      detail: { id: 'goal', definition: { id: 'goal', kind: 'goal', title: goal.title }, editTarget: pin, locations: [pin], events: [] } };
+    await push({ workItems, workItemsInbox: { loaded: true, goals: [goal], requests: [] } });
+    await page.getByText(zh ? '自己动手' : 'Do it myself', { exact: true }).click();
+    await page.getByRole('button', { name: zh ? '编辑定义' : 'Edit definition', exact: true }).click();
+    const title = page.locator('#work-item-title');
+    await title.fill('Keep this draft');
+    const save = page.locator('form').filter({ has: title }).locator('button[type=submit]');
+    assert.equal(await save.isEnabled(), true);
+    const readNotice = zh ? '未能读取全部内容。显示的进度可能不完整。' : 'Could not read everything. The progress shown may be incomplete.';
+    await push({ workItems, workItemsInbox: { loaded: true, readNotice, goals: [{ ...goal, unknown: true, readOnly: true }], requests: [] } });
+    assert.equal(await save.isDisabled(), true, 'readFailureKeepsGoalDraftReadOnly: an unreadable goal cannot submit an open editor');
+    assert.equal(await title.inputValue(), 'Keep this draft');
+    assert.equal(await page.locator('form').filter({ has: title }).getByText(readNotice, { exact: true }).count(), 1);
+  }),
+  fixture(async function missingDestinationWithoutChoices(page, push, language) {
+    const zh = language === 'zh';
+    const goal = { goal: 'goal', title: 'Goal without a destination', requirements: [], tasks: [], targetChoices: [] };
+    const workItems = { context: '1', items: [{ id: 'goal', kind: 'goal', locations: [] }], error: null, detail: null };
+    const workItemsInbox = { loaded: true, goals: [goal], requests: [{ kind: 'setTarget', goal: 'goal', item: 'goal', answerable: false }] };
+    await push({ workItems, workItemsInbox });
+    const card = page.locator('[data-goal-card]');
+    assert.equal(await card.getByRole('button', { name: zh ? '选择交付去向' : 'Choose where to deliver' }).count(), 0,
+      'missingDestinationWithoutChoices: no picker action when no destination exists');
+    const words = zh ? '当前没有可选的交付去向，请打开项目的主设计后再查看。'
+      : 'No delivery destination is available; open the project’s main design and check again.';
+    assert.equal(await card.getByText(words, { exact: true }).count(), 1);
+    await push({ workItems: { ...workItems, detail: { id: 'goal', definition: { kind: 'goal', title: goal.title },
+      locations: [], events: [] } }, workItemsInbox });
+    assert.equal(await page.locator('#work-item-missing-destination').count(), 0);
+  }),
+]);
+for (const result of reviewFollowup) if (result.status === 'rejected') console.error(result.reason);
+assert.ok(reviewFollowup.every(result => result.status === 'fulfilled'));
