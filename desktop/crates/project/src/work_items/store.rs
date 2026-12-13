@@ -746,6 +746,20 @@ impl WorkItems {
         Ok(goal_id)
     }
 
+    /// Resolve a pending publication using its reserved identity and original author.
+    pub fn check_delegated_goal(
+        &self, actor: &Actor, request: &str, draft: &GoalDelegation,
+    ) -> Result<super::panel::DefinitionResult, StoreError> {
+        format::safe_id(request)?;
+        let reference = task_ref(&reserved_panel_id(request, "goal"));
+        if self.git.ref_target(&reference)?.is_none() {
+            return Ok(super::panel::DefinitionResult::Absent);
+        }
+        let item = self.record_delegated_goal(actor, request, draft, true)?;
+        let commit = self.load(&item)?.tip;
+        Ok(super::panel::DefinitionResult::Recorded { item, reference, commit })
+    }
+
     /// Read the current goal and its exact carries before opening an Assistant.
     /// Later human edits can change the definition without changing its identity.
     pub fn handoff_design(&self, id: &str, seen: &str) -> Result<(String, bool), StoreError> {

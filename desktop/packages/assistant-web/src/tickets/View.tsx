@@ -140,6 +140,7 @@ function TicketsContent({ state }: { state: TicketsState }) {
     <WorkItemsView key={state.workItems.context} view={state.workItems} words={state.strings} canComment={state.workItemsCanComment === true}
       inbox={state.workItemsInbox} canReturnToMain={state.workItemsCanReturnToMain === true}
       designs={state.workItemsDelegationDesigns} requirementWrite={state.workItemsRequirementWrite}
+      handoffNotice={state.workItemsHandoffNotice}
       activation={state.ticketActivation}
       readOnly={state.ticketPanelReadOnly === true} readOnlyNotice={<ReadOnlyNotice state={state} />}
       writeRefusals={state.ticketWriteRefusals}

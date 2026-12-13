@@ -16,11 +16,12 @@ export type DefinitionEditor = { pin: WorkItemDefinitionPin } & (
   | { operation: 'edit'; item: string; title: string; description: string; goal?: boolean }
 );
 
-export function GoalHandoffForm({ editor, context, designs, receipt, inbox, words, canWrite, visible, onClose, onLocked, openAssistant }: {
+export function GoalHandoffForm({ editor, context, designs, receipt, pending, inbox, words, canWrite, visible, onClose, onPark, onLocked, openAssistant }: {
   editor: Extract<DefinitionEditor, { operation: 'create' }>; context: string; designs: WorkItemsDesignChoice[];
   receipt?: WorkItemDefinitionReceipt | null; inbox?: WorkItemsInbox; words: TicketsState['strings'];
+  pending?: string | null;
   openAssistant: (goal: WorkItemsGoalProgress) => void;
-  canWrite: boolean; visible: boolean; onClose: () => void; onLocked: (locked: boolean) => void;
+  canWrite: boolean; visible: boolean; onClose: (receipt?: Recorded) => void; onPark: () => void; onLocked: (locked: boolean) => void;
 }) {
   const [description, setDescription] = useState([editor.title, editor.description].filter(Boolean).join('\n\n'));
   const [design, setDesign] = useState(designs[0]?.path ?? '');
@@ -29,9 +30,11 @@ export function GoalHandoffForm({ editor, context, designs, receipt, inbox, word
   const [request, setRequest] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [noAnswer, setNoAnswer] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const submittedActivation = useRef<string>();
   const intent = useRef<HTMLTextAreaElement>(null);
   const current = receipt?.request === request ? receipt : null;
-  const verificationNeeded = current?.status === 'unverified' || noAnswer;
+  const verificationNeeded = !!pending || current?.status === 'unverified' || noAnswer;
   const busy = !current && (sending || (request !== null && !noAnswer));
   const saved = current?.status === 'recorded';
   const acted = useRef(false);
@@ -41,18 +44,25 @@ export function GoalHandoffForm({ editor, context, designs, receipt, inbox, word
   useEffect(() => { if (visible) intent.current?.focus(); }, [visible]);
   useLayoutEffect(() => { onLocked(busy || verificationNeeded); }, [busy, verificationNeeded, onLocked]);
   useEffect(() => {
-    if (!saved || !inbox?.loaded || !canWrite || acted.current) return;
-    const goal = inbox.goals.find(goal => goal.goal === current.item);
-    if (!goal) return;
+    if (current?.status !== 'absent') return;
+    setRequest(null);
+    setNoAnswer(false);
+  }, [current]);
+  useEffect(() => {
+    if (!saved || acted.current) return;
+    const autoOpen = submittedActivation.current !== undefined && submittedActivation.current === lastTickets()?.ticketActivation;
+    const goal = inbox?.loaded ? inbox.goals.find(goal => goal.goal === current.item) : undefined;
+    if (autoOpen && canWrite && !goal) return;
     acted.current = true;
-    openAssistant(goal);
-    onClose();
+    if (autoOpen && canWrite && goal) openAssistant(goal);
+    onClose(current);
   }, [saved, current, inbox, canWrite, openAssistant, onClose]);
 
   return <form hidden={!visible} className="space-y-3 rounded-lg border border-border bg-card p-3" onSubmit={event => {
     event.preventDefault();
-    if (!canWrite || busy || !ready || saved) return;
-    const id = request ?? workItemRequestId();
+    if (!canWrite || busy || verificationNeeded || !ready || saved) return;
+    const id = workItemRequestId();
+    submittedActivation.current = lastTickets()?.ticketActivation;
     setRequest(id);
     setNoAnswer(false);
     setSending(true);
@@ -81,10 +91,16 @@ export function GoalHandoffForm({ editor, context, designs, receipt, inbox, word
     {verificationNeeded && <p role="alert" className="text-sm">{words.workItemsHandoffUnlinked}</p>}
     {current?.status === 'unverified' && <TechnicalDetails words={words} text={current.error.details} />}
     <div className="flex flex-wrap gap-2">
-      {!saved && <Button type="submit" size="sm" disabled={!canWrite || busy || !ready}>
-        {verificationNeeded ? words.workItemsHandoffRecheck : words.workItemsHandoffSubmit}
-      </Button>}
-      <Button type="button" size="sm" variant="ghost" disabled={busy || (verificationNeeded && !current)} onClick={onClose}>{words.workItemsCancel}</Button>
+      {!saved && <Button type="submit" size="sm" disabled={!canWrite || busy || verificationNeeded || !ready}>{words.workItemsHandoffSubmit}</Button>}
+      {pending && <Button type="button" size="sm" disabled={checking} onClick={() => {
+        submittedActivation.current = undefined;
+        setChecking(true);
+        ask({ type: 'ticket_work_items_delegate_goal_check', context, request: pending }, () => setChecking(false));
+      }}>{words.workItemsHandoffRecheck}</Button>}
+      <Button type="button" size="sm" variant="ghost" onClick={() => {
+        if (busy || verificationNeeded) onPark();
+        else onClose();
+      }}>{words.workItemsCancel}</Button>
     </div>
   </form>;
 }

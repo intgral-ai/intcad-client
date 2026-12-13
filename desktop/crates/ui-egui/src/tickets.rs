@@ -2813,6 +2813,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
         .map(|editor| editor.status().unwrap_or(intcad_project::work_items::panel::ThirdEditorStatus::Running));
     if let Some(snapshot) = app.tickets.work_items.snapshot() {
         let mut work_items = serde_json::to_value(snapshot).expect("serializable Work Items snapshot");
+        work_items["delegatedDefinitionPending"] = serde_json::json!(app.tickets.work_items_delegation.pending_request(app));
         let context = app.tickets.work_items.context();
         app.tickets.write_refusals.retain(|refusal| {
             refusal["context"] == context
@@ -2845,6 +2846,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "workItemsCanReturnToMain": app.tickets.work_items_inbox.has_separate_main(),
             "workItemsDelegationDesigns": designs,
             "workItemsRequirementWrite": app.tickets.work_items_delegation.requirement(app),
+            "workItemsHandoffNotice": app.tickets.work_items_delegation.notice(app),
             "workItemsAccountEntry": account_entry,
             "workItemsOwned": owner_reason.is_some(),
             "workItemsOwnerReason": owner_reason,
@@ -3242,6 +3244,7 @@ fn page_message_access(kind: &str) -> Option<PageMessageAccess> {
         | "ticket_goal_round" | "ticket_run_all" | "ticket_ask_draft"
         | "ticket_work_items_open" | "ticket_work_items_close" | "ticket_work_items_refresh" | "ticket_work_items_return_to_main"
         | "ticket_work_items_request_open"
+        | "ticket_work_items_delegate_goal_check"
         | "ticket_work_items_read_retry" | "ticket_work_items_history_targets"
         | "ticket_work_items_history_read" | "ticket_work_items_history_close"
         | "ticket_work_items_snapshot_open" | "ticket_work_items_snapshot_model" | "ticket_work_items_snapshot_close"
@@ -3398,7 +3401,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
         ctx.request_repaint();
         return result;
     }
-    if kind == "ticket_work_items_delegate_goal" || kind == "ticket_work_items_resume_goal" || kind == "ticket_work_items_requirement_write" {
+    if kind == "ticket_work_items_delegate_goal" || kind == "ticket_work_items_delegate_goal_check" || kind == "ticket_work_items_resume_goal" || kind == "ticket_work_items_requirement_write" {
         let result = work_items_delegation::receive(app, ctx, kind, &action);
         answer(app, (n, ask, result.is_ok()));
         ctx.request_repaint();

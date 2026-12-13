@@ -911,6 +911,7 @@ interface WorkItemDefinitionText { title: string; description: string }
 interface WorkItemPublication { item: string; reference: string; commit: string }
 export type WorkItemDefinitionReceipt = { request: string; operation: 'create' | 'edit' } & (
   | { status: 'unverified'; error: WorkItemsError }
+  | { status: 'absent' }
   | ({ status: 'recorded' } & WorkItemPublication)
   | ({ status: 'uncertain'; error: WorkItemsError } & WorkItemPublication)
   | { status: 'stale' }
@@ -1011,6 +1012,7 @@ export interface WorkItemsSnapshot {
   createBase?: WorkItemDefinitionPin | null;
   definitionAdmissionError?: WorkItemsError | null;
   definitionReceipt?: WorkItemDefinitionReceipt | null;
+  delegatedDefinitionPending?: string | null;
   requirementReceipt?: WorkItemRequirementReceipt | null;
   comparison?: WorkItemsComparison | null;
   comparisonError?: WorkItemsError | null;
@@ -1076,6 +1078,7 @@ export type WorkItemsRequirementChange =
   | { operation: 'create'; goal: string; seen: string; title: string; constraint: WorkItemsRequirementConstraint }
   | { operation: 'edit'; item: string; seen: string; title: string; constraint?: WorkItemsRequirementConstraint };
 type WorkItemsPanelRecord = (
+  | { type: 'ticket_work_items_delegate_goal_check'; context: string; request: string }
   | { type: 'ticket_work_items_delegate_goal'; draft: { description: string; design: string; requirements: string[]; extract: boolean } }
   | { type: 'ticket_work_items_requirement_write'; draft: WorkItemsRequirementChange }
 ) & { request: string; context: string };
@@ -1117,6 +1120,7 @@ export interface TicketsState {
   workItemsInbox?: WorkItemsInbox;
   workItemsDelegationDesigns?: WorkItemsDesignChoice[];
   workItemsRequirementWrite?: WorkItemsRequirementWriteReceipt | null;
+  workItemsHandoffNotice?: string | null;
   workItemsCanReturnToMain?: boolean;
   view: 'tickets';
   dark: boolean;

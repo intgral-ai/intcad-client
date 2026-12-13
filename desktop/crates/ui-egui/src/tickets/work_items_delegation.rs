@@ -10,6 +10,7 @@ use serde_json::Value;
 use super::{WorkItemsRootKey, work_items_inbox, work_items_record};
 use crate::{SolveApp, account::RecordWriter, agent_chat, file_load};
 
+#[derive(Clone)]
 struct Owner {
     checkout: WorkItemsRootKey,
     writer: RecordWriter,
@@ -58,10 +59,16 @@ pub(super) struct RequirementReceipt {
 
 struct Writing {
     owner: Owner,
-    context: String,
     request: String,
-    definition: bool,
+    definition: Option<GoalDelegation>,
+    checking: bool,
     reply: mpsc::Receiver<Result<Recorded, String>>,
+}
+
+struct PendingDefinition {
+    owner: Owner,
+    request: String,
+    draft: GoalDelegation,
 }
 
 enum OpenStage {
@@ -81,6 +88,9 @@ pub(super) struct State {
     writing: Option<Writing>,
     requirement: Option<(Owner, RequirementReceipt)>,
     opening: Option<Opening>,
+    pending: Vec<PendingDefinition>,
+    absent: Vec<(WorkItemsRootKey, String)>,
+    notice: Option<(WorkItemsRootKey, &'static str)>,
 }
 
 impl State {
@@ -92,6 +102,16 @@ impl State {
         let (owner, receipt) = self.requirement.as_ref()?;
         owner.current(app).then_some(receipt)
     }
+
+    pub(super) fn pending_request(&self, app: &SolveApp) -> Option<&str> {
+        let checkout = work_items_record::readable_checkout(app)?;
+        self.pending.iter().find(|pending| &pending.owner.checkout == checkout).map(|pending| pending.request.as_str())
+    }
+
+    pub(super) fn notice(&self, app: &SolveApp) -> Option<&'static str> {
+        let (checkout, key) = self.notice.as_ref()?;
+        (work_items_record::readable_checkout(app) == Some(checkout)).then(|| crate::i18n::tr_reading(key))
+    }
 }
 
 fn unavailable() -> String {
@@ -99,21 +119,47 @@ fn unavailable() -> String {
 }
 
 pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, kind: &str, action: &Value) -> Result<(), String> {
-    let context = action["context"].as_str().filter(|context| *context == app.tickets.work_items.context())
+    action["context"].as_str().filter(|context| *context == app.tickets.work_items.context())
         .ok_or(super::STALE_PAGE)?;
     if !app.tickets.host.enabled || !work_items_record::verify_shown_checkout(app) {
         return Err(super::STALE_PAGE.into());
     }
+    let checkout = work_items_record::readable_checkout(app).ok_or_else(unavailable)?.clone();
+    let pipeline = &app.tickets.work_items_delegation;
+    if pipeline.writing.is_some() {
+        return Err(crate::i18n::tr_reading("ui.work_items_inbox_busy").into());
+    }
+    if kind == "ticket_work_items_delegate_goal_check" {
+        let request = action["request"].as_str().ok_or_else(unavailable)?;
+        let pending = pipeline.pending.iter().find(|pending| pending.owner.checkout == checkout && pending.request == request)
+            .ok_or_else(unavailable)?;
+        let owner = pending.owner.clone();
+        let draft = pending.draft.clone();
+        let id = request.to_owned();
+        let check_draft = draft.clone();
+        let account = owner.account.clone();
+        let (send, reply) = mpsc::channel();
+        std::thread::Builder::new().name("work-items-panel-check".into()).spawn(move || {
+            let result = (|| {
+                let store = WorkItems::open_exact_writer(&checkout).map_err(|error| error.to_string())?;
+                if !checkout.verifies_opened(store.git().root()) { return Err("the project checkout changed".into()); }
+                let actor = Actor::human(&account).map_err(|error| error.to_string())?;
+                store.check_delegated_goal(&actor, &id, &check_draft).map(Recorded::Definition).map_err(|error| error.to_string())
+            })();
+            let _ = send.send(result);
+        }).map_err(|_| unavailable())?;
+        app.tickets.work_items_delegation.writing = Some(Writing {
+            owner, request: request.into(), definition: Some(draft), checking: true, reply,
+        });
+        ctx.request_repaint();
+        return Ok(());
+    }
     let owner = Owner {
-        checkout: work_items_record::readable_checkout(app).ok_or_else(unavailable)?.clone(),
+        checkout,
         writer: app.account.record_writer().ok_or_else(unavailable)?,
         account: app.account.record_writer_account().ok_or_else(unavailable)?.into(),
     };
-    let pipeline = &app.tickets.work_items_delegation;
-    if pipeline.writing.is_some()
-        || super::work_items_checkout_owner_reason(app, &owner.checkout).is_some()
-        || super::work_items_edit_blocked(app)
-    {
+    if super::work_items_checkout_owner_reason(app, &owner.checkout).is_some() || super::work_items_edit_blocked(app) {
         return Err(crate::i18n::tr_reading("ui.work_items_inbox_busy").into());
     }
     if kind == "ticket_work_items_resume_goal" {
@@ -122,10 +168,16 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, kind: &str, actio
     let request = action["request"].as_str().filter(|id| id.len() <= 128 && format::safe_id(id).is_ok())
         .ok_or_else(unavailable)?.to_owned();
     let definition = kind == "ticket_work_items_delegate_goal";
-    let change = if definition {
-        Change::Goal(serde_json::from_value(action["draft"].clone()).map_err(|_| unavailable())?)
+    let (change, definition) = if definition {
+        if pipeline.pending_request(app).is_some()
+            || pipeline.absent.iter().any(|(checkout, id)| checkout == &owner.checkout && id == &request)
+        {
+            return Err(unavailable());
+        }
+        let draft: GoalDelegation = serde_json::from_value(action["draft"].clone()).map_err(|_| unavailable())?;
+        (Change::Goal(draft.clone()), Some(draft))
     } else {
-        Change::Requirement(serde_json::from_value(action["draft"].clone()).map_err(|_| unavailable())?)
+        (Change::Requirement(serde_json::from_value(action["draft"].clone()).map_err(|_| unavailable())?), None)
     };
     let actor = Actor::human(app.account.record_writer_account().ok_or_else(unavailable)?)
         .map_err(|_| unavailable())?;
@@ -137,8 +189,8 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, kind: &str, actio
         let _ = send.send(record(&checkout, &writer, &actor, &id, change));
     }).map_err(|_| unavailable())?;
     let pipeline = &mut app.tickets.work_items_delegation;
-    if !definition { pipeline.requirement = None; }
-    pipeline.writing = Some(Writing { owner, context: context.into(), request, definition, reply });
+    if definition.is_none() { pipeline.requirement = None; }
+    pipeline.writing = Some(Writing { owner, request, definition, checking: false, reply });
     ctx.request_repaint();
     Ok(())
 }
@@ -169,9 +221,14 @@ fn open_goal(app: &mut SolveApp, ctx: &egui::Context, owner: Owner, action: &Val
     let goal = action["goal"].as_str().ok_or_else(unavailable)?.to_owned();
     let seen = action["seen"].as_str().ok_or_else(unavailable)?.to_owned();
     work_items_inbox::handoff_pin(app, generation, &goal, &seen).map_err(|error| crate::i18n::tr_reading(error.message_key()).to_owned())?;
-    if app.work_items_session.session_active() || app.tickets.work_items_delegation.opening.is_some() {
-        return Err(crate::i18n::tr_reading("ui.work_items_handoff_recorded").into());
+    if app.work_items_session.session_active() {
+        handoff_notice(app, &owner, "ui.work_items_handoff_conversation");
+        return Err(crate::i18n::tr_reading("ui.work_items_handoff_conversation").into());
     }
+    if app.tickets.work_items_delegation.opening.is_some() {
+        return Err(crate::i18n::tr_reading("ui.work_items_inbox_busy").into());
+    }
+    app.tickets.work_items_delegation.notice = None;
     let checkout = owner.checkout.clone();
     let worker_goal = goal.clone();
     let (send, reply) = mpsc::channel();
@@ -196,21 +253,38 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
             Err(mpsc::TryRecvError::Disconnected) => Err("the write did not return a receipt".into()),
         };
         let write = pipeline.writing.take().unwrap();
-        if write.owner.current(app) {
-            match outcome {
-                Ok(Recorded::Definition(result)) => app.tickets.work_items.finish_delegated_definition(&write.context, write.request, result),
-                Err(details) if write.definition => app.tickets.work_items.finish_delegated_definition(&write.context, write.request,
-                    DefinitionResult::Unverified { error: intcad_project::work_items::PageError::interrupted(details) }),
-                outcome => {
-                    let (status, details) = match outcome {
-                        Ok(Recorded::Requirement(true)) => ("carryNeeded", None),
-                        Ok(Recorded::Requirement(false)) => ("saved", None),
-                        Err(details) => ("uncertain", Some(details)),
-                        Ok(Recorded::Definition(_)) => unreachable!("handled above"),
-                    };
-                    app.tickets.work_items_delegation.requirement = Some((write.owner, RequirementReceipt { request: write.request, status, details }));
+        if let Some(draft) = write.definition {
+            let current = write.owner.current(app);
+            let result = match outcome {
+                Ok(Recorded::Definition(result)) if write.checking || current => result,
+                Err(details) => DefinitionResult::Unverified { error: intcad_project::work_items::PageError::interrupted(details) },
+                _ => DefinitionResult::Unverified { error: intcad_project::work_items::PageError::interrupted("the original writer is no longer active") },
+            };
+            let pipeline = &mut app.tickets.work_items_delegation;
+            let checkout = &write.owner.checkout;
+            if matches!(result, DefinitionResult::Unverified { .. }) {
+                if !write.checking {
+                    pipeline.pending.push(PendingDefinition { owner: write.owner.clone(), request: write.request.clone(), draft });
+                }
+            } else {
+                pipeline.pending.retain(|pending| &pending.owner.checkout != checkout);
+                if matches!(result, DefinitionResult::Absent) {
+                    pipeline.absent.push((checkout.clone(), write.request.clone()));
                 }
             }
+            if work_items_record::readable_checkout(app) == Some(checkout) {
+                let context = app.tickets.work_items.context();
+                app.tickets.work_items.finish_delegated_definition(&context, write.request, result);
+                app.tickets.work_items_inbox.records_changed();
+            }
+        } else if write.owner.current(app) {
+            let (status, details) = match outcome {
+                Ok(Recorded::Requirement(true)) => ("carryNeeded", None),
+                Ok(Recorded::Requirement(false)) => ("saved", None),
+                Err(details) => ("uncertain", Some(details)),
+                Ok(Recorded::Definition(_)) => unreachable!("handled above"),
+            };
+            app.tickets.work_items_delegation.requirement = Some((write.owner, RequirementReceipt { request: write.request, status, details }));
             app.tickets.work_items_inbox.records_changed();
         }
         work_items_record::read_again(app);
@@ -222,6 +296,10 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
         app.tickets.work_items_delegation.opening = Some(opening);
         ctx.request_repaint_after(Duration::from_millis(50));
     }
+}
+
+fn handoff_notice(app: &mut SolveApp, owner: &Owner, message: &'static str) {
+    app.tickets.work_items_delegation.notice = Some((owner.checkout.clone(), message));
 }
 
 fn displays(app: &SolveApp, path: &std::path::Path) -> bool {
@@ -260,7 +338,11 @@ fn advance_opening(app: &mut SolveApp, ctx: &egui::Context, opening: &mut Openin
             begin_connection(app, ctx, opening)
         }
         OpenStage::Connect { path, extract } => {
-            if !app.agent_chat.open || !displays(app, path) || !agent_chat::can_start_goal_handoff(app) { return false }
+            if !app.agent_chat.open || !displays(app, path) { return false }
+            if !agent_chat::can_start_goal_handoff(app) {
+                handoff_notice(app, &opening.owner, "ui.work_items_handoff_conversation");
+                return false;
+            }
             match app.agent_chat.state() {
                 agent_chat::State::Ready => {
                     let _ = agent_chat::start_goal_handoff(app, ctx, &opening.goal, *extract);
@@ -274,7 +356,10 @@ fn advance_opening(app: &mut SolveApp, ctx: &egui::Context, opening: &mut Openin
 }
 
 fn begin_connection(app: &mut SolveApp, ctx: &egui::Context, opening: &mut Opening) -> bool {
-    if !agent_chat::can_start_goal_handoff(app) { return false }
+    if !agent_chat::can_start_goal_handoff(app) {
+        handoff_notice(app, &opening.owner, "ui.work_items_handoff_conversation");
+        return false;
+    }
     app.agent_chat.open = true;
     if matches!(app.agent_chat.state(), agent_chat::State::Off | agent_chat::State::Failed | agent_chat::State::Exited) {
         agent_chat::connect(app, ctx);

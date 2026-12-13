@@ -201,6 +201,7 @@ pub enum DefinitionResult {
     Recorded { item: String, reference: String, commit: String },
     /// A multi-record create can be reconciled by reusing its reserved request IDs.
     Unverified { error: super::PageError },
+    Absent,
     Stale,
     Refused {
         error: super::PageError,
