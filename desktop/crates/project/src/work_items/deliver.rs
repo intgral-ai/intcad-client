@@ -29,6 +29,8 @@ pub enum DeliveryError {
     },
     /// The local frozen review no longer exists.
     MissingCandidate(String),
+    /// The same source's earlier delivery to this target is still undone.
+    Undone { source: String, target: String },
     /// A path could not be restored.
     Unresolved(Vec<String>),
     Io(String),
@@ -47,6 +49,10 @@ impl fmt::Display for DeliveryError {
             Self::MissingCandidate(candidate) => write!(
                 f,
                 "frozen review `{candidate}` is not in this repository"
+            ),
+            Self::Undone { source, target } => write!(
+                f,
+                "this task's delivery was undone for {source} to {target}; change the task and review it again, or restore the delivered files from its history"
             ),
             Self::Unresolved(paths) => write!(
                 f,
@@ -143,6 +149,42 @@ pub struct History {
     pub receipts: Vec<Receipt>,
 }
 
+/// The earlier delivery of this exact source to a target, when history still holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PriorDelivery {
+    /// A recorded undo is still in effect.
+    Undone,
+    /// The receipt file is no longer present at the target tip.
+    ReceiptMissing,
+    /// A current receipt exists.
+    Present,
+}
+
+/// The one typed check behind both re-delivery and reopening a delivery review: the same source
+/// at the same target tip may not be delivered again while its earlier delivery is undone.
+pub(super) fn prior_delivery(
+    git: &Git,
+    item: &str,
+    target_ref: &str,
+    target_tip: &str,
+    source: &str,
+) -> Result<Option<PriorDelivery>, DeliveryError> {
+    let mut present = false;
+    for receipt in history_at(git, item, target_ref, target_tip)?.receipts {
+        if receipt.event.extra.get("source").and_then(Value::as_str) != Some(source) {
+            continue;
+        }
+        if receipt.undone {
+            return Ok(Some(PriorDelivery::Undone));
+        }
+        if !receipt.present {
+            return Ok(Some(PriorDelivery::ReceiptMissing));
+        }
+        present = true;
+    }
+    Ok(present.then_some(PriorDelivery::Present))
+}
+
 /// Publish the confirmed candidate on the target, with a receipt that can be removed to prove
 /// the candidate's exact content.
 pub fn deliver(
@@ -235,18 +277,22 @@ fn deliver_with_review_tracked(
             found: current_source.unwrap_or_else(|| "missing source ref".into()),
         });
     }
-    for receipt in history_at(&git, &confirm.item, &target_ref, &target_tip)?.receipts {
-        if receipt.event.extra.get("source").and_then(Value::as_str) == Some(frozen.source.as_str()) {
-            if receipt.undone || !receipt.present {
-                let reason = if receipt.undone { "an undo is still in effect" } else { "its receipt is no longer present" };
-                return Err(DeliveryError::Invalid(format!(
-                    "this source was delivered before but {reason}; revert the undo or review a new change"
-                )));
-            }
-            if shown.is_some() {
-                return Err(DeliveryError::Invalid("this source already has a delivery receipt on the selected target".into()));
-            }
+    match prior_delivery(&git, &confirm.item, &target_ref, &target_tip, &frozen.source)? {
+        Some(PriorDelivery::Undone) => {
+            return Err(DeliveryError::Undone {
+                source: frozen.source.clone(),
+                target: target_ref.clone(),
+            });
         }
+        Some(PriorDelivery::ReceiptMissing) => {
+            return Err(DeliveryError::Invalid(
+                "this source was delivered before but its receipt is no longer present; revert the undo or review a new change".into(),
+            ));
+        }
+        Some(PriorDelivery::Present) if shown.is_some() => {
+            return Err(DeliveryError::Invalid("this source already has a delivery receipt on the selected target".into()));
+        }
+        _ => {}
     }
     let event_id = format::new_id();
     let path = ItemEvent::delivery_path(&confirm.item, &event_id);
@@ -1007,6 +1053,48 @@ mod delivery_tests {
         assert!(error.to_string().contains("delivery was undone"), "{error}");
         assert_eq!(git.refs(&["refs/intcad/candidates"]).unwrap(), candidates, "the refused review wrote a candidate");
         assert_eq!(git.resolve("refs/heads/main").unwrap(), undo, "the refused review moved the target");
+        integration.cancel().unwrap();
+
+        // Changing the task makes the journey work again: its definition now differs from the
+        // undone delivery's base, so the comparison can restore it from the task and deliver.
+        let definition_path = Item::path(&confirm.item);
+        let bytes = git.blob(&task, &definition_path).unwrap().unwrap();
+        let mut changed_item = format::parse_item(&bytes).unwrap();
+        changed_item.title = "Changed after the undo".into();
+        let definition_tree = git.tree_from(Some(task.as_str()), &[(
+            definition_path.clone(),
+            Some(format::item_bytes(&changed_item).unwrap()),
+        )]).unwrap();
+        let definition_commit = git.commit_object(&definition_tree, &[task.clone()], "change the task\n").unwrap();
+        let mut changed = solidcraft_engine::Session::default();
+        changed.execute("solid.box", &serde_json::json!({"length": 8, "width": 5, "height": 2})).unwrap();
+        let design = solidcraft_engine::io::write_design(&changed.doc);
+        let tree = git.tree_from(Some(definition_commit.as_str()), &[("Box.sc".into(), Some(design))]).unwrap();
+        let source = git.commit_object(&tree, &[definition_commit], "change the design\n").unwrap();
+        git.text(&["update-ref", &task, &source]).unwrap();
+
+        let mut integration = integrate::Integration::start(&root, &task, "main").unwrap();
+        assert!(
+            integration.conflicts().unwrap().iter().any(|conflict| conflict.path == definition_path),
+            "changing the definition after an undo is a modify/delete conflict"
+        );
+        integration.resolve(&definition_path, integrate::Choice::Incoming).unwrap();
+        integration.resolve("Box.sc", integrate::Choice::Incoming).unwrap();
+        let candidate = integration.finish_review(Some(&confirm.item), "review\n").unwrap();
+        assert!(
+            git.tree_entry(&candidate.commit, &definition_path).unwrap().is_some(),
+            "the changed task carries its definition into the new candidate"
+        );
+        drop(integration);
+        let again = deliver(&root, &Confirm {
+            item: confirm.item.clone(),
+            source,
+            target_ref: "refs/heads/main".into(),
+            target: undo,
+            candidate: candidate.tree,
+            review: candidate.review,
+        }, "reported-actor", "approved").unwrap();
+        assert_ne!(again.commit, delivery.commit, "the changed task delivered again");
         let _ = std::fs::remove_dir_all(parent);
     }
 

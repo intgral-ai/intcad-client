@@ -38,6 +38,8 @@ pub enum Situation {
     NotRecorded,
     /// The checkout has saved changes that would not be part of this write.
     UnrecordedChanges,
+    /// This task's delivery was undone and the task has not changed since.
+    DeliveryUndone,
     /// Something changed since the page looked.
     Changed,
     /// The project is not a usable Work Items repository.
@@ -66,6 +68,7 @@ impl Situation {
             Self::GitMissing => "git_missing",
             Self::NotRecorded => "not_recorded",
             Self::UnrecordedChanges => "unrecorded_changes",
+            Self::DeliveryUndone => "delivery_undone",
             Self::Changed => "changed",
             Self::ProjectUnusable => "project_unusable",
             Self::Identity => "identity",
@@ -85,6 +88,7 @@ impl Situation {
             "git_missing" => Self::GitMissing,
             "not_recorded" => Self::NotRecorded,
             "unrecorded_changes" => Self::UnrecordedChanges,
+            "delivery_undone" => Self::DeliveryUndone,
             "changed" => Self::Changed,
             "project_unusable" => Self::ProjectUnusable,
             "identity" => Self::Identity,
@@ -119,6 +123,10 @@ impl Situation {
             Self::UnrecordedChanges => (
                 "The project has saved changes that are not recorded yet.",
                 "项目中存在已保存但尚未记录的更改。",
+            ),
+            Self::DeliveryUndone => (
+                "This task's delivery was undone and the task has not changed since.",
+                "此任务的交付已被撤销，且任务此后没有更改。",
             ),
             Self::Changed => (
                 "Something changed since you looked.",
@@ -177,6 +185,10 @@ impl Situation {
             Self::UnrecordedChanges => (
                 "Use Record now to record the saved changes, then try again.",
                 "请使用“立即记录”记录这些已保存的更改，然后重试。",
+            ),
+            Self::DeliveryUndone => (
+                "Change the task and review it again, or restore the delivered files from the task's history.",
+                "请更改任务后重新审查，或从任务历史中恢复已交付的文件。",
             ),
             Self::Changed => (
                 "Refresh, then review it again.",
@@ -687,8 +699,9 @@ impl RefusalReason {
 }
 
 impl Situation {
-    pub const ALL: [Self; 13] = [
-        Self::Busy, Self::ForeignChanges, Self::GitMissing, Self::NotRecorded, Self::UnrecordedChanges, Self::Changed,
+    pub const ALL: [Self; 14] = [
+        Self::Busy, Self::ForeignChanges, Self::GitMissing, Self::NotRecorded, Self::UnrecordedChanges,
+        Self::DeliveryUndone, Self::Changed,
         Self::ProjectUnusable, Self::Identity, Self::Slow, Self::Interrupted, Self::Incomplete,
         Self::Refused, Self::Unknown,
     ];
@@ -699,6 +712,7 @@ impl Situation {
             Self::ForeignChanges => Action::Recover,
             Self::GitMissing => Action::None,
             Self::NotRecorded | Self::UnrecordedChanges => Action::RecordNow,
+            Self::DeliveryUndone => Action::None,
             Self::Changed => Action::Refresh,
             Self::ProjectUnusable => Action::Refresh,
             Self::Identity => Action::Identity,
@@ -1204,6 +1218,7 @@ impl Situation {
             IntegrationError::Unrelated { .. } => Self::ProjectUnusable,
             IntegrationError::Unresolved(_) => Self::ForeignChanges,
             IntegrationError::Invalid(_) => Self::Unknown,
+            IntegrationError::DeliveryUndone { .. } => Self::DeliveryUndone,
             IntegrationError::Io(_) => Self::Incomplete,
         }
     }
@@ -1261,6 +1276,7 @@ impl From<&IntegrationError> for Situation {
             IntegrationError::Unrelated { .. } => Situation::ProjectUnusable,
             IntegrationError::Unresolved(_) => Situation::ForeignChanges,
             IntegrationError::Invalid(_) => Situation::Unknown,
+            IntegrationError::DeliveryUndone { .. } => Situation::DeliveryUndone,
             IntegrationError::Io(_) => Situation::Incomplete,
         }
     }
@@ -1273,6 +1289,7 @@ impl From<&DeliveryError> for Situation {
             DeliveryError::Git(error) => Situation::of_git(error),
             DeliveryError::Lock(error) => Situation::of_lock(error),
             DeliveryError::Invalid(_) => Situation::Unknown,
+            DeliveryError::Undone { .. } => Situation::DeliveryUndone,
             DeliveryError::Io(_) => Situation::Incomplete,
             DeliveryError::Stale { .. } | DeliveryError::MissingCandidate(_) => Situation::Changed,
             DeliveryError::Unresolved(_) => Situation::ForeignChanges,
@@ -1297,6 +1314,8 @@ mod tests {
             Situation::ForeignChanges,
             Situation::GitMissing,
             Situation::NotRecorded,
+            Situation::UnrecordedChanges,
+            Situation::DeliveryUndone,
             Situation::Changed,
             Situation::ProjectUnusable,
             Situation::Identity,
