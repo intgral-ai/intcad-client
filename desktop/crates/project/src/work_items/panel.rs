@@ -1887,6 +1887,11 @@ impl Panel {
         wrote.map(CompletedPanelWrite)
     }
 
+    /// The door can refuse a replay without rewriting a cached operation's outcome.
+    pub fn has_definition_or_requirement_receipt(&self, request: &str) -> bool {
+        self.definition_receipts.contains_key(request) || self.requirement_receipts.contains_key(request)
+    }
+
     /// Add the one typed volume requirement and its goal link under the same
     /// exclusive-access requirement as create and edit.
     pub fn submit_requirement(&mut self, host: &Host, context: &str, request: &str, draft: AddVolumeRequirement) {
