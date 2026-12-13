@@ -497,7 +497,7 @@ export type TicketStringKey =
   | 'workItemsRecordSupersededSaveAgain'
   | 'workItemsRecordNotRecorded' | 'workItemsRecordRetry' | 'workItemsRecordIdentity'
   | 'workItemsRecordUnrecordedTitle' | 'workItemsRecordUnrecordedHint' | 'workItemsRecordNow'
-  | 'workItemsRecordInspect' | 'workItemsRecordInspectClose' | 'workItemsRecordBase' | 'workItemsRecordCurrent'
+  | 'workItemsRecordInspect' | 'workItemsRecordInspectClose' | 'workItemsRecordBase' | 'workItemsRecordCurrent' | 'workItemsRecordCheckSettled'
   | 'workItemsRecordManual' | 'workItemsRecordRecoveryError' | 'workItemsRecordSignIn' | 'workItemsRecordSignInSummary' | 'workItemsRecordSignInNext'
   | 'workItemsSignInUnavailable'
   | 'workItemsRecoveryCompleted' | 'workItemsRecoveryUndone' | 'workItemsRecoveryRunning'
@@ -596,7 +596,7 @@ export type WorkItemsRecord =
   | { status: 'recorded'; path?: string | null; commit: string; shortCommit: string; warning?: WorkItemsError | null }
   | { status: 'recordedIncomplete'; path?: string | null; warning: WorkItemsError }
   | { status: 'unverified'; path?: string | null; reason: WorkItemsError }
-  | { status: 'noChange' | 'superseded'; path?: string | null }
+  | { status: 'noChange' | 'superseded' | 'checkSettled'; path?: string | null }
   | { status: 'notRecorded'; path?: string | null; reason: WorkItemsError; retryable: boolean; identity: boolean };
 
 /** The terminal result of one Work Items write, kept by the host across the design reload that

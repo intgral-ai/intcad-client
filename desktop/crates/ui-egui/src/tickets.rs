@@ -4135,6 +4135,7 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsRecordRecording", "ui.work_items_record_recording"),
         ("workItemsRecordRecorded", "ui.work_items_record_recorded_plain"),
         ("workItemsRecordNoChange", "ui.work_items_record_no_change"),
+        ("workItemsRecordCheckSettled", "ui.work_items_record_check_settled"),
         ("workItemsRecordSuperseded", "ui.work_items_record_superseded"),
         ("workItemsRecordSupersededSaveAgain", "ui.work_items_record_superseded_save_again"),
         ("workItemsRecordNotRecorded", "ui.work_items_record_not_recorded_plain"),

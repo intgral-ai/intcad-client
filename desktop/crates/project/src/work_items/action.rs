@@ -3061,6 +3061,8 @@ const RECORD_CURRENT_MESSAGE: &str = "Record saved design changes";
 pub enum Recovery {
     /// The action had committed; cleanup finished without a second commit.
     Cleaned(String),
+    /// The saved adoption's commit was verified and its journal removed.
+    AdoptionRecorded { action: String, commit: String },
     /// The action had not committed; the original work-tree bytes were already intact.
     OriginalIntact(String),
     /// A checked-out publication was finished after an interruption. `paths` are the files the
@@ -3096,7 +3098,7 @@ pub fn recover_tracked(git: &Git, begin: impl FnOnce()) -> Result<Vec<Recovery>,
 ///
 /// * The journal's commit is the branch tip and has the captured baseline as its only parent,
 ///   and its tree differs only at the journal paths with the saved blobs: the commit landed.
-///   Remove the journal and report `Cleaned`; never make a second commit.
+///   Remove the journal and report the verified adoption; never make a second commit.
 /// * Otherwise, when the journal branch is still attached and at the baseline, put the index
 ///   entries back exactly as the baseline had them, leave the work-tree bytes untouched and
 ///   remove the journal. Report `SavedNotRecorded`: the UI offers Record now, and the saved
@@ -3136,12 +3138,11 @@ fn recover_adoption(
     }
     let branch_ref = format!("refs/heads/{}", journal.branch);
     let landed = match journal.commit.as_deref() {
-        Some(commit) if git.ref_target(&branch_ref)?.as_deref() == Some(commit) => {
-            adoption_commit_matches(git, &journal.base, commit, &entries)?
-        }
-        _ => false,
+        Some(commit) if git.ref_target(&branch_ref)?.as_deref() == Some(commit)
+            && adoption_commit_matches(git, &journal.base, commit, &entries)? => Some(commit),
+        _ => None,
     };
-    if landed {
+    if let Some(commit) = landed {
         std::fs::remove_file(journal_path).map_err(|error| {
             ActionError::Io(format!(
                 "could not remove the finished adoption journal `{}`: {error}",
@@ -3150,7 +3151,7 @@ fn recover_adoption(
         })?;
         #[cfg(unix)]
         sync_archive_parents(journal_path, git.git_dir())?;
-        return Ok(Recovery::Cleaned(journal.action));
+        return Ok(Recovery::AdoptionRecorded { action: journal.action, commit: commit.to_owned() });
     }
 
     let attached = git
@@ -5385,7 +5386,7 @@ pub(super) mod tests {
         });
         assert_eq!(std::fs::read(&journal).unwrap(), original);
         std::fs::remove_file(merge).unwrap();
-        assert!(matches!(recover(&git).unwrap().as_slice(), [Recovery::Cleaned(_)]));
+        assert!(matches!(recover(&git).unwrap().as_slice(), [Recovery::AdoptionRecorded { .. }]));
         assert!(!journal.exists());
     }
 
@@ -6031,7 +6032,8 @@ pub(super) mod tests {
         assert_eq!(git.text(&["rev-list", "--count", "HEAD"]).unwrap(), "2");
 
         let outcomes = recover(&git).unwrap();
-        assert!(matches!(outcomes.as_slice(), [Recovery::Cleaned(_)]), "{outcomes:?}");
+        assert!(matches!(outcomes.as_slice(),
+            [Recovery::AdoptionRecorded { commit: verified, .. }] if verified == &commit), "{outcomes:?}");
         assert!(!journal_path.exists());
         assert_eq!(git.resolve("HEAD").unwrap(), commit);
         assert_eq!(git.parents(&commit).unwrap(), [base.clone()]);
@@ -7641,7 +7643,7 @@ pub(super) mod tests {
                 assert_eq!(value["published"], true, "{value}");
                 assert_eq!(value["retryable"], false, "{value}");
                 let (path, _) = only_adoption_journal(&git);
-                assert!(matches!(recover(&git).unwrap().as_slice(), [Recovery::Cleaned(_)]));
+                assert!(matches!(recover(&git).unwrap().as_slice(), [Recovery::AdoptionRecorded { .. }]));
                 assert!(!path.exists());
             } else if landed {
                 assert_eq!(value["status"], "recorded", "{value}");
@@ -7691,7 +7693,8 @@ pub(super) mod tests {
         assert!(journal_path.exists(), "the journal must stay for recover");
         assert_eq!(std::fs::read(&design).unwrap(), b"saved before the read failure\n");
         let outcomes = recover(&git).unwrap();
-        assert!(matches!(outcomes.as_slice(), [Recovery::Cleaned(_)]), "{outcomes:?}");
+        assert!(matches!(outcomes.as_slice(),
+            [Recovery::AdoptionRecorded { commit: verified, .. }] if verified == &commit), "{outcomes:?}");
         assert!(!journal_path.exists());
         assert_eq!(git.resolve("HEAD").unwrap(), commit);
         assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&commit).unwrap());
@@ -7737,7 +7740,8 @@ pub(super) mod tests {
         let (journal_path, _) = only_adoption_journal(&git);
         assert!(journal_path.exists(), "the journal stayed for recovery");
         let outcomes = recover(&git).unwrap();
-        assert!(matches!(outcomes.as_slice(), [Recovery::Cleaned(_)]), "{outcomes:?}");
+        assert!(matches!(outcomes.as_slice(),
+            [Recovery::AdoptionRecorded { commit: verified, .. }] if verified == commit), "{outcomes:?}");
         assert!(recover(&git).unwrap().is_empty());
     }
 

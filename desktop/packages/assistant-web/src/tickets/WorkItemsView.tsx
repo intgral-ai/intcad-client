@@ -137,6 +137,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
       case 'recording': return words.workItemsRecordRecording;
       case 'recorded': return words.workItemsRecordRecorded;
       case 'noChange': return words.workItemsRecordNoChange;
+      case 'checkSettled': return words.workItemsRecordCheckSettled;
       case 'superseded': return record.path == null ? words.workItemsRecordSupersededSaveAgain : words.workItemsRecordSuperseded;
       case 'notRecorded': case 'unverified': case 'recordedIncomplete': return null;
     }

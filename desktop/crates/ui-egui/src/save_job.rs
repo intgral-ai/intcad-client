@@ -25,6 +25,7 @@ pub enum RecordStateView {
     Recording,
     Recorded { commit: String, warning: Option<String> },
     NoChange,
+    CheckSettled,
     Superseded,
     Unverified { reason: String },
     Refused(intcad_project::work_items::PageError),
@@ -848,20 +849,28 @@ pub(crate) fn settle_recovered_record(
             }
         }
     } else {
-        // Record now only covers tracked files. A previous Check may already have removed
-        // the journal, so verify the checkout even when this pass has no recovery outcomes.
-        let checked = (|| {
-            let head = git.resolve("HEAD")?;
-            let entries = git.status()?;
-            if git.resolve("HEAD")? != head {
-                return Err(GitError::CheckoutRead("the current version changed while checking the saved changes".into()));
+        let mut adoptions = outcomes.iter().filter_map(|outcome| match outcome {
+            Recovery::AdoptionRecorded { commit, .. } => Some(RecordStateView::Recorded { commit: commit.clone(), warning: None }),
+            Recovery::SavedNotRecorded { .. } => Some(not_recorded("recovery confirmed the saved changes were not recorded")),
+            _ => None,
+        });
+        if let (Some(verified), None) = (adoptions.next(), adoptions.next()) {
+            verified
+        } else {
+            // With no single verified adoption, status can only say what is still unrecorded.
+            let checked = (|| {
+                let head = git.resolve("HEAD")?;
+                let entries = git.status()?;
+                if git.resolve("HEAD")? != head {
+                    return Err(GitError::CheckoutRead("the current version changed while checking the saved changes".into()));
+                }
+                Ok(entries.iter().any(|entry| entry.code != "??"))
+            })();
+            match checked {
+                Ok(false) => RecordStateView::CheckSettled,
+                Ok(true) => not_recorded("tracked changes remain outside the current version"),
+                Err(error) => RecordStateView::Unverified { reason: error.to_string() },
             }
-            Ok((head, entries.iter().any(|entry| entry.code != "??")))
-        })();
-        match checked {
-            Ok((commit, false)) => RecordStateView::Recorded { commit, warning: None },
-            Ok((_, true)) => not_recorded("tracked changes remain outside the current version"),
-            Err(error) => RecordStateView::Unverified { reason: error.to_string() },
         }
     };
     let status = RecordStatus { view, ..status.clone() };
@@ -891,6 +900,9 @@ fn show_record_status(app: &mut SolveApp, status: RecordStatus) {
         }
         RecordStateView::NoChange => {
             app.set_status(crate::i18n::tr("ui.work_items_record_no_change").to_string(), false);
+        }
+        RecordStateView::CheckSettled => {
+            app.set_status(crate::i18n::tr("ui.work_items_record_check_settled").to_string(), false);
         }
         RecordStateView::Superseded => {
             app.set_status(crate::i18n::tr("ui.work_items_record_superseded").to_string(), false);
@@ -1065,6 +1077,7 @@ pub fn record_page(app: &SolveApp) -> Option<serde_json::Value> {
             "warning": notice.as_ref().map(|error| localized_record_error(app, error)),
         }),
         RecordStateView::NoChange => serde_json::json!({ "status": "noChange", "path": status.path }),
+        RecordStateView::CheckSettled => serde_json::json!({ "status": "checkSettled", "path": status.path }),
         RecordStateView::Superseded => serde_json::json!({ "status": "superseded", "path": status.path }),
         RecordStateView::NotRecorded { .. } | RecordStateView::Refused(_) => {
             let retryable = notice.as_ref().is_some_and(|notice| notice.action() == intcad_project::work_items::Action::Retry);
