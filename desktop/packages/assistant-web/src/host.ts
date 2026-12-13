@@ -465,7 +465,7 @@ export interface TicketEvent {
 /** The names of the tickets view's words: the list `page_strings` sends in crates/ui-egui/src/tickets.rs. */
 // prettier-ignore
 export type TicketStringKey =
-  | 'ticketsSignInToChange'
+  | 'ticketsSignInToChange' | 'ticketsSignInAction'
   | 'title' | 'newTicket' | 'empty' | 'noProject' | 'previous' | 'next' | 'more'
   | 'stateDraft' | 'stateConfirmed' | 'stateInProgress' | 'stateWaiting' | 'stateDone' | 'stateBlocked'
   | 'properties' | 'part' | 'noPart'

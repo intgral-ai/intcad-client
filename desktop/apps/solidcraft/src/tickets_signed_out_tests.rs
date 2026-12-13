@@ -89,6 +89,7 @@ fn panel_read_only_state_tracks_account_without_reopening() {
         let start = page(&mut h);
         assert_eq!(start["ticketPanelReadOnly"], true);
         assert_eq!(start["strings"]["ticketsSignInToChange"], SIGN_IN);
+        assert_eq!(start["strings"]["ticketsSignInAction"], "Sign in");
         assert_eq!(start["workItemsAccountEntry"], true);
         let open = if legacy {
             json!({"type":"ticket_open", "id":"T-1"})
