@@ -8,6 +8,18 @@ use solidcraft_mcp::{Auto, Backend, GuardedCallError, Headless, Remote};
 const NAMED_WRITES: &[&str] = &["ticket_save", "ticket_move", "ticket_comment", "goal_close", "goal_round"];
 
 #[test]
+fn window_work_requires_human_over_mcp() {
+    let mut server = solidcraft_mcp::Server::new(Box::new(Headless::default()));
+    for name in ["work_item.confirm_requirement", "work_item.choose_decision", "work_item.set_delivery_target", "ticket_work_items_human_response"] {
+        let reply = server.handle(json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":name,"arguments":{}}})).unwrap();
+        assert!(reply.get("error").is_some() || reply["result"]["isError"] == true, "{reply}");
+    }
+    let mut backend = Headless::default();
+    assert!(backend.call("command", json!({"id":"work_item.choose_decision","params":{}})).is_err());
+}
+
+#[test]
 fn only_named_record_reads_are_free() {
     let free_writes: Vec<_> = NAMED_WRITES.iter().copied().filter(|name| solidcraft_mcp::tool_is_free(name)).collect();
     assert!(free_writes.is_empty(), "writes treated as free helpers: {free_writes:?}");

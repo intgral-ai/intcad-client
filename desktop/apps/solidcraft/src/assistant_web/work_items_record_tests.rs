@@ -4557,10 +4557,6 @@ fn window_work_requires_human() {
         let Outcome::Done(reply) = ui::control::handle(&mut host.app, &host.ctx, &mut req) else { panic!("expected a refusal") };
         assert_eq!(reply["ok"], false, "{reply}");
     }
-    let mut mcp = solidcraft_mcp::Server::new(Box::new(solidcraft_mcp::Headless::new(host.app.session.scratch())));
-    let reply = mcp.handle(json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
-        "params":{"name":"work_item.choose_decision","arguments":params["params"]}})).unwrap();
-    assert!(reply.get("error").is_some() || reply["result"]["isError"] == true, "{reply}");
     assert_eq!(host.git_text(&["for-each-ref", "refs/heads"]), before);
 
     host.set_account(None);
@@ -4577,12 +4573,11 @@ fn inbox_records(host: &Host) -> (String, Vec<String>, String) {
             extra: serde_json::from_value(json!({"state":"pending"})).unwrap(), ..Default::default() }).unwrap().item.id
     }).collect();
     let goal = store.create_as(&person, CreateDraft { kind: "goal".into(), title: "Fit the cover".into(),
-        links: requirements.iter().map(|id| Link { rel: "requires".into(), id: id.clone() }).collect(),
+        links: requirements.iter().map(|id| Link { rel: "requires".into(), id: id.clone(), extra: Default::default() }).collect(),
         ..Default::default() }).unwrap().item.id;
-    let decision = store.create_as(&person, CreateDraft { kind: "decision".into(), title: "Choose a handle".into(),
-        links: vec![Link { rel: "resolves".into(), id: goal.clone() }],
-        extra: serde_json::from_value(json!({"alternatives":[{"id":"one","title":"Straight","note":"A straight handle"}]})).unwrap(),
-        ..Default::default() }).unwrap().item.id;
+    let decision = store.open_decision(&person, "Choose a handle", "", &[goal.clone()],
+        serde_json::from_value(json!([{"id":"one","title":"Straight","note":"A straight handle"}])).unwrap(),
+    ).unwrap().item.id;
     (goal, requirements, decision)
 }
 
