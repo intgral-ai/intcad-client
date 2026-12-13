@@ -1452,16 +1452,15 @@ pub fn page(app: &SolveApp) -> Value {
 }
 
 /// New narrow page routes. They are not Engine commands and never reachable through
-/// `engine.execute`, the Assistant, the control channel or MCP. Every one requires the same
-/// signed-in native host as a Work Items comment (`workItemsCanComment`): the account port is
-/// installed and the host carries a non-empty account. The page supplies no identity.
+/// `engine.execute`, the Assistant, the control channel or MCP. Inspect is read-only; the
+/// other routes require a signed-in native host. The page supplies no identity.
 pub fn receive(app: &mut SolveApp, ctx: &egui::Context, kind: &str, action: &Value) -> Result<(), String> {
     let context = action.get("context").and_then(Value::as_str).unwrap_or_default();
     if app.tickets.work_items.snapshot().is_none() || app.tickets.work_items.context() != context {
         return Err("the Work Items selection is no longer current".into());
     }
     app.tickets.work_items_record.error = None;
-    if !crate::save_job::panel_write_allowed(app) {
+    if kind != "ticket_work_items_record_inspect" && !crate::save_job::panel_write_allowed(app) {
         let error = if kind == "ticket_work_items_lock_recover" {
             "sign in to recover Work Items writes"
         } else {
@@ -1866,9 +1865,8 @@ fn poll_lock(app: &mut SolveApp) {
     poll_recovery_kind(app, RecoveryKind::Lock);
 }
 
-/// The page's recovery action for a non-retryable record refusal: resolve an unfinished journal,
-/// reread the banner, then show each path's committed and current blob. No object is written: the
-/// current bytes are hashed without `-w`. All of it runs on a worker.
+/// Reread the saved changes and show each path's committed and current blob without writing
+/// objects or recovering journals. All of it runs on a worker.
 fn inspect(app: &mut SolveApp, ctx: &egui::Context) -> Result<(), PageError> {
     let root = shown_checkout(app)
         .ok_or_else(|| PageError::refused(RefusalReason::ProjectUnavailable, "the open design is not in a project"))?;
