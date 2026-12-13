@@ -257,6 +257,10 @@ fn swap_in(app: &mut SolveApp, mut slot: DocSlot) -> DocSlot {
     app.viewport.hover = None;
     crate::design_properties::close_object(app);
     crate::sketch_attachment_ui::clear(app);
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.session.path != slot.session.path {
+        crate::agent_chat::record_departing_work_approval(app);
+    }
     crate::agent_chat::leave_document(app);
     app.agent_chat.swap_document(&mut slot.agent_chat);
     let out_rev = app.session.revision;

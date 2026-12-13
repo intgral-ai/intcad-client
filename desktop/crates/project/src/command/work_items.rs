@@ -565,10 +565,12 @@ fn inspect(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 }
 
 fn create(s: &Session, host: &Host, p: &Value) -> Result<Value> {
-    create_in_scope(s, host, p, None)
+    create_in_scope(s, host, p, None, None)
 }
 
-pub(super) fn create_in_scope(s: &Session, host: &Host, p: &Value, enclosing: Option<&str>) -> Result<Value> {
+pub(super) fn create_in_scope(
+    s: &Session, host: &Host, p: &Value, enclosing: Option<&str>, destination: Option<&str>,
+) -> Result<Value> {
     const ID: &str = "work_item.create";
     let root = root(s, host, p, ID)?;
     only(
@@ -610,9 +612,15 @@ pub(super) fn create_in_scope(s: &Session, host: &Host, p: &Value, enclosing: Op
     };
     let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
     let created = match enclosing.filter(|_| draft.kind == "goal") {
-        Some(enclosing) => store.create_phase_goal(&actor, draft, enclosing),
+        Some(enclosing) => store.create_phase_goal(&actor, draft, enclosing,
+            destination.ok_or_else(|| bad(ID, "review the enclosing goal's destination first"))?),
         None => store.create_as(&actor, draft),
-    }.map_err(|error| bad(ID, error.to_string()))?;
+    }.map_err(|error| match error {
+        StoreError::Conflict { .. } if destination.is_some() => EngineError::Refused {
+            cmd: ID.into(), reason: "the enclosing goal's destination changed".into(),
+        },
+        error => bad(ID, error.to_string()),
+    })?;
     reply(
         json!({"item": created.item, "branch": created.branch, "commit": created.commit, "tree": created.tree}),
         ID,
@@ -669,6 +677,10 @@ fn comment(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 }
 
 fn edit(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    edit_in_scope(s, host, p, false)
+}
+
+pub(super) fn edit_in_scope(s: &Session, host: &Host, p: &Value, protect: bool) -> Result<Value> {
     const ID: &str = "work_item.edit";
     let root = root(s, host, p, ID)?;
     only(
@@ -696,6 +708,16 @@ fn edit(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     let mut item = found
         .item
         .ok_or_else(|| bad(ID, "the definition could not be read"))?;
+    let person_required = || EngineError::Refused {
+        cmd: ID.into(), reason: "a person must decide in the Tickets panel".into(),
+    };
+    if protect && actor.is_agent() && item.kind == "requirement" {
+        let bytes = work_items::format::item_bytes(&item).map_err(|error| bad(ID, error.to_string()))?;
+        let spec = kinds::requirement(&bytes).map_err(|error| bad(ID, error.to_string()))?;
+        if spec.state == RequirementState::Confirmed {
+            return Err(person_required());
+        }
+    }
     #[cfg(any(test, feature = "test-support"))]
     work_items::store::test_hooks::before_edit_load();
     for name in ["requirement", "decision"] {
@@ -711,18 +733,30 @@ fn edit(s: &Session, host: &Host, p: &Value) -> Result<Value> {
         item.description = description.to_string();
     }
     if p.get("links").is_some() {
-        item.links = parse_links_for(p, ID)?;
+        let links = parse_links_for(p, ID)?;
+        if protect && actor.is_agent() {
+            let resolves = |links: &[Link]| links.iter().filter(|link| link.rel == "resolves").cloned().collect::<Vec<_>>();
+            let drops_constraint = item.links.iter().any(|link|
+                matches!(link.rel.as_str(), "parent" | "requires") && !links.contains(link));
+            if resolves(&item.links) != resolves(&links) || drops_constraint {
+                return Err(person_required());
+            }
+        }
+        item.links = links;
     }
     let seen = match str_(p, "seen") {
-        Some(seen) => seen.to_string(),
+        Some(seen) => seen,
         None if actor.is_agent() => {
             return Err(bad(ID, "an agent edit needs the revision it read"));
         }
-        None => loaded_tip,
+        None => &loaded_tip,
     };
+    if protect && seen != loaded_tip {
+        return Err(bad(ID, "the definition changed before this edit"));
+    }
     let why = str_(p, "why");
     let edited = store
-        .edit_as(&actor, &item, Some(&seen), why)
+        .edit_as(&actor, &item, Some(seen), why)
         .map_err(|error| bad(ID, error.to_string()))?;
     let skipped: Vec<Value> = edited
         .skipped

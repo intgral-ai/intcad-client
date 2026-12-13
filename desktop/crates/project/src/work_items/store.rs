@@ -667,9 +667,28 @@ impl WorkItems {
         self.create_as_subject(actor, draft, None, None)
     }
 
-    /// Create a phase goal using the enclosing goal's recorded destination.
-    pub(crate) fn create_phase_goal(&self, actor: &Actor, draft: CreateDraft, enclosing: &str) -> Result<Created, StoreError> {
-        self.create_as_subject(actor, draft, None, Some(enclosing))
+    /// Read the enclosing destination when the window puts a phase creation up for approval.
+    pub fn phase_destination(root: &Path, enclosing: &str) -> Result<String, StoreError> {
+        format::safe_id(enclosing)?;
+        let object = format!("{}:{}", task_ref(enclosing), Item::path(enclosing));
+        let bytes = Git::approval_blob(root, &object)?;
+        Self::phase_target(enclosing, &bytes)
+    }
+
+    fn phase_target(enclosing: &str, bytes: &[u8]) -> Result<String, StoreError> {
+        let parent = format::parse_item(bytes)?;
+        if parent.id != enclosing || parent.kind != "goal" {
+            return Err(StoreError::Mismatch("the enclosing goal changed".into()));
+        }
+        kinds::goal(bytes).map_err(|error| StoreError::Refused(error.to_string()))?
+            .delivery_target.ok_or_else(|| StoreError::Refused("the enclosing goal has no recorded delivery target".into()))
+    }
+
+    /// Create a phase goal using the enclosing destination captured by the window.
+    pub(crate) fn create_phase_goal(
+        &self, actor: &Actor, draft: CreateDraft, enclosing: &str, destination: &str,
+    ) -> Result<Created, StoreError> {
+        self.create_as_subject(actor, draft, None, Some((enclosing, destination)))
     }
 
     /// The one creation path, with an optional exact commit subject. [`Self::create_as`] uses the
@@ -680,7 +699,7 @@ impl WorkItems {
         actor: &Actor,
         draft: CreateDraft,
         subject: Option<&str>,
-        enclosing: Option<&str>,
+        enclosing: Option<(&str, &str)>,
     ) -> Result<Created, StoreError> {
         if let Some(member) = format::ITEM_MEMBERS
             .iter()
@@ -718,17 +737,15 @@ impl WorkItems {
         let held = enclosing.map(|_| lock::Lock::acquire(&self.git)).transpose()?;
         let mut pins = Vec::new();
         let default_base = if item.kind == "goal" && delivery_target.is_none() {
-            let (target, tip) = if let Some(enclosing) = enclosing {
+            let (target, tip) = if let Some((enclosing, expected)) = enclosing {
                 let parent_ref = task_ref(enclosing);
                 let parent_tip = self.git.ref_target(&parent_ref)?.ok_or_else(|| StoreError::Missing(enclosing.into()))?;
                 let bytes = self.git.blob(&parent_tip, &Item::path(enclosing))?
                     .ok_or_else(|| StoreError::Missing(enclosing.into()))?;
-                let parent = format::parse_item(&bytes)?;
-                if parent.id != enclosing || parent.kind != "goal" {
-                    return Err(StoreError::Mismatch("the enclosing goal changed".into()));
+                let target = Self::phase_target(enclosing, &bytes)?;
+                if target != expected {
+                    return Err(StoreError::Conflict { ref_name: parent_ref, expected: expected.into(), found: target });
                 }
-                let target = kinds::goal(&bytes).map_err(|error| StoreError::Refused(error.to_string()))?
-                    .delivery_target.ok_or_else(|| StoreError::Refused("the enclosing goal has no recorded delivery target".into()))?;
                 let tip = self.git.ref_target(&target)?.ok_or_else(|| StoreError::Missing(target.clone()))?;
                 pins.push((parent_ref, parent_tip));
                 pins.push((target.clone(), tip.clone()));

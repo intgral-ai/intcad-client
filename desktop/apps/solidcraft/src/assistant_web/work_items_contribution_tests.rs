@@ -301,6 +301,7 @@ fn window_work_contribution_exists_when_its_design_cannot_open() {
     assert_eq!(result["ok"], true, "{result}");
     assert_eq!(result["status"], "created_not_opened", "{result}");
     assert!(result["message"].as_str().unwrap().contains("Tickets"));
+    assert!(ui::agent_chat::web::state(&mut host.app).contains("The contribution copy was created"));
     assert!(ui::work_items_session::admit(&mut host.app, &original).is_ok());
 }
 

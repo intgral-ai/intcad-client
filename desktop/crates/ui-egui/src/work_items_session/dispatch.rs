@@ -122,6 +122,10 @@ pub enum Reason {
     Incomplete,
     NoReview,
     NeedsDecision,
+    PersonMustDecide,
+    WaitForDecision,
+    IntegrationRequired,
+    GateBlocked,
     Dirty,
     Unverified,
 }
@@ -130,6 +134,7 @@ pub enum Reason {
 pub struct WorkFailure {
     pub reason: Reason,
     pub requests: Vec<String>,
+    pub unintegrated_tickets: Vec<String>,
 }
 
 impl WorkFailure {
@@ -137,6 +142,7 @@ impl WorkFailure {
         Self {
             reason,
             requests: Vec::new(),
+            unintegrated_tickets: Vec::new(),
         }
     }
 
@@ -152,12 +158,30 @@ impl WorkFailure {
                 "DECISION_REQUIRED",
                 "ui.window_work_action_decision_required",
             ),
+            Reason::PersonMustDecide => (
+                "PERSON_MUST_DECIDE",
+                "ui.window_work_action_person_must_decide",
+            ),
+            Reason::WaitForDecision => (
+                "WAIT_FOR_DECISION",
+                "ui.window_work_action_wait_for_decision",
+            ),
+            Reason::IntegrationRequired => (
+                "INTEGRATION_REQUIRED",
+                "ui.window_work_action_integrate_ticket",
+            ),
+            Reason::GateBlocked => ("GATE_BLOCKED", "ui.window_work_action_gate_blocked"),
             Reason::Dirty => ("SAVE_OR_DISCARD", "ui.window_work_action_save_or_discard"),
             Reason::Unverified => ("RESULT_UNVERIFIED", "ui.window_work_action_unverified"),
         };
-        let message =
-            crate::i18n::Locale::for_language(&app.preferences.language).format(message, &[]);
-        json!({"ok":false, "error":message, "errorDetails":{"code":code,"message":message}, "requests":self.requests})
+        let locale = crate::i18n::Locale::for_language(&app.preferences.language);
+        let mut message = locale.format(message, &[]);
+        if self.reason == Reason::WaitForDecision && !self.unintegrated_tickets.is_empty() {
+            message.push(' ');
+            message.push_str(&locale.format("ui.window_work_action_integrate_ticket", &[]));
+        }
+        json!({"ok":false, "error":message, "errorDetails":{"code":code,"message":message},
+            "requests":self.requests, "unintegratedTickets":self.unintegrated_tickets})
     }
 }
 
@@ -195,7 +219,7 @@ enum Outcome {
     Command(Value),
     Reviewed(Value, Review),
     Integration(Value, String),
-    Contribution(ContributionStarted, Session),
+    Contribution(ContributionStarted, Option<Session>),
     Delivered(Delivery),
 }
 
@@ -226,6 +250,24 @@ pub(crate) struct Pending {
     lease: WorkLease,
     document: solidcraft_engine::DocumentStamp,
     pin: SelectionPin,
+    phase_destination: Option<String>,
+    origin: Option<(crate::tickets::WorkItemsRootKey, String)>,
+}
+
+impl Pending {
+    pub(crate) fn cancellation_at(
+        &self,
+        design: Option<&str>,
+    ) -> Option<(crate::tickets::WorkItemsRootKey, String, String)> {
+        let (checkout, origin) = self.origin.as_ref()?;
+        (Some(origin.as_str()) == design).then(|| {
+            (
+                checkout.clone(),
+                origin.clone(),
+                self.lease.actor().account.clone(),
+            )
+        })
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -266,7 +308,18 @@ pub(crate) fn capture(app: &mut SolveApp, params: &Value) -> Result<Pending, Wor
     let kind = control::execute_command(params)
         .and_then(Kind::from_command)
         .ok_or_else(|| WorkFailure::new(Reason::Unavailable))?;
+    let phase_destination = if kind == Kind::Create && params["params"]["kind"] == "goal" {
+        Some(WorkItems::phase_destination(lease.project(), lease.goal()).map_err(read_failure)?)
+    } else {
+        None
+    };
     Ok(Pending {
+        origin: app
+            .session
+            .path
+            .clone()
+            .map(|design| (crate::tickets::WorkItemsRootKey::new(lease.copy()), design)),
+        phase_destination,
         pin: selection_pin(app, &lease, kind),
         lease,
         document: app.session.document_stamp(),
@@ -274,6 +327,17 @@ pub(crate) fn capture(app: &mut SolveApp, params: &Value) -> Result<Pending, Wor
 }
 
 pub(crate) fn submit(app: &mut SolveApp, mut req: ControlRequest) {
+    if let Some(Ok(pending)) = &req.window_work
+        && let Some((checkout, design)) = &pending.origin
+        && app.session.path.as_deref() != Some(design.as_str())
+    {
+        crate::tickets::record_cancelled_work_approval(
+            app,
+            checkout.clone(),
+            design.clone(),
+            pending.lease.actor().account.clone(),
+        );
+    }
     if let Err(error) = execution_guard::admit(app, &mut req) {
         refuse_guard(app, &mut req, error);
         return;
@@ -285,7 +349,7 @@ pub(crate) fn submit(app: &mut SolveApp, mut req: ControlRequest) {
         control::execute_command(&req.params).unwrap_or_default(),
         req.params.get("params").unwrap_or(&Value::Null),
     );
-    let (lease, action) = match captured.and_then(|pending| {
+    let (lease, action, phase_destination) = match captured.and_then(|pending| {
         let action = action?;
         if app.quit_requested || app.docs.quitting.is_some() {
             return Err(WorkFailure::new(Reason::Busy));
@@ -295,7 +359,7 @@ pub(crate) fn submit(app: &mut SolveApp, mut req: ControlRequest) {
         {
             return Err(WorkFailure::new(Reason::Changed));
         }
-        Ok((pending.lease, action))
+        Ok((pending.lease, action, pending.phase_destination))
     }) {
         Ok(parts) => parts,
         Err(error) => {
@@ -313,7 +377,13 @@ pub(crate) fn submit(app: &mut SolveApp, mut req: ControlRequest) {
     let Some(reply) = control::admit_window_work(app, req) else {
         return;
     };
-    match start_with_effect(app, lease, action, Some(reply.started_flag())) {
+    match start_with_effect(
+        app,
+        lease,
+        action,
+        phase_destination,
+        Some(reply.started_flag()),
+    ) {
         Ok(()) => {
             let worker = app
                 .work_items_session
@@ -341,13 +411,26 @@ pub(crate) fn refuse_guard(
 }
 
 pub fn start(app: &mut SolveApp, lease: WorkLease, action: WorkAction) -> Result<(), WorkFailure> {
-    start_with_effect(app, lease, action, None)
+    check_save_lease(app, &lease).map_err(|_| WorkFailure::new(Reason::Changed))?;
+    let phase_destination = match &action {
+        WorkAction::Create(WorkFields(fields))
+            if fields.get("kind").and_then(Value::as_str) == Some("goal") =>
+        {
+            Some(
+                WorkItems::phase_destination(lease.project(), lease.goal())
+                    .map_err(read_failure)?,
+            )
+        }
+        _ => None,
+    };
+    start_with_effect(app, lease, action, phase_destination, None)
 }
 
 fn start_with_effect(
     app: &mut SolveApp,
     lease: WorkLease,
     action: WorkAction,
+    phase_destination: Option<String>,
     started: Option<Arc<AtomicBool>>,
 ) -> Result<(), WorkFailure> {
     if !ready(app) {
@@ -430,6 +513,7 @@ fn start_with_effect(
             let answer = execute(
                 owner,
                 action,
+                phase_destination,
                 review,
                 integration,
                 writer,
@@ -471,6 +555,7 @@ fn read_failure<T>(_: T) -> WorkFailure {
 fn execute(
     lease: WorkLease,
     action: WorkAction,
+    phase_destination: Option<String>,
     review: Option<Review>,
     integration: Option<String>,
     writer: Option<crate::account::RecordWriter>,
@@ -574,6 +659,11 @@ fn execute(
         Kind::LinkRequirement => {
             params.insert("goal".into(), json!(goal));
         }
+        Kind::Create if params.get("kind").and_then(Value::as_str) == Some("goal") => {
+            if phase_destination.as_deref() != Some(goal_destination()?.as_str()) {
+                return Err(WorkFailure::new(Reason::Changed));
+            }
+        }
         Kind::Integrate | Kind::StartContribution => {
             let id = match params.get("item") {
                 None => goal,
@@ -594,13 +684,8 @@ fn execute(
                 let started =
                     work_items::contribution::start_contribution(&git, lease.actor(), &plan)
                         .map_err(|_| WorkFailure::new(Reason::Unverified))?;
-                let design = std::fs::read(&started.design).map_err(read_failure)?;
-                let doc = solidcraft_engine::io::read_design(&design).map_err(read_failure)?;
-                let mut design_session = Session::default();
-                design_session.doc = std::sync::Arc::new(doc);
-                design_session.path = started.design.to_str().map(str::to_owned);
-                design_session.mark_saved();
-                return Ok(Outcome::Contribution(started, design_session));
+                let session = contribution_session(&started);
+                return Ok(Outcome::Contribution(started, session));
             }
             let task_ref = WorkItems::task_ref_for(id);
             let branch = lease.branch().map(|name| format!("refs/heads/{name}"));
@@ -663,19 +748,25 @@ fn execute(
                     return Err(WorkFailure::new(Reason::Changed));
                 }
                 if gate["satisfied"] != true {
-                    let requests = gate["openDecisions"]
-                        .as_array()
-                        .ok_or_else(|| WorkFailure::new(Reason::Incomplete))?
-                        .iter()
-                        .map(|id| {
-                            id.as_str()
-                                .map(str::to_owned)
-                                .ok_or_else(|| WorkFailure::new(Reason::Incomplete))
+                    let requests = ids(&gate, "openDecisions")?;
+                    let unintegrated_tickets = ids(&gate, "unintegratedTickets")?;
+                    let reason = if !requests.is_empty() {
+                        Reason::WaitForDecision
+                    } else if !unintegrated_tickets.is_empty() {
+                        Reason::IntegrationRequired
+                    } else if gate["requirements"].as_array().is_some_and(|rows| {
+                        rows.iter().any(|row| {
+                            matches!(row["verdict"].as_str(), Some("miss" | "uncovered"))
                         })
-                        .collect::<Result<Vec<_>, _>>()?;
+                    }) {
+                        Reason::NeedsDecision
+                    } else {
+                        Reason::GateBlocked
+                    };
                     return Err(WorkFailure {
-                        reason: Reason::NeedsDecision,
+                        reason,
                         requests,
+                        unintegrated_tickets,
                     });
                 }
                 params.insert("goal".into(), json!(goal));
@@ -696,7 +787,9 @@ fn execute(
             .map_err(|_| WorkFailure::new(Reason::Unverified));
     }
     let value = if kind == Kind::Create {
-        command::execute_window_create(&session, &host, &params, goal)
+        command::execute_window_create(&session, &host, &params, goal, phase_destination.as_deref())
+    } else if kind == Kind::Edit {
+        command::execute_window_edit(&session, &host, &params)
     } else if writes {
         command::execute(&mut session, &host, command, &params)
             .ok_or_else(|| WorkFailure::new(Reason::Unavailable))?
@@ -704,11 +797,14 @@ fn execute(
         command::execute_window_record_read(&mut session, &host, command, &params)
             .ok_or_else(|| WorkFailure::new(Reason::Unavailable))?
     }
-    .map_err(|_| {
-        WorkFailure::new(if writes {
-            Reason::Unverified
-        } else {
-            Reason::Incomplete
+    .map_err(|error| {
+        WorkFailure::new(match (kind, error) {
+            (Kind::Edit, solidcraft_engine::EngineError::Refused { .. }) => {
+                Reason::PersonMustDecide
+            }
+            (Kind::Create, solidcraft_engine::EngineError::Refused { .. }) => Reason::Changed,
+            _ if writes => Reason::Unverified,
+            _ => Reason::Incomplete,
         })
     })?;
     check_complete(kind, &value)?;
@@ -736,6 +832,28 @@ fn execute(
     Ok(Outcome::Command(value))
 }
 
+// A decode or open failure cannot erase the receipt for the created copy.
+fn contribution_session(started: &ContributionStarted) -> Option<Session> {
+    let path = started.design.to_str()?.to_owned();
+    let design = std::fs::read(&started.design).ok()?;
+    let doc = solidcraft_engine::io::read_design(&design).ok()?;
+    let mut session = Session::default();
+    session.doc = Arc::new(doc);
+    session.path = Some(path);
+    session.mark_saved();
+    Some(session)
+}
+
+fn ids(report: &Value, key: &str) -> Result<Vec<String>, WorkFailure> {
+    let incomplete = || WorkFailure::new(Reason::Incomplete);
+    report[key]
+        .as_array()
+        .ok_or_else(incomplete)?
+        .iter()
+        .map(|id| id.as_str().map(str::to_owned).ok_or_else(incomplete))
+        .collect()
+}
+
 fn check_complete(kind: Kind, value: &Value) -> Result<(), WorkFailure> {
     let rows = |key: &str| {
         value[key]
@@ -755,6 +873,8 @@ fn check_complete(kind: Kind, value: &Value) -> Result<(), WorkFailure> {
         }
         Kind::OpenDecisions => rows("decisions")?.iter().any(|row| !row["error"].is_null()),
         Kind::Gate => {
+            ids(value, "openDecisions")?;
+            ids(value, "unintegratedTickets")?;
             !value["current"].is_boolean()
                 || !value["satisfied"].is_boolean()
                 || !rows("unreadableItems")?.is_empty()
@@ -816,16 +936,27 @@ pub(crate) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
             app.work_items_session.dispatch.review = None;
             Ok(value)
         }
-        Ok(Outcome::Contribution(started, session)) if current => {
-            crate::agent_chat::with_tool_request(app, worker.turn.as_ref(), |app| {
-                crate::documents::open_tab(app, session)
-            })
-            .map_err(|_| WorkFailure::new(Reason::Unavailable))
-            .and_then(|()| {
-                rebind_opened_contribution(app, &worker.lease, &started)
-                    .map_err(|_| WorkFailure::new(Reason::Changed))
-            })
-            .map(|()| json!({}))
+        Ok(Outcome::Contribution(started, session)) => {
+            let opened = current
+                && app.docs.quitting.is_none()
+                && !app.quit_requested
+                && session.is_some_and(|session| {
+                    crate::agent_chat::with_tool_request(app, worker.turn.as_ref(), |app| {
+                        crate::documents::open_tab(app, session)
+                    })
+                    .is_ok()
+                        && rebind_opened_contribution(app, &worker.lease, &started).is_ok()
+                });
+            if opened {
+                Ok(json!({}))
+            } else {
+                if current {
+                    crate::agent_chat::record_contribution_not_opened(app, worker.turn.as_ref());
+                }
+                let message = crate::i18n::Locale::for_language(&app.preferences.language)
+                    .format("ui.window_work_contribution_created_not_opened", &[]);
+                Ok(json!({"status":"created_not_opened", "message":message}))
+            }
         }
         Ok(_) => Err(WorkFailure::new(Reason::Changed)),
         Err(error) => Err(error),
@@ -885,7 +1016,8 @@ fn chat_result(kind: Kind, value: Value) -> Value {
             let requirements: Vec<_> = value["requirements"].as_array().into_iter().flatten().map(|row|
                 json!({"id":row["id"], "verdict":row["verdict"], "decision":row["decision"]})
             ).collect();
-            json!({"current":value["current"], "satisfied":value["satisfied"], "openDecisions":value["openDecisions"], "requirements":requirements})
+            json!({"current":value["current"], "satisfied":value["satisfied"], "openDecisions":value["openDecisions"],
+                "unintegratedTickets":value["unintegratedTickets"], "requirements":requirements})
         }
         Kind::History => json!({"receipts":value["receipts"].as_array().map(Vec::len)}),
         _ => json!({"recorded":value["recorded"]}),

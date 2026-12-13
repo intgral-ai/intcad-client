@@ -301,6 +301,16 @@ pub(crate) fn cancelled_delivery_message(app: &mut SolveApp) -> Option<&'static 
     })
 }
 
+pub(crate) fn record_cancelled_work_approval(
+    app: &mut SolveApp, checkout: RootKey, design: String, account: String,
+) {
+    if app.account.record_writer_account() == Some(account.as_str()) {
+        app.tickets.work_items_goal.cancelled_delivery.insert(
+            (checkout, design), CancelledDelivery { account, switched_design: true },
+        );
+    }
+}
+
 pub(crate) fn dismiss_cancelled_delivery(app: &mut SolveApp) {
     if let (Some(checkout), Some(design)) = (super::work_items_record::readable_checkout(app).cloned(), app.session.path.clone()) {
         app.tickets.work_items_goal.cancelled_delivery.remove(&(checkout, design));

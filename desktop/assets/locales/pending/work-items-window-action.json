@@ -8,6 +8,11 @@
     "ui.window_work_action_incomplete": "The project evidence could not be read in full.",
     "ui.window_work_action_review_required": "Review the goal's current result first.",
     "ui.window_work_action_decision_required": "Open a decision for the person before continuing.",
+    "ui.window_work_action_person_must_decide": "A person must decide in the Tickets panel.",
+    "ui.window_work_action_wait_for_decision": "Wait for the person to make the open decision in Tickets.",
+    "ui.window_work_action_integrate_ticket": "Integrate the remaining ticket work before continuing.",
+    "ui.window_work_action_gate_blocked": "Review the goal's remaining requirements in Tickets before continuing.",
+    "ui.window_work_contribution_created_not_opened": "The contribution copy was created, but its design did not open. To try again, open the copy from the contribution list in Tickets.",
     "ui.window_work_action_save_or_discard": "Save or discard the open design's changes before delivering.",
     "ui.window_work_action_unverified": "The result could not be verified. Check Part Tickets before trying again."
   },
@@ -20,6 +25,11 @@
     "ui.window_work_action_incomplete": "未能完整读取项目依据。",
     "ui.window_work_action_review_required": "请先复核目标的当前结果。",
     "ui.window_work_action_decision_required": "请先创建一项决策，由用户处理后再继续。",
+    "ui.window_work_action_person_must_decide": "必须由用户在零件工单面板中作出决定。",
+    "ui.window_work_action_wait_for_decision": "请等待用户在零件工单中处理待决事项。",
+    "ui.window_work_action_integrate_ticket": "请先整合尚未整合的工单成果，再继续。",
+    "ui.window_work_action_gate_blocked": "请先在零件工单中查看目标尚未满足的要求，再继续。",
+    "ui.window_work_contribution_created_not_opened": "贡献副本已创建，但设计未能打开。可在零件工单的贡献列表中打开该副本并重试。",
     "ui.window_work_action_save_or_discard": "交付前，请保存或放弃打开的设计中的更改。",
     "ui.window_work_action_unverified": "无法确认结果。请先查看零件工单，再重试。"
   }

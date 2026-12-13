@@ -536,6 +536,23 @@ impl Git {
         }
     }
 
+    /// Capture a local definition for an approval without starting a transport.
+    pub(super) fn approval_blob(root: &Path, object: &str) -> Result<Vec<u8>, GitError> {
+        let root = canonical(root)?;
+        let metadata = std::fs::symlink_metadata(root.join(".git"))
+            .map_err(|error| GitError::Repository(error.to_string()))?;
+        if !metadata.is_dir() && !metadata.is_file() {
+            return Err(GitError::Repository("the project checkout is unavailable".into()));
+        }
+        let output = bounded_history_output(
+            &root, &["cat-file", "blob", object], HISTORY_COMMAND_BYTES, Instant::now() + HISTORY_COMMAND_TIME,
+        )?;
+        if !output.status.success() || !output.stderr.is_empty() {
+            return Err(git_failed("read approval definition", &output));
+        }
+        Ok(output.stdout)
+    }
+
     /// The root Work Items treats as the project.
     pub fn root(&self) -> &Path {
         &self.root

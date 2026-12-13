@@ -169,8 +169,15 @@ pub fn execute_native_goal_delivery(session: &Session, host: &Host, params: &Val
 }
 
 /// Create a Work Item under the goal supplied by the native window, not the tool.
-pub fn execute_window_create(session: &Session, host: &Host, params: &Value, enclosing: &str) -> Result<Value> {
-    work_items::create_in_scope(session, host, params, Some(enclosing))
+pub fn execute_window_create(
+    session: &Session, host: &Host, params: &Value, enclosing: &str, destination: Option<&str>,
+) -> Result<Value> {
+    work_items::create_in_scope(session, host, params, Some(enclosing), destination)
+}
+
+/// Keep the native assistant's edit restrictions out of the ordinary project command.
+pub fn execute_window_edit(session: &Session, host: &Host, params: &Value) -> Result<Value> {
+    work_items::edit_in_scope(session, host, params, true)
 }
 
 /// Run a recognized private command. `None` leaves dispatch to the caller; a refusal
