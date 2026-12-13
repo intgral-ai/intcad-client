@@ -20,6 +20,8 @@ import { CheckoutNote, Filled } from './parts';
 import { GitIdentity } from './GitIdentity';
 import { ReadOnlyNotice } from './ReadOnlyNotice';
 import { DefinitionNotice } from './WorkItemDefinitionMessages';
+import { GoalHome, WorkItemsGoalFlow, goalNextStep, goalRequest } from './WorkItemsGoalFlow';
+import type { WorkItemsGoalProgress, WorkItemsInbox } from '../host';
 
 /** The localized "by {author}" line with only the person's name isolated in a `<bdi>`. */
 function authorLine(template: string, author: string) {
@@ -79,6 +81,8 @@ export function WorkItemsUnavailable({ state }: { state: TicketsState }) {
       </p>}
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
         <p className="text-sm text-muted-foreground">{state.project ? words.workItemsEmpty : words.workItemsNoProject}</p>
+        {!state.project && !state.ticketPanelReadOnly && <Button size="sm" variant="primary" className="mt-3"
+          onClick={() => ask({ type: 'ticket_work_items_create_project' })}>{words.workItemsCreateProjectForDesign}</Button>}
       </div>
     </div>
   );
@@ -87,7 +91,9 @@ export function WorkItemsUnavailable({ state }: { state: TicketsState }) {
 export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotice, setupError, historyBusy: scanBusy, answers, thirdEditor, thirdBusy, thirdRetained,
   goalPage, goalBusy, goalReply, goalUncertain, deliveryReply, deliveryHold, snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy,
   contributionPage, contributionPlan, contribution, contributionOpenError, record, unrecorded,
-  notice, additionalNotices, recordedNotice, language, writeRefusals, activation }: {
+  notice, additionalNotices, recordedNotice, language, writeRefusals, activation, inbox, canReturnToMain }: {
+  inbox?: WorkItemsInbox;
+  canReturnToMain?: boolean;
   view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean; setupError?: WorkItemsError | null;
   readOnly: boolean; readOnlyNotice?: React.ReactNode;
   writeRefusals?: TicketsState['ticketWriteRefusals'];
@@ -179,6 +185,10 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   };
   const deliveryTarget = detail?.deliveryTargets?.find(branch => branch.reference === deliveryRef);
   const detailId = detail?.id ?? null;
+  const flowGoal = inbox?.goals.find(goal => goal.goal === detailId);
+  const flowRequest = inbox && flowGoal ? goalRequest(inbox, flowGoal) : undefined;
+  const editingGoal = inbox?.goals.find(goal => goal.editingHere);
+  const goalReadOnly = flowGoal?.legacy || (!!inbox && detail?.definition?.kind === 'goal' && !flowGoal);
   const [activeGoal, setActiveGoal] = useState<{ page: string; item: string } | null>(null);
   const inGoal = activeGoal !== null && activeGoal.page === goalPage && (!detail || detail.id === activeGoal.item);
   // A Refresh may remove the selected goal or make it ambiguous. Keep the
@@ -213,6 +223,11 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   const refreshButton = useRef<HTMLElement>(null);
   const returnFromDefinition = useRef<'create' | 'edit' | 'recorded' | null>(null);
   const canWrite = canComment && !view.definitionAdmissionError;
+  const createGoal = (goal?: WorkItemsGoalProgress) => {
+    if (canWrite && !owned && view.createBase) {
+      openDefinition({ operation: 'create', goalOnly: true, pin: view.createBase, title: goal?.title, description: goal?.description });
+    }
+  };
   const closeDefinition = useCallback((receipt?: Extract<WorkItemDefinitionReceipt, { status: 'recorded' }>) => {
     returnFromDefinition.current = receipt ? 'recorded' : editor?.operation ?? null;
     setRecorded(receipt ?? null);
@@ -406,6 +421,37 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   const error = view.error;
   const links = detail?.definition?.links ?? [];
   const hasRequirement = links.some(link => link.rel === 'requires');
+  const Manual = inbox ? 'details' : 'div';
+  const manualRows = inbox ? items.filter(row => row.kind !== 'goal' && !inbox.goals.some(goal => goal.goal === row.id)) : items;
+  const review = goalItem && goalPage && !goalReadOnly && <WorkItemsGoalView
+    key={`${goalPage}/${goalItem}`} page={goalPage} context={context} item={goalItem} pin={goalPin || undefined}
+    words={words} signedIn={canComment} busy={goalBusy}
+    blocked={owned || waiting || refreshing || reply?.status === 'uncertain' || comparisonPending || historyBusy || !!thirdBusy}
+    nativeReply={goalReply} nativeUncertain={goalUncertain} focusDetail={focusDetail} setActive={setGoalOpen} />;
+  const next = flowGoal && goalNextStep(flowGoal, flowRequest, words);
+  const goalAction = () => {
+    if (!flowGoal || !next) return null;
+    switch (next.kind) {
+      case 'new': return canWrite && <Button size="sm" variant="primary" disabled={!view.createBase || owned}
+        onClick={() => createGoal(flowGoal)}>{next.action}</Button>;
+      case 'retry': return <Button size="sm" onClick={refresh}>{next.action}</Button>;
+      case 'result': return <Button size="sm" variant="ghost" onClick={() => setHistoryItem(flowGoal.goal)}>{next.action}</Button>;
+      case 'confirm':
+      case 'choose': return flowRequest && <Button size="sm" onClick={() => open(flowRequest.item)}>{next.action}</Button>;
+      case 'review': return review;
+      default: return null;
+    }
+  };
+  const eventWords: Record<string, string> = {
+    check: words.workItemsGoalActivityChecked,
+    check_report: words.workItemsGoalActivityChecked,
+    check_measurement: words.workItemsGoalActivityChecked,
+    goal_closure: words.workItemsGoalRecordedClosure,
+    decision: words.workItemsGoalActivityDecided,
+    delivery: words.workItemsGoalDelivered,
+    delivery_undo: words.workItemsGoalUndone,
+  };
+  const activityTime = new Intl.DateTimeFormat(language === 'zh' ? 'zh' : 'en', { dateStyle: 'medium', timeStyle: 'short' });
   return (
     <div className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background text-foreground">
       <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-3">
@@ -429,12 +475,14 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
         </Button>}
       </header>
       {accessNotices}
+      <CheckoutNote checkout={view.checkout} words={words} className="mx-4 mt-3 shrink-0"
+        pending={view.checkoutPending} error={view.checkoutError} context={context}
+        goalTitle={editingGoal?.title} canReturn={canReturnToMain && !owned} />
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
         <WorkItemsNotices notice={notice} additional={additionalNotices} recorded={recordedNotice}
           words={words} context={context} language={language}
           onViewHistory={!editor && !waiting && !refreshing && !inGoal && !comparisonPending && reply?.status !== 'uncertain'
             ? openNoticeHistory : undefined} />
-        <CheckoutNote checkout={view.checkout} words={words} className="mb-3" pending={view.checkoutPending} error={view.checkoutError} context={context} />
         {setupError && <div className="mb-3 text-destructive-foreground">
           <SetupFailure error={setupError} words={words} context={context} disabled={owned || readOnly} covered={view.baselineMissing === true} />
         </div>}
@@ -548,9 +596,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
         }}>{words.workItemsDefRetainedDraft}</Button>}
         {recorded && <div role="status" className="mb-3 space-y-1 text-sm">
           <p>{words.workItemsDefRecorded}</p>
-          <p className="break-all font-mono text-xs">{recorded.item}</p>
-          <p className="break-all font-mono text-xs">{recorded.reference}</p>
-          <p className="break-all font-mono text-xs">{recorded.commit}</p>
+          <TechnicalDetails text={`${recorded.item}\n${recorded.reference}\n${recorded.commit}`} words={words} />
         </div>}
         {thirdRetained && <p role="status" className="break-all text-xs">{words.workItemsThirdRetained} <code>{thirdRetained}</code></p>}
         {view.comparisonError && <div className="space-y-2">
@@ -564,13 +610,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
           </div>
         )}
         {reply?.status === 'uncertain' && <div className="space-y-1"><p className="text-xs">{words.workItemsCommentUncertain}</p><ErrorNotice error={reply.error} words={words} context={context} /></div>}
-        {goalItem && goalPage && <div className="mb-3">
-          <WorkItemsGoalView key={`${goalPage}/${goalItem}`} page={goalPage} context={context} item={goalItem}
-            pin={goalPin || undefined} words={words} signedIn={canComment} busy={goalBusy}
-            blocked={owned || waiting || refreshing || reply?.status === 'uncertain' || comparisonPending || historyBusy || !!thirdBusy}
-            nativeReply={goalReply} nativeUncertain={goalUncertain}
-            focusDetail={focusDetail} setActive={setGoalOpen} />
-        </div>}
+        {!flowGoal && review}
         {Array.from(drafts).filter(([id, text]) => text.trim() && !byId.has(id)).map(([id, text]) => (
           <section className="mb-3 space-y-2 rounded-lg border border-border bg-card p-3" key={id} aria-label={words.workItemsOrphanDraft}>
             <h2 className="text-sm font-medium">{words.workItemsOrphanDraft}</h2>
@@ -581,7 +621,11 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
         ))}
         {!detail ? (
           <>
-          {canWrite && !editor && (
+          {inbox && <GoalHome inbox={inbox} words={words} canCreate={!!view.createBase && canWrite && !owned}
+            canWrite={canWrite} open={open} openResult={openNoticeHistory} create={createGoal} retry={refresh} />}
+          <Manual className="mt-3 space-y-2">
+          {inbox && <summary className="cursor-pointer text-sm font-medium">{words.workItemsGoalManual}</summary>}
+          {canWrite && !editor && !inbox && (
             <Button ref={newDefinition} className="mb-3" size="sm" variant={view.createBase ? 'primary' : 'default'} icon={<Plus />}
               disabled={owned || !view.createBase || commentBlocksDefinition}
               title={view.createBase ? undefined : words.workItemsSetupHint}
@@ -591,8 +635,8 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
               }}>{words.workItemsNew}</Button>
           )}
           <ul className="divide-y divide-border">
-            {!items.length && !error && <li className="text-sm text-muted-foreground">{words.workItemsEmpty}</li>}
-            {items.map(row => {
+            {!manualRows.length && !error && !inbox && <li className="text-sm text-muted-foreground">{words.workItemsEmpty}</li>}
+            {manualRows.map(row => {
               const diagnostic = row.divergent ? words.workItemsDivergent : row.locations.some(location => location.error) ? words.workItemsRepair : null;
               const problem = row.locations.find(location => location.error)?.error;
               return (
@@ -611,6 +655,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
               );
             })}
           </ul>
+          </Manual>
           </>
         ) : (
           <article className="space-y-4" data-work-items-item-card>
@@ -623,6 +668,12 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
             {detail.error && <ErrorNotice error={detail.error} words={words} context={context} />}
             {detail.probeError && !detail.error && <ErrorNotice error={detail.probeError} words={words} context={context} />}
             {detail.definition?.description && <p className="whitespace-pre-wrap break-words text-sm">{detail.definition.description}</p>}
+            {flowGoal && <WorkItemsGoalFlow goal={flowGoal} request={flowRequest} words={words} language={language}
+              nextAction={goalAction()} />}
+            {goalReadOnly && !flowGoal && !detail.error && <p role="status">{words.workItemsGoalProblem}</p>}
+            {!goalReadOnly && <Manual className="space-y-3">
+            {inbox && <summary className="cursor-pointer text-sm font-medium">{words.workItemsGoalManual}</summary>}
+            {flowGoal && next?.kind !== 'review' && review}
             <Button ref={historyButton} size="sm" variant="ghost" disabled={!!editor || historyBusy || commentBlocksDefinition}
               onClick={() => setHistoryItem(detail.id)}>{words.workItemsHistoryOpen}</Button>
             {canWrite && !editor && detail.editTarget && detail.definition && (
@@ -713,7 +764,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
                     <option value={branch.reference} key={branch.reference}>{branch.reference.replace(/^refs\/heads\//, '')}{branch.open ? ` (${words.workItemsDeliveryOpenInWindow})` : ''}</option>
                   ))}
                 </select>
-                {deliveryTarget && <p className="break-all font-mono text-xs text-muted-foreground">{deliveryTarget.tip}</p>}
+                {deliveryTarget && <TechnicalDetails text={`${deliveryTarget.reference}\n${deliveryTarget.tip}`} words={words} />}
                 {deliveryTarget?.open && <p role="status" className="text-xs">{words.workItemsDeliveryWindowUpdate}</p>}
                 <button ref={deliveryButton} type="button" disabled={!!editor || !deliveryTarget || commentBlocksDefinition}
                   className="rounded border border-border px-2 py-1 text-sm hover:bg-fill-subtle focus-visible:outline-2 focus-visible:outline-border-focus disabled:opacity-60"
@@ -723,23 +774,20 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
               </div>
             )}
             {canComment && detail.contributions?.map(branch => {
-              const contribution = branch.reference.split('/').at(-1)?.slice(0, 8) ?? '';
               return (
                 <div key={branch.reference} data-contribution={branch.reference}
                   className="flex flex-wrap items-center gap-2 rounded-md border border-border p-2">
                   <div className="min-w-0 flex-1 space-y-0.5">
                     <p className="break-words text-sm font-medium">
                       {branch.label ? <bdi>{branch.label}</bdi>
-                        : <Filled text={words.workItemsContributionUnnamed} values={{ contribution }} />}
+                        : words.workItemsCopyEditing}
                     </p>
                     {branch.author && (
                       <p className="break-words text-xs text-muted-foreground">
                         {authorLine(words.workItemsContributionBy, branch.author)}
                       </p>
                     )}
-                    <code className="block break-all font-mono text-xs text-muted-foreground">
-                      {branch.reference.replace(/^refs\/heads\//, '')}
-                    </code>
+                    <TechnicalDetails text={`${branch.reference}\n${branch.tip}`} words={words} />
                   </div>
                   {branch.open ? (
                     <button type="button" data-contribution-open={branch.reference}
@@ -763,7 +811,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
                 </div>
               );
             })}
-            {links.length ? <ul className="space-y-1 text-sm">
+            {!flowGoal && links.length ? <ul className="space-y-1 text-sm">
               {links.map((link, i) => {
                 const volume = link.rel === 'requires' && detail?.volumeRequirement?.id === link.id
                   ? detail.volumeRequirement : null;
@@ -786,19 +834,24 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
                 </li>)}
               </ul>
             </section>
+            </Manual>}
             {detail.definition && <section className="space-y-2">
               <h2 className="text-sm font-semibold">{words.workItemsActivity}</h2>
               <ul className="divide-y divide-border border-t border-border">
-                {detail.events.map((event, i) => <li key={i} className="space-y-1 py-2">
-                  <p className="break-words text-xs text-muted-foreground">{event.actor} · {event.type}</p>
-                  {event.provenance === 'reported_unverified' && <p className="text-xs">{words.workItemsUnverified}</p>}
-                  {event.text && <p className="whitespace-pre-wrap break-words text-sm">{event.text}</p>}
-                </li>)}
+                {detail.events.map((event, i) => {
+                  const when = event.recordedAt ? new Date(event.recordedAt) : null;
+                  const at = when && Number.isFinite(when.valueOf()) ? activityTime.format(when) : null;
+                  return <li key={i} className="space-y-1 py-2">
+                    <p className="break-words text-xs text-muted-foreground">{[event.actor, at, eventWords[event.type]].filter(Boolean).join(' · ')}</p>
+                    {event.provenance === 'reported_unverified' && <p className="text-xs">{words.workItemsUnverified}</p>}
+                    {event.text && <p className="whitespace-pre-wrap break-words text-sm">{event.text}</p>}
+                  </li>;
+                })}
               </ul>
             </section>}
-            {((canComment && tip) || draft) && <form className="space-y-2 rounded-lg border border-border bg-card p-3" onSubmit={event => { event.preventDefault(); submit(); }}>
+            {((canComment && tip && !goalReadOnly) || draft) && <form className="space-y-2 rounded-lg border border-border bg-card p-3" onSubmit={event => { event.preventDefault(); if (!goalReadOnly) submit(); }}>
               <label htmlFor="work-item-comment" className="block text-sm font-medium">{words.workItemsComment}</label>
-              <Textarea id="work-item-comment" value={draft} readOnly={!canComment} disabled={waiting} rows={3} maxLength={4000}
+              <Textarea id="work-item-comment" value={draft} readOnly={!canComment || goalReadOnly} disabled={waiting} rows={3} maxLength={4000}
                 onChange={event => updateDraft(detail.id, event.target.value)} />
               {waiting && <p role="status" className="text-sm">{words.workItemsCommentRecording}</p>}
               {reply?.status === 'stale' && <p role="alert" className="text-sm">{words.workItemsCommentStale}</p>}
@@ -806,7 +859,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
                 <ErrorNotice error={reply.error} words={words} context={context} />
                 {reply.identity && <GitIdentity context={context} words={words} />}
               </div>}
-                <Button type="submit" size="sm" variant="primary" disabled={!canComment || owned || !tip || waiting || refreshing || comparisonPending || goalBlocks || !draft.trim() || reply?.status === 'stale' || reply?.status === 'uncertain'}>
+                <Button type="submit" size="sm" variant="default" disabled={!canComment || goalReadOnly || owned || !tip || waiting || refreshing || comparisonPending || goalBlocks || !draft.trim() || reply?.status === 'stale' || reply?.status === 'uncertain'}>
                 {words.workItemsSubmitComment}
               </Button>
             </form>}

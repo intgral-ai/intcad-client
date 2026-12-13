@@ -639,6 +639,51 @@ fn panel_goal_projection_distinguishes_uncovered_from_unreadable() {
 }
 
 #[test]
+fn panel_goal_projection_returns_to_the_main_design_without_losing_copy_edits() {
+    let mut goal = Goal::bare();
+    let (copy, _, _) = goal.contribution("Alice");
+    let editing = copy.join("Box.sc").to_string_lossy().into_owned();
+    goal.app.session.path = Some(editing.clone());
+    goal.app.session.execute("solid.box", &json!({"length": 6, "width": 3, "height": 4})).unwrap();
+    let bytes = std::fs::read(&editing).unwrap();
+    goal.settle_read();
+    let state = goal.state();
+    assert_eq!(state["workItemsCanReturnToMain"], true);
+    assert!(goal.send(json!({"type":"ticket_work_items_return_to_main","context":"stale"})).is_err());
+    assert_eq!(goal.app.session.path.as_deref(), Some(editing.as_str()));
+    goal.send(json!({"type":"ticket_work_items_return_to_main","context":state["workItemsContext"],
+        "path":copy.join("Ignored.sc")})).unwrap();
+    let main = goal.root.join("Box.sc");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while goal.app.session.path.as_deref() != main.to_str() {
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < deadline, "the main design did not open");
+        std::thread::yield_now();
+    }
+    let copy_session = ui::documents::open_sessions(&goal.app).into_iter()
+        .find(|session| session.path.as_deref() == Some(editing.as_str())).unwrap();
+    assert!(copy_session.is_dirty());
+    assert_eq!(std::fs::read(&editing).unwrap(), bytes);
+}
+
+#[test]
+fn panel_goal_projection_reads_goal_activity_in_history_order() {
+    use intcad_project::work_items::{Actor, WorkItems};
+    let mut goal = Goal::bare();
+    let store = WorkItems::open(&goal.root).unwrap();
+    let person = Actor::human("alice").unwrap();
+    store.comment("goal", &person, "First", Some("z-first")).unwrap();
+    store.comment("goal", &person, "Second", Some("a-second")).unwrap();
+    let state = goal.state();
+    goal.send(json!({"type":"ticket_work_items_refresh","context":state["workItemsContext"]})).unwrap();
+    goal.settle_read();
+    let state = goal.state();
+    let events = state["workItems"]["detail"]["events"].as_array().unwrap();
+    assert_eq!(events.iter().map(|event| event["text"].as_str().unwrap()).collect::<Vec<_>>(), ["First", "Second"]);
+    assert!(events.iter().all(|event| event["recordedAt"].is_string()), "{events:?}");
+}
+
+#[test]
 fn window_work_end_to_end_uncovered() {
     let mut journey = WindowJourney::new(goal_with_extra_requirement("manual", None));
     journey.review(json!({}));

@@ -1,0 +1,158 @@
+import type { ReactNode } from 'react';
+import { Button } from '@/ds/components/Button';
+import type { TicketsState, WorkItemsGoalProgress, WorkItemsInbox } from '../host';
+import { fill } from './shared';
+
+type Words = TicketsState['strings'];
+type Goal = WorkItemsGoalProgress;
+type Request = WorkItemsInbox['requests'][number];
+
+function counts(goal: Goal) {
+  const confirmed = goal.requirements.filter(row => row.confirmed === true);
+  return {
+    total: confirmed.length,
+    passed: confirmed.filter(row => row.verdict === 'pass').length,
+    waived: confirmed.filter(row => row.verdict === 'waived').length,
+    integrated: goal.tasks.filter(task => task.integrated).length,
+  };
+}
+
+type GoalAction = 'new' | 'retry' | 'result' | 'confirm' | 'choose' | 'continue' | 'review' | 'progress';
+
+export function goalNextStep(goal: Goal, request: Request | undefined, words: Words): {
+  kind: GoalAction; state: string; action: string; step: number; secondary?: boolean;
+} {
+  if (goal.legacy) return { kind: 'new', state: words.workItemsGoalLegacy, action: words.workItemsGoalNew, step: 0 };
+  if (goal.unknown || request?.kind === 'setTarget') return { kind: 'retry', state: words.workItemsGoalProblem, action: words.workItemsRetryRead, step: 2 };
+  if (goal.outcome?.kind === 'delivered') return { kind: 'result', state: words.workItemsGoalDelivered, action: words.workItemsGoalViewResult, step: 3, secondary: true };
+  if (request?.kind === 'confirm') return { kind: 'confirm', state: request.title, action: words.workItemsGoalConfirmRequirements, step: 0 };
+  if (request?.kind === 'choose') return { kind: 'choose', state: request.title, action: words.workItemsGoalDecide, step: 2 };
+  if (goal.outcome?.kind === 'undone') return { kind: 'continue', state: words.workItemsGoalUndone, action: words.workItemsGoalContinue, step: 3 };
+  if (goal.outcome?.kind === 'closed' || (!goal.session && goal.tasks.length > 0 && goal.tasks.every(task => task.integrated)
+    && !goal.requirements.some(row => row.confirmed && row.constraint && row.constraint.kind !== 'manual'))) {
+    return { kind: 'review', state: words.workItemsGoalReviewReady, action: words.workItemsGoalReviewWork, step: 3 };
+  }
+  const step = goal.tasks.some(task => !task.integrated) ? 1 : goal.requirements.length ? 2 : 0;
+  return goal.session
+    ? { kind: 'progress', state: words.workItemsGoalWorking, action: words.workItemsGoalProgress, step, secondary: true }
+    : { kind: 'continue', state: words.workItemsGoalStopped, action: words.workItemsGoalContinue, step };
+}
+
+export function goalRequest(inbox: WorkItemsInbox, goal: Goal) {
+  return inbox.requests.find(request => request.goal === goal.goal && request.kind === 'confirm')
+    ?? inbox.requests.find(request => request.goal === goal.goal);
+}
+
+function progressText(goal: Goal, words: Words) {
+  const { total, passed, waived, integrated } = counts(goal);
+  return [
+    fill(words.workItemsGoalRequirementsMet, { passed: String(passed), total: String(total) }),
+    ...(waived ? [fill(words.workItemsGoalWaiverCount, { count: String(waived) })] : []),
+    fill(words.workItemsGoalTaskCount, { done: String(integrated), total: String(goal.tasks.length) }),
+  ];
+}
+
+export function GoalHome({ inbox, words, canCreate, canWrite, open, openResult, create, retry }: {
+  inbox: WorkItemsInbox; words: Words; canCreate: boolean; canWrite: boolean;
+  open: (id: string) => void; openResult: (id: string) => void; create: (goal?: Goal) => void; retry: () => void;
+}) {
+  const complete = (goal: Goal) => !goal.legacy && goal.outcome?.kind === 'delivered' && !goal.unknown;
+  const pending = (goal: Goal) => !goal.legacy && !goal.unknown && !!goalRequest(inbox, goal);
+  const active = inbox.goals.filter(goal => !complete(goal)).sort((a, b) => Number(pending(b)) - Number(pending(a)));
+  const finished = inbox.goals.filter(complete);
+  const card = (goal: Goal) => {
+    const next = goalNextStep(goal, goalRequest(inbox, goal), words);
+    const task = goal.tasks.find(task => task.item === goal.currentTicket);
+    return <article key={goal.goal} data-goal-card="" className="space-y-2 rounded-md border border-border bg-card p-3">
+      <h2 className="break-words text-sm font-semibold">
+        <button type="button" className="text-start underline-offset-2 hover:underline" onClick={() => open(goal.goal)}>{goal.title}</button>
+      </h2>
+      {goal.editingHere && <p className="text-xs font-medium">{words.workItemsGoalHere}</p>}
+      <p className="break-words text-sm">{next.state}</p>
+      {task && !goal.unknown && <p className="break-words text-xs">{task.title}</p>}
+      {!goal.unknown && <p className="text-xs text-muted-foreground">{progressText(goal, words).join(' · ')}</p>}
+      {(next.kind !== 'new' || canWrite) && <Button size="sm" variant={next.secondary ? 'ghost' : 'primary'}
+        disabled={next.kind === 'new' && !canCreate}
+        onClick={() => {
+          switch (next.kind) {
+            case 'new': return create(goal);
+            case 'retry': return retry();
+            case 'result': return openResult(goal.goal);
+            default: return open(goal.goal);
+          }
+        }}>{next.action}</Button>}
+    </article>;
+  };
+  return <div className="space-y-3" aria-busy={!inbox.loaded}>
+    {inbox.readNotice && <p role="status" className="text-sm">{inbox.readNotice}</p>}
+    {active.map(card)}
+    {finished.length > 0 && <details className="space-y-2">
+      <summary className="cursor-pointer text-sm font-medium">{words.workItemsGoalCompleted}</summary>
+      {finished.map(card)}
+    </details>}
+    {!inbox.goals.length && !inbox.readNotice && <p role="status" className="text-sm text-muted-foreground">
+      {inbox.loaded ? words.workItemsGoalHomeEmpty : words.workItemsGoalHomeLoading}
+    </p>}
+    {canWrite && <Button size="sm" disabled={!canCreate} onClick={() => create()}>{words.workItemsGoalNew}</Button>}
+  </div>;
+}
+
+export function WorkItemsGoalFlow({ goal, request, words, language, nextAction }: {
+  goal: Goal; request?: Request; words: Words; language: string; nextAction?: ReactNode;
+}) {
+  const next = goalNextStep(goal, request, words);
+  const verdict = {
+    pending: words.workItemsGoalCheckPending, pass: words.workItemsGoalCheckPass, miss: words.workItemsGoalCheckMiss,
+    waived: words.workItemsGoalCheckWaived, uncovered: words.workItemsGoalCheckUncovered, unknown: words.workItemsGoalCheckUnknown,
+  };
+  const number = new Intl.NumberFormat(language === 'zh' ? 'zh' : 'en', { maximumFractionDigits: 2 });
+  const outcome = goal.unknown ? null : goal.outcome;
+  const fact = outcome ? {
+    closed: words.workItemsGoalRecordedClosure, delivered: words.workItemsGoalDelivered, undone: words.workItemsGoalUndone,
+  }[outcome.kind] : null;
+  const when = outcome?.at ? new Date(outcome.at) : null;
+  const at = when && Number.isFinite(when.valueOf())
+    ? new Intl.DateTimeFormat(language === 'zh' ? 'zh' : 'en', { dateStyle: 'medium', timeStyle: 'short' }).format(when) : null;
+  const steps = [
+    { id: 'requirements', title: words.workItemsGoalRequirementsStep, later: words.workItemsGoalRequirementsLater, content:
+      <ul className="space-y-2">{goal.requirements.map(row => <li key={row.item}>
+        <p className="break-words font-medium">{row.title || words.workItemsGoalCheckUnknown}</p>
+        {row.description && <p className="whitespace-pre-wrap break-words">{row.description}</p>}
+        {row.source?.quote && <blockquote className="break-words border-s-2 border-border ps-2">{row.source.quote}</blockquote>}
+        {row.constraint?.kind === 'volume' && <p>≤ {number.format(row.constraint.max_mm3)} mm³</p>}
+        {row.constraint?.kind === 'envelope' && <p>≤ {row.constraint.max_mm.map(value => number.format(value)).join(' × ')} mm</p>}
+        {row.verdict === 'pending' && <p>{verdict.pending}</p>}
+      </li>)}</ul> },
+    { id: 'tasks', title: words.workItemsGoalTasksStep, later: words.workItemsGoalTasksLater, content:
+      <><p>{progressText(goal, words).at(-1)}</p><ul className="space-y-1">
+        {goal.tasks.map(task => <li key={task.item} className="break-words">{task.title}</li>)}
+      </ul></> },
+    { id: 'checks', title: words.workItemsGoalChecksStep, later: words.workItemsGoalChecksLater, content:
+      <><p>{goal.unknown ? words.workItemsGoalProblem : progressText(goal, words).slice(0, -1).join(' · ')}</p>
+        {!goal.unknown && goal.assistantClosureReady && <p>{words.workItemsGoalReadyToClose}</p>}
+        <ul className="space-y-1">{goal.requirements.map(row => <li key={row.item} className="break-words">
+          {row.title ? `${row.title}: ` : ''}{verdict[row.verdict]}
+          {row.measured != null && ` · ${number.format(row.measured)} mm³`}
+          {row.extentsMm?.length && ` · ${row.extentsMm.map(value => number.format(value)).join(' × ')} mm`}
+        </li>)}</ul></> },
+    { id: 'delivery', title: words.workItemsGoalDeliveryStep, later: words.workItemsGoalDeliveryLater, content:
+      <>{fact && <p>{[outcome?.actor, at, fact].filter(Boolean).join(' · ')}</p>}
+        {!goal.target && <p>{words.workItemsGoalNoDestination}</p>}</> },
+  ];
+  return <section data-goal-flow className="space-y-2">
+    <p className="break-words text-sm" role="status">{next.state}</p>
+    {steps.map((step, index) => {
+      const body = <div className="space-y-2 pt-2 text-sm">{step.content}</div>;
+      const classes = 'rounded-md border border-border p-3';
+      if (index < next.step) return <details key={step.id} data-goal-step={step.id} className={classes}>
+        <summary className="cursor-pointer text-sm font-semibold">{step.title}</summary>{body}
+      </details>;
+      const show = index === next.step || (goal.legacy && step.id === 'delivery');
+      return <section key={step.id} data-goal-step={step.id} className={classes} aria-current={index === next.step ? 'step' : undefined}>
+        <h3 className="text-sm font-semibold">{step.title}</h3>
+        {show ? body : <p className="text-xs text-muted-foreground">{step.later}</p>}
+        {index === next.step && nextAction}
+      </section>;
+    })}
+  </section>;
+}

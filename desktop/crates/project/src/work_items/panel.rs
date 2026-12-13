@@ -2794,7 +2794,8 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool) -> Detail {
             }
         }
         view.definition = found.item.clone();
-        if view.definition.as_ref().is_some_and(|item| item.kind == "goal") {
+        let goal = view.definition.as_ref().is_some_and(|item| item.kind == "goal");
+        if goal {
             match panel_definition::requirement_models(store.git(), &found.tip) {
                 Ok(models) => view.requirement_models = models,
                 Err(error) if view.requirement_error.is_none() => {
@@ -2840,7 +2841,8 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool) -> Detail {
                 view.probe_error.get_or_insert_with(|| PageError::of_git_read(&error));
             }
         }
-        match store.events_at(&discovery.id, &found.tip) {
+        let events = if goal { store.panel_events_at(&discovery.id, &found.tip) } else { store.events_at(&discovery.id, &found.tip) };
+        match events {
             Ok(mut events) => {
                 for event in &mut events {
                     check::label_git_check(event);

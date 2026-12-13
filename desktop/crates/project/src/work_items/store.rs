@@ -1276,6 +1276,14 @@ impl WorkItems {
 
     /// The events at one tip.
     pub fn events_at(&self, id: &str, tip: &str) -> Result<Vec<Event>, StoreError> {
+        self.read_events(id, tip, false)
+    }
+
+    pub(super) fn panel_events_at(&self, id: &str, tip: &str) -> Result<Vec<Event>, StoreError> {
+        self.read_events(id, tip, true)
+    }
+
+    fn read_events(&self, id: &str, tip: &str, chronological: bool) -> Result<Vec<Event>, StoreError> {
         format::safe_id(id)?;
         let git = self.git.evidence_reads();
         let dir = Item::event_dir(id);
@@ -1283,13 +1291,36 @@ impl WorkItems {
         if !output.status.success() {
             return Err(StoreError::Missing(format!("{id} at {tip}")));
         }
-        let paths = std::str::from_utf8(&output.stdout)
+        let mut paths = std::str::from_utf8(&output.stdout)
             .map_err(|_| StoreError::Mismatch("the event history contains a non-UTF-8 path".into()))?
-            .split_terminator('\0');
-        let specs = paths.map(|path| format!("{tip}:{path}")).collect::<Vec<_>>();
-        git.batch_blobs(&specs)?.into_iter().zip(specs).map(|(bytes, spec)| {
+            .split_terminator('\0').collect::<Vec<_>>();
+        let mut origins = BTreeMap::new();
+        if chronological && !paths.is_empty() {
+            // Event file names are identities, not dates. Walk the actual history once, oldest
+            // first, so messages on a merged copy retain their ordering with the other events.
+            let log = git.text(&["log", "--full-history", "--reverse", "--topo-order", "--no-show-signature",
+                "--format=@%cI", "--name-only", "--no-renames", "--diff-filter=A", tip, "--", &dir])?;
+            let mut at = "";
+            for (index, line) in log.lines().enumerate() {
+                if let Some(stamp) = line.strip_prefix('@') {
+                    at = stamp;
+                } else if !at.is_empty() && line.starts_with(&dir) {
+                    origins.entry(line.to_owned()).or_insert((index, at.to_owned()));
+                }
+            }
+            paths.sort_by_key(|path| origins.get(*path).map(|(index, _)| *index).unwrap_or(usize::MAX));
+        }
+        let specs = paths.iter().map(|path| format!("{tip}:{path}")).collect::<Vec<_>>();
+        git.batch_blobs(&specs)?.into_iter().zip(specs).zip(paths).map(|((bytes, spec), path)| {
             let bytes = bytes.ok_or(StoreError::Missing(spec))?;
-            Ok(format::parse_event(&bytes)?)
+            let mut event = format::parse_event(&bytes)?;
+            if chronological {
+                event.extra.remove("recordedAt");
+                if let Some((_, at)) = origins.get(path) {
+                    event.extra.insert("recordedAt".into(), Value::String(at.clone()));
+                }
+            }
+            Ok(event)
         }).collect()
     }
 

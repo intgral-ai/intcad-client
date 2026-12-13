@@ -1,5 +1,6 @@
 {
   "en": {
+    "ui.work_items_create_project_for_design": "Create a project for this design",
     "ui.work_items_no_project": "Open a project folder to use Work Items.",
     "ui.work_items_field_title": "Title",
     "ui.work_items_activity": "Activity",
@@ -7,6 +8,7 @@
     "ui.work_items_cancel": "Cancel"
   },
   "zh": {
+    "ui.work_items_create_project_for_design": "为这个设计建立项目",
     "ui.work_items_no_project": "打开项目文件夹即可使用工作项。",
     "ui.work_items_field_title": "标题",
     "ui.work_items_activity": "活动",

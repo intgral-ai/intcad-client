@@ -507,6 +507,18 @@ export type TicketStringKey =
   | 'workItemsLockNotice' | 'workItemsLockRecover' | 'workItemsTechnicalDetails' | 'workItemsTechnicalCopy' | 'workItemsErrorIncomplete' | 'workItemsErrorIncompleteNext' | 'workItemsErrorLegacyWrite' | 'workItemsErrorLegacyWriteNext' | 'workItemsRetryRead'
   | 'workItemsRecordFileSaved' | 'workItemsRecordVersionMissing' | 'workItemsRecordVersionUnverified'
   | 'workItemsRecordInspectChanges' | 'workItemsRecordCloseInspection'
+  | 'workItemsGoalHomeEmpty' | 'workItemsGoalHomeLoading' | 'workItemsGoalNew' | 'workItemsGoalManual'
+  | 'workItemsGoalCompleted' | 'workItemsGoalHere' | 'workItemsGoalLegacy' | 'workItemsGoalStopped'
+  | 'workItemsGoalContinue' | 'workItemsGoalWorking' | 'workItemsGoalProgress' | 'workItemsGoalConfirmRequirements'
+  | 'workItemsGoalDecide' | 'workItemsGoalReviewWork' | 'workItemsGoalViewResult' | 'workItemsGoalDelivered'
+  | 'workItemsGoalUndone' | 'workItemsGoalProblem' | 'workItemsGoalReviewReady' | 'workItemsGoalReadyToClose'
+  | 'workItemsGoalRequirementsStep' | 'workItemsGoalTasksStep' | 'workItemsGoalChecksStep' | 'workItemsGoalDeliveryStep'
+  | 'workItemsGoalRequirementsLater' | 'workItemsGoalTasksLater' | 'workItemsGoalChecksLater' | 'workItemsGoalDeliveryLater'
+  | 'workItemsGoalRequirementsMet' | 'workItemsGoalTaskCount' | 'workItemsGoalWaiverCount'
+  | 'workItemsGoalCheckPending' | 'workItemsGoalCheckPass' | 'workItemsGoalCheckMiss' | 'workItemsGoalCheckWaived'
+  | 'workItemsGoalCheckUncovered' | 'workItemsGoalCheckUnknown' | 'workItemsGoalNoDestination'
+  | 'workItemsGoalRecordedClosure' | 'workItemsGoalActivityChecked' | 'workItemsGoalActivityDecided'
+  | 'workItemsCopyEditingGoal' | 'workItemsCopyEditing' | 'workItemsCopyReturnMain' | 'workItemsCopyMainUnavailable' | 'workItemsCreateProjectForDesign'
   | 'workItemsNew' | 'workItemsEdit' | 'workItemsCreate' | 'workItemsSave' | 'workItemsDescription'
   | 'workItemsKind' | 'workItemsKindGoal' | 'workItemsKindTicket' | 'workItemsKindRequirement' | 'workItemsKindDecision'
   | 'workItemsBase' | 'workItemsEditTarget' | 'workItemsUpdatedPin' | 'workItemsUseUpdated'
@@ -656,6 +668,38 @@ export interface WorkItemsUnrecorded {
     savedSize: number; savedSha256: string }[] | null;
   /** An unfinished delivery waiting for explicit discard confirmation. */
   discardConfirm?: { action: string; paths: string[] } | null;
+}
+
+export interface WorkItemsInbox {
+  loaded: boolean;
+  refreshing?: boolean;
+  readNotice?: string | null;
+  goals: WorkItemsGoalProgress[];
+  requests: { goal: string; item: string; kind: 'confirm' | 'choose' | 'setTarget'; title: string }[];
+}
+
+type GoalVerdict = 'pending' | 'pass' | 'miss' | 'waived' | 'uncovered' | 'unknown';
+
+export interface WorkItemsGoalProgress {
+  goal: string;
+  title: string;
+  description: string;
+  session?: number | null;
+  currentTicket?: string | null;
+  editingHere?: boolean;
+  legacy?: boolean;
+  unknown?: boolean;
+  satisfied: boolean;
+  assistantClosureReady: boolean;
+  requirements: {
+    item: string; title: string; description?: string; verdict: GoalVerdict; confirmed?: boolean | null;
+    measured?: number | null; extentsMm?: number[] | null;
+    constraint?: { kind: 'manual' } | { kind: 'volume'; max_mm3: number } | { kind: 'envelope'; max_mm: number[] };
+    source?: { quote?: string } | null;
+  }[];
+  tasks: { item: string; title: string; integrated: boolean }[];
+  target?: { name: string } | null;
+  outcome?: { kind: 'closed' | 'delivered' | 'undone'; actor?: string | null; at?: string | null; destination?: string | null } | null;
 }
 
 interface WorkItemLocation { reference: string; tip: string; error: WorkItemsError | null }
@@ -903,7 +947,7 @@ export interface WorkItemsSnapshot {
     requirementError?: WorkItemsError | null;
     volumeRequirement?: { id: string; title: string; path: string; maxMm3: number } | null;
     definition: { id: string; key?: string; title: string; description?: string; kind: string; links?: { rel: string; id: string }[] } | null;
-    events: { type: string; actor: string; text?: string; provenance?: string }[];
+    events: { type: string; actor: string; text?: string; provenance?: string; recordedAt?: string }[];
     locations: WorkItemLocation[];
     contributions?: WorkItemsContribution[];
     /** The contribution scan is still on a worker; known rows may stay but are not current. */
@@ -970,8 +1014,12 @@ export type WorkItemsComparisonOpen =
   | { type: 'ticket_work_items_compare'; context: string; source: string; tip: string }
   | { type: 'ticket_work_items_delivery_open'; context: string; target: string; targetTip: string };
 
+type WorkItemsNavigation =
+  | { type: 'ticket_work_items_create_project' }
+  | { type: 'ticket_work_items_return_to_main'; context: string };
+
 type WorkItemsPanelAction = (
-  | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsGoalAction | WorkItemsDeliveryChangeAction
+  | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsGoalAction | WorkItemsDeliveryChangeAction | WorkItemsNavigation
   | DeliveredSnapshotAction | DeliveredResultAction
   | { type: 'ticket_work_items_history_close'; context: string }
   | { type: 'ticket_work_items_open'; context: string; id: string }
@@ -998,6 +1046,8 @@ type WorkItemsPanelAction = (
 ) & { ask?: number };
 
 export interface TicketsState {
+  workItemsInbox?: WorkItemsInbox;
+  workItemsCanReturnToMain?: boolean;
   view: 'tickets';
   dark: boolean;
   /** The app's language, for dates and times in the person's own form. */
@@ -1177,7 +1227,7 @@ let latest: TicketsState | null = null;
 const ANSWER_WAIT_MS = 10_000;
 
 /** Send a tickets view request with a number of its own; `then` hears once whether the host took it. */
-export function ask(action: TicketAction | WorkItemsHistoryAsk | WorkItemsComparisonOpen
+export function ask(action: TicketAction | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsNavigation
   | Extract<WorkItemsPanelAction, { type: 'ticket_work_items_refresh' | 'ticket_work_items_close' }>, then?: (ok: boolean) => void) {
   // A reloaded WebView starts numbering again, but the native host retains
   // previous answers. Only answers beyond the pre-send host sequence count.

@@ -3,7 +3,7 @@
 
 use std::{collections::{BTreeMap, BTreeSet}, path::Path, sync::{atomic::{AtomicU64, Ordering}, mpsc}, time::{Duration, Instant}};
 
-use intcad_project::work_items::{Actor, Git, GitError, Item, StoreError, WorkItems, check::CheckError, deliver, gate, kinds, panel};
+use intcad_project::work_items::{Actor, Git, GitError, Item, StoreError, WorkItems, check::CheckError, deliver, format, gate, kinds, panel};
 use serde::Serialize;
 
 use crate::{SolveApp, account::RecordWriter, work_items_session::{self, WindowContext}};
@@ -38,9 +38,13 @@ pub struct GoalProgress {
     pub description: String,
     pub session: Option<u64>,
     pub current_ticket: Option<String>,
+    pub editing_here: bool,
+    pub legacy: bool,
     pub requirements: Vec<RequirementProgress>,
+    pub tasks: Vec<TaskProgress>,
     pub open_tickets: Vec<String>,
     pub satisfied: bool,
+    pub assistant_closure_ready: bool,
     pub unknown: bool,
     pub candidate_tree: Option<String>,
     pub reviewed_waivers: Vec<gate::ReviewedWaiver>,
@@ -49,6 +53,13 @@ pub struct GoalProgress {
     pub outcome: Option<RecordedOutcome>,
     #[serde(skip)]
     incomplete: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TaskProgress {
+    pub item: String,
+    pub title: String,
+    pub integrated: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -84,7 +95,7 @@ pub enum Constraint {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub enum Verdict { Pending, Pass, Miss, Waived, Unknown }
+pub enum Verdict { Pending, Pass, Miss, Waived, Uncovered, Unknown }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct RecordedOutcome {
@@ -177,6 +188,12 @@ impl State {
     pub(super) fn writing_checkout(&self) -> Option<&super::WorkItemsRootKey> {
         self.writing.as_ref().map(|(_, checkout, _)| checkout)
     }
+
+    pub(super) fn has_separate_main(&self) -> bool {
+        self.scope.as_ref().is_some_and(|scope| {
+            scope.live.copy().is_some_and(|copy| scope.live.project().is_some_and(|root| root != copy.root()))
+        })
+    }
 }
 
 type Refs = Vec<(String, String)>;
@@ -257,10 +274,19 @@ fn suppress_success(snapshot: &mut InboxSnapshot) {
 fn suppress_goal_success(goal: &mut GoalProgress) {
     goal.unknown = true;
     goal.satisfied = false;
+    goal.assistant_closure_ready = false;
+    goal.outcome = None;
+    goal.candidate_tree = None;
+    goal.reviewed_waivers.clear();
+    for task in &mut goal.tasks {
+        task.integrated = false;
+    }
     for requirement in &mut goal.requirements {
-        if matches!(requirement.verdict, Verdict::Pass | Verdict::Waived) {
+        if requirement.verdict != Verdict::Pending {
             requirement.verdict = Verdict::Unknown;
             requirement.waiver = None;
+            requirement.measured = None;
+            requirement.extents_mm = None;
         }
     }
 }
@@ -429,7 +455,9 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
     let mut incomplete = !incomplete_waivers.is_empty() || !incomplete_history.is_empty() || tasks.iter().any(|task| task.item.is_none());
     for found in tasks.iter().filter(|found| found.item.as_ref().is_some_and(|item| item.kind == "goal")) {
         let item = found.item.as_ref().expect("local goal");
+        let first_request = requests.len();
         let goal_spec = found.bytes.as_deref().and_then(|bytes| kinds::goal(bytes).ok());
+        let mut legacy = goal_spec.as_ref().is_some_and(|spec| spec.delivery_target.is_none());
         let target = goal_spec.as_ref().and_then(|spec| spec.delivery_target.as_deref())
             .and_then(|reference| targets.iter().find(|target| target.reference == reference)).cloned();
         let gate = if inventory_limited { None } else {
@@ -462,11 +490,24 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
                 Some((found, item, spec))
             });
             let evidence = gate.as_ref().and_then(|gate| gate.requirements.iter().find(|(id, _, _)| id == &link.id));
+            let embedded = if matches!(evidence, Some((_, gate::RequirementVerdict::MissingTaskBranch, _))) {
+                legacy = true;
+                match git.blob(&found.tip, &Item::path(&link.id)) {
+                    Ok(Some(bytes)) => format::parse_item(&bytes).ok().zip(kinds::requirement(&bytes).ok()),
+                    Err(GitError::ReadLimited) => {
+                        limited = true;
+                        None
+                    }
+                    _ => None,
+                }
+            } else { None };
             let (mut verdict, mut waiver) = match evidence.map(|(_, verdict, _)| verdict) {
                 Some(gate::RequirementVerdict::Pass) => (Verdict::Pass, None),
                 Some(gate::RequirementVerdict::Miss) => (Verdict::Miss, None),
                 Some(gate::RequirementVerdict::Waived { decision }) => (Verdict::Waived, Some(decision.clone())),
                 Some(gate::RequirementVerdict::Pending) => (Verdict::Pending, None),
+                Some(gate::RequirementVerdict::Uncovered(_) | gate::RequirementVerdict::NotInCandidate) => (Verdict::Uncovered, None),
+                Some(gate::RequirementVerdict::MissingTaskBranch) if embedded.is_some() => (Verdict::Uncovered, None),
                 _ => (Verdict::Unknown, None),
             };
             if let Some((found, req, spec)) = &definition
@@ -478,19 +519,22 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
                 requests.push(request(item, found, req, RequestKind::Confirm, Vec::new()));
             }
             goal_unknown |= verdict == Verdict::Unknown;
-            goal_incomplete |= definition.is_none();
+            goal_incomplete |= definition.is_none() && embedded.is_none();
             let measurement = evidence.and_then(|(_, _, check)| check.as_ref());
+            let metadata = definition.as_ref().map(|(_, item, spec)| (*item, spec))
+                .or_else(|| embedded.as_ref().map(|(item, spec)| (item, spec)));
+            // A legacy definition can be read as content; its old format is not approval.
             let confirmed = definition.as_ref().map(|(_, _, spec)| spec.state == kinds::RequirementState::Confirmed);
-            let constraint = definition.as_ref().map(|(_, _, spec)| match &spec.constraint {
+            let constraint = metadata.map(|(_, spec)| match &spec.constraint {
                 kinds::Constraint::Manual => Constraint::Manual,
                 kinds::Constraint::VolumeLimit { path, max_mm3 } => Constraint::Volume { design: path.clone(), max_mm3: *max_mm3 },
                 kinds::Constraint::Envelope { path, max_mm } => Constraint::Envelope { design: path.clone(), max_mm: *max_mm },
             });
             requirements.push(RequirementProgress {
-                item: link.id.clone(), title: definition.as_ref().map_or_else(String::new, |(_, item, _)| item.title.clone()),
-                description: definition.as_ref().map_or_else(String::new, |(_, item, _)| item.description.clone()),
+                item: link.id.clone(), title: metadata.map_or_else(String::new, |(item, _)| item.title.clone()),
+                description: metadata.map_or_else(String::new, |(item, _)| item.description.clone()),
                 verdict, waiver, measured: measurement.and_then(|check| check.measured),
-                extents_mm: measurement.and_then(|check| check.extents_mm), source: definition.and_then(|(_, _, spec)| spec.source),
+                extents_mm: measurement.and_then(|check| check.extents_mm), source: metadata.and_then(|(_, spec)| spec.source.clone()),
                 confirmed, constraint,
             });
         }
@@ -512,6 +556,9 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
         if goal_spec.is_some() && target.is_none() && !destinations_limited {
             requests.push(request(item, found, item, RequestKind::SetTarget, Vec::new()));
         }
+        if legacy {
+            requests.truncate(first_request);
+        }
         let outcome = match recorded_outcome(git, &item.id, &found.tip, target.as_ref(), &targets, &history) {
             Ok(outcome) => outcome,
             Err(error) => {
@@ -521,12 +568,23 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
             }
         };
         let session = scope.session.as_ref().filter(|(goal, _)| goal == &item.id).map(|(_, session)| *session);
-        let current_ticket = session.and_then(|_| copy.branch())
+        let copy_item = copy.branch()
             .and_then(|branch| branch.strip_prefix("work/").or_else(|| branch.strip_prefix("task/")))
-            .and_then(|part| part.split('/').next())
-            .filter(|id| linked.iter().any(|ticket| ticket == id)).map(str::to_owned);
+            .and_then(|part| part.split('/').next());
+        let current_ticket = copy_item.filter(|id| linked.iter().any(|ticket| ticket == id)).map(str::to_owned);
+        let editing_here = copy_item == Some(item.id.as_str()) || current_ticket.is_some();
         goal_unknown |= goal_incomplete;
         let satisfied = !outstanding && !goal_unknown && target.is_some() && gate.as_ref().is_some_and(|gate| gate.satisfied);
+        let assistant_closure_ready = !legacy && satisfied
+            && gate.as_ref().is_some_and(|gate| gate.summary().assistant_can_close());
+        let task_rows = linked.iter().filter_map(|id| {
+            let task = items.get(id.as_str())?.item.as_ref()?;
+            Some(TaskProgress {
+                item: id.clone(),
+                title: task.title.clone(),
+                integrated: !goal_unknown && gate.as_ref().is_some_and(|report| !report.unintegrated_tickets.contains(id)),
+            })
+        }).collect();
         let candidate_tree = gate.as_ref().filter(|gate| gate.current).map(|gate| gate.candidate_tree.clone());
         let reviewed_waivers = waivers.iter().filter(|waiver| {
             requirements.iter().any(|requirement| waiver.requirements.contains(&requirement.item))
@@ -535,8 +593,10 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
         incomplete |= goal_incomplete || unreadable_items;
         goals.push(GoalProgress {
             goal: item.id.clone(), seen: found.tip.clone(), title: item.title.clone(), description: item.description.clone(),
-            session, current_ticket, requirements, open_tickets: gate.map_or(linked, |gate| gate.unintegrated_tickets),
-            satisfied, unknown: goal_unknown, candidate_tree, reviewed_waivers, target, target_choices: targets.clone(), outcome,
+            session, current_ticket, editing_here, legacy, requirements, tasks: task_rows,
+            open_tickets: gate.map_or(linked, |gate| gate.unintegrated_tickets),
+            satisfied, assistant_closure_ready, unknown: goal_unknown, candidate_tree, reviewed_waivers,
+            target, target_choices: targets.clone(), outcome: outcome.filter(|_| !goal_unknown),
             incomplete: goal_incomplete,
         });
     }
@@ -620,6 +680,7 @@ pub fn apply_human(app: &mut SolveApp, response: HumanResponse) -> Result<(), Re
     if state.snapshot.generation != response.generation { return Err(ResponseError::Changed) }
     let goal = state.snapshot.goals.iter().find(|goal| goal.goal == response.goal).ok_or(ResponseError::Changed)?.clone();
     if !open && goal.incomplete { return Err(ResponseError::Unavailable) }
+    if !open && goal.legacy { return Err(ResponseError::Refused) }
     let request = state.snapshot.requests.iter().find(|request| {
         request.item == response.item && request.seen == response.seen && request.goal == response.goal
     }).cloned();
@@ -657,7 +718,7 @@ pub fn apply_human(app: &mut SolveApp, response: HumanResponse) -> Result<(), Re
     state.snapshot.generation = generation();
     state.snapshot.requests.clear();
     state.snapshot.loaded = false;
-    for goal in &mut state.snapshot.goals { goal.satisfied = false; }
+    suppress_success(&mut state.snapshot);
     state.snapshot.last_response = None;
     Ok(())
 }

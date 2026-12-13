@@ -7,10 +7,11 @@ import { ask, lastTickets, post, ticketWriteRefusal } from '../host';
 import type { TicketsState, WorkItemDefinitionKind, WorkItemDefinitionPin, WorkItemDefinitionReceipt, WorkItemsSnapshot } from '../host';
 import { DefinitionNotice } from './WorkItemDefinitionMessages';
 import { GitIdentity } from './GitIdentity';
+import { TechnicalDetails } from './ErrorNotice';
 
 type Recorded = Extract<WorkItemDefinitionReceipt, { status: 'recorded' }>;
 export type DefinitionEditor = { pin: WorkItemDefinitionPin } & (
-  | { operation: 'create' }
+  | { operation: 'create'; goalOnly?: boolean; title?: string; description?: string }
   | { operation: 'edit'; item: string; title: string; description: string }
 );
 
@@ -55,9 +56,10 @@ export function WorkItemDefinitionForm({ editor, view, words, visible, canWrite,
 }) {
   const { context } = view;
   const { operation } = editor;
+  const goalOnly = editor.operation === 'create' && editor.goalOnly === true;
   const [pin, setPin] = useState(editor.pin);
-  const [title, setTitle] = useState(editor.operation === 'edit' ? editor.title : '');
-  const [description, setDescription] = useState(editor.operation === 'edit' ? editor.description : '');
+  const [title, setTitle] = useState(editor.title ?? '');
+  const [description, setDescription] = useState(editor.description ?? '');
   const [kind, setKind] = useState<WorkItemDefinitionKind>('ticket');
   const [reviewRequired, requireReview] = useState(false);
   const [reviewed, setReviewed] = useState<Version | null>(null);
@@ -145,7 +147,7 @@ export function WorkItemDefinitionForm({ editor, view, words, visible, canWrite,
     setTimedOut(false);
     const text = { title, description };
     if (editor.operation === 'create') {
-      post({ type: 'ticket_work_items_create', context, request: next, draft: { base: pin, kind, ...text } });
+      post({ type: 'ticket_work_items_create', context, request: next, draft: { base: pin, kind: goalOnly ? 'goal' : kind, ...text } });
     } else {
       post({ type: 'ticket_work_items_edit', context, request: next, draft: { item: editor.item, target: pin, ...text } });
     }
@@ -158,15 +160,17 @@ export function WorkItemDefinitionForm({ editor, view, words, visible, canWrite,
     <form className="space-y-3 rounded-lg border border-border bg-card p-3" aria-labelledby="work-item-definition-heading"
       onSubmit={event => { event.preventDefault(); submit(); }}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 id="work-item-definition-heading" className="text-sm font-semibold">{operation === 'create' ? words.workItemsNew : words.workItemsEdit}</h2>
+        <h2 id="work-item-definition-heading" className="text-sm font-semibold">{goalOnly ? words.workItemsGoalNew : operation === 'create' ? words.workItemsNew : words.workItemsEdit}</h2>
         <Button type="button" size="sm" variant="ghost" icon={<RefreshCw />} disabled={waiting || refreshing || !!view.comparison} onClick={refresh}>{words.workItemsRefresh}</Button>
       </div>
       <Notice variant="warning"><Notice.Message>{words.workItemsDefExclusive}</Notice.Message></Notice>
       {editor.operation === 'edit' && <p className="break-all font-mono text-xs">{editor.item}</p>}
-      <Pin pin={pin} label={operation === 'create' ? words.workItemsBase : words.workItemsEditTarget} />
+      {goalOnly ? <TechnicalDetails text={`${pin.reference}\n${pin.tip}`} words={words} />
+        : <Pin pin={pin} label={operation === 'create' ? words.workItemsBase : words.workItemsEditTarget} />}
       {stale && !locked && <p role="alert" className="text-sm">{words.workItemsDefStale}</p>}
       {!locked && candidate && <section aria-label={words.workItemsUpdatedPin} className="space-y-2">
-        <Pin pin={candidate.pin} label={words.workItemsUpdatedPin} />
+        {goalOnly ? <TechnicalDetails text={`${candidate.pin.reference}\n${candidate.pin.tip}`} words={words} />
+          : <Pin pin={candidate.pin} label={words.workItemsUpdatedPin} />}
         {candidate.definition && <dl className="space-y-1 rounded-md border border-border p-2 text-sm">
           <dt className="font-medium">{words.workItemsFieldTitle}</dt>
           <dd className="whitespace-pre-wrap break-words">{candidate.definition.title}</dd>
@@ -181,7 +185,7 @@ export function WorkItemDefinitionForm({ editor, view, words, visible, canWrite,
         <DefinitionNotice words={words} context={view.context} summary="workItemsDefRefused" detail={reply.error} />
         {reply.identity && <GitIdentity context={view.context} words={words} />}
       </div>}
-      {operation === 'create' && <div className="space-y-1">
+      {operation === 'create' && !goalOnly && <div className="space-y-1">
         <label htmlFor="work-item-kind" className="block text-sm font-medium">{words.workItemsKind}</label>
         <select id="work-item-kind" value={kind} disabled={locked}
           className="w-full rounded border border-border bg-background px-2 py-1 text-sm"

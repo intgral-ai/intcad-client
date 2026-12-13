@@ -37,6 +37,7 @@ await fixture(async function goalHomeAndFlow(page, push, language) {
   assert.equal(await action(done, zh ? '查看结果' : 'View result').count(), 1);
   assert.equal(await card(working).getByText('Make the bracket', { exact: true }).count(), 1);
   assert.match(await card(working).innerText(), /1\s*\/\s*1/);
+  assert.equal(await cards.filter({ hasText: waiting.title }).count(), 1);
   await action(waiting, zh ? '去确认' : 'Confirm requirements').click();
   assert.ok(await page.evaluate(id => window.messages.some(message => message.type === 'ticket_work_items_open' && message.id === id), waiting.goal));
   await push({
@@ -47,6 +48,11 @@ await fixture(async function goalHomeAndFlow(page, push, language) {
   assert.deepEqual(await flow.locator('[data-goal-step]').evaluateAll(nodes => nodes.map(node => node.dataset.goalStep)),
     ['requirements', 'tasks', 'checks', 'delivery']);
   assert.ok(!(await page.locator('body').innerText()).includes('waiting-internal-id'));
+  await push({ workItems, workItemsInbox: inbox });
+  await action(legacy, zh ? '新目标' : 'New goal').click();
+  assert.equal(await page.locator('#work-item-kind').count(), 0);
+  assert.ok((await page.locator('input').evaluateAll(inputs => inputs.map(input => input.value))).includes(legacy.title));
+  await page.getByRole('button', { name: zh ? '工作项' : 'Work Items', exact: true }).click();
   await push({ workItems, workItemsCanComment: false, workItemsInbox: inbox });
   assert.equal(await card(legacy).getByRole('button', { name: zh ? '新目标' : 'New goal' }).count(), 0);
   await push({ workItems: { ...workItems, items: [] }, workItemsInbox: { ...inbox, goals: [], requests: [] } });
@@ -55,4 +61,5 @@ await fixture(async function goalHomeAndFlow(page, push, language) {
   const setup = page.getByRole('button', { name: zh ? '为这个设计建立项目' : 'Create a project for this design' });
   await setup.click();
   assert.ok(await page.evaluate(() => window.messages.some(message => message.type === 'ticket_work_items_create_project')));
+  console.log(`goalHomeAndFlow (${language}): passed`);
 });

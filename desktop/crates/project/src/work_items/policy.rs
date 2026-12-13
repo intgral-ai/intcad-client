@@ -100,6 +100,12 @@ pub struct GateSummary {
     pub confirmed_requirements: usize,
 }
 
+impl GateSummary {
+    pub fn assistant_can_close(self) -> bool {
+        self.satisfied && self.confirmed_requirements > 0
+    }
+}
+
 /// Why a change was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refusal(pub String);
@@ -349,7 +355,7 @@ fn authorize_choose(actor: &Actor, before: &[u8]) -> Result<(), Refusal> {
 }
 
 fn authorize_gate(actor: &Actor, gate: &GateSummary) -> Result<(), Refusal> {
-    if actor.is_agent() && !(gate.satisfied && gate.confirmed_requirements >= 1) {
+    if actor.is_agent() && !gate.assistant_can_close() {
         return Err(refusal(GATE_UNSATISFIED));
     }
     Ok(())

@@ -404,6 +404,33 @@ pub(crate) fn verify_page_activation(app: &mut SolveApp, activation: u64) -> boo
 #[cfg(not(target_arch = "wasm32"))]
 const STALE_PAGE: &str = "the Tickets project changed; open it again";
 
+#[cfg(not(target_arch = "wasm32"))]
+fn return_to_main_design(app: &mut SolveApp) -> Result<(), String> {
+    use intcad_project::{path::relative_within, project::Project, work_items::Git};
+    use std::path::Path;
+
+    let unavailable = || crate::i18n::tr_reading("ui.work_items_copy_main_unavailable").to_owned();
+    let context = crate::work_items_session::context(app);
+    let copy = context.copy().ok_or_else(unavailable)?;
+    let main = context.project().filter(|root| *root != copy.root()).ok_or_else(unavailable)?;
+    let path = app.session.path.as_deref().ok_or_else(unavailable)?;
+    let relative = relative_within(Path::new(path), copy.root()).ok_or_else(unavailable)?;
+    let destination = main.join(relative);
+    let id = Project::manifest_id(main).ok_or_else(unavailable)?;
+    if Project::manifest_id(copy.root()).as_deref() != Some(id.as_str())
+        || relative_within(&destination, main).is_none()
+        || !destination.is_file()
+        || !Git::checkout_symbolic_ref(main).is_ok_and(|branch| branch.as_deref().is_some_and(intcad_project::work_items::kinds::valid_delivery_target))
+    {
+        return Err(unavailable());
+    }
+    if app.saving.is_some() || work_items_edit_blocked(app) || work_items_edit_blocked_path(app, &destination) {
+        return Err(crate::i18n::tr_reading("ui.work_items_inbox_busy").into());
+    }
+    let path = destination.to_str().ok_or_else(unavailable)?;
+    crate::file_load::begin_request(app, crate::file_load::Request::new(path, crate::file_load::Kind::Open))
+}
+
 /// A project was made, or its version history was initialized: detect the project and read the
 /// Work Items view again in this same session, without reopening the design.
 pub fn project_changed(app: &mut SolveApp) {
@@ -2792,6 +2819,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "ticketActivation": app.tickets.page_activation.to_string(),
             "ticketWriteRefusals": app.tickets.write_refusals,
             "workItemsCanComment": !read_only && app.tickets.host.enabled && work_items_record::readable_checkout(app).is_some(),
+            "workItemsCanReturnToMain": app.tickets.work_items_inbox.has_separate_main(),
             "workItemsAccountEntry": account_entry,
             "workItemsOwned": owner_reason.is_some(),
             "workItemsOwnerReason": owner_reason,
@@ -3187,7 +3215,7 @@ fn page_message_access(kind: &str) -> Option<PageMessageAccess> {
         | "ticket_collapse" | "ticket_filter_clear" | "ticket_attachment" | "ticket_show_parts"
         // These three only send chat prompts. Assistant execution has its own write guard.
         | "ticket_goal_round" | "ticket_run_all" | "ticket_ask_draft"
-        | "ticket_work_items_open" | "ticket_work_items_close" | "ticket_work_items_refresh"
+        | "ticket_work_items_open" | "ticket_work_items_close" | "ticket_work_items_refresh" | "ticket_work_items_return_to_main"
         | "ticket_work_items_read_retry" | "ticket_work_items_history_targets"
         | "ticket_work_items_history_read" | "ticket_work_items_history_close"
         | "ticket_work_items_snapshot_open" | "ticket_work_items_snapshot_model" | "ticket_work_items_snapshot_close"
@@ -3204,7 +3232,7 @@ fn page_message_access(kind: &str) -> Option<PageMessageAccess> {
         | "ticket_edit" | "ticket_waits" | "ticket_assign_parts" | "ticket_attach"
         | "ticket_comment" | "ticket_comment_attach"
         // These forms can write after confirmation; opening them is a write action.
-        | "ticket_work_items_setup" | "ticket_work_items_identity"
+        | "ticket_work_items_setup" | "ticket_work_items_identity" | "ticket_work_items_create_project"
         | "ticket_work_items_create" | "ticket_work_items_edit" | "ticket_work_items_comment"
         | "ticket_work_items_requirement_add" | "ticket_work_items_compare" | "ticket_work_items_compare_prepare"
         | "ticket_work_items_compare_publish" | "ticket_work_items_delivery_open" | "ticket_work_items_delivery_confirm"
@@ -3335,6 +3363,18 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
         return result;
     }
     observe_work_items(app);
+    if kind == "ticket_work_items_return_to_main" {
+        // Read navigation may be refused by a live writer. Do not invalidate its review
+        // before the same checks used by ordinary window opens have run.
+        let result = if action["context"].as_str() == Some(app.tickets.work_items.context().as_str()) {
+            return_to_main_design(app)
+        } else {
+            Err(STALE_PAGE.into())
+        };
+        answer(app, (n, ask, result.is_ok()));
+        ctx.request_repaint();
+        return result;
+    }
     if let Some(operation) = review {
         let result = goal::receive(app, ctx, operation, &action);
         answer(app, (n, ask, result.is_ok()));
@@ -3674,6 +3714,17 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                 return Err("the open design is not in a project".into());
             };
             crate::new_project_baseline::open_from_tickets(app, &root, true);
+            Ok(())
+        }
+        "ticket_work_items_create_project" => {
+            if !app.preferences.part_tickets || root(app).is_some() {
+                return Err(STALE_PAGE.into());
+            }
+            if let Some(path) = app.session.path.clone() {
+                crate::new_project::open_beside(app, &path);
+            } else {
+                crate::new_project::open(app);
+            }
             Ok(())
         }
         "ticket_work_items_open" | "ticket_work_items_refresh" | "ticket_work_items_close" => {
@@ -4273,6 +4324,52 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsRecordNow", "ui.work_items_record_now"),
         ("workItemsRecordInspect", "ui.work_items_record_inspect"),
         ("workItemsRecordInspectChanges", "ui.work_items_record_inspect_changes"),
+        ("workItemsCreateProjectForDesign", "ui.work_items_create_project_for_design"),
+        ("workItemsCopyEditingGoal", "ui.work_items_copy_editing_goal"),
+        ("workItemsCopyEditing", "ui.work_items_copy_editing"),
+        ("workItemsCopyReturnMain", "ui.work_items_copy_return_main"),
+        ("workItemsCopyMainUnavailable", "ui.work_items_copy_main_unavailable"),
+        ("workItemsGoalHomeEmpty", "ui.work_items_goal_home_empty"),
+        ("workItemsGoalHomeLoading", "ui.work_items_goal_home_loading"),
+        ("workItemsGoalNew", "ui.work_items_goal_new"),
+        ("workItemsGoalManual", "ui.work_items_goal_manual"),
+        ("workItemsGoalCompleted", "ui.work_items_goal_completed"),
+        ("workItemsGoalHere", "ui.work_items_goal_here"),
+        ("workItemsGoalLegacy", "ui.work_items_goal_legacy"),
+        ("workItemsGoalStopped", "ui.work_items_goal_stopped"),
+        ("workItemsGoalContinue", "ui.work_items_goal_continue"),
+        ("workItemsGoalWorking", "ui.work_items_goal_working"),
+        ("workItemsGoalProgress", "ui.work_items_goal_progress"),
+        ("workItemsGoalConfirmRequirements", "ui.work_items_goal_confirm_requirements"),
+        ("workItemsGoalDecide", "ui.work_items_goal_decide"),
+        ("workItemsGoalReviewWork", "ui.work_items_goal_review_work"),
+        ("workItemsGoalViewResult", "ui.work_items_goal_view_result"),
+        ("workItemsGoalDelivered", "ui.work_items_goal_delivered"),
+        ("workItemsGoalUndone", "ui.work_items_goal_undone"),
+        ("workItemsGoalProblem", "ui.work_items_goal_problem"),
+        ("workItemsGoalReviewReady", "ui.work_items_goal_review_ready"),
+        ("workItemsGoalReadyToClose", "ui.work_items_goal_ready_to_close"),
+        ("workItemsGoalRequirementsStep", "ui.work_items_goal_requirements_step"),
+        ("workItemsGoalTasksStep", "ui.work_items_goal_tasks_step"),
+        ("workItemsGoalChecksStep", "ui.work_items_goal_checks_step"),
+        ("workItemsGoalDeliveryStep", "ui.work_items_goal_delivery_step"),
+        ("workItemsGoalRequirementsLater", "ui.work_items_goal_requirements_later"),
+        ("workItemsGoalTasksLater", "ui.work_items_goal_tasks_later"),
+        ("workItemsGoalChecksLater", "ui.work_items_goal_checks_later"),
+        ("workItemsGoalDeliveryLater", "ui.work_items_goal_delivery_later"),
+        ("workItemsGoalRequirementsMet", "ui.work_items_goal_requirements_met"),
+        ("workItemsGoalTaskCount", "ui.work_items_goal_task_count"),
+        ("workItemsGoalWaiverCount", "ui.work_items_goal_waiver_count"),
+        ("workItemsGoalCheckPending", "ui.work_items_goal_check_pending"),
+        ("workItemsGoalCheckPass", "ui.work_items_goal_check_pass"),
+        ("workItemsGoalCheckMiss", "ui.work_items_goal_check_miss"),
+        ("workItemsGoalCheckWaived", "ui.work_items_goal_check_waived"),
+        ("workItemsGoalCheckUncovered", "ui.work_items_goal_check_uncovered"),
+        ("workItemsGoalCheckUnknown", "ui.work_items_goal_check_unknown"),
+        ("workItemsGoalNoDestination", "ui.work_items_goal_no_destination"),
+        ("workItemsGoalRecordedClosure", "ui.work_items_goal_recorded_closure"),
+        ("workItemsGoalActivityChecked", "ui.work_items_goal_activity_checked"),
+        ("workItemsGoalActivityDecided", "ui.work_items_goal_activity_decided"),
         ("workItemsRecordCloseInspection", "ui.work_items_record_close_inspection"),
         ("workItemsRecordInspectClose", "ui.work_items_record_inspect_close"),
         ("workItemsRecordBase", "ui.work_items_record_base"),

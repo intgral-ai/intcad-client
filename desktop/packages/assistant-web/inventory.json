@@ -265,6 +265,7 @@
     "src/tickets/WorkItemRequirementForm.tsx",
     "src/tickets/WorkItemsComparisonView.tsx",
     "src/tickets/WorkItemsDeliveryChangeView.tsx",
+    "src/tickets/WorkItemsGoalFlow.tsx",
     "src/tickets/WorkItemsGoalView.tsx",
     "src/tickets/WorkItemsHistoryView.tsx",
     "src/tickets/WorkItemsNotice.tsx",
@@ -1545,16 +1546,16 @@
       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
     },
     "assistant.js": {
-      "bytes": 1976468,
-      "sha256": "37eb4aa199d3db0df794b5da6d3912cc3a34c6b0333bbeeb2efc6dc74ef202df"
+      "bytes": 1985842,
+      "sha256": "421051f9c9eced14661b0f85308c6e0146bf30b36210e8f15a8dfe72ff1237d6"
     },
     "index.html": {
       "bytes": 822,
       "sha256": "5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98"
     },
     "style.css": {
-      "bytes": 367843,
-      "sha256": "3ad48a586268d6ebf00b1bc376b338237763c817164fb94fdc34486ef71c98d5"
+      "bytes": 367986,
+      "sha256": "e8df3b633834292fe4aac5ff7d5ab324fb6e346501fc235cd2ae6aa42677a102"
     }
   }
 }

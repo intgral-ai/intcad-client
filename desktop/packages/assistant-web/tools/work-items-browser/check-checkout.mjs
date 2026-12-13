@@ -23,4 +23,5 @@ await fixture(async function editingCopyReturnsToMain(page, push, language) {
   await back.press('Enter');
   assert.ok(await page.evaluate(() => window.messages.some(message =>
     message.type === 'ticket_work_items_return_to_main' && message.context === '1' && !message.path)));
+  console.log(`editingCopyReturnsToMain (${language}): passed`);
 });
