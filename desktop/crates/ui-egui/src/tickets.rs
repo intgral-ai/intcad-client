@@ -1042,10 +1042,10 @@ pub fn test_file_tree_save_copies(app: &mut SolveApp, paths: &[std::path::PathBu
     crate::file_tree::save_copies(app, paths)
 }
 
-/// Stall the next Tickets goal or publication worker before it runs, for host tests.
+/// Stall this fixture's next Tickets goal or publication worker before it runs.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-pub fn test_stall_next_tickets_worker() -> std::sync::mpsc::Sender<()> {
-    goal::test_gate()
+pub fn test_stall_next_tickets_worker(app: &mut SolveApp) -> std::sync::mpsc::Sender<()> {
+    goal::test_gate(&mut app.tickets.work_items_goal)
 }
 
 /// Whether a detached contribution plan or start is ready for the native owner.
