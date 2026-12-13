@@ -50,7 +50,7 @@
 use solidcraft_engine::geom::prelude::*;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -103,6 +103,8 @@ pub struct ControlRequest {
     /// the scope the host can prove at the commit point, so an account or session switch drops
     /// the old operation's result. `None` for free entries.
     pub(crate) admission_scope: Option<AuthenticatedHostScope>,
+    /// Identity of the installed port that took the non-bridge admission.
+    admission_billing: Option<Arc<()>>,
     /// Set by the host at the actual dispatch boundary, never from wire fields. A false value
     /// proves that no step of this logical operation has started, so a pre-dispatch refusal may
     /// release its held admission exactly once.
@@ -308,6 +310,7 @@ impl ControlRequest {
             operation,
             admission: None,
             admission_scope: None,
+            admission_billing: None,
             work_started: std::sync::Arc::new(AtomicBool::new(false)),
             local_no_effect: std::sync::Arc::new(AtomicBool::new(false)),
             local_unknown_effect: std::sync::Arc::new(AtomicBool::new(false)),
@@ -364,6 +367,7 @@ impl ControlRequest {
             operation,
             admission: None,
             admission_scope: Some(trusted.scope().clone()),
+            admission_billing: None,
             work_started: std::sync::Arc::new(AtomicBool::new(false)),
             local_no_effect: std::sync::Arc::new(AtomicBool::new(false)),
             local_unknown_effect: std::sync::Arc::new(AtomicBool::new(false)),
@@ -396,6 +400,7 @@ impl ControlRequest {
             operation: None,
             admission: None,
             admission_scope: None,
+            admission_billing: None,
             work_started: std::sync::Arc::new(AtomicBool::new(false)),
             local_no_effect: std::sync::Arc::new(AtomicBool::new(false)),
             local_unknown_effect: std::sync::Arc::new(AtomicBool::new(false)),
@@ -453,6 +458,7 @@ impl ControlRequest {
             operation: None,
             admission: None,
             admission_scope: None,
+            admission_billing: None,
             work_started: std::sync::Arc::new(AtomicBool::new(false)),
             local_no_effect: std::sync::Arc::new(AtomicBool::new(false)),
             local_unknown_effect: std::sync::Arc::new(AtomicBool::new(false)),
@@ -500,13 +506,13 @@ impl ControlRequest {
 /// Fields are private so no module can invent an origin, operation, admission or host context.
 /// The only constructor takes an already-classified request, and [`reissue`] consumes the value
 /// once. A later caller cannot re-issue an arbitrary entry or grant.
-#[derive(Clone)]
 pub(crate) struct Reissue {
     bridge_effect: Option<BridgeEffect>,
     entry: EntryCategory,
     operation: Option<OperationId>,
     admission: Option<Admission>,
     admission_scope: Option<AuthenticatedHostScope>,
+    admission_billing: Option<Arc<()>>,
     work_started: std::sync::Arc<AtomicBool>,
     local_no_effect: std::sync::Arc<AtomicBool>,
     local_unknown_effect: std::sync::Arc<AtomicBool>,
@@ -517,12 +523,13 @@ pub(crate) struct Reissue {
 }
 
 impl Reissue {
-    pub(crate) fn from_request(req: &ControlRequest) -> Self {
+    pub(crate) fn from_request(req: &mut ControlRequest) -> Self {
         Self {
             entry: req.entry,
             operation: req.operation.clone(),
-            admission: req.admission.clone(),
-            admission_scope: req.admission_scope.clone(),
+            admission: req.admission.take(),
+            admission_scope: req.admission_scope.take(),
+            admission_billing: req.admission_billing.take(),
             work_started: req.work_started.clone(),
             local_no_effect: req.local_no_effect.clone(),
             local_unknown_effect: req.local_unknown_effect.clone(),
@@ -545,6 +552,7 @@ pub(crate) fn reissue(parts: Reissue, method: impl Into<String>, params: Value) 
         operation,
         admission,
         admission_scope,
+        admission_billing,
         work_started,
         local_no_effect,
         local_unknown_effect,
@@ -567,6 +575,7 @@ pub(crate) fn reissue(parts: Reissue, method: impl Into<String>, params: Value) 
         operation,
         admission,
         admission_scope,
+        admission_billing,
         work_started,
         local_no_effect,
         local_unknown_effect,
@@ -726,30 +735,11 @@ fn begin_registered_bridge(
 /// keeps it; later shared dispatch resolves the stored value instead of billing again. A refusal
 /// is never stored and is sent to the caller by the seam that took it.
 pub(crate) fn admit_once(app: &mut SolveApp, req: &mut ControlRequest) -> Result<Admission, Refusal> {
-    if let Some(refusal) = entry_refusal(req) {
+    if let Some(refusal) = predispatch_refusal(req) {
+        release_unstarted_with(app, req, refusal.code);
         return Err(refusal);
-    }
-    if let Some(refusal) = async_native_refusal(req) {
-        return Err(refusal);
-    }
-    if let Some(refusal) = controlled_multi_step_refusal(req) {
-        return Err(refusal);
-    }
-    if let Some(refusal) = controlled_capture_refusal(req) {
-        return Err(refusal);
-    }
-    // A host-minted context with an already expired window must not be dispatched, even if a
-    // request was held for a while. The actual durable commit deadline remains Task 9's gate;
-    // this is the admission-side check the host can prove now.
-    if let (Some(deadline), Some(now)) = (req.deadline.as_ref(), req.now)
-        && deadline.remaining(now).is_none()
-    {
-        return Err(Refusal::new(RefusalCode::UnsafeToStart, "the forwarded authorization window has passed"));
     }
     if let Some(admission) = req.admission.clone() {
-        if let Some(refusal) = admission_binding_refusal(req, &admission) {
-            return Err(refusal);
-        }
         if req.admission_scope.is_none()
             && let Some(trusted) = req.trusted.as_ref()
         {
@@ -778,19 +768,34 @@ pub(crate) fn admit_once(app: &mut SolveApp, req: &mut ControlRequest) -> Result
         Admission::Refused(refusal) => Err(refusal),
         admission => {
             // Bind this admission to the scope the host can prove now, before the gate reads it.
-            req.admission_scope = app.commit_scope.clone();
+            bind_billing_source(app, req, &admission);
+            req.admission = Some(admission.clone());
             if let Some(refusal) = authority_refusal(app, req, &admission) {
                 // Nothing has been dispatched for a fresh admission, so this is positive no-effect
                 // evidence and the just-taken hold can be released.
-                req.admission_scope = None;
-                release_admission(app, &admission, refusal.code);
+                release_unstarted_with(app, req, refusal.code);
                 return Err(refusal);
             }
-            req.admission = Some(admission.clone());
             register_control_renewal(app, req, &admission);
             Ok(admission)
         }
     }
+}
+
+fn bind_billing_source(app: &SolveApp, req: &mut ControlRequest, admission: &Admission) {
+    if matches!(admission, Admission::NewlyAdmitted { .. }) {
+        req.admission_scope = app.commit_scope.clone();
+        req.admission_billing = app.billing_source_identity().cloned();
+    }
+}
+
+fn same_billing_authority(app: &SolveApp, scope: Option<&AuthenticatedHostScope>, source: Option<&Arc<()>>) -> bool {
+    scope.is_some_and(|scope| scope.is_provable() && app.commit_scope.as_ref() == Some(scope))
+        && source.zip(app.billing_source_identity()).is_some_and(|(original, installed)| Arc::ptr_eq(original, installed))
+}
+
+fn log_unsettled_release(operation: &OperationId) {
+    log::warn!("control: release for operation {} is unsettled; its admitting billing authority is no longer available", operation.as_str());
 }
 
 fn register_control_renewal(app: &mut SolveApp, req: &ControlRequest, admission: &Admission) {
@@ -807,16 +812,26 @@ fn register_control_renewal(app: &mut SolveApp, req: &ControlRequest, admission:
 /// Release a just-taken, never-dispatched admission. Only call this when there is positive
 /// evidence that no effect occurred (for example, admission itself refused before any step).
 /// A release transport failure is kept as recovery work instead of silently discarded.
-fn release_admission(app: &mut SolveApp, admission: &Admission, reason: RefusalCode) {
-    if let Admission::NewlyAdmitted { operation, .. } = admission {
-        app.account.control_finished(operation);
+fn release_admission(
+    app: &mut SolveApp,
+    admission: Admission,
+    scope: Option<AuthenticatedHostScope>,
+    source: Option<Arc<()>>,
+    reason: RefusalCode,
+) {
+    let Admission::NewlyAdmitted { operation, .. } = admission else { return };
+    app.account.control_finished(&operation);
+    if !same_billing_authority(app, scope.as_ref(), source.as_ref()) {
+        log_unsettled_release(&operation);
+        return;
     }
-    if let Admission::NewlyAdmitted { operation, .. } = admission
-        && let Some(mut source) = app.billing_source()
-        && let Err(refusal) = source.port().release(operation, reason)
-    {
+    let Some(mut billing) = app.billing_source() else {
+        log_unsettled_release(&operation);
+        return;
+    };
+    if let Err(refusal) = billing.port().release(&operation, reason) {
         app.pending_settlements.push(SettlementNotice {
-            operation: operation.clone(),
+            operation,
             kind: SettlementNoticeKind::TransportFailed { action: SettlementAction::Release(reason), code: refusal.code },
         });
     }
@@ -835,13 +850,14 @@ pub(crate) fn release_unstarted_with(app: &mut SolveApp, req: &mut ControlReques
         return;
     }
     let admission = req.admission.take();
-    req.admission_scope = None;
+    let scope = req.admission_scope.take();
+    let billing = req.admission_billing.take();
     if req.bridge_effect.is_some() {
         // The worker owns settlement for the admitted bridge request.
         return;
     }
     if let Some(admission) = admission {
-        release_admission(app, &admission, reason);
+        release_admission(app, admission, scope, billing, reason);
     }
 }
 
@@ -850,12 +866,13 @@ pub(crate) fn release_reissue_unstarted(app: &mut SolveApp, reissue: &mut Reissu
         return;
     }
     let admission = reissue.admission.take();
-    reissue.admission_scope = None;
+    let scope = reissue.admission_scope.take();
+    let billing = reissue.admission_billing.take();
     if reissue.bridge_effect.is_some() {
         return;
     }
     if let Some(admission) = admission {
-        release_admission(app, &admission, reason);
+        release_admission(app, admission, scope, billing, reason);
     }
 }
 
@@ -951,7 +968,9 @@ pub mod disposal_test {
     }
 
     pub fn cancel_reissue(app: &mut SolveApp, req: ControlRequest) {
-        let mut reissue = Reissue::from_request(&req);
+        let mut req = req;
+        let mut reissue = Reissue::from_request(&mut req);
+        release_unstarted(app, &mut req);
         release_reissue_unstarted(app, &mut reissue, RefusalCode::UnsafeToStart);
         release_reissue_unstarted(app, &mut reissue, RefusalCode::UnsafeToStart);
     }
@@ -1050,6 +1069,14 @@ fn admission_binding_refusal(req: &ControlRequest, admission: &Admission) -> Opt
         Admission::Allowed | Admission::AlreadyExists { .. } => None,
         Admission::Refused(refusal) => Some(refusal.clone()),
     }
+}
+
+fn predispatch_refusal(req: &ControlRequest) -> Option<Refusal> {
+    entry_refusal(req)
+        .or_else(|| async_native_refusal(req))
+        .or_else(|| controlled_multi_step_refusal(req))
+        .or_else(|| controlled_capture_refusal(req))
+        .or_else(|| req.admission.as_ref().and_then(|admission| admission_binding_refusal(req, admission)))
 }
 
 /// Whether the admission carries authority to run the operation now. `AlreadyExists` is status,
@@ -1500,6 +1527,9 @@ fn authority_refusal_with(app: &SolveApp, req: &ControlRequest, admission: &Admi
         }
         None => {}
     }
+    if req.bridge_effect.is_none() && !same_billing_authority(app, req.admission_scope.as_ref(), req.admission_billing.as_ref()) {
+        return Some(Refusal::new(RefusalCode::AuthRequired, "the operation's admitting billing authority is no longer installed"));
+    }
     let availability = match account.status() {
         Ok(availability) => availability,
         Err(_) => return Some(Refusal::new(RefusalCode::AuthUnavailable, "the current account status is unavailable")),
@@ -1621,6 +1651,7 @@ pub struct SettlementNotice {
 /// failures are returned as explicit recovery notices instead of silently succeeding.
 fn settle_result(
     app: &mut SolveApp,
+    req: &ControlRequest,
     admission: &Admission,
     decision: CommitDecision,
     host_no_effect: bool,
@@ -1630,6 +1661,12 @@ fn settle_result(
     let Admission::NewlyAdmitted { operation, .. } = admission else { return None };
     let evidence = result_evidence(out, host_no_effect, host_unknown);
     let action = settlement_for(evidence);
+    if matches!(action, SettlementAction::Release(_))
+        && !same_billing_authority(app, req.admission_scope.as_ref(), req.admission_billing.as_ref())
+    {
+        log_unsettled_release(operation);
+        return Some(SettlementNotice { operation: operation.clone(), kind: SettlementNoticeKind::Deferred { evidence } });
+    }
     if !decision.allowed()
         && let SettlementAction::Commit(_) = action
     {
@@ -2351,19 +2388,7 @@ pub fn handle(app: &mut SolveApp, ctx: &egui::Context, req: &mut ControlRequest)
     // The trusted entry is classified before any method, parameter or command dispatch. Free
     // human and browser entries pass; an unclassified entry is refused without touching the
     // design, and a controlled entry needs host authority before it can dispatch.
-    if let Some(refusal) = entry_refusal(req) {
-        release_unstarted_with(app, req, refusal.code);
-        return admission_refusal(&refusal);
-    }
-    if let Some(refusal) = async_native_refusal(req) {
-        release_unstarted_with(app, req, refusal.code);
-        return admission_refusal(&refusal);
-    }
-    if let Some(refusal) = controlled_multi_step_refusal(req) {
-        release_unstarted_with(app, req, refusal.code);
-        return admission_refusal(&refusal);
-    }
-    if let Some(refusal) = controlled_capture_refusal(req) {
+    if let Some(refusal) = predispatch_refusal(req) {
         release_unstarted_with(app, req, refusal.code);
         return admission_refusal(&refusal);
     }
@@ -2390,7 +2415,9 @@ pub fn handle(app: &mut SolveApp, ctx: &egui::Context, req: &mut ControlRequest)
                 }
                 return admission_refusal(&refusal);
             }
-            admit_for_app(app, req)
+            let admission = admit_for_app(app, req);
+            bind_billing_source(app, req, &admission);
+            admission
         }
     };
     if let Admission::Refused(refusal) = &admission {
@@ -2407,7 +2434,7 @@ pub fn handle(app: &mut SolveApp, ctx: &egui::Context, req: &mut ControlRequest)
             release_unstarted_with(app, req, refusal.code);
         } else {
             // This fallback admitted the request here but never stored it; nothing ran.
-            release_admission(app, &admission, refusal.code);
+            release_admission(app, admission, req.admission_scope.take(), req.admission_billing.take(), refusal.code);
         }
         return admission_refusal(&refusal);
     }
@@ -2446,7 +2473,7 @@ pub fn handle(app: &mut SolveApp, ctx: &egui::Context, req: &mut ControlRequest)
             _ => None,
         }
     } else {
-        settle_result(app, &admission, decision, no_effect, unknown, &out)
+        settle_result(app, req, &admission, decision, no_effect, unknown, &out)
     };
     if !decision.allowed() {
         let CommitDecision::Drop { code } = decision else { return out };
@@ -4343,7 +4370,7 @@ mod tests {
         let (mut req, _rx) = ControlRequest::trusted_control("engine.execute", json!({"command":"solid.box","params":{}}));
         assert!(matches!(admit_once(&mut app, &mut req), Ok(Admission::NewlyAdmitted { .. })));
         assert_eq!(admits.load(Ordering::Relaxed), 1);
-        let parts = Reissue::from_request(&req);
+        let parts = Reissue::from_request(&mut req);
         let (mut reissued, _rx) = reissue(parts, "engine.execute", json!({"command":"solid.box","params":{}}));
         assert!(matches!(admit_once(&mut app, &mut reissued), Ok(Admission::NewlyAdmitted { .. })));
         assert_eq!(admits.load(Ordering::Relaxed), 1, "a resumption keeps the first admission");
@@ -4978,7 +5005,7 @@ mod tests {
         let out = Outcome::Done(json!({"ok": true, "result": {}}));
         let decision = commit_decision(&app, &req, &admission, &out);
         assert_eq!(decision, CommitDecision::Drop { code: RefusalCode::AccountDisabled });
-        settle_result(&mut app, &admission, decision, false, false, &out);
+        settle_result(&mut app, &req, &admission, decision, false, false, &out);
         assert_eq!(bodies(&app), 0, "a result observed after revocation writes no state");
         assert_eq!(commits.load(Ordering::Relaxed), 0, "a dropped result is never charged as an applied effect");
         assert_eq!(releases.load(Ordering::Relaxed), 0, "a dropped effect has no positive no-effect proof, so its hold stays");
@@ -4994,11 +5021,11 @@ mod tests {
         let applied = Outcome::Done(json!({"ok": true, "result": {}}));
         assert!(commit_decision(&app, &req, &admission, &applied).allowed());
         let decision = commit_decision(&app, &req, &admission, &applied);
-        settle_result(&mut app, &admission, decision, false, false, &applied);
+        settle_result(&mut app, &req, &admission, decision, false, false, &applied);
         assert_eq!(commits.load(Ordering::Relaxed), 1);
         authority.revoke();
         let decision = commit_decision(&app, &req, &admission, &applied);
-        settle_result(&mut app, &admission, decision, false, false, &applied);
+        settle_result(&mut app, &req, &admission, decision, false, false, &applied);
         assert_eq!(commits.load(Ordering::Relaxed), 1, "a committed operation keeps its one settlement after revocation");
     }
 
@@ -5025,7 +5052,7 @@ mod tests {
         let out = Outcome::Done(json!({"ok": true, "result": {}}));
         let decision = commit_decision(&app, &req, &admission, &out);
         assert_eq!(decision, CommitDecision::Drop { code: RefusalCode::AuthRequired });
-        settle_result(&mut app, &admission, decision, false, false, &out);
+        settle_result(&mut app, &req, &admission, decision, false, false, &out);
         assert_eq!(commits.load(Ordering::Relaxed), 0, "another account's result is never written or charged");
     }
 
@@ -5043,7 +5070,7 @@ mod tests {
         ] {
             let decision = commit_decision(&app, &req, &admission, &out);
             assert!(decision.allowed(), "a local refusal that ran no command keeps its authorization");
-            settle_result(&mut app, &admission, decision, true, false, &out);
+            settle_result(&mut app, &req, &admission, decision, true, false, &out);
         }
         assert_eq!(releases.load(Ordering::Relaxed), 2, "both proven no-effect results release their holds");
         assert_eq!(commits.load(Ordering::Relaxed), 0, "a proven no-effect result is never charged");
@@ -5056,7 +5083,7 @@ mod tests {
         let admission = admit_once(&mut app, &mut req).expect("admitted");
         let out = Outcome::Done(json!({"ok": false, "error": "not run: stale document", "errorDetails": {"code": "STALE_DOCUMENT"}}));
         assert_eq!(result_evidence(&out, false, false), ResultEvidence::Unknown, "a payload string is not host proof");
-        settle_result(&mut app, &admission, CommitDecision::Allow, false, false, &out);
+        settle_result(&mut app, &req, &admission, CommitDecision::Allow, false, false, &out);
         assert_eq!(commits.load(Ordering::Relaxed), 1, "an unproven failure finalizes as unknown");
         assert_eq!(releases.load(Ordering::Relaxed), 0, "a payload string never releases the hold");
     }
@@ -5073,7 +5100,8 @@ mod tests {
         );
         let admission = Admission::NewlyAdmitted { operation, grant };
         let out = Outcome::Done(json!({"ok": true, "result": {}}));
-        settle_result(&mut app, &admission, CommitDecision::Drop { code: RefusalCode::OperationFinalized }, false, false, &out);
+        let (req, _) = ControlRequest::trusted_control("engine.execute", json!({}));
+        settle_result(&mut app, &req, &admission, CommitDecision::Drop { code: RefusalCode::OperationFinalized }, false, false, &out);
         assert_eq!(commits.load(Ordering::Relaxed), 0, "a terminal operation is not charged");
         assert_eq!(releases.load(Ordering::Relaxed), 0, "a terminal operation is not released");
         assert!(app.pending_settlements.is_empty(), "a terminal Drop is not a recovery deferred to the host");
@@ -5091,7 +5119,8 @@ mod tests {
         );
         let admission = Admission::NewlyAdmitted { operation, grant };
         let out = Outcome::Done(json!({"ok": true, "result": {}}));
-        settle_result(&mut app, &admission, CommitDecision::Allow, false, false, &out);
+        let (req, _) = ControlRequest::trusted_control("engine.execute", json!({}));
+        settle_result(&mut app, &req, &admission, CommitDecision::Allow, false, false, &out);
         assert_eq!(commits.load(Ordering::Relaxed), 0, "a charged operation is never charged again");
         assert_eq!(releases.load(Ordering::Relaxed), 0, "a terminal operation is never released again");
         assert!(app.pending_settlements.is_empty(), "there is nothing to recover");
@@ -5120,7 +5149,7 @@ mod tests {
             ControlRequest::trusted_control("engine.execute", json!({"command":"solid.box","params":{"length":10,"width":10,"height":10}}));
         let admission = admit_once(&mut app, &mut req).expect("admitted");
         let out = Outcome::Done(json!({"ok": false, "error": "not run: local validation refused"}));
-        settle_result(&mut app, &admission, CommitDecision::Allow, true, false, &out);
+        settle_result(&mut app, &req, &admission, CommitDecision::Allow, true, false, &out);
         assert_eq!(releases.load(Ordering::Relaxed), 1, "the release was attempted once");
         assert_eq!(app.pending_settlements.len(), 1);
         assert!(matches!(app.pending_settlements[0].kind, SettlementNoticeKind::TransportFailed { action: SettlementAction::Release(_), .. }));
@@ -5136,7 +5165,7 @@ mod tests {
         let out = Outcome::Done(json!({"ok": true, "result": {}}));
         let decision = commit_decision(&app, &req, &admission, &out);
         assert_eq!(decision, CommitDecision::Drop { code: RefusalCode::AccountDisabled });
-        settle_result(&mut app, &admission, decision, false, false, &out);
+        settle_result(&mut app, &req, &admission, decision, false, false, &out);
         assert_eq!(commits.load(Ordering::Relaxed), 0, "a late effect is not charged under lost authority");
         assert_eq!(releases.load(Ordering::Relaxed), 0, "a retained effect is not released");
         assert_eq!(bodies(&app), 0, "settlement never reruns the engineering operation");
@@ -5258,7 +5287,7 @@ mod tests {
         let (mut req, _rx) =
             ControlRequest::trusted_control("engine.execute", json!({"command":"solid.box","params":{"length":10,"width":10,"height":10}}));
         admit_once(&mut app, &mut req).expect("admitted");
-        let mut reissue = Reissue::from_request(&req);
+        let mut reissue = Reissue::from_request(&mut req);
         release_reissue_unstarted(&mut app, &mut reissue, RefusalCode::UnsafeToStart);
         assert_eq!(releases.load(Ordering::Relaxed), 1);
         assert!(reissue.admission.is_none(), "the unstarted reissue consumes its admission");
@@ -5267,7 +5296,7 @@ mod tests {
             ControlRequest::trusted_control("engine.execute", json!({"command":"solid.box","params":{"length":10,"width":10,"height":10}}));
         admit_once(&mut app, &mut req).expect("admitted");
         req.work_started.store(true, Ordering::Relaxed);
-        let mut reissue = Reissue::from_request(&req);
+        let mut reissue = Reissue::from_request(&mut req);
         release_reissue_unstarted(&mut app, &mut reissue, RefusalCode::UnsafeToStart);
         assert_eq!(releases.load(Ordering::Relaxed), 1, "started work keeps its hold");
         assert!(reissue.admission.is_some());
@@ -5298,7 +5327,7 @@ mod tests {
         let decision = commit_decision(&app, &req, &admission, &out);
         assert_eq!(decision, CommitDecision::Drop { code: RefusalCode::AuthRequired });
         let before = other.operation_lookups();
-        settle_result(&mut app, &admission, decision, false, false, &out);
+        settle_result(&mut app, &req, &admission, decision, false, false, &out);
         assert_eq!(other.operation_lookups(), before, "the deferred disposition is recorded before any new-account lookup");
         assert_eq!(commits.load(Ordering::Relaxed), 0);
         assert_eq!(releases.load(Ordering::Relaxed), 0);
@@ -5314,7 +5343,7 @@ mod tests {
         let out = Outcome::Done(json!({"ok": false, "error": "the worker disconnected mid-command"}));
         assert_eq!(result_evidence(&out, false, false), ResultEvidence::Unknown);
         let decision = commit_decision(&app, &req, &admission, &out);
-        settle_result(&mut app, &admission, decision, false, false, &out);
+        settle_result(&mut app, &req, &admission, decision, false, false, &out);
         assert_eq!(commits.load(Ordering::Relaxed), 1, "the unknown outcome is finalized under its original id");
         assert_eq!(releases.load(Ordering::Relaxed), 0, "an unknown outcome is not a no-charge release");
         assert_eq!(bodies(&app), 0, "finalizing an unknown result never reruns the engineering operation");
