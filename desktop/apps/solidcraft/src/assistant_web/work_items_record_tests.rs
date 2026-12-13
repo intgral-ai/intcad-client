@@ -4513,6 +4513,80 @@ mod save_bridge_fixture {
 use save_bridge_fixture::SaveBridgeAccount;
 
 #[test]
+fn window_work_inbox_shared_revision() {
+    let mut host = Host::new("shared-inbox");
+    let (goal, requirements, decision) = inbox_records(&host);
+    ui::work_items_session::bind(&mut host.app, &goal).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        host.app.logic(&host.ctx);
+        let sidebar: Value = serde_json::from_str(&ui::tickets::page_state(&mut host.app)).unwrap();
+        let chat: Value = serde_json::from_str(&ui::agent_chat::web::state(&mut host.app)).unwrap();
+        let (sidebar, chat) = (&sidebar["workItemsInbox"], &chat["workItemsInbox"]);
+        assert!(sidebar.is_object() && chat.is_object(), "the two pages have no shared goal inbox");
+        if let Some(requests) = sidebar["requests"].as_array().filter(|requests| requests.len() >= 3) {
+            assert_eq!(chat["requests"], sidebar["requests"]);
+            assert_eq!(chat["generation"], sidebar["generation"]);
+            for id in requirements.iter().chain([&decision]) {
+                assert!(requests.iter().any(|request| request["item"] == *id && request["seen"].is_string()));
+            }
+            assert_eq!(sidebar["humanControlsReady"], false);
+            return;
+        }
+        assert!(Instant::now() < deadline, "the inbox did not load: {sidebar}");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn window_work_requires_human() {
+    use ui::control::{ControlRequest, Outcome};
+    let mut host = Host::new("human-inbox");
+    let (goal, requirements, decision) = inbox_records(&host);
+    let before = host.git_text(&["for-each-ref", "refs/heads"]);
+    let action = json!({"type":"ticket_work_items_human_response","item":requirements[0],"goal":goal});
+    assert!(host.send(action.clone()).is_err(), "Tickets wire message invoked the native response");
+    assert!(ui::agent_chat::web::act(&mut host.app, &host.ctx, &action.to_string()).is_err(), "Assistant wire message invoked the native response");
+    let store = WorkItems::open(&host.root).unwrap();
+    let seen = store.load(&decision).unwrap().tip;
+    let params = json!({"command":"work_item.choose_decision","params":{"id":decision,"seen":seen,"alternative":"one","reason":"reviewed"}});
+    let turn = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    for chat in [true, false] {
+        let (req, _) = ControlRequest::trusted_gui("engine.execute", params.clone());
+        let mut req = if chat { req.in_chat_turn(turn.clone()) } else { req };
+        let Outcome::Done(reply) = ui::control::handle(&mut host.app, &host.ctx, &mut req) else { panic!("expected a refusal") };
+        assert_eq!(reply["ok"], false, "{reply}");
+    }
+    let mut mcp = solidcraft_mcp::Server::new(Box::new(solidcraft_mcp::Headless::new(host.app.session.scratch())));
+    let reply = mcp.handle(json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"work_item.choose_decision","arguments":params["params"]}})).unwrap();
+    assert!(reply.get("error").is_some() || reply["result"]["isError"] == true, "{reply}");
+    assert_eq!(host.git_text(&["for-each-ref", "refs/heads"]), before);
+
+    host.set_account(None);
+    let state: Value = serde_json::from_str(&ui::tickets::page_state(&mut host.app)).unwrap();
+    assert_eq!(state["workItemsInbox"]["readOnly"], true, "signed-out windows need a read-only inbox");
+}
+
+fn inbox_records(host: &Host) -> (String, Vec<String>, String) {
+    use intcad_project::work_items::format::Link;
+    let store = WorkItems::open(&host.root).unwrap();
+    let person = Actor::human("alice").unwrap();
+    let requirements: Vec<String> = ["Opening width", "Fastener access"].into_iter().map(|title| {
+        store.create_as(&person, CreateDraft { kind: "requirement".into(), title: title.into(),
+            extra: serde_json::from_value(json!({"state":"pending"})).unwrap(), ..Default::default() }).unwrap().item.id
+    }).collect();
+    let goal = store.create_as(&person, CreateDraft { kind: "goal".into(), title: "Fit the cover".into(),
+        links: requirements.iter().map(|id| Link { rel: "requires".into(), id: id.clone() }).collect(),
+        ..Default::default() }).unwrap().item.id;
+    let decision = store.create_as(&person, CreateDraft { kind: "decision".into(), title: "Choose a handle".into(),
+        links: vec![Link { rel: "resolves".into(), id: goal.clone() }],
+        extra: serde_json::from_value(json!({"alternatives":[{"id":"one","title":"Straight","note":"A straight handle"}]})).unwrap(),
+        ..Default::default() }).unwrap().item.id;
+    (goal, requirements, decision)
+}
+
+#[test]
 fn window_work_one_session() {
     let mut host = Host::new("window-one-session");
     let binding = ui::work_items_session::bind(&mut host.app, "g01")
