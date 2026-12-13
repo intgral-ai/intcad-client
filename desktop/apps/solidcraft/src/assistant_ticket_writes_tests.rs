@@ -305,10 +305,11 @@ fn project_fixture(label: &str) -> ProjectFixture {
     let made = intcad_project::project::create(&base, "Bracket", "Bracket").unwrap();
     let plan = intcad_project::work_items::WorkItems::plan_init(made.project.root()).unwrap();
     let store = intcad_project::work_items::WorkItems::apply_init_with_identity(&plan, Some(("R22 Fixture", "r22@example.invalid"))).unwrap();
+    let actor = intcad_project::work_items::Actor::human("R22 Fixture").unwrap();
     let created = store
-        .create(intcad_project::work_items::CreateDraft { kind: "goal".into(), title: "Goal".into(), ..Default::default() })
+        .create_as(&actor, intcad_project::work_items::CreateDraft { kind: "goal".into(), title: "Goal".into(), ..Default::default() })
         .unwrap();
-    store.comment(&created.item.id, "R22 Fixture", "opened", None).unwrap();
+    store.comment(&created.item.id, &actor, "opened", None).unwrap();
     let person = intcad_project::project::tickets::Person { account: "r22".into(), name: "R22 Fixture".into() };
     let by = intcad_project::project::tickets::Who::of(intcad_project::project::tickets::Actor::Person, Some(&person));
     let limit = intcad_project::project::tickets::Limit::default();
@@ -439,9 +440,10 @@ fn writes(project: &ProjectFixture) -> Vec<(&'static str, &'static str, Value)> 
         ],
         "Contribute a volume requirement", true,
     ).unwrap();
-    let review = Integration::start(root, source, task).unwrap().finish_review(Some(item), "Review the task contribution").unwrap();
+    let actor = intcad_project::work_items::Actor::human("R22 Fixture").unwrap();
+    let review = Integration::start(root, source, task).unwrap().finish_review(Some(item), &actor, "Review the task contribution").unwrap();
     let pending = Integration::start(root, source, task).unwrap().checkpoint().unwrap();
-    let delivery = Integration::start(root, task, main).unwrap().finish_review(Some(item), "Review delivery to main").unwrap();
+    let delivery = Integration::start(root, task, main).unwrap().finish_review(Some(item), &actor, "Review delivery to main").unwrap();
     let init = WorkItems::plan_init(root).unwrap().confirmation().unwrap();
     let migration = serde_json::to_value(migrate::preview(root).unwrap()).unwrap();
     vec![

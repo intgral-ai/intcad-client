@@ -1499,8 +1499,9 @@ fn record_save_destinations_refuse_project_owned_work_items_data() {
 
     let mut host = Host::signed_out("reserved-save");
     let store = WorkItems::open(&host.root).unwrap();
-    let item = store.create(CreateDraft { kind: "goal".into(), title: "Save destination".into(), ..Default::default() }).unwrap();
-    store.comment(&item.item.id, "Fixture", "Keep this event", None).unwrap();
+    let actor = Actor::human("Fixture").unwrap();
+    let item = store.create_as(&actor, CreateDraft { kind: "goal".into(), title: "Save destination".into(), ..Default::default() }).unwrap();
+    store.comment(&item.item.id, &actor, "Keep this event", None).unwrap();
     host.git_text(&["switch", item.branch.strip_prefix("refs/heads/").unwrap()]);
     let events = store.events(&item.item.id).unwrap();
     assert_eq!(events.len(), 1);
