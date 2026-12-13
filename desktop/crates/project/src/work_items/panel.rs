@@ -251,6 +251,23 @@ impl HistoryJob {
     }
 }
 
+#[cfg(feature = "test-support")]
+static TEST_BEFORE_CHANGE_LOCK: std::sync::Mutex<std::collections::BTreeMap<(PathBuf, bool), Box<dyn FnOnce() + Send>>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+#[cfg(feature = "test-support")]
+pub fn test_before_change_lock(root: PathBuf, publishing: bool, callback: impl FnOnce() + Send + 'static) {
+    assert!(TEST_BEFORE_CHANGE_LOCK.lock().unwrap().insert((root, publishing), Box::new(callback)).is_none());
+}
+
+#[cfg(feature = "test-support")]
+pub(super) fn park_before_change_lock(git: &Git, publishing: bool) {
+    let callback = TEST_BEFORE_CHANGE_LOCK.lock().unwrap().remove(&(git.root().to_owned(), publishing));
+    if let Some(callback) = callback {
+        callback();
+    }
+}
+
 /// Host tests: report the next real goal publication as unverifiable, keeping its hold.
 #[cfg(any(test, feature = "test-support"))]
 pub fn test_force_next_goal_publication_uncertain(root: &std::path::Path) {

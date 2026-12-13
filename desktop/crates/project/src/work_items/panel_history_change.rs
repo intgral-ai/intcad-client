@@ -633,6 +633,8 @@ fn prepare(
     if !unchanged(&read, view)? {
         return Err(Stale);
     }
+    #[cfg(feature = "test-support")]
+    super::panel::park_before_change_lock(&read, false);
     let _lock = Lock::acquire(&read).map_err(|error| invalid(error.to_string()))?;
     write_admission(&read, &request.target, until)?;
     if !unchanged(&read, view)? {
@@ -968,6 +970,8 @@ fn publish_with_ack(
     if !unchanged(&read, view)? {
         return Ok(Stale);
     }
+    #[cfg(feature = "test-support")]
+    super::panel::park_before_change_lock(&read, true);
     let _lock = Lock::acquire(&read).map_err(|error| invalid(error.to_string()))?;
     // The publication below uses the caller's unbounded handle, not this bounded read handle.
     // Its repository-fact cache may predate the lock, so clear it on the handle that publishes.

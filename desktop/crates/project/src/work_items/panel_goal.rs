@@ -723,6 +723,8 @@ fn prepare_inner(git: &Git, review: Review) -> Result<Option<PreparedClosure>, C
     if !unchanged(&read, &review.checkout, reference, tip)? {
         return Ok(None);
     }
+    #[cfg(feature = "test-support")]
+    super::panel::park_before_change_lock(&git, false);
     let _lock = Lock::acquire(&git).map_err(|error| invalid(error.to_string()))?;
     if !unchanged(&read, &review.checkout, reference, tip)? {
         return Ok(None);
@@ -857,6 +859,8 @@ fn publish_inner(
     if stale()? {
         return Ok(GoalPublication::Stale);
     }
+    #[cfg(feature = "test-support")]
+    super::panel::park_before_change_lock(&read, true);
     let _lock = Lock::acquire(&read).map_err(|error| invalid(error.to_string()))?;
     complete_local(&read)?;
     // Check the Git transaction floor and hook configuration before prepare;

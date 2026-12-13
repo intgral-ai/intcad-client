@@ -201,14 +201,18 @@ impl Goal {
         let review = self.request("review", review_id);
         self.post(review);
         self.settle();
+        self.submit_confirmation(confirmation_id);
+        self.ready();
+        self.assert_not_published();
+    }
+
+    fn submit_confirmation(&mut self, confirmation_id: &str) {
         let reply = self.state()["workItemsGoal"]["review"].clone();
         assert_eq!(reply["canConfirm"], true, "{reply}");
         let mut confirm = self.request("confirm", confirmation_id);
         confirm["review"] = reply["id"].clone();
         confirm["tree"] = reply["tree"].clone();
         self.post(confirm);
-        self.ready();
-        self.assert_not_published();
     }
 
     /// Prepare a confirmation and stop its publication worker, returning the release gate.
@@ -2038,13 +2042,17 @@ fn confirm_delivery_change(fixture: &mut Goal, preview: Value) {
 }
 
 fn prepare_notice_change(fixture: &mut Goal, preview: Value) {
+    submit_notice_change(fixture, preview);
+    fixture.ready();
+}
+
+fn submit_notice_change(fixture: &mut Goal, preview: Value) {
     fixture.post(preview.clone());
     assert_eq!(fixture.state()["workItemsDeliveryChange"]["status"], "pending", "native preview was not admitted");
     fixture.settle();
     let state = fixture.state();
     let view = state["workItemsDeliveryChange"]["review"].clone();
     fixture.post(delivery_confirm(&preview, &view));
-    fixture.ready();
 }
 
 /// Open a second real project with `Box.sc` and make it the active tab.
@@ -5254,25 +5262,54 @@ fn a_goal_spawn_failure_leaves_no_uncertain_hold() {
 
 #[test]
 fn revoked_writer_refuses_parked_goal_publication() {
-    let mut goal = Goal::new();
-    let gate = goal.start_publication();
-    assert_revoked_publication(&mut goal, gate, false);
-    goal.prepare_confirmation_with_ids("review-again", "confirm-again");
-    goal.settle();
-    assert_ne!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip);
+    check_revoked_goal_phase(true);
+}
+
+#[test]
+fn revoked_writer_refuses_parked_goal_preparation() {
+    check_revoked_goal_phase(false);
+}
+
+fn check_revoked_goal_phase(publishing: bool) {
+        let mut goal = Goal::new();
+        let (release, entered) = park_before_change_lock(&goal, publishing);
+        if publishing {
+            goal.prepare_confirmation();
+            goal.admit_publication();
+        } else {
+            let review = goal.request("review", "review");
+            goal.post(review);
+            goal.settle();
+            goal.submit_confirmation("confirm");
+        }
+        entered.recv_timeout(Duration::from_secs(15)).expect("goal worker never reached the project lock");
+        assert_revoked_publication(&mut goal, release, false);
+        goal.prepare_confirmation_with_ids("review-again", "confirm-again");
+        goal.settle();
+        assert_ne!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip);
 }
 
 #[test]
 fn revoked_writer_refuses_parked_delivery_undo() {
-    check_revoked_delivery_publication(false);
+    check_revoked_delivery_phase(false, true);
 }
 
 #[test]
 fn revoked_writer_refuses_parked_file_restore() {
-    check_revoked_delivery_publication(true);
+    check_revoked_delivery_phase(true, true);
 }
 
-fn check_revoked_delivery_publication(restore: bool) {
+#[test]
+fn revoked_writer_refuses_parked_undo_preparation() {
+    check_revoked_delivery_phase(false, false);
+}
+
+#[test]
+fn revoked_writer_refuses_parked_restore_preparation() {
+    check_revoked_delivery_phase(true, false);
+}
+
+fn check_revoked_delivery_phase(restore: bool, publishing: bool) {
     let mut goal = Goal::new();
     let (delivery, _, _, _) = deliver_checked_out_change(&mut goal);
     settle_delivery_reload(&mut goal);
@@ -5281,22 +5318,38 @@ fn check_revoked_delivery_publication(restore: bool) {
         if restore { restore_preview(goal, &history) } else { delivery_preview(goal, &history) }
     };
     let request = preview(&mut goal);
-    prepare_notice_change(&mut goal, request);
-    let gate = ui::tickets::test_stall_next_tickets_worker(&mut goal.app);
-    goal.admit_publication();
-    assert_revoked_publication(&mut goal, gate, true);
+    let (release, entered) = park_before_change_lock(&goal, publishing);
+    submit_notice_change(&mut goal, request);
+    if publishing {
+        goal.admit_publication();
+    }
+    entered.recv_timeout(Duration::from_secs(15)).expect("delivery worker never reached the project lock");
+    assert_revoked_publication(&mut goal, release, true);
     let request = preview(&mut goal);
     confirm_delivery_change(&mut goal, request);
     assert_eq!(goal.state()["workItemsDeliveryChange"]["result"]["status"], "recorded");
 }
 
+fn park_before_change_lock(goal: &Goal, publishing: bool) -> (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>) {
+    let (release, parked) = std::sync::mpsc::channel();
+    let (entered, at_lock) = std::sync::mpsc::channel();
+    intcad_project::work_items::panel::test_before_change_lock(goal.git.root().to_owned(), publishing, move || {
+        let _ = entered.send(());
+        let _ = parked.recv();
+    });
+    (release, at_lock)
+}
+
 fn assert_revoked_publication(goal: &mut Goal, gate: std::sync::mpsc::Sender<()>, delivery: bool) {
     use crate::assistant_ticket_writes_tests::project_evidence;
+    let objects = || ["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"];
+    let before_objects = goal.git.text(&objects()).unwrap();
     let before = project_evidence(&goal.root);
     goal.app.account = ui::account::State::default();
     ui::tickets::test_account_changed(&mut goal.app);
     gate.send(()).unwrap();
     goal.settle_publication();
+    assert_eq!(goal.git.text(&objects()).unwrap(), before_objects, "a revoked worker wrote candidate objects");
     assert!(project_evidence(&goal.root) == before, "a revoked publication changed the project");
     let state = goal.state();
     let reply = &state[if delivery { "workItemsDeliveryChange" } else { "workItemsGoal" }];
