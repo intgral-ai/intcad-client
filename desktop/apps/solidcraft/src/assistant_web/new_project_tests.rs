@@ -60,7 +60,8 @@ impl Host {
 
     fn open_tickets_form(&mut self, kind: &str) {
         crate::assistant_ticket_writes_tests::sign_in_fixture(&mut self.app);
-        ui::tickets::receive(&mut self.app, &self.ctx, &json!({"type":kind}).to_string()).unwrap();
+        let activation = self.state()["ticketActivation"].clone();
+        ui::tickets::receive(&mut self.app, &self.ctx, &json!({"type":kind,"activation":activation}).to_string()).unwrap();
     }
 
     /// Draw the real desktop content, so a window's own action dispatch runs.

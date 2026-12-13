@@ -143,8 +143,23 @@ struct WorkItemsHistory {
 }
 
 /// What the host keeps between frames for a Tickets view.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(PartialEq)]
+struct PageOwner {
+    root: Option<PathBuf>,
+    design: Option<String>,
+    session: u64,
+    writer: Option<crate::account::RecordWriter>,
+}
+
 #[derive(Default)]
 pub struct State {
+    #[cfg(not(target_arch = "wasm32"))]
+    page_owner: Option<PageOwner>,
+    #[cfg(not(target_arch = "wasm32"))]
+    page_activation: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    write_refusals: Vec<serde_json::Value>,
     #[cfg(not(target_arch = "wasm32"))]
     work_items: intcad_project::work_items::panel::Panel,
     #[cfg(not(target_arch = "wasm32"))]
@@ -341,8 +356,30 @@ pub fn root(app: &mut SolveApp) -> Option<PathBuf> {
         app.tickets.last_states = None;
         app.tickets.started_bodies.clear();
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let owner = PageOwner {
+            root: app.tickets.root.clone(),
+            design: app.session.path.clone(),
+            session: app.session.uid,
+            writer: app.account.record_writer(),
+        };
+        if app.tickets.page_owner.as_ref() != Some(&owner) {
+            app.tickets.page_owner = Some(owner);
+            app.tickets.page_activation = app.tickets.page_activation.wrapping_add(1);
+        }
+    }
     app.tickets.root.clone()
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn page_activation(app: &mut SolveApp) -> u64 {
+    root(app);
+    app.tickets.page_activation
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const STALE_PAGE: &str = "the Tickets project changed; open it again";
 
 /// A project was made, or its version history was initialized: detect the project and read the
 /// Work Items view again in this same session, without reopening the design.
@@ -2545,6 +2582,8 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "workItemsContext": app.tickets.work_items.context(),
             "workItemsSetupError": app.tickets.work_items_setup_error,
             "ticketPanelReadOnly": read_only,
+            "ticketActivation": app.tickets.page_activation.to_string(),
+            "ticketWriteRefusals": app.tickets.write_refusals,
             "workItemsCanComment": !read_only && app.tickets.host.enabled && work_items_record::readable_checkout(app).is_some(),
             "workItemsAccountEntry": account_entry,
             "workItemsRecord": crate::save_job::record_page(app),
@@ -2610,6 +2649,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
     let state = serde_json::json!({
         "view": "tickets",
         "ticketPanelReadOnly": read_only,
+        "ticketActivation": tickets.page_activation.to_string(),
         "workItemsAccountEntry": account_entry,
         "workItemsContext": tickets.work_items.context(),
         "workItemsNotice": notice.first,
@@ -2976,9 +3016,29 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
     let ask = action.get("ask").and_then(serde_json::Value::as_u64);
     let kind = action.get("type").and_then(serde_json::Value::as_str).ok_or("no type")?;
     if page_message_access(kind) != Some(PageMessageAccess::Read) && !crate::save_job::signed_in_writer(app) {
+        if matches!(kind, "ticket_work_items_create" | "ticket_work_items_edit" | "ticket_work_items_requirement_add")
+            && let (Some(request), Some(context)) = (action["request"].as_str(), action["context"].as_str())
+            && context == app.tickets.work_items.context()
+            && request.len() <= 128
+        {
+            let receipts = &mut app.tickets.write_refusals;
+            if receipts.len() >= 32 {
+                receipts.remove(0);
+            }
+            receipts.push(serde_json::json!({
+                "type": kind, "request": request, "context": context, "code": "sign_in_to_make_changes",
+            }));
+        }
         answer(app, (n, ask, false));
         ctx.request_repaint();
         return Err(page_sign_in_refusal(app));
+    }
+    let needs_activation = (kind.starts_with("ticket_") && !kind.starts_with("ticket_work_items_"))
+        || matches!(kind, "ticket_work_items_setup" | "ticket_work_items_identity");
+    if needs_activation && action["activation"].as_str().and_then(|value| value.parse::<u64>().ok()) != Some(page_activation(app)) {
+        answer(app, (n, ask, false));
+        ctx.request_repaint();
+        return Err(STALE_PAGE.into());
     }
     // The notice's Sign in action leads to the one account entry: the title-bar panel. It never
     // starts sign-in from a page-originated message; only the panel's own trusted press may.
@@ -3693,6 +3753,7 @@ fn attach(app: &mut SolveApp, to: Option<Target>) {
         page_sign_in_refusal(app);
         return;
     };
+    let activation = page_activation(app);
     app.pick_file(
         tr("ui.tickets_attachments"),
         &["pdf", "png", "jpg", "jpeg", "gif", "webp", "step", "stp", "dxf", "txt", "md"],
@@ -3700,6 +3761,10 @@ fn attach(app: &mut SolveApp, to: Option<Target>) {
             let (Some(path), Some(root)) = (path, root(app)) else { return };
             if !crate::save_job::signed_in_writer(app) || !writer.may_start() {
                 page_sign_in_refusal(app);
+                return;
+            }
+            if page_activation(app) != activation {
+                app.tickets.error = Some(STALE_PAGE.into());
                 return;
             }
             let comment = match to {
