@@ -183,6 +183,33 @@ fn missing_git_on_a_store_read_offers_restart_and_no_retry() {
 }
 
 #[test]
+fn store_conversion_preserves_the_same_typed_version_error_as_direct_construction() {
+    use intcad_project::work_items::git::Version;
+    let found = Version(2, 25, 9);
+    let required = Version(2, 26, 0);
+    let old = || GitError::TooOld { found, required };
+    for error in [StoreError::from(old()), StoreError::Git(old())] {
+        assert!(matches!(&error, StoreError::Git(GitError::TooOld { found: installed, required: floor })
+            if (*installed, *floor) == (found, required)), "{error:?}");
+        for notice in [PageError::of_store(&error), PageError::of_store_read(&error)] {
+            assert_eq!(notice.situation(), Situation::GitTooOld);
+            assert_eq!(notice.action(), Action::None);
+            assert!(notice.details().contains("2.25.9"));
+        }
+    }
+
+    let unknown = || GitError::VersionUnknown("unusable probe".into());
+    for error in [StoreError::from(unknown()), StoreError::Git(unknown())] {
+        assert!(matches!(&error, StoreError::Git(GitError::VersionUnknown(_))));
+        for notice in [PageError::of_store(&error), PageError::of_store_read(&error)] {
+            assert_eq!(notice.situation(), Situation::GitVersionUnknown);
+            assert_eq!(notice.action(), Action::None);
+            assert_eq!(notice.details(), "unusable probe");
+        }
+    }
+}
+
+#[test]
 fn a_record_status_offers_retry_only_for_a_retryable_save() {
     let retry = PageError::of_record_status(Situation::NotRecorded, true, false, "the record failed");
     assert_eq!(retry.action(), Action::Retry);
