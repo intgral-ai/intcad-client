@@ -371,7 +371,9 @@ fn the_tickets_actions_send_the_assistant_reading_order() {
         let mut app = self::app(locale);
         let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         solidcraft_ui_egui::agent_chat::install_test_backend(&mut app, Box::new(Recorder(asked.clone())));
-        solidcraft_ui_egui::tickets::receive(&mut app, &ctx, r#"{"type": "ticket_ask_draft"}"#).unwrap();
+        let state: serde_json::Value = serde_json::from_str(&solidcraft_ui_egui::tickets::page_state(&mut app)).unwrap();
+        let action = serde_json::json!({"type": "ticket_ask_draft", "activation": state["ticketActivation"]});
+        solidcraft_ui_egui::tickets::receive(&mut app, &ctx, &action.to_string()).unwrap();
         let sent = asked.lock().unwrap().clone();
         assert!(sent.iter().any(|text| text.contains(&catalog["ui.tickets_ask_draft_message"])), "{locale}: ask draft sent {sent:?}");
     }

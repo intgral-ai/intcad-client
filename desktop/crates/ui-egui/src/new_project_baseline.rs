@@ -656,7 +656,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
             step.next = Some(("baseline_sign_in", tr("ui.tickets_sign_in_to_change").to_owned()));
         } else if crate::tickets::page_activation(app) != activation {
             step.primary_enabled = false;
-            step.next = Some(("baseline_stale_tickets", tr("ui.work_items_history_stale_plain").to_owned()));
+            step.next = Some(("baseline_stale_tickets", tr("ui.tickets_project_changed").to_owned()));
         }
     }
     let title = if baseline.identity_mode {
