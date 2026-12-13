@@ -332,7 +332,9 @@ fn deliver_with_review_held(
             found: current_source.unwrap_or_else(|| "missing source ref".into()),
         });
     }
-    match prior_delivery(git, &confirm.item, &target_ref, &target_tip, &frozen.source)? {
+    let history_reads = git.bounded_history(false);
+    prepare_history_scan(&history_reads, &target_tip)?;
+    match prior_delivery(&history_reads, &confirm.item, &target_ref, &target_tip, &frozen.source)? {
         Some(PriorDelivery::Undone) => {
             return Err(DeliveryError::Undone {
                 source: frozen.source.clone(),

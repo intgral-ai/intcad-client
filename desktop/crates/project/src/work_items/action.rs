@@ -1523,7 +1523,20 @@ pub(super) fn commit_on_ref_expecting_held(
         new: commit.clone(),
         old: base.unwrap_or_else(|| "0".repeat(40)),
     };
-    git.update_ref(&update)?;
+    if let Err(error) = git.update_ref(&update) {
+        if let Some(expected) = expected
+            && let Ok(refs) = git.final_probe().refs(&[ref_name])
+        {
+            let found = refs.into_iter().find(|(name, _)| name == ref_name)
+                .map_or_else(|| "0".repeat(expected.len()), |(_, tip)| tip);
+            if found != expected && found != commit {
+                return Err(ActionError::RefMoved {
+                    ref_name: ref_name.into(), expected: expected.into(), found,
+                });
+            }
+        }
+        return Err(error.into());
+    }
     for (path, bytes) in changes {
         match bytes {
             Some(bytes) if git.blob(&commit, path)?.as_deref() != Some(bytes.as_slice()) => {

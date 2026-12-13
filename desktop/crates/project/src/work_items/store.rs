@@ -1029,7 +1029,11 @@ impl WorkItems {
 
     /// Every item id under local and fetched task refs, with every tip that claims it.
     pub fn discover(&self) -> Result<Vec<Discovery>, StoreError> {
-        let refs = self.git.refs(&["refs/heads/task", "refs/remotes"])?;
+        self.discover_from(&["refs/heads/task", "refs/remotes"])
+    }
+
+    fn discover_from(&self, patterns: &[&str]) -> Result<Vec<Discovery>, StoreError> {
+        let refs = self.git.refs(patterns)?;
         let mut by_id: BTreeMap<String, Vec<Found>> = BTreeMap::new();
         for (name, tip) in refs {
             let Some((source, id)) = task_ref_parts(&name) else {
@@ -1137,7 +1141,7 @@ impl WorkItems {
             return Ok(Vec::new());
         }
         let mut open = Vec::new();
-        for discovery in self.discover()? {
+        for discovery in self.discover_from(&["refs/heads/task"])? {
             for found in &discovery.found {
                 if found.source != Source::Local {
                     continue;
@@ -2064,32 +2068,29 @@ impl WorkItems {
     ) -> Result<LinkedGoals, StoreError> {
         let mut goals = Vec::new();
         let mut skipped = Vec::new();
-        for discovery in self.discover()? {
+        let reader = Self { git: self.git.evidence_reads() };
+        for discovery in reader.discover_from(&["refs/heads/task"])? {
             for found in &discovery.found {
                 if found.source != Source::Local {
                     continue;
                 }
+                if found.item.as_ref().is_some_and(|item| {
+                    item.kind != "goal" || !item.links.iter()
+                        .any(|link| link.rel == "requires" && link.id == requirement)
+                }) {
+                    continue;
+                }
                 let path = Item::path(&discovery.id);
-                let Some(bytes) = self.git.blob(&found.tip, &path)? else {
+                let Some(bytes) = reader.git.blob(&found.tip, &path)? else {
                     continue;
                 };
-                let Some(item) = &found.item else {
+                if found.item.is_none() {
                     if mentions(&bytes, requirement) {
                         skipped.push((
                             discovery.id.clone(),
                             "its definition cannot be read".into(),
                         ));
                     }
-                    continue;
-                };
-                if item.kind != "goal" {
-                    continue;
-                }
-                if !item
-                    .links
-                    .iter()
-                    .any(|link| link.rel == "requires" && link.id == requirement)
-                {
                     continue;
                 }
                 if let Err(error) = kinds::goal(&bytes) {
