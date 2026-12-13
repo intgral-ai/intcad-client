@@ -243,7 +243,8 @@ fn panel_preview_does_not_drive_pending_recovery() {
     ui::tickets::test_pending_recovery(&mut fixture.app, vec![
         Recovery::PublicationCompleted { action: "preview-must-not-recover".into(), paths: vec!["Box.sc".into()] },
     ]);
-    for kind in ["ticket_work_items_preview_open", "ticket_work_items_preview_orbit", "ticket_work_items_preview_close",
+    for kind in ["ticket_work_items_preview_open", "ticket_work_items_preview_orbit", "ticket_work_items_preview_pan",
+        "ticket_work_items_preview_zoom", "ticket_work_items_preview_reset", "ticket_work_items_preview_close",
         "ticket_work_items_decision_close"]
     {
         ui::tickets::receive(&mut fixture.app, &fixture.ctx, &action(kind)).unwrap();
@@ -304,6 +305,21 @@ fn panel_preview_keeps_dirty_document_and_binding() {
         assert!(rotated["picture"].as_str().unwrap().starts_with("iVBOR"));
         assert_ne!(rotated["picture"], first["picture"]);
     }
+    let move_camera = |fixture: &mut Goal, kind| {
+        let sent = fixture.send(json!({"type":kind,"context":context,"review":review["id"],"option":"reviewed","dx":30,"dy":-40}));
+        assert!(sent.is_ok(), "panel_preview: the detached camera accepts {kind}: {sent:?}");
+        fixture.state()["workItemsDecision"]["preview"].clone()
+    };
+    let zoomed = move_camera(&mut fixture, "ticket_work_items_preview_zoom");
+    assert_ne!(zoomed["pose"], rotated["pose"]);
+    let panned = move_camera(&mut fixture, "ticket_work_items_preview_pan");
+    assert_ne!(panned["pose"], zoomed["pose"]);
+    if render_picture {
+        assert_ne!(zoomed["picture"], rotated["picture"]);
+        assert_ne!(panned["picture"], zoomed["picture"]);
+    }
+    let reset = move_camera(&mut fixture, "ticket_work_items_preview_reset");
+    assert_eq!(reset, first, "Reset restores the initial camera and picture");
     fixture.send(json!({"type":"ticket_work_items_preview_close","context":context,"review":review["id"],"option":"reviewed"})).unwrap();
     assert_eq!(fixture.state()["workItemsDecision"]["id"], review["id"]);
     assert_eq!(fixture.app.session.uid, uid);
