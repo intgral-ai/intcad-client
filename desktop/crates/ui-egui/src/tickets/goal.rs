@@ -151,6 +151,10 @@ impl State {
         self.deferred_publications.retain(|worker| worker.root.as_ref() != Some(checkout));
     }
 
+    pub(super) fn deferred_checkouts(&self) -> impl Iterator<Item = &RootKey> {
+        self.deferred_publications.iter().filter_map(|worker| worker.root.as_ref())
+    }
+
     fn hold(&self, item: &str) -> Option<&Uncertain> {
         self.uncertain.get(&(self.checkout.as_ref()?.clone(), item.to_owned()))
     }

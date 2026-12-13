@@ -10,6 +10,8 @@ fn tickets_frames_do_not_synchronously_verify_checkout_manifests() {
     assert!(!host.contains("checkout_replaced(app)"), "frame probes the shown manifest directly");
     let shown = owner.split("fn shown_checkout(").nth(1).unwrap().split("\n}").next().unwrap();
     assert!(!shown.contains("is_current()"), "each use of the shown checkout probes its manifest");
+    let reload = host.split("fn pump_current_pending_reload(").nth(1).unwrap().split("\n}").next().unwrap();
+    assert!(!reload.contains("canonical_root("), "the reload frame recanonicalizes an open checkout");
 }
 
 fn source_files() -> Vec<PathBuf> {

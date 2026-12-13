@@ -378,6 +378,45 @@ fn a_late_recovery_queues_its_reload_for_its_admitted_root_only() {
 }
 
 #[test]
+fn an_unreadable_checkout_defers_a_recovery_result_and_its_reload() {
+    let mut host = Host::new("recovery-unreadable");
+    host.context();
+    let root_a = host.root.clone();
+    ui::tickets::test_mark_goal_uncertain(&mut host.app, "goal");
+    assert!(ui::tickets::test_goal_held_at(&host.app, &root_a, "goal"));
+    ui::tickets::test_set_recovery_worker_outcomes(&root_a, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted {
+            action: "late-unreadable".into(), paths: vec!["Box.sc".into()],
+        },
+    ]);
+    let gate = ui::tickets::test_stall_next_recovery_worker();
+    ui::tickets::test_start_recovery_worker(&mut host.app, &host.ctx).unwrap();
+    let (root_b, _) = open_second_project(&mut host.app);
+    let manifest = root_a.join(".intcad/project.toml");
+    let original = std::fs::read(&manifest).unwrap();
+    std::fs::write(&manifest, b"[incomplete").unwrap();
+    gate.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while ui::tickets::work_items_recovery_busy(&host.app) {
+        host.app.logic(&host.ctx);
+        assert!(Instant::now() < deadline, "the recovery worker did not finish");
+        std::thread::yield_now();
+    }
+    assert!(ui::tickets::test_goal_held_at(&host.app, &root_a, "goal"));
+    assert!(ui::tickets::test_pending_reload_roots(&host.app).is_empty());
+    std::fs::write(manifest, original).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !ui::tickets::test_pending_reload_roots(&host.app).contains(&root_a) {
+        host.app.logic(&host.ctx);
+        assert!(Instant::now() < deadline, "the deferred recovery did not queue its reload");
+        std::thread::yield_now();
+    }
+    assert!(!ui::tickets::test_goal_held_at(&host.app, &root_a, "goal"));
+    assert!(!ui::tickets::test_pending_reload_roots(&host.app).contains(&root_b));
+    std::fs::remove_dir_all(root_b).unwrap();
+}
+
+#[test]
 fn a_late_lock_recovery_queues_its_reload_for_its_admitted_root_only() {
     let mut host = Host::new("lock-late-root");
     let root_a = host.root.clone();

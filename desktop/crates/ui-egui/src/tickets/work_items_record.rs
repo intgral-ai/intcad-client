@@ -55,7 +55,7 @@ impl RootKey {
 
     pub(crate) fn as_path(&self) -> &std::path::Path { &self.path }
 
-    fn matches_path_spelling(&self, path: &std::path::Path) -> bool {
+    pub(super) fn matches_path_spelling(&self, path: &std::path::Path) -> bool {
         #[cfg(windows)]
         {
             intcad_project::path::plain_path(path).is_ok_and(|path| {
@@ -840,26 +840,33 @@ pub(super) fn sync_open_roots(app: &mut SolveApp) -> Option<PathBuf> {
 
 fn register_checkout(app: &mut SolveApp, checkout: &RootKey) {
     let cache = &mut app.tickets.work_items_record.checkout_cache;
+    if cache.known.get(checkout.identity()) == Some(checkout) {
+        return;
+    }
     let previous = cache.known.insert(checkout.identity().to_owned(), checkout.clone());
     if let Some(previous) = previous && &previous != checkout {
         retire_checkout(app, &previous, checkout);
     }
 }
 
-fn retire_checkout(app: &mut SolveApp, old: &RootKey, new: &RootKey) {
-    let state = &mut app.tickets.work_items_record;
+fn rebind_open_checkout(state: &mut State, old: &RootKey, new: &RootKey) -> bool {
     for key in state.checkout_cache.paths.values_mut() {
         if key.as_ref() == Some(old) {
             *key = Some(new.clone());
         }
     }
-    if state.open_roots.remove(old) {
-        state.open_roots.insert(new.clone());
-        if old.project_id.is_none() {
-            state.project_open.insert(new.clone());
-        }
+    if state.shown_root.as_ref() == Some(old) {
+        state.shown_root = Some(new.clone());
     }
     state.checkout_cache.unavailable.remove(old);
+    state.open_roots.remove(old) && state.open_roots.insert(new.clone())
+}
+
+fn retire_checkout(app: &mut SolveApp, old: &RootKey, new: &RootKey) {
+    let state = &mut app.tickets.work_items_record;
+    let shown = state.shown_root.as_ref() == Some(old);
+    // The same tab is still open. A replaced directory does not earn a project-open scan.
+    rebind_open_checkout(state, old, new);
     state.project_open.remove(old);
     state.pending_recovery.remove(old);
     state.restore_confirm.remove(old);
@@ -868,14 +875,19 @@ fn retire_checkout(app: &mut SolveApp, old: &RootKey, new: &RootKey) {
     state.owner_errors.remove(old);
     state.deferred_writes.retain(|report| &report.root != old);
     state.deferred_recoveries.retain(|settlement| &settlement.root != old);
+    if state.deferred_root.as_ref() == Some(old) {
+        state.deferred_root = None;
+        state.deferred_since = None;
+        state.wait = None;
+    }
+    if state.inspecting.as_ref().is_some_and(|run| &run.root == old) {
+        state.inspecting = None;
+    }
     app.tickets.work_items.clear_recovery_holds(old);
     app.tickets.work_items_goal.clear_checkout_holds(old);
     app.tickets.pending_reloads.retain(|path, _| !old.matches_path_spelling(path));
-    if state.shown_root.as_ref() == Some(old) {
-        state.shown_root = Some(new.clone());
-        if old.project_id.is_some() {
-            app.tickets.work_items_setup_error = None;
-        }
+    if shown {
+        app.tickets.work_items_setup_error = None;
         super::reset_project_view(app);
     }
     crate::save_job::retire_record_checkout(app, old);
@@ -897,7 +909,15 @@ fn apply_identity(app: &mut SolveApp, checkout: &RootKey, identity: &Identity) {
             let new = RootKey { project_id: Some(id.clone()), ..checkout.clone() };
             register_checkout(app, &new);
             if checkout.project_id.is_none() {
-                retire_checkout(app, checkout, &new);
+                // Identifying an initially unreadable project is not evidence of a replacement.
+                let state = &mut app.tickets.work_items_record;
+                let shown = state.shown_root.as_ref() == Some(checkout);
+                if rebind_open_checkout(state, checkout, &new) {
+                    state.project_open.insert(new);
+                }
+                if shown {
+                    super::reset_project_view(app);
+                }
             }
             app.tickets.work_items_record.checkout_cache.unavailable.remove(checkout);
         }
@@ -954,7 +974,12 @@ pub(super) fn poll_identities(app: &mut SolveApp, ctx: Option<&egui::Context>) {
                     }
                 }
             }
-            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Empty) => {
+                if let Some(ctx) = ctx {
+                    ctx.request_repaint_after(IDENTITY_INTERVAL);
+                }
+                return;
+            }
             Err(mpsc::TryRecvError::Disconnected) => cache.probe = None,
         }
     }
@@ -972,7 +997,7 @@ pub(super) fn poll_identities(app: &mut SolveApp, ctx: Option<&egui::Context>) {
     let checks: BTreeSet<_> = state.open_roots.iter()
         .chain(state.deferred_writes.iter().map(|report| &report.root))
         .chain(state.deferred_recoveries.iter().map(|settlement| &settlement.root))
-        .chain(state.checkout_cache.unavailable.iter())
+        .chain(app.tickets.work_items_goal.deferred_checkouts())
         .cloned().collect();
     if checks.is_empty() {
         return;

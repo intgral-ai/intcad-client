@@ -2155,15 +2155,19 @@ fn reload_after_delivery_entry(app: &mut SolveApp, root: &std::path::Path, entry
 /// Run the production pending-reload pump for the current checkout.
 #[cfg(not(target_arch = "wasm32"))]
 fn pump_current_pending_reload(app: &mut SolveApp) {
+    if app.tickets.pending_reloads.is_empty() {
+        return;
+    }
     let key = match root(app) {
-        Some(root) => canonical_root(&root),
+        Some(_) => work_items_record::readable_checkout(app).and_then(|checkout| {
+            app.tickets.pending_reloads.keys().find(|path| checkout.matches_path_spelling(path)).cloned()
+        }),
         // With no open design, a single pending checkout can still finish its one automatic
         // reopen; several roots wait for an explicit choice to avoid opening another project.
-        None if app.tickets.pending_reloads.len() == 1 => {
-            app.tickets.pending_reloads.keys().next().cloned().expect("one pending root")
-        }
-        None => return,
+        None if app.tickets.pending_reloads.len() == 1 => app.tickets.pending_reloads.keys().next().cloned(),
+        None => None,
     };
+    let Some(key) = key else { return };
     if let Some(mut entry) = app.tickets.pending_reloads.get(&key).cloned() {
         reload_after_delivery_entry(app, &key, &mut entry);
         if let Some(current) = app.tickets.pending_reloads.get_mut(&key) {
