@@ -346,7 +346,9 @@ fn tickets_signed_in_comparison_prepares_and_publishes_the_exact_candidate() {
     host.send(json!({"type":"ticket_work_items_compare_publish", "context":context, "comparison":comparison, "candidate":candidate})).unwrap_err();
     let error = host.state()["workItems"]["comparisonError"].clone();
     assert_eq!(error["action"], "none", "{error}");
-    assert_eq!(error["summary"], "This task is open in this window. Open a different copy of the design here before publishing.");
+    assert_eq!(error["summary"], "This task is open in this window, so the compared result cannot be published to it here.");
+    host.app.preferences.language = "zh".into();
+    assert_eq!(host.state()["strings"]["workItemsPublishOpenTask"], "此任务已在此窗口中打开，因此无法在这里将比较结果发布到此任务。");
     assert_eq!(host.git.resolve(&task).unwrap(), host.task_tip);
     host.git.text(&["checkout", "-q", "main"]).unwrap();
     host.send(json!({"type":"ticket_work_items_compare_publish", "context":context, "comparison":comparison, "candidate":candidate})).unwrap();
