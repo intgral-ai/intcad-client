@@ -681,12 +681,24 @@ fn a_dialog_reopened_design_still_reloads_after_a_write_while_another_project_is
     let root_a = goal.root.clone();
     let path_a = root_a.join("Box.sc");
     let rel_a = path_a.to_string_lossy().into_owned();
-    let reopened_uid = close_and_reopen_by_dialog(&mut goal, &path_a);
-    let installed = write_changed_box(&goal, 20, 25, 45);
+    // The observed route: another design's tab is open when A's tab is closed and reopened,
+    // so the dialog installs A through `documents::open_tab`, not `adopt`.
     let (root_b, uid_b) = open_second_project(&mut goal.app);
     let path_b = root_b.join("Box.sc");
+    let rel_b = path_b.to_string_lossy().into_owned();
     let bytes_b = std::fs::read(&path_b).unwrap();
     let main_b = Git::open(&root_b).unwrap().resolve("refs/heads/main").unwrap();
+    assert_eq!(goal.app.session.path.as_deref(), Some(rel_b.as_str()), "B is the shown tab");
+    let reopened_uid = close_and_reopen_by_dialog(&mut goal, &path_a);
+    assert!(!ui::tickets::test_reload_closed(&goal.app, &rel_a),
+        "the close marker outlived the reopen through open_tab");
+    // B stays open and shown for the write that completes in A.
+    let b_index = ui::documents::open_sessions(&goal.app).into_iter()
+        .position(|session| session.path.as_deref() == Some(rel_b.as_str()))
+        .expect("B's tab is still open after A's reopen");
+    ui::documents::switch(&mut goal.app, b_index);
+    assert_eq!(goal.app.session.path.as_deref(), Some(rel_b.as_str()));
+    let installed = write_changed_box(&goal, 20, 25, 45);
     // The write completes in A while B is the shown tab.
     ui::tickets::test_apply_recovery_for_root(&mut goal.app, &root_a, vec![
         intcad_project::work_items::Recovery::PublicationCompleted {
@@ -874,6 +886,54 @@ fn a_tab_closed_while_its_reload_is_pending_stays_closed_and_reopens_with_instal
         "the explicit-close marker outlived the reopen");
     assert!(ui::save_job::start(&mut goal.app, "file.save", json!({})),
         "the reopened design cannot be saved");
+    ui::save_job::tick(&mut goal.app, true);
+}
+
+#[test]
+fn a_save_as_onto_a_closed_designs_path_clears_the_close_marker_and_still_reloads() {
+    let mut goal = Goal::with_branches(&[]);
+    let root = goal.root.clone();
+    let path = root.join("Box.sc");
+    let rel = path.to_string_lossy().into_owned();
+    let index = ui::documents::open_sessions(&goal.app).into_iter()
+        .position(|session| session.path.as_deref() == Some(rel.as_str()))
+        .expect("Box starts open");
+    ui::documents::close(&mut goal.app, index, true);
+    assert!(ui::tickets::test_reload_closed(&goal.app, &rel), "closing Box set the close marker");
+    // Another design is saved onto Box's now-unowned path: the open session comes to hold it.
+    open_project_tab(&mut goal, "Other.sc");
+    assert!(ui::save_job::start(&mut goal.app, "file.save_as",
+        json!({"path": rel, "overwrite": true})), "Save As onto Box's path was refused");
+    ui::save_job::tick(&mut goal.app, true);
+    assert_eq!(goal.app.session.path.as_deref(), Some(rel.as_str()),
+        "Save As did not give the design Box's path");
+    assert!(!ui::tickets::test_reload_closed(&goal.app, &rel),
+        "the close marker outlived the Save As that gave this tab Box's path");
+    // A write to Box's project reaches this tab like any admitted session.
+    let before_uid = goal.app.session.uid;
+    let installed = write_changed_box(&goal, 20, 25, 45);
+    ui::tickets::test_apply_recovery(&mut goal.app, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted {
+            action: "save-as-onto".into(), paths: vec!["Box.sc".into()],
+        },
+    ]);
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        goal.app.logic(&goal.ctx);
+        ui::tickets::tick(&mut goal.app);
+        if goal.app.file_load.idle() && !ui::tickets::test_pending_reload_roots(&goal.app).contains(&root) {
+            break;
+        }
+        assert!(Instant::now() < until, "the saved-as design did not reload the written file");
+        std::thread::yield_now();
+    }
+    assert_ne!(goal.app.session.uid, before_uid,
+        "a write to the saved-as design's project did not reload it");
+    assert_eq!(solidcraft_engine::io::write_design(&goal.app.session.doc), installed,
+        "the saved-as tab kept the bytes it had before the write");
+    assert!(!ui::tickets::test_reload_closed(&goal.app, &rel), "the marker outlived its reload");
+    assert!(ui::save_job::start(&mut goal.app, "file.save", json!({})),
+        "the reloaded saved-as design cannot be saved");
     ui::save_job::tick(&mut goal.app, true);
 }
 
