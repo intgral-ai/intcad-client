@@ -1183,9 +1183,13 @@ impl SolveApp {
     /// admissions become stale, and results admitted by the old session cannot commit. Settlement
     /// recovery stays behind under its original operation id; nothing is rerun.
     pub fn end_controlled_session(&mut self) {
+        self.revoke_controlled_session();
+        crate::save_job::clear_record_state(self);
+    }
+
+    fn revoke_controlled_session(&mut self) {
         self.clear_commit_authority();
         crate::execution_guard::invalidate_context(self);
-        crate::save_job::clear_record_state(self);
     }
 
     /// Stop desktop intake and release unused admissions while their original authority is live.
@@ -1193,7 +1197,8 @@ impl SolveApp {
     pub fn end_desktop_controlled_session(&mut self) {
         self.control_rx = None;
         control::release_on_exit(self);
-        self.end_controlled_session();
+        // The window still drains records for Saves it already admitted.
+        self.revoke_controlled_session();
     }
 
     /// Apply an account lifecycle event raised by the injected port, outside a frame.
