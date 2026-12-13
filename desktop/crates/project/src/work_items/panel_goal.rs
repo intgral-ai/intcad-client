@@ -1188,7 +1188,6 @@ mod tests {
         assert!(result.is_ok(), "at 200 ms per spawn: {:?}", result.err());
         assert!(commands * 200 < 60_000, "the review exceeded its 60 s budget: {commands} commands");
         assert!(commands <= 250, "the review's spawn count grew beyond 250: {commands}");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1238,7 +1237,6 @@ mod tests {
         assert_eq!(error.situation(), crate::work_items::Situation::Slow);
         assert_eq!(error.details(), "reading the project history took too long; try again");
         super::super::git::set_test_spawn_cost(Duration::ZERO);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1300,7 +1298,6 @@ mod tests {
         assert!(page.details().contains("save or recover checkout changes"), "{page:?}");
         assert!(page.details().contains("Bracket.sc"), "{page:?}");
         assert_eq!(git.resolve("HEAD").unwrap(), head, "the refusal wrote nothing");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
