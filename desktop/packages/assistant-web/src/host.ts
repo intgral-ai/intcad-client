@@ -497,6 +497,7 @@ export type TicketStringKey =
   | 'workItemsRecordUnrecordedTitle' | 'workItemsRecordUnrecordedHint' | 'workItemsRecordNow'
   | 'workItemsRecordInspect' | 'workItemsRecordInspectClose' | 'workItemsRecordBase' | 'workItemsRecordCurrent'
   | 'workItemsRecordManual' | 'workItemsRecordRecoveryError' | 'workItemsRecordSignIn' | 'workItemsRecordSignInSummary' | 'workItemsRecordSignInNext'
+  | 'workItemsSignInUnavailable'
   | 'workItemsRecoveryCompleted' | 'workItemsRecoveryUndone' | 'workItemsRecoveryRunning'
   | 'workItemsRecoveryWaiting' | 'workItemsRecoveryForce' | 'workItemsRecoveryForceWarning'
   | 'workItemsRecoveryRestore' | 'workItemsRecoveryKeep'
@@ -989,6 +990,8 @@ export interface TicketsState {
   workItems?: WorkItemsSnapshot;
   workItemsContext?: string;
   workItemsCanComment?: boolean;
+  /** This build shows the title-bar account entry, so a page Sign in action can lead there. */
+  workItemsAccountEntry?: boolean;
   /** The last saved-design record job, when it belongs to the open checkout. */
   workItemsRecord?: WorkItemsRecord | null;
   /** Saved tracked changes left in the checkout without a record. */

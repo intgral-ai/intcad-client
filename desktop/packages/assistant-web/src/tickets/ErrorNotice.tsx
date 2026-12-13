@@ -1,6 +1,9 @@
-import { useId, useState } from 'react';
+import { createContext, useContext, useId, useState } from 'react';
 import { post } from '../host';
 import type { TicketsState, WorkItemsError } from '../host';
+
+/** Whether this build has the title-bar account entry a page Sign in action can open. */
+export const AccountEntry = createContext(true);
 
 /** A view's own read retry, for a notice whose read can be repeated exactly. */
 export type ErrorRetry = { label?: string; run: () => void };
@@ -33,19 +36,22 @@ export function ErrorNotice({ error, words, role = 'alert', context, retry }: {
 }) {
   const [open, setOpen] = useState(false);
   const details = useId();
-  const action = actionButton(error.action, words, context, retry);
+  const accountEntry = useContext(AccountEntry);
+  const action = error.action === 'sign_in' && !accountEntry ? null : actionButton(error.action, words, context, retry);
   return (
     <div className="w-full break-words text-xs">
       <div role={role}>
         <p>{error.summary}</p>
         {error.next && <p className="mt-0.5 text-muted-foreground">{error.next}</p>}
-        {action && <button
-          type="button"
-          onClick={action.run}
-          className="mt-1 inline-flex items-center rounded border border-border px-2 py-0.5 text-start"
-        >
-          {action.label}
-        </button>}
+        {error.action === 'sign_in' && !accountEntry
+          ? <p className="mt-0.5 text-muted-foreground">{words.workItemsSignInUnavailable}</p>
+          : action && <button
+            type="button"
+            onClick={action.run}
+            className="mt-1 inline-flex items-center rounded border border-border px-2 py-0.5 text-start"
+          >
+            {action.label}
+          </button>}
       </div>
       <button
         type="button"
