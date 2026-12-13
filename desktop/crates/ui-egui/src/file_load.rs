@@ -455,9 +455,6 @@ pub fn control(app: &mut SolveApp, mut req: crate::control::ControlRequest) -> O
             return None;
         }
     };
-    // The loader queue owns only free file operations and replies. Never transfer a billing
-    // admission into it; a bridge request still has its own settlement owner.
-    crate::control::release_unstarted(app, &mut req);
     // Everything but the path, as given: taking only `up` and `names` dropped an import's
     // `matrix` and `name`, so it landed at the origin with nothing said (#4676).
     let mut options = params.and_then(Value::as_object).cloned().unwrap_or_default();
@@ -465,8 +462,12 @@ pub fn control(app: &mut SolveApp, mut req: crate::control::ControlRequest) -> O
         options.remove("path");
         options.retain(|_, v| !v.is_null());
     }
+    let path = path.to_string();
+    // The loader queue owns only free file operations and replies. Never transfer a billing
+    // admission into it; a bridge request still has its own settlement owner.
+    crate::control::release_unstarted(app, &mut req);
     let request = Request {
-        path: path.into(),
+        path,
         kind,
         reply: Some(req.reply.clone()),
         scope,
