@@ -3414,7 +3414,7 @@ pub fn recovery_archives(git: &Git) -> Result<Vec<RecoveryArchive>, ActionError>
         Err(error) => return Err(ActionError::Io(error.to_string())),
     };
     let mut archives = Vec::new();
-    let mut idle = std::cell::OnceCell::new();
+    let idle = std::cell::OnceCell::new();
     for entry in entries {
         let entry = entry.map_err(|error| ActionError::Io(error.to_string()))?;
         if !entry.file_type().map_err(|error| ActionError::Io(error.to_string()))?.is_dir() {
@@ -3428,9 +3428,9 @@ pub fn recovery_archives(git: &Git) -> Result<Vec<RecoveryArchive>, ActionError>
             continue;
         };
         let Ok(manifest) = serde_json::from_slice::<ArchiveManifest>(&bytes) else { continue };
-        let decisions_available = !directory.join("resolved").join(&manifest.action).exists()
-            && format::safe_id(&manifest.action).is_ok()
+        let decisions_available = format::safe_id(&manifest.action).is_ok()
             && entry.file_name() == std::ffi::OsStr::new(&manifest.action)
+            && !directory.join("resolved").join(&manifest.action).exists()
             && *idle.get_or_init(|| require_checkout_idle(git, CheckoutAdmission::BeforeLock).is_ok());
         if !matches!(manifest.journal.kind, JournalKind::Adoption) {
             if manifest.journal.publication.is_none() {
