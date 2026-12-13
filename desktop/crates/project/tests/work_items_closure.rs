@@ -500,7 +500,7 @@ fn measurement(project: &Project, closure_commit: &str, method: &str) -> Check {
 }
 
 #[test]
-fn an_agent_closes_and_delivers_when_everything_passes() {
+fn panel_delivery_result_an_agent_closes_and_delivers_when_everything_passes() {
     let project = Project::new("agent-passes");
     let (goal_tip, candidate) = build_passing(&project, "refs/heads/main", true);
     let report = gate::evaluate(&project.git, GOAL, &candidate.commit).unwrap();
@@ -558,6 +558,12 @@ fn an_agent_closes_and_delivers_when_everything_passes() {
     assert_eq!(receipt.kind, "delivery");
     assert_eq!(receipt.actor, "agent claude for alice");
     assert_eq!(receipt.extra["decision"], "evidence");
+    let history = intcad_project::work_items::deliver::latest_receipt_for_tip(
+        &project.git, GOAL, "refs/heads/main", &delivery.commit,
+    ).unwrap().unwrap();
+    let evidence = serde_json::to_value(intcad_project::work_items::panel::delivery_evidence(&project.git, GOAL, &history)).unwrap();
+    assert_eq!(evidence["rows"].as_array().map(Vec::len), Some(2),
+        "panel_delivery_result: deliver the checks from the matching verified goal closure");
     assert_eq!(receipt.extra["candidate"], json!(candidate.tree));
     assert_eq!(receipt.extra["target_ref"], "refs/heads/main");
     assert_eq!(receipt.extra["source"], json!(goal_tip));
@@ -721,7 +727,7 @@ fn foundation_closure_evidence_keeps_the_classified_carried_merge() {
 }
 
 #[test]
-fn an_agent_is_refused_on_a_miss_and_succeeds_after_a_waiver() {
+fn panel_delivery_result_an_agent_is_refused_on_a_miss_and_succeeds_after_a_waiver() {
     let project = Project::new("miss-waiver");
     let requirement_tip = project.task(
         ENVELOPE,
@@ -840,6 +846,13 @@ fn an_agent_is_refused_on_a_miss_and_succeeds_after_a_waiver() {
     )
     .unwrap();
     assert_eq!(project.receipt(&delivery).extra["decision"], "evidence");
+    let history = intcad_project::work_items::deliver::latest_receipt_for_tip(
+        &project.git, GOAL, "refs/heads/main", &delivery.commit,
+    ).unwrap().unwrap();
+    let evidence = serde_json::to_value(intcad_project::work_items::panel::delivery_evidence(&project.git, GOAL, &history)).unwrap();
+    assert_eq!(evidence["rows"][0]["reason"], "the goal only needs stiffness",
+        "panel_delivery_result: read the waiver from the verified decision version");
+    assert_eq!(evidence["rows"][0]["actor"], "alice");
 }
 
 #[test]

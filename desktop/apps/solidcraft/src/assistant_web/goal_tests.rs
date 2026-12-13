@@ -282,6 +282,8 @@ fn panel_delivery_result_reads_evidence_and_undoes() {
     assert_eq!(delivered["delivery"]["commit"], delivery.commit,
         "panel_delivery_result: the goal must explain the exact recorded delivery");
     assert_eq!(delivered["delivery"]["evidence"]["reviewer"], "alice");
+    assert_eq!(delivered["delivery"]["designPath"], "Box.sc",
+        "panel_delivery_result: the delivered model entry pins the exact project path");
     assert_eq!(delivered["delivery"]["evidence"]["rows"], json!([]));
     let history = open_goal_history(&mut fixture, &delivery.commit);
     let open = snapshot_open(&mut fixture, &history, "delivered-model");

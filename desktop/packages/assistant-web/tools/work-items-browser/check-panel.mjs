@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { fixture } from './fixture.mjs';
 
-await fixture(async function manualActionsRemainAvailable(page, push, language, words) {
+async function manualActionsRemainAvailable(page, push, language, words) {
   const pin = { reference: 'refs/heads/task/private-goal', tip: 'private-tip' };
   const goal = { goal: 'private-goal', seen: pin.tip, title: 'Finish the bracket', description: 'Keep these notes.',
     requirements: [], tasks: [], target: { name: 'main' }, targetChoices: [{ name: 'main', main: true }] };
@@ -17,7 +17,7 @@ await fixture(async function manualActionsRemainAvailable(page, push, language, 
   assert.equal(await page.locator('[data-work-items-review]').getByRole('textbox').count(), 1,
     'manualActionsRemainAvailable: edit the description in the main-area review');
   assert.equal(await page.locator('#work-item-delivery-target').count(), 0);
-});
+}
 
 await fixture(async function decisionFromEitherSurface(page, push, language, strings) {
   await page.setViewportSize({ width: 1024, height: 720 });
@@ -331,9 +331,9 @@ await fixture(async function deliveryWhyAndUndo(page, push, language, words) {
   const goal = { goal: 'delivered-goal', title: 'Ship the bracket', target: { name: 'main' }, requirements: [], tasks: [],
     outcome: { kind: 'delivered', actor: 'Alice', at: '2026-12-13T00:00:00Z', delivery: {
       commit: 'private-commit', path: 'private/receipt', target: 'refs/heads/main', tip: 'private-tip',
-      designName: 'Bracket', evidence: { reviewer: 'Alice', rows: [
+      designName: 'Bracket', designPath: 'private/Bracket.sc', evidence: { reviewer: 'Alice', rows: [
         { title: 'Keep it light', kind: 'measured', measured: 42 },
-        { title: 'Mounting face', kind: 'waived', actor: 'Bea', reason: 'The wider face fits.' },
+        { title: 'Mounting face', kind: 'waived' },
         { title: 'Paint colour', kind: 'unchecked' },
       ] },
     } }};
@@ -344,7 +344,7 @@ await fixture(async function deliveryWhyAndUndo(page, push, language, words) {
   await push(input);
   const delivery = page.locator('[data-goal-step="delivery"]');
   assert.match(await delivery.innerText(), /42 mm³/, 'deliveryWhyAndUndo: display the recorded measurement beside the result');
-  assert.match(await delivery.innerText(), /Bea.*The wider face fits\./s);
+  assert.equal(await delivery.getByText(words.workItemsDeliveryWaiverUnavailable, { exact: false }).count(), 1);
   assert.match(await delivery.innerText(), zh ? /未检查/ : /Not checked/);
   assert.doesNotMatch(await delivery.innerText(), /private-|refs\/heads/);
   assert.equal(await delivery.getByRole('button', { name: zh ? '查看交付的模型' : 'View delivered model' }).count(), 1);
@@ -405,8 +405,12 @@ await fixture(async function deliveryWhyAndUndo(page, push, language, words) {
     item: goal.goal, commit: open.commit, receiptPath: open.receiptPath };
   const deliveredModel = { path: 'private/Bracket.sc', mode: '100644', object: 'private-object' };
   const inventory = { page: open.page, request: open.request, status: 'ready',
-    view: { request: snapshotPin, models: [deliveredModel], activity: [], notices: [] } };
+    view: { request: snapshotPin, models: [{ ...deliveredModel, path: 'unrelated/Bracket.sc' }, deliveredModel], activity: [], notices: [] } };
   await push({ ...snapshotHistory, workItemsSnapshot: inventory });
+  const selectedExactModel = await page.waitForFunction(() => window.messages.some(
+    message => message.type === 'ticket_work_items_snapshot_model' && message.path === 'private/Bracket.sc'),
+  null, { timeout: 1500 }).catch(() => null);
+  assert.ok(selectedExactModel, 'deliveryWhyAndUndo: choose the delivered design by its exact project path');
   const model = await message('ticket_work_items_snapshot_model');
   assert.equal(model.snapshot, snapshotPin.id);
   await push({ ...snapshotHistory, workItemsSnapshot: { ...inventory, model: { status: 'ready',
@@ -418,3 +422,5 @@ await fixture(async function deliveryWhyAndUndo(page, push, language, words) {
   assert.deepEqual(turn.motion, { mode: 'orbit', dx: 24, dy: 0 });
   assert.doesNotMatch(await page.locator('body').innerText(), /private-|private\//);
 });
+
+await fixture(manualActionsRemainAvailable);
