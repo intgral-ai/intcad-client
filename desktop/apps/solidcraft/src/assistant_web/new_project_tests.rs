@@ -41,6 +41,19 @@ impl Host {
         PathBuf::from(ui::new_project::create_project(&mut self.app, name, &parent.to_string_lossy()).unwrap())
     }
 
+    fn reopen(design: &Path) -> Self {
+        let mut host = Self::new();
+        let document = solidcraft_engine::io::read_design(&std::fs::read(design).unwrap()).unwrap();
+        let mut session = Session::new(document);
+        session.path = Some(design.to_string_lossy().into_owned());
+        session.mark_saved();
+        host.app = ui::SolveApp::new(session, Default::default());
+        host.app.home.open = false;
+        host.app.preferences.part_tickets = true;
+        ui::tickets::set_host(&mut host.app, true);
+        host
+    }
+
     fn state(&mut self) -> Value {
         serde_json::from_str(&ui::tickets::page_state(&mut self.app)).unwrap()
     }
@@ -1563,22 +1576,14 @@ fn new_project_check_again_git_missing_child() {
         let git_path = git_dir.join("git");
         let hidden_git = git_dir.join("disabled-git");
         let mut host = Host::new();
-        host.app.preferences.language = language.into();
         host.ctx.set_os(egui::os::OperatingSystem::Windows);
-        let root = host.project("CheckGitMissing");
-        assert!(git(&root, &["init", "-q", "-b", "main"]).status.success());
-        std::fs::write(root.join(".git/intcad-work-items"), b"blocked").unwrap();
-        ui::new_project_baseline::open(&mut host.app, &root);
-        enter_identity(host.app.new_project_baseline.as_mut().unwrap());
-        settle_dialog(&mut host, language, size);
-        click_dialog(&mut host, language, size, "dialog:ok");
-        settle_dialog(&mut host, language, size);
+        let root = blocked_history_setup(&mut host, language, "CheckGitMissing", size);
         std::fs::remove_file(&git_path).unwrap();
         click_dialog(&mut host, language, size, "dialog:check_again");
         assert_git_install_step(&mut host, language, GitInstallCase::Missing, true, egui::os::OperatingSystem::Windows);
         std::fs::write(&git_path, format!("#!/bin/sh\nexec \"{}\" \"$@\"\n", real.display())).unwrap();
         std::fs::set_permissions(&git_path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(!git(&root, &["rev-parse", "--verify", "HEAD"]).status.success());
+        restart_and_finish_history(&host, language, &root);
 
         let os = egui::os::OperatingSystem::Nix;
         let mut initial = Host::new();
@@ -1684,6 +1689,23 @@ enum GitInstallCase {
     Unknown(&'static str),
 }
 
+fn assert_summary_ink(output: &egui::FullOutput, summary: &str, ink: egui::Color32) {
+    fn paints(shape: &egui::Shape, summary: &str, ink: egui::Color32) -> bool {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().any(|shape| paints(shape, summary, ink)),
+            egui::Shape::Text(text) if text.galley.text() == summary => {
+                text.override_text_color.map_or_else(
+                    || text.galley.job.sections.iter().all(|section| section.format.color == ink),
+                    |color| color == ink,
+                )
+            }
+            _ => false,
+        }
+    }
+    assert!(output.shapes.iter().any(|shape| paints(&shape.shape, summary, ink)),
+        "{summary:?} was not painted with {ink:?}");
+}
+
 fn assert_git_install_step(
     host: &mut Host, language: &str, cause: GitInstallCase, unresolved: bool, os: egui::os::OperatingSystem,
 ) {
@@ -1701,7 +1723,6 @@ fn assert_git_install_step(
     let summary = match (zh, unresolved, cause) {
         (true, true, _) => format!("IntCAD 无法确认此文件夹中写入了哪些内容。{cause_text}"),
         (false, true, _) => format!("IntCAD could not verify what was written to this folder. {cause_text}"),
-        (_, false, GitInstallCase::Missing) => cause_text.to_owned(),
         (true, false, _) => format!("{cause_text}未写入任何内容。"),
         (false, false, _) => format!("{cause_text} Nothing was written."),
     };
@@ -1713,9 +1734,9 @@ fn assert_git_install_step(
     };
     let next = if unresolved {
         if zh {
-            format!("{install}重新打开此项目，并在工作项面板中查看设置状态。如果面板仍提供设置入口，请重新打开设置。")
+            format!("{install}重新打开此项目：如果工作项提示完成版本历史设置，请完成设置；如果记录更改时提示输入姓名和邮箱，请填写；如果无需提示即可查看版本历史或记录更改，对应的步骤就已完成。")
         } else {
-            format!("{install} Open this project again and check its setup in Work Items. If setup is still offered, open it again.")
+            format!("{install} Open this project again: finish version history setup if Work Items asks, or enter your name and email if it asks when you record a change; if history is available or the change is recorded without asking, that part is already complete.")
         }
     } else {
         install.to_owned()
@@ -1736,6 +1757,7 @@ fn assert_git_install_step(
     }
     let output = settle_dialog(host, language, size);
     assert!(says(&output, &summary), "{language}: {summary}: {:?}", accessible_texts(&output));
+    assert_summary_ink(&output, &summary, ui::theme::Tokens::get().form_error);
     assert!(says(&output, versions), "{language}: {versions}: {:?}", accessible_texts(&output));
     assert!(accessible_texts(&output).iter().all(|text| !text.contains("PATH")));
     assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(0.0));
@@ -1848,8 +1870,71 @@ fn new_project_unknown_git_version_child() {
                 assert_git_install_step(&mut host, language, GitInstallCase::Unknown(diagnostic), false, os);
                 std::fs::remove_file(marker).unwrap();
             }
+            let mut host = Host::new();
+            let os = egui::os::OperatingSystem::Windows;
+            host.ctx.set_os(os);
+            let root = blocked_history_setup(&mut host, language, "UnknownGitDuringVerification", size);
+            let marker = dir.join(mode);
+            std::fs::write(&marker, "").unwrap();
+            assert_dialog_step(&mut host, language, size, verify_write_next(language), Some("dialog:check_again"));
+            assert_git_install_step(&mut host, language, GitInstallCase::Unknown(diagnostic), true, os);
+            std::fs::remove_file(marker).unwrap();
+            assert!(!git(&root, &["rev-parse", "--verify", "HEAD"]).status.success());
         }
     }
+}
+
+fn verify_write_next(language: &str) -> &'static str {
+    if language == "zh" {
+        "请选择“检查”查看已写入的内容，然后再重试。"
+    } else {
+        "Choose “Check again” to see what was written before trying again."
+    }
+}
+
+fn blocked_history_setup(host: &mut Host, language: &str, name: &str, size: egui::Vec2) -> PathBuf {
+    host.app.preferences.language = language.into();
+    let root = host.project(name);
+    assert!(git(&root, &["init", "-q", "-b", "main"]).status.success());
+    std::fs::write(root.join(".git/intcad-work-items"), b"blocked").unwrap();
+    ui::new_project_baseline::open(&mut host.app, &root);
+    enter_identity(host.app.new_project_baseline.as_mut().unwrap());
+    settle_dialog(host, language, size);
+    click_dialog(host, language, size, "dialog:ok");
+    settle_dialog(host, language, size);
+    assert_eq!(host.state()["workItemsSetupError"]["situation"], "busy");
+    root
+}
+
+fn restart_and_finish_history(old_host: &Host, language: &str, root: &Path) {
+    // The original test I/O blocker is independent of Git and must be removed separately.
+    std::fs::remove_file(root.join(".git/intcad-work-items")).unwrap();
+    let mut reopened = Host::reopen(Path::new(old_host.app.session.path.as_deref().unwrap()));
+    finish_reopened_history(&mut reopened, language, root);
+}
+
+fn finish_reopened_history(host: &mut Host, language: &str, root: &Path) {
+    assert!(!git(root, &["rev-parse", "--verify", "HEAD"]).status.success());
+    let page = host.state();
+    assert_eq!(page["workItems"]["baselineMissing"], true);
+    assert!(page["workItemsSetupError"].is_null(), "the old process's transient error is gone");
+    ui::tickets::receive(&mut host.app, &host.ctx, r#"{"type":"ticket_work_items_setup"}"#).unwrap();
+    enter_identity(host.app.new_project_baseline.as_mut().unwrap());
+    let size = egui::vec2(1400.0, 1000.0);
+    let (summary, next) = if language == "zh" {
+        ("版本历史已开始设置，但尚未保存初始版本。", "请查看当前预览，然后选择“创建仓库和基线”。")
+    } else {
+        ("Version history was started, but the first version has not been saved.", "Review the preview, then choose “Create repository and baseline”.")
+    };
+    let output = settle_dialog(host, language, size);
+    assert!(says(&output, summary));
+    assert_summary_ink(&output, summary, ui::theme::Tokens::get().form_ink);
+    assert_dialog_step(host, language, size, next, Some("dialog:ok"));
+    assert_close_step(host, language, size);
+    let page = host.state();
+    assert!(page["workItemsSetupError"].is_null());
+    assert_eq!(page["workItems"]["baselineMissing"], false);
+    assert_eq!(git_text(root, &["rev-list", "--count", "HEAD"]), "1");
 }
 
 #[test]
@@ -1864,19 +1949,7 @@ fn new_project_fresh_setup_can_finish_history_started_before_restart() {
         ] {
             assert!(git(&root, args).status.success());
         }
-        assert!(!git(&root, &["rev-parse", "--verify", "HEAD"]).status.success());
-        assert_eq!(host.state()["workItems"]["baselineMissing"], true);
-        ui::tickets::receive(&mut host.app, &host.ctx, r#"{"type":"ticket_work_items_setup"}"#).unwrap();
-        let size = egui::vec2(1400.0, 1000.0);
-        let (summary, next) = if language == "zh" {
-            ("版本历史已开始设置，但尚未保存初始版本。", "请查看当前预览，然后选择“创建仓库和基线”。")
-        } else {
-            ("Version history was started, but the first version has not been saved.", "Review the preview, then choose “Create repository and baseline”.")
-        };
-        assert!(says(&settle_dialog(&mut host, language, size), summary));
-        assert_dialog_step(&mut host, language, size, next, Some("dialog:ok"));
-        assert_eq!(git_text(&root, &["rev-list", "--count", "HEAD"]), "1");
-        assert_close_step(&mut host, language, size);
+        finish_reopened_history(&mut host, language, &root);
     }
 }
 
@@ -1888,13 +1961,16 @@ fn new_project_fresh_setup_recognizes_history_written_before_restart() {
         let plan = WorkItems::plan_init(&root).unwrap();
         WorkItems::apply_init_with_identity(&plan, Some(("Test", "test@example.invalid"))).unwrap();
         let head = git_text(&root, &["rev-parse", "HEAD"]);
+        let mut host = Host::reopen(Path::new(host.app.session.path.as_deref().unwrap()));
         let state = host.state();
         assert_eq!(state["workItems"]["baselineMissing"], false);
         assert!(state["workItemsSetup"].is_null(), "the page does not offer setup after a completed write");
         ui::new_project_baseline::open(&mut host.app, &root);
         let size = egui::vec2(1400.0, 1000.0);
         let summary = if language == "zh" { "版本历史已就绪。" } else { "Version history is ready." };
-        assert!(says(&settle_dialog(&mut host, language, size), summary));
+        let output = settle_dialog(&mut host, language, size);
+        assert!(says(&output, summary));
+        assert_summary_ink(&output, summary, ui::theme::Tokens::get().form_ink);
         assert!(ui::scenario::handle_at("dialog:ok").is_none());
         assert_close_step(&mut host, language, size);
         assert_eq!(git_text(&root, &["rev-parse", "HEAD"]), head);
@@ -1909,16 +1985,31 @@ fn new_project_fresh_identity_setup_recognizes_identity_saved_before_restart() {
         let plan = WorkItems::plan_init(&root).unwrap();
         WorkItems::apply_init_with_identity(&plan, Some(("Test", "test@example.invalid"))).unwrap();
         WorkItems::set_local_identity(&root, "Saved Name", "saved@example.invalid").unwrap();
-        let head = git_text(&root, &["rev-parse", "HEAD"]);
         let config = std::fs::read(root.join(".git/config")).unwrap();
-        ui::new_project_baseline::open_identity(&mut host.app, &root);
-        let size = egui::vec2(1400.0, 1000.0);
-        let summary = if language == "zh" { "姓名和邮箱已设置。" } else { "Name and email are already set." };
-        assert!(says(&settle_dialog(&mut host, language, size), summary));
-        assert!(ui::scenario::handle_at("dialog:ok").is_none());
-        assert_close_step(&mut host, language, size);
+        let mut reopened = Host::reopen(Path::new(host.app.session.path.as_deref().unwrap()));
+        reopened.app.preferences.language = language.into();
+        let page = reopened.state();
+        assert_eq!(page["workItems"]["baselineMissing"], false);
+        assert!(page["workItemsRecord"].is_null(), "reopening doesn't trigger an identity request");
+
+        // Identity is requested only when needed for a write. Exercise that opportunity through
+        // the same save/record flow a person reaches from the open design.
+        reopened.app.session.execute("solid.box", &json!({"length": 2, "width": 3, "height": 4})).unwrap();
+        assert!(ui::save_job::start(&mut reopened.app, "file.save", json!({})));
+        ui::save_job::tick(&mut reopened.app, true);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while ui::save_job::record_busy(&reopened.app) {
+            ui::save_job::tick_record(&mut reopened.app, false);
+            assert!(std::time::Instant::now() < deadline, "the record worker did not finish");
+            std::thread::yield_now();
+        }
+        let page = reopened.state();
+        assert_eq!(page["workItemsRecord"]["status"], "recorded", "{page}");
+        assert_ne!(page["workItemsRecord"]["identity"], true);
+        assert_ne!(page["workItemsRecord"]["reason"]["action"], "identity");
+        assert!(reopened.app.new_project_baseline.is_none());
         assert_eq!(std::fs::read(root.join(".git/config")).unwrap(), config);
-        assert_eq!(git_text(&root, &["rev-parse", "HEAD"]), head);
+        assert_eq!(git_text(&root, &["rev-list", "--count", "HEAD"]), "2");
     }
 }
 
@@ -1999,26 +2090,12 @@ fn new_project_outdated_git_child() {
 
         let mut host = Host::new();
         host.ctx.set_os(egui::os::OperatingSystem::Windows);
-        let root = host.project("OldGitDuringVerification");
-        assert!(git(&root, &["init", "-q", "-b", "main"]).status.success());
-        let blocker = root.join(".git/intcad-work-items");
-        std::fs::write(&blocker, "").unwrap();
-        ui::new_project_baseline::open(&mut host.app, &root);
-        enter_identity(host.app.new_project_baseline.as_mut().unwrap());
-        settle_dialog(&mut host, language, size);
-        click_dialog(&mut host, language, size, "dialog:ok");
-        assert!(host.app.new_project_baseline.as_ref().unwrap().confirm_error.is_some());
+        let root = blocked_history_setup(&mut host, language, "OldGitDuringVerification", size);
         std::fs::write(&marker, "").unwrap();
-        let first_check = if language == "zh" {
-            "请选择“检查”查看已写入的内容，然后再重试。"
-        } else {
-            "Choose “Check again” to see what was written before trying again."
-        };
-        assert_dialog_step(&mut host, language, size, first_check, Some("dialog:check_again"));
+        assert_dialog_step(&mut host, language, size, verify_write_next(language), Some("dialog:check_again"));
         assert_git_install_step(&mut host, language, GitInstallCase::Old, true, egui::os::OperatingSystem::Windows);
         std::fs::remove_file(&marker).unwrap();
-        assert!(!git(&root, &["rev-parse", "--verify", "HEAD"]).status.success());
-        std::fs::remove_file(blocker).unwrap();
+        restart_and_finish_history(&host, language, &root);
     }
 }
 
