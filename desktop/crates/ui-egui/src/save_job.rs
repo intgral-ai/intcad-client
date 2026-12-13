@@ -192,6 +192,12 @@ pub(crate) fn start_for_ticket_closure(app: &mut SolveApp, writer: crate::accoun
     start_with_writer(app, "file.save", serde_json::json!({}), Some(writer));
 }
 
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_start_for_ticket_closure(app: &mut SolveApp) {
+    let writer = app.account.record_writer().expect("the closure fixture must have a live writer");
+    start_for_ticket_closure(app, writer);
+}
+
 fn start_with_writer(app: &mut SolveApp, command: &'static str, mut params: Value, writer: Option<crate::account::RecordWriter>) -> bool {
     if let Err(error) = app.guard_work_item_save(command, &mut params) {
         app.set_status(error, true);
