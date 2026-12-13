@@ -20,10 +20,10 @@ export function snapshotRequestId() {
 
 const style = 'focus-visible:outline-2 focus-visible:outline-border-focus';
 
-export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalOverflow, words, busy, onClose, preferredDesign }: {
+export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalOverflow, words, busy, onClose, deliveredDesignPath }: {
   attempt: DeliveredViewAttempt; nativeReply: DeliveredViewReply | null | undefined; refusals: DeliveredSnapshotRefusal[] | undefined;
   refusalOverflow: boolean; words: Words; busy: boolean; onClose: () => void;
-  preferredDesign?: string | null;
+  deliveredDesignPath?: string | null;
 }) {
   const kind = attempt.kind;
   const { page, request, context } = attempt;
@@ -72,8 +72,9 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
   }, [exactInventory, inventoryPin, exactModel, modelPin, modelPhase]);
 
   const modelPending = !!selected && (!modelPhase || modelPhase === 'pending');
+  const models = view?.models.filter(model => deliveredDesignPath === undefined || model.path === deliveredDesignPath);
   const choose = (path: string) => {
-    const model = view?.models.find(model => model.path === path);
+    const model = models?.find(model => model.path === path);
     if (!view || !model || busy || modelPending || capacity || liveSelection.current) return;
     const request = snapshotRequestId();
     modelId.current = null;
@@ -84,17 +85,15 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
       : { type: 'ticket_work_items_result_model', page, context, request, result: view.request.id, path: model.path });
   };
   useEffect(() => {
-    if (!view || preferredDesign === undefined || selected || busy || liveSelection.current) return;
-    const available = preferredDesign ? view.models.filter(model => modelName(model.path) === preferredDesign) : view.models;
-    const [model, other] = available;
-    if (model && !other) choose(model.path);
-  }, [view, preferredDesign, selected, busy]);
+    if (!view || !deliveredDesignPath || selected || busy || liveSelection.current) return;
+    choose(deliveredDesignPath);
+  }, [view, deliveredDesignPath, selected, busy]);
   const inventoryError = reply && reply.status !== 'pending' && reply.status !== 'ready' ? reply
     : !reply && refusals?.find(refusal => refusal.page === page && (refusal.kind ?? 'snapshot') === kind
       && refusal.snapshot === null && refusal.request === request);
   const status = view
     ? modelPhase ? message(words, kind, modelPhase) : modelPending ? kind === 'result' ? words.workItemsResultBuilding : words.workItemsSnapshotBuilding
-      : view.models.length ? kind === 'result' ? words.workItemsResultChoose : words.workItemsSnapshotChoose
+      : models?.length ? kind === 'result' ? words.workItemsResultChoose : words.workItemsSnapshotChoose
         : kind === 'result' ? words.workItemsResultEmpty : words.workItemsSnapshotEmpty
     : inventoryError ? message(words, kind, inventoryError.status)
       : !reply && refusalOverflow ? kind === 'result' ? words.workItemsResultRequestLimit : words.workItemsSnapshotRequestLimit
@@ -163,7 +162,7 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
           <Evidence evidence={resultView.evidence} overflow={resultView.evidenceOverflow} words={words} />
         </details>
       </>}
-      {view && view.models.length > 0 && <div className="space-y-1">
+      {view && deliveredDesignPath === undefined && !!models?.length && <div className="space-y-1">
         <label htmlFor="work-items-snapshot-model" className="block text-xs font-medium">
           {kind === 'result' ? words.workItemsResultModel : words.workItemsSnapshotModel}
         </label>
@@ -171,7 +170,7 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
           className={`w-full rounded border border-border bg-background px-2 py-1 text-sm ${style}`}
           onChange={event => choose(event.target.value)}>
           <option value="" disabled>{kind === 'result' ? words.workItemsResultChoose : words.workItemsSnapshotChoose}</option>
-          {view.models.map(model => <option value={model.path} key={model.path}>{modelName(model.path)}</option>)}
+          {models.map(model => <option value={model.path} key={model.path}>{modelName(model.path)}</option>)}
         </select>
       </div>}
       <div role="status" className="space-y-1 text-sm">

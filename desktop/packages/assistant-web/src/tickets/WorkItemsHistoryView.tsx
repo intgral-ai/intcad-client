@@ -171,7 +171,7 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, page, r
       </header>}
       {!activeSnapshot && !opening && <div className="px-4 pt-3"><CheckoutNote checkout={view.checkout} words={words} pending={view.checkoutPending} error={view.checkoutError} context={context} /></div>}
       {activeSnapshot ? <WorkItemsSnapshotView key={activeSnapshot.request} attempt={activeSnapshot}
-        preferredDesign={opening ? opening.delivery.designName ?? null : undefined}
+        deliveredDesignPath={opening ? opening.delivery.designPath ?? null : undefined}
         busy={snapshotBusy} words={words} nativeReply={snapshotReply} refusals={snapshotRefusals}
         refusalOverflow={snapshotRefusalOverflow} onClose={() => {
           post({ type: 'ticket_work_items_snapshot_close', page: activeSnapshot.page, context, snapshot: activeSnapshot.request });

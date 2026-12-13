@@ -270,8 +270,11 @@ struct RecordedAcceptanceRow {
 
 /// Read the acceptance evidence from a verified receipt at its immutable version.
 pub fn delivery_evidence(git: &Git, item: &str, receipt: &super::deliver::Receipt) -> Option<DeliveryEvidence> {
-    let acceptance: RecordedAcceptance = serde_json::from_value(receipt.event.extra.get("acceptance")?.clone()).ok()?;
     let git = &git.evidence_reads();
+    let Some(value) = receipt.event.extra.get("acceptance") else {
+        return closed_delivery_evidence(git, item, receipt);
+    };
+    let acceptance: RecordedAcceptance = serde_json::from_value(value.clone()).ok()?;
     let commit = receipt.commit.as_str();
     let recorded_actor = super::actor::read_recorded_actor(&git.text(&["log", "-1", "--format=%B", commit]).ok()?).ok()??;
     if recorded_actor.is_agent() || recorded_actor.label() != acceptance.reviewer || acceptance.reviewer != receipt.event.actor
@@ -280,27 +283,74 @@ pub fn delivery_evidence(git: &Git, item: &str, receipt: &super::deliver::Receip
     {
         return None;
     }
-    let (goal, _) = check::read_definition_at(git, commit, item).ok()?;
-    let requirements: BTreeSet<_> = goal.links.iter().filter(|link| link.rel == "requires").map(|link| link.id.as_str()).collect();
-    let ids: BTreeSet<_> = acceptance.verdicts.iter().map(|row| row.id.as_str()).collect();
     let checked: BTreeSet<_> = acceptance.checked.iter().map(String::as_str).collect();
     let human_rows = acceptance.verdicts.iter().filter(|row| row.verdict == "human_checked")
         .map(|row| row.id.as_str()).collect::<BTreeSet<_>>();
-    if requirements != ids || ids.len() != acceptance.verdicts.len() || checked.len() != acceptance.checked.len() || checked != human_rows {
+    if checked.len() != acceptance.checked.len() || checked != human_rows {
         return None;
     }
-    let rows = acceptance.verdicts.iter().map(|row| {
-        let (definition, bytes) = check::read_definition_at(git, commit, &row.id).ok()?;
+    delivery_evidence_rows(git, item, receipt, acceptance.reviewer, acceptance.verdicts)
+}
+
+fn delivery_evidence_rows(
+    git: &Git, item: &str, receipt: &super::deliver::Receipt, reviewer: String, verdicts: Vec<RecordedAcceptanceRow>,
+) -> Option<DeliveryEvidence> {
+    let (goal, _) = check::read_definition_at(git, &receipt.commit, item).ok()?;
+    let requirements: BTreeSet<_> = goal.links.iter().filter(|link| link.rel == "requires").map(|link| link.id.as_str()).collect();
+    let ids: BTreeSet<_> = verdicts.iter().map(|row| row.id.as_str()).collect();
+    if goal.kind != "goal" || requirements != ids || ids.len() != verdicts.len() { return None; }
+    let tree = receipt.event.extra.get("candidate")?.as_str()?;
+    let rows = verdicts.iter().map(|row| {
+        let (definition, bytes) = check::read_definition_at(git, &receipt.commit, &row.id).ok()?;
         let spec = kinds::requirement(&bytes).ok()?;
-        let verdict = recorded_delivery_verdict(git, commit, &acceptance.candidate_tree, row, &spec)
+        let waiver_version = row.decision.as_ref().and_then(|decision| receipt.event.extra
+            .get("waiver_versions")?.get(decision)?.as_str());
+        let verdict = recorded_delivery_verdict(git, &receipt.commit, tree, row, &spec, waiver_version)
             .unwrap_or(DeliveryEvidenceVerdict::Unavailable);
         Some(DeliveryEvidenceRow { title: definition.title, verdict })
     }).collect::<Option<Vec<_>>>()?;
-    Some(DeliveryEvidence { reviewer: acceptance.reviewer, rows })
+    Some(DeliveryEvidence { reviewer, rows })
+}
+
+fn closed_delivery_evidence(git: &Git, item: &str, receipt: &super::deliver::Receipt) -> Option<DeliveryEvidence> {
+    let could_be_closure = receipt.event.extra.get("decision").and_then(Value::as_str)?;
+    if !matches!(could_be_closure, "evidence" | "approved") { return None; }
+    let source = receipt.event.extra.get("source")?.as_str()?;
+    let tree = receipt.event.extra.get("candidate")?.as_str()?;
+    let target = receipt.event.extra.get("target_ref")?.as_str()?;
+    let pinned = receipt.event.extra.get("closure_commit");
+    let tip = match pinned {
+        Some(pin) => pin.as_str()?.to_owned(),
+        None => git.ref_target(&WorkItems::task_ref_for(item)).ok()??,
+    };
+    let tip = check::exact_commit(git, &tip).ok()?;
+    let recorded_parents = check::raw_commit_parents(git, &receipt.commit).ok()?;
+    // Older receipts did not name the closure commit. Accept a unique historic
+    // closure only when the same source, target, parents and candidate tree match.
+    let mut matches = read_closure_evidence_at(git, item, &tip).ok()?.into_iter().filter(|closure| {
+        closure.status == ClosureEvidenceStatus::Verified && closure.candidate_tree == tree
+            && (pinned.is_none() || closure.commit == tip)
+            && super::deliver::read_review_record(git, &closure.review).is_ok_and(|review| {
+                review.source == source && review.target_ref == target && review.parents == recorded_parents
+            })
+    });
+    let closure = matches.next()?;
+    if matches.next().is_some() { return None; }
+    let time = |commit: &str| git.text(&["log", "-1", "--format=%ct", commit]).ok()?.parse::<i64>().ok();
+    if time(&closure.commit)? > time(&receipt.commit)? { return None; }
+    let verdicts = closure.verdicts.into_iter().map(|row| {
+        let mut checks = closure.measurements.iter().filter(|check| check.inputs.requirements
+            .iter().any(|pin| pin.id == row.requirement));
+        let check = checks.next().cloned();
+        let check = if checks.next().is_none() { check } else { None };
+        RecordedAcceptanceRow { id: row.requirement, verdict: row.verdict, decision: row.decision, check }
+    }).collect();
+    delivery_evidence_rows(git, item, receipt, closure.actor, verdicts)
 }
 
 fn recorded_delivery_verdict(
     git: &Git, commit: &str, tree: &str, row: &RecordedAcceptanceRow, spec: &kinds::RequirementSpec,
+    waiver_version: Option<&str>,
 ) -> Option<DeliveryEvidenceVerdict> {
     let check = row.check.as_ref();
     if let Some(check) = check {
@@ -339,7 +389,7 @@ fn recorded_delivery_verdict(
             Some(DeliveryEvidenceVerdict::Unchecked),
         ("waived", Some(decision), None | Some(CheckResult::Miss | CheckResult::NotChecked), kinds::RequirementState::Confirmed) => {
             format::safe_id(decision).ok()?;
-            let (actor, reason) = recorded_delivery_waiver(git, commit, tree, &row.id, decision)
+            let (actor, reason) = waiver_version.and_then(|version| recorded_delivery_waiver(git, version, tree, &row.id, decision))
                 .map_or((None, None), |choice| (Some(choice.by), Some(choice.reason)));
             Some(DeliveryEvidenceVerdict::Waived { actor, reason, measured, extents })
         }
@@ -348,8 +398,10 @@ fn recorded_delivery_verdict(
 }
 
 fn recorded_delivery_waiver(
-    git: &Git, commit: &str, tree: &str, requirement: &str, decision: &str,
+    git: &Git, version: &str, tree: &str, requirement: &str, decision: &str,
 ) -> Option<kinds::Choice> {
+    let commit = check::exact_commit(git, version).ok()?;
+    let commit = commit.as_str();
     let (definition, bytes) = check::read_definition_at(git, commit, decision).ok()?;
     if !definition.links.iter().any(|link| link.rel == "resolves" && link.id == requirement) { return None; }
     let choice = kinds::decision(&bytes).ok()?.choice?;
@@ -1731,16 +1783,20 @@ pub fn read_closure_evidence(
         let git = Git::open(root)?.bounded_history(false);
         complete_local(&git)?;
         let tip = check::exact_commit(&git, tip)?;
-        let mut records = Vec::new();
-        closure_claims(&git, &tip, item, false, |commit, path, event| {
-            if let Some(record) = read_gated_closure(&git, item, commit, path, event)? {
-                records.push(record);
-            }
-            Ok(false)
-        })?;
-        Ok(records)
+        read_closure_evidence_at(&git, item, &tip)
     };
     read().map_err(|error| error.to_string())
+}
+
+fn read_closure_evidence_at(git: &Git, item: &str, tip: &str) -> Result<Vec<ClosureEvidence>, CheckError> {
+    let mut records = Vec::new();
+    closure_claims(git, tip, item, false, |commit, path, event| {
+        if let Some(record) = read_gated_closure(git, item, commit, path, event)? {
+            records.push(record);
+        }
+        Ok(false)
+    })?;
+    Ok(records)
 }
 
 /// Recorded closures in the captured goal tip's history, in history order. Unlike the

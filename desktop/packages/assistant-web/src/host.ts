@@ -764,6 +764,7 @@ export type WorkItemsDestination = {
 
 export type WorkItemsDelivered = {
   commit: string; path: string; target: string; tip: string; designName?: string | null;
+  designPath?: string | null;
   evidence?: { reviewer: string; rows: {
     title: string; kind: 'measured' | 'waived' | 'accepted' | 'unchecked' | 'unavailable';
     measured?: number | null; extents?: number[] | null; actor?: string | null; reason?: string | null;

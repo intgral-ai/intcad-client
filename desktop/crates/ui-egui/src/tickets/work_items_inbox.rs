@@ -147,6 +147,7 @@ pub struct DeliveredVersion {
     target: String,
     tip: String,
     design_name: Option<String>,
+    design_path: Option<String>,
     evidence: Option<panel::DeliveryEvidence>,
 }
 
@@ -910,12 +911,13 @@ fn recorded_outcome(
     }
     Ok(latest.map(|(_, mut outcome, receipt)| {
         if let Some((target, receipt)) = receipt {
-            let design_name = git.blob(&receipt.commit, &Item::path(goal)).ok().flatten()
-                .and_then(|bytes| kinds::goal(&bytes).ok()).and_then(|spec| spec.design_path)
-                .and_then(|path| std::path::Path::new(&path).file_stem()?.to_str().map(str::to_owned));
+            let design_path = git.blob(&receipt.commit, &Item::path(goal)).ok().flatten()
+                .and_then(|bytes| kinds::goal(&bytes).ok()).and_then(|spec| spec.design_path);
+            let design_name = design_path.as_deref()
+                .and_then(|path| std::path::Path::new(path).file_stem()?.to_str().map(str::to_owned));
             let evidence = panel::delivery_evidence(git, goal, &receipt);
             outcome.delivery = Some(DeliveredVersion { commit: receipt.commit, path: receipt.path,
-                target: target.reference.clone(), tip: target.tip.clone(), design_name, evidence });
+                target: target.reference.clone(), tip: target.tip.clone(), design_name, design_path, evidence });
         }
         outcome
     }))

@@ -55,6 +55,9 @@ pub struct GateReport {
     pub candidate_tree: String,
     /// Every requirement of the goal, in the goal's link order.
     pub requirements: Vec<(String, RequirementVerdict, Option<Check>)>,
+    /// Immutable decision versions used by the gate's waived rows.
+    #[serde(skip)]
+    pub waiver_versions: BTreeMap<String, String>,
     /// Child tickets whose task tip is not an ancestor of the candidate.
     pub unintegrated_tickets: Vec<String>,
     /// Unresolved decisions that name the goal, its tickets or its requirements.
@@ -288,11 +291,17 @@ fn evaluate_loaded(
     }) && unintegrated_tickets.is_empty()
         && open_decisions.is_empty()
         && unreadable_items.is_empty();
+    let waiver_versions = requirements.iter().filter_map(|(_, verdict, _)| {
+        let RequirementVerdict::Waived { decision } = verdict else { return None };
+        let waiver = verified.iter().find(|waiver| &waiver.decision == decision && waiver.candidate_tree == candidate_tree)?;
+        Some((decision.clone(), waiver.version.clone()))
+    }).collect();
 
     Ok(GateReport {
         candidate,
         candidate_tree,
         requirements,
+        waiver_versions,
         unintegrated_tickets,
         open_decisions,
         unreadable_items,
@@ -595,6 +604,8 @@ pub fn open_decisions(tasks: &[LocalTask], ids: &BTreeSet<String>) -> Vec<String
 #[serde(rename_all = "camelCase")]
 pub struct ReviewedWaiver {
     pub decision: String,
+    #[serde(skip)]
+    pub version: String,
     pub review: Option<String>,
     pub candidate: Option<String>,
     pub candidate_tree: String,
@@ -654,6 +665,7 @@ fn waiver_reads_at<'a>(
         let alternative = spec.alternatives.iter().find(|alternative| alternative.id == choice.alternative);
         Some((item, Ok(ReviewedWaiver {
             decision: task.id.clone(),
+            version: task.tip.clone(),
             review: alternative.and_then(|alternative| alternative.review.clone()),
             candidate: alternative.and_then(|alternative| alternative.candidate.clone()),
             candidate_tree: waiver.candidate_tree.clone(),

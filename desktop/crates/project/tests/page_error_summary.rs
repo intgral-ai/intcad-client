@@ -535,6 +535,7 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
         candidate: text.clone(),
         candidate_tree: text.clone(),
         requirements: vec![(text.clone(), intcad_project::work_items::RequirementVerdict::Malformed(text.clone()), None)],
+        waiver_versions: Default::default(),
         unintegrated_tickets: Vec::new(),
         open_decisions: Vec::new(),
         unreadable_items: Vec::new(),

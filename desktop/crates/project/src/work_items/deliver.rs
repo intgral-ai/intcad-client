@@ -272,6 +272,7 @@ struct GoalDeliveryPins<'a> {
     source_tip: &'a str,
     task_refs: &'a [(String, String)],
     acceptance: Option<Value>,
+    waiver_versions: BTreeMap<String, String>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -397,6 +398,14 @@ fn deliver_with_review_held(
     extra.insert("decision".into(), Value::String(decision.into()));
     if let Some(acceptance) = goal_pins.as_ref().and_then(|pins| pins.acceptance.as_ref()) {
         extra.insert("acceptance".into(), acceptance.clone());
+    }
+    if let Some(pins) = &goal_pins {
+        if !pins.waiver_versions.is_empty() {
+            extra.insert("waiver_versions".into(), serde_json::json!(pins.waiver_versions));
+        }
+        if accepted_source != frozen.source {
+            extra.insert("closure_commit".into(), Value::String(accepted_source.into()));
+        }
     }
     event.extra = extra;
     let bytes =
@@ -611,7 +620,7 @@ fn deliver_goal_with_writer(
     let reads = git.bounded_history(false);
     require_delivery_evidence(&reads)?;
     let task_refs_before = reads.refs(&["refs/heads/task"])?;
-    let (confirm, decision, source_tip, shown, recorded_acceptance) = {
+    let (confirm, decision, source_tip, shown, recorded_acceptance, waiver_versions) = {
         let git = reads;
         let frozen = read_frozen_review(&git, goal, review)?;
         if let Some((_, Some(shown))) = acceptance
@@ -705,6 +714,7 @@ fn deliver_goal_with_writer(
             source_tip,
             acceptance.map(|_| frozen),
             recorded_acceptance,
+            report.waiver_versions,
         )
     };
     if git.refs(&["refs/heads/task"])? != task_refs_before {
@@ -715,6 +725,7 @@ fn deliver_goal_with_writer(
     let pins = GoalDeliveryPins {
         source_tip: &source_tip, task_refs: &task_refs_before, authorized: authorized.unwrap_or(&|| true),
         acceptance: recorded_acceptance,
+        waiver_versions,
     };
     deliver_with_review_held(&git, &lock, &confirm, actor, decision, shown.as_ref(), Some(pins), began)
 }

@@ -558,12 +558,16 @@ fn panel_delivery_result_an_agent_closes_and_delivers_when_everything_passes() {
     assert_eq!(receipt.kind, "delivery");
     assert_eq!(receipt.actor, "agent claude for alice");
     assert_eq!(receipt.extra["decision"], "evidence");
-    let history = intcad_project::work_items::deliver::latest_receipt_for_tip(
+    let mut history = intcad_project::work_items::deliver::latest_receipt_for_tip(
         &project.git, GOAL, "refs/heads/main", &delivery.commit,
     ).unwrap().unwrap();
     let evidence = serde_json::to_value(intcad_project::work_items::panel::delivery_evidence(&project.git, GOAL, &history)).unwrap();
     assert_eq!(evidence["rows"].as_array().map(Vec::len), Some(2),
         "panel_delivery_result: deliver the checks from the matching verified goal closure");
+    assert!(evidence["rows"].as_array().unwrap().iter().all(|row| row["kind"] == "measured"), "{evidence}");
+    history.event.extra.remove("closure_commit");
+    let legacy = serde_json::to_value(intcad_project::work_items::panel::delivery_evidence(&project.git, GOAL, &history)).unwrap();
+    assert_eq!(legacy, evidence, "older receipts still match the exact verified closure");
     assert_eq!(receipt.extra["candidate"], json!(candidate.tree));
     assert_eq!(receipt.extra["target_ref"], "refs/heads/main");
     assert_eq!(receipt.extra["source"], json!(goal_tip));
