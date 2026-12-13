@@ -4739,7 +4739,7 @@ fn window_work_inbox_records_outcome_after_redirect() {
 
 #[test]
 fn window_work_inbox_orders_same_second_delivery_undo_and_delivery() {
-    use intcad_project::work_items::{deliver, format::{self, Event, Item}};
+    use intcad_project::work_items::deliver;
     let mut host = Host::new("inbox-outcome-order");
     let goal = inbox_goal(&host, "Deliver twice");
     let store = WorkItems::open(&host.root).unwrap();
@@ -4747,31 +4747,10 @@ fn window_work_inbox_orders_same_second_delivery_undo_and_delivery() {
     let base = host.git_text(&["rev-parse", "main"]);
     let base_tree = git.commit_tree(&base).unwrap();
     let source = store.load(&goal).unwrap().tip;
-    // A fixed clock makes all three verified events tie on their displayed time.
-    let commit = |tree: &str, parents: &[&str], message: &str| {
-        let mut command = std::process::Command::new("git");
-        command.current_dir(&host.root).args(["commit-tree", tree, "-m", message])
-            .env("GIT_AUTHOR_DATE", "2025-01-01T00:00:00Z")
-            .env("GIT_COMMITTER_DATE", "2025-01-01T00:00:00Z");
-        for parent in parents { command.args(["-p", parent]); }
-        let output = command.output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        String::from_utf8(output.stdout).unwrap().trim().to_owned()
-    };
-    let delivery = |parent: &str, source: &str, id: &str, actor: &str| {
-        let tree = git.commit_tree(source).unwrap();
-        let mut receipt = Event::new("delivery", actor.into(), None);
-        receipt.extra = serde_json::from_value(json!({
-            "target":parent,"target_ref":"refs/heads/main","item":goal,"source":source,"candidate":tree,
-        })).unwrap();
-        let path = Item::event_path(&goal, id);
-        let delivered_tree = git.tree_from(Some(&tree), &[(path, Some(format::event_bytes(&receipt).unwrap()))]).unwrap();
-        commit(&delivered_tree, &[parent, source], "Verified delivery fixture")
-    };
-    let first = delivery(&base, &source, "first", "alice");
-    let undo = commit(&base_tree, &[&first], &format!("Undo first\n\nWork-Items-Reverts: {first}\nWork-Items-Actor: bob"));
-    let revised_source = commit(&git.commit_tree(&source).unwrap(), &[&source], "New revision");
-    let final_delivery = delivery(&undo, &revised_source, "second", "carol");
+    let first = timed_inbox_delivery(git, &goal, "main", &base, &source, "first", "alice");
+    let undo = timed_inbox_commit(git, &base_tree, &[&first], &format!("Undo first\n\nWork-Items-Reverts: {first}\nWork-Items-Actor: bob"));
+    let revised_source = timed_inbox_commit(git, &git.commit_tree(&source).unwrap(), &[&source], "New revision");
+    let final_delivery = timed_inbox_delivery(git, &goal, "main", &undo, &revised_source, "second", "carol");
     host.git_text(&["update-ref", "refs/heads/main", &first, &base]);
     let delivered = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
     assert_eq!(delivered["goals"][0]["outcome"]["actor"], "alice");
@@ -4786,6 +4765,61 @@ fn window_work_inbox_orders_same_second_delivery_undo_and_delivery() {
     assert_eq!(final_state["goals"][0]["outcome"]["at"], undone["goals"][0]["outcome"]["at"]);
     assert_eq!(final_state["goals"][0]["outcome"]["kind"], "delivered", "{final_state}");
     assert_eq!(final_state["goals"][0]["outcome"]["actor"], "carol");
+}
+
+fn timed_inbox_commit(git: &intcad_project::work_items::Git, tree: &str, parents: &[&str], message: &str) -> String {
+    let mut command = std::process::Command::new("git");
+    command.current_dir(git.root()).args(["commit-tree", tree, "-m", message])
+        .env("GIT_AUTHOR_DATE", "2025-01-01T00:00:00Z")
+        .env("GIT_COMMITTER_DATE", "2025-01-01T00:00:00Z");
+    for parent in parents { command.args(["-p", parent]); }
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+fn timed_inbox_delivery(
+    git: &intcad_project::work_items::Git, goal: &str, branch: &str, parent: &str, source: &str, id: &str, actor: &str,
+) -> String {
+    use intcad_project::work_items::format::{self, Event, Item};
+    let tree = git.commit_tree(source).unwrap();
+    let mut receipt = Event::new("delivery", actor.into(), None);
+    receipt.extra = serde_json::from_value(json!({
+        "target":parent,"target_ref":format!("refs/heads/{branch}"),"item":goal,"source":source,"candidate":tree,
+    })).unwrap();
+    let path = Item::event_path(goal, id);
+    let delivered_tree = git.tree_from(Some(&tree), &[(path, Some(format::event_bytes(&receipt).unwrap()))]).unwrap();
+    timed_inbox_commit(git, &delivered_tree, &[parent, source], "Verified delivery fixture")
+}
+
+#[test]
+fn window_work_inbox_prefers_current_destination_in_same_second_redirect() {
+    for (old, current) in [("aaa", "zzz"), ("zzz", "aaa")] {
+        let mut host = Host::new("inbox-redirect-tie");
+        let goal = inbox_goal(&host, "Redirect");
+        let store = WorkItems::open(&host.root).unwrap();
+        let person = Actor::human("alice").unwrap();
+        let git = store.git();
+        let base = host.git_text(&["rev-parse", "main"]);
+        let tree = git.commit_tree(&base).unwrap();
+        host.git_text(&["branch", old]);
+        host.git_text(&["branch", current]);
+        let seen = store.load(&goal).unwrap().tip;
+        let source = store.set_delivery_target(&person, &goal, &seen, &format!("refs/heads/{old}")).unwrap().commit;
+        let first = timed_inbox_delivery(git, &goal, old, &base, &source, "first", "alice");
+        let undo = timed_inbox_commit(git, &tree, &[&first], &format!("Undo\n\nWork-Items-Reverts: {first}\nWork-Items-Actor: bob"));
+        host.git_text(&["update-ref", &format!("refs/heads/{old}"), &undo]);
+        let old_snapshot = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
+        assert_eq!(old_snapshot["goals"][0]["outcome"]["kind"], "undone");
+
+        let redirected = store.set_delivery_target(&person, &goal, &source, &format!("refs/heads/{current}")).unwrap().commit;
+        let delivered = timed_inbox_delivery(git, &goal, current, &base, &redirected, "second", "carol");
+        host.git_text(&["update-ref", &format!("refs/heads/{current}"), &delivered]);
+        let inbox = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["goals"][0]["target"]["name"] == current);
+        assert_eq!(inbox["goals"][0]["outcome"]["at"], old_snapshot["goals"][0]["outcome"]["at"]);
+        assert_eq!(inbox["goals"][0]["outcome"]["kind"], "delivered", "{old} → {current}: {inbox}");
+        assert_eq!(inbox["goals"][0]["outcome"]["destination"], current);
+    }
 }
 
 #[test]
