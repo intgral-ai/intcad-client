@@ -2609,47 +2609,44 @@ mod tests {
     fn git_open_refuses_a_git_older_than_2_26() {
         use std::os::unix::fs::PermissionsExt;
         let parent = crate::work_items::test_support::Temp::new("old-git-floor").keep();
-        let root = parent.join("repo");
-        std::fs::create_dir_all(root.join(".git")).unwrap();
         let bin = parent.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let fake = bin.join("git");
+        let git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|directory| directory.join("git"))
+            .find(|candidate| std::fs::metadata(candidate).is_ok_and(|metadata| {
+                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+            })).expect("real Git on PATH");
         std::fs::write(
             &fake,
-            b"#!/bin/sh\nfor arg in \"$@\"; do\n\
-              if [ \"$arg\" = version ]; then echo 'git version 2.25.9'; exit 0; fi\n\
-              if [ \"$arg\" = --show-toplevel ]; then printf '%s\\n' \"$INTCAD_TEST_OLD_GIT_ROOT\"; exit 0; fi\n\
-              if [ \"$arg\" = --absolute-git-dir ]; then printf '%s\\n' \"$INTCAD_TEST_OLD_GIT_ROOT/.git\"; exit 0; fi\n\
-              done\nexit 1\n",
+            b"#!/bin/sh\nif [ -f \"$INTCAD_OLD_GIT_TEST/old\" ]; then\n\
+              for last; do :; done\n\
+              case \"$last\" in version|--version) echo 'git version 2.25.9'; exit 0;; esac\n\
+              printf '%s\\n' \"$*\" >> \"$INTCAD_OLD_GIT_TEST/repository-commands\"\n\
+              fi\nexec \"$INTCAD_REAL_GIT\" \"$@\"\n",
         )
         .unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let outcome_path = parent.join("outcome.json");
         let path = format!(
             "{}:{}",
             bin.display(),
             std::env::var("PATH").unwrap_or_default()
         );
-        let status = Command::new(std::env::current_exe().unwrap())
+        let output = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--ignored",
                 "--exact",
                 "work_items::git::tests::old_git_floor_child",
             ])
             .env("PATH", path)
-            .env("INTCAD_TEST_OLD_GIT_ROOT", &root)
-            .env("INTCAD_TEST_OLD_GIT_OUTCOME", &outcome_path)
-            .status()
+            .env("INTCAD_OLD_GIT_TEST", &parent)
+            .env("INTCAD_REAL_GIT", git)
+            .output()
             .unwrap();
-        assert_eq!(status.code(), Some(0));
-        let value: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&outcome_path).unwrap()).unwrap();
-        assert_eq!(value["ok"], false, "{value}");
-        assert_eq!(
-            value["error"].as_str().unwrap(),
-            "Work Items needs Git 2.26 or later; this computer has Git 2.25.9"
-        );
         std::fs::remove_dir_all(parent).unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
     }
 
     #[test]
@@ -2674,16 +2671,62 @@ mod tests {
     #[test]
     #[ignore = "launched by git_open_refuses_a_git_older_than_2_26"]
     fn old_git_floor_child() {
-        let root = std::path::PathBuf::from(
-            std::env::var_os("INTCAD_TEST_OLD_GIT_ROOT").unwrap(),
-        );
-        let outcome_path = std::path::PathBuf::from(
-            std::env::var_os("INTCAD_TEST_OLD_GIT_OUTCOME").unwrap(),
-        );
-        let value = match Git::open(&root) {
-            Ok(_) => serde_json::json!({"ok": true}),
-            Err(error) => serde_json::json!({"ok": false, "error": error.to_string()}),
+        use crate::project::tickets::Host;
+        use crate::work_items::{PageError, WorkItems};
+        use serde_json::json;
+        fn snapshot(root: &Path) -> std::collections::BTreeMap<PathBuf, Option<Vec<u8>>> {
+            let mut entries = std::collections::BTreeMap::new();
+            for entry in std::fs::read_dir(root).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_type().unwrap().is_dir() {
+                    entries.insert(entry.path(), None);
+                    entries.extend(snapshot(&entry.path()));
+                } else {
+                    entries.insert(entry.path(), Some(std::fs::read(entry.path()).unwrap()));
+                }
+            }
+            entries
+        }
+        let parent = PathBuf::from(std::env::var_os("INTCAD_OLD_GIT_TEST").unwrap());
+        let create = |name| {
+            crate::project::create(&parent, name, name).unwrap();
+            parent.join(name)
         };
-        std::fs::write(&outcome_path, serde_json::to_vec(&value).unwrap()).unwrap();
+        let blank = create("Blank");
+        let existing = create("Existing");
+        let apply = create("Apply");
+        let command_root = create("Command");
+        let good = WorkItems::plan_init(&apply).unwrap();
+        let confirmation = WorkItems::plan_init(&command_root).unwrap().confirmation().unwrap();
+        WorkItems::apply_init_with_identity(
+            &WorkItems::plan_init(&existing).unwrap(), Some(("Test", "test@example.invalid")),
+        ).unwrap();
+        let before = [&blank, &existing, &apply, &command_root].map(|root| snapshot(root));
+        std::fs::write(parent.join("old"), "").unwrap();
+        let opened = Git::open(&existing).err().unwrap();
+        let previews = [&blank, &existing].map(|root| WorkItems::plan_init(root).err());
+        let applied = WorkItems::apply_init_with_identity(&good, Some(("Test", "test@example.invalid"))).err();
+        let host = Host { enabled: true, ..Host::default() };
+        let commands = ["work_item.init_preview", "work_item.init"].map(|cmd| {
+            crate::command::execute(&mut solidcraft_engine::Session::default(), &host, cmd,
+                &json!({"path": command_root, "confirmation": confirmation})).unwrap()
+        });
+        let after = [&blank, &existing, &apply, &command_root].map(|root| snapshot(root));
+        assert_eq!(before, after, "no file or directory may be created or changed with unsupported Git");
+        assert!(!parent.join("repository-commands").exists(), "old Git may only be asked its version");
+        assert_eq!(opened.to_string(), "Work Items needs Git 2.26 or later; this computer has Git 2.25.9");
+        for error in previews.into_iter().chain([applied]) {
+            let error = error.expect("initialization refuses Git 2.25.9");
+            for notice in [PageError::of_store(&error), PageError::of_store_read(&error)] {
+                assert_eq!(notice.situation().code(), "git_too_old");
+                assert_eq!(notice.localized(false).0, "The installed Git is too old.");
+                assert_eq!(notice.localized(false).1, "Install a newer version of Git, then restart IntCAD.");
+                assert!(notice.details().contains("2.25.9"));
+            }
+        }
+        for result in commands {
+            assert!(matches!(result, Err(solidcraft_engine::EngineError::Refused { ref reason, .. })
+                if reason.contains("2.25.9") && reason.contains("2.26")), "{result:?}");
+        }
     }
 }
