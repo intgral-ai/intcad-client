@@ -166,6 +166,47 @@ fn a_deferred_attachment_rechecks_the_account_when_the_picker_returns() {
 }
 
 #[test]
+fn closure_autosave_rechecks_the_writer_after_the_worker_is_spawned() {
+    let (project, mut h) = setup(true);
+    install(&mut h.app, Who::SignedIn);
+    ui::tickets::tick(&mut h.app);
+    h.app.run("solid.sphere", json!({"diameter": 11})).unwrap();
+    let ticket = tickets::load(&project.root, "T-1").unwrap();
+    let (ready, started) = std::sync::mpsc::channel();
+    let (resume, gate) = std::sync::mpsc::channel();
+    ui::save_job::test_before_save(move || {
+        ready.send(()).unwrap();
+        gate.recv().unwrap();
+    });
+    receive(&mut h, json!({"type":"ticket_done", "id":"T-1", "revision":ticket.revision})).unwrap();
+    ui::tickets::tick(&mut h.app);
+    started.recv_timeout(Duration::from_secs(5)).expect("the real closure autosave reached the worker gate");
+    h.app.account.request(Action::SignOut);
+    without_project_changes(&project, || {
+        resume.send(()).unwrap();
+        ui::save_job::tick(&mut h.app, true);
+    });
+    assert_eq!(h.app.tickets.refusal, Some(json!({"kind":"sign_in_to_make_changes"})));
+    assert!(h.app.session.is_dirty());
+}
+
+#[test]
+fn a_picker_does_not_write_for_a_replacement_writer() {
+    let (project, mut h) = setup(true);
+    let path = project.base.join("outside.txt");
+    std::fs::write(&path, b"external file").unwrap();
+    let path = path.to_string_lossy().into_owned();
+    h.app.services.pick_file = Some(Box::new(move |_, _| Box::pin(std::future::ready(Some(path.clone())))));
+    install(&mut h.app, Who::SignedIn);
+    receive(&mut h, json!({"type":"ticket_attach", "id":"T-1"})).unwrap();
+    assert!(h.app.file_picker_busy());
+    // Even the same account label in a new account session is a different writer.
+    install(&mut h.app, Who::SignedIn);
+    without_project_changes(&project, || h.app.logic(&h.ctx));
+    assert_eq!(h.app.tickets.refusal, Some(json!({"kind":"sign_in_to_make_changes"})));
+}
+
+#[test]
 fn page_handler_and_message_classification_stay_in_sync() {
     let source = include_str!("../../../crates/ui-egui/src/tickets.rs");
     let (before, table) = source.split_once("fn page_message_access(").expect("a single page-message classification");
