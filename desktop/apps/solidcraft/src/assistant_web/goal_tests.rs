@@ -4720,7 +4720,7 @@ fn saving_during_a_work_items_write_or_its_reload_says_why_it_is_refused() {
             events: vec![key(modifiers, true), key(modifiers, false)],
             ..Default::default()
         };
-        let mut output = fixture.ctx.run_ui(raw, |panel| ui::toolbar::shortcuts(&mut fixture.app, panel.ctx()));
+        let mut output = fixture.ctx.run_ui(raw, |panel| fixture.app.logic(panel.ctx()));
         output.textures_delta.clear();
     };
     fixture.app.status = None;
@@ -4732,6 +4732,10 @@ fn saving_during_a_work_items_write_or_its_reload_says_why_it_is_refused() {
     assert_eq!(fixture.app.status.as_ref().map(|(text, _, error)| (text.as_str(), *error)), Some((expected.as_str(), true)),
         "the Save As button during recording was refused silently: {:?}", fixture.app.status);
     assert!(!fixture.app.file_picker_busy(), "the refused Save As opened a picker");
+    // The preceding load used a synthetic owner tick, outside an egui frame.
+    // Give keyboard arbitration a settled frame before testing the shortcut.
+    let mut output = fixture.ctx.run_ui(egui::RawInput::default(), |panel| fixture.app.logic(panel.ctx()));
+    output.textures_delta.clear();
     fixture.app.status = None;
     press(&mut fixture, ctrl_shift_s);
     assert_eq!(fixture.app.status.as_ref().map(|(text, _, error)| (text.as_str(), *error)), Some((expected.as_str(), true)),
