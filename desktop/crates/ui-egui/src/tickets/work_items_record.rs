@@ -718,12 +718,18 @@ fn open_checkout_keys(app: &SolveApp) -> BTreeSet<RootKey> {
 fn sync_open_roots(app: &mut SolveApp) {
     let roots = open_checkout_keys(app);
     let closed: Vec<_> = app.tickets.work_items_record.open_roots.difference(&roots).cloned().collect();
-    for root in closed {
-        project_closed(app, &root);
+    for previous in &closed {
+        project_closed(app, previous);
     }
     let opened: Vec<_> = roots.difference(&app.tickets.work_items_record.open_roots).cloned().collect();
-    for root in opened {
-        project_opened(app, &root);
+    for checkout in opened {
+        if closed.iter().any(|previous| previous.identity() == checkout.identity()) {
+            // Replacing the project behind an already open tab revokes the old checkout.
+            // It does not give the new project an automatic recovery attempt.
+            app.tickets.work_items_record.open_roots.insert(checkout);
+        } else {
+            project_opened(app, &checkout);
+        }
     }
 }
 
