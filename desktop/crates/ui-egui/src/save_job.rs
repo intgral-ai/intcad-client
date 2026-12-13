@@ -882,8 +882,8 @@ fn localized_record_error(app: &SolveApp, error: &intcad_project::work_items::Pa
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn recording_checkout(app: &SolveApp, checkout: &crate::tickets::WorkItemsRootKey) -> bool {
-    app.save_record.running.as_ref().is_some_and(|run| &run.root == checkout)
-        || app.save_record.queued.as_ref().is_some_and(|(_, root)| root == checkout)
+    app.save_record.running.as_ref().is_some_and(|RunningRecord { root: running_checkout, .. }| checkout == running_checkout)
+        || app.save_record.queued.as_ref().is_some_and(|(_, queued_checkout)| checkout == queued_checkout)
 }
 
 /// The last status, for host tests and diagnostics.
