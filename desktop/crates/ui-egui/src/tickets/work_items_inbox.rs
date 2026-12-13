@@ -169,6 +169,8 @@ pub(super) struct State {
     next: Option<Instant>,
     reading: Option<(u64, mpsc::Receiver<Result<Option<Projection>, StoreError>>)>,
     writing: Option<(Scope, super::WorkItemsRootKey, mpsc::Receiver<ResponseOutcome>)>,
+    #[cfg(feature = "test-support")]
+    fail_next_read_arg: Option<String>,
 }
 
 impl State {
@@ -178,6 +180,13 @@ impl State {
 }
 
 type Refs = Vec<(String, String)>;
+
+/// Fail one matching Git call in the next inbox worker without changing any refs.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn test_fail_next_inbox_git_read(app: &mut SolveApp, argument: &str) {
+    app.tickets.work_items_inbox.fail_next_read_arg = Some(argument.to_owned());
+}
 
 /// Feed the owner the projection a worker would return if only its final ref probe timed out.
 #[cfg(feature = "test-support")]
@@ -346,8 +355,14 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
     if state.next.is_none_or(|next| next <= now) {
         let (send, read) = mpsc::channel();
         let known = state.refs.clone();
+        #[cfg(feature = "test-support")]
+        let fail_next_read_arg = state.fail_next_read_arg.take();
         state.next = Some(now + RECHECK);
         if std::thread::Builder::new().name("work-items-inbox".into()).spawn(move || {
+            #[cfg(feature = "test-support")]
+            if let Some(argument) = fail_next_read_arg {
+                intcad_project::work_items::git::set_test_fail_command_after(&argument, 0);
+            }
             let _ = send.send(load(&scope, known.as_ref()));
         }).is_ok() {
             state.reading = Some((state.snapshot.generation, read));

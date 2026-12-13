@@ -4675,6 +4675,50 @@ fn window_work_inbox_budget_retries_timeout_without_ref_change() {
 }
 
 #[test]
+fn window_work_inbox_retries_transient_destination_history_error() {
+    use ui::tickets::work_items_inbox::{HumanAction, HumanResponse, ResponseError, apply_human, test_fail_next_inbox_git_read};
+
+    let mut host = Host::new("inbox-retry-history");
+    let (ready_goal, _, ready_decision) = inbox_records(&host);
+    let (affected_goal, requirements, _) = inbox_records(&host);
+    let affected_item = &requirements[0];
+    let store = WorkItems::open(&host.root).unwrap();
+    let base = host.git_text(&["rev-parse", "main"]);
+    let tip = host.git_text(&["commit-tree", &store.git().commit_tree(&base).unwrap(), "-p", &base, "-m", "Separate destination"]);
+    host.git_text(&["branch", "other-destination", &tip]);
+    let seen = store.load(&affected_goal).unwrap().tip;
+    store.set_delivery_target(&Actor::human("alice").unwrap(), &affected_goal, &seen, "refs/heads/other-destination").unwrap();
+    let refs = host.git_text(&["for-each-ref"]);
+
+    test_fail_next_inbox_git_read(&mut host.app, &tip);
+    let incomplete = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
+    let response = |inbox: &Value, goal: &str, item: &str, action| {
+        let row = inbox["requests"].as_array().unwrap().iter().find(|row| row["item"] == item && row["goal"] == goal).unwrap();
+        HumanResponse {
+            generation: inbox["generation"].as_u64().unwrap(), item: item.into(), goal: goal.into(),
+            seen: row["seen"].as_str().unwrap().into(), action,
+        }
+    };
+    let confirm = |inbox: &Value| response(inbox, &affected_goal, affected_item, HumanAction::Confirm);
+    assert_eq!(apply_human(&mut host.app, confirm(&incomplete)), Err(ResponseError::Unavailable));
+    // An absent alternative is checked only after admitting the complete goal's request.
+    // This proves it reaches response validation without a write that could force a refresh.
+    assert_eq!(apply_human(&mut host.app, response(&incomplete, &ready_goal, &ready_decision, HumanAction::Choose {
+        alternative: "absent".into(), reason: "Review fixture".into(), waive: None,
+    })), Err(ResponseError::Changed));
+    let affected = incomplete["goals"].as_array().unwrap().iter().find(|goal| goal["goal"] == affected_goal).unwrap();
+    assert_eq!(affected["unknown"], true);
+    assert_eq!(incomplete["readLimited"], false);
+    assert!(incomplete["readNotice"].as_str().is_some_and(|notice| notice.contains("Could not read everything")), "{incomplete}");
+
+    let recovered = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["readNotice"].is_null());
+    assert_eq!(host.git_text(&["for-each-ref"]), refs);
+    apply_human(&mut host.app, confirm(&recovered)).unwrap();
+    let confirmed = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["lastResponse"]["item"] == *affected_item);
+    assert!(confirmed["lastResponse"]["error"].is_null(), "{confirmed}");
+}
+
+#[test]
 fn window_work_inbox_budget_only_blocks_the_incomplete_goal() {
     use std::{io::Write, process::{Command, Stdio}};
     use ui::tickets::work_items_inbox::{HumanAction, HumanResponse, ResponseError, apply_human};
