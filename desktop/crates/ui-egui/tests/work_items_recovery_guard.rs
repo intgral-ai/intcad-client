@@ -31,30 +31,31 @@ fn source_files() -> Vec<PathBuf> {
     found
 }
 
-fn relative(path: &Path) -> String {
-    path.strip_prefix(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap().display().to_string()
+fn relative(path: &Path) -> &Path {
+    path.strip_prefix(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap()
 }
 
 #[test]
 fn only_the_record_entry_point_admits_recovery_or_clears_decisions() {
-    let owner = "src/tickets/work_items_record.rs";
+    let owner = Path::new("src").join("tickets").join("work_items_record.rs");
     let mut violations = Vec::new();
     for file in source_files() {
         let relative = relative(&file);
         let source = std::fs::read_to_string(&file).unwrap();
         if relative == owner {
             for field in exposed_owner_fields(&source) {
-                violations.push(format!("{relative}: public admission field {field}"));
+                violations.push(format!("{}: public admission field {field}", relative.display()));
             }
             continue;
         }
         for pattern in bypasses(&source) {
-            violations.push(format!("{relative}: {pattern}"));
+            violations.push(format!("{}: {pattern}", relative.display()));
         }
-        if (relative.starts_with("src/tickets/") || matches!(relative.as_str(), "src/tickets.rs" | "src/save_job.rs"))
+        if (relative.starts_with(Path::new("src").join("tickets"))
+            || ["tickets.rs", "save_job.rs"].iter().any(|name| relative == Path::new("src").join(name)))
             && compares_raw_root(&source)
         {
-            violations.push(format!("{relative}: raw root comparison"));
+            violations.push(format!("{}: raw root comparison", relative.display()));
         }
     }
     assert!(violations.is_empty(), "recovery state must go through the typed entry point:\n{}", violations.join("\n"));
@@ -67,7 +68,7 @@ fn bypasses(source: &str) -> Vec<&'static str> {
         .filter(|word| !word.is_empty()).collect();
     let mut found = Vec::new();
     for name in [
-        "pending_recovery", "project_open", "open_roots", "restore_confirm", "restore_confirm_root",
+        "pending_recovery", "paused_recovery", "project_open", "open_roots", "restore_confirm", "restore_confirm_root",
         "discard_confirm", "discard_confirm_root", concat!("work_items_record_", "changed"),
     ] {
         if words.contains(&name) {
@@ -103,7 +104,7 @@ fn exposed_owner_fields(source: &str) -> Vec<&str> {
         })?;
         let (visibility, field) = line[..at].trim().rsplit_once(char::is_whitespace)?;
         (visibility.starts_with("pub") && matches!(field,
-            "pending_recovery" | "project_open" | "open_roots" | "restore_confirm" | "restore_confirm_root"
+            "pending_recovery" | "paused_recovery" | "project_open" | "open_roots" | "restore_confirm" | "restore_confirm_root"
             | "discard_confirm" | "discard_confirm_root" | "notices" | "shown_root" | "account_epoch"
             | "owner_errors" | "deferred_root" | "deferred_since" | "started" | "notice"))
             .then_some(field)
