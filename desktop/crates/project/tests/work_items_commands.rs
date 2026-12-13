@@ -7627,6 +7627,7 @@ fn an_agent_starts_a_contribution_only_under_its_own_name() {
     );
     git.worktree_remove(&person_folder).unwrap();
     std::fs::remove_dir_all(root).unwrap();
+}
 
 #[test]
 fn remote_only_item_inspect_reads_events_from_the_fetched_tip() {
