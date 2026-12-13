@@ -245,6 +245,62 @@ fn a_failed_recovery_keeps_the_goal_hold_and_a_successful_one_clears_it() {
 }
 
 #[test]
+fn recovery_settlement_replaces_an_unverified_record_with_its_checked_result() {
+    for landed in [false, true] {
+        let mut host = Host::new("checked-record-recovery");
+        let context = host.context();
+        let journal = adoption_journal(&host, "checkedrecord", &design_bytes(5.0));
+        let expected_commit = if landed {
+            host.git_text(&["add", "--", &host.relative()]);
+            host.git_text(&["commit", "-qm", "Save Box.sc"]);
+            let mut saved: Value = serde_json::from_slice(&std::fs::read(&journal).unwrap()).unwrap();
+            saved["commit"] = json!(host.head());
+            saved["tree"] = json!(host.git_text(&["rev-parse", "HEAD^{tree}"]));
+            std::fs::write(&journal, serde_json::to_vec(&saved).unwrap()).unwrap();
+            Some(host.head())
+        } else {
+            None
+        };
+        let path = host.relative();
+        ui::save_job::test_set_record_status(&mut host.app, host.root.clone(), Some(path),
+            ui::save_job::RecordStateView::Unverified { reason: "lost record reply".into() });
+        assert_eq!(host.state()["workItemsRecord"]["status"], "unverified");
+        host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+        host.wait_recovery();
+        assert!(!journal.exists());
+        let state = host.state();
+        if let Some(commit) = expected_commit {
+            assert_eq!(state["workItemsRecord"]["status"], "recorded", "{state}");
+            assert_eq!(state["workItemsRecord"]["commit"], commit);
+        } else {
+            assert_eq!(state["workItemsRecord"]["status"], "notRecorded", "{state}");
+            assert_eq!(state["workItemsUnrecorded"]["canRecord"], true);
+            assert_eq!(state["workItemsUnrecorded"]["paths"], json!([host.relative()]));
+        }
+    }
+}
+
+#[test]
+fn recovery_settlement_keeps_holds_while_a_manual_archive_is_unresolved() {
+    let mut host = Host::new("manual-recovery-holds");
+    let context = host.context();
+    let journal = adoption_journal(&host, "manualholds", &design_bytes(6.0));
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&journal).unwrap()).unwrap();
+    saved["base"] = json!("0".repeat(40));
+    std::fs::write(&journal, serde_json::to_vec(&saved).unwrap()).unwrap();
+    ui::tickets::test_mark_goal_uncertain(&mut host.app, "goal");
+    for _ in 0..2 {
+        host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+        host.wait_recovery();
+        let state = host.state();
+        assert!(!journal.exists(), "recovery did not archive the journal");
+        assert!(state["workItemsUnrecorded"]["manual"].as_array().unwrap().iter()
+            .any(|entry| entry.as_str().unwrap().ends_with("manualholds")), "{state}");
+        assert!(ui::tickets::test_goal_held(&host.app, "goal"), "recovery cleared the hold for unresolved work");
+    }
+}
+
+#[test]
 fn a_hidden_tickets_view_still_completes_a_recovery_on_the_always_run_logic_path() {
     let mut host = Host::new("hidden-recovery");
     let context = host.context();
