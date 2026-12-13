@@ -222,6 +222,8 @@ fn start_with_writer(app: &mut SolveApp, command: &'static str, mut params: Valu
         let record = app.work_item_editor.is_none();
         #[cfg(feature = "test-support")]
         let before = TEST_BEFORE_SAVE.with(|hook| hook.take());
+        #[cfg(feature = "test-support")]
+        let after_check = TEST_AFTER_WRITER_CHECK.with(|hook| hook.take());
         let worker_writer = writer.clone();
         let job = std::thread::Builder::new().name("save".into()).spawn(move || {
             #[cfg(feature = "test-support")]
@@ -231,6 +233,10 @@ fn start_with_writer(app: &mut SolveApp, command: &'static str, mut params: Valu
             let r = solidcraft_engine::io::vfs::scoped(scope, || {
                 if worker_writer.as_ref().is_some_and(|writer| !writer.may_start()) {
                     return Err(SaveError::WriterGone);
+                }
+                #[cfg(feature = "test-support")]
+                if let Some(after_check) = after_check {
+                    after_check();
                 }
                 copy.execute(command, &given).map_err(|error| SaveError::Engine(error.to_string()))
             });
@@ -269,12 +275,19 @@ fn start_with_writer(app: &mut SolveApp, command: &'static str, mut params: Valu
 #[cfg(feature = "test-support")]
 thread_local! {
     static TEST_BEFORE_SAVE: std::cell::RefCell<Option<Box<dyn FnOnce() + Send>>> = std::cell::RefCell::new(None);
+    static TEST_AFTER_WRITER_CHECK: std::cell::RefCell<Option<Box<dyn FnOnce() + Send>>> = std::cell::RefCell::new(None);
 }
 
 #[doc(hidden)]
 #[cfg(feature = "test-support")]
 pub fn test_before_save(before: impl FnOnce() + Send + 'static) {
     TEST_BEFORE_SAVE.with(|hook| hook.replace(Some(Box::new(before))));
+}
+
+#[doc(hidden)]
+#[cfg(feature = "test-support")]
+pub fn test_after_save_writer_check(after_check: impl FnOnce() + Send + 'static) {
+    TEST_AFTER_WRITER_CHECK.with(|hook| hook.replace(Some(Box::new(after_check))));
 }
 
 /// Take the adoption snapshot on the save worker, before completion is reported, so a newer
