@@ -4551,13 +4551,15 @@ fn a_goal_spawn_failure_leaves_no_uncertain_hold() {
 #[test]
 fn signing_back_into_the_same_account_does_not_restore_its_write_admission() {
     let mut goal = failed_delivery_with_journal();
+    let account = goal.app.account.view().account_label.clone().unwrap();
     let journal = std::fs::read_dir(goal.git.private("journal").unwrap()).unwrap()
         .next().unwrap().unwrap().path();
     goal.app.account = ui::account::State::with_port(Box::new(Account::lifecycle(
         "", ui::account::LifecycleEvent::SignedOut,
     )));
     goal.app.drain_account_lifecycle();
-    goal.app.account = ui::account::State::with_port(Box::new(Account::signed_in("ada")));
+    assert_eq!(account, "alice", "sign back into the fixture's original account");
+    goal.app.account = ui::account::State::with_port(Box::new(Account::signed_in("alice")));
     for _ in 0..3 { goal.state(); }
     assert!(journal.exists(), "signing in again restored the old write admission");
     let context = goal.state()["workItemsContext"].clone();
