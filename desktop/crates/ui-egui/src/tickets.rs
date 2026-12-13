@@ -386,6 +386,33 @@ pub fn work_items_record_write_finished(app: &mut SolveApp, report: WriteReport)
     work_items_record::write_finished(app, report);
 }
 
+/// Exercise notice wording independently of Git's ability to produce a particular result.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_write_notice(app: &mut SolveApp, operation: &str, outcome: &str) {
+    use work_items_record::{NoticeOperation, NoticeOutcome, WriteNotice};
+    let operation = match operation {
+        "deliver" => NoticeOperation::Delivered,
+        "undo" => NoticeOperation::DeliveryUndone,
+        "restore" => NoticeOperation::FileRestored,
+        _ => unreachable!("test notice operation"),
+    };
+    let outcome = match outcome {
+        "recorded" => NoticeOutcome::Recorded,
+        "uncertain" => NoticeOutcome::Uncertain,
+        "needs_recovery" => NoticeOutcome::NeedsRecovery,
+        _ => unreachable!("test notice outcome"),
+    };
+    let root = root(app).unwrap();
+    let account = work_items_record::account_epoch(app);
+    let notice = WriteNotice {
+        operation, outcome, item: "goal".into(), item_name: Some("Example item".into()),
+        paths: Vec::new(), file: Some("models/Box.sc".into()), actor: Some("Alice".into()),
+        at: 1, commit: "test-commit".into(), receipt_path: "receipt".into(),
+        target: "refs/heads/main".into(), error: None,
+    };
+    work_items_record::write_finished(app, WriteReport::recorded(root, account, Some(notice)));
+}
+
 /// Read the saved-changes banner again for host tests without clearing pending decisions.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub fn work_items_record_refreshed(app: &mut SolveApp) {

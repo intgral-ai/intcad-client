@@ -1725,23 +1725,28 @@ fn open_goal_page(fixture: &mut Goal) {
 /// commit, its receipt path, and the current and delivered design bytes.
 fn deliver_checked_out_change(fixture: &mut Goal) -> (String, String, Vec<u8>, Vec<u8>) {
     let (base, delivered) = change_goal_design(fixture);
+    let confirm = prepare_notice_comparison(fixture, DELIVERY_REF);
+    fixture.send(confirm).unwrap();
+    let state = fixture.state();
+    let delivery = &state["workItems"]["comparison"]["delivery"];
+    let commit = delivery["commit"].as_str().unwrap_or_else(|| panic!("the delivery recorded: {state}")).to_string();
+    let receipt = delivery["receipt"].as_str().unwrap_or_else(|| panic!("the delivery receipt exists: {state}")).to_string();
+    (commit, receipt, base, delivered)
+}
+
+fn prepare_notice_comparison(fixture: &mut Goal, target: &str) -> Value {
     open_goal_page(fixture);
     let state = fixture.state();
     let context = state["workItemsContext"].as_str().unwrap().to_string();
-    let main = fixture.git.resolve(DELIVERY_REF).unwrap();
-    fixture.send(json!({"type":"ticket_work_items_delivery_open","context":context,"target":DELIVERY_REF,"targetTip":main})).unwrap();
+    let tip = fixture.git.resolve(target).unwrap();
+    fixture.send(json!({"type":"ticket_work_items_delivery_open","context":context,"target":target,"targetTip":tip})).unwrap();
     let state = fixture.state();
     let comparison = state["workItems"]["comparison"]["id"].as_str().unwrap().to_string();
     fixture.send(json!({"type":"ticket_work_items_compare_prepare","context":context,"comparison":comparison})).unwrap();
     let state = fixture.state();
     let candidate = state["workItems"]["comparison"]["candidate"]["tree"].as_str()
         .unwrap_or_else(|| panic!("the checked-out delivery candidate is ready: {state}")).to_string();
-    fixture.send(json!({"type":"ticket_work_items_delivery_confirm","context":context,"comparison":comparison,"targetTip":main,"tree":candidate})).unwrap();
-    let state = fixture.state();
-    let delivery = &state["workItems"]["comparison"]["delivery"];
-    let commit = delivery["commit"].as_str().unwrap_or_else(|| panic!("the delivery recorded: {state}")).to_string();
-    let receipt = delivery["receipt"].as_str().unwrap_or_else(|| panic!("the delivery receipt exists: {state}")).to_string();
-    (commit, receipt, base, delivered)
+    json!({"type":"ticket_work_items_delivery_confirm","context":context,"comparison":comparison,"targetTip":tip,"tree":candidate})
 }
 
 /// The design bytes the checked-out branch names now, as the reloaded session must hold them.
@@ -1807,13 +1812,18 @@ fn restore_preview(fixture: &mut Goal, history: &Value) -> Value {
 
 /// Run one delivery-change confirmation through the page and settle its publication.
 fn confirm_delivery_change(fixture: &mut Goal, preview: Value) {
+    prepare_notice_change(fixture, preview);
+    fixture.settle();
+}
+
+fn prepare_notice_change(fixture: &mut Goal, preview: Value) {
     fixture.post(preview.clone());
     assert_eq!(fixture.state()["workItemsDeliveryChange"]["status"], "pending", "native preview was not admitted");
     fixture.settle();
     let state = fixture.state();
     let view = state["workItemsDeliveryChange"]["review"].clone();
     fixture.post(delivery_confirm(&preview, &view));
-    fixture.settle();
+    fixture.ready();
 }
 
 /// Open a second real project with `Box.sc` and make it the active tab.
@@ -3924,8 +3934,234 @@ fn tickets_delivery_notice_is_per_project_and_dismisses_without_a_sign_in() {
     assert_eq!(signed_out["workItemsNotice"], shown, "signing out dropped the project fact");
     assert_eq!(signed_out["workItemsCanComment"], false, "signing out did not re-gate the controls");
     let context = signed_out["workItemsContext"].clone();
-    fixture.send(json!({"type":"ticket_work_items_notice_dismiss","context":context})).unwrap();
+    fixture.send(json!({"type":"ticket_work_items_notice_dismiss","context":context,
+        "root":fixture.root,"commit":shown["commit"],"at":shown["at"]})).unwrap();
     assert!(fixture.state()["workItemsNotice"].is_null(), "the result could not be dismissed while signed out");
+    std::fs::remove_dir_all(root_b).unwrap();
+}
+
+#[test]
+fn the_host_words_each_notice_operation_and_outcome_in_en_and_zh() {
+    let mut mismatches = Vec::new();
+    for (language, recorded, attempted, status) in [
+        ("en",
+            ["The confirmed change to Example item was delivered to this project.",
+             "The delivery to Example item was undone.",
+             "An earlier version of Box.sc was restored for Example item."],
+            ["Delivery to Example item.", "Undo of the delivery to Example item.", "Restore of Box.sc for Example item."],
+            ["It was recorded in this project's history.",
+             "The change may have been recorded, but the app could not verify what changed. Check and recover before trying again.",
+             "The change was recorded, but this project's files may not be complete. Check and recover before continuing."]),
+        ("zh",
+            ["已确认的 Example item 更改已交付到此项目。", "已撤销对 Example item 的交付。", "已为 Example item 恢复 Box.sc 的较早版本。"],
+            ["向 Example item 交付更改。", "撤销对 Example item 的交付。", "为 Example item 恢复 Box.sc。"],
+            ["已记录到此项目的历史中。",
+             "更改可能已被记录，但应用无法确认更改了什么。重试前请检查并恢复。",
+             "更改已被记录，但此项目的文件可能不完整。继续前请检查并恢复。"]),
+    ] {
+        for (operation_index, operation) in ["deliver", "undo", "restore"].into_iter().enumerate() {
+            for (outcome_index, outcome) in ["recorded", "uncertain", "needs_recovery"].into_iter().enumerate() {
+                let mut fixture = Goal::new();
+                fixture.app.preferences.language = language.into();
+                ui::tickets::test_write_notice(&mut fixture.app, operation, outcome);
+                let state = fixture.state();
+                let notice = &state["workItemsNotice"];
+                let headline = if outcome == "recorded" { recorded[operation_index] } else { attempted[operation_index] };
+                if notice["headline"].as_str() != Some(headline)
+                    || notice["summary"].as_str() != Some(status[outcome_index])
+                {
+                    mismatches.push(format!("{language}/{operation}/{outcome}: {} / {}", notice["headline"], notice["summary"]));
+                }
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+#[test]
+fn refusals_and_stale_requests_do_not_dismiss_a_recorded_notice() {
+    let mut fixture = Goal::new();
+    let (commit, _, _, _) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    let shown = fixture.state()["workItemsNotice"].clone();
+    assert_eq!(shown["commit"], commit);
+    let context = fixture.state()["workItemsContext"].clone();
+    let _ = fixture.send(json!({"type":"ticket_work_items_compare_publish","context":"stale","comparison":"closed","commit":"invalid"}));
+    assert_eq!(fixture.state()["workItemsNotice"], shown, "a stale request dropped the receipt");
+    let _ = fixture.send(json!({"type":"ticket_work_items_delivery_confirm","context":context,
+        "comparison":"closed","targetTip":commit,"tree":"invalid"}));
+    assert_eq!(fixture.state()["workItemsNotice"], shown, "a refused confirmation dropped the receipt");
+    fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("")));
+    fixture.app.drain_account_lifecycle();
+    let state = fixture.state();
+    assert!(fixture.send(json!({"type":"ticket_work_items_record_now","context":state["workItemsContext"]})).is_err());
+    assert_eq!(fixture.state()["workItemsNotice"]["commit"], commit, "signed-out Record now dropped the receipt");
+}
+
+#[test]
+fn a_notice_control_needs_the_exact_recorded_identity_and_available_history() {
+    let mut fixture = Goal::new();
+    let (commit, _, _, _) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    let state = fixture.state();
+    let notice = &state["workItemsNotice"];
+    let offered_history = notice["primaryAction"].clone();
+    let context = &state["workItemsContext"];
+    fixture.send(json!({"type":"ticket_work_items_notice_dismiss","context":context,
+        "root":fixture.root,"commit":commit,"at":0})).unwrap();
+    let retained = fixture.state()["workItemsNotice"].clone();
+    // Open a new comparison while keeping the notice around.
+    change_goal_design(&mut fixture);
+    open_goal_page(&mut fixture);
+    let context = fixture.state()["workItemsContext"].clone();
+    fixture.send(json!({"type":"ticket_work_items_delivery_open","context":context,"target":DELIVERY_REF,"targetTip":commit})).unwrap();
+    let comparison = fixture.state();
+    assert!(comparison["workItems"]["comparison"].is_object());
+    assert_eq!(retained["commit"], commit, "stale dismissal removed a recorded result");
+    assert_eq!(offered_history, "history", "the recorded notice did not offer usable history");
+    assert_eq!(comparison["workItemsNotice"]["commit"], commit);
+    assert!(comparison["workItemsNotice"]["primaryAction"].is_null(), "history was offered while a comparison owned the view");
+}
+
+#[test]
+fn a_delivery_to_an_unchecked_branch_still_reports_the_receipt() {
+    let mut fixture = Goal::with_branches(&["release"]);
+    let head = fixture.git.resolve("HEAD").unwrap();
+    let (base, _) = change_goal_design(&mut fixture);
+    let target = "refs/heads/release";
+    let confirm = prepare_notice_comparison(&mut fixture, target);
+    fixture.send(confirm).unwrap();
+    let state = fixture.state();
+    let notice = &state["workItemsNotice"];
+    let delivered = &state["workItems"]["comparison"]["delivery"];
+    assert_eq!(fixture.git.resolve("HEAD").unwrap(), head);
+    assert_eq!(std::fs::read(fixture.root.join("Box.sc")).unwrap(), base);
+    assert_eq!(notice["outcome"], "recorded");
+    assert_eq!(notice["target"], target);
+    assert_eq!(notice["commit"], delivered["commit"]);
+    assert_eq!(notice["receiptPath"], delivered["receipt"]);
+    assert_eq!(notice["paths"], json!([]));
+}
+
+#[test]
+fn a_comparison_failure_after_the_journal_reports_an_unverified_result() {
+    let mut fixture = Goal::new();
+    let (base, _) = change_goal_design(&mut fixture);
+    let tip = fixture.git.resolve("HEAD").unwrap();
+    let confirm = prepare_notice_comparison(&mut fixture, DELIVERY_REF);
+    intcad_project::work_items::set_test_publication_failure(true);
+    let result = fixture.send(confirm);
+    intcad_project::work_items::set_test_publication_failure(false);
+    assert!(result.unwrap_err().contains("after the journal"));
+    let state = fixture.state();
+    let notice = &state["workItemsNotice"];
+    assert_eq!(fixture.git.resolve("HEAD").unwrap(), tip);
+    assert_eq!(std::fs::read(fixture.root.join("Box.sc")).unwrap(), base);
+    assert_eq!(notice["operation"], "delivered");
+    assert_eq!(notice["outcome"], "uncertain");
+    assert_eq!(notice["target"], DELIVERY_REF);
+    assert!(notice["error"].is_object());
+}
+
+#[test]
+fn an_unverified_notice_and_its_hold_outlive_a_newer_delivery() {
+    let mut fixture = Goal::new();
+    // The checkout already contains this item independently of the delivery. Undoing the
+    // delivery reverses its design change; it does not delete the item from the target.
+    let old = fixture.git.resolve("HEAD").unwrap();
+    let files = ["goal", "limit"].map(|id| {
+        let path = Item::path(id);
+        let bytes = fixture.git.blob(&fixture.tip, &path).unwrap().unwrap();
+        (path, Some(bytes))
+    });
+    let tree = fixture.git.tree_from(Some(&old), &files).unwrap();
+    let new = fixture.git.commit_object(&tree, &[old.clone()], "list the shared work items\n").unwrap();
+    fixture.git.text(&["read-tree", "-m", "-u", &old, &new]).unwrap();
+    fixture.git.text(&["update-ref", DELIVERY_REF, &new, &old]).unwrap();
+    let (delivery, _, _, _) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    let history = open_goal_history(&mut fixture, &delivery);
+    let preview = delivery_preview(&mut fixture, &history);
+    ui::tickets::test_force_next_delivery_change_uncertain(&fixture.root);
+    confirm_delivery_change(&mut fixture, preview);
+    let state = fixture.state();
+    let warning = state["workItemsNotice"].clone();
+    assert_eq!(warning["outcome"], "uncertain");
+    assert!(ui::tickets::test_delivery_change_held(&fixture.app, &fixture.root, DELIVERY_REF));
+    assert!(state["workItemsDeliveryHold"].is_object());
+
+    fixture.send(json!({"type":"ticket_work_items_notice_dismiss","context":state["workItemsContext"],
+        "root":fixture.root,"commit":warning["commit"],"at":warning["at"]})).unwrap();
+    let after_dismiss = fixture.state()["workItemsNotice"].clone();
+    // Retire the terminal history view and open the currently installed design again.
+    ui::tickets::tick(&mut fixture.app);
+    let disk = std::fs::read(fixture.root.join("Box.sc")).unwrap();
+    fixture.app.session.doc = std::sync::Arc::new(solidcraft_engine::io::read_design(&disk).unwrap());
+    fixture.app.session.mark_saved();
+    let (recorded, _, _, _) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    let state = fixture.state();
+    assert_eq!(after_dismiss["commit"], warning["commit"], "an unverified notice accepted dismissal");
+    assert_eq!(state["workItemsNotice"]["commit"], warning["commit"], "the later result hid the warning");
+    assert_eq!(state["workItemsNotice"]["primaryAction"], "recover");
+    assert_eq!(state["workItemsRecordedNotice"]["commit"], recorded);
+    assert!(state["workItemsRecordedNotice"]["primaryAction"].is_null());
+    assert!(ui::tickets::test_delivery_change_held(&fixture.app, &fixture.root, DELIVERY_REF));
+
+    fixture.send(json!({"type":"ticket_work_items_recovery_run","context":state["workItemsContext"]})).unwrap();
+    let until = Instant::now() + Duration::from_secs(15);
+    while ui::tickets::work_items_recovery_busy(&fixture.app) {
+        fixture.app.logic(&fixture.ctx);
+        assert!(Instant::now() < until, "recovery did not finish");
+    }
+    open_goal_history(&mut fixture, &recorded);
+    let recovered = fixture.state();
+    assert!(recovered["workItemsDeliveryHold"].is_null(), "history kept a resolved hold");
+    assert_eq!(recovered["workItemsNotice"]["commit"], recorded);
+}
+
+#[test]
+fn a_late_restore_notice_uses_its_own_projects_item_title_and_actor() {
+    let mut fixture = Goal::new();
+    let (delivery, _, _, _) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    let actor = fixture.state()["workItemsNotice"]["actor"].clone();
+    assert!(actor.is_string());
+    let history = open_goal_history(&mut fixture, &delivery);
+    let preview = restore_preview(&mut fixture, &history);
+    prepare_notice_change(&mut fixture, preview);
+    let release = ui::tickets::test_stall_next_tickets_worker();
+    let until = Instant::now() + Duration::from_secs(15);
+    while !ui::tickets::goal_publishing(&fixture.app) {
+        fixture.web.logic(&mut fixture.app, &fixture.ctx);
+        fixture.web.finish_goal_frame(&mut fixture.app, &fixture.ctx);
+        assert!(Instant::now() < until, "restore did not reach publication");
+    }
+    let (root_b, _) = open_second_project(&mut fixture.app);
+    let b = Git::open(&root_b).unwrap();
+    let head = b.resolve("HEAD").unwrap();
+    let item = Item::new("goal".into(), "goal", "The other project".into());
+    let tree = b.tree_from(Some(&head), &[(Item::path("goal"), Some(format::item_bytes(&item).unwrap()))]).unwrap();
+    let tip = b.commit_object(&tree, &[head], "other project's goal\n").unwrap();
+    b.text(&["update-ref", GOAL_REF, &tip]).unwrap();
+    open_goal_page(&mut fixture);
+    let other = fixture.state();
+    assert_eq!(other["workItems"]["detail"]["definition"]["title"], "The other project");
+    fixture.app.account = ui::account::State::with_port(Box::new(Account::lifecycle(
+        "", ui::account::LifecycleEvent::SignedOut,
+    )));
+    fixture.app.drain_account_lifecycle();
+    release.send(()).unwrap();
+    fixture.settle_publication();
+    assert!(fixture.state()["workItemsNotice"].is_null(), "A's result leaked into B's page");
+    let index = ui::documents::open_sessions(&fixture.app).iter()
+        .position(|session| session.path.as_deref().is_some_and(|path| std::path::Path::new(path).starts_with(&fixture.root)))
+        .unwrap();
+    ui::documents::switch(&mut fixture.app, index);
+    settle_delivery_reload(&mut fixture);
+    let notice = fixture.state()["workItemsNotice"].clone();
+    assert_eq!(notice["itemName"], "Bounded volume");
+    assert_eq!(notice["actor"], actor);
     std::fs::remove_dir_all(root_b).unwrap();
 }
 
@@ -3973,6 +4209,10 @@ fn saving_during_a_work_items_write_or_its_reload_says_why_it_is_refused() {
     ui::toolbar::save(&mut fixture.app);
     assert_eq!(fixture.app.status.as_ref().map(|(text, _, error)| (text.as_str(), *error)), Some((expected.as_str(), true)),
         "a save during the recording was refused silently: {:?}", fixture.app.status);
+    fixture.app.status = None;
+    ui::toolbar::test_save_as_action(&mut fixture.app);
+    assert_eq!(fixture.app.status.as_ref().map(|(text, _, error)| (text.as_str(), *error)), Some((expected.as_str(), true)),
+        "the Save As button during recording was refused silently: {:?}", fixture.app.status);
 
     // Hold the reload that the publication queues, as a real window shows while its design reloads.
     let (started, release) = ui::tickets::test_hold_next_file_load(&mut fixture.app);

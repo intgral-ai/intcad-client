@@ -942,6 +942,11 @@ pub(crate) fn save_as(app: &mut SolveApp) {
     save_as_with_extension(app, solidcraft_engine::io::DESIGN_EXT);
 }
 
+#[cfg(feature = "test-support")]
+pub fn test_save_as_action(app: &mut SolveApp) {
+    save_as(app);
+}
+
 /// Save As offering a copy's name ("Bracket copy"), so the file it is a copy of is kept.
 pub(crate) fn save_copy(app: &mut SolveApp) {
     let name = crate::i18n::format("document.copy_name", &[("name", &app.session.save_as_name())]);
