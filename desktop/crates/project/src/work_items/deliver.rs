@@ -1262,6 +1262,71 @@ mod delivery_tests {
         }
     }
 
+    #[test]
+    #[ignore = "launched by formal_delivery_waits_for_an_archived_undo"]
+    fn archived_undo_child() {
+        let root = PathBuf::from(std::env::var_os("INTCAD_TEST_ACTION_ROOT").unwrap());
+        let commit = std::env::var("INTCAD_TEST_DELIVERY_TARGET").unwrap();
+        revert(&root, "main", &commit, Some(1)).unwrap();
+    }
+
+    #[test]
+    fn formal_delivery_waits_for_an_archived_undo() {
+        use crate::project::tickets::{Host, Person};
+        use crate::work_items::{Situation, action, panel::Panel};
+
+        let (_parent, root, git, mut confirm) = fixture();
+        let delivered = deliver(&root, &confirm, "owner", "approved").unwrap();
+        let task = WorkItems::task_ref_for(&confirm.item);
+        let tree = git.tree_from(Some(&confirm.source), &[("new.txt".into(), Some(b"new task change\n".to_vec()))]).unwrap();
+        let source = git.commit_object(&tree, std::slice::from_ref(&confirm.source), "new task change").unwrap();
+        git.text(&["update-ref", &task, &source]).unwrap();
+        let candidate = integrate::Integration::start(&root, &task, "main").unwrap()
+            .finish_review(Some(&confirm.item), "a separate review").unwrap();
+        confirm.source = source;
+        confirm.target = delivered.commit.clone();
+        confirm.candidate = candidate.tree;
+        confirm.review = candidate.review;
+        let frozen = read_review(&git, &confirm, &confirm.target_ref).unwrap();
+
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "work_items::deliver::delivery_tests::archived_undo_child"])
+            .env("INTCAD_TEST_ACTION_ROOT", &root)
+            .env("INTCAD_TEST_ACTION_STOP", "publication-checkout")
+            .env("INTCAD_TEST_DELIVERY_TARGET", &delivered.commit)
+            .status().unwrap();
+        assert_eq!(status.code(), Some(77));
+        std::fs::write(root.join("Box.sc"), b"outside edit while undo was interrupted\n").unwrap();
+        let outcomes = recover(&git).unwrap();
+        let [Recovery::Manual { action: archive, .. }] = outcomes.as_slice() else { panic!("{outcomes:?}") };
+        git.text_without_hooks(&["read-tree", "--reset", "-u", &delivered.commit]).unwrap();
+        assert!(git.blocking_status().unwrap().is_empty());
+        assert!(recover(&git).unwrap().is_empty(), "the archive alone still holds the target");
+        assert!(matches!(action::discard_publication_archive(&git, archive, false, || Ok(())).unwrap(),
+            action::DiscardOutcome::ConfirmationRequired { .. }));
+
+        let host = Host { enabled: true, account: Some(Person { account: "owner".into(), name: "Owner".into() }), ..Host::default() };
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        assert!(panel.open(&context, &confirm.item));
+        let open = panel.start_delivery(&host, &context, &confirm.target_ref, &confirm.target);
+        let publish = deliver_panel(&root, &confirm, &frozen, "owner");
+        assert!(
+            matches!(&open, Err(error) if error.situation() == Situation::Interrupted)
+                && matches!(&publish, Err(failure) if failure.proposal.is_none()
+                    && Situation::from(&failure.error) == Situation::Interrupted),
+            "review admitted: {}; publication admitted: {}; target: {}",
+            open.is_ok(), publish.is_ok(), git.resolve("HEAD").unwrap(),
+        );
+        assert_eq!(git.resolve("HEAD").unwrap(), delivered.commit);
+        assert!(matches!(action::discard_publication_archive(&git, archive, true, || Ok(())).unwrap(),
+            action::DiscardOutcome::Discarded { .. }));
+        assert!(action::recovery_archives(&git).unwrap().is_empty());
+        panel.start_delivery(&host, &context, &confirm.target_ref, &confirm.target).unwrap();
+        assert!(deliver_panel(&root, &confirm, &frozen, "owner").is_ok());
+    }
+
     fn created_design(root: &Path) -> Vec<u8> {
         let git = Git::open(root).unwrap();
         git.blob(&git.resolve("refs/heads/main").unwrap(), "Box.sc").unwrap().unwrap()
