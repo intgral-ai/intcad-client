@@ -317,15 +317,19 @@ fn signed_out_panel_writes_are_refused_and_the_project_is_unchanged() {
         let action = json!({"type": kind, "context": context, "root": project.root, "action": "synthetic", "confirm": false});
         let error = ui::tickets::receive(&mut h.app, &h.ctx, &action.to_string())
             .unwrap_err();
-        assert!(error.contains("sign in to"), "{kind}: {error}");
+        let expected = if kind == "ticket_work_items_lock_recover" {
+            "sign in to recover Work Items writes"
+        } else {
+            "sign in to record saved Work Items changes"
+        };
+        assert_eq!(error, expected, "{kind}");
     }
+    let retry = ui::save_job::retry_record(&mut h.app).unwrap_err();
+    assert_eq!(retry.refusal(), Some(intcad_project::work_items::RefusalReason::SignIn), "retry_record is refused by the Work Items write rule");
+    assert_eq!(retry.details(), "sign in to record saved Work Items changes", "retry_record names the sign-in rule");
     assert_eq!(
-        ui::save_job::retry_record(&mut h.app).unwrap_err().refusal(),
-        Some(intcad_project::work_items::RefusalReason::SignIn),
-        "retry_record is refused by the Work Items write rule"
-    );
-    assert!(
-        ui::save_job::record_now(&mut h.app).unwrap_err().contains("sign in"),
+        ui::save_job::record_now(&mut h.app).unwrap_err(),
+        "sign in to record saved Work Items changes",
         "record_now is refused by the Work Items write rule"
     );
     assert_eq!(project_files(&project.root), files, "no panel write changed a file");
