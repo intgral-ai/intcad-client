@@ -224,6 +224,18 @@ pub fn test_force_next_goal_publication_uncertain(root: &std::path::Path) {
     super::panel_goal::test_force_next_uncertain(root);
 }
 
+/// Host tests: the next real delivery-change publication reports an unverifiable result.
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_force_next_delivery_change_uncertain(root: &std::path::Path) {
+    super::panel_history_change::test_force_next_outcome(root, super::panel_history_change::ForcedOutcome::Uncertain);
+}
+
+/// Host tests: the next real delivery-change publication reports a result that needs recovery.
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_force_next_delivery_change_needs_recovery(root: &std::path::Path) {
+    super::panel_history_change::test_force_next_outcome(root, super::panel_history_change::ForcedOutcome::NeedsRecovery);
+}
+
 #[cfg(any(test, feature = "test-support"))]
 static TEST_READ_FAILURES: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
@@ -932,6 +944,12 @@ impl Panel {
         self.uncertain_delivery_targets.retain(|(at, _)| at != root);
         self.uncertain_goals.retain(|(at, _)| at != root);
         self.uncertain_items.retain(|key, _| key.0.as_path() != root);
+    }
+
+    /// Host tests: whether this checkout still holds an uncertain delivery change for `target`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_delivery_change_held(&self, root: &std::path::Path, target: &str) -> bool {
+        self.uncertain_delivery_targets.contains(&(root.to_owned(), target.to_owned()))
     }
 
     /// A checkout's exact root, for keying a hold at admission time.

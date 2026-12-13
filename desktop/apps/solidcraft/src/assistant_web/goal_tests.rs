@@ -1366,8 +1366,130 @@ fn prepare_delivery(before: impl FnOnce(&mut Goal)) -> (Goal, String, Value) {
 fn delivery_confirm(preview: &Value, view: &Value) -> Value {
     let mut confirm = json!({"type":"ticket_work_items_delivery_change_confirm", "page":preview["page"], "context":preview["context"],
         "item":"goal","tip":preview["tip"],"request":"delivery-confirm","review":view["id"],"exclusive":true});
-    if view["parents"].as_array().unwrap().len() == 2 { confirm["mainline"] = 1.into(); }
+    if preview["change"]["operation"] == "undo" && view["parents"].as_array().unwrap().len() == 2 {
+        confirm["mainline"] = 1.into();
+    }
     confirm
+}
+
+/// Make the checked-out `main`'s next delivery carry a changed `Box.sc`, as the real comparison
+/// review does. Returns the current and delivered design bytes.
+fn change_goal_design(fixture: &mut Goal) -> (Vec<u8>, Vec<u8>) {
+    let base = std::fs::read(fixture.root.join("Box.sc")).unwrap();
+    let task = format!("refs/heads/task/{}", "goal");
+    let task_tip = fixture.git.resolve(&task).unwrap();
+    let mut changed = Session::default();
+    changed.execute("solid.box", &json!({"length": 12, "width": 7, "height": 3})).unwrap();
+    std::sync::Arc::make_mut(&mut changed.doc).name = "Box".into();
+    let delivered = solidcraft_engine::io::write_design(&changed.doc);
+    let tree = fixture.git.tree_from(Some(&task_tip), &[("Box.sc".into(), Some(delivered.clone()))]).unwrap();
+    let source = fixture.git.commit_object(&tree, &[task_tip], "design change\n").unwrap();
+    fixture.git.text(&["update-ref", &task, &source]).unwrap();
+    fixture.tip = source;
+    (base, delivered)
+}
+
+/// Reread the snapshot and keep the goal item selected, as opening the page does after a reload.
+fn open_goal_page(fixture: &mut Goal) {
+    let context = fixture.state()["workItemsContext"].clone();
+    fixture.post(json!({"type":"ticket_work_items_refresh","context":context}));
+    fixture.post(json!({"type":"ticket_work_items_open","context":context,"id":"goal"}));
+    fixture.settle_read();
+}
+
+/// Run the real formal delivery comparison into the checked-out `main`. Returns the delivery
+/// commit, its receipt path, and the current and delivered design bytes.
+fn deliver_checked_out_change(fixture: &mut Goal) -> (String, String, Vec<u8>, Vec<u8>) {
+    let (base, delivered) = change_goal_design(fixture);
+    open_goal_page(fixture);
+    let state = fixture.state();
+    let context = state["workItemsContext"].as_str().unwrap().to_string();
+    let main = fixture.git.resolve(DELIVERY_REF).unwrap();
+    fixture.send(json!({"type":"ticket_work_items_delivery_open","context":context,"target":DELIVERY_REF,"targetTip":main})).unwrap();
+    let state = fixture.state();
+    let comparison = state["workItems"]["comparison"]["id"].as_str().unwrap().to_string();
+    fixture.send(json!({"type":"ticket_work_items_compare_prepare","context":context,"comparison":comparison})).unwrap();
+    let state = fixture.state();
+    let candidate = state["workItems"]["comparison"]["candidate"]["tree"].as_str()
+        .unwrap_or_else(|| panic!("the checked-out delivery candidate is ready: {state}")).to_string();
+    fixture.send(json!({"type":"ticket_work_items_delivery_confirm","context":context,"comparison":comparison,"targetTip":main,"tree":candidate})).unwrap();
+    let state = fixture.state();
+    let delivery = &state["workItems"]["comparison"]["delivery"];
+    let commit = delivery["commit"].as_str().unwrap_or_else(|| panic!("the delivery recorded: {state}")).to_string();
+    let receipt = delivery["receipt"].as_str().unwrap_or_else(|| panic!("the delivery receipt exists: {state}")).to_string();
+    (commit, receipt, base, delivered)
+}
+
+/// The design bytes the checked-out branch names now, as the reloaded session must hold them.
+fn head_design_bytes(fixture: &Goal) -> Vec<u8> {
+    let output = std::process::Command::new("git").current_dir(&fixture.root)
+        .args(["show", "HEAD:Box.sc"]).output().unwrap();
+    assert!(output.status.success(), "git show HEAD:Box.sc: {}", String::from_utf8_lossy(&output.stderr));
+    output.stdout
+}
+
+/// Compare a reloaded design to installed bytes as geometry and parameters, ignoring the top-level
+/// name: the window names an opened design after its file, while the container may store another.
+fn assert_design_matches(fixture: &Goal, expected: &[u8]) {
+    let expected = solidcraft_engine::io::read_design(expected).expect("a readable installed design");
+    let mut actual = (*fixture.app.session.doc).clone();
+    actual.name.clone_from(&expected.name);
+    assert_eq!(solidcraft_engine::io::write_design(&actual), solidcraft_engine::io::write_design(&expected),
+        "the reloaded design does not match the installed one");
+}
+
+/// Drive the production reload pump and the app's real file load until the installed design is open.
+fn settle_delivery_reload(fixture: &mut Goal) {
+    let until = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::test_reload_pending(&fixture.app) || !fixture.app.file_load.idle() {
+        ui::tickets::tick(&mut fixture.app);
+        fixture.app.logic(&fixture.ctx);
+        assert!(Instant::now() < until, "the delivered design did not reload");
+        std::thread::yield_now();
+    }
+}
+
+/// Read the delivery receipts at a selected local branch tip through the page's own routes.
+fn open_goal_history(fixture: &mut Goal, tip: &str) -> Value {
+    open_goal_page(fixture);
+    let context = fixture.state()["workItemsContext"].clone();
+    fixture.post(json!({"type":"ticket_work_items_history_targets","context":context,"item":"goal"}));
+    let until = Instant::now() + Duration::from_secs(15);
+    loop {
+        ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+        if fixture.state()["workItems"]["detail"]["historyTargets"]["status"] == "ready" { break; }
+        assert!(Instant::now() < until, "the history branch choices did not load: {}", fixture.state()["workItems"]);
+        std::thread::yield_now();
+    }
+    fixture.post(json!({"type":"ticket_work_items_history_read","context":context,"item":"goal","target":DELIVERY_REF,"tip":tip}));
+    loop {
+        ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+        let history = fixture.state()["workItems"]["history"].clone();
+        if history["status"] == "receipts" { return history; }
+        assert!(Instant::now() < until, "the receipt scan did not complete: {history}");
+        std::thread::yield_now();
+    }
+}
+
+/// The delivery-change preview for restoring `Box.sc` to the version before the delivery.
+fn restore_preview(fixture: &mut Goal, history: &Value) -> Value {
+    let page = fixture.state()["workItemsGoalPage"].clone();
+    let receipt = &history["receipts"][0];
+    json!({"type":"ticket_work_items_delivery_change_preview", "page":page, "context":history["context"],
+        "generation":history["generation"], "item":"goal","target":DELIVERY_REF,"tip":history["tip"],"request":"delivery-restore",
+        "commit":receipt["commit"],"receiptPath":receipt["path"],
+        "change":{"operation":"restore","version":"target_parent","path":"Box.sc"}})
+}
+
+/// Run one delivery-change confirmation through the page and settle its publication.
+fn confirm_delivery_change(fixture: &mut Goal, preview: Value) {
+    fixture.post(preview.clone());
+    assert_eq!(fixture.state()["workItemsDeliveryChange"]["status"], "pending", "native preview was not admitted");
+    fixture.settle();
+    let state = fixture.state();
+    let view = state["workItemsDeliveryChange"]["review"].clone();
+    fixture.post(delivery_confirm(&preview, &view));
+    fixture.settle();
 }
 
 /// Open a second real project with `Box.sc` and make it the active tab.
@@ -3300,6 +3422,273 @@ fn tickets_delivery_into_the_open_main_reloads_the_design_session() {
     assert_eq!(solidcraft_engine::io::write_design(&goal.app.session.doc), delivered);
     assert_eq!(goal.git.resolve("refs/heads/main").unwrap(), goal.git.resolve("HEAD").unwrap());
     assert!(goal.git.status().unwrap().is_empty());
+}
+
+#[test]
+fn tickets_delivery_notice_survives_the_open_design_reload() {
+    let mut fixture = Goal::with_branches(&[]);
+    let uid = fixture.app.session.uid;
+    let (commit, receipt, _base, delivered) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    assert_ne!(fixture.app.session.uid, uid, "the delivery did not really reload the open design");
+    assert_eq!(solidcraft_engine::io::write_design(&fixture.app.session.doc), delivered,
+        "the reloaded design is not the delivered one");
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), commit);
+    assert_eq!(fixture.git.resolve("HEAD").unwrap(), commit);
+    let state = fixture.state();
+    let notice = &state["workItemsNotice"];
+    assert_eq!(notice["outcome"], "recorded", "the delivered result was lost after the reload: {state}");
+    assert_eq!(notice["operation"], "delivered", "{state}");
+    assert_eq!(notice["commit"], commit, "{state}");
+    assert_eq!(notice["receiptPath"], receipt, "{state}");
+    assert_eq!(notice["paths"], json!(["Box.sc"]), "{state}");
+    assert!(notice["at"].as_u64().is_some(), "the notice records when it happened: {state}");
+}
+
+#[test]
+fn tickets_undo_notice_replaces_the_delivery_notice_after_the_reload() {
+    let mut fixture = Goal::with_branches(&[]);
+    let uid = fixture.app.session.uid;
+    let (delivery, receipt, _base, _delivered) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    assert_eq!(fixture.state()["workItemsNotice"]["operation"], "delivered");
+
+    let history = open_goal_history(&mut fixture, &delivery);
+    let preview = delivery_preview(&mut fixture, &history);
+    confirm_delivery_change(&mut fixture, preview);
+    let undo = fixture.git.resolve(DELIVERY_REF).unwrap();
+    settle_delivery_reload(&mut fixture);
+    assert_ne!(fixture.app.session.uid, uid, "the undo did not really reload the open design");
+    assert_design_matches(&fixture, &head_design_bytes(&fixture));
+    let state = fixture.state();
+    let notice = &state["workItemsNotice"];
+    assert_eq!(notice["outcome"], "recorded", "{state}");
+    assert_eq!(notice["operation"], "delivery_undone", "the undoing write did not replace the delivery notice: {state}");
+    assert_eq!(notice["commit"], undo, "{state}");
+    assert_eq!(notice["receiptPath"], receipt, "{state}");
+    assert_eq!(notice["paths"], json!(["Box.sc"]), "{state}");
+}
+
+#[test]
+fn tickets_restore_notice_survives_the_reload_and_replaces_the_delivery_notice() {
+    let mut fixture = Goal::with_branches(&[]);
+    let uid = fixture.app.session.uid;
+    let (delivery, receipt, _base, _delivered) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    assert_eq!(fixture.state()["workItemsNotice"]["operation"], "delivered");
+
+    let history = open_goal_history(&mut fixture, &delivery);
+    let preview = restore_preview(&mut fixture, &history);
+    confirm_delivery_change(&mut fixture, preview);
+    let restored = fixture.git.resolve(DELIVERY_REF).unwrap();
+    settle_delivery_reload(&mut fixture);
+    assert_ne!(fixture.app.session.uid, uid, "the restore did not really reload the open design");
+    assert_design_matches(&fixture, &head_design_bytes(&fixture));
+    assert_ne!(restored, delivery);
+    let state = fixture.state();
+    let notice = &state["workItemsNotice"];
+    assert_eq!(notice["outcome"], "recorded", "{state}");
+    assert_eq!(notice["operation"], "file_restored", "{state}");
+    assert_eq!(notice["commit"], restored, "{state}");
+    assert_eq!(notice["receiptPath"], receipt, "{state}");
+    assert_eq!(notice["paths"], json!(["Box.sc"]), "{state}");
+    assert_eq!(notice["file"], "Box.sc", "{state}");
+}
+
+#[test]
+fn forced_uncertain_and_needs_recovery_notices_keep_the_hold_and_survive_the_project() {
+    for (force_uncertain, expected) in [(true, "uncertain"), (false, "needs_recovery")] {
+        let mut fixture = Goal::with_branches(&[]);
+        let (delivery, _receipt, _base, _delivered) = deliver_checked_out_change(&mut fixture);
+        settle_delivery_reload(&mut fixture);
+        let history = open_goal_history(&mut fixture, &delivery);
+        let preview = restore_preview(&mut fixture, &history);
+        if force_uncertain {
+            ui::tickets::test_force_next_delivery_change_uncertain(&fixture.root);
+        } else {
+            ui::tickets::test_force_next_delivery_change_needs_recovery(&fixture.root);
+        }
+        confirm_delivery_change(&mut fixture, preview.clone());
+        let state = fixture.state();
+        let notice = &state["workItemsNotice"];
+        assert_eq!(notice["outcome"], expected, "the forced result was not kept: {state}");
+        assert_eq!(notice["operation"], "file_restored", "{state}");
+        assert!(notice["error"].is_object(), "the uncertainty keeps its typed evidence: {state}");
+        assert!(ui::tickets::test_delivery_change_held(&fixture.app, &fixture.root, DELIVERY_REF),
+            "the forced {expected} result did not keep the retry hold");
+        let uncertain_word = state["strings"]["workItemsNoticeUncertain"].as_str().unwrap();
+        let recovery_word = state["strings"]["workItemsNoticeNeedsRecovery"].as_str().unwrap();
+        for wording in [uncertain_word, recovery_word] {
+            assert!(!wording.to_lowercase().contains("nothing changed"), "the notice claims nothing changed: {wording}");
+            assert!(!wording.to_lowercase().contains("nothing was recorded"), "the notice claims nothing was recorded: {wording}");
+        }
+
+        // A second preview is refused while the hold stands, even at the new branch tip.
+        let tip = fixture.git.resolve(DELIVERY_REF).unwrap();
+        let history = open_goal_history(&mut fixture, &tip);
+        let second = restore_preview(&mut fixture, &history);
+        fixture.post(second);
+        let refused = fixture.state()["workItemsDeliveryChange"].clone();
+        assert_eq!(refused["status"], "delivery_result", "{refused}");
+        assert_eq!(refused["result"]["status"], "refused", "{refused}");
+        assert!(refused["result"]["error"]["details"].as_str()
+            .is_some_and(|details| details.contains("may have been recorded")), "{refused}");
+
+        // The notice and its hold survive a design switch in the same project.
+        open_project_tab(&mut fixture, "Other.sc");
+        ui::tickets::tick(&mut fixture.app);
+        let switched = fixture.state();
+        assert_eq!(switched["workItemsNotice"]["outcome"], expected, "a design switch lost the notice: {switched}");
+        assert!(ui::tickets::test_delivery_change_held(&fixture.app, &fixture.root, DELIVERY_REF));
+
+        // Closing every design of the project and reopening it keeps the fact and the hold.
+        loop {
+            let index = ui::documents::open_sessions(&fixture.app).iter()
+                .position(|session| session.path.as_deref().is_some_and(|path| std::path::Path::new(path).starts_with(&fixture.root)));
+            let Some(index) = index else { break };
+            ui::documents::close(&mut fixture.app, index, true);
+        }
+        ui::tickets::tick(&mut fixture.app);
+        let mut session = Session::new(solidcraft_engine::io::read_design(&std::fs::read(fixture.root.join("Box.sc")).unwrap()).unwrap());
+        session.path = Some(fixture.root.join("Box.sc").to_string_lossy().into_owned());
+        session.mark_saved();
+        ui::documents::open_tab(&mut fixture.app, session).unwrap();
+        ui::tickets::tick(&mut fixture.app);
+        let reopened = fixture.state();
+        assert_eq!(reopened["workItemsNotice"]["outcome"], expected, "a tab close/reopen lost the notice: {reopened}");
+        assert!(ui::tickets::test_delivery_change_held(&fixture.app, &fixture.root, DELIVERY_REF));
+
+        // A successful recovery resolves the hold and takes the warning away.
+        let context = reopened["workItemsContext"].clone();
+        fixture.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+        let until = Instant::now() + Duration::from_secs(15);
+        while ui::tickets::work_items_recovery_busy(&fixture.app) {
+            fixture.app.logic(&fixture.ctx);
+            assert!(Instant::now() < until, "the recovery did not finish");
+            std::thread::yield_now();
+        }
+        assert!(!ui::tickets::test_delivery_change_held(&fixture.app, &fixture.root, DELIVERY_REF),
+            "a successful recovery kept the retry hold");
+        assert!(fixture.state()["workItemsNotice"].is_null(),
+            "a resolved hold left its warning behind");
+    }
+}
+
+#[test]
+fn tickets_delivery_notice_is_per_project_and_dismisses_without_a_sign_in() {
+    let mut fixture = Goal::with_branches(&[]);
+    let (_commit, _receipt, _base, _delivered) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    let shown = fixture.state()["workItemsNotice"].clone();
+    assert_eq!(shown["outcome"], "recorded");
+
+    let (root_b, _) = open_second_project(&mut fixture.app);
+    ui::tickets::tick(&mut fixture.app);
+    let other = fixture.state();
+    assert!(other["workItemsNotice"].is_null(), "another project showed A's result: {other}");
+    let index = ui::documents::open_sessions(&fixture.app).iter()
+        .position(|session| session.path.as_deref().is_some_and(|path| std::path::Path::new(path).starts_with(&fixture.root)))
+        .expect("A is still open");
+    ui::documents::switch(&mut fixture.app, index);
+    ui::tickets::tick(&mut fixture.app);
+    assert_eq!(fixture.state()["workItemsNotice"], shown, "returning to A lost its result");
+
+    // Signing out keeps the fact; the page re-gates every write/recover control itself.
+    fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("")));
+    ui::tickets::test_account_changed(&mut fixture.app);
+    let signed_out = fixture.state();
+    assert_eq!(signed_out["workItemsNotice"], shown, "signing out dropped the project fact");
+    assert_eq!(signed_out["workItemsCanComment"], false, "signing out did not re-gate the controls");
+    let context = signed_out["workItemsContext"].clone();
+    fixture.send(json!({"type":"ticket_work_items_notice_dismiss","context":context})).unwrap();
+    assert!(fixture.state()["workItemsNotice"].is_null(), "the result could not be dismissed while signed out");
+    std::fs::remove_dir_all(root_b).unwrap();
+}
+
+#[test]
+fn saving_during_a_work_items_write_or_its_reload_says_why_it_is_refused() {
+    let mut fixture = Goal::with_branches(&[]);
+    let (delivery, _receipt, _base, _delivered) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    let history = open_goal_history(&mut fixture, &delivery);
+    let preview = delivery_preview(&mut fixture, &history);
+    fixture.post(preview.clone());
+    assert_eq!(fixture.state()["workItemsDeliveryChange"]["status"], "pending", "native preview was not admitted");
+    fixture.settle();
+    let view = fixture.state()["workItemsDeliveryChange"]["review"].clone();
+    fixture.post(delivery_confirm(&preview, &view));
+    fixture.ready();
+
+    // Stall the admitted publication, so the page is recording the confirmed change.
+    let publish = ui::tickets::test_stall_next_tickets_worker();
+    let until = Instant::now() + Duration::from_secs(15);
+    while !ui::tickets::goal_publishing(&fixture.app) {
+        fixture.web.logic(&mut fixture.app, &fixture.ctx);
+        fixture.web.finish_goal_frame(&mut fixture.app, &fixture.ctx);
+        assert!(Instant::now() < until, "the owner never admitted the publication");
+        std::thread::yield_now();
+    }
+    let expected = ui::i18n::tr("ui.work_items_owner_operation_save").to_string();
+    assert!(ui::tickets::test_save_blocked(&fixture.app, "file.save", &json!({})),
+        "the publication did not own the save gate");
+    let ctrl_s = egui::Modifiers { command: true, ctrl: true, ..Default::default() };
+    let ctrl_shift_s = egui::Modifiers { command: true, ctrl: true, shift: true, ..Default::default() };
+    let key = |modifiers, pressed| egui::Event::Key {
+        key: egui::Key::S, physical_key: None, pressed, repeat: false, modifiers,
+    };
+    let press = |fixture: &mut Goal, modifiers| {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1000.0))),
+            events: vec![key(modifiers, true), key(modifiers, false)],
+            ..Default::default()
+        };
+        let mut output = fixture.ctx.run_ui(raw, |panel| ui::toolbar::shortcuts(&mut fixture.app, panel.ctx()));
+        output.textures_delta.clear();
+    };
+    fixture.app.status = None;
+    ui::toolbar::save(&mut fixture.app);
+    assert_eq!(fixture.app.status.as_ref().map(|(text, _, error)| (text.as_str(), *error)), Some((expected.as_str(), true)),
+        "a save during the recording was refused silently: {:?}", fixture.app.status);
+
+    // Hold the reload that the publication queues, as a real window shows while its design reloads.
+    let (started, release) = ui::tickets::test_hold_next_file_load(&mut fixture.app);
+    publish.send(()).unwrap();
+    let until = Instant::now() + Duration::from_secs(15);
+    while !fixture.app.file_load.busy() {
+        fixture.web.logic(&mut fixture.app, &fixture.ctx);
+        fixture.web.finish_goal_frame(&mut fixture.app, &fixture.ctx);
+        ui::tickets::tick(&mut fixture.app);
+        assert!(Instant::now() < until, "the delivery reload never started");
+        std::thread::yield_now();
+    }
+    started.recv_timeout(Duration::from_secs(10)).expect("the reload read never started");
+    fixture.app.status = None;
+    press(&mut fixture, ctrl_s);
+    assert_eq!(fixture.app.status.as_ref().map(|(text, _, error)| (text.as_str(), *error)), Some((expected.as_str(), true)),
+        "Ctrl+S during the reload was refused silently: {:?}", fixture.app.status);
+    fixture.app.status = None;
+    press(&mut fixture, ctrl_shift_s);
+    assert_eq!(fixture.app.status.as_ref().map(|(text, _, error)| (text.as_str(), *error)), Some((expected.as_str(), true)),
+        "Ctrl+Shift+S during the reload was refused silently: {:?}", fixture.app.status);
+
+    release.send(()).unwrap();
+    let until = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::test_reload_pending(&fixture.app) || !fixture.app.file_load.idle() {
+        ui::tickets::tick(&mut fixture.app);
+        fixture.app.logic(&fixture.ctx);
+        assert!(Instant::now() < until, "the reload did not settle");
+        std::thread::yield_now();
+    }
+    assert!(ui::save_job::start(&mut fixture.app, "file.save", json!({})),
+        "a save after the recording and reload was still refused: {:?}", fixture.app.status);
+    ui::save_job::tick(&mut fixture.app, true);
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        ui::save_job::tick_record(&mut fixture.app, false);
+        if !ui::save_job::record_busy(&fixture.app) { break; }
+        assert!(Instant::now() < until, "the record after the save did not finish");
+        std::thread::yield_now();
+    }
 }
 
 #[test]

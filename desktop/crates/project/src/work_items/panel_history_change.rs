@@ -2,7 +2,7 @@
 
 use std::{
     ffi::OsStr,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Output,
     sync::Arc,
     time::{Duration, Instant},
@@ -65,6 +65,24 @@ pub struct DeliveryParent {
 pub struct DeliveryFile {
     pub mode: String,
     pub object: String,
+}
+
+/// What a host test asks the next real delivery-change publication to report instead of its
+/// verified result. The Git write still happens; only the reported outcome changes.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ForcedOutcome {
+    Uncertain,
+    NeedsRecovery,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+static TEST_FORCE_OUTCOMES: std::sync::Mutex<std::collections::BTreeMap<PathBuf, ForcedOutcome>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn test_force_next_outcome(root: &Path, outcome: ForcedOutcome) {
+    TEST_FORCE_OUTCOMES.lock().expect("test forced delivery outcomes").insert(root.to_owned(), outcome);
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -892,7 +910,32 @@ fn scratch_io(error: std::io::Error) -> GitError {
 }
 
 pub(super) fn publish(git: &Git, prepared: Prepared) -> DeliveryChangeOutcome {
-    publish_with_ack(git, prepared, |result| result).unwrap_or_else(Into::into)
+    let outcome = publish_with_ack(git, prepared, |result| result).unwrap_or_else(Into::into);
+    forced_outcome(git.root(), outcome)
+}
+
+/// Host tests: report the next verified publication as unverifiable or as needing recovery,
+/// keeping the Git write and its hold. Mirror of the goal publication test hook.
+fn forced_outcome(root: &Path, outcome: DeliveryChangeOutcome) -> DeliveryChangeOutcome {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(forced) = TEST_FORCE_OUTCOMES.lock().expect("test forced delivery outcomes").remove(root)
+        && let DeliveryChangeOutcome::Recorded { target, commit, .. } = outcome
+    {
+        return match forced {
+            ForcedOutcome::Uncertain => DeliveryChangeOutcome::Uncertain {
+                target,
+                commit,
+                error: super::PageError::interrupted("the delivery change result could not be verified"),
+            },
+            ForcedOutcome::NeedsRecovery => DeliveryChangeOutcome::RecordedNeedsRecovery {
+                target,
+                commit,
+                error: super::PageError::incomplete("the delivery change tests need recovery"),
+            },
+        };
+    }
+    let _ = root;
+    outcome
 }
 
 fn publish_with_ack(

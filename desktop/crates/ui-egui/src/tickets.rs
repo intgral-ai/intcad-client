@@ -866,6 +866,24 @@ pub fn test_force_next_goal_publication_uncertain(root: &std::path::Path) {
     intcad_project::work_items::panel::test_force_next_goal_publication_uncertain(root);
 }
 
+/// Report the next real delivery-change publication as unverifiable, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_force_next_delivery_change_uncertain(root: &std::path::Path) {
+    intcad_project::work_items::panel::test_force_next_delivery_change_uncertain(root);
+}
+
+/// Report the next real delivery-change publication as needing recovery, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_force_next_delivery_change_needs_recovery(root: &std::path::Path) {
+    intcad_project::work_items::panel::test_force_next_delivery_change_needs_recovery(root);
+}
+
+/// Whether a checkout still holds an uncertain delivery change for `target`, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_delivery_change_held(app: &SolveApp, root: &std::path::Path, target: &str) -> bool {
+    app.tickets.work_items.test_delivery_change_held(root, target)
+}
+
 /// Make the next admitted publication worker stop without a result, for host tests.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub fn test_panic_next_publication_worker(root: &std::path::Path) {

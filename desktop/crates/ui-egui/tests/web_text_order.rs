@@ -20,6 +20,7 @@ fn catalog(locale: &str) -> BTreeMap<String, String> {
         "ar" => include_str!(concat!(env!("OUT_DIR"), "/locales/ar.json")),
         "he" => include_str!(concat!(env!("OUT_DIR"), "/locales/he.json")),
         "en" => include_str!(concat!(env!("OUT_DIR"), "/locales/en.json")),
+        "zh" => include_str!(concat!(env!("OUT_DIR"), "/locales/zh.json")),
         other => panic!("no merged catalog wired for {other}"),
     };
     serde_json::from_str(text).unwrap()
@@ -103,6 +104,21 @@ const WORK_ITEMS_WORDS: &[(&str, &str)] = &[
     ("workItemsRequirementHeading", "ui.work_items_requirement_heading"),
     ("workItemsRequirementUncertain", "ui.work_items_requirement_uncertain"),
     ("workItemsSetupAction", "ui.work_items_setup_action"),
+    // The terminal write notice (#99 cases 10/11): delivered, delivery undone and file restored,
+    // recorded/uncertain/needing recovery, and its one primary action and dismiss control.
+    ("workItemsNoticeTitle", "ui.work_items_notice_title"),
+    ("workItemsNoticeDelivered", "ui.work_items_notice_delivered"),
+    ("workItemsNoticeUndone", "ui.work_items_notice_undone"),
+    ("workItemsNoticeRestored", "ui.work_items_notice_restored"),
+    ("workItemsNoticeRecorded", "ui.work_items_notice_recorded"),
+    ("workItemsNoticeUncertain", "ui.work_items_notice_uncertain"),
+    ("workItemsNoticeNeedsRecovery", "ui.work_items_notice_needs_recovery"),
+    ("workItemsNoticeBy", "ui.work_items_notice_by"),
+    ("workItemsNoticeYou", "ui.work_items_notice_you"),
+    ("workItemsNoticeHistory", "ui.work_items_notice_history"),
+    ("workItemsNoticeDismiss", "ui.work_items_notice_dismiss"),
+    ("workItemsNoticeRecover", "ui.work_items_notice_recover"),
+    ("workItemsNoticeProject", "ui.work_items_notice_project"),
 ];
 
 #[test]
@@ -121,6 +137,30 @@ fn the_work_items_page_gets_its_words_in_reading_order() {
         for (key, id) in [("whyOffline", "ui.tickets_why_offline"), ("standalone", "ui.tickets_standalone")] {
             assert_ne!(words.text(id), catalog[id], "{locale}: {id} reads the same in both orders");
             assert_eq!(state["strings"][key].as_str(), Some(catalog[id].as_str()), "{locale}: {key} ({id})");
+        }
+    }
+}
+
+/// The terminal write notice's own words are defined in English and Chinese, and the page gets
+/// exactly those texts: the notice never shows a raw message id in either language.
+#[test]
+fn the_work_items_notice_words_are_defined_in_english_and_chinese() {
+    for locale in ["en", "zh"] {
+        let catalog = catalog(locale);
+        let state: Value = serde_json::from_str(&solidcraft_ui_egui::tickets::page_state(&mut app(locale))).unwrap();
+        for key in [
+            "workItemsNoticeTitle", "workItemsNoticeDelivered", "workItemsNoticeUndone",
+            "workItemsNoticeRestored", "workItemsNoticeRecorded", "workItemsNoticeUncertain",
+            "workItemsNoticeNeedsRecovery", "workItemsNoticeBy", "workItemsNoticeYou",
+            "workItemsNoticeHistory", "workItemsNoticeDismiss", "workItemsNoticeRecover",
+            "workItemsNoticeProject",
+        ] {
+            let id = WORK_ITEMS_WORDS.iter().find(|(name, _)| *name == key)
+                .map(|(_, id)| *id).unwrap_or_else(|| panic!("{key} is not in WORK_ITEMS_WORDS"));
+            let shown = state["strings"][key].as_str()
+                .unwrap_or_else(|| panic!("{locale}: {key} is missing from the page state: {state}"));
+            assert_eq!(shown, catalog[id], "{locale}: {key} ({id})");
+            assert!(!shown.trim().is_empty(), "{locale}: {key} is empty");
         }
     }
 }
