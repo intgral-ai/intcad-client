@@ -514,64 +514,51 @@ fn deeply_nested_wrappers_are_refused_signed_out() {
     assert_sign_in(&send(&mut h, "engine.execute", wrap(40), true), "command nesting", "forty execute wrappers");
 }
 
-/// Everything a signed-in Assistant's record write reaches today: a local hold for the two
-/// ticket creations, the engine's unknown-command diagnostic for the rest (no project route
-/// exists), or the guard's unsupported-path refusal when `expectedDocument` names a Work Item
-/// command. These change loudly when the window-bound route lands.
-/// The engine's spelling suggestions for a write id it does not know, as it prints them today.
-fn write_hints(sent: &str) -> &'static str {
-    match sent {
-        "ticket.edit" => "`joint.edit`, `sketch.edit` or `canvas.edit`",
-        "goal.create" => "`joint.create`, `contact.create` or `explode.create`",
-        "work_item.create" => "`contact.create`, `joint.create` or `sketch.create`",
-        "work_item.comment" => "`parameters.comment`",
-        "work_item.edit" => "`contact.edit`, `joint.edit` or `sketch.edit`",
-        "work_item.check" => "`contact.check`",
-        "work_item.recover" => "`doc.recover`",
-        _ => "",
-    }
-}
-
-fn assert_signed_in_write_outcome(reply: &Value, id: &str, sent: &str, guarded: bool, what: &str) {
-    let unsupported = || {
-        json!({
-            "ok":false,
-            "error":"This execution path does not support guarded requests.",
-            "errorDetails":{"code":"UNSUPPORTED_CAPABILITY","details":{"capability":id},"message":"This execution path does not support guarded requests.","retry":"never"}
-        })
-    };
-    let expected = if matches!(id, "ticket.create" | "ticket.draft") || (guarded && id.starts_with("work_item.")) {
-        unsupported()
-    } else {
-        json!({"ok":false,"error":unknown_command(sent, write_hints(sent))})
-    };
-    assert_eq!(reply, &expected, "{what}");
+fn unsupported(id: &str) -> Value {
+    json!({
+        "ok":false,
+        "error":"This execution path does not support guarded requests.",
+        "errorDetails":{"code":"UNSUPPORTED_CAPABILITY","details":{"capability":id},"message":"This execution path does not support guarded requests.","retry":"never"}
+    })
 }
 
 #[test]
-fn a_signed_in_assistant_write_has_todays_exact_outcome() {
+fn a_signed_in_assistant_write_is_held_at_dispatch() {
     let project = project_fixture("signed-in");
     let mut h = project_app(Who::SignedIn, &project);
     let stamp = stamp(&mut h);
+    let before = project_evidence(&project);
     for (id, sent, params) in writes() {
-        let reply = send(&mut h, "engine.execute", json!({"command":sent,"params":params}), true);
-        assert_signed_in_write_outcome(&reply, id, sent, false, &format!("signed in, unguarded {sent}"));
-        let reply = send(&mut h, "engine.execute", json!({"command":sent,"params":params,"expectedDocument":stamp}), true);
-        assert_signed_in_write_outcome(&reply, id, sent, true, &format!("signed in, guarded {sent}"));
+        for (what, method, envelope) in shapes(sent, &params, &stamp) {
+            assert_eq!(send(&mut h, method, envelope, true), unsupported(id), "{sent}: {what}");
+        }
     }
+    assert_unchanged(&project, &before);
 }
 
 #[test]
-fn requests_without_a_chat_turn_have_todays_exact_outcome() {
-    // A person's own request is not the Assistant's: the sign-in rule does not apply, and
-    // dispatch answers exactly as it does signed in.
-    for who in [Who::SignedOut, Who::NoPort] {
-        let mut h = app(who);
-        for (id, sent, params) in writes() {
-            let reply = send(&mut h, "engine.execute", json!({"command":sent,"params":params}), false);
-            assert_signed_in_write_outcome(&reply, id, sent, false, &format!("{who:?} without a chat turn, {sent}"));
+fn unmarked_control_and_mcp_forwarded_writes_are_held_at_dispatch() {
+    let project = project_fixture("unmarked");
+    let mut h = project_app(Who::SignedOut, &project);
+    let stamp = stamp(&mut h);
+    let before = project_evidence(&project);
+    for (id, params) in [
+        ("ticket.update", json!({"id":"T-1","action":"comment","text":"a note"})),
+        ("ticket.archive", json!({"id":"T-1"})),
+    ] {
+        for (what, method, envelope) in shapes(id, &params, &stamp) {
+            let (control, _) = ControlRequest::trusted_control(method, envelope.clone());
+            let (mcp, _) = ControlRequest::trusted_bridge(method, envelope);
+            for mut req in [control, mcp] {
+                let origin = req.entry_category();
+                let Outcome::Done(reply) = ui::control::handle(&mut h.app, &egui::Context::default(), &mut req) else {
+                    panic!("expected a refusal");
+                };
+                assert_eq!(reply, unsupported(id), "{origin:?}, {id}: {what}");
+            }
         }
     }
+    assert_unchanged(&project, &before);
 }
 
 #[test]
@@ -641,8 +628,8 @@ fn the_window_queue_refuses_a_signed_out_assistant_write_at_admission() {
     assert_sign_in(&queued(Who::SignedOut, envelope.clone()), "ticket.update", "queued, signed out");
     assert_eq!(
         queued(Who::SignedIn, envelope),
-        json!({"ok":false,"error":"unknown command `ticket.update`"}),
-        "queued, signed in: the queue passes it to today's dispatch"
+        unsupported("ticket.update"),
+        "queued, signed in: the window holds record writes"
     );
 }
 
