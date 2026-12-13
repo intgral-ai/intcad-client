@@ -1032,6 +1032,7 @@ fn publish_checkout_tracked(
     let new_modes = git.checkout_entries(&update.new, &names)?;
     let old_bytes = checkout_blobs(git, &update.old, &names)?;
     let new_bytes = checkout_blobs(git, &update.new, &names)?;
+    let raw_paths = checkout_paths_without_conversion(git, &names)?;
     for ((path, old), new) in names.iter().zip(old_bytes).zip(new_bytes) {
         let checkout_link = |mode: Option<&String>| -> Result<bool, ActionError> {
             let Some(mode) = mode else { return Ok(false) };
@@ -1046,7 +1047,7 @@ fn publish_checkout_tracked(
         if old.is_some() != old_modes.contains_key(path) || new.is_some() != new_modes.contains_key(path) {
             return Err(ActionError::Verification(format!("the checkout tree is missing bytes for `{path}`")));
         }
-        if !new_symlink && let Some(bytes) = &new {
+        if !new_symlink && !raw_paths.contains(path.as_str()) && let Some(bytes) = &new {
             refuse_checkout_conversion(git, &update.new, path, bytes)?;
         }
         let old_sha256 = old.as_deref().map(sha256);
@@ -1141,6 +1142,45 @@ fn publish_checkout_tracked(
     tests::interrupt_at("publication-retire");
     retire_published(git, &journal, &journal_path, &backups, &staging)?;
     Ok(names)
+}
+
+/// Git is pinned to autocrlf=false and LF. A path can skip the individual filter probe only
+/// when Git reports every checkout-conversion attribute unspecified. Anything configured,
+/// unreadable, or changing its attributes takes the same exact `cat-file --filters` path.
+fn checkout_paths_without_conversion<'a>(
+    git: &Git, paths: &'a [String],
+) -> Result<std::collections::BTreeSet<&'a str>, ActionError> {
+    const ATTRIBUTES: [&str; 6] = ["filter", "working-tree-encoding", "ident", "text", "eol", "crlf"];
+    let mut raw = std::collections::BTreeSet::new();
+    if paths.is_empty() || paths.iter().any(|path| path.rsplit('/').next().is_some_and(|name| name.eq_ignore_ascii_case(".gitattributes"))) {
+        return Ok(raw);
+    }
+    let args = ["check-attr", "-z", "--stdin", ATTRIBUTES[0], ATTRIBUTES[1], ATTRIBUTES[2],
+        ATTRIBUTES[3], ATTRIBUTES[4], ATTRIBUTES[5]];
+    let mut input = paths.join("\0");
+    input.push('\0');
+    let output = git.evidence_reads().output_stdin(&args, input.as_bytes())?;
+    if !output.status.success() {
+        return Ok(raw);
+    }
+    let Some(data) = output.stdout.strip_suffix(&[0]) else { return Ok(raw) };
+    let mut fields = data.split(|byte| *byte == b'\0');
+    for path in paths {
+        let mut unspecified = true;
+        for attribute in ATTRIBUTES {
+            let (Some(found), Some(name), Some(value)) = (fields.next(), fields.next(), fields.next())
+            else { return Ok(Default::default()) };
+            if found != path.as_bytes() || name != attribute.as_bytes() {
+                return Ok(Default::default());
+            }
+            unspecified &= value == b"unspecified";
+        }
+        if unspecified {
+            raw.insert(path.as_str());
+        }
+    }
+    if fields.next().is_some() { return Ok(Default::default()); }
+    Ok(raw)
 }
 
 /// Refuse a delivery whose checked-out bytes Git would convert. The central Git command builder

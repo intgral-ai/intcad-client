@@ -1561,15 +1561,17 @@ impl Git {
             return Ok(());
         }
         let zero = "0000000000000000000000000000000000000000";
-        // The implicit stdin transaction has supported create/update/verify well past the 2.26
-        // Work Items floor.
+        // NUL framing leaves each ref name in one field. Git validates the exact names
+        // when preparing the whole transaction; verifying each pin needs no separate child.
         let mut script = String::new();
         for (name, object) in expected {
-            self.text(&["check-ref-format", name])?;
+            if !name.starts_with("refs/") || name.contains('\0') {
+                return Err(GitError::Repository("expected a full ref name for the verification".into()));
+            }
             if !matches!(object.len(), 40 | 64) || !object.bytes().all(|byte| byte.is_ascii_hexdigit()) {
                 return Err(GitError::Repository("expected a pinned Git object id".into()));
             }
-            script.push_str(&format!("option no-deref\nverify {name} {object}\n"));
+            script.push_str(&format!("option no-deref\0verify {name}\0{object}\0"));
         }
         for update in updates {
             self.text(&["check-ref-format", &update.name])?;
@@ -1578,19 +1580,19 @@ impl Git {
             }) {
                 return Err(GitError::Repository("expected pinned object ids for the ref update".into()));
             }
-            script.push_str("option no-deref\n");
+            script.push_str("option no-deref\0");
             if update.old == zero {
-                script.push_str(&format!("create {} {}\n", update.name, update.new));
+                script.push_str(&format!("create {}\0{}\0", update.name, update.new));
             } else {
                 script.push_str(&format!(
-                    "update {} {} {}\n",
+                    "update {}\0{}\0{}\0",
                     update.name, update.new, update.old
                 ));
             }
         }
         let output = self.output_stdin(&[
             OsStr::new("-c"), self.no_hooks_option().as_os_str(),
-            OsStr::new("update-ref"), OsStr::new("--stdin"),
+            OsStr::new("update-ref"), OsStr::new("--stdin"), OsStr::new("-z"),
         ], script.as_bytes())?;
         if !output.status.success() {
             return Err(git_failed("update-ref --stdin", &output));
