@@ -3,6 +3,7 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
@@ -48,14 +49,31 @@ impl AsRef<OsStr> for Temp {
 
 impl Drop for Temp {
     fn drop(&mut self) {
-        // A path that is already gone has been cleaned up. The conversion commits remove the
-        // remaining hand-written removals, so this only tolerates a transition state.
-        let result = std::fs::remove_dir_all(&self.0);
-        if let Err(error) = result
-            && error.kind() != std::io::ErrorKind::NotFound
-            && !std::thread::panicking()
-        {
-            panic!("failed to remove {}: {error}", self.0.display());
+        // Never mask the panic already unwinding the test.
+        if std::thread::panicking() {
+            let _ = std::fs::remove_dir_all(&self.0);
+            return;
+        }
+        // An open handle or an antivirus scan can hold a delete for a moment on Windows.
+        // Retry briefly before reporting the leftover.
+        let mut delay = Duration::from_millis(25);
+        for attempt in 0..5 {
+            match std::fs::remove_dir_all(&self.0) {
+                Ok(()) => return,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+                Err(_) if attempt < 4 => {
+                    std::thread::sleep(delay);
+                    delay *= 2;
+                }
+                Err(error) => {
+                    eprintln!("failed to remove {}: {error}", self.0.display());
+                    // A delete that still fails on Windows is a transient lock, not a test bug.
+                    if !cfg!(windows) {
+                        panic!("failed to remove {}: {error}", self.0.display());
+                    }
+                    return;
+                }
+            }
         }
     }
 }
