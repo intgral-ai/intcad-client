@@ -998,6 +998,7 @@ export interface TicketsState {
   workItemsContext?: string;
   workItemsCanComment?: boolean;
   workItemsOwned?: boolean;
+  workItemsOwnerReason?: string | null;
   /** This build shows the title-bar account entry, so a page Sign in action can lead there. */
   workItemsAccountEntry?: boolean;
   /** The last saved-design record job, when it belongs to the open checkout. */

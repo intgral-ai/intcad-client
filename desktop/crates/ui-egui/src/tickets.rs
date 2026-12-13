@@ -417,8 +417,8 @@ pub(crate) fn work_items_checkout_changed_error() -> intcad_project::work_items:
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn work_items_checkout_is_owned(app: &SolveApp, checkout: &WorkItemsRootKey) -> bool {
-    work_items_record::unsettled_writes(app).any(|(owned, _)| owned == checkout)
+pub(crate) fn work_items_checkout_owner_reason(app: &SolveApp, checkout: &WorkItemsRootKey) -> Option<String> {
+    work_items_record::checkout_owner_reason(app, checkout)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -592,7 +592,7 @@ pub fn goal_completion_ready(app: &SolveApp) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn work_items_publication_busy(app: &SolveApp) -> bool {
     work_items_record::unsettled_writes(app).any(|(_, kind)| {
-        matches!(kind, work_items_record::WriteOwner::Publication | work_items_record::WriteOwner::Report)
+        matches!(kind, work_items_record::WriteOwner::Publication(_) | work_items_record::WriteOwner::Report(_))
     })
 }
 
@@ -608,7 +608,7 @@ pub fn goal_busy(app: &SolveApp) -> bool {
 /// Whether an owner-admitted publication worker is running, for host tests.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub fn goal_publishing(app: &SolveApp) -> bool {
-    work_items_record::unsettled_writes(app).any(|(_, kind)| kind == work_items_record::WriteOwner::Publication)
+    work_items_record::unsettled_writes(app).any(|(_, kind)| matches!(kind, work_items_record::WriteOwner::Publication(_)))
 }
 
 /// Poll every record/recovery worker from the always-run frame path, not only the Tickets frame.
@@ -2516,6 +2516,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
         goal::observe(app);
     }
     let notice = work_items_record::notice_page(app);
+    let owner_reason = work_items_record::owner_reason(app);
     let third_editor = app.tickets.third_editor.as_mut()
         .filter(|editor| app.tickets.work_items.comparison_matches(editor.context(), Some(editor.comparison())))
         .map(|editor| editor.status().unwrap_or(intcad_project::work_items::panel::ThirdEditorStatus::Running));
@@ -2534,7 +2535,8 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "workItemsCanComment": work_items_record::readable_checkout(app).is_some()
                 && app.account.is_installed() && app.tickets.host.enabled && app.tickets.host.account.is_some(),
             "workItemsAccountEntry": crate::account::account_entry_shown(app),
-            "workItemsOwned": work_items_record::shown_project_owned(app),
+            "workItemsOwned": owner_reason.is_some(),
+            "workItemsOwnerReason": owner_reason,
             "workItemsUnrecorded": work_items_record::page(app),
             "workItemsNotice": notice.first,
             "workItemsAdditionalNotices": notice.additional,
@@ -2599,7 +2601,9 @@ pub fn page_state(app: &mut SolveApp) -> String {
     let state = serde_json::json!({
         "view": "tickets",
         "workItemsContext": tickets.work_items.context(),
-        "workItemsOwned": work_items_record::shown_project_owned(app),
+        "workItemsOwned": owner_reason.is_some(),
+        "workItemsOwnerReason": owner_reason,
+        "workItemsAccountEntry": crate::account::account_entry_shown(app),
         "workItemsNotice": notice.first,
         "workItemsAdditionalNotices": notice.additional,
         "workItemsRecordedNotice": notice.recorded,
@@ -2946,17 +2950,13 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
         ctx.request_repaint();
         return Err("the project checkout could not be verified; check it again".into());
     }
-    if (work_items_record::owner_gated(kind) || matches!(kind,
-        "ticket_work_items_delivery_confirm" | "ticket_work_items_compare_publish"
-        | "ticket_work_items_contribution_start" | "ticket_work_items_create" | "ticket_work_items_edit"
-        | "ticket_work_items_comment" | "ticket_work_items_requirement_add"
-        | "ticket_work_items_setup" | "ticket_work_items_identity"))
-        && work_items_record::shown_project_owned(app)
+    if work_items_record::owner_gated(kind)
+        && let Some(reason) = work_items_record::owner_reason(app)
     {
         // Refuse before dispatch can invalidate the review owned by the running publication.
         answer(app, (n, ask, false));
         ctx.request_repaint();
-        return Err(crate::i18n::format_reading("ui.work_items_owner_operation_wait", &[]));
+        return Err(reason);
     }
     if let Some(operation) = contribution::Operation::from_wire(kind) {
         let result = contribution::receive(app, ctx, operation, &action);

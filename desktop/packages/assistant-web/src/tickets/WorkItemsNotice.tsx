@@ -3,7 +3,7 @@ import { post } from '../host';
 import type { TicketsState, WorkItemsWriteNotice } from '../host';
 import { fill } from './shared';
 import { Button } from '@/ds/components/Button';
-import { WorkItemsCanWrite, WorkItemsOwned } from './ErrorNotice';
+import { WorkItemsOwned, useNoticeSignIn } from './ErrorNotice';
 
 type Words = TicketsState['strings'];
 
@@ -34,7 +34,7 @@ function WorkItemsNotice({ notice, words, context, language, onViewHistory }: No
 }) {
   const details = useId();
   const owned = useContext(WorkItemsOwned);
-  const canWrite = useContext(WorkItemsCanWrite);
+  const signIn = useNoticeSignIn(words);
   const [open, setOpen] = useState(false);
   const at = Number.isFinite(notice.at) && notice.at > 0
     ? new Intl.DateTimeFormat(language === 'system' ? undefined : language, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(notice.at))
@@ -65,9 +65,12 @@ function WorkItemsNotice({ notice, words, context, language, onViewHistory }: No
       <div className="flex flex-wrap items-center gap-2">
         {notice.primaryAction === 'history' && onViewHistory &&
           <Button size="sm" variant="primary" data-primary-action onClick={() => onViewHistory(notice.item)}>{words.workItemsNoticeHistory}</Button>}
-        {notice.primaryAction === 'recover' &&
-          <Button size="sm" variant="primary" data-primary-action disabled={owned || !canWrite}
-            onClick={() => post({ type: 'ticket_work_items_recovery_run', context })}>{words.workItemsNoticeRecover}</Button>}
+        {notice.primaryAction === 'recover' && (signIn.required
+          ? signIn.action
+            ? <Button size="sm" variant="primary" data-primary-action onClick={signIn.action.run}>{signIn.action.label}</Button>
+            : <p className="text-xs text-muted-foreground">{words.workItemsSignInUnavailable}</p>
+          : <Button size="sm" variant="primary" data-primary-action disabled={owned}
+              onClick={() => post({ type: 'ticket_work_items_recovery_run', context })}>{words.workItemsNoticeRecover}</Button>)}
         {notice.outcome === 'recorded' && <Button size="sm" variant="ghost"
           onClick={() => post({ type: 'ticket_work_items_notice_dismiss', context, root: notice.root, commit: notice.commit, at: notice.at })}>
           {words.workItemsNoticeDismiss}

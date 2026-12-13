@@ -112,6 +112,15 @@ function NewTicket({ state, parent, tickets, onClose }: { state: TicketsState; p
 export function Tickets({ state }: { state: TicketsState }) {
   // Record the host's answer sequence before child effects can send requests.
   useLayoutEffect(() => hear(state), [state]);
+  return <div className="flex h-dvh flex-col">
+    {state.workItemsOwnerReason && <p role="status" className="shrink-0 border-b border-border bg-card px-4 py-2 text-sm">
+      {state.workItemsOwnerReason}
+    </p>}
+    <div className="min-h-0 flex-1 [&>*]:h-full"><TicketsContent state={state} /></div>
+  </div>;
+}
+
+function TicketsContent({ state }: { state: TicketsState }) {
   if (state.workItems) return <AccountEntry.Provider value={state.workItemsAccountEntry !== false}>
     <WorkItemsCanWrite.Provider value={state.workItemsCanComment === true}>
     <WorkItemsOwned.Provider value={state.workItemsOwned === true}>
@@ -136,11 +145,13 @@ export function Tickets({ state }: { state: TicketsState }) {
   // The legacy board remains for records it alone can show; otherwise the Work
   // Items surface keeps its own words even before a project or snapshot exists.
   const legacy = state.tickets.length > 0 || (state.goals?.length ?? 0) > 0;
-  return <WorkItemsOwned.Provider value={state.workItemsOwned === true}>
+  return <AccountEntry.Provider value={state.workItemsAccountEntry !== false}>
+    <WorkItemsOwned.Provider value={state.workItemsOwned === true}>
     <WorkItemsCanWrite.Provider value={state.workItemsCanComment === true}>
       {legacy ? <LegacyTickets key={state.workItemsContext} state={state} /> : <WorkItemsUnavailable state={state} />}
     </WorkItemsCanWrite.Provider>
-  </WorkItemsOwned.Provider>;
+    </WorkItemsOwned.Provider>
+  </AccountEntry.Provider>;
 }
 
 function LegacyTickets({ state }: { state: TicketsState }) {

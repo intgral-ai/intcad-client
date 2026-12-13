@@ -360,6 +360,7 @@ pub struct WriteReport {
     /// still report its bytes.
     notice: Option<WriteNotice>,
     effect: WriteEffect,
+    operation: OwnerOperation,
 }
 
 #[derive(Clone, Copy)]
@@ -370,26 +371,26 @@ enum WriteEffect {
 }
 
 impl WriteReport {
-    fn journal(root: RootKey, may_have_written: bool, account: AccountEpoch, notice: Option<WriteNotice>) -> Self {
-        Self { root, started: may_have_written, account, notice, effect: WriteEffect::JournalCapable }
+    fn journal(root: RootKey, may_have_written: bool, account: AccountEpoch, notice: Option<WriteNotice>, operation: OwnerOperation) -> Self {
+        Self { root, started: may_have_written, account, notice, effect: WriteEffect::JournalCapable, operation }
     }
 
     pub(crate) fn record(root: RootKey, result: Result<&intcad_project::work_items::RecordOutcome, std::sync::mpsc::RecvError>, account: AccountEpoch) -> Self {
         use intcad_project::work_items::RecordOutcome;
         let wrote = matches!(result, Ok(RecordOutcome::Recorded { .. } | RecordOutcome::NotRecorded { published: true, .. }) | Err(_));
-        Self::journal(root, wrote, account, None)
+        Self::journal(root, wrote, account, None, OwnerOperation::Record)
     }
 
     pub(super) fn goal(root: RootKey, publication: &intcad_project::work_items::panel::GoalPublication, account: AccountEpoch) -> Self {
         use intcad_project::work_items::panel::GoalPublication;
-        Self::journal(root, matches!(publication, GoalPublication::Recorded { .. } | GoalPublication::Uncertain { .. }), account, None)
+        Self::journal(root, matches!(publication, GoalPublication::Recorded { .. } | GoalPublication::Uncertain { .. }), account, None, OwnerOperation::Record)
     }
 
     pub(super) fn delivery(root: RootKey, result: &intcad_project::work_items::panel::DeliveryChangeOutcome, account: AccountEpoch, notice: Option<WriteNotice>) -> Self {
         use intcad_project::work_items::panel::DeliveryChangeOutcome;
         let wrote = matches!(result, DeliveryChangeOutcome::Recorded { .. } | DeliveryChangeOutcome::Uncertain { .. }
             | DeliveryChangeOutcome::RecordedNeedsRecovery { .. });
-        Self::journal(root, wrote, account, notice)
+        Self::journal(root, wrote, account, notice, OwnerOperation::Delivery)
     }
 
     pub(super) fn comparison(
@@ -404,15 +405,15 @@ impl WriteReport {
             Ok(ComparisonDeliveryOutcome::Replayed) => false,
             Err(failure) => failure.may_have_written(),
         };
-        Self::journal(root, wrote, account, notice)
+        Self::journal(root, wrote, account, notice, OwnerOperation::Delivery)
     }
 
     fn recovery(root: RootKey, may_have_written: bool, account: AccountEpoch) -> Self {
-        Self { effect: WriteEffect::ResolveJournal, ..Self::journal(root, may_have_written, account, None) }
+        Self { effect: WriteEffect::ResolveJournal, ..Self::journal(root, may_have_written, account, None, OwnerOperation::Recovery) }
     }
 
     fn notice_only(root: RootKey, may_have_written: bool, account: AccountEpoch) -> Self {
-        Self { effect: WriteEffect::NoticeOnly, ..Self::journal(root, may_have_written, account, None) }
+        Self { effect: WriteEffect::NoticeOnly, ..Self::journal(root, may_have_written, account, None, OwnerOperation::Record) }
     }
 
     pub(super) fn contribution(
@@ -642,7 +643,7 @@ pub fn write_finished(app: &mut SolveApp, report: WriteReport) {
 }
 
 pub(super) fn apply_write_report(app: &mut SolveApp, report: WriteReport, stamp: CompletionStamp) {
-    let WriteReport { root, started, account, notice, effect } = report;
+    let WriteReport { root, started, account, notice, effect, .. } = report;
     if account != account_epoch(app) {
         if started && let Some(notice) = notice {
             let project = app.tickets.work_items_record.notices.entry(root).or_default();
@@ -1422,8 +1423,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, kind: &str, action: &Val
         app.tickets.work_items_record.error = Some(error.clone());
         return Err(error.details().to_string());
     }
-    if owner_gated(kind) && (owner_operation_busy(app) || shown_project_owned(app)) {
-        let error = owner_wait();
+    if owner_gated(kind) && let Some(error) = owner_wait(app) {
         app.tickets.work_items_record.error = Some(error.clone());
         return Err(error.details().to_string());
     }
@@ -1612,7 +1612,7 @@ fn start_recovery(app: &mut SolveApp, ctx: &egui::Context, kind: RecoveryKind) -
     let root = shown_checkout(app)
         .ok_or_else(|| PageError::refused(RefusalReason::ProjectUnavailable, "the open design is not in a project"))?;
     if kind.run_slot(&mut app.tickets.work_items_record).is_some() {
-        return Err(owner_wait());
+        return Err(PageError::refused(RefusalReason::WaitForOperation, OwnerOperation::Recovery.reason(false)));
     }
     let account = account_epoch(app);
     let (send, result) = std::sync::mpsc::channel();
@@ -1812,7 +1812,7 @@ fn inspect(app: &mut SolveApp, ctx: &egui::Context) -> Result<(), PageError> {
     let root = shown_checkout(app)
         .ok_or_else(|| PageError::refused(RefusalReason::ProjectUnavailable, "the open design is not in a project"))?;
     if app.tickets.work_items_record.inspecting.is_some() {
-        return Err(owner_wait());
+        return Err(PageError::refused(RefusalReason::WaitForOperation, OwnerOperation::Inspect.reason(false)));
     }
     let paths = app.tickets.work_items_record.paths.clone();
     if paths.is_empty() {
@@ -1972,10 +1972,9 @@ pub(crate) fn poll_background(app: &mut SolveApp) {
     poll_lock(app);
 }
 
-/// The one owner-operation refusal shared by record, inspect, lock recovery and confirmation
-/// routes while a publication or recovery worker runs.
-fn owner_wait() -> PageError {
-    PageError::refused(RefusalReason::WaitForOperation, crate::i18n::format_reading("ui.work_items_owner_operation_wait", &[]))
+/// The page and dispatch use the same app-wide slot decision.
+pub(super) fn owner_wait(app: &SolveApp) -> Option<PageError> {
+    owner_reason(app).map(|reason| PageError::refused(RefusalReason::WaitForOperation, reason))
 }
 
 pub(super) fn owner_gated(kind: &str) -> bool {
@@ -1983,16 +1982,52 @@ pub(super) fn owner_gated(kind: &str) -> bool {
         | "ticket_work_items_record_inspect" | "ticket_work_items_recovery_run"
         | "ticket_work_items_lock_recover" | "ticket_work_items_recovery_force"
         | "ticket_work_items_recovery_restore" | "ticket_work_items_recovery_keep"
-        | "ticket_work_items_recovery_discard")
+        | "ticket_work_items_recovery_discard"
+        | "ticket_work_items_delivery_confirm" | "ticket_work_items_compare_publish"
+        | "ticket_work_items_compare_prepare" | "ticket_work_items_compare_choose"
+        | "ticket_work_items_third_open" | "ticket_work_items_third_import"
+        | "ticket_work_items_goal_confirm" | "ticket_work_items_delivery_change_confirm"
+        | "ticket_work_items_contribution_start" | "ticket_work_items_create" | "ticket_work_items_edit"
+        | "ticket_work_items_comment" | "ticket_work_items_requirement_add"
+        | "ticket_work_items_setup" | "ticket_work_items_identity")
 }
 
-/// Whether a publication or recovery worker currently owns the checkout.
 pub(crate) fn owner_operation_busy(app: &SolveApp) -> bool {
-    app.tickets.work_items_record.inspecting.is_some() || unsettled_writes(app).next().is_some()
+    slot_owner(app).is_some()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum WriteOwner { Publication, Recovery, Report }
+pub(super) enum OwnerOperation { Record, Delivery, Recovery, Inspect, Reload }
+
+impl OwnerOperation {
+    fn reason(self, other: bool) -> String {
+        let key = match self {
+            Self::Record => "ui.work_items_owner_recording",
+            Self::Delivery => "ui.work_items_owner_delivery",
+            Self::Recovery => "ui.work_items_owner_recovery",
+            Self::Inspect => "ui.work_items_owner_inspect",
+            Self::Reload => "ui.work_items_owner_reload",
+        };
+        let operation = crate::i18n::tr_reading(key);
+        crate::i18n::format_reading(if other {
+            "ui.work_items_owner_elsewhere"
+        } else {
+            "ui.work_items_owner_here"
+        }, &[("operation", operation)])
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum WriteOwner { Publication(OwnerOperation), Recovery, Report(OwnerOperation) }
+
+impl WriteOwner {
+    fn operation(self) -> OwnerOperation {
+        match self {
+            Self::Publication(operation) | Self::Report(operation) => operation,
+            Self::Recovery => OwnerOperation::Recovery,
+        }
+    }
+}
 
 /// Every checkout whose started write has yet to hand ownership to the reload guard.
 /// A result leaving its worker slot is not a release. Only owner-thread settlement
@@ -2003,8 +2038,8 @@ pub(super) fn unsettled_writes(app: &SolveApp) -> impl Iterator<Item = (&RootKey
         .chain(state.deferred_recoveries.iter().map(|result| &result.root));
     let reports = state.deferred_writes.iter()
         .filter(|(report, _)| !matches!(report.effect, WriteEffect::NoticeOnly))
-        .map(|(report, _)| (&report.root, WriteOwner::Report));
-    app.tickets.work_items_goal.unsettled_checkouts().map(|checkout| (checkout, WriteOwner::Publication))
+        .map(|(report, _)| (&report.root, WriteOwner::Report(report.operation)));
+    app.tickets.work_items_goal.unsettled_checkouts().map(|(checkout, operation)| (checkout, WriteOwner::Publication(operation)))
         .chain(recovery.map(|checkout| (checkout, WriteOwner::Recovery)))
         .chain(reports)
         .filter(|(checkout, _)| {
@@ -2012,13 +2047,22 @@ pub(super) fn unsettled_writes(app: &SolveApp) -> impl Iterator<Item = (&RootKey
         })
 }
 
-pub(super) fn shown_project_owned(app: &SolveApp) -> bool {
+fn slot_owner(app: &SolveApp) -> Option<(Option<&RootKey>, OwnerOperation)> {
     let state = &app.tickets.work_items_record;
-    let Some(shown) = state.shown_root.as_ref() else { return false };
-    unsettled_writes(app).any(|(checkout, _)| checkout == shown)
-        || state.inspecting.as_ref().is_some_and(|inspect| &inspect.root == shown)
-        || crate::save_job::recording_checkout(app, shown)
-        || super::pending_reload_owns(app, None)
+    unsettled_writes(app).next().map(|(checkout, kind)| (Some(checkout), kind.operation()))
+        .or_else(|| state.inspecting.as_ref().map(|run| (Some(&run.root), OwnerOperation::Inspect)))
+        .or_else(|| crate::save_job::recording_checkout(app).map(|checkout| (Some(checkout), OwnerOperation::Record)))
+        .or_else(|| super::pending_reload_owns(app, None).then_some((state.shown_root.as_ref(), OwnerOperation::Reload)))
+}
+
+pub(super) fn owner_reason(app: &SolveApp) -> Option<String> {
+    let (owner, operation) = slot_owner(app)?;
+    let other = app.tickets.work_items_record.shown_root.as_ref().is_some_and(|shown| Some(shown) != owner);
+    Some(operation.reason(other))
+}
+
+pub(super) fn checkout_owner_reason(app: &SolveApp, target: &RootKey) -> Option<String> {
+    unsettled_writes(app).find(|(checkout, _)| *checkout == target).map(|(_, kind)| kind.operation().reason(false))
 }
 
 #[cfg(feature = "test-support")]

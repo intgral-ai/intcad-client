@@ -901,6 +901,17 @@ pub(super) fn checkout_operation_active(git: &Git) -> Result<bool, ActionError> 
     Ok(false)
 }
 
+/// Read-only admission shared by capture and both record forms.
+fn require_record_checkout_idle(git: &Git) -> Result<(), GitError> {
+    if journal_pending(git, std::time::Instant::now() + std::time::Duration::from_secs(2))? {
+        return Err(GitError::InterruptedAction("an earlier Work Items action still has a journal; recover it before recording".into()));
+    }
+    if checkout_operation_active(git).map_err(|error| GitError::CheckoutRead(error.to_string()))? {
+        return Err(GitError::UnfinishedChanges("an outside operation is still active".into()));
+    }
+    Ok(())
+}
+
 fn require_no_import_operation(git: &Git) -> Result<(), ActionError> {
     if checkout_operation_active(git)? {
         return Err(ActionError::Verification("finish the in-progress Git operation before importing".into()));
@@ -1410,6 +1421,7 @@ pub fn snapshot_saved(design_path: &Path) -> Result<Option<SavedSnapshot>, Actio
     if !matches!(git.has_head(), Ok(true)) {
         return Ok(None);
     }
+    require_record_checkout_idle(git)?;
     let Ok(branch) = git.branch() else {
         return Ok(None);
     };
@@ -1480,6 +1492,7 @@ pub fn snapshot_saved(design_path: &Path) -> Result<Option<SavedSnapshot>, Actio
     if !native_design {
         return Ok(None);
     }
+    require_record_checkout_idle(git)?;
     let blob = git.write_blob(&bytes)?;
     Ok(Some(SavedSnapshot {
         root: git.root().to_path_buf(),
@@ -2126,21 +2139,15 @@ fn record_adoption(
     requests: Vec<(String, Option<String>)>,
     message: &str,
 ) -> RecordOutcome {
+    if let Err(error) = require_record_checkout_idle(git) {
+        return not_recorded_situation(error.to_string(), super::Situation::of_git_read(&error), false);
+    }
     let _lock = match Lock::acquire(git) {
         Ok(lock) => lock,
         Err(error) => return not_recorded(error.to_string(), true),
     };
-    if let Err(error) = require_no_unfinished_action(git) {
-        // A fresh retry cannot succeed: the unfinished journal is still there. The caller must
-        // run `recover` first; reporting this as retryable would loop the save job forever.
-        return not_recorded_situation(error.to_string(), super::PageError::of_action_read(&error).situation(), false);
-    }
-    if expected.is_none() {
-        match checkout_operation_active(git) {
-            Ok(false) => {}
-            Ok(true) => return not_recorded_situation("an outside operation is still active", super::Situation::UnfinishedProject, false),
-            Err(error) => return not_recorded_situation(error.to_string(), super::Situation::CheckoutRead, false),
-        }
+    if let Err(error) = require_record_checkout_idle(git) {
+        return not_recorded_situation(error.to_string(), super::Situation::of_git_read(&error), false);
     }
     if !matches!(git.has_head(), Ok(true)) {
         return not_recorded(

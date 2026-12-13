@@ -17,7 +17,7 @@ use crate::SolveApp;
 
 /// What a finished save captured for Work Items adoption: a snapshot, why one could not be
 /// taken, or nothing when the save is not in a Work Items project.
-pub type SavedCapture = Option<Result<intcad_project::work_items::SavedSnapshot, String>>;
+pub type SavedCapture = Option<Result<intcad_project::work_items::SavedSnapshot, intcad_project::work_items::ActionError>>;
 
 /// What the record job is doing, as the window and the Work Items page show it.
 #[derive(Clone, Debug, PartialEq)]
@@ -27,6 +27,7 @@ pub enum RecordStateView {
     NoChange,
     Superseded,
     Unverified { reason: String },
+    Refused(intcad_project::work_items::PageError),
     NotRecorded { reason: String, situation: intcad_project::work_items::Situation, retryable: bool, identity: bool },
 }
 
@@ -241,7 +242,7 @@ fn snapshot_after_save(path: &Option<String>) -> SavedCapture {
     match intcad_project::work_items::snapshot_saved(Path::new(path)) {
         Ok(Some(snapshot)) => Some(Ok(snapshot)),
         Ok(None) => None,
-        Err(error) => Some(Err(error.to_string())),
+        Err(error) => Some(Err(error)),
     }
 }
 
@@ -329,17 +330,12 @@ pub fn after_save(app: &mut SolveApp, capture: SavedCapture) {
         Some(Ok(snapshot)) => {
             start_record(app, RecordTask::Snapshot(snapshot));
         }
-        Some(Err(reason)) => {
+        Some(Err(error)) => {
             let Some(root) = current_root(app) else { return };
             let status = RecordStatus {
                 root,
                 path: app.session.path.clone(),
-                view: RecordStateView::NotRecorded {
-                    reason,
-                    situation: intcad_project::work_items::Situation::NotRecorded,
-                    retryable: true,
-                    identity: false,
-                },
+                view: record_outcome_view(&capture_failure(&error)),
             };
             report(app, status);
         }
@@ -390,10 +386,10 @@ fn spawn_record(app: &mut SolveApp, task: RecordTask, captured: crate::tickets::
     let account = crate::tickets::work_items_account_epoch(app);
     let root = task.root();
     let path = task.path();
-    if crate::tickets::work_items_checkout_is_owned(app, &captured) {
+    if let Some(reason) = crate::tickets::work_items_checkout_owner_reason(app, &captured) {
         report_for_checkout(app, RecordStatus {
             root, path, view: RecordStateView::NotRecorded {
-                reason: crate::i18n::format("ui.work_items_owner_operation_wait", &[]),
+                reason,
                 situation: intcad_project::work_items::Situation::Busy,
                 retryable: true,
                 identity: false,
@@ -447,7 +443,7 @@ fn spawn_record(app: &mut SolveApp, task: RecordTask, captured: crate::tickets::
                     path,
                     view: RecordStateView::NotRecorded {
                         reason: format!("could not start the record job; nothing was recorded: {error}"),
-                        situation: intcad_project::work_items::Situation::Unknown,
+                        situation: intcad_project::work_items::Situation::NotRecorded,
                         retryable: true,
                         identity: false,
                     },
@@ -558,13 +554,7 @@ fn run_record_task(
                 retryable: false,
                 identity: false,
             },
-            Err(error) => RecordOutcome::NotRecorded {
-                published: false,
-                reason: error.to_string(),
-                situation: intcad_project::work_items::PageError::of_action(&error).situation(),
-                retryable: true,
-                identity: error.is_identity(),
-            },
+            Err(error) => capture_failure(&error),
         },
         RecordTask::Current(root) => match Git::open(root) {
             Ok(git) => {
@@ -625,13 +615,7 @@ fn run_snapshot(
         }
         Ok(Some(_)) => RecordOutcome::Superseded,
         Ok(None) => outcome,
-        Err(error) => RecordOutcome::NotRecorded {
-            published: false,
-            reason: error.to_string(),
-            situation: intcad_project::work_items::PageError::of_action(&error).situation(),
-            retryable: true,
-            identity: error.is_identity(),
-        },
+        Err(error) => capture_failure(&error),
     })
 }
 
@@ -642,21 +626,12 @@ fn complete_record(app: &mut SolveApp, reply: RecordReply, root: crate::tickets:
         Err(error) => {
             report_for_checkout(app, RecordStatus {
                 root: reply.root, path: reply.path,
-                view: failed_record(error.details(), error.situation(), false, false, false),
+                view: RecordStateView::Refused(error),
             }, root);
             return;
         }
     };
-    let view = match &outcome {
-        intcad_project::work_items::RecordOutcome::Recorded { commit, warning, .. } => {
-            RecordStateView::Recorded { commit: commit.clone(), warning: warning.clone() }
-        }
-        intcad_project::work_items::RecordOutcome::NoChange => RecordStateView::NoChange,
-        intcad_project::work_items::RecordOutcome::Superseded => RecordStateView::Superseded,
-        intcad_project::work_items::RecordOutcome::NotRecorded { reason, situation, retryable, identity, published } => {
-            failed_record(reason, *situation, *retryable, *identity, *published)
-        }
-    };
+    let view = record_outcome_view(&outcome);
     if matches!(view, RecordStateView::NotRecorded { identity: true, .. }) {
         app.save_record.identity_retry = Some(reply.task.clone());
     }
@@ -669,7 +644,32 @@ fn complete_record(app: &mut SolveApp, reply: RecordReply, root: crate::tickets:
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+fn capture_failure(error: &intcad_project::work_items::ActionError) -> intcad_project::work_items::RecordOutcome {
+    use intcad_project::work_items::{ActionError, GitError, PageError, RecordOutcome, Situation};
+    let (situation, retryable) = match error {
+        ActionError::Git(GitError::UnfinishedChanges(_) | GitError::InterruptedAction(_) |
+            GitError::CheckoutRead(_) | GitError::ReadLimited) => (PageError::of_action_read(error).situation(), false),
+        _ => (PageError::of_record(error).situation(), true),
+    };
+    RecordOutcome::NotRecorded {
+        reason: error.to_string(), situation, retryable, published: false,
+        identity: situation == Situation::Identity,
+    }
+}
+
+fn record_outcome_view(outcome: &intcad_project::work_items::RecordOutcome) -> RecordStateView {
+    match outcome {
+        intcad_project::work_items::RecordOutcome::Recorded { commit, warning, .. } => {
+            RecordStateView::Recorded { commit: commit.clone(), warning: warning.clone() }
+        }
+        intcad_project::work_items::RecordOutcome::NoChange => RecordStateView::NoChange,
+        intcad_project::work_items::RecordOutcome::Superseded => RecordStateView::Superseded,
+        intcad_project::work_items::RecordOutcome::NotRecorded { reason, situation, retryable, identity, published } => {
+            failed_record(reason, *situation, *retryable, *identity, *published)
+        }
+    }
+}
+
 fn failed_record(reason: &str, situation: intcad_project::work_items::Situation, retryable: bool, identity: bool, published: bool) -> RecordStateView {
     use intcad_project::work_items::Situation;
     if published || matches!(situation, Situation::Incomplete | Situation::Interrupted) {
@@ -717,7 +717,7 @@ fn show_record_status(app: &mut SolveApp, status: RecordStatus) {
         RecordStateView::Superseded => {
             app.set_status(crate::i18n::tr("ui.work_items_record_superseded").to_string(), false);
         }
-        RecordStateView::NotRecorded { .. } | RecordStateView::Unverified { .. } => unreachable!("handled by the record notice"),
+        RecordStateView::NotRecorded { .. } | RecordStateView::Unverified { .. } | RecordStateView::Refused(_) => unreachable!("handled by the record notice"),
     }
 }
 
@@ -731,6 +731,7 @@ fn record_notice(app: &SolveApp, status: &RecordStatus) -> Option<intcad_project
     use intcad_project::work_items::{Action, PageError, RefusalReason};
     Some(match &status.view {
         RecordStateView::Unverified { reason } => PageError::unverified_record(reason),
+        RecordStateView::Refused(error) => error.clone(),
         RecordStateView::Recorded { commit, warning: Some(warning) } =>
             PageError::incomplete_record_files(format!("{commit}\n{warning}")),
         RecordStateView::NotRecorded { reason, situation, retryable, identity } => {
@@ -777,6 +778,7 @@ pub fn retry_record(app: &mut SolveApp) -> Result<(), intcad_project::work_items
         RecordStateView::NotRecorded { .. }
             if record_notice(app, status).is_some_and(|notice| notice.action() == intcad_project::work_items::Action::Retry) => {}
         RecordStateView::Unverified { .. } => return Err(PageError::incomplete("check the unverified record before trying again")),
+        RecordStateView::Refused(error) => return Err(error.clone()),
         RecordStateView::NotRecorded { .. } => {
             return Err(PageError::refused(RefusalReason::Unspecified, "the failed save cannot be retried; use Recover or Record now"));
         }
@@ -854,7 +856,7 @@ pub fn record_page(app: &SolveApp) -> Option<serde_json::Value> {
     let notice = record_notice(app, status);
     if status.path.is_some() && !same_saved_design(app, status)
         && !notice.as_ref().is_some_and(|error| {
-            error.action() == intcad_project::work_items::Action::Recover
+            matches!(error.action(), intcad_project::work_items::Action::Recover | intcad_project::work_items::Action::Refresh)
                 || error.refusal() == Some(intcad_project::work_items::RefusalReason::RecordOpenDesign)
         })
     {
@@ -870,8 +872,9 @@ pub fn record_page(app: &SolveApp) -> Option<serde_json::Value> {
         }),
         RecordStateView::NoChange => serde_json::json!({ "status": "noChange", "path": status.path }),
         RecordStateView::Superseded => serde_json::json!({ "status": "superseded", "path": status.path }),
-        RecordStateView::NotRecorded { identity, .. } => {
+        RecordStateView::NotRecorded { .. } | RecordStateView::Refused(_) => {
             let retryable = notice.as_ref().is_some_and(|notice| notice.action() == intcad_project::work_items::Action::Retry);
+            let identity = notice.as_ref().is_some_and(|notice| notice.action() == intcad_project::work_items::Action::Identity);
             serde_json::json!({
                 "status": "notRecorded", "path": status.path,
                 "reason": notice.as_ref().map(|error| localized_record_error(app, error)),
@@ -895,9 +898,9 @@ fn localized_record_error(app: &SolveApp, error: &intcad_project::work_items::Pa
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn recording_checkout(app: &SolveApp, checkout: &crate::tickets::WorkItemsRootKey) -> bool {
-    app.save_record.running.as_ref().is_some_and(|RunningRecord { root: running_checkout, .. }| checkout == running_checkout)
-        || app.save_record.queued.as_ref().is_some_and(|(_, queued_checkout)| checkout == queued_checkout)
+pub(crate) fn recording_checkout(app: &SolveApp) -> Option<&crate::tickets::WorkItemsRootKey> {
+    app.save_record.running.as_ref().map(|run| &run.root)
+        .or_else(|| app.save_record.queued.as_ref().map(|(_, checkout)| checkout))
 }
 
 /// The last status, for host tests and diagnostics.

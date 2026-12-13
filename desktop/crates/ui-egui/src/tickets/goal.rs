@@ -108,9 +108,11 @@ impl State {
     }
 
     /// A publication owns its checkout from admission through settlement.
-    pub(super) fn unsettled_checkouts(&self) -> impl Iterator<Item = &RootKey> {
+    pub(super) fn unsettled_checkouts(&self) -> impl Iterator<Item = (&RootKey, super::work_items_record::OwnerOperation)> {
         self.worker.as_ref().filter(|worker| worker.protected)
-            .and_then(|worker| worker.root.as_ref()).into_iter().chain(self.deferred_checkouts())
+            .and_then(|worker| worker.root.as_ref().map(|root| (root, worker.request.owner_operation())))
+            .into_iter()
+            .chain(self.deferred_publications.iter().map(|result| (&result.checkout, result.request.owner_operation())))
     }
 
     pub(super) fn uncertain(&self, snapshot: &Value) -> Option<&Uncertain> {
@@ -167,6 +169,11 @@ struct Request {
 impl Request {
     fn delivery(&self) -> bool {
         matches!(self.operation, Operation::DeliveryPreview | Operation::DeliveryConfirm | Operation::DeliveryClose)
+    }
+
+    fn owner_operation(&self) -> super::work_items_record::OwnerOperation {
+        use super::work_items_record::OwnerOperation;
+        if self.delivery() { OwnerOperation::Delivery } else { OwnerOperation::Record }
     }
 }
 
@@ -477,11 +484,10 @@ fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
     // A save, load or dirty edit may have started after the request was admitted; check the
     // owner's live window again right before this deferred publication admission.
     if matches!(&completion, Completion::DeliveryConfirm(_))
-        && super::work_items_record::owner_operation_busy(app)
+        && let Some(error) = super::work_items_record::owner_wait(app)
     {
         app.tickets.work_items_goal.reply = Some(Reply { request: worker.request, outcome: Outcome::Failed {
-            error: PageError::refused(RefusalReason::WaitForOperation,
-                crate::i18n::format_reading("ui.work_items_owner_operation_wait", &[])),
+            error,
         } });
         return;
     }
@@ -497,9 +503,7 @@ fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
     // A goal confirmation admitted earlier must also wait for a save that started meanwhile,
     // and for any publication or recovery worker that now owns the checkout.
     if matches!(&completion, Completion::Confirm(_))
-        && let Some(blocker) = super::work_items_record::owner_operation_busy(app)
-            .then(|| PageError::refused(RefusalReason::WaitForOperation,
-                crate::i18n::format_reading("ui.work_items_owner_operation_wait", &[])))
+        && let Some(blocker) = super::work_items_record::owner_wait(app)
             .or_else(|| app.tickets.work_items_goal.checkout.clone()
                 .and_then(|root| super::work_items_record::save_or_edit_busy(app, &root)))
     {
@@ -801,10 +805,9 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
         return Ok(()); // The view is no longer authoritative.
     }
     let blocked = if matches!(operation, Confirm | DeliveryConfirm)
-        && super::work_items_record::owner_operation_busy(app)
+        && let Some(error) = super::work_items_record::owner_wait(app)
     {
-        Some(PageError::refused(RefusalReason::WaitForOperation,
-            crate::i18n::format_reading("ui.work_items_owner_operation_wait", &[])))
+        Some(error)
     } else if matches!(operation, DeliveryPreview | DeliveryConfirm) {
         let target = if operation == DeliveryConfirm {
             app.tickets.work_items.delivery_change_target(field("context"), field("generation"))

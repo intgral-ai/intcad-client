@@ -9,7 +9,7 @@ export const AccountEntry = createContext(true);
  * the same `workItemsCanComment` gate. */
 export const WorkItemsCanWrite = createContext(true);
 
-/** Whether a native operation owns the shown project. */
+/** Whether the native Work Items owner slot blocks new page writes. */
 export const WorkItemsOwned = createContext(false);
 
 /** A view's own read retry, for a notice whose read can be repeated exactly. */
@@ -35,6 +35,12 @@ const actionButton = (action: WorkItemsError['action'], words: TicketsState['str
   }
 };
 
+export function useNoticeSignIn(words: TicketsState['strings']) {
+  const available = useContext(AccountEntry);
+  const required = !useContext(WorkItemsCanWrite);
+  return { required, action: available ? actionButton('sign_in', words, undefined, undefined, false) : null };
+}
+
 /** One Work Items failure, as a person reads it: the plain sentence, one action that matches its
  * next step, and the original technical text behind a collapsed disclosure. */
 export function ErrorNotice({ error, words, role = 'alert', context, retry }: {
@@ -46,25 +52,24 @@ export function ErrorNotice({ error, words, role = 'alert', context, retry }: {
 }) {
   const [open, setOpen] = useState(false);
   const details = useId();
-  const accountEntry = useContext(AccountEntry);
-  const canWrite = useContext(WorkItemsCanWrite);
+  const signIn = useNoticeSignIn(words);
   const owned = useContext(WorkItemsOwned);
   // Signed out, the banner replaces every write route with the sign-in route; the notice uses
   // the same gate, so it never offers a write control the host would refuse.
   const writeAction = error.action === 'record_now' || error.action === 'retry' || error.action === 'recover';
-  const visible = writeAction && !canWrite
+  const visible = writeAction && signIn.required
     ? { ...error, action: 'sign_in' as const,
         next: words.workItemsRecordSignInNext }
     : error;
-  const action = visible.action === 'sign_in' && !accountEntry
-    ? null : actionButton(visible.action, words, context, retry, owned);
+  const action = visible.action === 'sign_in'
+    ? signIn.action : actionButton(visible.action, words, context, retry, owned);
   return (
     <div className="w-full break-words text-xs">
       <div role={role}>
         <p>{visible.summary}</p>
-        {writeAction && !canWrite && <p>{words.workItemsRecordSignInSummary}</p>}
+        {writeAction && signIn.required && <p>{words.workItemsRecordSignInSummary}</p>}
         {visible.next && <p className="mt-0.5 text-muted-foreground">{visible.next}</p>}
-        {visible.action === 'sign_in' && !accountEntry
+        {visible.action === 'sign_in' && !signIn.action
           ? <p className="mt-0.5 text-muted-foreground">{words.workItemsSignInUnavailable}</p>
           : action && <button
             type="button"

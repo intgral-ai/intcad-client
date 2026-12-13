@@ -1221,7 +1221,7 @@ fn record_snapshot_refusal_keeps_the_save_and_shows_saved_not_recorded() {
     // design limit in between, `snapshot_saved` refuses them with `Err(UnsafeFile)`; the window
     // must show the save as made and the record as refused, never the save as failed.
     let reason = format!("`{}` is larger than the configured design limit", host.relative());
-    ui::save_job::after_save(&mut host.app, Some(Err(reason.clone())));
+    ui::save_job::after_save(&mut host.app, Some(Err(intcad_project::work_items::ActionError::UnsafeFile(reason.clone()))));
 
     let status = ui::save_job::record_status(&host.app).expect("a record attempt was reported");
     assert_eq!(status.path.as_deref(), host.design.to_str());

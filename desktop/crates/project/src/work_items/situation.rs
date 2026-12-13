@@ -336,6 +336,7 @@ pub enum RefusalReason {
     RecordUnverified,
     RecordFilesIncomplete,
     RecordOpenDesign,
+    RecordUnfinishedProject,
     /// The contribution name is empty, too long, or contains forbidden characters.
     ContributionLabel,
     /// The requested name is already used.
@@ -399,6 +400,7 @@ impl RefusalReason {
             Self::RecordUnverified => "record_unverified",
             Self::RecordFilesIncomplete => "record_files_incomplete",
             Self::RecordOpenDesign => "record_open_design",
+            Self::RecordUnfinishedProject => "record_unfinished_project",
             Self::ContributionLabel => "contribution_label",
             Self::NameTaken => "name_taken",
             Self::ChooseEachFile => "choose_each_file",
@@ -446,6 +448,7 @@ impl RefusalReason {
             "record_unverified" => Self::RecordUnverified,
             "record_files_incomplete" => Self::RecordFilesIncomplete,
             "record_open_design" => Self::RecordOpenDesign,
+            "record_unfinished_project" => Self::RecordUnfinishedProject,
             "contribution_label" => Self::ContributionLabel,
             "name_taken" => Self::NameTaken,
             "choose_each_file" => Self::ChooseEachFile,
@@ -571,6 +574,10 @@ impl RefusalReason {
             Self::RecordOpenDesign => (
                 "Your saved design was not recorded.",
                 "已保存的设计尚未记录。",
+            ),
+            Self::RecordUnfinishedProject => (
+                "Your design was saved but not recorded. An operation outside IntCAD has not finished.",
+                "设计已保存但尚未记录。IntCAD 之外的操作尚未完成。",
             ),
             Self::RecordNowNoRetry => (
                 "Record now did not record the project changes.",
@@ -737,6 +744,7 @@ impl RefusalReason {
                 "Open the design you saved, then use Retry.",
                 "请打开之前保存的设计，再选择“重试”。",
             ),
+            Self::RecordUnfinishedProject => Situation::UnfinishedProject.next(),
             Self::RecordNowNoRetry => (
                 "Refresh to check the project, then try again.",
                 "请刷新以检查项目，然后重试。",
@@ -833,14 +841,14 @@ impl Situation {
 }
 
 impl RefusalReason {
-    pub const ALL: [Self; 42] = [
+    pub const ALL: [Self; 43] = [
         Self::SaveOrDiscardChanges, Self::FinishEditing, Self::WaitForSave, Self::SignIn,
         Self::AlreadyDone, Self::Folder, Self::FileChanged, Self::LineEndings, Self::PersonOnly,
         Self::CloseComparison, Self::SelectItem, Self::ProjectUnavailable, Self::CheckoutChanged,
         Self::WaitForOperation, Self::ItemUnavailable, Self::RecoveryManual, Self::RecoveryNotDelivery,
         Self::DeliveryMoved, Self::CheckoutMoved, Self::SavedNotRecorded, Self::SavedNotRecordedForeignChanges,
         Self::SavedNotRecordedBusy, Self::SavedNotRecordedNoRetry, Self::RecordNowNoRetry, Self::ContributionLabel,
-        Self::RecordUnverified, Self::RecordFilesIncomplete, Self::RecordOpenDesign,
+        Self::RecordUnverified, Self::RecordFilesIncomplete, Self::RecordOpenDesign, Self::RecordUnfinishedProject,
         Self::NameTaken, Self::ChooseEachFile, Self::NothingToRecord, Self::NothingToRecover,
         Self::ItemNoLongerListed, Self::ComparisonClosed, Self::SelectVersion, Self::CannotUndo,
         Self::NotReady, Self::TryAgain, Self::ConfirmReplacement, Self::SelectMainline,
@@ -855,7 +863,8 @@ impl RefusalReason {
             | Self::ChooseEachFile | Self::SelectVersion | Self::CannotUndo
             | Self::ConfirmReplacement | Self::SelectMainline | Self::InvalidInput
             | Self::ContributionLabel | Self::NameTaken
-            | Self::SavedNotRecordedNoRetry | Self::RecordNowNoRetry | Self::RecordOpenDesign => Action::None,
+            | Self::SavedNotRecordedNoRetry | Self::RecordNowNoRetry | Self::RecordOpenDesign
+            | Self::RecordUnfinishedProject => Action::None,
             Self::RecordUnverified | Self::RecordFilesIncomplete => Action::Recover,
             Self::WaitForSave | Self::WaitForOperation | Self::NotReady | Self::TryAgain => Action::RetryRead,
             Self::SavedNotRecorded | Self::SavedNotRecordedForeignChanges | Self::SavedNotRecordedBusy => Action::Retry,
@@ -1130,6 +1139,12 @@ impl PageError {
     ) -> Self {
         if matches!(situation, Situation::Incomplete | Situation::Interrupted) {
             return Self::unverified_record(details);
+        }
+        if situation == Situation::UnfinishedProject {
+            return Self::new(situation, details).with_refusal(RefusalReason::RecordUnfinishedProject);
+        }
+        if situation == Situation::Changed {
+            return Self::new(situation, details);
         }
         if identity {
             let mut error = Self::new(Situation::Identity, details);
