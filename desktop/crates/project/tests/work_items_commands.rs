@@ -7472,9 +7472,8 @@ fn panel_undo_and_one_file_restore_name_the_person_and_refuse_an_agent() {
 
 #[test]
 fn an_agent_panel_comment_is_allowed_and_attributed() {
-    use intcad_project::work_items::{Git, WorkItems};
-    let (root, _git, mut panel, item) = history_panel();
-    let git = Git::open(&root).unwrap();
+    use intcad_project::work_items::WorkItems;
+    let HistoryPanel { root, git, mut panel, item } = history_panel();
     let git_actor = agent_host("fixture", "claude");
     let task = format!("refs/heads/task/{item}");
     let tip = git.resolve(&task).unwrap();
@@ -7509,13 +7508,12 @@ fn an_agent_panel_comment_is_allowed_and_attributed() {
         intcad_project::work_items::actor_of_commit(&message),
         Some(human_actor("fixture"))
     );
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn an_agent_starts_a_contribution_only_under_its_own_name() {
     use intcad_project::work_items::{contribution, panel::ContributionStartOutcome};
-    let (root, git, mut panel, item) = history_panel();
+    let HistoryPanel { root, git, mut panel, item } = history_panel();
     let task = format!("refs/heads/task/{item}");
     let tip = git.resolve(&task).unwrap();
     let context = panel.context();
@@ -7626,7 +7624,6 @@ fn an_agent_starts_a_contribution_only_under_its_own_name() {
         Some(human_actor("fixture"))
     );
     git.worktree_remove(&person_folder).unwrap();
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
