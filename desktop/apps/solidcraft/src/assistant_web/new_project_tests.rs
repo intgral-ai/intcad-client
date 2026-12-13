@@ -4,10 +4,33 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use intcad_entitlement::Refusal;
 use intcad_project::work_items::{CreateDraft, WorkItems};
 use serde_json::{Value, json};
 use solidcraft_engine::Session;
-use solidcraft_ui_egui as ui;
+use solidcraft_ui_egui::{self as ui, account::{AccountPort, AccountView, DeleteAccountGuide, DeviceCode, OwnModelView}};
+
+/// A signed-in account for the Tickets-opened form's writer rule.
+struct Account;
+impl AccountPort for Account {
+    fn view(&self) -> AccountView {
+        AccountView { signed_in: true, account_label: Some("alice".into()), ..AccountView::signed_out() }
+    }
+    fn refresh_status(&mut self) -> Result<AccountView, Refusal> { Ok(self.view()) }
+    fn delete_account_guide(&self) -> DeleteAccountGuide { DeleteAccountGuide { help_url: "", steps: &[] } }
+    fn own_model_view(&self) -> Option<OwnModelView> { None }
+    fn begin_device_code(&self) -> Result<DeviceCode, Refusal> { unreachable!() }
+    fn sign_in(&mut self) -> Result<(), Refusal> { unreachable!() }
+    fn sign_out(&mut self) -> Result<(), Refusal> { unreachable!() }
+    fn switch_account(&mut self) -> Result<(), Refusal> { unreachable!() }
+    fn take_lifecycle_event(&mut self) -> Option<ui::account::LifecycleEvent> { None }
+}
+
+fn signed_in(host: &mut Host) {
+    host.app.account = ui::account::State::with_port(Box::new(Account));
+    ui::tickets::set_host(&mut host.app, true);
+    ui::tickets::pass_host(&mut host.app);
+}
 
 use super::test_support::Temp;
 
@@ -799,7 +822,7 @@ fn new_project_window_refusals_explain_by_type_and_fold_raw_details() {
         let mut host = Host::new();
         host.app.preferences.language = language.into();
 
-        let mut check = |host: &mut Host, name: &str, folder: &str, beside: Option<&Path>, expected: String| {
+        let check = |host: &mut Host, name: &str, folder: &str, beside: Option<&Path>, expected: String| {
             if let Some(design) = beside {
                 ui::new_project::open_beside(&mut host.app, &design.to_string_lossy());
             } else {
@@ -1032,6 +1055,153 @@ fn an_applied_project_files_baseline_shows_its_saved_point() {
         assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(row));
         assert!(says(&output, words.text("ui.work_items_baseline_result_project_saved")),
             "{language}: the saved point states the project files are saved: {:?}", accessible_texts(&output));
+        assert_close_step(&mut host, language, size);
+    }
+}
+
+/// The Tickets-opened form is signed out: one sign-in sentence, Close only.
+#[test]
+fn tickets_setup_signed_out_has_one_next_step_and_no_other_action() {
+    for language in ["en", "zh"] {
+        let words = Words(language);
+        let mut host = Host::new();
+        host.app.preferences.language = language.into();
+        let root = host.project("SignedOutSetup");
+        let mut baseline = ui::new_project_baseline::Baseline::new(&root);
+        enter_identity(&mut baseline);
+        assert!(baseline.ready());
+        host.app.new_project_baseline = Some(baseline);
+        ui::new_project_baseline::open_from_tickets(&mut host.app, &root, false);
+        let size = egui::vec2(1400.0, 1000.0);
+        let sentence = words.text("ui.tickets_sign_in_to_change");
+        assert_dialog_step(&mut host, language, size, sentence, None);
+        assert!(ui::scenario::handle_at("dialog:ok").is_none(), "{language}: Close is the only button");
+        assert_eq!(button_enabled(&settle_dialog(&mut host, language, size), if language == "zh" { "关闭" } else { "Close" }), Some(true));
+    }
+}
+
+/// The Tickets session behind the form changed: the stale-session sentence, Close only.
+#[test]
+fn tickets_setup_stale_session_has_one_next_step_and_no_other_action() {
+    for language in ["en", "zh"] {
+        let words = Words(language);
+        let mut host = Host::new();
+        signed_in(&mut host);
+        host.app.preferences.language = language.into();
+        let root = host.project("StaleSetup");
+        let mut baseline = ui::new_project_baseline::Baseline::new(&root);
+        enter_identity(&mut baseline);
+        assert!(baseline.ready());
+        host.app.new_project_baseline = Some(baseline);
+        ui::new_project_baseline::open_from_tickets(&mut host.app, &root, false);
+        // Opening another project is another Tickets session for this form.
+        host.project("StaleSetupElsewhere");
+        let size = egui::vec2(1400.0, 1000.0);
+        let sentence = words.text("ui.tickets_project_changed");
+        assert_dialog_step(&mut host, language, size, sentence, None);
+        assert!(ui::scenario::handle_at("dialog:ok").is_none(), "{language}: Close is the only button");
+    }
+}
+
+/// Another write owns this project: the owner-wait reason, Confirm disabled, and it returns
+/// when the owner is gone.
+#[test]
+fn tickets_setup_waits_for_another_write_and_returns() {
+    let language = "en";
+    let mut host = Host::new();
+    signed_in(&mut host);
+    host.app.preferences.language = language.into();
+    let root = host.project("OwnedSetup");
+    assert!(git(&root, &["init", "-q", "-b", "main"]).status.success());
+    assert!(git(&root, &["add", "--all"]).status.success());
+    assert!(git(&root, &["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "baseline"]).status.success());
+    let design = root.join("OwnedSetup.sc");
+    host.app.run("solid.box", json!({"length": 2, "width": 3, "height": 4})).unwrap();
+    std::fs::write(&design, solidcraft_engine::io::write_design(&host.app.session.doc)).unwrap();
+    ui::tickets::tick(&mut host.app);
+    let context = host.state()["workItemsContext"].as_str().expect("the project context").to_owned();
+    let gate = ui::tickets::test_stall_next_inspect_worker();
+    ui::tickets::receive(&mut host.app, &host.ctx, &json!({"type":"ticket_work_items_record_inspect","context":context}).to_string()).unwrap();
+    let reason = host.state()["workItemsOwnerReason"].as_str().expect("the owner reason").to_owned();
+
+    let mut baseline = ui::new_project_baseline::Baseline::new(&root);
+    enter_identity(&mut baseline);
+    assert!(baseline.ready());
+    host.app.new_project_baseline = Some(baseline);
+    ui::new_project_baseline::open_from_tickets(&mut host.app, &root, false);
+    let size = egui::vec2(1400.0, 1000.0);
+    assert_dialog_step(&mut host, language, size, &reason, None);
+    assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(0.0), "Confirm is disabled while another write owns the project");
+
+    gate.send(()).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while ui::tickets::work_items_inspect_busy(&host.app) {
+        host.app.logic(&host.ctx);
+        assert!(std::time::Instant::now() < deadline, "Inspect did not release the project");
+        std::thread::yield_now();
+    }
+    settle_dialog(&mut host, language, size);
+    assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(1.0), "Confirm returns when the owner is gone");
+    assert!(!says(&settle_dialog(&mut host, language, size), &reason), "the wait sentence is gone");
+    host.app.new_project_baseline = None;
+}
+
+#[cfg(unix)]
+#[test]
+fn project_files_result_survives_check_again() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let base = std::env::temp_dir().join(format!("intcad-project-files-result-{}", std::process::id()));
+    let bin = base.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let marker = base.join("fail-branch-read");
+    let git = bin.join("git");
+    std::fs::write(
+        &git,
+        "#!/bin/sh\nif [ -f \"$INTCAD_FAIL_PROJECT_FILES_READ\" ]; then\n  short=0\n  symbolic=0\n  for arg in \"$@\"; do\n    [ \"$arg\" = \"--short\" ] && short=1\n    [ \"$arg\" = \"symbolic-ref\" ] && symbolic=1\n  done\n  if [ \"$short\" = 1 ] && [ \"$symbolic\" = 1 ]; then\n    echo \"injected branch read failure\" >&2\n    exit 128\n  fi\nfi\nexec \"$INTCAD_REAL_GIT\" \"$@\"\n",
+    ).unwrap();
+    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "assistant_web::new_project_tests::project_files_result_child", "--nocapture", "--test-threads=1"])
+        .env("INTCAD_PROJECT_FILES_RESULT_CHILD", "1")
+        .env("INTCAD_REAL_GIT", real_git())
+        .env("INTCAD_FAIL_PROJECT_FILES_READ", &marker)
+        .env("PATH", path)
+        .output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"), "{}", String::from_utf8_lossy(&output.stdout));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn project_files_result_child() {
+    let Some(marker) = std::env::var_os("INTCAD_FAIL_PROJECT_FILES_READ").map(PathBuf::from) else { return };
+    for language in ["en", "zh"] {
+        let words = Words(language);
+        let mut host = Host::new();
+        host.app.preferences.language = language.into();
+        let repo = host.root.join("project-files-result");
+        init_repository(&repo);
+        let design = repo.join("Part.sc");
+        host.app.run("solid.box", json!({"length": 10, "width": 10, "height": 10})).unwrap();
+        host.app.run("file.save_as", json!({"path": design.to_string_lossy()})).unwrap();
+        let root = PathBuf::from(ui::new_project::attach_project(&mut host.app, &design.to_string_lossy()).unwrap());
+        let mut baseline = ui::new_project_baseline::Baseline::new(&root);
+        assert!(baseline.plan.as_ref().unwrap().project_files_commit());
+        enter_identity(&mut baseline);
+        host.app.new_project_baseline = Some(baseline);
+        let size = egui::vec2(1024.0, 720.0);
+        settle_dialog(&mut host, language, size);
+        std::fs::write(&marker, b"fail\n").unwrap();
+        click_dialog(&mut host, language, size, "dialog:ok");
+        let failed = settle_dialog(&mut host, language, size);
+        assert!(says(&failed, words.text("ui.work_items_baseline_applied_unread_summary")), "{language}: the write is unconfirmed");
+        std::fs::remove_file(&marker).unwrap();
+        click_dialog(&mut host, language, size, "dialog:check_again");
+        let output = settle_dialog(&mut host, language, size);
+        assert!(says(&output, words.text("ui.work_items_baseline_result_project_saved")),
+            "{language}: Check again keeps the attempted project-files operation: {:?}", accessible_texts(&output));
         assert_close_step(&mut host, language, size);
     }
 }
