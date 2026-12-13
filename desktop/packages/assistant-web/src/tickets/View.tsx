@@ -127,6 +127,7 @@ function TicketsContent({ state }: { state: TicketsState }) {
     <WorkItemsOwned.Provider value={state.workItemsOwned === true}>
     <WorkItemsView key={state.workItems.context} view={state.workItems} words={state.strings} canComment={state.workItemsCanComment === true}
       readOnly={state.ticketPanelReadOnly === true} readOnlyNotice={<ReadOnlyNotice state={state} />}
+      writeRefusals={state.ticketWriteRefusals}
       setupError={state.workItemsSetupError}
       historyBusy={state.workItemsHistoryBusy === true} answers={state.answered}
       goalPage={state.workItemsGoalPage} goalBusy={state.workItemsGoalBusy === true}

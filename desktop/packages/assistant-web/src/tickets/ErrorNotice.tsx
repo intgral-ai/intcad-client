@@ -56,7 +56,7 @@ export function ErrorNotice({ error, words, role = 'alert', context, retry }: {
   const owned = useContext(WorkItemsOwned);
   // Signed out, the banner replaces every write route with the sign-in route; the notice uses
   // the same gate, so it never offers a write control the host would refuse.
-  const writeAction = error.action === 'record_now' || error.action === 'retry' || error.action === 'recover';
+  const writeAction = error.action === 'record_now' || error.action === 'retry' || error.action === 'recover' || error.action === 'identity';
   const visible = writeAction && signIn.required
     ? { ...error, action: 'sign_in' as const,
         next: words.workItemsRecordSignInNext }

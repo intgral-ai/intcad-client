@@ -1004,6 +1004,7 @@ export interface TicketsState {
   /** Live host account state, shared by both Tickets surfaces. */
   ticketPanelReadOnly?: boolean;
   ticketActivation?: string;
+  ticketWriteRefusals?: TicketWriteRefusal[];
   /** This build shows the title-bar account entry, so a page Sign in action can lead there. */
   workItemsAccountEntry?: boolean;
   /** The last saved-design record job, when it belongs to the open checkout. */
@@ -1069,6 +1070,19 @@ export interface TicketsState {
   assistant?: boolean;
   /** The view's latest requests as the host answered them: the host's count, the page's own number (`ask`) and whether the step was taken. Several: the page may send more than one between two states. */
   answered?: { n: number; ask: number | null; ok: boolean }[];
+}
+
+export interface TicketWriteRefusal {
+  type: 'ticket_work_items_create' | 'ticket_work_items_edit' | 'ticket_work_items_requirement_add';
+  context: string;
+  request: string;
+  code: 'sign_in_to_make_changes';
+}
+
+export function ticketWriteRefusal(refusals: TicketWriteRefusal[] | undefined, type: TicketWriteRefusal['type'],
+  context: string, request: string | null, words: TicketsState['strings']): WorkItemsError | null {
+  if (!refusals?.some(reply => reply.context === context && reply.type === type && reply.request === request)) return null;
+  return { situation: 'refused', action: 'none', summary: words.ticketsSignInToChange, next: '', details: '' };
 }
 
 /** What the host pushes: the Assistant's state, or the tickets view's. */
