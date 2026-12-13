@@ -889,6 +889,74 @@ pub fn test_hold_chat_request(
     (rx, turn)
 }
 
+/// Host fixtures for exercising disposal of requests that already own a grant.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod disposal_test {
+    use super::*;
+
+    pub fn admit(app: &mut SolveApp, req: &mut ControlRequest) -> Result<Admission, Refusal> {
+        admit_once(app, req)
+    }
+
+    pub fn started(req: &ControlRequest) {
+        req.work_started.store(true, Ordering::Relaxed);
+    }
+
+    pub fn entry_mismatch(req: &mut ControlRequest) {
+        req.entry = EntryCategory::Unknown;
+    }
+
+    pub fn expired(req: &mut ControlRequest) {
+        let start = MonotonicInstant::from_millis(0);
+        req.deadline = Some(ConservativeDeadline::new(start, Duration::from_secs(1)));
+        req.now = Some(MonotonicInstant::from_millis(2000));
+    }
+
+    pub fn wrong_operation(req: &mut ControlRequest) {
+        req.operation = mint_operation();
+    }
+
+    pub fn has_admission(req: &ControlRequest) -> bool {
+        req.admission.is_some()
+    }
+
+    pub fn release(app: &mut SolveApp, req: &mut ControlRequest) {
+        release_unstarted(app, req);
+    }
+
+    pub fn overflow(app: &mut SolveApp, req: ControlRequest, screenshot: bool) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.control_rx = Some(rx);
+        if screenshot {
+            crate::open_meshing::start(app, None);
+        } else {
+            app.pick_open(|_, _| {});
+        }
+        let method = if screenshot { "ui.screenshot" } else { "document.inspect" };
+        for _ in 0..256 {
+            app.control_held.push_back(ControlRequest::trusted_gui(method, json!({})).0);
+        }
+        tx.send(req).unwrap_or_else(|_| panic!("the test control receiver is installed"));
+        app.drain_control(&egui::Context::default());
+    }
+
+    pub fn offload(app: &mut SolveApp, req: ControlRequest) {
+        assert!(app.offload_control(&egui::Context::default(), req).is_none());
+    }
+
+    pub fn queued(app: &mut SolveApp, req: ControlRequest) {
+        app.control_held.push_back(req);
+        app.drain_control(&egui::Context::default());
+    }
+
+    pub fn cancel_reissue(app: &mut SolveApp, req: ControlRequest) {
+        let mut reissue = Reissue::from_request(&req);
+        release_reissue_unstarted(app, &mut reissue, RefusalCode::UnsafeToStart);
+        release_reissue_unstarted(app, &mut reissue, RefusalCode::UnsafeToStart);
+    }
+}
+
 /// A path that answers a controlled entry from an async worker has no typed admission carried
 /// into a durable commit gate yet. Refuse it before any work or grant, pending Task 8/9; free
 /// human and browser entries stay on this path unchanged.
