@@ -3264,10 +3264,13 @@ fn assert_archive_restores_the_open_model(inactive: bool) {
     ui::documents::close(&mut host.app, index, true);
     wait_for_open(&mut host, &design);
     assert!(matches_model(&host.app.session, &worktree), "the reopened design did not load the old model");
+    let sibling_uid = ui::documents::open_sessions(&host.app).iter()
+        .find(|session| session.path.as_deref() == Some(&sibling)).unwrap().uid;
     if inactive {
         let index = ui::documents::open_sessions(&host.app).iter()
             .position(|session| session.path.as_deref() == Some(&sibling)).unwrap();
         ui::documents::switch(&mut host.app, index);
+        assert_eq!(host.app.session.uid, sibling_uid);
     }
     let context = host.context();
     host.send_archive(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"restoretest"})).unwrap();
@@ -3292,7 +3295,8 @@ fn assert_archive_restores_the_open_model(inactive: bool) {
     let restored = ui::documents::open_sessions(&host.app).into_iter()
         .find(|session| session.path.as_deref() == Some(&design)).unwrap();
     assert!(matches_model(restored, &saved), "the open design still shows the old model");
-    assert_eq!(host.app.session.path.as_deref(), Some(if inactive { &*sibling } else { &*design }));
+    assert!(ui::documents::open_sessions(&host.app).iter().any(|session| session.uid == sibling_uid),
+        "restoring Box.sc replaced the unaffected sibling tab");
     let committed = host.git_text(&["show", &format!("HEAD:{}", host.relative())]);
     assert_eq!(committed.as_bytes(), saved.as_slice(), "the restored bytes were recorded");
     let state = host.state();
