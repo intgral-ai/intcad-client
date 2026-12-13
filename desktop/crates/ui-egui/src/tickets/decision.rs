@@ -6,6 +6,7 @@ use intcad_project::work_items::{
     panel::{ReviewedDecisionOption, decision_option_evidence},
 };
 use serde_json::{Value, json};
+use solidcraft_engine::geom::prelude::*;
 use solidcraft_engine::render::Camera;
 
 use super::work_items_inbox::{GoalProgress, HumanRequest, ResponseError};
@@ -33,6 +34,13 @@ struct Preview {
     option: usize,
     camera: Camera,
     picture: Option<String>,
+}
+
+pub(super) enum CameraMotion {
+    Orbit(f64, f64),
+    Pan(f64, f64),
+    Zoom(f64),
+    Reset,
 }
 
 impl Review {
@@ -102,7 +110,8 @@ impl Review {
         let preview = self.preview.as_ref().map(|preview| json!({
             "option": self.options[preview.option].checked.alternative.id,
             "title": self.options[preview.option].checked.alternative.title,
-            "picture": preview.picture, "pose": [preview.camera.yaw, preview.camera.pitch],
+            "picture": preview.picture, "pose": [preview.camera.yaw, preview.camera.pitch, preview.camera.distance,
+                preview.camera.target.x, preview.camera.target.y, preview.camera.target.z],
         }));
         json!({
             "id": self.id, "goal": self.goal.goal, "item": self.request.item, "title": self.request.title,
@@ -129,13 +138,35 @@ impl Review {
         Ok(())
     }
 
-    pub(super) fn orbit(&mut self, option: &str, dx: f64, dy: f64) -> Result<(), ResponseError> {
+    pub(super) fn move_camera(&mut self, option: &str, motion: CameraMotion) -> Result<(), ResponseError> {
         let preview = self.preview.as_mut().ok_or(ResponseError::Changed)?;
         let option_view = &self.options[preview.option];
         if option_view.checked.alternative.id != option { return Err(ResponseError::Changed); }
         let model = option_view.checked.evidence.as_ref().and_then(|evidence| evidence.model.as_ref()).ok_or(ResponseError::Unavailable)?;
-        crate::viewport::orbit_snapshot_camera(&mut preview.camera, dx, dy);
-        preview.picture = model.picture(&preview.camera).ok();
+        let previous = preview.camera;
+        match motion {
+            CameraMotion::Orbit(dx, dy) => crate::viewport::orbit_snapshot_camera(&mut preview.camera, dx, dy),
+            CameraMotion::Pan(dx, dy) => preview.camera.pan(dx.clamp(-120.0, 120.0), dy.clamp(-120.0, 120.0), 400.0),
+            CameraMotion::Zoom(dy) => {
+                preview.camera.zoom_at((dy.clamp(-120.0, 120.0) * 0.0025).exp(), None);
+                preview.camera.distance = preview.camera.distance.clamp(model.camera.distance * 0.6, model.camera.distance * 3.0);
+            }
+            CameraMotion::Reset => {
+                preview.camera = model.camera;
+                preview.picture = option_view.picture.clone();
+                return Ok(());
+            }
+        }
+        // Keep the model's original centre inside the middle of the preview, even after zooming.
+        let offset = preview.camera.target - model.camera.target;
+        let distance = offset.len();
+        let limit = preview.camera.half_height() * 0.5;
+        if distance > limit {
+            preview.camera.target = model.camera.target + offset * (limit / distance);
+        }
+        if preview.camera != previous && let Ok(picture) = model.picture(&preview.camera) {
+            preview.picture = Some(picture);
+        }
         Ok(())
     }
 

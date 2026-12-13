@@ -1046,6 +1046,7 @@ pub(super) fn decision_page(app: &SolveApp) -> Option<serde_json::Value> {
 }
 
 pub(super) fn receive_preview(app: &mut SolveApp, kind: &str, action: &serde_json::Value) -> Result<(), ResponseError> {
+    use super::decision::CameraMotion;
     if action["context"].as_str() != Some(app.tickets.work_items.context().as_str()) {
         return Err(ResponseError::Changed);
     }
@@ -1057,13 +1058,13 @@ pub(super) fn receive_preview(app: &mut SolveApp, kind: &str, action: &serde_jso
         return Ok(());
     }
     let option = action["option"].as_str().ok_or(ResponseError::Changed)?;
+    let delta = |key| action[key].as_f64().ok_or(ResponseError::Changed);
     match kind {
         "ticket_work_items_preview_open" => review.preview(option),
-        "ticket_work_items_preview_orbit" => {
-            let dx = action["dx"].as_f64().ok_or(ResponseError::Changed)?;
-            let dy = action["dy"].as_f64().ok_or(ResponseError::Changed)?;
-            review.orbit(option, dx, dy)
-        }
+        "ticket_work_items_preview_orbit" => review.move_camera(option, CameraMotion::Orbit(delta("dx")?, delta("dy")?)),
+        "ticket_work_items_preview_pan" => review.move_camera(option, CameraMotion::Pan(delta("dx")?, delta("dy")?)),
+        "ticket_work_items_preview_zoom" => review.move_camera(option, CameraMotion::Zoom(delta("dy")?)),
+        "ticket_work_items_preview_reset" => review.move_camera(option, CameraMotion::Reset),
         "ticket_work_items_preview_close" => review.close_preview(option),
         _ => Err(ResponseError::Refused),
     }

@@ -3279,6 +3279,7 @@ fn page_message_access(kind: &str) -> Option<PageMessageAccess> {
         | "ticket_work_items_request_open"
         | "ticket_work_items_decision_close" | "ticket_work_items_preview_open"
         | "ticket_work_items_preview_orbit" | "ticket_work_items_preview_close"
+        | "ticket_work_items_preview_pan" | "ticket_work_items_preview_zoom" | "ticket_work_items_preview_reset"
         | "ticket_work_items_delegate_goal_check"
         | "ticket_work_items_read_retry" | "ticket_work_items_history_targets"
         | "ticket_work_items_history_read" | "ticket_work_items_history_close"
@@ -3411,7 +3412,11 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
         return Ok(());
     }
     // Preview controls own detached data. They must not drive checkout or recovery polling.
-    if kind == "ticket_work_items_decision_close" || kind == "ticket_work_items_preview_open" || kind == "ticket_work_items_preview_orbit" || kind == "ticket_work_items_preview_close" {
+    if kind == "ticket_work_items_decision_close"
+        || kind == "ticket_work_items_preview_open" || kind == "ticket_work_items_preview_close"
+        || kind == "ticket_work_items_preview_orbit" || kind == "ticket_work_items_preview_pan"
+        || kind == "ticket_work_items_preview_zoom" || kind == "ticket_work_items_preview_reset"
+    {
         let result = work_items_inbox::receive_preview(app, kind, &action)
             .map_err(|error| crate::i18n::tr_reading(error.message_key()).to_owned());
         answer(app, (n, ask, result.is_ok()));
@@ -4470,6 +4475,8 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsDecisionPreview", "ui.work_items_decision_preview"),
         ("workItemsDecisionBack", "ui.work_items_decision_back"),
         ("workItemsDecisionOrbit", "ui.work_items_decision_orbit"),
+        ("workItemsDecisionCamera", "ui.work_items_decision_camera"),
+        ("workItemsDecisionResetView", "ui.work_items_decision_reset_view"),
         ("workItemsGoalViewResult", "ui.work_items_goal_view_result"),
         ("workItemsGoalDelivered", "ui.work_items_goal_delivered"),
         ("workItemsGoalUndone", "ui.work_items_goal_undone"),

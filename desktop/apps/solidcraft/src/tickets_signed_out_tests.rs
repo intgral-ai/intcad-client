@@ -675,7 +675,7 @@ fn page_handler_and_message_classification_stay_in_sync() {
         let mut found = std::collections::BTreeSet::new();
         let mut pattern = Vec::new();
         for line in source.lines().map(str::trim) {
-            if line.starts_with("if kind == \"") || line.starts_with("#[serde(rename = \"") {
+            if line.starts_with("if kind == \"") || line.starts_with("|| kind == \"") || line.starts_with("#[serde(rename = \"") {
                 found.extend(messages(line));
             }
             if !line.starts_with('|') {

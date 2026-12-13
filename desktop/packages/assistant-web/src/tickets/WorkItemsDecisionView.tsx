@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { Button } from '@/ds/components/Button';
 import { ask, post } from '../host';
 import type { TicketsState, WorkItemsDecision } from '../host';
@@ -7,6 +7,8 @@ import { WorkItemsReview } from './WorkItemsReview';
 const arrows: Record<string, [number, number]> = {
   ArrowLeft: [-24, 0], ArrowRight: [24, 0], ArrowUp: [0, -24], ArrowDown: [0, 24],
 };
+
+type Motion = { mode: 'orbit' | 'pan' | 'zoom'; dx: number; dy: number };
 
 export function WorkItemsDecisionView({ decision, context, words, refreshing }: {
   decision: WorkItemsDecision; context: string; words: TicketsState['strings']; refreshing?: boolean;
@@ -17,26 +19,66 @@ export function WorkItemsDecisionView({ decision, context, words, refreshing }: 
   const [refused, setRefused] = useState(false);
   const previewButton = useRef<HTMLElement>();
   const orbitSurface = useRef<HTMLDivElement>(null);
-  const drag = useRef<{ x: number; y: number }>();
+  const drag = useRef<{ pointer: number; x: number; y: number; mode: 'orbit' | 'pan' }>();
+  const pendingMotion = useRef<Motion>();
+  const timer = useRef<number>();
+  const hint = useId();
   const preview = decision.preview;
   const pin = { context, review: decision.id };
   const selected = decision.options.find(row => row.id === option);
   const canChoose = decision.current !== false && !decision.busy && !decision.readOnly && !refreshing && !sending;
   const close = () => post({ type: 'ticket_work_items_decision_close', ...pin });
   const closePreview = () => {
+    clearMotion();
     if (preview) post({ type: 'ticket_work_items_preview_close', ...pin, option: preview.option });
   };
+  const clearMotion = () => {
+    window.clearTimeout(timer.current);
+    timer.current = undefined;
+    pendingMotion.current = undefined;
+  };
+  const moveCamera = ({ mode, dx, dy }: Motion) => {
+    if (!preview || (!dx && !dy)) return;
+    const target = { ...pin, option: preview.option };
+    if (mode === 'zoom') post({ type: 'ticket_work_items_preview_zoom', ...target, dy });
+    else post({ type: mode === 'pan' ? 'ticket_work_items_preview_pan' : 'ticket_work_items_preview_orbit', ...target, dx, dy });
+  };
+  const flushMotion = () => {
+    const motion = pendingMotion.current;
+    clearMotion();
+    if (motion) moveCamera(motion);
+  };
+  const queueMotion = (mode: Motion['mode'], dx: number, dy: number) => {
+    if (!dx && !dy) return;
+    if (pendingMotion.current && pendingMotion.current.mode !== mode) flushMotion();
+    const queued = pendingMotion.current;
+    pendingMotion.current = { mode, dx: (queued?.dx ?? 0) + dx, dy: (queued?.dy ?? 0) + dy };
+    if (timer.current == null) timer.current = window.setTimeout(flushMotion, 50);
+  };
+  const resetView = () => {
+    clearMotion();
+    if (preview) post({ type: 'ticket_work_items_preview_reset', ...pin, option: preview.option });
+  };
   useLayoutEffect(() => {
-    if (preview) orbitSurface.current?.focus();
-    else if (previewButton.current) {
+    const surface = orbitSurface.current;
+    if (preview && surface) {
+      surface.focus();
+      const wheel = (event: WheelEvent) => {
+        event.preventDefault();
+        const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 160 : 1;
+        queueMotion('zoom', 0, event.deltaY * scale);
+      };
+      surface.addEventListener('wheel', wheel, { passive: false });
+      return () => {
+        surface.removeEventListener('wheel', wheel);
+        clearMotion();
+        drag.current = undefined;
+      };
+    } else if (previewButton.current) {
       previewButton.current.focus();
       previewButton.current = undefined;
     }
-  }, [preview?.option]);
-
-  const orbit = (dx: number, dy: number) => {
-    if (preview && (dx || dy)) post({ type: 'ticket_work_items_preview_orbit', ...pin, option: preview.option, dx, dy });
-  };
+  }, [preview?.option, context, decision.id]);
   const verdicts = {
     pending: words.workItemsGoalCheckPending, pass: words.workItemsGoalCheckPass, miss: words.workItemsGoalCheckMiss,
     waived: words.workItemsGoalCheckWaived, uncovered: words.workItemsGoalCheckUncovered, unknown: words.workItemsGoalCheckUnknown,
@@ -57,27 +99,44 @@ export function WorkItemsDecisionView({ decision, context, words, refreshing }: 
         });
       },
     }}>
-    {preview && <div ref={orbitSurface} tabIndex={0} role="region" aria-label={words.workItemsDecisionOrbit}
+    {preview && <div ref={orbitSurface} tabIndex={0} role="region" aria-label={words.workItemsDecisionCamera} aria-describedby={hint}
       className="mx-auto flex h-full max-w-4xl touch-none flex-col items-center justify-center gap-3"
       onPointerDown={event => {
+        if ((event.button !== 0 && event.button !== 1) || (event.target as HTMLElement).closest('button')) return;
+        event.preventDefault();
+        event.currentTarget.focus();
         event.currentTarget.setPointerCapture(event.pointerId);
-        drag.current = { x: event.clientX, y: event.clientY };
+        drag.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY,
+          mode: event.button === 1 || event.shiftKey ? 'pan' : 'orbit' };
       }}
-      onPointerCancel={() => { drag.current = undefined; }}
-      onPointerUp={event => {
+      onPointerMove={event => {
         const start = drag.current;
-        drag.current = undefined;
-        if (start) orbit(event.clientX - start.x, event.clientY - start.y);
+        if (!start || event.pointerId !== start.pointer) return;
+        const scale = start.mode === 'pan' ? 400 / Math.max(event.currentTarget.clientHeight, 1) : 1;
+        queueMotion(start.mode, (event.clientX - start.x) * scale, (event.clientY - start.y) * scale);
+        start.x = event.clientX;
+        start.y = event.clientY;
+      }}
+      onLostPointerCapture={() => { drag.current = undefined; }}
+      onPointerUp={event => {
+        if (event.pointerId === drag.current?.pointer) drag.current = undefined;
       }}
       onKeyDown={event => {
         const direction = arrows[event.key];
-        if (!direction) return;
+        const zoom = event.key === '+' || event.key === '=' ? -60 : event.key === '-' ? 60 : 0;
+        if (!direction && !zoom && event.key !== '0') return;
         event.preventDefault();
-        orbit(...direction);
+        if (event.key === '0') resetView();
+        else {
+          flushMotion();
+          if (direction) moveCamera({ mode: event.shiftKey ? 'pan' : 'orbit', dx: direction[0], dy: direction[1] });
+          else moveCamera({ mode: 'zoom', dx: 0, dy: zoom });
+        }
       }}>
       {preview.picture ? <img draggable={false} alt={preview.title} className="min-h-0 w-full flex-1 object-contain"
         src={`data:image/png;base64,${preview.picture}`} /> : <p>{words.workItemsDecisionNoPicture}</p>}
-      <p className="text-sm text-muted-foreground">{words.workItemsDecisionOrbit}</p>
+      <p id={hint} className="shrink-0 text-sm text-muted-foreground">{words.workItemsDecisionOrbit}</p>
+      <Button className="shrink-0" type="button" size="sm" variant="secondary" onClick={resetView}>{words.workItemsDecisionResetView}</Button>
     </div>}
     <div hidden={!!preview} className="space-y-4">
       {decision.description && <p className="whitespace-pre-wrap break-words">{decision.description}</p>}
