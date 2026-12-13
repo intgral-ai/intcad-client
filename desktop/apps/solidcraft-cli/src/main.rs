@@ -844,8 +844,11 @@ fn ico(images: &[(usize, Vec<u8>)]) -> Result<Vec<u8>, String> {
 }
 
 fn cmd_exec(args: &[String]) -> Result<(), String> {
-    install_renderer();
     let id = args.first().ok_or_else(usage)?;
+    if intcad_project::command::record_write(id).is_some() {
+        return Err("This command changes project records. Do it in the IntCAD window, signed in.".into());
+    }
+    install_renderer();
     let p: Value = match args.get(1).filter(|arg| !arg.starts_with("--")) {
         Some(t) => serde_json::from_str(t).map_err(|e| format!("params: {e}"))?,
         None => json!({}),
