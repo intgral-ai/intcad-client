@@ -365,7 +365,9 @@ impl ControlRequest {
         let operation = Some(trusted.operation().clone());
         let (tx, rx) = std::sync::mpsc::channel();
         let request = Self {
+            #[cfg(not(target_arch = "wasm32"))]
             window_work: None,
+            #[cfg(not(target_arch = "wasm32"))]
             dedicated_window_work: false,
             method: method.into(),
             params,
