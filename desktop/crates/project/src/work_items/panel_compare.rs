@@ -332,6 +332,17 @@ impl Comparison {
     pub(super) fn start(
         store: &WorkItems, item: &str, source: &Branch, target: (&str, &str), formal_delivery: bool,
     ) -> Result<Self, IntegrationError> {
+        // A review of the same unchanged task whose delivery was undone is refused before any
+        // scratch worktree exists, so the page offers no freeze control the host would reject.
+        if formal_delivery
+            && super::deliver::prior_delivery(store.git(), item, target.0, target.1, &source.tip)?
+                == Some(super::deliver::PriorDelivery::Undone)
+        {
+            return Err(IntegrationError::DeliveryUndone {
+                source: source.tip.clone(),
+                target: target.0.to_string(),
+            });
+        }
         let mut integration = Integration::start_pinned(store.root(), (&source.reference, &source.tip), target)?;
         if !formal_delivery && integration.base_commit() == integration.source_tip() {
             return Err(IntegrationError::Invalid("the contribution is already part of this task".into()));
