@@ -493,6 +493,7 @@ export type TicketStringKey =
   | 'workItemsFieldTitle' | 'workItemsActivity' | 'workItemsComment' | 'workItemsCancel'
   | 'workItemsSetupAction' | 'workItemsSetupHint'
   | 'workItemsRecordRecording' | 'workItemsRecordRecorded' | 'workItemsRecordNoChange' | 'workItemsRecordSuperseded'
+  | 'workItemsRecordSupersededSaveAgain'
   | 'workItemsRecordNotRecorded' | 'workItemsRecordRetry' | 'workItemsRecordIdentity'
   | 'workItemsRecordUnrecordedTitle' | 'workItemsRecordUnrecordedHint' | 'workItemsRecordNow'
   | 'workItemsRecordInspect' | 'workItemsRecordInspectClose' | 'workItemsRecordBase' | 'workItemsRecordCurrent'

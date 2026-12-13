@@ -763,9 +763,11 @@ pub fn record_page(app: &SolveApp) -> Option<serde_json::Value> {
         RecordStateView::NoChange => serde_json::json!({ "status": "noChange", "path": status.path }),
         RecordStateView::Superseded => serde_json::json!({ "status": "superseded", "path": status.path }),
         RecordStateView::NotRecorded { reason, situation, retryable, identity } => {
-            let error = serde_json::to_value(intcad_project::work_items::PageError::of_record_status(
-                *situation, *retryable, *identity, reason,
-            ))
+            let error = serde_json::to_value(
+                intcad_project::work_items::PageError::of_record_status_for(
+                    status.path.is_some(), *situation, *retryable, *identity, reason,
+                ),
+            )
             .expect("serializable record error");
             serde_json::json!({
                 "status": "notRecorded", "path": status.path, "reason": error,
