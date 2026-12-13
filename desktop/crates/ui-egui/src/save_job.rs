@@ -815,7 +815,7 @@ pub(crate) fn settle_recovered_record(
     app: &mut SolveApp, checkout: &crate::tickets::WorkItemsRootKey,
     git: &intcad_project::work_items::Git, outcomes: &[intcad_project::work_items::Recovery],
 ) {
-    use intcad_project::work_items::{Recovery, Situation};
+    use intcad_project::work_items::{GitError, Recovery, Situation};
     if app.save_record.last_checkout.as_ref() != Some(checkout) {
         return;
     }
@@ -832,31 +832,37 @@ pub(crate) fn settle_recovered_record(
     if status.path.is_some() && path.is_none() {
         return;
     }
-    let view = if outcomes.iter().any(|outcome| matches!(outcome,
-        Recovery::SavedNotRecorded { paths, .. } if path.as_ref().is_none_or(|path| paths.contains(path))
-    )) {
-        RecordStateView::NotRecorded {
-            reason: "recovery confirmed the saved changes were not recorded".into(),
-            situation: Situation::NotRecorded, retryable: path.is_some(), identity: false,
+    let not_recorded = |reason: &str| RecordStateView::NotRecorded {
+        reason: reason.into(), situation: Situation::NotRecorded, retryable: path.is_some(), identity: false,
+    };
+    let view = if let Some(path) = path.as_deref() {
+        if outcomes.iter().any(|outcome| matches!(outcome,
+            Recovery::SavedNotRecorded { paths, .. } if paths.iter().any(|saved| saved == path)
+        )) {
+            not_recorded("recovery confirmed the saved changes were not recorded")
+        } else {
+            match intcad_project::work_items::action::saved_design_version(git, path) {
+                Ok(Some(commit)) => RecordStateView::Recorded { commit, warning: None },
+                Ok(None) => not_recorded("the saved design differs from the current version"),
+                Err(error) => RecordStateView::Unverified { reason: error.to_string() },
+            }
         }
-    } else if let Some(path) = path.as_deref() {
-        match intcad_project::work_items::action::saved_design_version(git, path) {
-            Ok(Some(commit)) => RecordStateView::Recorded { commit, warning: None },
-            Ok(None) => RecordStateView::NotRecorded {
-                reason: "the saved design differs from the current version".into(),
-                situation: Situation::NotRecorded, retryable: true, identity: false,
-            },
+    } else {
+        // Record now only covers tracked files. A previous Check may already have removed
+        // the journal, so verify the checkout even when this pass has no recovery outcomes.
+        let checked = (|| {
+            let head = git.resolve("HEAD")?;
+            let entries = git.status()?;
+            if git.resolve("HEAD")? != head {
+                return Err(GitError::CheckoutRead("the current version changed while checking the saved changes".into()));
+            }
+            Ok((head, entries.iter().any(|entry| entry.code != "??")))
+        })();
+        match checked {
+            Ok((commit, false)) => RecordStateView::Recorded { commit, warning: None },
+            Ok((_, true)) => not_recorded("tracked changes remain outside the current version"),
             Err(error) => RecordStateView::Unverified { reason: error.to_string() },
         }
-    } else if outcomes.iter().any(|outcome| matches!(outcome, Recovery::Cleaned(_))) {
-        let Ok(head) = git.resolve("HEAD") else { return };
-        let Ok(entries) = git.blocking_status() else { return };
-        if !entries.is_empty() || git.resolve("HEAD").ok().as_ref() != Some(&head) {
-            return;
-        }
-        RecordStateView::Recorded { commit: head, warning: None }
-    } else {
-        return;
     };
     let status = RecordStatus { view, ..status.clone() };
     if crate::tickets::work_items_readable_checkout(app) == Some(checkout) {
