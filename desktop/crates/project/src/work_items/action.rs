@@ -5808,6 +5808,7 @@ pub(super) mod tests {
         let base = git.resolve("HEAD").unwrap();
         let (mode, old_blob) = git.tree_entry(&base, "Box.sc").unwrap().unwrap();
         std::fs::write(&design, b"gated save\n").unwrap();
+        let snapshot = snapshot_saved(&design).unwrap().unwrap();
         let new_blob = git.hash_blob(b"gated save\n").unwrap();
         let action = "adoption-gate-fixture";
         write_json(&git.private("journal").unwrap().join(format!("{action}.json")), &Journal {
@@ -5833,11 +5834,12 @@ pub(super) mod tests {
             started_unix_nanos: 0,
         }).unwrap();
         assert!(Writer::begin(&git).is_err(), "an adoption journal blocks ordinary writers");
-        let snapshot = snapshot_saved(&design).unwrap().unwrap();
+        assert!(matches!(snapshot_saved(&design), Err(ActionError::Git(GitError::InterruptedAction(_)))),
+            "an adoption journal blocks new capture");
         let blocked = record_saved(&git, &snapshot, "Save");
-        let RecordOutcome::NotRecorded { reason, retryable, .. } = &blocked else { panic!("{blocked:?}") };
-        assert!(reason.contains("unfinished action"), "{reason}");
-        assert!(!retryable, "the caller must run recover; a fresh retry cannot succeed");
+        assert!(matches!(blocked, RecordOutcome::NotRecorded {
+            situation: super::super::Situation::Interrupted, retryable: false, published: false, ..
+        }), "a captured save must wait for recovery: {blocked:?}");
         std::fs::remove_file(git.private("journal").unwrap().join(format!("{action}.json"))).unwrap();
         let recorded = record_saved(&git, &snapshot, "Save");
         assert!(matches!(recorded, RecordOutcome::Recorded { .. }), "{recorded:?}");
