@@ -1,6 +1,6 @@
 //! The access-token expiry scheduling hint.
 //!
-//! [`access_token_expiry_unix`] reads only the `exp` claim of a JWT payload. It is a scheduling
+//! [`access_token_lifetime`] reads the `exp` and optional `iat` claims of a JWT payload. It is a scheduling
 //! hint for the renewal lifecycle, never an authentication decision: the signature is not
 //! verified and the token is not trusted. Malformed or oversized input returns `None`.
 
@@ -10,10 +10,16 @@ use serde_json::Value;
 const MAX_TOKEN_BYTES: usize = 16 * 1024;
 /// Hard cap on the decoded payload; the `exp` claim needs only a few bytes.
 const MAX_PAYLOAD_BYTES: usize = 8 * 1024;
+pub(crate) const MAX_LIFETIME_SECONDS: u64 = 3600;
 
-/// The `exp` claim of the token's JWT payload as Unix seconds, or `None` when the token is not a
-/// well-formed JWT with a non-negative integer `exp`. This never verifies a signature.
-pub(crate) fn access_token_expiry_unix(token: &str) -> Option<u64> {
+/// Use the issuer's clock when both claims have whole seconds. A missing or
+/// fractional issuance time uses the bounded local fallback instead.
+pub(crate) fn access_token_lifetime(token: &str, now: u64) -> Option<u64> {
+    let (expiry, issued) = expiry_claims(token)?;
+    expiry.checked_sub(issued.unwrap_or(now)).filter(|&seconds| seconds > 0).map(|seconds| seconds.min(MAX_LIFETIME_SECONDS))
+}
+
+fn expiry_claims(token: &str) -> Option<(u64, Option<u64>)> {
     if token.is_empty() || token.len() > MAX_TOKEN_BYTES {
         return None;
     }
@@ -26,7 +32,9 @@ pub(crate) fn access_token_expiry_unix(token: &str) -> Option<u64> {
     }
     let decoded = decode_base64url(payload)?;
     let value: Value = serde_json::from_slice(&decoded).ok()?;
-    value.get("exp").and_then(Value::as_u64)
+    let expiry = value.get("exp")?.as_u64()?;
+    let issued = value.get("iat").and_then(Value::as_u64);
+    Some((expiry, issued))
 }
 
 /// A bounded base64url decoder (RFC 4648 §5, no padding). Invalid characters, non-canonical
@@ -68,7 +76,11 @@ fn decode_base64url(segment: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
-    use super::access_token_expiry_unix;
+    use super::{access_token_lifetime, expiry_claims};
+
+    fn access_token_expiry_unix(token: &str) -> Option<u64> {
+        expiry_claims(token).map(|(expiry, _)| expiry)
+    }
 
     /// base64url of `{"exp":1700000000}`.
     const EXP_PAYLOAD: &str = "eyJleHAiOjE3MDAwMDAwMDB9";
@@ -77,6 +89,27 @@ mod tests {
 
     fn jwt(payload: &str) -> String {
         format!("{HEADER}.{payload}.c2lnbmF0dXJl")
+    }
+
+    #[test]
+    fn lifetime_prefers_issuer_deltas_and_bounds_the_local_fallback() {
+        // Issued at 22600, expiring at 22900, 22600 and 30000 respectively.
+        assert_eq!(access_token_lifetime(&jwt("eyJleHAiOjIyOTAwLCJpYXQiOjIyNjAwfQ"), 1000), Some(300));
+        assert_eq!(access_token_lifetime(&jwt("eyJleHAiOjIyNjAwLCJpYXQiOjIyNjAwfQ"), 1000), None);
+        assert_eq!(access_token_lifetime(&jwt("eyJleHAiOjIyNTk5LCJpYXQiOjIyNjAwfQ"), 1000), None);
+        assert_eq!(access_token_lifetime(&jwt("eyJleHAiOjMwMDAwLCJpYXQiOjIyNjAwfQ"), 1000), Some(3600));
+        let no_issuer_time = jwt("eyJleHAiOjIyOTAwfQ");
+        assert_eq!(access_token_lifetime(&no_issuer_time, 1000), Some(3600));
+        assert_eq!(access_token_lifetime(&no_issuer_time, 22880), Some(20));
+        assert_eq!(access_token_lifetime(&no_issuer_time, 22901), None);
+    }
+
+    #[test]
+    fn fractional_issuance_uses_the_local_expiry_fallback() {
+        // exp=22900, iat=22600.5
+        let token = jwt("eyJleHAiOjIyOTAwLCJpYXQiOjIyNjAwLjV9");
+        assert_eq!(access_token_lifetime(&token, 22890), Some(10));
+        assert_eq!(access_token_lifetime(&token, 22900), None);
     }
 
     #[test]
