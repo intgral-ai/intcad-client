@@ -4732,6 +4732,11 @@ fn saving_during_a_work_items_write_or_its_reload_says_why_it_is_refused() {
     assert_eq!(fixture.app.status.as_ref().map(|(text, _, error)| (text.as_str(), *error)), Some((expected.as_str(), true)),
         "the Save As button during recording was refused silently: {:?}", fixture.app.status);
     assert!(!fixture.app.file_picker_busy(), "the refused Save As opened a picker");
+    fixture.app.status = None;
+    press(&mut fixture, ctrl_shift_s);
+    assert_eq!(fixture.app.status.as_ref().map(|(text, _, error)| (text.as_str(), *error)), Some((expected.as_str(), true)),
+        "Ctrl+Shift+S during recording was refused silently: {:?}", fixture.app.status);
+    assert!(!fixture.app.file_picker_busy(), "the refused shortcut opened a picker");
 
     // Hold the reload that the publication queues, as a real window shows while its design reloads.
     let (started, release) = ui::tickets::test_hold_next_file_load(&mut fixture.app);
@@ -5652,22 +5657,14 @@ fn check_deferred_delivery_change(undo: bool, newer_receipt: bool, save_copy: bo
             Box::pin(std::future::pending())
         }));
         fixture.app.status = None;
-        let modifiers = egui::Modifiers { command: true, ctrl: true, shift: true, ..Default::default() };
-        let key = |pressed| egui::Event::Key {
-            key: egui::Key::S, physical_key: None, pressed, repeat: false, modifiers,
-        };
-        let raw = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1000.0))),
-            events: vec![key(true), key(false)],
-            ..Default::default()
-        };
-        let mut output = fixture.ctx.run_ui(raw, |panel| ui::toolbar::shortcuts(&mut fixture.app, panel.ctx()));
-        output.textures_delta.clear();
-        assert_eq!(opened.get(), 0, "Ctrl+Shift+S opened Save As during the held restore");
+        // Ctrl+Shift+S calls the same Save As entry after keyboard focus arbitration.
+        ui::toolbar::test_save_as_action(&mut fixture.app);
+        assert_eq!(opened.get(), 0, "Save As opened a picker during the held restore");
         assert!(!fixture.app.file_picker_busy());
-        assert!(fixture.app.status.as_ref().is_some_and(|(text, _, error)| *error && text.contains("cannot be read")));
+        assert!(fixture.app.status.as_ref().is_some_and(|(text, _, error)| *error && text.contains("cannot be read")), "{:?}", fixture.app.status);
         let uid_a = fixture.app.session.uid;
         let (_, _, _owner_b) = open_second_project(&mut fixture.app);
+        fixture.state(); // Observe B as the current project before opening its picker.
         let path = inside.to_string_lossy().into_owned();
         fixture.app.services.pick_save = Some(Box::new(move |_, _| Box::pin(std::future::ready(Some(path.clone())))));
         fixture.app.status = None;
