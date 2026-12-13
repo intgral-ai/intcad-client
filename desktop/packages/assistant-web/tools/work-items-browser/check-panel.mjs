@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { fixture } from './fixture.mjs';
 
-await fixture(async function decisionFromEitherSurface(page, push, _language, strings) {
+await fixture(async function decisionFromEitherSurface(page, push, language, strings) {
   await page.setViewportSize({ width: 1024, height: 720 });
   const goal = { goal: 'bracket', title: 'Bracket', session: 1, requirements: [], tasks: [] };
   const row = { kind: 'choose', goal: goal.goal, item: 'shape', seen: 'decision-tip', title: 'Choose a shape',
@@ -32,7 +32,7 @@ await fixture(async function decisionFromEitherSurface(page, push, _language, st
       { id: 'wide', title: 'Wide', ready: true, canPreview: true,
         picture: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jvZ8AAAAASUVORK5CYII=',
         checks: [{ title: 'Maximum width', verdict: 'miss', waiver: true }] },
-      { id: 'narrow', title: 'Narrow', ready: false, canPreview: false, checks: [] },
+      { id: 'narrow', title: 'Narrow', ready: false, canPreview: false, requirementChanged: true, checks: [] },
     ],
   };
   const state = { ...sidebar, workItemsDecision: ready };
@@ -43,6 +43,9 @@ await fixture(async function decisionFromEitherSurface(page, push, _language, st
   assert.equal(await options.first().getByText('Maximum width', { exact: false }).count(), 1);
   assert.equal(await options.first().locator('img').count(), 1);
   assert.equal(await options.last().getByText(strings.workItemsDecisionNoPicture, { exact: true }).count(), 1);
+  const changed = language === 'zh' ? '要求已更改。请重新检查此方案。' : 'A requirement changed. Check this option again.';
+  assert.equal(await options.last().getByText(changed, { exact: true }).count(), 1,
+    'decisionFromEitherSurface: explain why a changed requirement needs another check');
   await options.first().getByRole('radio').check();
   const reason = review.getByRole('textbox');
   await reason.fill('Keep the wider mounting feet.');

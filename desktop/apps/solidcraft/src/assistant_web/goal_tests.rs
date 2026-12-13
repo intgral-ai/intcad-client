@@ -107,6 +107,75 @@ fn panel_decision_returns_to_goal_and_resumes_once() {
 }
 
 #[test]
+fn panel_decision_refuses_an_older_requirement_definition() {
+    use intcad_project::work_items::WorkItems;
+    let mut fixture = Goal::bare();
+    let (goal, decision, seen) = decision_review_fixture(&mut fixture);
+    let store = WorkItems::open(&fixture.root).unwrap();
+    let requirement = store.load(&goal).unwrap().item.unwrap().links[0].id.clone();
+    let previous = store.load(&requirement).unwrap();
+    let mut revised = previous.item.unwrap();
+    revised.title.push_str(" and the slots");
+    // Model a valid human definition edit whose carry has not reached the goal.
+    let tree = fixture.git.tree_from(Some(&previous.tip), &[
+        (Item::path(&requirement), Some(format::item_bytes(&revised).unwrap())),
+    ]).unwrap();
+    let person = intcad_project::work_items::Actor::human("alice").unwrap();
+    let edited = fixture.git.commit_object(&tree, &[previous.tip.clone()],
+        &format!("Work Items: edit requirement\n\n{}", person.trailers())).unwrap();
+    fixture.git.text(&["update-ref", &WorkItems::task_ref_for(&requirement), &edited, &previous.tip]).unwrap();
+    let review = open_decision_review(&mut fixture, &goal, &decision, &seen);
+    let option = &review["options"][0];
+    assert_eq!(option["ready"], false, "panel_decision: an older requirement cannot be waived by this review");
+    assert_eq!(option["requirementChanged"], true, "the person needs to know why this review is stale");
+    let context = fixture.state()["workItemsContext"].clone();
+    assert!(fixture.send(json!({"type":"ticket_work_items_decision_choose","context":context,"review":review["id"],
+        "option":"reviewed","reason":"Accept it"})).is_err());
+    assert_eq!(store.load(&decision).unwrap().tip, seen);
+}
+
+#[test]
+fn panel_preview_does_not_drive_pending_recovery() {
+    use intcad_project::work_items::Recovery;
+    let mut fixture = Goal::bare();
+    let (goal, decision, seen) = decision_review_fixture(&mut fixture);
+    let review = open_decision_review(&mut fixture, &goal, &decision, &seen);
+    let context = fixture.state()["workItemsContext"].clone();
+    let action = |kind| json!({"type":kind,"context":context,"review":review["id"],
+        "option":"reviewed","dx":25,"dy":12}).to_string();
+    ui::tickets::test_pending_recovery(&mut fixture.app, vec![
+        Recovery::PublicationCompleted { action: "preview-must-not-recover".into(), paths: vec!["Box.sc".into()] },
+    ]);
+    for kind in ["ticket_work_items_preview_open", "ticket_work_items_preview_orbit", "ticket_work_items_preview_close",
+        "ticket_work_items_decision_close"]
+    {
+        ui::tickets::receive(&mut fixture.app, &fixture.ctx, &action(kind)).unwrap();
+        assert!(ui::tickets::test_recovery_pending(&fixture.app), "{kind} drove recovery on the preview command path");
+    }
+    fixture.state();
+    assert!(!ui::tickets::test_recovery_pending(&fixture.app), "normal lifecycle still owns recovery");
+}
+
+#[test]
+fn panel_preview_and_review_can_close_without_a_readable_checkout() {
+    let mut fixture = Goal::bare();
+    let (goal, decision, seen) = decision_review_fixture(&mut fixture);
+    let review = open_decision_review(&mut fixture, &goal, &decision, &seen);
+    let context = fixture.state()["workItemsContext"].clone();
+    fixture.send(json!({"type":"ticket_work_items_preview_open","context":context,
+        "review":review["id"],"option":"reviewed"})).unwrap();
+    let git = fixture.root.join(".git");
+    let unavailable = fixture.root.join(".git-unavailable");
+    std::fs::rename(&git, &unavailable).unwrap();
+    let close = |kind| json!({"type":kind,"context":context,"review":review["id"],"option":"reviewed"}).to_string();
+    let preview = ui::tickets::receive(&mut fixture.app, &fixture.ctx, &close("ticket_work_items_preview_close"));
+    let decision = ui::tickets::receive(&mut fixture.app, &fixture.ctx, &close("ticket_work_items_decision_close"));
+    std::fs::rename(&unavailable, &git).unwrap();
+    assert!(preview.is_ok() && decision.is_ok(), "local dismissal must not require a readable checkout: {preview:?} {decision:?}");
+    assert!(fixture.state()["workItemsDecision"].is_null());
+}
+
+#[test]
 fn panel_preview_keeps_dirty_document_and_binding() {
     let render_picture = std::env::var_os("INTCAD_TEST_DECISION_CAPTURE").is_some();
     if render_picture { ui::gpu::install_cpu_picture_renderer(); }
