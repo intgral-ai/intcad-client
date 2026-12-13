@@ -206,10 +206,14 @@ fn closure_autosave_past_the_writer_check_does_not_record_in_a_work_items_checko
 fn assert_closure_save_after_sign_out(legacy: bool) {
     let (project, mut h) = setup(legacy);
     if !legacy {
-        assert!(intcad_project::work_items::snapshot_saved(&project.design).unwrap().is_some(),
-            "the design must be eligible for the Work Items save snapshot");
         git_text(&project.root, &["config", "user.name", "Fixture"]);
         git_text(&project.root, &["config", "user.email", "fixture@example.invalid"]);
+        git_text(&project.root, &["add", "--", ".intcad/tickets"]);
+        git_text(&project.root, &["commit", "-qm", "Commit ticket fixture before saving"]);
+        assert!(git_text(&project.root, &["--no-optional-locks", "status", "--porcelain"]).is_empty(),
+            "foreign changes must not mask an unauthorized record");
+        assert!(intcad_project::work_items::snapshot_saved(&project.design).unwrap().is_some(),
+            "the design must be eligible for the Work Items save snapshot");
     }
     install(&mut h.app, Who::SignedIn);
     ui::tickets::tick(&mut h.app);
