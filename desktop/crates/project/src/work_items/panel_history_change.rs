@@ -1332,4 +1332,35 @@ mod tests {
         assert!(prepare_spawns > 0 && prepare_spawns <= 48, "undo prepare spawn count grew: {prepare_spawns}");
         assert!(publish_spawns > 0 && publish_spawns <= 51, "undo publish spawn count grew: {publish_spawns}");
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn windows_unsafe_name_in_old_history_is_explicitly_refused_for_undo_and_restore() {
+        let root = super::super::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let path = "a:b.sc";
+        let tree = git.tree_from(Some(&base), &[(path.into(), Some(b"legacy bytes".to_vec()))]).unwrap();
+        let delivery = git.commit_object(&tree, &[base.clone()], "legacy delivery").unwrap();
+        let target = "refs/heads/legacy";
+        git.text(&["update-ref", target, &delivery]).unwrap();
+        let request = Request {
+            id: "test".into(), context: "1".into(), generation: "1".into(), item: "item".into(),
+            target: target.into(), tip: delivery.clone(), commit: delivery,
+            receipt_path: "path".into(), receipt_parent: base, receipt_undone: false,
+            actor: "actor".into(), operation: DeliveryChange::Undo,
+        };
+        action::tests::without_checkout_writes(&git, || {
+            for operation in [DeliveryChange::Undo,
+                DeliveryChange::Restore { version: DeliveryVersion::Delivery, path: path.into() }]
+            {
+                let request = Request { operation, ..request.clone() };
+                let Err(DeliveryChangeOutcome::Refused { error, .. }) = preview(&git, &request)
+                    else { panic!("the legacy path must be refused before publication") };
+                assert_eq!(error.refusal(), Some(crate::work_items::RefusalReason::InvalidInput));
+                assert_eq!(error.action(), crate::work_items::Action::None);
+                assert!(error.details().contains(path) && error.details().contains("not a safe repository-relative path"), "{error}");
+            }
+        });
+    }
 }

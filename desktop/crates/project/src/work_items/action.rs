@@ -7283,7 +7283,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn safe_path_refuses_platform_prefixes_control_and_git_components() {
+    fn windows_unsafe_names_and_other_unsafe_path_components_are_refused() {
         for path in [
             "",
             "/absolute",
@@ -7311,15 +7311,44 @@ pub(super) mod tests {
             "LPT²",
             "a/",
             "a/\u{1}b",
+            "a:b.sc",
+            "a<b.sc",
+            "a>b.sc",
+            "a\"b.sc",
+            "a|b.sc",
+            "a?b.sc",
+            "a*b.sc",
+            "GIT~1/config",
         ] {
             assert!(safe_path(path).is_err(), "{path:?} must be refused");
         }
         for path in ["Box.sc", "designs/Part 1.sc", ".intcad/project.toml", "a/..b/c"] {
             assert!(safe_path(path).is_ok(), "{path:?} must be accepted");
         }
-        // A colon is an ordinary character on Unix; only Windows reinterprets it.
-        let colon = safe_path("a:b.sc").is_ok();
-        assert_eq!(colon, !cfg!(windows), "a:b.sc follows the platform's colon rule");
+        assert!(safe_path(&format!("{}Box.sc", "x/".repeat(32))).is_err());
+        assert!(safe_path(&"x".repeat(1025)).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn windows_unsafe_name_is_saved_but_cannot_enter_history() {
+        let (_owner, root, design) = scratch_project("nonportable-design-name");
+        let git = Git::open(&root).unwrap();
+        let saved = root.join("a:b.sc");
+        let bytes = std::fs::read(design).unwrap();
+        std::fs::write(&saved, &bytes).unwrap();
+        without_checkout_writes(&git, || {
+            assert!(matches!(snapshot_saved(&saved), Err(ActionError::Path(path)) if path == "a:b.sc"));
+        });
+        assert_eq!(std::fs::read(&saved).unwrap(), bytes);
+
+        git.text(&["update-ref", "-d", "refs/heads/main"]).unwrap();
+        git.text_without_hooks(&["read-tree", "--empty"]).unwrap();
+        std::fs::write(root.join("a?b.sc"), bytes).unwrap();
+        assert!(matches!(
+            crate::work_items::WorkItems::plan_init_with_paths(&root, &["a?b.sc".into()]),
+            Err(crate::work_items::StoreError::Action(ActionError::Path(path))) if path == "a?b.sc"
+        ));
     }
 
     #[test]

@@ -1166,6 +1166,27 @@ mod delivery_tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn windows_unsafe_name_in_a_task_cannot_be_delivered_to_an_unchecked_target() {
+        let (_owner, root, git, mut confirm) = fixture();
+        let task = WorkItems::task_ref_for(&confirm.item);
+        let path = "a:b.sc";
+        let tree = git.tree_from(Some(&confirm.source), &[(path.into(), Some(b"legacy bytes".to_vec()))]).unwrap();
+        confirm.source = git.commit_object(&tree, &[confirm.source.clone()], "old task path").unwrap();
+        git.text(&["update-ref", &task, &confirm.source]).unwrap();
+        confirm.target_ref = "refs/heads/release".into();
+        git.text(&["update-ref", &confirm.target_ref, &confirm.target]).unwrap();
+        let candidate = integrate::Integration::start(&root, &task, "release").unwrap()
+            .finish_review(Some(&confirm.item), "legacy path review").unwrap();
+        confirm.candidate = candidate.tree;
+        confirm.review = candidate.review;
+        super::super::action::tests::without_checkout_writes(&git, || {
+            let result = deliver(&root, &confirm, "owner", "approved");
+            assert!(matches!(&result, Err(DeliveryError::Invalid(message)) if message.contains(path)), "{result:?}");
+        });
+    }
+
+    #[test]
     fn a_checked_out_delivery_refuses_saved_changes_without_publishing() {
         let (_parent, root, git, confirm) = fixture();
         let base = git.resolve("refs/heads/main").unwrap();
