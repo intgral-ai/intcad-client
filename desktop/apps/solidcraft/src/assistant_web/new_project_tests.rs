@@ -127,6 +127,31 @@ fn visible_handle(name: &str, screen: egui::Rect) -> egui::Pos2 {
     at
 }
 
+/// The catalog words a check expects in `language`. `Locale::text` falls back to English, so a
+/// Chinese check that compares against the same lookup would pass on English text. In Chinese,
+/// every lookup here first proves the id has Chinese text of its own.
+struct Words<'a>(&'a str);
+
+impl Words<'_> {
+    fn translated(&self, id: &str, text: &str, english: &str) {
+        if self.0 == "zh" {
+            assert_ne!(text, english, "zh: `{id}` has no Chinese text; the window would show English");
+        }
+    }
+
+    fn text(&self, id: &'static str) -> &'static str {
+        let text = ui::i18n::Locale::for_language(self.0).text(id);
+        self.translated(id, text, ui::i18n::Locale::for_language("en").text(id));
+        text
+    }
+
+    fn format(&self, id: &'static str, args: &[(&str, &str)]) -> String {
+        let text = ui::i18n::Locale::for_language(self.0).format(id, args);
+        self.translated(id, &text, &ui::i18n::Locale::for_language("en").format(id, args));
+        text
+    }
+}
+
 /// A directory this test made and owns. It is removed when the last user drops it, including
 /// while a failed assertion unwinds; nothing scans the shared temporary directory for it.
 struct OwnedDir(PathBuf);
@@ -415,7 +440,7 @@ fn new_project_window_refusals_explain_the_folder_and_keep_the_inputs() {
     assert_eq!(dialog.refusal, Some(ui::new_project::Refusal::NestedProject(PathBuf::from(&project))), "{:?}", dialog.error);
     assert!(!outer.join("Inner").exists(), "nothing was made");
     check_new_project_refusal(&mut host, screen, &raw, "Inner", &folder, |language| {
-        ui::i18n::Locale::for_language(language).format("ui.work_items_new_project_nested_project", &[("project", &project)])
+        Words(language).format("ui.work_items_new_project_nested_project", &[("project", &project)])
     });
 
     // Inside another Git repository.
@@ -434,7 +459,7 @@ fn new_project_window_refusals_explain_the_folder_and_keep_the_inputs() {
     assert_eq!(dialog.refusal, Some(ui::new_project::Refusal::NestedRepository), "{:?}", dialog.error);
     assert!(!plain.join("InRepository").exists(), "nothing was made");
     check_new_project_refusal(&mut host, screen, &raw, "InRepository", &folder, |language| {
-        ui::i18n::Locale::for_language(language).text("ui.work_items_new_project_nested_repository").to_string()
+        Words(language).text("ui.work_items_new_project_nested_repository").to_string()
     });
 
     // A folder of that name already exists.
@@ -478,7 +503,7 @@ fn new_project_beside_refusals_explain_the_design_folder() {
     assert_eq!(dialog.refusal, Some(ui::new_project::Refusal::NestedRepository), "{:?}", dialog.error);
     assert!(!sub.join(".intcad").exists());
     check_new_project_refusal(&mut host, screen, &raw, &name, &folder, |language| {
-        ui::i18n::Locale::for_language(language).text("ui.work_items_new_project_nested_repository_beside").to_string()
+        Words(language).text("ui.work_items_new_project_nested_repository_beside").to_string()
     });
 
     // A design already inside a project.
@@ -517,7 +542,7 @@ fn an_applied_baseline_shows_its_result_first_at_1024x720() {
 
     for language in ["en", "zh"] {
         host.app.preferences.language = language.into();
-        let locale = ui::i18n::Locale::for_language(language);
+        let locale = Words(language);
         let painted = painted_text(&host.settle_at(screen.size()));
         assert!(painted.contains(locale.text("ui.work_items_baseline_applied")), "{language}: ready:\n{painted}");
         assert!(painted.contains(&applied.branch) && painted.contains(&applied.commit), "{language}: branch and commit:\n{painted}");
@@ -695,7 +720,7 @@ fn baseline_dialog_at_1024x720_keeps_identity_ok_and_error_visible() {
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
     for language in ["en", "zh"] {
         host.app.preferences.language = language.into();
-        let locale = ui::i18n::Locale::for_language(language);
+        let locale = Words(language);
         let painted = painted_text(&host.settle_at(screen.size()));
 
         let window = ui::scenario::rect_of("dialog:window").expect("the baseline window is laid out");
@@ -893,7 +918,7 @@ fn a_readback_that_finds_the_work_done_says_it_finished() {
     assert_eq!(host.state()["workItemsSetupError"], Value::Null, "a finished setup keeps no failure reason on the page");
     for language in ["en", "zh"] {
         host.app.preferences.language = language.into();
-        let locale = ui::i18n::Locale::for_language(language);
+        let locale = Words(language);
         let painted = painted_text(&host.settle_at(screen.size()));
         assert!(painted.contains(locale.text("ui.work_items_baseline_confirm_finished")), "{language}: it says it finished:\n{painted}");
         assert!(!painted.contains(locale.text("ui.work_items_baseline_confirm_read_back")), "{language}: no request to try again:\n{painted}");
@@ -924,7 +949,7 @@ fn a_refused_preview_explains_the_next_action_and_checks_again() {
     for language in ["en", "zh"] {
         host.app.preferences.language = language.into();
         let painted = painted_text(&host.settle_at(screen.size()));
-        let locale = ui::i18n::Locale::for_language(language);
+        let locale = Words(language);
         assert!(painted.contains(locale.text("ui.work_items_baseline_preview_failed")), "{language}: the short explanation:\n{painted}");
         assert!(!painted.contains(&raw), "{language}: the raw error stays behind Technical details:\n{painted}");
         assert!(ui::scenario::rect_of("dialog:baseline:details_text").is_none(), "{language}: collapsed");
@@ -1134,7 +1159,7 @@ fn new_project_missing_git_child() {
     // The guidance in both languages: Git for Windows from its official site, PATH, a restart,
     // and the 2.26 floor kept apart from the 2.34 operations. No version is claimed as tested.
     for language in ["en", "zh"] {
-        let locale = ui::i18n::Locale::for_language(language);
+        let locale = Words(language);
         let windows = locale.text("ui.work_items_baseline_install_windows");
         assert!(windows.contains("Git for Windows") && windows.contains("PATH") && windows.contains("Intcad"), "{language}: {windows}");
         let versions = locale.text("ui.work_items_baseline_git_versions");
@@ -1151,7 +1176,7 @@ fn new_project_missing_git_child() {
     host.ctx.set_os(egui::os::OperatingSystem::Windows);
     for language in ["en", "zh"] {
         host.app.preferences.language = language.into();
-        let locale = ui::i18n::Locale::for_language(language);
+        let locale = Words(language);
         let mut commands = host.frame_at(screen.size(), Vec::new()).platform_output.commands;
         let output = host.frame_at(screen.size(), Vec::new());
         commands.extend(output.platform_output.commands.iter().cloned());
@@ -1268,7 +1293,7 @@ fn new_project_outdated_git_child() {
     host.ctx.set_os(egui::os::OperatingSystem::Windows);
     for language in ["en", "zh"] {
         host.app.preferences.language = language.into();
-        let locale = ui::i18n::Locale::for_language(language);
+        let locale = Words(language);
         let guidance = locale.format("ui.work_items_baseline_git_outdated_windows", &[("version", "2.25.9")]);
         assert!(guidance.contains("2.25.9") && guidance.contains("Git for Windows") && guidance.contains("PATH") && guidance.contains("Intcad"), "{language}: {guidance}");
         let other = locale.format("ui.work_items_baseline_git_outdated", &[("version", "2.25.9")]);
