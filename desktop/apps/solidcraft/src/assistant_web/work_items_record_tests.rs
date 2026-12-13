@@ -3200,6 +3200,13 @@ fn assert_archive_restores_the_open_model(inactive: bool) {
     assert_eq!(std::fs::read(&host.design).unwrap(), worktree);
     let design = host.design.to_string_lossy().into_owned();
     let sibling = sibling.to_string_lossy().into_owned();
+    let matches_model = |session: &Session, bytes: &[u8]| {
+        let expected = solidcraft_engine::io::read_design(bytes).unwrap();
+        let mut actual = (*session.doc).clone();
+        // Opening through the dialog uses the file name for the displayed design.
+        actual.name.clone_from(&expected.name);
+        solidcraft_engine::io::write_design(&actual) == solidcraft_engine::io::write_design(&expected)
+    };
     let wait_for_open = |host: &mut Host, path: &str| {
         host.app.open_path_async(path);
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -3215,7 +3222,7 @@ fn assert_archive_restores_the_open_model(inactive: bool) {
         .position(|session| session.path.as_deref() == Some(&design)).unwrap();
     ui::documents::close(&mut host.app, index, true);
     wait_for_open(&mut host, &design);
-    assert_eq!(solidcraft_engine::io::write_design(&host.app.session.doc), worktree);
+    assert!(matches_model(&host.app.session, &worktree), "the reopened design did not load the old model");
     if inactive {
         let index = ui::documents::open_sessions(&host.app).iter()
             .position(|session| session.path.as_deref() == Some(&sibling)).unwrap();
@@ -3239,7 +3246,7 @@ fn assert_archive_restores_the_open_model(inactive: bool) {
     }
     let restored = ui::documents::open_sessions(&host.app).into_iter()
         .find(|session| session.path.as_deref() == Some(&design)).unwrap();
-    assert_eq!(solidcraft_engine::io::write_design(&restored.doc), saved, "the open design still shows the old model");
+    assert!(matches_model(restored, &saved), "the open design still shows the old model");
     assert_eq!(host.app.session.path.as_deref(), Some(if inactive { &*sibling } else { &*design }));
     let committed = host.git_text(&["show", &format!("HEAD:{}", host.relative())]);
     assert_eq!(committed.as_bytes(), saved.as_slice(), "the restored bytes were recorded");
