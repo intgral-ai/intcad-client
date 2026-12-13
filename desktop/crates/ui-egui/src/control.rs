@@ -821,10 +821,13 @@ fn release_admission(app: &mut SolveApp, admission: &Admission, reason: RefusalC
     if let Admission::NewlyAdmitted { operation, .. } = admission {
         app.account.control_finished(operation);
     }
-    if let Admission::NewlyAdmitted { operation, grant } = admission
-        && let Some(mut source) = app.billing_source()
-    {
+    if let Admission::NewlyAdmitted { operation, grant } = admission {
         let capability = grant.capability().wire();
+        let Some(mut source) = app.billing_source() else {
+            // No billing source: nothing is released here and the server expires the hold.
+            solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Unreleased, operation, capability, "no_source"));
+            return;
+        };
         match source.port().release(operation, reason) {
             Ok(()) => solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Released, operation, capability, &format!("{reason:?}"))),
             Err(refusal) => {
@@ -1519,6 +1522,7 @@ pub enum BillingEvent {
     Settled,
     Released,
     Deferred,
+    Unreleased,
 }
 
 /// The app-log line for one billing step. It names only the operation, the capability or entry,
@@ -1529,6 +1533,7 @@ pub fn billing_log_line(event: BillingEvent, operation: &OperationId, subject: &
         BillingEvent::Settled => "settled",
         BillingEvent::Released => "released",
         BillingEvent::Deferred => "deferred",
+        BillingEvent::Unreleased => "unreleased",
     };
     format!("billing: {event} {} {subject} {outcome}", operation.as_str())
 }

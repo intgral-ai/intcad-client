@@ -24,4 +24,8 @@ fn each_billing_event_has_one_fixed_line() {
         billing_log_line(BillingEvent::Released, &op("op_test0004"), "control", "UnsafeToStart"),
         "billing: released op_test0004 control UnsafeToStart"
     );
+    assert_eq!(
+        billing_log_line(BillingEvent::Unreleased, &op("op_test0005"), "control", "no_source"),
+        "billing: unreleased op_test0005 control no_source"
+    );
 }
