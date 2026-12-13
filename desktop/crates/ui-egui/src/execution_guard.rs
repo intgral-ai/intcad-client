@@ -278,12 +278,16 @@ pub(crate) fn unbound_save(app: &SolveApp, req: &ControlRequest) -> bool {
     if req.chat_turn.is_none() && control::free_entry(req.entry) {
         return false;
     }
-    let in_project = || app.session.path.as_deref().is_some_and(|path| {
+    let in_project = |path: &str| {
         let path = std::path::Path::new(path);
         let locate = intcad_project::project::Project::locate;
         locate(path).is_some()
             || intcad_project::path::canonical_with_missing(path).as_deref().and_then(locate).is_some()
-    });
+    };
+    let open_project = || app.session.path.as_deref().is_some_and(in_project);
+    let agent = req.chat_turn.is_some() || matches!(req.entry,
+        intcad_entitlement::EntryCategory::Mastra | intcad_entitlement::EntryCategory::GuiBridgeMcp
+        | intcad_entitlement::EntryCategory::ExternalAcpMcp | intcad_entitlement::EntryCategory::HeadlessMcp);
     if req.method == "ui.documents"
         && (req.params["answer"] == "save" || matches!(req.params["changed_on_disk"].as_str(), Some("overwrite" | "save_copy")))
     {
@@ -291,8 +295,13 @@ pub(crate) fn unbound_save(app: &SolveApp, req: &ControlRequest) -> bool {
     }
     first_matching_command(&req.method, &req.params, 0, &|raw, params| {
         let id = solidcraft_engine::resolve_command_id(raw).unwrap_or(raw);
-        (id == "file.save_as" || id == "file.save" && (params.get("path").is_some() || in_project()))
-            .then(|| id.to_owned())
+        if !matches!(id, "file.save" | "file.save_as") {
+            return None;
+        }
+        let path = params.get("path");
+        (agent && (id == "file.save_as" || path.is_some())
+            || path.and_then(Value::as_str).is_some_and(in_project) || open_project())
+        .then(|| id.to_owned())
     }).is_some()
 }
 

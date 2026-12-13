@@ -76,6 +76,8 @@ enum SaveError {
     Engine(String),
     WriterGone,
     #[cfg(not(target_arch = "wasm32"))]
+    ProtectedDestination,
+    #[cfg(not(target_arch = "wasm32"))]
     CopyChanged,
     #[cfg(not(target_arch = "wasm32"))]
     Cancelled,
@@ -340,7 +342,7 @@ fn start_with_writer(
             }
             let r = solidcraft_engine::io::vfs::scoped(scope, || {
                 if protected_destination(&copy, command, &given) {
-                    return Err(SaveError::Engine(crate::i18n::format("ui.work_items_save_project_records", &[])));
+                    return Err(SaveError::ProtectedDestination);
                 }
                 if target.as_ref().is_some_and(|target| {
                     !target.checkout.verifies_opened(target.checkout.as_path())
@@ -466,6 +468,7 @@ pub fn tick(app: &mut SolveApp, wait: bool) {
             }
             Some((_, Err(SaveError::WriterGone), _)) => work.finish(app, WorkSaveResult::Refused("ui.tickets_sign_in_to_change")),
             Some((_, Err(SaveError::CopyChanged), _)) => work.finish(app, WorkSaveResult::Refused("ui.window_work_save_context_changed")),
+            Some((_, Err(SaveError::ProtectedDestination), _)) => work.finish(app, WorkSaveResult::Refused("ui.work_items_save_project_records")),
             Some((_, Err(SaveError::Cancelled), _)) => work.finish(app, WorkSaveResult::Refused("ui.window_work_save_cancelled")),
             Some((_, Err(SaveError::Engine(_)), _)) | None => work.finish(app, WorkSaveResult::SaveUnverified),
         }
@@ -487,6 +490,10 @@ pub fn tick(app: &mut SolveApp, wait: bool) {
             let message = crate::i18n::format_reading("ui.tickets_sign_in_to_change", &[]);
             (Err(message), None, None)
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        Some((_, Err(SaveError::ProtectedDestination), _)) => (Err(
+            crate::i18n::Locale::for_language(&app.preferences.language).format("ui.work_items_save_project_records", &[])
+        ), None, None),
         #[cfg(not(target_arch = "wasm32"))]
         Some((_, Err(SaveError::CopyChanged | SaveError::Cancelled), _)) => unreachable!("only bound saves check their authority"),
         None => (Err(format!("{command}: the save stopped")), None, None),
