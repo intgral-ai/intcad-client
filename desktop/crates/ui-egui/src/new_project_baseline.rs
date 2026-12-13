@@ -603,7 +603,7 @@ fn dialog_step(baseline: &Baseline, windows: bool) -> DialogStep {
         };
         if baseline.branch_required() {
             let read = ReadAction::RefreshPreview;
-            step.next = Some(("baseline_checkout_branch_next", localize("ui.work_items_baseline_earlier_version", &[("check", read.label())])));
+            step.next = Some(("baseline_checkout_branch_next", localize("ui.work_items_baseline_not_on_normal_line", &[("check", read.label())])));
             step.read = Some(read);
         } else if baseline.needs_identity && !baseline.identity_valid() {
             step.next = Some(("baseline_identity_fields_next", localize(

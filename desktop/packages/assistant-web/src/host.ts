@@ -579,8 +579,8 @@ export type WorkItemsThirdEditor = 'running' | 'ready' | 'failed';
  * original technical text behind the disclosure. */
 export interface WorkItemsError {
   situation: 'busy' | 'foreign_changes' | 'git_missing' | 'git_too_old' | 'git_version_unknown' | 'not_recorded' | 'unrecorded_changes'
-    | 'delivery_undone' | 'changed' | 'project_unusable' | 'identity' | 'slow' | 'interrupted'
-    | 'incomplete' | 'refused' | 'unknown';
+    | 'other_project_changes' | 'unfinished_project' | 'delivery_undone' | 'changed'
+    | 'project_unusable' | 'identity' | 'slow' | 'interrupted' | 'incomplete' | 'refused' | 'unknown';
   action: 'recover' | 'retry' | 'retry_read' | 'refresh' | 'record_now' | 'sign_in' | 'identity' | 'none';
   summary: string;
   next: string;

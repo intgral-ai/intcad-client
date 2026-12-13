@@ -859,6 +859,15 @@ fn publish_inner(
     }
     let _lock = Lock::acquire(&read).map_err(|error| invalid(error.to_string()))?;
     complete_local(&read)?;
+    // An outside merge/rebase owns this checkout; do not turn its typed state into the generic
+    // "project unusable" refusal on the way to the dirty check.
+    if action::checkout_operation_active(&read).map_err(|error| invalid(error.to_string()))? {
+        let dirty = read.blocking_status().unwrap_or_default();
+        return Err(GitError::UnfinishedChanges(format!(
+            "the project folder is in an unfinished merge, rebase or conflict state ({}); finish or undo it outside IntCAD",
+            action::status_list(&dirty)
+        )));
+    }
     // Check the Git transaction floor and hook configuration before prepare;
     // the full workspace check runs once, while the relevant refs are locked.
     panel_definition::available(&read).map_err(|error| invalid(error.to_string()))?;
@@ -902,16 +911,27 @@ fn publish_inner(
 }
 
 fn write_admission(git: &Git, reference: &str) -> Result<(), GitError> {
+    if action::checkout_operation_active(git).map_err(|error| invalid(error.to_string()))? {
+        let dirty = git.blocking_status().unwrap_or_default();
+        return Err(GitError::UnfinishedChanges(format!(
+            "the project folder is in an unfinished merge, rebase or conflict state ({}); finish or undo it outside IntCAD",
+            action::status_list(&dirty)
+        )));
+    }
     panel_definition::available(git).map_err(|error| invalid(error.to_string()))?;
     action::require_no_unfinished_action(git).map_err(|error| invalid(error.to_string()))?;
     require_unchecked(git, reference)?;
     let dirty = git.blocking_status()?;
     if !dirty.is_empty() {
-        let paths: Vec<_> = dirty.iter().take(8).map(|entry| format!("{} {}", entry.code, entry.path)).collect();
-        return Err(GitError::UnrecordedChanges(format!(
+        let details = format!(
             "save or recover checkout changes before confirming goal closure ({})",
-            paths.join(", ")
-        )));
+            action::status_list(&dirty)
+        );
+        return Err(match action::classify_dirty(git, &dirty) {
+            action::DirtyKind::Recordable => GitError::UnrecordedChanges(details),
+            action::DirtyKind::Other => GitError::OtherChanges(details),
+            action::DirtyKind::Unfinished => GitError::UnfinishedChanges(details),
+        });
     }
     Ok(())
 }
