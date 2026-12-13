@@ -194,6 +194,49 @@ fn closure_autosave_rechecks_the_writer_after_the_worker_is_spawned() {
 }
 
 #[test]
+fn closure_autosave_already_past_the_writer_check_finishes_only_the_design_save() {
+    let (project, mut h) = setup(true);
+    install(&mut h.app, Who::SignedIn);
+    ui::tickets::tick(&mut h.app);
+    h.app.run("solid.sphere", json!({"diameter": 11})).unwrap();
+    let revision = tickets::load(&project.root, "T-1").unwrap().revision;
+    let (ready, started) = std::sync::mpsc::channel();
+    let (resume, gate) = std::sync::mpsc::channel();
+    ui::save_job::test_after_save_writer_check(move || {
+        ready.send(()).unwrap();
+        gate.recv().unwrap();
+    });
+    receive(&mut h, json!({"type":"ticket_done", "id":"T-1", "revision":revision})).unwrap();
+    ui::tickets::tick(&mut h.app);
+    started.recv_timeout(Duration::from_secs(5)).expect("the save passed its writer check");
+    let original = std::fs::read(&project.design).unwrap();
+    let design = tickets::relative_design(&project.root, &project.design).unwrap();
+    let backup = format!("{design}.bak");
+    let unrelated_evidence = || {
+        let mut evidence = project_evidence(&project.root);
+        evidence.files.remove(&design);
+        evidence.files.remove(&backup);
+        // Git status merely summarizes the already compared file bytes and index.
+        evidence.status.clear();
+        evidence
+    };
+    let before = unrelated_evidence();
+    install(&mut h.app, Who::SignedOut);
+    resume.send(()).unwrap();
+    ui::save_job::tick(&mut h.app, true);
+    ui::save_job::tick_record(&mut h.app, true);
+
+    assert!(!h.app.session.is_dirty());
+    assert!(h.app.status.as_ref().is_some_and(|(text, _, error)| {
+        !error && text.contains(project.design.to_str().unwrap())
+    }), "{:?}", h.app.status);
+    assert_ne!(std::fs::read(&project.design).unwrap(), original);
+    assert_eq!(std::fs::read(project.root.join(&backup)).unwrap(), original);
+    assert_eq!(unrelated_evidence(), before, "the save changed more than the design and its own backup");
+    assert!(ui::save_job::record_status(&h.app).is_none());
+}
+
+#[test]
 fn a_picker_does_not_write_for_a_replacement_writer() {
     let (project, mut h) = setup(true);
     let path = project.base.join("outside.txt");
