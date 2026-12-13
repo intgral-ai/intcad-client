@@ -2055,6 +2055,66 @@ fn a_rejected_read_retry_changes_nothing_and_keeps_pending_decisions() {
 }
 
 #[test]
+fn window_work_save_third_result_editor_saves_and_imports_its_assigned_model() {
+    use intcad_project::work_items::{Git, format, panel::Panel};
+    let mut host = Host::new("third-editor-checkout");
+    let (item, base) = host.create_ticket();
+    let git = Git::open(&host.root).unwrap();
+    let task = format!("refs/heads/task/{item}");
+    let source = format!("refs/heads/work/{item}/{}", format::new_id());
+    let commit = |parent: &str, diameter| {
+        let tree = git.tree_from(Some(parent), &[("Box.sc".into(), Some(design_bytes(diameter)))]).unwrap();
+        git.commit_object(&tree, &[parent.into()], "comparison fixture").unwrap()
+    };
+    let base = commit(&base, 2.0);
+    let current = commit(&base, 3.0);
+    let incoming = commit(&base, 5.0);
+    git.text(&["update-ref", &task, &current]).unwrap();
+    git.text(&["update-ref", &source, &incoming]).unwrap();
+    let refs = git.text(&["for-each-ref", "refs/heads"]).unwrap();
+    let person = intcad_project::project::tickets::Host {
+        enabled: true, account: Some(intcad_project::project::tickets::Person {
+            account: "alice".into(), name: "Alice".into(),
+        }), ..Default::default()
+    };
+    let mut panel = Panel::default();
+    panel.observe(Some(&host.root));
+    let context = panel.context();
+    assert!(panel.open(&context, &item));
+    let job = panel.take_read_job().unwrap();
+    assert!(panel.complete_read(job.run()));
+    panel.start_comparison(&person, &context, &source, &incoming).unwrap();
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let comparison = view["comparison"]["id"].as_str().unwrap();
+    let edit = panel.begin_third_edit(&person, &context, comparison, "Box.sc", 2).unwrap();
+    assert!(edit.starts_with(git.private("worktrees").unwrap()));
+    let path = edit.to_str().unwrap();
+    host.app.bind_work_item_editor(path.into());
+    host.app.run("doc.open", json!({"path":path})).unwrap();
+    host.change_design();
+    assert!(host.app.session.is_dirty());
+    let before = std::fs::read(&edit).unwrap();
+    let (request, reply) = ui::control::test_hold_chat_request(
+        &mut host.app, "engine.execute", json!({"command":"file.save","params":{}}), false,
+    );
+    host.app.logic(&host.ctx);
+    assert_eq!(request.try_recv().unwrap()["ok"], false);
+    drop(reply);
+    assert_eq!(std::fs::read(&edit).unwrap(), before);
+    host.save("file.save", json!({}));
+    assert!(!host.app.session.is_dirty(), "the person's save must write the assigned scratch design");
+    let saved = std::fs::read(&edit).unwrap();
+    assert_ne!(saved, before);
+    assert!(ui::save_job::record_status(&host.app).is_none());
+    panel.accept_third_edit(&person, &context, comparison).unwrap();
+    panel.prepare_comparison(&person, &context, comparison).unwrap();
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let candidate = view["comparison"]["candidate"]["commit"].as_str().unwrap();
+    assert_eq!(git.blob(candidate, "Box.sc").unwrap().unwrap(), saved);
+    assert_eq!(git.text(&["for-each-ref", "refs/heads"]).unwrap(), refs);
+}
+
+#[test]
 fn record_third_result_editor_save_never_records() {
     let mut host = Host::new("third-editor");
     let base = host.count();
@@ -4173,6 +4233,90 @@ fn assert_window_save_actor_and_bytes(host: &Host, admitted_actor: &Actor) {
     assert!(std::fs::read_dir(git.private("journal").unwrap()).unwrap().next().is_none(),
         "successful adoption retired its recovery journal");
     println!("Recorded design blob {} for {recorded_actor:?}; adoption journal retired", host.git_text(&["rev-parse", "HEAD:Box.sc"]));
+}
+
+#[test]
+fn window_work_save_export_rejects_obj_material_sidecar_symlink() {
+    #[cfg(unix)]
+    assert_protected_export_sidecar("obj", "model.mesh", "model.mtl");
+}
+
+#[test]
+fn window_work_save_export_rejects_urdf_mesh_sidecar_symlink() {
+    #[cfg(unix)]
+    assert_protected_export_sidecar("urdf", "my model.urdf", "my_model-base.stl");
+}
+
+#[cfg(unix)]
+fn assert_protected_export_sidecar(format: &str, primary: &str, sidecar: &str) {
+    let mut host = Host::new(format);
+    let destination = host.root.join(primary);
+    let target = host.root.join(".intcad/project.toml");
+    let expected = std::fs::read(&target).unwrap();
+    std::os::unix::fs::symlink(&target, host.root.join(sidecar)).unwrap();
+    let response = host.app.run("file.export", json!({"path":destination,"format":format}));
+    assert_eq!(std::fs::read(&target).unwrap(), expected, "{format} wrote through its sidecar");
+    assert!(response.is_err() && !destination.exists(), "{response:?}");
+    std::fs::remove_file(host.root.join(sidecar)).unwrap();
+    assert!(host.app.run("file.export", json!({"path":destination,"format":format})).is_ok());
+    assert!(host.root.join(sidecar).is_file());
+}
+
+#[test]
+fn window_work_save_unbound_chat_refusal_says_to_save_in_the_window() {
+    for (language, expected) in [
+        ("en", "The assistant did not save this design. Save it in the window."),
+        ("zh", "助手未保存此设计。请在窗口中保存。"),
+    ] {
+        let mut host = Host::new(language);
+        host.app.preferences.language = language.into();
+        host.change_design();
+        let (reply, _turn) = ui::control::test_hold_chat_request(
+            &mut host.app, "engine.execute", json!({"command":"file.save","params":{}}), false,
+        );
+        host.app.logic(&host.ctx);
+        assert_eq!(reply.try_recv().unwrap()["error"], expected);
+        assert_eq!(host.app.status.as_ref().unwrap().0, expected);
+    }
+}
+
+#[test]
+fn window_work_save_bridge_releases_known_engine_refusals() {
+    use intcad_entitlement::{BillingResult, OperationStatus, OperationStore, RefusalCode, SettlementIntent};
+    for read_only in [true, false] {
+        let mut host = Host::new("window-save-engine-refused");
+        let (_, lease) = bind_window_save(&mut host);
+        host.app.session.read_only = read_only;
+        if !read_only {
+            host.app.session.disk = solidcraft_engine::io::design_lock::stamp(host.design.to_str().unwrap());
+            std::fs::write(&host.design, design_bytes(7.0)).unwrap();
+            assert!(host.app.session.disk_changed());
+        }
+        let bytes = std::fs::read(&host.design).unwrap();
+        let before = host.head();
+        let (authority, scope) = SaveBridgeAccount::install(&mut host);
+        let (request, reply) = ui::control::test_forwarded_work_save(&scope);
+        let operation = request.operation().unwrap().clone();
+        let (checked, entered) = std::sync::mpsc::channel();
+        let (resume, wait) = std::sync::mpsc::channel();
+        ui::save_job::test_after_save_writer_check(move || { checked.send(()).unwrap(); wait.recv().unwrap(); });
+        ui::control::start_work_save(&mut host.app, request, lease);
+        pump_save_bridge(&mut host, entered, &reply);
+        resume.send(()).unwrap();
+        ui::save_job::tick(&mut host.app, true);
+        let result = reply.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(std::fs::read(&host.design).unwrap(), bytes);
+        assert_eq!(host.head(), before);
+        assert_eq!(authority.store().settlement_intent(&operation).unwrap(),
+            Some(SettlementIntent::Release(RefusalCode::UnsafeToStart)), "{result}");
+        assert_eq!(authority.store().load(&operation).unwrap().unwrap().status, OperationStatus::Released);
+        assert_eq!(*authority.finalized.lock().unwrap(), vec![BillingResult::FailedNoEffect]);
+        assert_eq!(result["result"]["status"], "notSaved", "{result}");
+        let message = result["error"].as_str().unwrap();
+        assert!(message.contains(if read_only { "read-only" } else { "changed on disk" }), "{result}");
+        assert!(!message.contains(host.design.to_str().unwrap()));
+        assert_eq!(host.app.status.as_ref().unwrap().0, message);
+    }
 }
 
 #[test]
