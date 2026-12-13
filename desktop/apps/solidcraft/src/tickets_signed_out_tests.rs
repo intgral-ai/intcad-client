@@ -194,92 +194,134 @@ fn closure_autosave_rechecks_the_writer_after_the_worker_is_spawned() {
 }
 
 #[test]
-fn closure_autosave_already_past_the_writer_check_finishes_only_the_design_save() {
-    assert_closure_save_after_sign_out(true);
-}
-
-#[test]
-fn closure_autosave_past_the_writer_check_does_not_record_in_a_work_items_checkout() {
-    assert_closure_save_after_sign_out(false);
-}
-
-fn assert_closure_save_after_sign_out(legacy: bool) {
-    let (project, mut h) = setup(legacy);
-    if !legacy {
-        git_text(&project.root, &["config", "user.name", "Fixture"]);
-        git_text(&project.root, &["config", "user.email", "fixture@example.invalid"]);
-        git_text(&project.root, &["add", "--", ".intcad/tickets"]);
-        git_text(&project.root, &["commit", "-qm", "Commit ticket fixture before saving"]);
-        assert!(git_text(&project.root, &["--no-optional-locks", "status", "--porcelain"]).is_empty(),
-            "foreign changes must not mask an unauthorized record");
-        assert!(intcad_project::work_items::snapshot_saved(&project.design).unwrap().is_some(),
-            "the design must be eligible for the Work Items save snapshot");
-    }
+fn legacy_closure_autosave_past_the_writer_check_finishes_after_sign_out() {
+    let (project, mut h) = setup(true);
     install(&mut h.app, Who::SignedIn);
     ui::tickets::tick(&mut h.app);
     h.app.run("solid.sphere", json!({"diameter": 11})).unwrap();
     let revision = tickets::load(&project.root, "T-1").unwrap().revision;
+    let resume = park_closure_save(|| {
+        receive(&mut h, json!({"type":"ticket_done", "id":"T-1", "revision":revision})).unwrap();
+        ui::tickets::tick(&mut h.app);
+    });
+    let design = tickets::relative_design(&project.root, &project.design).unwrap();
+    let original = std::fs::read(&project.design).unwrap();
+    let before = evidence_except_saved_design(&project, &design);
+    install(&mut h.app, Who::SignedOut);
+    resume.send(()).unwrap();
+    ui::save_job::tick(&mut h.app, true);
+    ui::save_job::tick_record(&mut h.app, true);
+
+    assert_saved_design(&project, &h, &design, &original);
+    assert_eq!(evidence_except_saved_design(&project, &design), before);
+    // The save completes normally. This legacy fixture has no Work Items baseline to record it.
+    assert!(ui::save_job::record_status(&h.app).is_none());
+    assert!(h.app.status.as_ref().is_some_and(|(text, _, error)| {
+        !error && text.contains(project.design.to_str().unwrap())
+    }), "{:?}", h.app.status);
+}
+
+#[test]
+fn closure_autosave_past_the_writer_check_is_recorded_after_sign_out() {
+    assert_work_items_save_records_once(|h| {
+        install(&mut h.app, Who::SignedIn);
+        // The Work Items view suppresses legacy automation. Enter at the closure save
+        // worker boundary to exercise normal save and record handling with a real baseline.
+        let resume = park_closure_save(|| ui::save_job::test_start_for_ticket_closure(&mut h.app));
+        install(&mut h.app, Who::SignedOut);
+        resume.send(()).unwrap();
+    });
+}
+
+#[test]
+fn ordinary_file_save_while_signed_out_is_recorded_with_the_local_git_identity() {
+    assert_work_items_save_records_once(|h| {
+        assert!(!h.app.account.view().signed_in);
+        assert!(ui::save_job::start(&mut h.app, "file.save", json!({})));
+    });
+}
+
+fn park_closure_save(start: impl FnOnce()) -> std::sync::mpsc::Sender<()> {
     let (ready, started) = std::sync::mpsc::channel();
     let (resume, gate) = std::sync::mpsc::channel();
     ui::save_job::test_after_save_writer_check(move || {
         ready.send(()).unwrap();
         gate.recv().unwrap();
     });
-    if legacy {
-        receive(&mut h, json!({"type":"ticket_done", "id":"T-1", "revision":revision})).unwrap();
-        ui::tickets::tick(&mut h.app);
-    } else {
-        // The Work Items view suppresses legacy automation, so enter at the closure worker
-        // boundary to exercise its post-save snapshot and record handling with a real baseline.
-        ui::save_job::test_start_for_ticket_closure(&mut h.app);
-    }
+    start();
     started.recv_timeout(Duration::from_secs(5)).expect("the save passed its writer check");
-    let original = std::fs::read(&project.design).unwrap();
+    resume
+}
+
+fn evidence_except_saved_design(project: &ProjectFixture, design: &str) -> ProjectEvidence {
+    let mut evidence = project_evidence(&project.root);
+    evidence.files.remove(design);
+    evidence.files.remove(&format!("{design}.bak"));
+    // Compare file bytes and index separately from the status summary.
+    evidence.status.clear();
+    evidence
+}
+
+fn assert_saved_design(project: &ProjectFixture, h: &Harness, design: &str, original: &[u8]) {
+    assert!(!h.app.session.is_dirty());
+    assert_ne!(std::fs::read(&project.design).unwrap(), original);
+    assert_eq!(std::fs::read(project.root.join(format!("{design}.bak"))).unwrap(), original);
+}
+
+fn assert_work_items_save_records_once(start_save: impl FnOnce(&mut Harness)) {
+    let (project, mut h) = setup(false);
+    let git = |args: &[&str]| git_text(&project.root, args).trim().to_string();
+    git(&["config", "user.name", "Local Save Author"]);
+    git(&["config", "user.email", "local-save@example.invalid"]);
+    git(&["add", "--", ".intcad/tickets"]);
+    git(&["commit", "-qm", "Commit ticket fixture before saving"]);
+    assert!(git(&["--no-optional-locks", "status", "--porcelain"]).is_empty());
+    h.app.run("solid.sphere", json!({"diameter": 11})).unwrap();
+
     let design = tickets::relative_design(&project.root, &project.design).unwrap();
-    let backup = format!("{design}.bak");
-    let unrelated_evidence = || {
-        let mut evidence = project_evidence(&project.root);
-        evidence.files.remove(&design);
-        evidence.files.remove(&backup);
-        // Git status merely summarizes the already compared file bytes and index.
-        evidence.status.clear();
-        evidence
+    let original = std::fs::read(&project.design).unwrap();
+    let mut before = evidence_except_saved_design(&project, &design);
+    let branch = git(&["symbolic-ref", "HEAD"]);
+    let head_before = git(&["rev-parse", "HEAD"]);
+    assert_eq!(git(&["rev-parse", &branch]), head_before);
+    let objects = || -> std::collections::BTreeSet<String> {
+        git(&["cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)"])
+            .lines().map(str::to_owned).collect()
     };
-    let before = unrelated_evidence();
-    let branch = git_text(&project.root, &["symbolic-ref", "HEAD"]);
-    let head_before = git_text(&project.root, &["rev-parse", "HEAD"]);
-    let tip_before = git_text(&project.root, &["rev-parse", branch.trim()]);
-    let objects = || git_text(&project.root, &["cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)"]);
     let objects_before = objects();
-    install(&mut h.app, Who::SignedOut);
-    resume.send(()).unwrap();
+    start_save(&mut h);
+    assert!(!h.app.account.view().signed_in);
     ui::save_job::tick(&mut h.app, true);
     ui::save_job::tick_record(&mut h.app, true);
 
-    assert!(!h.app.session.is_dirty());
-    assert_ne!(std::fs::read(&project.design).unwrap(), original);
-    assert_eq!(std::fs::read(project.root.join(&backup)).unwrap(), original);
+    assert_saved_design(&project, &h, &design, &original);
+    assert!(!ui::save_job::record_busy(&h.app));
+    let head = git(&["rev-parse", "HEAD"]);
     let status = ui::save_job::record_status(&h.app);
-    let head_unchanged = git_text(&project.root, &["rev-parse", "HEAD"]) == head_before;
-    let branch_unchanged = git_text(&project.root, &["rev-parse", branch.trim()]) == tip_before;
-    let evidence_unchanged = unrelated_evidence() == before;
+    assert!(matches!(status.map(|status| &status.view),
+        Some(ui::save_job::RecordStateView::Recorded { commit, warning: None }) if commit == &head),
+        "expected a record for signed-out save, got {status:?}");
+    assert_eq!(git(&["rev-parse", &branch]), head);
+    assert_eq!(git(&["show", "-s", "--format=%P", &head]), head_before, "expected exactly one new commit");
+    assert_eq!(git(&["diff-tree", "--no-commit-id", "--name-only", "-r", &head]), design);
+    assert_eq!(git(&["show", "-s", "--format=%an <%ae>", &head]), "Local Save Author <local-save@example.invalid>");
+    assert!(git(&["--no-optional-locks", "status", "--porcelain"]).is_empty(), "the record must leave a clean index and checkout");
+    let tree = git(&["rev-parse", "HEAD^{tree}"]);
+    let blob = git(&["rev-parse", &format!("HEAD:{design}")]);
+    assert_eq!(git(&["hash-object", "--no-filters", "--", &design]), blob);
     let objects_after = objects();
-    let added_objects: Vec<_> = objects_after.lines().filter(|entry| !objects_before.lines().any(|old| old == *entry)).collect();
-    let saved_blob = git_text(&project.root, &["hash-object", "--no-filters", project.design.to_str().unwrap()]);
-    assert!(head_unchanged && branch_unchanged && evidence_unchanged && objects_after == objects_before,
-        "closure save changed repository state after sign-out: HEAD unchanged={head_unchanged}; \
-        branch unchanged={branch_unchanged}; project snapshot unchanged={evidence_unchanged}; \
-        added objects={added_objects:?}; saved design blob={}; record status={status:?}", saved_blob.trim());
-    if legacy || status.is_none() {
-        assert!(status.is_none(), "{status:?}");
-        assert!(h.app.status.as_ref().is_some_and(|(text, _, error)| {
-            !error && text.contains(project.design.to_str().unwrap())
-        }), "{:?}", h.app.status);
-    } else {
-        assert!(matches!(status.map(|status| &status.view),
-            Some(ui::save_job::RecordStateView::NotRecorded { reason, .. }) if reason.contains(SIGN_IN)),
-            "{status:?}");
-    }
+    assert!(objects_before.is_subset(&objects_after));
+    assert_eq!(objects_after.difference(&objects_before).cloned().collect::<std::collections::BTreeSet<_>>(),
+        [format!("{head} commit"), format!("{tree} tree"), format!("{blob} blob")].into());
+
+    let mut after = evidence_except_saved_design(&project, &design);
+    before.head = head.clone();
+    before.refs = before.refs.replace(&format!("{branch} {head_before}\n"), &format!("{branch} {head}\n"));
+    // Recording updates the index to the new HEAD; the clean status above checks its entries.
+    before.private_hashes.remove("index");
+    after.private_hashes.remove("index");
+    assert_eq!(after.files, before.files, "only the saved design and its backup may change");
+    assert_eq!(after, before, "recording must leave config, private state and other refs unchanged");
 }
 
 #[test]
