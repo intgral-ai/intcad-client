@@ -115,6 +115,56 @@ fn panel_read_only_state_tracks_account_without_reopening() {
 }
 
 #[test]
+fn the_same_work_items_comment_is_refused_then_recorded_after_sign_in() {
+    let (project, mut h) = setup(false);
+    let id = &project.item.item.id;
+    let context = page(&mut h)["workItemsContext"].clone();
+    receive(&mut h, json!({"type":"ticket_work_items_open", "id":id, "context":context})).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let state = loop {
+        let state = page(&mut h);
+        if state["workItems"]["detail"]["definition"].is_object() {
+            break state;
+        }
+        assert!(std::time::Instant::now() < deadline, "{state}");
+        h.app.logic(&h.ctx);
+        std::thread::yield_now();
+    };
+    let branch = format!("refs/heads/task/{id}");
+    let tip = git_text(&project.root, &["rev-parse", &branch]).trim().to_owned();
+    let action = json!({"type":"ticket_work_items_comment", "context":state["workItemsContext"],
+        "id":id, "tip":tip, "text":"Draft from the same open panel", "request":"r23-comment"});
+    assert_eq!(without_project_changes(&project, || receive(&mut h, action.clone())).unwrap_err(), SIGN_IN);
+    install(&mut h.app, Who::SignedIn);
+    receive(&mut h, action).unwrap();
+    let result = page(&mut h);
+    let receipt = &result["workItems"]["comment"];
+    assert_eq!(receipt["status"], "recorded", "{receipt}");
+    assert_eq!(receipt["request"], "r23-comment");
+    assert_eq!(receipt["commit"], git_text(&project.root, &["rev-parse", &branch]).trim());
+    assert_ne!(receipt["commit"], tip);
+}
+
+#[test]
+fn a_deferred_attachment_rechecks_the_account_when_the_picker_returns() {
+    for (kind, id) in [("ticket_attach", json!("T-1")), ("ticket_attach", Value::Null), ("ticket_comment_attach", json!("T-1"))] {
+        let (project, mut h) = setup(true);
+        let path = project.base.join("external.txt");
+        std::fs::write(&path, b"attachment from outside the project").unwrap();
+        let path = path.to_string_lossy().into_owned();
+        h.app.services.pick_file = Some(Box::new(move |_, _| Box::pin(std::future::ready(Some(path.clone())))));
+        install(&mut h.app, Who::SignedIn);
+        receive(&mut h, json!({"type":"ticket_open", "id":"T-1"})).unwrap();
+        receive(&mut h, json!({"type":kind, "id":id})).unwrap();
+        assert!(h.app.file_picker_busy());
+        install(&mut h.app, Who::SignedOut);
+        without_project_changes(&project, || h.app.logic(&h.ctx));
+        assert!(!h.app.file_picker_busy());
+        assert_eq!(page(&mut h)["refusal"], json!({"kind":"sign_in_to_make_changes"}));
+    }
+}
+
+#[test]
 fn page_handler_and_message_classification_stay_in_sync() {
     let source = include_str!("../../../crates/ui-egui/src/tickets.rs");
     let (before, table) = source.split_once("fn page_message_access(").expect("a single page-message classification");
@@ -134,6 +184,12 @@ fn page_handler_and_message_classification_stay_in_sync() {
         include_str!("../../../packages/assistant-web/src/host.ts"),
     ] {
         names.extend(messages(subhandler));
+    }
+    let frontend = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/assistant-web/src/tickets");
+    let sources: Vec<_> = std::fs::read_dir(frontend).unwrap()
+        .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap()).collect();
+    for source in &sources {
+        names.extend(messages(source));
     }
     // `ticket_show` is an Assistant-page message; Tickets uses `ticket_show_parts`.
     names.remove("ticket_show");
