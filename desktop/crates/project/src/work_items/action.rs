@@ -6173,7 +6173,7 @@ pub(super) mod tests {
         assert_eq!(std::fs::read(root.join("model.txt")).unwrap(), b"old\n");
     }
 
-    fn archived_publication_fixture(_label: &str, move_ref: bool) -> (PathBuf, Git, String, Vec<u8>, Vec<u8>, crate::work_items::test_support::Temp) {
+    fn archived_publication_fixture(_label: &str, move_ref: bool) -> (crate::work_items::test_support::Temp, PathBuf, Git, String, Vec<u8>, Vec<u8>) {
         let owner = crate::work_items::test_support::scratch_repo();
         let root = owner.to_path_buf();
         let git = Git::open(&root).unwrap();
@@ -6235,13 +6235,13 @@ pub(super) mod tests {
         if move_ref {
             git.text(&["update-ref", "refs/heads/main", &new, &old]).unwrap();
         }
-        (root, git, action, old_bytes, new_bytes, owner)
+        (owner, root, git, action, old_bytes, new_bytes)
     }
 
     #[test]
     fn archived_publication_recovery_rolls_back_a_crlf_checkout_or_completes_a_moved_ref() {
         for move_ref in [false, true] {
-            let (root, git, action, old_bytes, new_bytes, _owner) = archived_publication_fixture("archived-crlf", move_ref);
+            let (_owner, root, git, action, old_bytes, new_bytes) = archived_publication_fixture("archived-crlf", move_ref);
             let item = ".intcad/work-items/abc/item.json";
             let expected_item = b"{\n  \"v\": 1,\n  \"id\": \"abc\"\n}\n";
             let outcomes = recover(&git).unwrap();
