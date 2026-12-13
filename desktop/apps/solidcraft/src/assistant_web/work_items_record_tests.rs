@@ -4581,6 +4581,106 @@ fn inbox_records(host: &Host) -> (String, Vec<String>, String) {
     (goal, requirements, decision)
 }
 
+fn inbox_snapshot(host: &mut Host, ready: impl Fn(&Value) -> bool) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        ui::tickets::poll_background(&mut host.app, &host.ctx);
+        let sidebar: Value = serde_json::from_str(&ui::tickets::page_state(&mut host.app)).unwrap();
+        let inbox = &sidebar["workItemsInbox"];
+        if ready(inbox) {
+            let chat: Value = serde_json::from_str(&ui::agent_chat::web::state(&mut host.app)).unwrap();
+            assert_eq!(chat["workItemsInbox"], *inbox);
+            return inbox.clone();
+        }
+        assert!(Instant::now() < deadline, "inbox did not settle: {inbox}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn inbox_goal(host: &Host, title: &str) -> String {
+    WorkItems::open(&host.root).unwrap()
+        .create_as(&Actor::human("alice").unwrap(), CreateDraft {
+            kind: "goal".into(), title: title.into(), ..Default::default()
+        }).unwrap().item.id
+}
+
+#[test]
+fn window_work_inbox_budget_12_and_50() {
+    for size in [12, 50] {
+        let mut host = Host::new(&format!("inbox-budget-{size}"));
+        for index in 0..size {
+            inbox_goal(&host, &format!("Goal {index}"));
+        }
+        let inbox = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
+        assert_eq!(inbox["goals"].as_array().unwrap().len(), size, "{inbox}");
+        assert_eq!(inbox["unknown"], false);
+        let spawns = inbox["testSpawnCount"].as_u64().expect("inbox worker must report measured Git spawns in tests");
+        eprintln!("{size} goals: {spawns} Git spawns");
+        assert!(spawns <= 250, "{size} goals required {spawns} Git spawns");
+    }
+}
+
+#[test]
+fn window_work_inbox_budget_retains_read_goals() {
+    use std::{io::Write, process::{Command, Stdio}};
+    let mut host = Host::new("inbox-budget-limit");
+    let goal = inbox_goal(&host, "Still readable");
+    let first = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
+    assert_eq!(first["goals"][0]["goal"], goal);
+    let main = host.git_text(&["rev-parse", "main"]);
+    let mut bulk = Command::new("git").args(["update-ref", "--stdin"])
+        .current_dir(&host.root).stdin(Stdio::piped()).spawn().unwrap();
+    {
+        let mut input = bulk.stdin.take().unwrap();
+        for index in 0..1100 {
+            writeln!(input, "create refs/heads/task/zz-budget-{index:04} {main}").unwrap();
+        }
+    }
+    assert!(bulk.wait().unwrap().success());
+    let limited = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["unknown"] == true);
+    assert_eq!(limited["goals"][0]["goal"], goal, "{limited}");
+    assert_eq!(limited["goals"][0]["satisfied"], false);
+    assert_eq!(limited["readLimited"], true);
+}
+
+#[test]
+fn window_work_inbox_refresh_hides_old_success() {
+    let mut host = Host::new("inbox-refresh");
+    let goal = inbox_goal(&host, "Previously satisfied");
+    let first = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
+    assert_eq!(first["goals"][0]["satisfied"], true);
+    WorkItems::open(&host.root).unwrap().open_decision(
+        &Actor::human("alice").unwrap(), "New blocker", "", &[goal],
+        serde_json::from_value(json!([{"id":"one","title":"Review","note":""}])).unwrap(),
+    ).unwrap();
+    std::thread::sleep(Duration::from_millis(2100));
+    let refreshing = inbox_snapshot(&mut host, |_| true);
+    assert_ne!(refreshing["goals"][0]["satisfied"], true, "both views still show stale success: {refreshing}");
+    assert_eq!(refreshing["unknown"], true);
+}
+
+#[test]
+fn window_work_inbox_records_outcome_after_redirect() {
+    use intcad_project::work_items::{integrate::Integration, panel, deliver};
+    let mut host = Host::new("inbox-outcome");
+    let goal = inbox_goal(&host, "Recorded outcome");
+    let store = WorkItems::open(&host.root).unwrap();
+    let actor = Actor::human("alice").unwrap();
+    let main = host.git_text(&["rev-parse", "main"]);
+    host.git_text(&["branch", "next"]);
+    let mut integration = Integration::start(&host.root, &WorkItems::task_ref_for(&goal), "refs/heads/main").unwrap();
+    let review = integration.finish_review(Some(&goal), &actor, "Review goal").unwrap();
+    panel::close_goal(&host.root, &actor, &goal, &review.review).unwrap();
+    let closed = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
+    let seen = store.load(&goal).unwrap().tip;
+    deliver::deliver_goal(&host.root, &actor, &goal, &review.review, &main).unwrap();
+    store.set_delivery_target(&actor, &goal, &seen, "refs/heads/next").unwrap();
+    let redirected = inbox_snapshot(&mut host, |inbox| inbox["goals"][0]["target"]["name"] == "next");
+    assert_eq!(closed["goals"][0]["outcome"]["kind"], "closed", "{closed}");
+    assert_eq!(redirected["goals"][0]["outcome"]["kind"], "delivered", "{redirected}");
+    assert_eq!(redirected["goals"][0]["outcome"]["actor"], "alice");
+}
+
 #[test]
 fn window_work_inbox_native_responses() {
     use ui::tickets::work_items_inbox::{HumanAction, HumanResponse, ResponseError, apply_human};
