@@ -3011,9 +3011,9 @@ pub fn undo_changes(app: &mut SolveApp, index: usize) {
     }
 }
 
-/// The requests the agent's tools sent through the chat's endpoint: each one passes the gate.
-fn pump_tools(app: &mut SolveApp) {
-    #[cfg(not(target_arch = "wasm32"))]
+/// Reconcile the account worker on the owner thread, including while no chat is drawn.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn poll_bridge_admission(app: &mut SolveApp, ctx: &egui::Context) {
     if let Some(rx) = app.agent_chat.bridge_admission.take() {
         match rx.try_recv() {
             Ok((mut req, save)) => {
@@ -3030,6 +3030,13 @@ fn pump_tools(app: &mut SolveApp) {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
         }
     }
+    if app.agent_chat.bridge_admission.is_some() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+    }
+}
+
+/// The requests the agent's tools sent through the chat's endpoint: each one passes the gate.
+fn pump_tools(app: &mut SolveApp) {
     let Some(rx) = app.agent_chat.tools_rx.take() else { return };
     let configured = app.preferences.agent_chat_turn_limit;
     let limit = if configured == 0 { u32::MAX } else { configured.clamp(1, 1000) };
@@ -3340,10 +3347,6 @@ pub fn poll(app: &mut SolveApp, ctx: &egui::Context) {
     }
     if !app.agent_chat.held.is_empty() || app.agent_chat.state() == State::Busy {
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    if app.agent_chat.bridge_admission.is_some() {
-        ctx.request_repaint_after(std::time::Duration::from_millis(50));
     }
 }
 

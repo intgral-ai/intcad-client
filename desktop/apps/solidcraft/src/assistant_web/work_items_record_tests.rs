@@ -4170,6 +4170,9 @@ fn assert_window_save_actor_and_bytes(host: &Host, admitted_actor: &Actor) {
     let git = intcad_project::work_items::Git::open(&host.root).unwrap();
     assert!(git.blocking_status().unwrap().is_empty(), "the native backup is local-only");
     assert_eq!(host.git_text(&["status", "--porcelain"]), "?? Box.sc.bak");
+    assert!(std::fs::read_dir(git.private("journal").unwrap()).unwrap().next().is_none(),
+        "successful adoption retired its recovery journal");
+    println!("Recorded design blob {} for {recorded_actor:?}; adoption journal retired", host.git_text(&["rev-parse", "HEAD:Box.sc"]));
 }
 
 #[test]
@@ -4186,7 +4189,7 @@ fn window_work_save_bridge_settles_once_after_the_record() {
     let (resume, wait) = std::sync::mpsc::channel();
     ui::save_job::test_after_save_writer_check(move || { checked.send(()).unwrap(); wait.recv().unwrap(); });
     ui::control::start_work_save(&mut host.app, request.in_chat_turn(active.clone()), lease);
-    pump_save_bridge(&mut host, entered);
+    pump_save_bridge(&mut host, entered, &reply);
     active.store(false, std::sync::atomic::Ordering::Relaxed);
     ui::work_items_session::end(&mut host.app, &binding).unwrap();
     assert!(authority.finalized.lock().unwrap().is_empty());
@@ -4215,7 +4218,7 @@ fn window_work_save_bridge_releases_only_under_its_original_account() {
     let (resume, wait) = std::sync::mpsc::channel();
     ui::save_job::test_before_save(move || { waiting.send(()).unwrap(); wait.recv().unwrap(); });
     ui::control::start_work_save(&mut host.app, request, lease);
-    pump_save_bridge(&mut host, entered);
+    pump_save_bridge(&mut host, entered, &reply);
     host.app.account.request(ui::account::Action::SignOut);
     host.set_account(Some("bob"));
     authority.live.store(false, std::sync::atomic::Ordering::Release);
@@ -4232,11 +4235,12 @@ fn window_work_save_bridge_releases_only_under_its_original_account() {
     assert_eq!(host.head(), before);
 }
 
-fn pump_save_bridge(host: &mut Host, ready: std::sync::mpsc::Receiver<()>) {
+fn pump_save_bridge(host: &mut Host, ready: std::sync::mpsc::Receiver<()>, reply: &std::sync::mpsc::Receiver<Value>) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         host.app.logic(&host.ctx);
         if ready.try_recv().is_ok() { return }
+        if let Ok(reply) = reply.try_recv() { panic!("save answered before reaching the worker: {reply}") }
         assert!(Instant::now() < deadline, "the admitted bridge save did not reach the worker");
         std::thread::yield_now();
     }

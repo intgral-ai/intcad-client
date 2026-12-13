@@ -3368,6 +3368,8 @@ impl SolveApp {
         }
         self.step_view_animation(ctx);
         self.poll_control_jobs(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        agent_chat::poll_bridge_admission(self, ctx);
         self.drain_control(ctx);
         self.follow_view_request(true);
         self.return_from_extrude_view();
