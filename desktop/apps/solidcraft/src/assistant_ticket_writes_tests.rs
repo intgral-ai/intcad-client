@@ -420,7 +420,7 @@ fn writes(project: &ProjectFixture) -> Vec<(&'static str, &'static str, Value)> 
     let mut rule = format::Item::new(requirement.into(), "requirement", "Bracket volume limit".into());
     rule.extra.insert("volume_limit".into(), json!({"path":design,"max_mm3":20.0}));
     let mut linked = project.item.item.clone();
-    linked.links.push(Link { rel: "requires".into(), id: requirement.into() });
+    linked.links.push(Link { rel: "requires".into(), id: requirement.into(), extra: Default::default() });
     commit_on_ref(
         &git, source, Some(task),
         &[
