@@ -207,6 +207,32 @@ fn a_picker_does_not_write_for_a_replacement_writer() {
 }
 
 #[test]
+fn messages_and_open_pickers_do_not_follow_the_active_project() {
+    let (first, mut h) = setup(true);
+    let (second, _) = setup(true);
+    install(&mut h.app, Who::SignedIn);
+    let activation = page(&mut h)["ticketActivation"].clone();
+    let revision = tickets::load(&first.root, "T-1").unwrap().revision;
+    assert_eq!(tickets::load(&second.root, "T-1").unwrap().revision, revision);
+    let path = first.base.join("outside.txt");
+    std::fs::write(&path, b"external file").unwrap();
+    let path = path.to_string_lossy().into_owned();
+    h.app.services.pick_file = Some(Box::new(move |_, _| Box::pin(std::future::ready(Some(path.clone())))));
+    receive(&mut h, json!({"type":"ticket_attach", "activation":activation, "id":"T-1"})).unwrap();
+    assert!(h.app.file_picker_busy());
+
+    h.app.session.path = Some(second.design.to_string_lossy().into_owned());
+    without_project_changes(&second, || {
+        let comment = json!({"type":"ticket_comment", "activation":activation, "id":"T-1", "text":"A's comment"});
+        assert_eq!(receive(&mut h, comment).unwrap_err(), "the Tickets project changed; open it again");
+        let setup = json!({"type":"ticket_work_items_setup", "activation":activation});
+        assert_eq!(receive(&mut h, setup).unwrap_err(), "the Tickets project changed; open it again");
+        assert!(h.app.new_project_baseline.is_none());
+        h.app.logic(&h.ctx);
+    });
+}
+
+#[test]
 fn page_handler_and_message_classification_stay_in_sync() {
     let source = include_str!("../../../crates/ui-egui/src/tickets.rs");
     let (before, table) = source.split_once("fn page_message_access(").expect("a single page-message classification");
