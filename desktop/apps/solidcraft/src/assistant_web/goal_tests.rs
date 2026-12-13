@@ -4010,6 +4010,10 @@ fn tickets_delivery_notice_survives_the_open_design_reload() {
         fixture.app.preferences.language = language.into();
         let notice = fixture.state()["workItemsNotice"].clone();
         assert!(notice["headline"].as_str().unwrap().contains("Box.sc"), "{language}: {notice}");
+        if language == "zh" {
+            let item = notice["itemName"].as_str().unwrap();
+            assert_eq!(notice["headline"], format!("对 {item} 的更改已确认并交付到此项目。涉及的设计：Box.sc。"));
+        }
     }
 }
 
@@ -4045,13 +4049,44 @@ fn tickets_restore_confirmation_leaves_a_result_when_its_project_tab_changes() {
 
     let a = ui::documents::open_sessions(&fixture.app).iter()
         .position(|session| session.path.as_deref() == path_a.to_str()).unwrap();
+    fixture.app.preferences.right_rail_open = "files".into();
+    fixture.app.status = None;
     ui::documents::switch(&mut fixture.app, a);
     fixture.app.logic(&fixture.ctx);
-    ui::tickets::tick(&mut fixture.app);
-    let state = fixture.state();
-    let error = &state["workItemsUnrecorded"]["error"];
-    assert_eq!(error["action"], "retry_read", "the abandoned restore had no visible result: {error}");
-    assert_eq!(error["situation"], "unknown", "the result must say this did not change anything: {error}");
+    assert_eq!(fixture.app.status.as_ref().map(|(text, _, error)| (text.as_str(), *error)), Some((
+        "Switching designs stopped the confirmed change. The designs and project history are unchanged. Reopen the review and confirm again.", true,
+    )), "the abandoned restore had no native result with Files open");
+    assert!(fixture.state()["workItemsUnrecorded"]["error"].is_null(), "do not show the generic failure as well");
+}
+
+#[test]
+fn tickets_caption_quit_waits_for_an_admitted_restore_but_not_for_checkout_verification() {
+    for unreadable in [false, true] {
+        let mut fixture = Goal::new();
+        let (delivery, _, base, _) = deliver_checked_out_change(&mut fixture);
+        settle_delivery_reload(&mut fixture);
+        let history = open_goal_history(&mut fixture, &delivery);
+        let preview = restore_preview(&mut fixture, &history);
+        prepare_notice_change(&mut fixture, preview);
+        let release = fixture.park_after_publication_writer_check();
+        fixture.app.preferences.right_rail_open = "files".into();
+        ui::titlebar::window_action(&mut fixture.app, &fixture.ctx, "close").unwrap();
+        fixture.app.logic(&fixture.ctx);
+        assert!(!fixture.app.quit_requested, "Quit interrupted an admitted restore");
+        release.send(()).unwrap();
+        fixture.ready();
+        let manifest = fixture.root.join(".intcad/project.toml");
+        if unreadable {
+            std::fs::write(&manifest, b"[incomplete").unwrap();
+        }
+        fixture.app.logic(&fixture.ctx);
+        assert!(fixture.app.quit_requested, "Quit did not resume after the publication worker ended");
+        assert_ne!(fixture.git.resolve(DELIVERY_REF).unwrap(), delivery);
+        assert_eq!(std::fs::read(fixture.root.join("Box.sc")).unwrap(), base);
+        if unreadable {
+            assert!(ui::tickets::goal_publishing(&fixture.app), "the result should still await checkout verification");
+        }
+    }
 }
 
 #[test]
