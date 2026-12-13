@@ -982,6 +982,17 @@ pub(super) fn checkout_write_set(git: &Git, from: &str, to: &str) -> Result<Vec<
     Ok(names.split_terminator('\0').map(str::to_owned).collect())
 }
 
+/// Batch ordinary publication payloads; large design files keep the original exact reads.
+fn checkout_blobs(
+    git: &Git, commit: &str, paths: &[String],
+) -> Result<Vec<Option<Vec<u8>>>, GitError> {
+    let specs = paths.iter().map(|path| format!("{commit}:{path}")).collect::<Vec<_>>();
+    match git.batch_blobs(&specs) {
+        Err(GitError::ReadLimited) => paths.iter().map(|path| git.blob(commit, path)).collect(),
+        result => result,
+    }
+}
+
 fn publish_checkout(
     git: &Git,
     update: &RefUpdate,
@@ -1011,21 +1022,30 @@ fn publish_checkout_tracked(
     let mut payloads = Vec::new();
     let mut paths = Vec::new();
     let names = checkout_write_set(git, &update.old, &update.new)?;
-    for path in names.iter().map(String::as_str) {
+    for path in &names {
         safe_path(path)?;
         if git.runtime_only(path) {
-            return Err(ActionError::Path(path.into()));
+            return Err(ActionError::Path(path.clone()));
         }
-        let checkout_blob = |commit| -> Result<(bool, Option<Vec<u8>>), ActionError> {
-            let Some((mode, _)) = git.tree_entry(commit, path)? else { return Ok((false, None)); };
+    }
+    let old_modes = git.checkout_entries(&update.old, &names)?;
+    let new_modes = git.checkout_entries(&update.new, &names)?;
+    let old_bytes = checkout_blobs(git, &update.old, &names)?;
+    let new_bytes = checkout_blobs(git, &update.new, &names)?;
+    for ((path, old), new) in names.iter().zip(old_bytes).zip(new_bytes) {
+        let checkout_link = |mode: Option<&String>| -> Result<bool, ActionError> {
+            let Some(mode) = mode else { return Ok(false) };
             let link = mode == "120000" && cfg!(unix);
             if !link && !matches!(mode.as_str(), "100644" | "100755") {
                 return Err(ActionError::Path(format!("{path} (unsupported checkout entry)")));
             }
-            Ok((link, git.blob(commit, path)?))
+            Ok(link)
         };
-        let (old_symlink, old) = checkout_blob(update.old.as_str())?;
-        let (new_symlink, new) = checkout_blob(update.new.as_str())?;
+        let old_symlink = checkout_link(old_modes.get(path))?;
+        let new_symlink = checkout_link(new_modes.get(path))?;
+        if old.is_some() != old_modes.contains_key(path) || new.is_some() != new_modes.contains_key(path) {
+            return Err(ActionError::Verification(format!("the checkout tree is missing bytes for `{path}`")));
+        }
         if !new_symlink && let Some(bytes) = &new {
             refuse_checkout_conversion(git, &update.new, path, bytes)?;
         }
@@ -4479,15 +4499,19 @@ fn published_checkout_matches(git: &Git, journal: &Journal) -> Result<bool, Acti
 }
 
 fn checkout_matches_payload(git: &Git, journal: &Journal, commit: &str) -> Result<bool, ActionError> {
-    for entry in &journal.paths {
-        safe_path(&entry.path)?;
+    let paths = journal.paths.iter().map(|entry| entry.path.clone()).collect::<Vec<_>>();
+    for path in &paths {
+        safe_path(path)?;
+    }
+    let bytes = checkout_blobs(git, commit, &paths)?;
+    for (entry, bytes) in journal.paths.iter().zip(bytes) {
         let expected = (!entry.new_sha256.is_empty()).then_some(entry.new_sha256.as_str());
         let installed = match checkout_file_digest(git.root(), &entry.path, entry.new_symlink) {
             Ok(digest) => digest,
             Err(ActionError::Path(_)) => return Ok(false),
             Err(error) => return Err(error),
         };
-        if git.blob(commit, &entry.path)?.as_deref().map(sha256).as_deref() != expected
+        if bytes.as_deref().map(sha256).as_deref() != expected
             || installed.as_deref() != expected
         {
             return Ok(false);

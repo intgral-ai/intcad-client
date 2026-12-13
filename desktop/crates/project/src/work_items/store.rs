@@ -330,6 +330,11 @@ impl WorkItems {
         Ok(Self { git })
     }
 
+    pub(crate) fn open_evidence_read(root: &Path) -> Result<Self, StoreError> {
+        Self::open_bounded(root, std::time::Instant::now() + std::time::Duration::from_secs(60), 2048)?
+            .exact_local_reads()
+    }
+
     /// The repository this store reads.
     pub fn git(&self) -> &Git {
         &self.git
@@ -1033,7 +1038,7 @@ impl WorkItems {
             if id.is_empty() {
                 continue;
             }
-            let found = self.read_definition(&name, &tip, &id, source);
+            let found = self.read_definition(&name, &tip, &id, source)?;
             by_id.entry(id).or_default().push(found);
         }
         Ok(by_id
@@ -1042,9 +1047,9 @@ impl WorkItems {
             .collect())
     }
 
-    fn read_definition(&self, ref_name: &str, tip: &str, id: &str, source: Source) -> Found {
+    fn read_definition(&self, ref_name: &str, tip: &str, id: &str, source: Source) -> Result<Found, StoreError> {
         let path = Item::path(id);
-        match self.git.blob(tip, &path) {
+        Ok(match self.git.blob(tip, &path) {
             Ok(None) => Found {
                 ref_name: ref_name.into(),
                 tip: tip.into(),
@@ -1082,6 +1087,7 @@ impl WorkItems {
                     error_situation: super::Situation::ProjectUnusable,
                 },
             },
+            Err(GitError::ReadLimited) => return Err(GitError::ReadLimited.into()),
             Err(error) => Found {
                 ref_name: ref_name.into(),
                 tip: tip.into(),
@@ -1090,7 +1096,7 @@ impl WorkItems {
                 error: Some(error.to_string()),
                 error_situation: super::Situation::of_git_read(&error),
             },
-        }
+        })
     }
 
     /// One item, when its tips agree. Different tips are an explicit error, not a silent choice.
@@ -1203,26 +1209,20 @@ impl WorkItems {
     /// The events at one tip.
     pub fn events_at(&self, id: &str, tip: &str) -> Result<Vec<Event>, StoreError> {
         format::safe_id(id)?;
+        let git = self.git.evidence_reads();
         let dir = Item::event_dir(id);
-        let output = self
-            .git
-            .output(&["ls-tree", "-r", "--name-only", tip, "--", &dir])?;
+        let output = git.output(&["ls-tree", "-r", "-z", "--name-only", tip, "--", &dir])?;
         if !output.status.success() {
             return Err(StoreError::Missing(format!("{id} at {tip}")));
         }
-        let mut events = Vec::new();
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
-            if line.is_empty() {
-                continue;
-            }
-            let bytes = self
-                .git
-                .blob(tip, line)?
-                .ok_or_else(|| StoreError::Missing(line.into()))?;
-            let event = format::parse_event(&bytes)?;
-            events.push(event);
-        }
-        Ok(events)
+        let paths = std::str::from_utf8(&output.stdout)
+            .map_err(|_| StoreError::Mismatch("the event history contains a non-UTF-8 path".into()))?
+            .split_terminator('\0');
+        let specs = paths.map(|path| format!("{tip}:{path}")).collect::<Vec<_>>();
+        git.batch_blobs(&specs)?.into_iter().zip(specs).map(|(bytes, spec)| {
+            let bytes = bytes.ok_or(StoreError::Missing(spec))?;
+            Ok(format::parse_event(&bytes)?)
+        }).collect()
     }
 
     /// Append one event to the item's task branch. When `action` is supplied, the event's file

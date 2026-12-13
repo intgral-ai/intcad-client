@@ -1050,18 +1050,13 @@ pub(super) fn has_goal_closure(
     tip: &str,
     candidate_tree: &str,
 ) -> Result<bool, CheckError> {
+    let git = git.evidence_reads();
     let dir = Item::event_dir(item);
-    for path in git
-        .text(&["ls-tree", "-r", "--name-only", tip, "--", &dir])?
-        .lines()
-        .filter(|path| !path.is_empty())
-    {
-        if format::event_id(path, item).is_none() {
-            continue;
-        }
-        let Some(bytes) = git.blob(tip, path)? else {
-            continue;
-        };
+    let paths = git.text(&["ls-tree", "-r", "-z", "--name-only", tip, "--", &dir])?;
+    let specs = paths.split_terminator('\0')
+        .filter(|path| format::event_id(path, item).is_some())
+        .map(|path| format!("{tip}:{path}")).collect::<Vec<_>>();
+    for bytes in git.batch_blobs(&specs)?.into_iter().flatten() {
         let Ok(event) = format::parse_event(&bytes) else {
             continue;
         };
@@ -1139,25 +1134,26 @@ pub fn close_goal(
 ) -> Result<GoalClosed, WorkItemsError> {
     format::safe_id(goal)?;
     let git = Git::open(root)?.exact_local_objects();
-    complete_local(&git)?;
     let reference = WorkItems::task_ref_for(goal);
     let lock = Lock::acquire(&git)?;
-    let task_refs_before = git.refs(&["refs/heads/task"])?;
-    let frozen = super::deliver::read_frozen_review(&git, goal, review)
+    let reads = git.bounded_history(false);
+    complete_local(&reads)?;
+    let task_refs_before = reads.refs(&["refs/heads/task"])?;
+    let frozen = super::deliver::read_frozen_review(&reads, goal, review)
         .map_err(work_item_delivery_error)?;
     if frozen.source_ref != reference {
         return Err(work_item_refused("the review is not for this goal"));
     }
-    let Some(goal_tip) = git.ref_target(&reference)? else {
+    let Some(goal_tip) = reads.ref_target(&reference)? else {
         return Err(work_item_refused("the goal has no task branch"));
     };
     // A second closure is refused before the source advance is called a moved goal.
-    if has_goal_closure(&git, goal, &goal_tip, &frozen.tree).map_err(work_item_check_error)? {
+    if has_goal_closure(&reads, goal, &goal_tip, &frozen.tree).map_err(work_item_check_error)? {
         return Err(work_item_refused(
             "this goal is already closed for this candidate",
         ));
     }
-    let (item, bytes) = check::read_definition_at(&git, &goal_tip, goal)
+    let (item, bytes) = check::read_definition_at(&reads, &goal_tip, goal)
         .map_err(work_item_check_error)?;
     if item.kind != "goal" {
         return Err(work_item_refused("this Work Item is not a goal"));
@@ -1174,7 +1170,7 @@ pub fn close_goal(
             "the goal or its target changed; review it again",
         ));
     }
-    let Some(target_tip) = git.ref_target(&frozen.target_ref)? else {
+    let Some(target_tip) = reads.ref_target(&frozen.target_ref)? else {
         return Err(work_item_refused(
             "the goal or its target changed; review it again",
         ));
@@ -1184,7 +1180,7 @@ pub fn close_goal(
             "the goal or its target changed; review it again",
         ));
     }
-    let report = gate::evaluate_at(&git, goal, &frozen.commit, Some(&frozen.source))
+    let report = gate::evaluate_at(&reads, goal, &frozen.commit, Some(&frozen.source))
         .map_err(work_item_check_error)?;
     policy::authorize(actor, &Change::CloseGoal { gate: &report.summary() }).map_err(
         |refusal| {

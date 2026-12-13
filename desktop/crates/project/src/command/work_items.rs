@@ -519,7 +519,7 @@ fn inspect(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     let root = root(s, host, p, "work_item.inspect")?;
     let id = str_(p, "id").ok_or_else(|| bad("work_item.inspect", "missing `id`"))?;
     let store =
-        WorkItems::open(&root).map_err(|error| bad("work_item.inspect", error.to_string()))?;
+        WorkItems::open_evidence_read(&root).map_err(|error| bad("work_item.inspect", error.to_string()))?;
     let found = store
         .load(id)
         .map_err(|error| bad("work_item.inspect", error.to_string()))?;
@@ -1049,19 +1049,20 @@ fn gate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     let root = root(s, host, p, ID)?;
     only(p, ID, &["goal", "review", "candidate", "path"])?;
     let goal = str_(p, "goal").ok_or_else(|| bad(ID, "missing `goal`"))?;
-    let git = work_items::Git::open(&root).map_err(|error| bad(ID, error.to_string()))?;
+    let store = WorkItems::open_evidence_read(&root).map_err(|error| bad(ID, error.to_string()))?;
+    let git = store.git();
     let report = match (str_(p, "review"), str_(p, "candidate")) {
         (Some(_), Some(_)) => {
             return Err(bad(ID, "supply `review` or `candidate`, not both"));
         }
-        (Some(review), None) => work_items::gate::evaluate_review(&git, goal, review),
-        (None, Some(candidate)) => work_items::gate::evaluate(&git, goal, candidate),
+        (Some(review), None) => work_items::gate::evaluate_review(git, goal, review),
+        (None, Some(candidate)) => work_items::gate::evaluate(git, goal, candidate),
         (None, None) => {
             let tip = git
                 .ref_target(&WorkItems::task_ref_for(goal))
                 .map_err(|error| bad(ID, error.to_string()))?
                 .ok_or_else(|| bad(ID, "the goal has no task branch"))?;
-            work_items::gate::evaluate(&git, goal, &tip)
+            work_items::gate::evaluate(git, goal, &tip)
         }
     }
     .map_err(|error| bad(ID, error.to_string()))?;
@@ -1084,7 +1085,7 @@ fn open_decisions(s: &Session, host: &Host, p: &Value) -> Result<Value> {
                 .ok_or_else(|| bad(ID, "each entry in `ids` must be an item id"))
         })
         .collect::<Result<_>>()?;
-    let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
+    let store = WorkItems::open_evidence_read(&root).map_err(|error| bad(ID, error.to_string()))?;
     let decisions: Vec<Value> = store
         .open_decisions_for(&ids)
         .map_err(|error| bad(ID, error.to_string()))?

@@ -368,9 +368,15 @@ pub(super) fn exact_commit(git: &Git, candidate: &str) -> Result<String, CheckEr
 
 pub(super) fn open_local_evidence(root: &Path) -> Result<Git, CheckError> {
     let git = Git::open(root)?.exact_local_objects();
-    git.require_complete_local_objects()
-        .map_err(|error| CheckError::Format(error.to_string()))?;
+    require_local_evidence(&git)?;
     Ok(git)
+}
+
+pub(super) fn require_local_evidence(git: &Git) -> Result<(), CheckError> {
+    git.require_complete_local_objects().map_err(|error| match error {
+        GitError::ReadLimited => CheckError::Git(error),
+        other => CheckError::Format(other.to_string()),
+    })
 }
 
 pub(super) fn raw_commit_parents(git: &Git, commit: &str) -> Result<Vec<String>, CheckError> {

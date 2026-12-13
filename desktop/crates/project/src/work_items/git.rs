@@ -741,6 +741,95 @@ impl Git {
         self.history_budget.is_some()
     }
 
+    /// Reuse the caller's read budget, or start one when entering from a writer.
+    pub(super) fn evidence_reads(&self) -> Self {
+        if self.has_history_budget() { self.clone() } else { self.bounded_history(false) }
+    }
+
+    /// Read a batch of exact object specifications using Git's length-framed protocol.
+    /// Missing objects remain positional; a limit or invalid frame refuses the whole batch.
+    pub(super) fn batch_blobs(&self, specs: &[String]) -> Result<Vec<Option<Vec<u8>>>, GitError> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(error) = take_test_blob_failure() {
+            return Err(error);
+        }
+        let git = self.evidence_reads();
+        let invalid = || GitError::Repository("could not read the exact Git blob batch".into());
+        let mut blobs = Vec::with_capacity(specs.len());
+        for chunk in specs.chunks(32) {
+            let mut input = String::new();
+            for spec in chunk {
+                if spec.is_empty() || spec.contains(['\n', '\r', '\0']) {
+                    return Err(invalid());
+                }
+                input.push_str(spec);
+                input.push('\n');
+            }
+            let output = git.output_stdin(&["cat-file", "--batch"], input.as_bytes())?;
+            if !output.status.success() {
+                return Err(git_failed("cat-file --batch", &output));
+            }
+            let mut rest = output.stdout.as_slice();
+            for spec in chunk {
+                let line = rest.iter().position(|byte| *byte == b'\n').ok_or_else(invalid)?;
+                let header = std::str::from_utf8(&rest[..line]).map_err(|_| invalid())?;
+                rest = &rest[line + 1..];
+                if header.strip_suffix(" missing") == Some(spec.as_str()) {
+                    blobs.push(None);
+                    continue;
+                }
+                let mut fields = header.split(' ');
+                let (Some(oid), Some(kind), Some(size), None) =
+                    (fields.next(), fields.next(), fields.next(), fields.next())
+                else { return Err(invalid()) };
+                if !matches!(oid.len(), 40 | 64) || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(invalid());
+                }
+                let len = size.parse::<usize>().map_err(|_| invalid())?;
+                if rest.get(len) != Some(&b'\n') {
+                    return Err(invalid());
+                }
+                blobs.push((kind == "blob").then(|| rest[..len].to_vec()));
+                rest = &rest[len + 1..];
+            }
+            if !rest.is_empty() {
+                return Err(invalid());
+            }
+        }
+        Ok(blobs)
+    }
+
+    /// Exact object types in request order, preserving missing objects.
+    pub(super) fn batch_kinds(&self, objects: &[String]) -> Result<Vec<Option<String>>, GitError> {
+        if objects.is_empty() {
+            return Ok(Vec::new());
+        }
+        let invalid = || GitError::Repository("could not read the exact Git object types".into());
+        let mut input = String::new();
+        for oid in objects {
+            if !matches!(oid.len(), 40 | 64) || !oid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err(invalid());
+            }
+            input.push_str(oid);
+            input.push('\n');
+        }
+        let output = self.evidence_reads().output_stdin(
+            &["cat-file", "--batch-check=%(objecttype)"], input.as_bytes(),
+        )?;
+        if !output.status.success() {
+            return Err(git_failed("cat-file --batch-check", &output));
+        }
+        let text = std::str::from_utf8(&output.stdout).map_err(|_| invalid())?;
+        if text.lines().count() != objects.len() {
+            return Err(invalid());
+        }
+        objects.iter().zip(text.lines()).map(|(oid, kind)| match kind {
+            "commit" | "blob" | "tree" | "tag" => Ok(Some(kind.into())),
+            _ if kind.strip_suffix(" missing") == Some(oid.as_str()) => Ok(None),
+            _ => Err(invalid()),
+        }).collect()
+    }
+
     /// Only real branch names, not symbolic aliases or peeled revisions. Run
     /// off-thread with a history budget; `--count` also caps picker result rows.
     pub(super) fn direct_history_branches(&self, pattern: &str) -> Result<Vec<(String, String)>, GitError> {
@@ -1324,6 +1413,35 @@ impl Git {
             }
             _ => Err(GitError::Repository(format!("could not read the exact tree entry for `{path}`"))),
         }
+    }
+
+    /// Resolve a whole checkout write set without one process per path.
+    pub(super) fn checkout_entries(
+        &self,
+        tree: &str,
+        paths: &[String],
+    ) -> Result<std::collections::BTreeMap<String, String>, GitError> {
+        let mut entries = std::collections::BTreeMap::new();
+        let invalid = || GitError::Repository("could not verify the exact checkout tree entries".into());
+        for chunk in paths.chunks(16) {
+            let mut args = vec!["--literal-pathspecs", "ls-tree", "--full-tree", "-z", tree, "--"];
+            args.extend(chunk.iter().map(String::as_str));
+            let output = self.output(&args)?;
+            if !output.status.success() {
+                return Err(git_failed("ls-tree", &output));
+            }
+            let text = std::str::from_utf8(&output.stdout).map_err(|_| invalid())?;
+            for entry in text.split_terminator('\0') {
+                let (meta, path) = entry.split_once('\t').ok_or_else(invalid)?;
+                let (mode, _) = meta.split_once(' ').ok_or_else(invalid)?;
+                if !chunk.iter().any(|name| name == path)
+                    || entries.insert(path.to_owned(), mode.to_owned()).is_some()
+                {
+                    return Err(invalid());
+                }
+            }
+        }
+        Ok(entries)
     }
 
     fn with_temporary_index<T>(&self, use_index: impl FnOnce(&Self) -> Result<T, GitError>) -> Result<T, GitError> {

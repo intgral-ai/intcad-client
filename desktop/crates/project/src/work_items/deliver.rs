@@ -254,10 +254,9 @@ fn deliver_with_review(
 }
 
 fn require_delivery_evidence(git: &Git) -> Result<(), DeliveryError> {
-    git.require_complete_local_objects().map_err(|error| {
-        DeliveryError::Invalid(format!(
-            "delivery needs complete local Git evidence: {error}"
-        ))
+    git.require_complete_local_objects().map_err(|error| match error {
+        GitError::ReadLimited => DeliveryError::Git(error),
+        other => DeliveryError::Invalid(format!("delivery needs complete local Git evidence: {other}")),
     })
 }
 
@@ -459,10 +458,12 @@ pub fn deliver_goal(
 ) -> Result<Delivery, DeliveryError> {
     format::safe_id(goal).map_err(|error| invalid(error.to_string()))?;
     let git = Git::open(root)?.exact_local_objects();
-    require_delivery_evidence(&git)?;
     let lock = Lock::acquire(&git)?;
-    let task_refs_before = git.refs(&["refs/heads/task"])?;
+    let reads = git.bounded_history(false);
+    require_delivery_evidence(&reads)?;
+    let task_refs_before = reads.refs(&["refs/heads/task"])?;
     let (confirm, decision, source_tip) = {
+        let git = reads;
         let frozen = read_frozen_review(&git, goal, review)?;
         let goal_ref = format!("refs/heads/task/{goal}");
         if frozen.source_ref != goal_ref {

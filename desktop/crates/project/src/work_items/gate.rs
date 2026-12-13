@@ -155,7 +155,8 @@ pub(super) fn evaluate_at(
     reviewed_source: Option<&str>,
 ) -> Result<GateReport, CheckError> {
     format::safe_id(goal).map_err(|error| CheckError::Format(error.to_string()))?;
-    let git = check::open_local_evidence(git.root())?;
+    let git = git.evidence_reads();
+    check::require_local_evidence(&git)?;
     let candidate = check::exact_commit(&git, candidate)?;
     let candidate_tree = git.commit_tree(&candidate)?;
     let (candidate_goal, _) = read_goal(&git, &candidate, goal)?;
@@ -352,7 +353,7 @@ fn read_goal(git: &Git, revision: &str, goal: &str) -> Result<(Item, Vec<u8>), C
 /// non-commit tip or a missing/non-regular item file is kept as an unreadable entry rather than
 /// silently skipped or returned as an error.
 fn local_tasks(git: &Git) -> Result<Vec<LocalTask>, CheckError> {
-    let mut tasks = Vec::new();
+    let mut refs = Vec::new();
     for (ref_name, tip) in git.refs(&["refs/heads/task"])? {
         let Some((store::Source::Local, id)) = store::task_ref_parts(&ref_name) else {
             continue;
@@ -360,49 +361,28 @@ fn local_tasks(git: &Git) -> Result<Vec<LocalTask>, CheckError> {
         if id.is_empty() || id.contains('/') || format::safe_id(&id).is_err() {
             continue;
         }
-        let path = Item::path(&id);
-        if git.object_kind(&tip)?.as_deref() != Some("commit") {
-            tasks.push(LocalTask {
-                id,
-                tip,
-                blob: None,
-                bytes: None,
-                item: None,
-            });
-            continue;
+        refs.push((id, tip));
+    }
+    let tips = refs.iter().map(|(_, tip)| tip.clone()).collect::<Vec<_>>();
+    let kinds = git.batch_kinds(&tips)?;
+    let mut tasks = Vec::with_capacity(refs.len());
+    let mut objects = Vec::new();
+    for ((id, tip), kind) in refs.into_iter().zip(kinds) {
+        let mut task = LocalTask { id, tip, blob: None, bytes: None, item: None };
+        if kind.as_deref() == Some("commit")
+            && let Some((mode, blob)) = git.tree_entry(&task.tip, &Item::path(&task.id))?
+            && regular_mode(&mode)
+        {
+            objects.push(blob.clone());
+            task.blob = Some(blob);
         }
-        let Some((mode, blob)) = git.tree_entry(&tip, &path)? else {
-            tasks.push(LocalTask {
-                id,
-                tip,
-                blob: None,
-                bytes: None,
-                item: None,
-            });
-            continue;
-        };
-        if !matches!(mode.as_str(), "100644" | "100755") {
-            tasks.push(LocalTask {
-                id,
-                tip,
-                blob: None,
-                bytes: None,
-                item: None,
-            });
-            continue;
-        }
-        let bytes = check::read_object(git, &blob)?;
-        let item = match format::parse_item(&bytes) {
-            Ok(item) if item.id == id => Some(item),
-            _ => None,
-        };
-        tasks.push(LocalTask {
-            id,
-            tip,
-            blob: Some(blob),
-            bytes: Some(bytes),
-            item,
-        });
+        tasks.push(task);
+    }
+    let bytes = git.batch_blobs(&objects)?;
+    for (task, bytes) in tasks.iter_mut().filter(|task| task.blob.is_some()).zip(bytes) {
+        let bytes = bytes.ok_or_else(|| CheckError::Missing(format!("the definition of `{}` has a missing Git blob", task.id)))?;
+        task.item = format::parse_item(&bytes).ok().filter(|item| item.id == task.id);
+        task.bytes = Some(bytes);
     }
     Ok(tasks)
 }
