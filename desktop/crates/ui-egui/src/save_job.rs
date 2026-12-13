@@ -145,6 +145,17 @@ pub struct RecordState {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) generation: u64,
     pub(crate) last: Option<RecordStatus>,
+    #[cfg(not(target_arch = "wasm32"))]
+    last_checkout: Option<crate::tickets::WorkItemsRootKey>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn retire_record_checkout(app: &mut SolveApp, checkout: &crate::tickets::WorkItemsRootKey) {
+    if app.save_record.last_checkout.as_ref() == Some(checkout) {
+        app.save_record.last = None;
+        app.save_record.last_checkout = None;
+        app.save_record.identity_retry = None;
+    }
 }
 
 impl RecordState {
@@ -383,6 +394,17 @@ fn spawn_record(app: &mut SolveApp, task: RecordTask) {
     let root = task.root();
     let captured = crate::tickets::WorkItemsRootKey::new(&root);
     let path = task.path();
+    if !crate::tickets::work_items_verify_checkout(app, &captured) {
+        report_for_checkout(app, RecordStatus {
+            root, path, view: RecordStateView::NotRecorded {
+                reason: "the project checkout could not be verified".into(),
+                situation: intcad_project::work_items::Situation::Slow,
+                retryable: true,
+                identity: false,
+            },
+        }, captured);
+        return;
+    }
     #[cfg(feature = "test-support")]
     let hooks = TEST_RECORD_HOOKS.take();
     let spawned = std::thread::Builder::new().name("work-item-record".into()).spawn(move || {
@@ -471,10 +493,8 @@ pub fn tick_record(app: &mut SolveApp, wait: bool) {
           Ok(reply) => reply,
           Err(error) => {
             let RunningRecord { root, path, account, .. } = run;
-            crate::tickets::work_items_record_write_finished(
-                app, crate::tickets::WriteReport::record(root.clone(), Err(error), account),
-            );
-            report(
+            let write = crate::tickets::WriteReport::record(root.clone(), Err(error), account);
+            report_for_checkout(
                 app,
                 RecordStatus {
                     root: root.as_path().to_owned(),
@@ -486,7 +506,9 @@ pub fn tick_record(app: &mut SolveApp, wait: bool) {
                         identity: false,
                     },
                 },
+                root,
             );
+            crate::tickets::work_items_record_write_finished(app, write);
             continue;
           }
         };
@@ -613,9 +635,9 @@ fn complete_record(app: &mut SolveApp, reply: RecordReply, root: crate::tickets:
             }
         }
     };
-    let write = crate::tickets::WriteReport::record(root, Ok(&reply.outcome), account);
+    let write = crate::tickets::WriteReport::record(root.clone(), Ok(&reply.outcome), account);
     let status = RecordStatus { root: reply.root.clone(), path: reply.path, view };
-    report(app, status);
+    report_for_checkout(app, status, root);
     crate::tickets::work_items_record_write_finished(app, write);
     if let Some(task) = app.save_record.queued.take() {
         spawn_record(app, task);
@@ -624,6 +646,22 @@ fn complete_record(app: &mut SolveApp, reply: RecordReply, root: crate::tickets:
 
 /// Show the last outcome beside the save's own status, and in the Work Items page.
 fn report(app: &mut SolveApp, status: RecordStatus) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let checkout = crate::tickets::WorkItemsRootKey::new(&status.root);
+        report_for_checkout(app, status, checkout);
+    }
+    #[cfg(target_arch = "wasm32")]
+    show_record_status(app, status);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn report_for_checkout(app: &mut SolveApp, status: RecordStatus, checkout: crate::tickets::WorkItemsRootKey) {
+    app.save_record.last_checkout = Some(checkout);
+    show_record_status(app, status);
+}
+
+fn show_record_status(app: &mut SolveApp, status: RecordStatus) {
     let view = status.view.clone();
     app.save_record.last = Some(status);
     match view {
@@ -755,14 +793,17 @@ pub(crate) fn panel_write_available(app: &SolveApp) -> bool {
 /// open design. A status from a save of another design in the same project is not shown.
 pub fn record_page(app: &SolveApp) -> Option<serde_json::Value> {
     let status = app.save_record.last.as_ref()?;
-    let root = current_root(app)?;
-    if !same_checkout(&status.root, &root) {
-        return None;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let checkout = crate::tickets::work_items_readable_checkout(app)?;
+        if app.save_record.last_checkout.as_ref() != Some(checkout) {
+            return None;
+        }
     }
     if let (Some(status_path), Some(open)) = (status.path.as_deref(), app.session.path.as_deref()) {
         let status_path = Path::new(status_path);
         let absolute = if status_path.is_absolute() { status_path.to_path_buf() } else { status.root.join(status_path) };
-        if !crate::documents::same_path(&absolute.to_string_lossy(), open) {
+        if absolute.as_os_str() != open && !crate::documents::same_path(&absolute.to_string_lossy(), open) {
             return None;
         }
     }

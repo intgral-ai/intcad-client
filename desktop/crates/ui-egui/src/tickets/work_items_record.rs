@@ -9,6 +9,8 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -53,10 +55,42 @@ impl RootKey {
 
     pub(crate) fn as_path(&self) -> &std::path::Path { &self.path }
 
-    fn is_current(&self) -> bool {
-        self.path.is_dir()
-            && self.project_id == intcad_project::project::Project::manifest_id(&self.path)
+    fn matches_path_spelling(&self, path: &std::path::Path) -> bool {
+        #[cfg(windows)]
+        {
+            intcad_project::path::plain_path(path).is_ok_and(|path| {
+                self.identity == PathBuf::from(path.to_string_lossy().replace('\\', "/").to_lowercase())
+            })
+        }
+        #[cfg(not(windows))]
+        { self.path == path }
     }
+
+    fn verify(&self) -> Identity {
+        match intcad_project::project::Project::manifest_id(&self.path) {
+            Some(id) if self.project_id.as_ref() == Some(&id) => Identity::Current,
+            Some(id) => Identity::Different(id),
+            None => Identity::Unknown,
+        }
+    }
+}
+
+pub(super) enum Identity {
+    Current,
+    Unknown,
+    Different(String),
+}
+
+type IdentityChecks = Vec<(RootKey, Identity)>;
+const IDENTITY_INTERVAL: Duration = Duration::from_millis(500);
+
+#[derive(Default)]
+struct CheckoutCache {
+    paths: BTreeMap<String, Option<RootKey>>,
+    unavailable: BTreeSet<RootKey>,
+    revision: u64,
+    next_check: Option<Instant>,
+    probe: Option<(u64, mpsc::Receiver<IdentityChecks>)>,
 }
 
 impl std::ops::Deref for RootKey {
@@ -123,6 +157,12 @@ struct RecoveryRun {
 struct RecoveryReply {
     result: Result<Vec<Recovery>, PageError>,
     may_have_written: bool,
+}
+
+struct RecoverySettlement {
+    root: RootKey,
+    account: AccountEpoch,
+    reply: RecoveryReply,
 }
 
 /// The Inspect action reading the reported paths on a worker, so the window never waits on Git.
@@ -269,6 +309,9 @@ pub struct State {
     /// it: a reload, a tab switch, a context bump and a hidden panel do not clear it.
     notices: BTreeMap<RootKey, ProjectNotices>,
     shown_root: Option<RootKey>,
+    checkout_cache: CheckoutCache,
+    deferred_writes: Vec<WriteReport>,
+    deferred_recoveries: Vec<RecoverySettlement>,
 }
 
 /// The account generation that earned a write. A job captures it when it starts; a completion
@@ -417,6 +460,7 @@ impl ProjectNotices {
     fn add_warning(&mut self, notice: WriteNotice, account: AccountEpoch) {
         if let Some(index) = self.warnings.iter().position(|entry| entry.notice.target == notice.target) {
             if self.warnings[index].account > account {
+                self.warnings_overflow = true;
                 return;
             }
             self.warnings.remove(index);
@@ -559,10 +603,15 @@ pub fn read_again(app: &mut SolveApp) {
 /// kept even when its account has since changed: the bytes are a fact about the project, not an
 /// admission to act under the new account.
 pub fn write_finished(app: &mut SolveApp, report: WriteReport) {
-    let WriteReport { root, started, account, notice, effect } = report;
-    if !root.is_current() {
-        return;
+    match verify_checkout(app, &report.root) {
+        Identity::Current => apply_write_report(app, report),
+        Identity::Unknown if report.started => app.tickets.work_items_record.deferred_writes.push(report),
+        _ => {}
     }
+}
+
+fn apply_write_report(app: &mut SolveApp, report: WriteReport) {
+    let WriteReport { root, started, account, notice, effect } = report;
     if account != account_epoch(app) {
         if started && let Some(notice) = notice {
             let project = app.tickets.work_items_record.notices.entry(root).or_default();
@@ -619,21 +668,24 @@ fn update_notices(state: &mut State, root: &RootKey, notice: Option<WriteNotice>
     }
 }
 
-pub(super) fn observe_checkout(state: &mut State, root: Option<RootKey>) {
-    state.shown_root = root;
-}
-
-pub(super) fn checkout_replaced(app: &SolveApp) -> bool {
-    app.tickets.work_items_record.shown_root.as_ref().is_some_and(|key| !key.is_current())
-}
-
 fn shown_checkout(app: &mut SolveApp) -> Option<RootKey> {
     super::root(app);
-    app.tickets.work_items_record.shown_root.as_ref().filter(|key| key.is_current()).cloned()
+    readable_checkout(app).cloned()
+}
+
+pub(super) fn readable_checkout(app: &SolveApp) -> Option<&RootKey> {
+    let state = &app.tickets.work_items_record;
+    state.shown_root.as_ref().filter(|key| {
+        key.project_id.is_some() && !state.checkout_cache.unavailable.contains(key)
+    })
+}
+
+pub(super) fn unverified(app: &SolveApp, checkout: &RootKey) -> bool {
+    app.tickets.work_items_record.checkout_cache.unavailable.contains(checkout)
 }
 
 pub(super) fn checkout_path(app: &SolveApp) -> Option<&std::path::Path> {
-    app.tickets.work_items_record.shown_root.as_ref().filter(|key| key.is_dir()).map(RootKey::as_path)
+    readable_checkout(app).map(RootKey::as_path)
 }
 
 #[cfg(feature = "test-support")]
@@ -644,12 +696,12 @@ pub(super) fn test_submit_notice(app: &mut SolveApp, root: &std::path::Path, not
 
 /// Dismiss only the exact recorded result currently displayed in this checkout.
 pub(super) fn dismiss_notice(app: &mut SolveApp, request: &Value) {
+    let Some(root) = readable_checkout(app).cloned() else { return };
     let state = &mut app.tickets.work_items_record;
-    let Some(root) = state.shown_root.as_ref().filter(|key| key.is_dir()) else { return };
-    if request["root"].as_str().map(std::path::Path::new).map(RootKey::new).as_ref() != Some(root) {
+    if request["root"].as_str().map(std::path::Path::new).map(RootKey::new).as_ref() != Some(&root) {
         return;
     }
-    if let Some(project) = state.notices.get_mut(root)
+    if let Some(project) = state.notices.get_mut(&root)
         && project.recorded.as_ref().is_some_and(|entry| {
             request["commit"].as_str() == Some(entry.notice.commit.as_str())
                 && request["at"].as_u64() == Some(entry.notice.at)
@@ -678,7 +730,7 @@ pub(super) struct NoticePage {
 
 pub(super) fn notice_page(app: &SolveApp) -> NoticePage {
     let state = &app.tickets.work_items_record;
-    let Some(root) = state.shown_root.as_ref().filter(|key| key.is_dir()) else { return NoticePage::default() };
+    let Some(root) = readable_checkout(app) else { return NoticePage::default() };
     let Some(project) = state.notices.get(root) else { return NoticePage::default() };
     if let Some((warning, more)) = project.warnings.split_first() {
         let can_recover = app.tickets.work_items.snapshot().is_some()
@@ -686,11 +738,13 @@ pub(super) fn notice_page(app: &SolveApp) -> NoticePage {
             && !owner_operation_busy(app)
             && save_or_edit_busy(app, root).is_none();
         let mut additional: Vec<_> = more.iter().map(|notice| notice.page(root, None)).collect();
-        if project.warnings_overflow && let Some(last) = additional.last_mut() {
+        let mut first = warning.page(root, can_recover.then_some("recover"));
+        if project.warnings_overflow {
+            let last = additional.last_mut().unwrap_or(&mut first);
             last["moreUnverified"] = json!(crate::i18n::tr_reading("ui.work_items_notice_more_unverified"));
         }
         return NoticePage {
-            first: Some(warning.page(root, can_recover.then_some("recover"))),
+            first: Some(first),
             additional,
             recorded: project.recorded.as_ref().map(|notice| notice.page(root, None)),
         };
@@ -703,74 +757,231 @@ pub(super) fn notice_page(app: &SolveApp) -> NoticePage {
 
 /// A root's first design opened in this window earns one automatic recovery. A caller cannot
 /// grant it by naming a checkout that has no open design.
-pub(crate) fn project_opened(app: &mut SolveApp, root: &RootKey) {
-    if !open_checkout_keys(app).contains(root) {
+fn project_opened(state: &mut State, root: &RootKey, roots: &BTreeSet<RootKey>) {
+    if !roots.contains(root) {
         return;
     }
-    let state = &mut app.tickets.work_items_record;
-    if state.open_roots.insert(root.to_owned()) {
+    if state.open_roots.insert(root.to_owned()) && root.project_id.is_some() {
         state.project_open.insert(root.to_owned());
     }
 }
 
 #[cfg(feature = "test-support")]
 pub(super) fn test_request_project_open(app: &mut SolveApp, path: &std::path::Path) -> bool {
+    sync_open_roots(app);
     let key = RootKey::new(path);
-    project_opened(app, &key);
-    app.tickets.work_items_record.project_open.contains(&key)
+    let state = &mut app.tickets.work_items_record;
+    let roots = state.checkout_cache.paths.values().filter_map(Option::as_ref).cloned().collect();
+    project_opened(state, &key, &roots);
+    state.project_open.contains(&key)
 }
 
 /// Only an observed close of every design of this checkout ends its admissions and decisions.
-pub(crate) fn project_closed(app: &mut SolveApp, root: &RootKey) {
-    if open_checkout_keys(app).contains(root) {
+fn project_closed(state: &mut State, root: &RootKey, roots: &BTreeSet<RootKey>) {
+    if roots.contains(root) {
         return;
     }
-    let state = &mut app.tickets.work_items_record;
     state.open_roots.remove(root);
     state.project_open.remove(root);
     state.pending_recovery.remove(root);
     state.restore_confirm.remove(root);
     state.discard_confirm.remove(root);
-    if !root.is_current() {
-        state.notices.remove(root);
-        state.owner_errors.remove(root);
-    }
 }
 
 /// Track designs open in this window by project root. A tab/project switch, a hidden panel and a
 /// transient no-snapshot frame are not opens; closing every design of a root and opening it later
 /// is. A same-frame close-all + reopen counts as still open (no new admission): no tick observes
 /// the closed interval. Also drops stale write admissions when their root closes.
-fn open_checkout_keys(app: &SolveApp) -> BTreeSet<RootKey> {
-    crate::documents::open_sessions(app).into_iter()
-        .filter_map(|session| session.path.as_deref())
-        .filter_map(|path| intcad_project::project::Project::locate(std::path::Path::new(path)))
-        .map(|path| RootKey::new(&path))
-        .collect()
+pub(super) fn rediscover_checkout(app: &mut SolveApp) {
+    let cache = &mut app.tickets.work_items_record.checkout_cache;
+    if let Some(path) = app.session.path.as_ref()
+        && cache.paths.get(path).is_some_and(Option::is_none)
+    {
+        cache.paths.remove(path);
+    }
+    cache.next_check = None;
 }
 
-fn sync_open_roots(app: &mut SolveApp) {
-    let roots = open_checkout_keys(app);
-    let closed: Vec<_> = app.tickets.work_items_record.open_roots.difference(&roots).cloned().collect();
-    for previous in &closed {
-        project_closed(app, previous);
-    }
-    let opened: Vec<_> = roots.difference(&app.tickets.work_items_record.open_roots).cloned().collect();
-    for checkout in opened {
-        if closed.iter().any(|previous| previous.identity() == checkout.identity()) {
-            // Replacing the project behind an already open tab revokes the old checkout.
-            // It does not give the new project an automatic recovery attempt.
-            app.tickets.work_items_record.open_roots.insert(checkout);
-        } else {
-            project_opened(app, &checkout);
+pub(super) fn sync_open_roots(app: &mut SolveApp) -> Option<PathBuf> {
+    let paths: BTreeSet<_> = crate::documents::open_sessions(app).into_iter()
+        .filter_map(|session| session.path.as_deref()).collect();
+    let state = &mut app.tickets.work_items_record;
+    if !state.checkout_cache.paths.keys().map(String::as_str).eq(paths.iter().copied()) {
+        state.checkout_cache.paths.retain(|path, _| paths.contains(path.as_str()));
+        for path in paths {
+            if !state.checkout_cache.paths.contains_key(path) {
+                let checkout = intcad_project::project::Project::locate(std::path::Path::new(path))
+                    .map(|path| RootKey::new(&path));
+                state.checkout_cache.paths.insert(path.to_owned(), checkout);
+            }
         }
+        let roots: BTreeSet<_> = state.checkout_cache.paths.values().filter_map(Option::as_ref).cloned().collect();
+        for previous in state.open_roots.difference(&roots).cloned().collect::<Vec<_>>() {
+            project_closed(state, &previous, &roots);
+        }
+        for checkout in roots.difference(&state.open_roots).cloned().collect::<Vec<_>>() {
+            project_opened(state, &checkout, &roots);
+        }
+        state.checkout_cache.revision = state.checkout_cache.revision.wrapping_add(1);
+        state.checkout_cache.next_check = None;
+    }
+    state.shown_root = app.session.path.as_ref().and_then(|path| state.checkout_cache.paths.get(path)).cloned().flatten();
+    state.shown_root.as_ref().map(|key| key.as_path().to_owned())
+}
+
+fn retire_checkout(app: &mut SolveApp, old: &RootKey, id: &str) {
+    let state = &mut app.tickets.work_items_record;
+    let new = RootKey { project_id: Some(id.to_owned()), ..old.clone() };
+    for key in state.checkout_cache.paths.values_mut() {
+        if key.as_ref() == Some(old) {
+            *key = Some(new.clone());
+        }
+    }
+    if state.open_roots.remove(old) {
+        state.open_roots.insert(new.clone());
+        if old.project_id.is_none() {
+            state.project_open.insert(new.clone());
+        }
+    }
+    state.checkout_cache.unavailable.remove(old);
+    state.project_open.remove(old);
+    state.pending_recovery.remove(old);
+    state.restore_confirm.remove(old);
+    state.discard_confirm.remove(old);
+    state.notices.remove(old);
+    state.owner_errors.remove(old);
+    state.deferred_writes.retain(|report| &report.root != old);
+    state.deferred_recoveries.retain(|settlement| &settlement.root != old);
+    app.tickets.work_items.clear_recovery_holds(old);
+    app.tickets.work_items_goal.clear_checkout_holds(old);
+    app.tickets.pending_reloads.retain(|path, _| !old.matches_path_spelling(path));
+    if state.shown_root.as_ref() == Some(old) {
+        state.shown_root = Some(new);
+        if old.project_id.is_some() {
+            app.tickets.work_items_setup_error = None;
+        }
+        super::reset_project_view(app);
+    }
+    crate::save_job::retire_record_checkout(app, old);
+}
+
+fn apply_identity(app: &mut SolveApp, checkout: &RootKey, identity: &Identity) {
+    let state = &mut app.tickets.work_items_record;
+    match identity {
+        Identity::Current => {
+            if state.checkout_cache.unavailable.remove(checkout) && state.shown_root.as_ref() == Some(checkout) {
+                state.scanned = None;
+            }
+        }
+        Identity::Unknown => {
+            state.checkout_cache.unavailable.insert(checkout.clone());
+        }
+        Identity::Different(id) => retire_checkout(app, checkout, id),
+    }
+}
+
+pub(super) fn verify_checkout(app: &mut SolveApp, checkout: &RootKey) -> Identity {
+    let identity = checkout.verify();
+    let cache = &mut app.tickets.work_items_record.checkout_cache;
+    cache.revision = cache.revision.wrapping_add(1);
+    apply_identity(app, checkout, &identity);
+    identity
+}
+
+fn settle_deferred(app: &mut SolveApp) {
+    if !app.tickets.work_items_record.deferred_writes.is_empty() {
+        for report in std::mem::take(&mut app.tickets.work_items_record.deferred_writes) {
+            if unverified(app, &report.root) {
+                app.tickets.work_items_record.deferred_writes.push(report);
+            } else {
+                apply_write_report(app, report);
+            }
+        }
+    }
+    if !app.tickets.work_items_record.deferred_recoveries.is_empty() {
+        for settlement in std::mem::take(&mut app.tickets.work_items_record.deferred_recoveries) {
+            if unverified(app, &settlement.root) {
+                app.tickets.work_items_record.deferred_recoveries.push(settlement);
+            } else {
+                settle_recovery(app, settlement);
+            }
+        }
+    }
+}
+
+pub(super) fn verify_shown_checkout(app: &mut SolveApp) -> bool {
+    super::root(app);
+    let Some(checkout) = app.tickets.work_items_record.shown_root.clone() else { return true };
+    matches!(verify_checkout(app, &checkout), Identity::Current)
+}
+
+/// External changes do not change the open-path set. Verify captured keys on one bounded,
+/// asynchronous probe; ordinary frames only receive results and compare in-memory paths.
+pub(super) fn poll_identities(app: &mut SolveApp, ctx: Option<&egui::Context>) {
+    let cache = &mut app.tickets.work_items_record.checkout_cache;
+    if let Some((revision, result)) = cache.probe.as_ref() {
+        match result.try_recv() {
+            Ok(checks) => {
+                let accepted = *revision == cache.revision;
+                cache.probe = None;
+                if accepted {
+                    for (checkout, identity) in checks {
+                        apply_identity(app, &checkout, &identity);
+                    }
+                }
+            }
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => cache.probe = None,
+        }
+    }
+    settle_deferred(app);
+    let state = &mut app.tickets.work_items_record;
+    let now = Instant::now();
+    if let Some(next) = state.checkout_cache.next_check
+        && now < next
+    {
+        if let Some(ctx) = ctx {
+            ctx.request_repaint_after(next - now);
+        }
+        return;
+    }
+    let checks: BTreeSet<_> = state.open_roots.iter()
+        .chain(state.deferred_writes.iter().map(|report| &report.root))
+        .chain(state.deferred_recoveries.iter().map(|settlement| &settlement.root))
+        .chain(state.checkout_cache.unavailable.iter())
+        .cloned().collect();
+    if checks.is_empty() {
+        return;
+    }
+    if let Some(ctx) = ctx {
+        ctx.request_repaint_after(IDENTITY_INTERVAL);
+    }
+    let cache = &mut state.checkout_cache;
+    cache.next_check = Some(now + IDENTITY_INTERVAL);
+    let (send, result) = mpsc::channel();
+    let repaint = ctx.cloned();
+    if std::thread::Builder::new().name("work-item-checkout".into()).spawn(move || {
+        let result = checks.into_iter().map(|checkout| {
+            let identity = checkout.verify();
+            (checkout, identity)
+        }).collect();
+        let _ = send.send(result);
+        if let Some(ctx) = repaint {
+            ctx.request_repaint();
+        }
+    }).is_ok() {
+        cache.probe = Some((cache.revision, result));
     }
 }
 
 /// Scan once for the open checkout; called from the Tickets frame and from `page_state`.
 pub fn tick(app: &mut SolveApp) {
-    sync_open_roots(app);
+    super::root(app);
+    poll_identities(app, None);
     poll_background(app);
+    if app.tickets.work_items_record.shown_root.is_some() && readable_checkout(app).is_none() {
+        return;
+    }
     if app.tickets.work_items.snapshot().is_none() {
         clear(&mut app.tickets.work_items_record);
         return;
@@ -825,6 +1036,12 @@ pub fn tick(app: &mut SolveApp) {
     }
     app.tickets.work_items_record.deferred_since = None;
     app.tickets.work_items_record.wait = None;
+    let state = &app.tickets.work_items_record;
+    if (state.project_open.contains(&root) || state.pending_recovery.contains(&root))
+        && !matches!(verify_checkout(app, &root), Identity::Current)
+    {
+        return;
+    }
     // This is a real scan attempt: the automatic project-open admission is consumed even if the
     // store cannot be opened. A write admission survives until a successful scan of its root.
     let project_open = app.tickets.work_items_record.project_open.remove(&root);
@@ -1035,7 +1252,6 @@ fn clear(state: &mut State) {
     // root, a verified missing archive, or a real root close (sync_open_roots).
     state.inspect = None;
     state.error = None;
-    state.owner_errors.clear();
     state.lock = None;
 }
 
@@ -1060,7 +1276,7 @@ pub fn page(app: &SolveApp) -> Value {
     let active_error = state.error.clone().or_else(|| {
         state.shown_root.as_ref().and_then(|root| state.owner_errors.get(root).cloned())
     });
-    let shown = state.shown_root.as_ref().filter(|key| key.is_dir());
+    let shown = readable_checkout(app);
     let restore = shown.and_then(|root| state.restore_confirm.get(root));
     let discard = shown.and_then(|root| state.discard_confirm.get(root));
     json!({
@@ -1366,27 +1582,30 @@ fn poll_recovery_kind(app: &mut SolveApp, kind: RecoveryKind) {
     use std::sync::mpsc::TryRecvError;
     let slot = kind.run_slot(&mut app.tickets.work_items_record);
     let Some(run) = slot.as_ref() else { return };
-    let result = match run.result.try_recv() {
-        Ok(reply) => Ok(reply),
+    let reply = match run.result.try_recv() {
+        Ok(reply) => reply,
         Err(TryRecvError::Empty) => return,
-        Err(error @ TryRecvError::Disconnected) => Err(error),
+        Err(TryRecvError::Disconnected) => RecoveryReply {
+            result: Err(PageError::incomplete("the recovery worker stopped")),
+            may_have_written: true,
+        },
     };
     let RecoveryRun { root, account, .. } = slot.take().expect("polled a running recovery");
-    if !root.is_current() {
-        return;
+    let identity = verify_checkout(app, &root);
+    let settlement = RecoverySettlement { root, account, reply };
+    match identity {
+        Identity::Current => settle_recovery(app, settlement),
+        Identity::Unknown => app.tickets.work_items_record.deferred_recoveries.push(settlement),
+        Identity::Different(_) => {}
     }
-    let (report, result) = match result {
-        Ok(reply) => (WriteReport::recovery(root.clone(), reply.may_have_written, account), reply.result),
-        Err(TryRecvError::Disconnected) => (
-            WriteReport::recovery(root.clone(), true, account),
-            Err(PageError::incomplete("the recovery worker stopped")),
-        ),
-        Err(TryRecvError::Empty) => unreachable!("a running recovery remains in its slot"),
-    };
-    write_finished(app, report);
+}
+
+fn settle_recovery(app: &mut SolveApp, settlement: RecoverySettlement) {
+    let RecoverySettlement { root, account, reply } = settlement;
+    apply_write_report(app, WriteReport::recovery(root.clone(), reply.may_have_written, account));
     let current = shown_checkout(app);
     let current_account = account == account_epoch(app);
-    match result {
+    match reply.result {
         Ok(outcomes) => {
             // Proven success: only this checkout's holds may be released.
             if current_account {

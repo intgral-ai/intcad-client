@@ -3267,7 +3267,7 @@ impl SolveApp {
         save_job::tick(self, false);
         save_job::tick_record(self, false);
         #[cfg(not(target_arch = "wasm32"))]
-        crate::tickets::poll_record_background(self);
+        crate::tickets::poll_record_background(self, ctx);
         edit_in_place::tick(self);
         let typing = ctx.egui_wants_keyboard_input();
         if ctx.input(|i| i.pointer.button_clicked(egui::PointerButton::Extra1) || (i.key_pressed(egui::Key::BrowserBack) && !typing)) {

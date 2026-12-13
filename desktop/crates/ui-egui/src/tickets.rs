@@ -327,14 +327,15 @@ pub fn placement(app: &mut SolveApp, ctx: &egui::Context) -> Option<egui::Rect> 
 
 /// The folder of the open design's project, if it is in one.
 pub fn root(app: &mut SolveApp) -> Option<PathBuf> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        app.tickets.root = work_items_record::sync_open_roots(app);
+    }
     if app.tickets.path != app.session.path {
         app.tickets.path = app.session.path.clone();
-        app.tickets.root = app.session.path.as_deref().and_then(|path| intcad_project::project::Project::locate(std::path::Path::new(path)));
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(target_arch = "wasm32")]
         {
-            let key = app.tickets.root.as_deref().map(work_items_record::RootKey::new);
-            app.tickets.root = key.as_ref().map(|key| key.as_path().to_owned());
-            work_items_record::observe_checkout(&mut app.tickets.work_items_record, key);
+            app.tickets.root = app.session.path.as_deref().and_then(|path| intcad_project::project::Project::locate(std::path::Path::new(path)));
         }
         app.tickets.seen = None;
         app.tickets.last_states = None;
@@ -349,11 +350,15 @@ pub fn project_changed(app: &mut SolveApp) {
     app.tickets.path = None;
     app.tickets.root = None;
     #[cfg(not(target_arch = "wasm32"))]
-    work_items_record::observe_checkout(&mut app.tickets.work_items_record, None);
+    work_items_record::rediscover_checkout(app);
+    app.tickets.work_items_setup_error = None;
+    reset_project_view(app);
+}
+
+fn reset_project_view(app: &mut SolveApp) {
     app.tickets.seen = None;
     app.tickets.last_states = None;
     app.tickets.started_bodies.clear();
-    app.tickets.work_items_setup_error = None;
     #[cfg(not(target_arch = "wasm32"))]
     app.tickets.work_items.observe(None);
     #[cfg(not(target_arch = "wasm32"))]
@@ -390,6 +395,16 @@ pub use work_items_record::{AccountEpoch, WriteReport};
 pub(crate) use work_items_record::account_epoch as work_items_account_epoch;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use work_items_record::RootKey as WorkItemsRootKey;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_items_readable_checkout(app: &SolveApp) -> Option<&WorkItemsRootKey> {
+    work_items_record::readable_checkout(app)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_items_verify_checkout(app: &mut SolveApp, checkout: &WorkItemsRootKey) -> bool {
+    matches!(work_items_record::verify_checkout(app, checkout), work_items_record::Identity::Current)
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn work_items_record_write_finished(app: &mut SolveApp, report: WriteReport) {
@@ -485,15 +500,19 @@ pub fn work_items_manual_directories(app: &SolveApp) -> Vec<String> {
 /// Whether the project is known but has no repository at its root yet, so version history can be
 /// started from the Tickets view.
 pub fn setup_available(app: &mut SolveApp) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        root(app);
+        work_items_record::checkout_path(app).is_some_and(|root| !root.join(".git").exists())
+    }
+    #[cfg(target_arch = "wasm32")]
     root(app).is_some_and(|root| !root.join(".git").exists())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn observe_work_items(app: &mut SolveApp) {
-    if work_items_record::checkout_replaced(app) {
-        project_changed(app);
-    }
     let root = root(app);
+    work_items_record::poll_identities(app, None);
     app.tickets.work_items.observe(root.as_deref());
     // A closed selection discards its completion, but not the occupied slot.
     if app.tickets.work_items_history.as_ref().is_some_and(|worker| worker.thread.is_finished())
@@ -577,7 +596,8 @@ pub fn goal_publishing(app: &SolveApp) -> bool {
 
 /// Poll every record/recovery worker from the always-run frame path, not only the Tickets frame.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn poll_record_background(app: &mut SolveApp) {
+pub(crate) fn poll_record_background(app: &mut SolveApp, ctx: &egui::Context) {
+    work_items_record::poll_identities(app, Some(ctx));
     work_items_record::poll_background(app);
     settle_pending_reloads(app);
 }
@@ -985,6 +1005,7 @@ pub fn goal_frame(app: &mut SolveApp, ctx: &egui::Context, visible: bool, inbox_
 pub fn poll_background(app: &mut SolveApp, ctx: &egui::Context) {
     use intcad_project::work_items::panel::ThirdEditorStatus;
     // The contribution/header read also finishes while Tickets is hidden.
+    work_items_record::poll_identities(app, Some(ctx));
     work_items_read::poll(app, ctx);
     // An owner-admitted publication is reaped here even on the Assistant or Home page.
     goal::poll_protected(app, ctx);
@@ -2490,7 +2511,8 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "language": app.preferences.language, "strings": page_strings(),
             "workItemsContext": app.tickets.work_items.context(),
             "workItemsSetupError": app.tickets.work_items_setup_error,
-            "workItemsCanComment": app.account.is_installed() && app.tickets.host.enabled && app.tickets.host.account.is_some(),
+            "workItemsCanComment": work_items_record::readable_checkout(app).is_some()
+                && app.account.is_installed() && app.tickets.host.enabled && app.tickets.host.account.is_some(),
             "workItemsRecord": crate::save_job::record_page(app),
             "workItemsUnrecorded": work_items_record::page(app),
             "workItemsNotice": notice.first,
@@ -2879,6 +2901,9 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
     // The terminal write notice is local text; dismissing it is not a write or a recovery, so
     // it is allowed while signed out and never clears a pending decision.
     if kind == "ticket_work_items_notice_dismiss" {
+        if !work_items_record::verify_shown_checkout(app) {
+            return Ok(());
+        }
         observe_work_items(app);
         let context = action.get("context").and_then(serde_json::Value::as_str).unwrap_or_default();
         if app.tickets.work_items.context() == context {
@@ -2890,6 +2915,11 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
     let review = goal::Operation::from_wire(kind);
     if review.is_none() && (kind.starts_with("ticket_work_items_goal_") || kind.starts_with("ticket_work_items_delivery_change_")) {
         return Err("unknown Tickets review action".into());
+    }
+    if kind.starts_with("ticket_work_items_") && !work_items_record::verify_shown_checkout(app) {
+        answer(app, (n, ask, false));
+        ctx.request_repaint();
+        return Err("the project checkout could not be verified; check it again".into());
     }
     if let Some(operation) = contribution::Operation::from_wire(kind) {
         let result = contribution::receive(app, ctx, operation, &action);

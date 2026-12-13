@@ -72,6 +72,7 @@ pub(super) struct State {
     live: Option<Live>,
     checkout: Option<RootKey>,
     worker: Option<Worker>,
+    deferred_publications: Vec<Worker>,
     accepted: BTreeSet<String>,
     reply: Option<Reply>,
     // Keep a hold even if the person leaves this checkout and returns in the
@@ -142,6 +143,12 @@ impl State {
 
     pub(super) fn clear_delivery_holds(&mut self, checkout: &RootKey) {
         self.delivery_holds.retain(|(held, _), _| held != checkout);
+    }
+
+    pub(super) fn clear_checkout_holds(&mut self, checkout: &RootKey) {
+        self.clear_delivery_holds(checkout);
+        self.uncertain.retain(|(held, _), _| held != checkout);
+        self.deferred_publications.retain(|worker| worker.root.as_ref() != Some(checkout));
     }
 
     fn hold(&self, item: &str) -> Option<&Uncertain> {
@@ -317,7 +324,7 @@ pub(super) fn observe(app: &mut SolveApp) {
             invalidate(&mut app.tickets);
         }
         app.tickets.work_items_goal.live = Some(live);
-        app.tickets.work_items_goal.checkout = checkout.as_deref().map(RootKey::new);
+        app.tickets.work_items_goal.checkout = super::work_items_record::readable_checkout(app).cloned();
     }
 }
 
@@ -359,6 +366,15 @@ pub(super) fn visibility(app: &mut SolveApp, shown: bool) {
 /// Reap exactly one finished, owner-admitted publication on the always-run path. Unadmitted
 /// preparations are never completed here: they belong to the visible page's own frame.
 pub(super) fn poll_protected(app: &mut SolveApp, ctx: &egui::Context) {
+    use super::work_items_record::{Identity, unverified, verify_checkout};
+    for worker in std::mem::take(&mut app.tickets.work_items_goal.deferred_publications) {
+        let checkout = worker.root.as_ref().expect("protected worker owns a checkout");
+        if unverified(app, checkout) {
+            app.tickets.work_items_goal.deferred_publications.push(worker);
+        } else {
+            complete_publication(app, worker);
+        }
+    }
     let Some(worker) = app.tickets.work_items_goal.worker.as_ref().filter(|worker| worker.protected) else {
         return;
     };
@@ -367,7 +383,12 @@ pub(super) fn poll_protected(app: &mut SolveApp, ctx: &egui::Context) {
         return;
     }
     let worker = app.tickets.work_items_goal.worker.take().expect("observed protected goal worker");
-    complete_publication(app, worker);
+    let checkout = worker.root.as_ref().expect("protected worker owns a checkout");
+    match verify_checkout(app, checkout) {
+        Identity::Current => complete_publication(app, worker),
+        Identity::Unknown => app.tickets.work_items_goal.deferred_publications.push(worker),
+        Identity::Different(_) => {}
+    }
     ctx.request_repaint();
 }
 
@@ -392,9 +413,7 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context, frame_settled: bool)
     if protected {
         // Once admitted, the publication cannot be cancelled by navigation, a page generation
         // or an account change. The owner takes its result now and reconciles it even hidden.
-        let worker = goal.worker.take().expect("observed protected goal worker");
-        complete_publication(app, worker);
-        ctx.request_repaint();
+        poll_protected(app, ctx);
         return;
     }
     if !shown {

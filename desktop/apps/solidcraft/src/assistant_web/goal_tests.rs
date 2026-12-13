@@ -4966,14 +4966,32 @@ fn a_goal_publication_from_a_symlinked_design_admits_its_canonical_checkout() {
 fn a_moved_checkout_does_not_offer_its_notice_on_another_project() {
     let mut goal = Goal::new();
     ui::tickets::test_write_notice(&mut goal.app, "deliver", "recorded");
-    assert!(goal.state()["workItemsNotice"].is_object());
+    let recorded = goal.state()["workItemsNotice"]["commit"].clone();
+    assert!(recorded.is_string());
     let moved = goal.root.with_extension("moved");
     std::fs::rename(&goal.root, &moved).unwrap();
-    assert!(goal.state()["workItemsNotice"].is_null());
+    wait_for_checkout_state(&mut goal, |page| page["workItemsNotice"].is_null());
     let (other, _) = open_second_project(&mut goal.app);
     assert!(goal.state()["workItemsNotice"].is_null());
     std::fs::rename(moved, &goal.root).unwrap();
+    let original = ui::documents::open_sessions(&goal.app).iter()
+        .position(|session| session.path.as_deref().is_some_and(|path| std::path::Path::new(path).starts_with(&goal.root)))
+        .unwrap();
+    ui::documents::switch(&mut goal.app, original);
+    wait_for_checkout_state(&mut goal, |page| page["workItemsNotice"]["commit"] == recorded);
     std::fs::remove_dir_all(other).unwrap();
+}
+
+fn wait_for_checkout_state(goal: &mut Goal, ready: impl Fn(&Value) -> bool) -> Value {
+    let until = Instant::now() + Duration::from_secs(3);
+    loop {
+        let state = goal.state();
+        if ready(&state) {
+            return state;
+        }
+        assert!(Instant::now() < until, "the checkout observation did not reach the required state");
+        std::thread::yield_now();
+    }
 }
 
 #[test]
@@ -4992,7 +5010,9 @@ fn replacing_a_checkout_at_the_same_path_does_not_inherit_its_notice_or_decision
     let moved = goal.root.with_extension("replaced");
     std::fs::rename(&goal.root, &moved).unwrap();
     std::fs::rename(&other.root, &goal.root).unwrap();
-    let replacement = goal.state();
+    let replacement = wait_for_checkout_state(&mut goal, |page| {
+        page["workItemsContext"] != original["workItemsContext"]
+    });
     assert_ne!(replacement["workItemsContext"], original["workItemsContext"]);
     assert!(replacement["workItemsNotice"].is_null());
     assert!(replacement["workItemsUnrecorded"]["restoreConfirm"].is_null());
