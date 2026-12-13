@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 use intcad_entitlement::Refusal;
 use serde_json::{Value, json};
+
+use super::test_support::Temp;
 use solidcraft_engine::Session;
 use solidcraft_ui_egui::{self as ui, account::{AccountPort, AccountView, DeleteAccountGuide, DeviceCode, OwnModelView}};
 
@@ -50,12 +52,9 @@ struct Host {
     ctx: egui::Context,
     root: PathBuf,
     design: PathBuf,
-}
-
-impl Drop for Host {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
+    // Fields drop after Drop::drop in declaration order; the owned folder goes last.
+    #[allow(dead_code)] // owned for its Drop, never otherwise read
+    root_owner: Temp,
 }
 
 impl Host {
@@ -69,12 +68,11 @@ impl Host {
 
     fn with_identity(label: &str, identity: bool, signed_in: bool) -> Self {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "intcad-record-host-{label}-{}-{}",
-            std::process::id(),
+        let root_owner = Temp::new(&format!(
+            "record-host-{label}-{}",
             N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = root_owner.to_path_buf();
         let git = |args: &[&str]| {
             let output = std::process::Command::new("git").current_dir(&root).args(args).output().unwrap();
             assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
@@ -113,7 +111,7 @@ impl Host {
         ui::tickets::pass_host(&mut app);
         let ctx = egui::Context::default();
         ui::fonts::setup_bundled_fonts(&ctx);
-        Self { app, ctx, root, design }
+        Self { app, ctx, root, design, root_owner }
     }
 
     fn git_text(&self, args: &[&str]) -> String {
@@ -267,13 +265,9 @@ fn a_hidden_tickets_view_still_completes_a_recovery_on_the_always_run_logic_path
 }
 
 /// Open a second real project with `Box.sc` and make it the active tab.
-fn open_second_project(app: &mut SolveApp) -> (PathBuf, u64) {
-    let root = std::env::temp_dir().join(format!(
-        "intcad-record-second-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
-    std::fs::create_dir(&root).unwrap();
+fn open_second_project(app: &mut SolveApp) -> (PathBuf, u64, Temp) {
+    let owner = Temp::new("record-second");
+    let root = owner.to_path_buf();
     let out = std::process::Command::new("git").current_dir(&root).args(["init", "-qb", "main"]).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let git = |args: &[&str]| {
@@ -295,7 +289,7 @@ fn open_second_project(app: &mut SolveApp) -> (PathBuf, u64) {
     ui::documents::open_tab(app, session).unwrap();
     let index = ui::documents::open_sessions(app).len() - 1;
     ui::documents::switch(app, index);
-    (root, uid)
+    (root, uid, owner)
 }
 
 #[test]
@@ -308,7 +302,7 @@ fn a_late_inspect_does_not_clobber_another_projects_banner() {
     let gate = ui::tickets::test_stall_next_inspect_worker();
     host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap();
     assert!(ui::tickets::work_items_inspect_busy(&host.app));
-    let (root_b, _) = open_second_project(&mut host.app);
+    let (_root_b, _, _owner_b) = open_second_project(&mut host.app);
     ui::tickets::tick(&mut host.app);
     ui::tickets::test_set_record_error(&mut host.app,
         intcad_project::work_items::PageError::refused(
@@ -325,7 +319,6 @@ fn a_late_inspect_does_not_clobber_another_projects_banner() {
     assert!(state["workItemsUnrecorded"]["paths"].as_array().unwrap().is_empty(),
         "A's inspected rows clobbered B's banner: {state}");
     assert!(state["workItemsUnrecorded"]["inspect"].is_null(), "{state}");
-    std::fs::remove_dir_all(root_b).unwrap();
 }
 
 #[test]
@@ -360,7 +353,7 @@ fn a_late_recovery_queues_its_reload_for_its_admitted_root_only() {
     ]);
     let gate = ui::tickets::test_stall_next_recovery_worker();
     ui::tickets::test_start_recovery_worker(&mut host.app, &host.ctx).unwrap();
-    let (root_b, _) = open_second_project(&mut host.app);
+    let (root_b, _, _owner_b) = open_second_project(&mut host.app);
     ui::tickets::tick(&mut host.app);
     gate.send(()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -374,7 +367,6 @@ fn a_late_recovery_queues_its_reload_for_its_admitted_root_only() {
     assert!(!ui::tickets::test_pending_reload_roots(&host.app).contains(&root_b));
     let state = host.state();
     assert!(state["workItemsUnrecorded"]["error"].is_null(), "{state}");
-    std::fs::remove_dir_all(root_b).unwrap();
 }
 
 #[test]
@@ -451,7 +443,7 @@ fn a_late_lock_recovery_queues_its_reload_for_its_admitted_root_only() {
         },
     ]);
     ui::tickets::test_start_lock_worker(&mut host.app, &host.ctx).unwrap();
-    let (root_b, _) = open_second_project(&mut host.app);
+    let (_root_b, _, _owner_b) = open_second_project(&mut host.app);
     ui::tickets::tick(&mut host.app);
     let deadline = Instant::now() + Duration::from_secs(20);
     while ui::tickets::work_items_lock_busy(&host.app) {
@@ -463,7 +455,6 @@ fn a_late_lock_recovery_queues_its_reload_for_its_admitted_root_only() {
         "A's lock-recovery path install was discarded when B was current");
     let state = host.state();
     assert!(state["workItemsUnrecorded"]["error"].is_null(), "{state}");
-    std::fs::remove_dir_all(root_b).unwrap();
 }
 
 #[test]
@@ -918,18 +909,13 @@ fn record_save_as_into_the_project_records_and_outside_records_nothing() {
     assert_eq!(host.state()["workItemsRecord"]["status"], "recorded");
 
     let mut outside_host = Host::new("outside");
-    let outside_root = outside_host
-        .root
-        .parent()
-        .unwrap()
-        .join(format!("intcad-record-outside-{}-{}", std::process::id(), outside_host.root.file_name().unwrap().to_string_lossy()));
-    std::fs::create_dir_all(&outside_root).unwrap();
+    let outside_owner = Temp::new("record-outside");
+    let outside_root = outside_owner.join("outside");
     let outside = outside_root.join("Free.sc");
     let before = outside_host.count();
     outside_host.save("file.save_as", json!({"path": outside.to_string_lossy(), "overwrite": true}));
     assert_eq!(outside_host.count(), before, "a save outside Work Items records nothing");
     assert!(ui::save_job::record_status(&outside_host.app).is_none(), "no extra record status outside a repository");
-    let _ = std::fs::remove_dir_all(&outside_root);
 }
 
 #[test]
@@ -1112,9 +1098,8 @@ fn record_snapshot_refusal_keeps_the_save_and_shows_saved_not_recorded() {
 
 #[test]
 fn record_missing_identity_offers_the_identity_form_and_records_after_it() {
-    let global = std::env::temp_dir().join(format!("intcad-record-identity-{}", std::process::id()));
-    std::fs::create_dir_all(&global).unwrap();
-    let global = global.join("gitconfig");
+    let global_owner = Temp::new("record-identity");
+    let global = global_owner.join("gitconfig");
     std::fs::write(&global, "").unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "assistant_web::work_items_record_tests::record_missing_identity_child", "--nocapture", "--test-threads=1"])
@@ -2175,7 +2160,7 @@ fn pending_decisions_survive_hidden_panel_and_root_switch_until_close() {
     assert!(hidden["workItemsUnrecorded"]["restoreConfirm"].is_array());
     assert!(hidden["workItemsUnrecorded"]["discardConfirm"].is_object());
     // A→B→A keeps the decisions because A never closed.
-    let (root_b, _) = open_second_project(&mut host.app);
+    let (_root_b, _, _owner_b) = open_second_project(&mut host.app);
     ui::tickets::tick(&mut host.app);
     let b = host.state();
     assert!(b["workItemsUnrecorded"]["restoreConfirm"].is_null(),
@@ -2191,7 +2176,6 @@ fn pending_decisions_survive_hidden_panel_and_root_switch_until_close() {
     let closed = host.state();
     assert!(closed["workItemsUnrecorded"]["restoreConfirm"].is_null(), "{closed}");
     assert!(closed["workItemsUnrecorded"]["discardConfirm"].is_null(), "{closed}");
-    std::fs::remove_dir_all(root_b).unwrap();
 }
 
 #[test]
@@ -2296,7 +2280,7 @@ fn a_disconnected_record_worker_admits_its_own_root() {
         panic!("the record worker stopped after recording without reporting");
     });
     host.send(json!({"type":"ticket_work_items_record_now","context":context})).unwrap();
-    let (root_b, _) = open_second_project(&mut host.app);
+    let (root_b, _, _owner_b) = open_second_project(&mut host.app);
     let bytes_b = std::fs::read(root_b.join("Box.sc")).unwrap();
     let git_b = intcad_project::work_items::Git::open(&root_b).unwrap();
     let tip_b = git_b.resolve("HEAD").unwrap();
@@ -2313,7 +2297,6 @@ fn a_disconnected_record_worker_admits_its_own_root() {
     assert_eq!(git_b.resolve("HEAD").unwrap(), tip_b);
     assert_eq!(std::fs::read(root_b.join("Box.sc")).unwrap(), bytes_b);
     assert_eq!(std::fs::read(&host.design).unwrap(), bytes_a);
-    std::fs::remove_dir_all(root_b).unwrap();
 }
 
 #[test]
@@ -2325,7 +2308,7 @@ fn pending_decisions_are_not_offered_or_acted_on_for_another_root() {
     adoption_archive(&mut host, "crossroot", &[("Box.sc", &saved, &worktree, Some(&base))]);
     ui::tickets::test_set_pending_archive_decisions(&mut host.app, "crossroot");
     assert!(host.state()["workItemsUnrecorded"]["restoreConfirm"].is_array());
-    let (root_b, _) = open_second_project(&mut host.app);
+    let (root_b, _, _owner_b) = open_second_project(&mut host.app);
     let b = host.state();
     assert!(b["workItemsUnrecorded"]["restoreConfirm"].is_null(),
         "root A's prompt was offered while B was shown: {b}");
@@ -2362,7 +2345,6 @@ fn pending_decisions_are_not_offered_or_acted_on_for_another_root() {
     assert!(a["workItemsUnrecorded"]["restoreConfirm"].is_array(), "A's prompt was lost");
     host.send(json!({"type":"ticket_work_items_recovery_keep","context":a["workItemsContext"],
         "action":"crossroot","root":host.root.to_string_lossy()})).unwrap();
-    std::fs::remove_dir_all(root_b).unwrap();
 }
 
 #[test]
@@ -2448,7 +2430,7 @@ fn a_record_in_root_b_does_not_drop_root_as_decisions() {
     host.send_archive(json!({"type":"ticket_work_items_recovery_discard","context":context,"action":"recorddiscarda"})).unwrap();
     assert!(host.state()["workItemsUnrecorded"]["restoreConfirm"].is_array());
     assert_eq!(host.state()["workItemsUnrecorded"]["discardConfirm"]["action"], "recorddiscarda");
-    let (root_b, _) = open_second_project(&mut host.app);
+    let (root_b, _, _owner_b) = open_second_project(&mut host.app);
     let bytes_b = std::fs::read(root_b.join("Box.sc")).unwrap();
     write_adoption_archive(&root_b, "recordcrossb", &[("Box.sc", &saved, &bytes_b, Some(&base))]);
     write_publication_archive(&root_b, "recorddiscardb", false);
@@ -2481,7 +2463,6 @@ fn a_record_in_root_b_does_not_drop_root_as_decisions() {
     assert_eq!(a["workItemsUnrecorded"]["discardConfirm"]["action"], "recorddiscarda");
     assert_eq!(host.head(), tip_a);
     assert_eq!(std::fs::read(&host.design).unwrap(), worktree);
-    std::fs::remove_dir_all(root_b).unwrap();
 }
 
 #[test]
@@ -2552,13 +2533,12 @@ fn an_archive_read_failure_keeps_pending_decisions() {
 fn switching_roots_is_not_a_new_project_open() {
     let mut host = Host::new("switch-roots");
     host.state();
-    let (root_b, _) = open_second_project(&mut host.app);
+    let (_root_b, _, _owner_b) = open_second_project(&mut host.app);
     ui::tickets::tick(&mut host.app);
     let journal = adoption_journal(&host, "switchjournal", &design_bytes(5.0));
     activate_root(&mut host.app, &host.root);
     for _ in 0..4 { host.app.logic(&host.ctx); }
     assert!(journal.exists(), "returning to A admitted another automatic recovery");
-    std::fs::remove_dir_all(root_b).unwrap();
 }
 #[test]
 fn a_failed_inspect_open_is_a_read_error_and_offers_no_recovery() {
@@ -3117,9 +3097,8 @@ fn record_recovery_refusal_keeps_inspect_read_only_until_explicit_recovery() {
 
 #[test]
 fn tickets_ipc_has_one_identity_action_and_it_needs_no_sign_in() {
-    let global = std::env::temp_dir().join(format!("intcad-record-identity-ipc-{}", std::process::id()));
-    std::fs::create_dir_all(&global).unwrap();
-    let global = global.join("gitconfig");
+    let global_owner = Temp::new("record-identity-ipc");
+    let global = global_owner.join("gitconfig");
     std::fs::write(&global, "").unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "assistant_web::work_items_record_tests::tickets_identity_child", "--nocapture", "--test-threads=1"])
