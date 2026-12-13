@@ -321,8 +321,7 @@ pub(crate) fn test_fact_clear_count() -> usize {
     TEST_FACT_CLEARS.with(std::cell::Cell::get)
 }
 #[cfg(any(test, feature = "test-support"))]
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn set_test_spawn_cost(cost: Duration) {
+pub fn set_test_spawn_cost(cost: Duration) {
     TEST_SPAWN_COST_MS.with(|ms| ms.set(cost.as_millis() as u64));
 }
 #[cfg(any(test, feature = "test-support"))]

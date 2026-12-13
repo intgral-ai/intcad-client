@@ -1586,3 +1586,91 @@ fn the_goal_commands_close_and_deliver_on_evidence() {
     });
     assert_eq!(receipt.extra["decision"], "evidence");
 }
+
+#[cfg(feature = "test-support")]
+#[test]
+fn window_budget_12_and_50() {
+    use intcad_project::work_items::git::{reset_test_spawn_count, set_test_spawn_cost, test_spawn_count};
+    use std::time::Duration;
+
+    let mut over = Vec::new();
+    for cost in [0, 200] {
+        for size in [12, 50] {
+            let project = Project::new(&format!("window-budget-{size}-{cost}"));
+            build_passing(&project, "refs/heads/main", true);
+            let proposed_id = "pending-link";
+            let proposal = project.task(proposed_id, &project.base, &pending(proposed_id, volume(24000.0)), agent());
+            let linked = ["linked-a", "linked-b"];
+            for id in linked {
+                let mut item = goal(&[proposed_id], Some("refs/heads/main"));
+                item.id = id.into();
+                project.task(id, &project.base, &item, human());
+            }
+            let decision = project.store.open_decision(
+                &agent_actor(), "Linked decision", "", &[linked[0].into()],
+                vec![kinds::Alternative {
+                    id: "a".into(), title: "Inspect the bracket".into(), candidate: None,
+                    review: None, note: String::new(),
+                }],
+            ).unwrap();
+            for index in 8..size {
+                let id = format!("unrelated-{index}");
+                let item = Item::new(id.clone(), "ticket", "Other work".into());
+                project.task(&id, &project.base, &item, human());
+            }
+            let note = format::event_bytes(&Event::new("comment", "alice".into(), Some("Note".into()))).unwrap();
+            let events: Vec<_> = (0..size)
+                .map(|index| (Item::event_path(GOAL, &format!("note-{index}")), Some(note.clone())))
+                .collect();
+            project.advance(GOAL, &events, "Fixture comments", human());
+            let candidate = project.freeze(GOAL, "refs/heads/main");
+            let mut session = Session::default();
+            session.path = Some(project.root.join("Bracket.sc").to_string_lossy().into_owned());
+            let mut run = |label, id, params, host: &Host| {
+                reset_test_spawn_count();
+                set_test_spawn_cost(Duration::from_millis(cost));
+                let result = command::execute(&mut session, host, id, &params).unwrap();
+                set_test_spawn_cost(Duration::ZERO);
+                let spawns = test_spawn_count();
+                eprintln!("{size} items ({cost} ms/spawn) {label}: {spawns} spawns");
+                if spawns > 250 {
+                    over.push(format!("{size} items ({cost} ms/spawn) {label}: {spawns}"));
+                }
+                result.unwrap_or_else(|error| panic!("{label}: {error}"))
+            };
+
+            let agent_host = command_host(Some("claude"));
+            let human_host = command_host(None);
+            assert_eq!(run("gate", "work_item.gate", json!({"goal": GOAL, "review": candidate.review}), &agent_host)["satisfied"], true);
+            let inspect = run("inspect", "work_item.inspect", json!({"id": GOAL}), &agent_host);
+            assert_eq!(inspect["events"].as_array().unwrap().len(), size + 1);
+            let open = run("open decisions", "work_item.open_decisions", json!({"ids": linked}), &agent_host);
+            assert_eq!(open["decisions"][0]["id"], decision.item.id);
+            run("close", "work_item.close_goal", json!({"goal": GOAL, "review": candidate.review}), &agent_host);
+            run("deliver", "work_item.deliver_goal", json!({"goal": GOAL, "review": candidate.review, "expectedTarget": candidate.target}), &agent_host);
+            let confirmed = run("confirm", "work_item.confirm_requirement", json!({"id": proposed_id, "seen": proposal}), &human_host);
+            assert_eq!(confirmed["carried"].as_array().unwrap().len(), linked.len());
+            assert!(confirmed["skipped"].as_array().unwrap().is_empty(), "{confirmed}");
+        }
+    }
+    assert!(over.is_empty(), "normal operations exceeded 250 spawns: {over:?}");
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn window_budget_refuses_oversized_event_history_without_a_partial_list() {
+    use intcad_project::work_items::{GitError, StoreError};
+
+    let project = Project::new("window-budget-over-limit");
+    let (tip, _) = build_passing(&project, "refs/heads/main", false);
+    let events: Vec<_> = (0..18).map(|index| {
+        let event = Event::new("comment", "alice".into(), Some(format!("{index} {}", "x".repeat(1024 * 1024))));
+        (Item::event_path(GOAL, &format!("big-{index}")), Some(format::event_bytes(&event).unwrap()))
+    }).collect();
+    assert!(project.store.events_at(GOAL, &tip).unwrap().is_empty());
+    let advanced = project.advance(GOAL, &events, "Oversized fixture event history", human());
+    assert!(matches!(
+        project.store.events_at(GOAL, &advanced),
+        Err(StoreError::Git(GitError::ReadLimited))
+    ));
+}
