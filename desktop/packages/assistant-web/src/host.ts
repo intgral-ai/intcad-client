@@ -516,6 +516,7 @@ export type TicketStringKey =
   | 'workItemsGoalDecide' | 'workItemsGoalReviewWork' | 'workItemsGoalViewResult' | 'workItemsGoalDelivered'
   | 'workItemsGoalUndone' | 'workItemsGoalProblem' | 'workItemsGoalReviewReady' | 'workItemsGoalReadyToClose'
   | 'workItemsGoalFetched' | 'workItemsGoalDestinationMissing' | 'workItemsGoalChooseDestination' | 'workItemsGoalDestinationUnverified'
+  | 'workItemsGoalNoAvailableDestination' | 'workItemsInboxIncomplete'
   | 'workItemsGoalRequirementsStep' | 'workItemsGoalTasksStep' | 'workItemsGoalChecksStep' | 'workItemsGoalDeliveryStep'
   | 'workItemsGoalRequirementsLater' | 'workItemsGoalTasksLater' | 'workItemsGoalChecksLater' | 'workItemsGoalDeliveryLater'
   | 'workItemsGoalRequirementsMet' | 'workItemsGoalTaskCount' | 'workItemsGoalWaiverCount'

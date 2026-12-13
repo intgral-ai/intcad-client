@@ -13,7 +13,7 @@ import { workItemRequestId } from './shared';
 type Recorded = Extract<WorkItemDefinitionReceipt, { status: 'recorded' }>;
 export type DefinitionEditor = { pin: WorkItemDefinitionPin } & (
   | { operation: 'create'; goalOnly?: boolean; title?: string; description?: string }
-  | { operation: 'edit'; item: string; title: string; description: string }
+  | { operation: 'edit'; item: string; title: string; description: string; goal?: boolean }
 );
 
 export function GoalHandoffForm({ editor, context, designs, receipt, words, canWrite, visible, onClose, onLocked }: {
@@ -115,9 +115,10 @@ function Pin({ pin, label }: { pin: WorkItemDefinitionPin; label: string }) {
   </dl>;
 }
 
-export function WorkItemDefinitionForm({ editor, view, words, visible, canWrite, onClose, writeRefusals, onLocked }: {
+export function WorkItemDefinitionForm({ editor, view, words, visible, canWrite, onClose, writeRefusals, onLocked, readNotice }: {
   editor: DefinitionEditor; view: WorkItemsSnapshot; words: TicketsState['strings']; canWrite: boolean;
   visible: boolean;
+  readNotice?: string;
   onClose: (receipt?: Recorded) => void;
   writeRefusals?: TicketsState['ticketWriteRefusals'];
   /** Whether the form holds a write whose outcome is unknown; the page keeps its draft then. */
@@ -232,6 +233,7 @@ export function WorkItemDefinitionForm({ editor, view, words, visible, canWrite,
         <Button type="button" size="sm" variant="ghost" icon={<RefreshCw />} disabled={waiting || refreshing || !!view.comparison} onClick={refresh}>{words.workItemsRefresh}</Button>
       </div>
       <Notice variant="warning"><Notice.Message>{words.workItemsDefExclusive}</Notice.Message></Notice>
+      {readNotice && <p role="status" className="text-sm">{readNotice}</p>}
       {editor.operation === 'edit' && <p className="break-all font-mono text-xs">{editor.item}</p>}
       <Pin pin={pin} label={operation === 'create' ? words.workItemsBase : words.workItemsEditTarget} />
       {stale && !locked && <p role="alert" className="text-sm">{words.workItemsDefStale}</p>}

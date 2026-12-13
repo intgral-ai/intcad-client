@@ -227,6 +227,9 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   const refreshButton = useRef<HTMLElement>(null);
   const returnFromDefinition = useRef<'create' | 'edit' | 'recorded' | null>(null);
   const canWrite = canComment && !view.definitionAdmissionError;
+  const editedGoal = editor?.operation === 'edit' && editor.goal && inbox
+    ? inbox.goals.find(goal => goal.goal === editor.item) ?? null : undefined;
+  const goalEditorReadOnly = editedGoal === null || !!(editedGoal?.legacy || editedGoal?.readOnly);
   const createGoal = (goal?: WorkItemsGoalProgress) => {
     if (canWrite && !owned && view.createBase && designs.length) {
       openDefinition({ operation: 'create', goalOnly: true, pin: view.createBase, title: goal?.title, description: goal?.description });
@@ -606,7 +609,9 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
             designs={designs} receipt={delegation} visible={showingDefinition} canWrite={canWrite && !owned}
             onLocked={setDefinitionLocked} onClose={closeDefinition} />
             : <WorkItemDefinitionForm editor={editor} view={view} words={words} visible={showingDefinition}
-              canWrite={canWrite && !owned} writeRefusals={writeRefusals} onLocked={setDefinitionLocked} onClose={closeDefinition} />}
+              canWrite={canWrite && !owned && !goalEditorReadOnly} writeRefusals={writeRefusals}
+              readNotice={goalEditorReadOnly ? inbox?.readNotice || words.workItemsInboxIncomplete : undefined}
+              onLocked={setDefinitionLocked} onClose={closeDefinition} />}
         </div>}
         {!showingDefinition && <>
         {delegation?.handoff && (delegation.status === 'recorded' || delegation.status === 'uncertain') &&
@@ -706,7 +711,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
               <Button ref={editDefinition} size="sm" variant="ghost" disabled={owned || commentBlocksDefinition} onClick={() => {
                 if (!detail.editTarget || !detail.definition) return;
                 openDefinition({ operation: 'edit', item: detail.id, pin: detail.editTarget,
-                  title: detail.definition.title, description: detail.definition.description ?? '' });
+                  title: detail.definition.title, description: detail.definition.description ?? '', goal: detail.definition.kind === 'goal' });
               }}>{words.workItemsEdit}</Button>
             )}
             {inbox && canWrite && detail.editTarget && !showingRequirement && (flowGoal || detail.definition?.kind === 'requirement') && (

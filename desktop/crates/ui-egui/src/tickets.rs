@@ -4388,6 +4388,8 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsGoalDestinationMissing", "ui.work_items_goal_destination_missing"),
         ("workItemsGoalChooseDestination", "ui.work_items_goal_choose_destination"),
         ("workItemsGoalDestinationUnverified", "ui.work_items_goal_destination_unverified"),
+        ("workItemsGoalNoAvailableDestination", "ui.work_items_goal_no_available_destination"),
+        ("workItemsInboxIncomplete", "ui.work_items_inbox_incomplete"),
         ("workItemsGoalReviewReady", "ui.work_items_goal_review_ready"),
         ("workItemsGoalReadyToClose", "ui.work_items_goal_ready_to_close"),
         ("workItemsGoalRequirementsStep", "ui.work_items_goal_requirements_step"),

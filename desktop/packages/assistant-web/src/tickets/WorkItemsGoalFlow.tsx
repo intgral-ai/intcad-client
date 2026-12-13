@@ -17,7 +17,7 @@ function counts(goal: Goal) {
   };
 }
 
-type GoalAction = 'new' | 'retry' | 'result' | 'confirm' | 'choose' | 'setTarget' | 'review' | 'progress';
+type GoalAction = 'new' | 'retry' | 'result' | 'confirm' | 'choose' | 'setTarget' | 'noTarget' | 'review' | 'progress';
 type Group = 'pending' | 'active' | 'completed';
 type NextStep = { kind: GoalAction; group: Group; state: string; action: string; step: number; secondary?: boolean; verifying?: boolean };
 
@@ -29,6 +29,9 @@ export function goalNextStep(goal: Goal, request: Request | undefined, words: Wo
 function describeGoal(goal: Goal, request: Request | undefined, words: Words): NextStep {
   if (goal.legacy) return { kind: 'new', group: 'active', state: words.workItemsGoalLegacy, action: words.workItemsGoalNew, step: 0 };
   if (request?.kind === 'setTarget' && !goal.readOnly) {
+    if (!goal.targetChoices?.length) {
+      return { kind: 'noTarget', group: 'pending', state: words.workItemsGoalNoAvailableDestination, action: '', step: 3 };
+    }
     return { kind: 'setTarget', group: 'pending', state: words.workItemsGoalDestinationMissing, action: words.workItemsGoalChooseDestination, step: 3 };
   }
   if (goal.unknown && !goal.scanLayout) return {
@@ -89,7 +92,7 @@ export function GoalHome({ inbox, otherGoals, words, canCreate, canWrite, open, 
       <p className="break-words text-sm">{next.state}</p>
       {task && !goal.unknown && <p className="break-words text-xs">{task.title}</p>}
       {!goal.unknown && <p className="text-xs text-muted-foreground">{progressText(goal, words).join(' · ')}</p>}
-      {(!['new', 'setTarget'].includes(next.kind) || canWrite) && <Button size="sm" variant={next.secondary ? 'ghost' : 'primary'}
+      {next.action && (!['new', 'setTarget'].includes(next.kind) || canWrite) && <Button size="sm" variant={next.secondary ? 'ghost' : 'primary'}
         disabled={next.kind === 'new' && !canCreate}
         aria-disabled={next.verifying && next.kind === 'result' ? true : undefined}
         onClick={() => {
@@ -162,7 +165,7 @@ export function WorkItemsGoalFlow({ goal, request, words, language, nextAction }
         </li>)}</ul></> },
     { id: 'delivery', title: words.workItemsGoalDeliveryStep, later: words.workItemsGoalDeliveryLater, content:
       <>{fact && <p>{[outcome?.actor, at, fact].filter(Boolean).join(' · ')}</p>}
-        {!goal.target && next.kind !== 'setTarget' && <p>{words.workItemsGoalNoDestination}</p>}</> },
+        {!goal.target && next.kind !== 'setTarget' && next.kind !== 'noTarget' && <p>{words.workItemsGoalNoDestination}</p>}</> },
   ];
   return <section data-goal-flow className="space-y-2">
     <p className="break-words text-sm" role="status">{next.state}</p>
