@@ -415,7 +415,7 @@ fn spawn_record(app: &mut SolveApp, task: RecordTask, captured: crate::tickets::
     #[cfg(feature = "test-support")]
     let hooks = TEST_RECORD_HOOKS.take();
     let checkout = captured.clone();
-    let spawned = std::thread::Builder::new().name("work-item-record".into()).spawn(move || {
+    let spawn = || std::thread::Builder::new().name("work-item-record".into()).spawn(move || {
         #[cfg(feature = "test-support")]
         let after = hooks.map(|(before, after)| {
             before();
@@ -426,6 +426,14 @@ fn spawn_record(app: &mut SolveApp, task: RecordTask, captured: crate::tickets::
         if let Some(after) = after { after(); }
         let _ = tx.send(reply);
     });
+    #[cfg(feature = "test-support")]
+    let spawned = if TEST_RECORD_SPAWN_FAILURE.take() {
+        Err(std::io::Error::other("injected record spawn loss"))
+    } else {
+        spawn()
+    };
+    #[cfg(not(feature = "test-support"))]
+    let spawned = spawn();
     match spawned {
         Ok(_) => {
             app.save_record.running = Some(RunningRecord { result: rx, root: captured, path, generation, account });
@@ -454,8 +462,14 @@ type TestRecordHook = Box<dyn FnOnce() + Send>;
 
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 thread_local! {
+    static TEST_RECORD_SPAWN_FAILURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static TEST_RECORD_HOOKS: std::cell::Cell<Option<(TestRecordHook, TestRecordHook)>> =
         const { std::cell::Cell::new(None) };
+}
+
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_fail_record_spawn() {
+    TEST_RECORD_SPAWN_FAILURE.set(true);
 }
 
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
@@ -905,6 +919,16 @@ pub fn test_complete_record_outcome(
     let account = crate::tickets::work_items_account_epoch(app);
     complete_record(app, RecordReply {
         task: RecordTask::Current(root.clone()), root, path, outcome: Ok(outcome),
+    }, checkout, account);
+}
+
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_complete_changed_record(app: &mut SolveApp, root: PathBuf, path: Option<String>) {
+    let checkout = crate::tickets::WorkItemsRootKey::new(&root);
+    let account = crate::tickets::work_items_account_epoch(app);
+    complete_record(app, RecordReply {
+        task: RecordTask::Current(root.clone()), root, path,
+        outcome: Err(crate::tickets::work_items_checkout_changed_error()),
     }, checkout, account);
 }
 

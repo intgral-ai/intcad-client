@@ -714,6 +714,125 @@ fn a_record_that_wrote_nothing_names_only_its_available_next_step() {
 }
 
 #[test]
+fn save_during_an_outside_operation_does_not_capture_or_record() {
+    let mut host = Host::new("save-with-operation");
+    let git = intcad_project::work_items::Git::open(&host.root).unwrap();
+    let head = host.head();
+    let marker = git.git_dir().join("MERGE_HEAD");
+    std::fs::write(&marker, format!("{head}\n")).unwrap();
+    host.change_design();
+    let bytes = solidcraft_engine::io::write_design(&host.app.session.doc);
+    let object = git.hash_blob(&bytes).unwrap();
+    host.save("file.save", json!({}));
+    assert_eq!(std::fs::read(&host.design).unwrap(), bytes);
+    assert!(!host.app.session.is_dirty());
+    assert_eq!(host.head(), head);
+    assert_eq!(git.object_kind(&object).unwrap(), None, "capture must not write an object");
+    let state = host.state();
+    let error = &state["workItemsRecord"]["reason"];
+    assert_eq!(error["situation"], "unfinished_project");
+    assert_eq!(error["action"], "none");
+    assert_eq!(error["summary"], "Your design was saved but not recorded. An operation outside IntCAD has not finished.");
+    std::fs::remove_file(marker).unwrap();
+    host.change_design();
+    host.save("file.save", json!({}));
+    assert_ne!(host.head(), head);
+}
+
+#[test]
+fn record_checkout_change_keeps_the_refresh_control() {
+    let mut host = Host::new("record-checkout-change");
+    for (language, summary, next) in [
+        ("en", "The project changed since you looked.", "Refresh, then try again."),
+        ("zh", "自你上次查看后项目已变化。", "请刷新后重试。"),
+    ] {
+        host.app.preferences.language = language.into();
+        for path in [Some(host.relative()), None] {
+            ui::save_job::test_complete_changed_record(&mut host.app, host.root.clone(), path);
+            let state = host.state();
+            let error = &state["workItemsRecord"]["reason"];
+            assert_eq!(error["refusal"], "checkout_changed");
+            assert_eq!(error["action"], "refresh");
+            assert_eq!(error["summary"], summary);
+            assert_eq!(error["next"], next);
+            assert_eq!(host.app.status.as_ref().unwrap().0, summary);
+        }
+    }
+}
+
+#[test]
+fn record_spawn_failure_is_a_retryable_saved_design() {
+    let mut host = Host::new("record-spawn");
+    let head = host.head();
+    for (language, summary, next) in [
+        ("en", "Your file is saved. It has not been recorded as a version yet.", "Use Retry to record it."),
+        ("zh", "文件已保存，但尚未记录为版本。", "请使用“重试”来记录。"),
+    ] {
+        host.app.preferences.language = language.into();
+        host.change_design();
+        ui::save_job::test_fail_record_spawn();
+        host.save("file.save", json!({}));
+        let state = host.state();
+        let error = &state["workItemsRecord"]["reason"];
+        assert!(!host.app.session.is_dirty());
+        assert_eq!(host.head(), head);
+        assert_eq!(error["action"], "retry");
+        assert_eq!(error["summary"], summary);
+        assert_eq!(error["next"], next);
+        assert!(error["details"].as_str().unwrap().contains("injected record spawn loss"));
+    }
+}
+
+#[test]
+fn all_write_messages_wait_for_recovery_in_another_open_project() {
+    let mut host = Host::new("other-project-owner");
+    let gate = ui::tickets::test_stall_next_recovery_worker();
+    let context = host.context();
+    host.send(json!({"type": "ticket_work_items_recovery_run", "context": context})).unwrap();
+    let (other, _) = open_second_project(&mut host.app);
+    ui::tickets::tick(&mut host.app);
+    let state = host.state();
+    let context = &state["workItemsContext"];
+    let page = &state["workItemsGoalPage"];
+    let reason = "Wait for recovery to finish in another open project.";
+    assert_eq!(state["workItemsOwned"], true);
+    assert_eq!(state["workItemsOwnerReason"], reason);
+    for message in [
+        json!({"type":"ticket_work_items_recovery_run","context":context}),
+        json!({"type":"ticket_work_items_lock_recover","context":context}),
+        json!({"type":"ticket_work_items_recovery_force","context":context}),
+        json!({"type":"ticket_work_items_record_inspect","context":context}),
+        json!({"type":"ticket_work_items_recovery_keep","context":context,"root":other,"action":"archive"}),
+        json!({"type":"ticket_work_items_recovery_restore","context":context,"root":other,"action":"archive"}),
+        json!({"type":"ticket_work_items_recovery_restore","context":context,"root":other,"action":"archive","confirm":true,"currentSha256":{"Box.sc":"digest"}}),
+        json!({"type":"ticket_work_items_recovery_discard","context":context,"root":other,"action":"archive"}),
+        json!({"type":"ticket_work_items_recovery_discard","context":context,"root":other,"action":"archive","confirm":true}),
+        json!({"type":"ticket_work_items_record_retry","context":context}),
+        json!({"type":"ticket_work_items_record_now","context":context}),
+        json!({"type":"ticket_work_items_identity","context":context}),
+        json!({"type":"ticket_work_items_setup","ask":1}),
+        json!({"type":"ticket_work_items_create","context":context,"request":"1","draft":{"base":{"reference":"refs/heads/main","tip":"tip"},"kind":"task","title":"new","body":""}}),
+        json!({"type":"ticket_work_items_edit","context":context,"request":"1","draft":{"item":"item","target":{"reference":"refs/heads/main","tip":"tip"},"title":"edit","body":""}}),
+        json!({"type":"ticket_work_items_comment","context":context,"id":"item","tip":"tip","request":"1","text":"comment"}),
+        json!({"type":"ticket_work_items_requirement_add","context":context,"request":"1","item":"item","target":{"reference":"refs/heads/main","tip":"tip"},"path":"Box.sc","title":"limit","maximum":"5"}),
+        json!({"type":"ticket_work_items_contribution_start","context":context,"item":"item","label":"person","folder":"/another","tip":"tip","request":"1","page":"1","plan":"1"}),
+        json!({"type":"ticket_work_items_delivery_confirm","context":context,"comparison":"1","targetTip":"tip","tree":"tree"}),
+        json!({"type":"ticket_work_items_compare_publish","context":context,"comparison":"1","candidate":"candidate"}),
+        json!({"type":"ticket_work_items_goal_confirm","context":context,"page":page,"item":"item","request":"1","tip":"tip","tree":"tree","review":"1"}),
+        json!({"type":"ticket_work_items_delivery_change_confirm","context":context,"page":page,"item":"item","request":"1","tip":"tip","review":"1","generation":"1","target":"refs/heads/main","exclusive":true}),
+    ] {
+        assert_eq!(host.send(message.clone()).unwrap_err(), reason, "{message}");
+    }
+    gate.send(()).unwrap();
+    host.wait_recovery();
+    let state = host.state();
+    assert_eq!(state["workItemsOwned"], false);
+    assert!(state["workItemsOwnerReason"].is_null());
+    host.send(json!({"type":"ticket_work_items_record_now","context":state["workItemsContext"]})).unwrap();
+    host.wait_record();
+}
+
+#[test]
 fn record_controls_share_the_project_ownership_gate() {
     let mut host = Host::new("record-owned");
     let context = host.context();
@@ -802,6 +921,7 @@ fn record_notice_action_matrix_matches_the_frontend_and_native_dispatch() {
         };
         let case = format!("case '{}':", action.code());
         let source = frontend.split_once(&case).unwrap().1.split("\n    case ").next().unwrap();
+        assert_eq!(source.matches("post(").count(), 1, "extra post in {case}");
         let message = if action == Action::SignIn {
             assert!(source.contains(&format!("post({{ type: '{route}' }})")));
             json!({ "type": route })
@@ -1013,14 +1133,23 @@ fn record_status_and_banner_follow_the_open_design_in_one_project() {
 #[test]
 fn record_page_state_clears_on_an_account_lifecycle() {
     let mut host = Host::new("lifecycle");
-    host.change_design();
-    host.save("file.save", json!({}));
-    assert!(ui::save_job::record_status(&host.app).is_some());
+    let path = host.relative();
+    ui::save_job::test_set_record_status(&mut host.app, host.root.clone(), Some(path),
+        ui::save_job::RecordStateView::NotRecorded {
+            reason: "previous account's failed record".into(),
+            situation: intcad_project::work_items::Situation::NotRecorded, retryable: true, identity: false,
+        });
+    let page = host.state();
+    assert_eq!(page["workItemsRecord"]["reason"]["action"], "retry");
     let event = std::sync::Arc::new(std::sync::Mutex::new(Some(ui::account::LifecycleEvent::AccountSwitched)));
     host.app.account = ui::account::State::with_port(Box::new(LifecycleAccount(event)));
     host.app.drain_account_lifecycle();
     assert!(ui::save_job::record_status(&host.app).is_none(), "an account change clears the record page state");
     assert!(host.state()["workItemsRecord"].is_null(), "the page no longer shows the previous account's record status");
+    let head = host.head();
+    assert!(host.send(json!({"type":"ticket_work_items_record_retry","context":page["workItemsContext"]})).is_err());
+    assert!(!ui::save_job::record_busy(&host.app));
+    assert_eq!(host.head(), head);
 }
 
 #[test]

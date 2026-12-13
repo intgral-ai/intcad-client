@@ -5397,6 +5397,33 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn saved_record_rechecks_each_outside_operation_after_capture() {
+        for marker in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD",
+            "rebase-merge", "rebase-apply", "sequencer", "BISECT_START"]
+        {
+            let (parent, root, design) = scratch_project(marker);
+            let git = Git::open(&root).unwrap();
+            std::fs::write(&design, b"saved before the outside operation").unwrap();
+            let snapshot = snapshot_saved(&design).unwrap().unwrap();
+            let before = git.text(&["show-ref"]).unwrap();
+            let index = std::fs::read(git.git_dir().join("index")).unwrap();
+            let operation = git.git_dir().join(marker);
+            std::fs::create_dir(&operation).unwrap();
+            let result = record_saved(&git, &snapshot, "Save during outside operation");
+            assert!(matches!(result, RecordOutcome::NotRecorded {
+                published: false, retryable: false, situation: super::super::Situation::UnfinishedProject, ..
+            }), "{marker}: {result:?}");
+            assert_eq!(git.text(&["show-ref"]).unwrap(), before, "{marker}");
+            assert_eq!(std::fs::read(git.git_dir().join("index")).unwrap(), index, "{marker}");
+            std::fs::remove_dir(operation).unwrap();
+            std::fs::write(&design, b"saved after the outside operation").unwrap();
+            let next = snapshot_saved(&design).unwrap().unwrap();
+            assert!(matches!(record_saved(&git, &next, "Save after outside operation"), RecordOutcome::Recorded { .. }));
+            std::fs::remove_dir_all(parent).unwrap();
+        }
+    }
+
+    #[test]
     fn dirty_checkout_with_an_active_journal_names_recovery() {
         let (parent, root, design) = scratch_project("classify-journal");
         let git = Git::open(&root).unwrap();
