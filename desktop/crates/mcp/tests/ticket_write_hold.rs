@@ -5,6 +5,54 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use solidcraft_mcp::{Auto, Backend, GuardedCallError, Headless, Remote};
 
+const NAMED_WRITES: &[&str] = &["ticket_save", "ticket_move", "ticket_comment", "goal_close", "goal_round"];
+
+#[test]
+fn only_named_record_reads_are_free() {
+    let free_writes: Vec<_> = NAMED_WRITES.iter().copied().filter(|name| solidcraft_mcp::tool_is_free(name)).collect();
+    assert!(free_writes.is_empty(), "writes treated as free helpers: {free_writes:?}");
+    assert!(solidcraft_mcp::tool_is_free("ticket_list"));
+    assert!(solidcraft_mcp::tool_is_free("ticket_get"));
+}
+
+#[test]
+fn named_record_writes_are_refused_before_helper_or_billing_routing() {
+    struct UnusedBackend;
+
+    impl Backend for UnusedBackend {
+        fn call(&mut self, method: &str, _: Value) -> Result<Value, String> {
+            panic!("held named tool dispatched {method}");
+        }
+        fn has_ui(&self) -> bool { false }
+        fn describe(&self) -> String { "unreached fixture".into() }
+        fn design_path(&self) -> Option<String> {
+            panic!("held named tool reached the backend before refusal");
+        }
+    }
+
+    for (name, arguments) in [
+        ("ticket_save", json!({"title":"Test ticket"})),
+        ("ticket_move", json!({"id":"T-1","to":"confirmed"})),
+        ("ticket_comment", json!({"id":"T-1","text":"Test comment"})),
+        ("goal_close", json!({"id":"G-1","results":[]})),
+        ("goal_round", json!({"id":"G-1","text":"Test round"})),
+    ] {
+        for mut server in [
+            solidcraft_mcp::Server::new(Box::new(UnusedBackend)),
+            solidcraft_mcp::Server::with_forwarded_authority(Box::new(UnusedBackend)),
+        ] {
+            let line = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}});
+            let response: Value = serde_json::from_str(&server.handle_line(&line.to_string()).unwrap()).unwrap();
+            let message = "This execution path does not support guarded requests.";
+            assert_eq!(response["result"]["isError"], true, "{name}: {response}");
+            assert_eq!(response["result"]["structuredContent"], json!({
+                "error":message,
+                "errorDetails":{"code":"UNSUPPORTED_CAPABILITY","message":message,"retry":"never","details":{"capability":name}}
+            }), "{name}");
+        }
+    }
+}
+
 #[test]
 fn auto_refuses_held_ticket_writes_before_discovering_a_peer() {
     let mut backend = Auto::new(Headless::default(), Box::new(|| panic!("a held write must not look for a peer")), None);
