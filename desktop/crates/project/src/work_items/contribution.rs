@@ -1075,6 +1075,24 @@ mod tests {
     }
 
     #[test]
+    fn checkout_admission_blocks_contribution_install_during_a_clean_merge() {
+        let fixture = Fixture::new();
+        let git = &fixture.git;
+        let plan = fixture.plan("Alice", None);
+        let merge = git.git_dir().join("MERGE_HEAD");
+        std::fs::write(&merge, format!("{}\n", git.resolve("HEAD").unwrap())).unwrap();
+        assert!(git.blocking_status().unwrap().is_empty());
+        action::tests::without_checkout_writes(git, || {
+            let error = start_contribution(git, &plan).unwrap_err();
+            assert!(matches!(error, ContributionError::Action(ActionError::Git(GitError::UnfinishedChanges(_)))), "{error:?}");
+        });
+        assert!(!plan.directory.exists());
+        std::fs::remove_file(merge).unwrap();
+        assert!(start_contribution(git, &plan).is_ok());
+        fixture.cleanup(&plan);
+    }
+
+    #[test]
     fn start_refuses_an_unfinished_action_or_another_writer() {
         let fixture = Fixture::new();
         let plan = fixture.plan("Alice", None);

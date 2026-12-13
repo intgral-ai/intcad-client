@@ -5191,7 +5191,7 @@ pub(super) mod tests {
 
     /// A project made by the real project layer, placed at the root of its own Git repository
     /// with one baseline commit. Returns the owning parent guard, the project root and the design.
-    fn scratch_project(label: &str) -> (crate::work_items::test_support::Temp, PathBuf, PathBuf) {
+    pub(in crate::work_items) fn scratch_project(label: &str) -> (crate::work_items::test_support::Temp, PathBuf, PathBuf) {
         let parent = crate::work_items::test_support::Temp::new(label);
         let created = crate::project::create(&parent, "project", "Box").expect("a project is made");
         let root = created.project.root().to_path_buf();
@@ -5221,6 +5221,80 @@ pub(super) mod tests {
         run(&["add", "--all"]);
         run(&["commit", "-q", "-m", "baseline"]);
         (parent, root, design)
+    }
+
+    pub(in crate::work_items) fn without_checkout_writes(git: &Git, refuse: impl FnOnce()) {
+        let snapshot = || {
+            let names = git.text(&["ls-files", "-z"]).unwrap();
+            let files = names.split_terminator('\0').map(|name| std::fs::read(git.root().join(name)).ok()).collect::<Vec<_>>();
+            (
+                git.text(&["show-ref"]).unwrap(),
+                git.text(&["count-objects", "-v"]).unwrap(),
+                std::fs::read(git.git_dir().join("index")).unwrap(),
+                std::fs::read(git.git_dir().join("config")).unwrap(),
+                files,
+            )
+        };
+        let before = snapshot();
+        refuse();
+        assert_eq!(snapshot(), before);
+    }
+
+    #[test]
+    fn checkout_admission_blocks_recovery_during_a_clean_merge() {
+        let (_parent, root, design) = scratch_project("recover-clean-merge");
+        let git = Git::open(&root).unwrap();
+        std::fs::write(&design, b"saved before the interruption\n").unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "work_items::action::tests::adoption_interrupt_child"])
+            .env("INTCAD_TEST_ADOPTION_ROOT", &root)
+            .env("INTCAD_TEST_ADOPTION_DESIGN", &design)
+            .env("INTCAD_TEST_ACTION_STOP", "adoption-ref")
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(77));
+        assert!(git.blocking_status().unwrap().is_empty());
+        let (journal, _) = only_adoption_journal(&git);
+        let original = std::fs::read(&journal).unwrap();
+        let merge = git.git_dir().join("MERGE_HEAD");
+        std::fs::write(&merge, format!("{}\n", git.resolve("HEAD").unwrap())).unwrap();
+        without_checkout_writes(&git, || {
+            assert!(matches!(recover(&git), Err(ActionError::Git(GitError::UnfinishedChanges(_)))));
+        });
+        assert_eq!(std::fs::read(&journal).unwrap(), original);
+        std::fs::remove_file(merge).unwrap();
+        assert!(matches!(recover(&git).unwrap().as_slice(), [Recovery::Cleaned(_)]));
+        assert!(!journal.exists());
+    }
+
+    #[test]
+    fn checkout_admission_blocks_setup_identity_and_writer_during_a_clean_merge() {
+        let (_parent, root, _) = scratch_project("setup-clean-merge");
+        let git = Git::open(&root).unwrap();
+        let plan = super::super::WorkItems::plan_init(&root).unwrap();
+        let merge = git.git_dir().join("MERGE_HEAD");
+        std::fs::write(&merge, format!("{}\n", git.resolve("HEAD").unwrap())).unwrap();
+        assert!(git.blocking_status().unwrap().is_empty());
+        without_checkout_writes(&git, || {
+            assert!(matches!(
+                super::super::WorkItems::apply_init_with_identity(&plan, Some(("New Author", "new@example.invalid"))),
+                Err(super::super::StoreError::Action(ActionError::Git(GitError::UnfinishedChanges(_))))
+            ));
+            assert!(matches!(Writer::begin(&git), Err(ActionError::Git(GitError::UnfinishedChanges(_)))));
+        });
+        std::fs::remove_file(merge).unwrap();
+        let journal = git.private("journal").unwrap().join("unfinished.json");
+        std::fs::write(&journal, b"{}").unwrap();
+        without_checkout_writes(&git, || {
+            assert!(matches!(
+                super::super::WorkItems::apply_init_with_identity(&plan, Some(("New Author", "new@example.invalid"))),
+                Err(super::super::StoreError::Action(ActionError::Git(GitError::InterruptedAction(_))))
+            ));
+        });
+        std::fs::remove_file(journal).unwrap();
+        super::super::WorkItems::apply_init_with_identity(&plan, Some(("New Author", "new@example.invalid"))).unwrap();
+        assert_eq!(git.text(&["config", "--local", "--get", "user.name"]).unwrap(), "New Author");
+        assert!(Writer::begin(&git).is_ok());
     }
 
     fn commit_project_file(git: &Git, root: &Path, path: &str, bytes: &[u8], message: &str) -> String {

@@ -1137,6 +1137,27 @@ mod delivery_tests {
     }
 
     #[test]
+    fn checkout_admission_blocks_delivery_undo_and_restore_during_a_clean_merge() {
+        use super::super::action::tests::without_checkout_writes;
+        let (_parent, root, git, confirm) = fixture();
+        let merge = git.git_dir().join("MERGE_HEAD");
+        let refuse_during_merge = |write: &dyn Fn() -> DeliveryError| {
+            assert!(git.blocking_status().unwrap().is_empty());
+            std::fs::write(&merge, format!("{}\n", git.resolve("HEAD").unwrap())).unwrap();
+            without_checkout_writes(&git, || assert!(matches!(write(), DeliveryError::Git(GitError::UnfinishedChanges(_)))));
+            std::fs::remove_file(&merge).unwrap();
+        };
+        refuse_during_merge(&|| deliver(&root, &confirm, "reported-actor", "approved").unwrap_err());
+        let delivered = deliver(&root, &confirm, "reported-actor", "approved").unwrap();
+        refuse_during_merge(&|| revert(&root, &confirm.target_ref, &delivered.commit, Some(1)).unwrap_err());
+        let undone = revert(&root, &confirm.target_ref, &delivered.commit, Some(1)).unwrap();
+        assert_ne!(undone, delivered.commit);
+        let paths = ["Box.sc".into()];
+        refuse_during_merge(&|| restore(&root, &confirm.target_ref, &delivered.commit, &paths, "Restore Box").unwrap_err());
+        assert!(restore(&root, &confirm.target_ref, &delivered.commit, &paths, "Restore Box").unwrap().recorded);
+    }
+
+    #[test]
     fn a_checked_out_delivery_refuses_saved_changes_without_publishing() {
         let (_parent, root, git, confirm) = fixture();
         let base = git.resolve("refs/heads/main").unwrap();
