@@ -13,6 +13,45 @@ use super::{AssistantWeb, SolveApp};
 const GOAL_REF: &str = "refs/heads/task/goal";
 
 #[test]
+fn panel_partial_confirmation_refuses_the_previous_assistant_page_activation() {
+    use intcad_project::work_items::{Actor, CreateDraft, WorkItems};
+
+    let mut fixture = Goal::bare();
+    let store = WorkItems::open(&fixture.root).unwrap();
+    let person = Actor::human("alice").unwrap();
+    let requirement = store.create_as(&person, CreateDraft {
+        kind: "requirement".into(), title: "Keep the mounting holes".into(),
+        description: "Leave the four slots open".into(), extra: serde_json::from_value(json!({"state":"pending"})).unwrap(),
+        ..Default::default()
+    }).unwrap();
+    let goal = store.create_as(&person, CreateDraft {
+        kind: "goal".into(), title: "Bracket".into(),
+        links: vec![Link { rel: "requires".into(), id: requirement.item.id.clone(), extra: Default::default() }],
+        ..Default::default()
+    }).unwrap().item.id;
+    ui::work_items_session::bind(&mut fixture.app, &goal).unwrap();
+    let inbox = fixture.inbox(|inbox| inbox["requests"].as_array().unwrap().iter()
+        .any(|row| row["item"] == requirement.item.id));
+    let mut web = AssistantWeb::default();
+    let mut state = || serde_json::from_str::<Value>(&ui::agent_chat::web::state(&mut fixture.app)).unwrap();
+    let old = state();
+    web.receive(&mut fixture.app, &fixture.ctx, r#"{"type":"ready"}"#);
+    let live: Value = serde_json::from_str(&ui::agent_chat::web::state(&mut fixture.app)).unwrap();
+    let mut action = json!({"type":"ticket_work_items_request_respond","activation":old["ticketActivation"],
+        "generation":inbox["generation"],"goal":goal,"item":requirement.item.id,"seen":requirement.commit,
+        "response":{"kind":"confirm"}});
+    assert!(ui::agent_chat::web::act(&mut fixture.app, &fixture.ctx, &action.to_string()).is_err(),
+        "panel_partial_confirmation: an earlier Assistant page cannot respond after the page reload");
+    assert_ne!(old["ticketActivation"], live["ticketActivation"]);
+    assert_eq!(old["workItemsInbox"]["generation"], live["workItemsInbox"]["generation"]);
+    assert_eq!(store.load(&requirement.item.id).unwrap().tip, requirement.commit);
+    action["activation"] = live["ticketActivation"].clone();
+    ui::agent_chat::web::act(&mut fixture.app, &fixture.ctx, &action.to_string()).unwrap();
+    fixture.inbox(|inbox| inbox["lastResponse"]["item"] == requirement.item.id && inbox["lastResponse"]["error"].is_null());
+    assert_ne!(store.load(&requirement.item.id).unwrap().tip, requirement.commit);
+}
+
+#[test]
 fn panel_partial_confirmation_and_stale_card() {
     use intcad_project::work_items::{Actor, CreateDraft, WorkItems};
     use ui::tickets::work_items_inbox::{HumanAction, HumanResponse, apply_human};
@@ -77,7 +116,8 @@ fn panel_partial_confirmation_and_stale_card() {
         std::thread::yield_now();
     }
     let before = fixture.git.text(&["show-ref"]).unwrap();
-    let stale = json!({"type":"ticket_work_items_request_respond","generation":first["generation"],"goal":id,
+    let chat_state: Value = serde_json::from_str(&ui::agent_chat::web::state(&mut fixture.app)).unwrap();
+    let stale = json!({"type":"ticket_work_items_request_respond","activation":chat_state["ticketActivation"],"generation":first["generation"],"goal":id,
         "item":ideas[0],"seen":request["seen"],"response":{"kind":"confirm"}});
     assert!(ui::agent_chat::web::act(&mut fixture.app, &fixture.ctx, &stale.to_string()).is_err());
     assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), before);
@@ -97,7 +137,7 @@ fn panel_partial_confirmation_and_stale_card() {
     let path = Item::path(&ideas[0]);
     assert_eq!(fixture.git.blob(&tip, &path).unwrap(), fixture.git.blob(&definition.tip, &path).unwrap());
     let pending = after["requests"].as_array().unwrap().iter().find(|row| row["item"] == ideas[1]).unwrap();
-    let edit = json!({"type":"ticket_work_items_request_respond","generation":after["generation"],"goal":id,
+    let edit = json!({"type":"ticket_work_items_request_respond","activation":chat_state["ticketActivation"],"generation":after["generation"],"goal":id,
         "item":ideas[1],"seen":pending["seen"],"response":{"kind":"edit","title":"Keep the finish intact",
         "constraint":{"kind":"volume","design":"Box.sc","max_mm3":123.0}}});
     ui::agent_chat::web::act(&mut fixture.app, &fixture.ctx, &edit.to_string()).unwrap();
