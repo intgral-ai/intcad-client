@@ -647,12 +647,19 @@ fn closure_claims(
     git: &Git,
     tip: &str,
     id: &str,
+    inbox: bool,
     mut visit: impl FnMut(&str, &str, Event) -> Result<bool, CheckError>,
 ) -> Result<(), CheckError> {
     let mut decoded = BTreeMap::new();
     for commit in history_commits(git, tip, id)? {
         for (path, mode, oid) in tree_files(git, &commit, &Item::event_dir(id))? {
-            if format::event_id(&path, id).is_none() || mode != "100644" {
+            if format::event_id(&path, id).is_none() {
+                continue;
+            }
+            if mode != "100644" {
+                if inbox {
+                    return Err(CheckError::Format("the goal activity is not a supported regular file".into()));
+                }
                 continue;
             }
             let entry = match decoded.entry(oid) {
@@ -660,7 +667,8 @@ fn closure_claims(
                 std::collections::btree_map::Entry::Vacant(entry) => {
                     let event = match read_event(git, &mode, entry.key()) {
                         Ok(event) if event.kind == CLOSURE => Some(event),
-                        Ok(_) | Err(CheckError::Format(_)) => None,
+                        Ok(_) => None,
+                        Err(CheckError::Format(_)) if !inbox => None,
                         Err(error) => return Err(error),
                     };
                     entry.insert(event)
@@ -681,7 +689,7 @@ fn blocking_activity(git: &Git, tip: &str, id: &str) -> Result<Option<String>, C
         return Ok(Some(reason));
     }
     let mut prior = false;
-    closure_claims(git, tip, id, |_, _, _| {
+    closure_claims(git, tip, id, false, |_, _, _| {
         prior = true;
         Ok(true)
     })?;
@@ -1263,8 +1271,8 @@ pub fn read_goal_history_for_tip(git: &Git, item: &str, tip: &str) -> Result<Vec
         complete_local(&git)?;
         let tip = check::exact_commit(&git, tip)?;
         let mut receipts = Vec::new();
-        closure_claims(&git, &tip, item, |commit, path, event| {
-            if let Some(receipt) = read_closure(&git, &tip, item, commit, path, event)? {
+        closure_claims(&git, &tip, item, false, |commit, path, event| {
+            if let Some(receipt) = read_closure(&git, &tip, item, commit, path, event, false)? {
                 receipts.push(receipt);
             }
             Ok(false)
@@ -1345,7 +1353,7 @@ pub fn read_closure_evidence(
         complete_local(&git)?;
         let tip = check::exact_commit(&git, tip)?;
         let mut records = Vec::new();
-        closure_claims(&git, &tip, item, |commit, path, event| {
+        closure_claims(&git, &tip, item, false, |commit, path, event| {
             if let Some(record) = read_gated_closure(&git, item, commit, path, event)? {
                 records.push(record);
             }
@@ -1360,15 +1368,17 @@ pub fn read_closure_evidence(
 /// applicability view, this also reports valid historical closures after a redirect.
 pub fn inbox_closures(git: &Git, item: &str, tip: &str) -> Result<Vec<(String, String)>, CheckError> {
     let mut records = Vec::new();
-    closure_claims(git, tip, item, |commit, path, event| {
+    closure_claims(git, tip, item, true, |commit, path, event| {
         if event.extra.get("review").is_some_and(Value::is_object) {
-            if let Some(closure) = read_closure(git, tip, item, commit, path, event)? {
+            if let Some(closure) = read_closure(git, tip, item, commit, path, event, true)? {
                 records.push((closure.commit, closure.actor));
             }
-        } else if let Some(closure) = read_gated_closure(git, item, commit, path, event)?
-            && closure.status == ClosureEvidenceStatus::Verified
-        {
-            records.push((closure.commit, closure.actor));
+        } else if let Some(closure) = read_gated_closure(git, item, commit, path, event)? {
+            match closure.status {
+                ClosureEvidenceStatus::Verified => records.push((closure.commit, closure.actor)),
+                ClosureEvidenceStatus::Malformed(reason) => return Err(CheckError::Format(reason)),
+                ClosureEvidenceStatus::Stale(_) => {}
+            }
         }
         Ok(false)
     })?;
@@ -1428,21 +1438,22 @@ fn read_gated_closure(
     if field("goal_ref") != Some(WorkItems::task_ref_for(item).as_str()) {
         malformed!("the closure is not for this goal branch");
     }
-    let candidate = match check::exact_commit(git, &record.candidate) {
+    let parents = check::raw_commit_parents(git, commit)?;
+    // An event already present on any parent was carried, not recorded here.
+    for parent in &parents {
+        if git.tree_entry(parent, path)?.is_some() {
+            return Ok(None);
+        }
+    }
+    let [parent] = parents.as_slice() else {
+        malformed!("the closure commit is not a single-parent addition");
+    };
+    let candidate = match check::exact_commit_at(git, &record.candidate, true) {
         Ok(candidate) => candidate,
-        Err(_) => malformed!("the closure candidate is not an exact commit"),
+        Err(CheckError::Format(reason)) => malformed!(reason),
+        Err(error) => return Err(error),
     };
     record.candidate = candidate.clone();
-    let Some(parent) = check::raw_commit_parents(git, commit)?.as_slice().first().cloned() else {
-        malformed!("the closure commit has no parent");
-    };
-    if check::raw_commit_parents(git, commit)?.len() != 1 {
-        malformed!("the closure commit is not a single-parent addition");
-    }
-    // A later commit that merely carries the same event is not another record.
-    if git.tree_entry(&parent, path)?.is_some() {
-        return Ok(None);
-    }
     if git.commit_tree(&candidate)? != record.candidate_tree {
         malformed!("the closure candidate tree does not match");
     }
@@ -1453,7 +1464,7 @@ fn read_gated_closure(
         "-z",
         "--no-renames",
         "--name-status",
-        &parent,
+        parent,
         commit,
     ])?;
     if !diff.status.success() {
@@ -1557,13 +1568,15 @@ fn read_gated_closure(
             if review.commit != record.candidate
                 || review.tree != record.candidate_tree
                 || review.item.as_deref() != Some(item)
-                || review.source != parent
+                || &review.source != parent
             {
                 stale!("the frozen review no longer matches the closure candidate");
             }
         }
         Err(super::deliver::DeliveryError::Git(error)) => return Err(CheckError::Git(error)),
-        Err(error) => stale!(error.to_string()),
+        Err(error @ (super::deliver::DeliveryError::Stale { .. } | super::deliver::DeliveryError::MissingCandidate(_))) => stale!(error.to_string()),
+        Err(super::deliver::DeliveryError::Invalid(reason)) => malformed!(reason),
+        Err(error) => return Err(CheckError::Format(error.to_string())),
     }
     Ok(Some(record))
 }
@@ -1575,14 +1588,13 @@ fn read_closure(
     commit: &str,
     path: &str,
     event: Event,
+    inbox: bool,
 ) -> Result<Option<GoalClosure>, CheckError> {
-    let Some(review) = event
-        .extra
-        .get("review")
-        .cloned()
-        .and_then(|value| serde_json::from_value::<check::Review>(value).ok())
-    else {
-        return Ok(None);
+    let Some(value) = event.extra.get("review").cloned() else { return Ok(None) };
+    let review = match serde_json::from_value::<check::Review>(value) {
+        Ok(review) => review,
+        Err(error) if inbox => return Err(CheckError::Format(error.to_string())),
+        Err(_) => return Ok(None),
     };
     if format::safe_id(&review.check).is_err()
         || review.decision != "closed"
@@ -1605,21 +1617,31 @@ fn read_closure(
         return Ok(None);
     }
     let Some((mode, object)) = git.tree_entry(commit, &check_path)? else {
+        if inbox {
+            return Err(CheckError::Missing("the recorded closure has no measurement file".into()));
+        }
         return Ok(None);
     };
     if mode != "100644" {
+        if inbox {
+            return Err(CheckError::Format("the recorded closure measurement is not a supported regular file".into()));
+        }
         return Ok(None);
     }
     let measurement = match read_event(git, &mode, &object) {
         Ok(event) if event.kind == MEASUREMENT && event.actor == "intcad.engine" => event,
-        Ok(_) | Err(CheckError::Format(_)) => return Ok(None),
+        Ok(_) => return Ok(None),
+        Err(CheckError::Format(_)) if !inbox => return Ok(None),
         Err(error) => return Err(error),
     };
     let (check, max_mm3) = match measure(git, parent, id) {
         Ok(measured) => measured,
-        Err(CheckError::Format(_) | CheckError::Missing(_)) => return Ok(None),
+        Err(CheckError::Format(_) | CheckError::Missing(_)) if !inbox => return Ok(None),
         Err(error) => return Err(error),
     };
+    if inbox && check.result == CheckResult::NotChecked {
+        return Err(CheckError::Format("the recorded closure measurement could not be reproduced".into()));
+    }
     if check.result != CheckResult::Pass
         || measurement.extra.get("check") != Some(&json!(check))
         || review.inputs != json!(check.inputs)
@@ -1685,7 +1707,7 @@ pub(super) fn verified_closure_commit(
         {
             continue;
         }
-        match read_closure(git, result, item, commit, path, event.clone()) {
+        match read_closure(git, result, item, commit, path, event.clone(), false) {
             Ok(Some(_)) => return Ok(Some(commit.to_owned())),
             Ok(None) => continue,
             Err(CheckError::Format(_) | CheckError::Missing(_)) => continue,
@@ -1711,7 +1733,7 @@ fn same_check(left: &Check, right: &Check) -> bool {
 pub(super) fn verify_closure_claim_at(
     git: &Git, current: &str, item: &str, commit: &str, path: &str, event: Event,
 ) -> Result<(bool, check::VolumeVerification), CheckError> {
-    let Some(closure) = read_closure(git, current, item, commit, path, event)? else {
+    let Some(closure) = read_closure(git, current, item, commit, path, event, false)? else {
         return Ok((false, check::VolumeVerification::ReportedUnverified {
             reasons: vec!["the goal closure does not match its recorded candidate and measurement".into()],
         }));
@@ -1997,7 +2019,7 @@ mod tests {
             (closure_path.clone(), Some(format::event_bytes(&decision).unwrap())),
         ]).unwrap();
         let closure = git.commit_object(&tree, &[tip.clone()], "closure").unwrap();
-        assert!(read_closure(&git, &closure, "goal", &closure, &closure_path, decision.clone())
+        assert!(read_closure(&git, &closure, "goal", &closure, &closure_path, decision.clone(), false)
             .unwrap().is_some());
         let current = verify_closure_claim_at(&git, &tip, "goal", &closure, &closure_path, decision.clone()).unwrap().1;
         assert!(matches!(current, check::VolumeVerification::LocallyRecomputed { check }

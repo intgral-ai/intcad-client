@@ -424,7 +424,7 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
     }
     let mut waivers = Vec::new();
     let mut incomplete_waivers = BTreeSet::new();
-    for (decision, result) in gate::waiver_reads(git, &tasks, None) {
+    for (decision, result) in gate::waiver_reads(git, &tasks) {
         match result {
             Ok(waiver) => waivers.push(waiver),
             Err(error) => {
@@ -599,7 +599,8 @@ fn recorded_outcome(
         if let Some(receipt) = receipt {
             if let Some(commit) = receipt.undo_change {
                 let message = git.text(&["log", "-1", "--format=%B", &commit])?;
-                let actor = intcad_project::work_items::actor::actor_of_commit(&message).map(|actor| actor.account);
+                let actor = intcad_project::work_items::actor::read_recorded_actor(&message)
+                    .map_err(|error| CheckError::Format(error.into()))?.map(|actor| actor.account);
                 let kind = if receipt.undone { OutcomeKind::Undone } else { OutcomeKind::Delivered };
                 records.push((commit, kind, actor, Some(target.name.clone())));
             } else {

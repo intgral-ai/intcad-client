@@ -227,6 +227,7 @@ fn evaluate_loaded(
     decision_ids.extend(candidate_requires.iter().cloned());
     decision_ids.extend(tip_requires.iter().cloned());
     let open_decisions = open_decisions(tasks, &decision_ids);
+    let inbox = reviewed_waivers.is_some();
     let mut waivers = BTreeMap::new();
     let read;
     let verified = if let Some(verified) = reviewed_waivers {
@@ -245,7 +246,7 @@ fn evaluate_loaded(
     let present: BTreeSet<&str> = candidate_requires.iter().map(String::as_str).collect();
     for requirement in &candidate_requires {
         let (verdict, check) =
-            requirement_verdict(git, &candidate, goal, requirement, tasks, &waivers)?;
+            requirement_verdict(git, &candidate, goal, requirement, tasks, &waivers, inbox)?;
         requirements.push((requirement.clone(), verdict, check));
     }
     for dropped in tip_requires
@@ -571,7 +572,7 @@ fn recorded_waivers(
     tasks: &[LocalTask],
     candidate_tree: Option<&str>,
 ) -> Result<Vec<ReviewedWaiver>, CheckError> {
-    waiver_reads(git, tasks, candidate_tree).map(|(_, result)| result).collect()
+    waiver_reads_at(git, tasks, candidate_tree, false).map(|(_, result)| result).collect()
 }
 
 /// Read each waiver with its source decision, so a partial inbox can refuse
@@ -579,21 +580,33 @@ fn recorded_waivers(
 pub fn waiver_reads<'a>(
     git: &'a Git,
     tasks: &'a [LocalTask],
+) -> impl Iterator<Item = (&'a Item, Result<ReviewedWaiver, CheckError>)> {
+    waiver_reads_at(git, tasks, None, true)
+}
+
+fn waiver_reads_at<'a>(
+    git: &'a Git,
+    tasks: &'a [LocalTask],
     candidate_tree: Option<&'a str>,
+    inbox: bool,
 ) -> impl Iterator<Item = (&'a Item, Result<ReviewedWaiver, CheckError>)> {
     tasks.iter().filter_map(move |task| {
         let item = task.item.as_ref()?;
         if item.kind != "decision" {
             return None;
         }
-        let spec = kinds::decision(task.bytes.as_deref()?).ok()?;
+        let spec = match kinds::decision(task.bytes.as_deref()?) {
+            Ok(spec) => spec,
+            Err(error) if inbox => return Some((item, Err(CheckError::Format(error.to_string())))),
+            Err(_) => return None,
+        };
         let choice = spec.choice?;
         let waiver = choice.waiver.as_ref()?;
         if candidate_tree.is_some_and(|tree| waiver.candidate_tree != tree) {
             return None;
         }
         let path = Item::path(&task.id);
-        match choice_is_person_made(git, &task.tip, &path, &task.id, &choice, MAX_HISTORY) {
+        match choice_is_person_made(git, &task.tip, &path, &task.id, &choice, MAX_HISTORY, inbox) {
             Ok(true) => {}
             Ok(false) => return None,
             Err(error) => return Some((item, Err(error))),
@@ -703,33 +716,53 @@ fn choice_is_person_made(
     decision: &str,
     choice: &kinds::Choice,
     limit: usize,
+    inbox: bool,
 ) -> Result<bool, CheckError> {
     let versions = path_versions(git, tip, path, limit)?;
+    if inbox && versions.len() > limit {
+        return Err(GitError::ReadLimited.into());
+    }
+    if inbox && versions.is_empty() {
+        return Err(CheckError::Format("the recorded choice has no readable provenance".into()));
+    }
     if versions.is_empty() || versions.len() > limit {
         return Ok(false);
     }
     let mut matched = false;
     for version in versions {
-        if !regular_mode(&version.mode) || zero_blob(&version.blob) {
+        if zero_blob(&version.blob) {
+            continue;
+        }
+        if !regular_mode(&version.mode) {
+            if inbox {
+                return Err(CheckError::Format("a historical decision is not a regular definition".into()));
+            }
             continue;
         }
         let bytes = check::read_object(git, &version.blob)?;
-        let Ok(item) = format::parse_item(&bytes) else {
-            continue;
+        let item = match format::parse_item(&bytes) {
+            Ok(item) => item,
+            Err(error) if inbox => return Err(CheckError::Format(error.to_string())),
+            Err(_) => continue,
         };
         if item.id != decision || item.kind != "decision" {
             continue;
         }
-        let Ok(spec) = kinds::decision(&bytes) else {
-            continue;
+        let spec = match kinds::decision(&bytes) {
+            Ok(spec) => spec,
+            Err(error) if inbox => return Err(CheckError::Format(error.to_string())),
+            Err(_) => continue,
         };
         if spec.choice.as_ref() != Some(choice) {
             continue;
         }
         matched = true;
-        if store::commit_is_agent_authored(git, &version.commit)? {
+        if store::commit_is_agent_authored_at(git, &version.commit, inbox)? {
             return Ok(false);
         }
+    }
+    if inbox && !matched {
+        return Err(CheckError::Format("the recorded choice has no readable provenance".into()));
     }
     Ok(matched)
 }
@@ -748,24 +781,38 @@ fn prior_confirmation(
     tip: &str,
     path: &str,
     limit: usize,
+    inbox: bool,
 ) -> Result<PriorConfirmation, CheckError> {
     let versions = path_versions(git, tip, path, limit)?;
+    if inbox && versions.is_empty() {
+        return Err(CheckError::Format("the recorded requirement has no readable history".into()));
+    }
     if versions.len() > limit {
         return Ok(PriorConfirmation::TooLong);
     }
     for version in versions {
-        if !regular_mode(&version.mode) || zero_blob(&version.blob) {
+        if zero_blob(&version.blob) {
+            continue;
+        }
+        if !regular_mode(&version.mode) {
+            if inbox {
+                return Err(CheckError::Format("a historical requirement is not a regular definition".into()));
+            }
             continue;
         }
         let bytes = check::read_object(git, &version.blob)?;
-        let Ok(item) = format::parse_item(&bytes) else {
-            continue;
+        let item = match format::parse_item(&bytes) {
+            Ok(item) => item,
+            Err(error) if inbox => return Err(CheckError::Format(error.to_string())),
+            Err(_) => continue,
         };
         if item.kind != "requirement" {
             continue;
         }
-        let Ok(spec) = kinds::requirement(&bytes) else {
-            continue;
+        let spec = match kinds::requirement(&bytes) {
+            Ok(spec) => spec,
+            Err(error) if inbox => return Err(CheckError::Format(error.to_string())),
+            Err(_) => continue,
         };
         if spec.state == RequirementState::Confirmed {
             return Ok(PriorConfirmation::Confirmed);
@@ -786,8 +833,12 @@ fn older_definition(
     tip: &str,
     path: &str,
     candidate_blob: &str,
+    inbox: bool,
 ) -> Result<OlderDefinition, CheckError> {
     let versions = path_versions(git, tip, path, MAX_HISTORY)?;
+    if inbox && versions.is_empty() {
+        return Err(CheckError::Format("the recorded requirement has no readable history".into()));
+    }
     for version in versions.iter().take(MAX_HISTORY) {
         if regular_mode(&version.mode)
             && !zero_blob(&version.blob)
@@ -810,65 +861,46 @@ fn requirement_verdict(
     requirement: &str,
     tasks: &[LocalTask],
     waivers: &BTreeMap<String, String>,
+    inbox: bool,
 ) -> Result<(RequirementVerdict, Option<Check>), CheckError> {
+    let malformed = |message: String| {
+        if inbox {
+            Err(CheckError::Format(message))
+        } else {
+            Ok((RequirementVerdict::Malformed(message), None))
+        }
+    };
     let path = Item::path(requirement);
     let Some((mode, candidate_blob)) = git.tree_entry(candidate, &path)? else {
         return Ok((RequirementVerdict::NotInCandidate, None));
     };
     if !matches!(mode.as_str(), "100644" | "100755") {
-        return Ok((
-            RequirementVerdict::Malformed(
-                "the candidate requirement is not a regular file".into(),
-            ),
-            None,
-        ));
+        return malformed("the candidate requirement is not a regular file".into());
     }
     let bytes = check::read_object(git, &candidate_blob)?;
     match format::parse_item(&bytes) {
         Ok(item) if item.id == requirement && item.kind == "requirement" => {}
-        Ok(_) => {
-            return Ok((
-                RequirementVerdict::Malformed(
-                    "the candidate definition is not the named requirement".into(),
-                ),
-                None,
-            ));
-        }
-        Err(error) => {
-            return Ok((
-                RequirementVerdict::Malformed(error.to_string()),
-                None,
-            ));
-        }
+        Ok(_) => return malformed("the candidate definition is not the named requirement".into()),
+        Err(error) => return malformed(error.to_string()),
     }
     // `parse_item` has vetted the container; only now may a kind reader interpret its members.
     let spec = match kinds::requirement(&bytes) {
         Ok(spec) => spec,
-        Err(error) => {
-            return Ok((
-                RequirementVerdict::Malformed(error.to_string()),
-                None,
-            ));
-        }
+        Err(error) => return malformed(error.to_string()),
     };
 
     let Some(task) = tasks.iter().find(|task| task.id == requirement) else {
         return Ok((RequirementVerdict::MissingTaskBranch, None));
     };
     if task.unreadable() {
-        return Ok((
-            RequirementVerdict::Malformed(
-                "the requirement branch definition cannot be read".into(),
-            ),
-            None,
-        ));
+        return malformed("the requirement branch definition cannot be read".into());
     }
     let tip_blob = task
         .blob
         .as_deref()
         .expect("a readable task has a blob");
     if candidate_blob != tip_blob {
-        let verdict = match older_definition(git, &task.tip, &path, &candidate_blob)? {
+        let verdict = match older_definition(git, &task.tip, &path, &candidate_blob, inbox)? {
             OlderDefinition::Found => RequirementVerdict::Malformed(
                 "the candidate carries an older definition of this requirement; carry it again"
                     .into(),
@@ -876,6 +908,7 @@ fn requirement_verdict(
             OlderDefinition::NotFound => RequirementVerdict::Malformed(
                 "the candidate's definition of this requirement is not from its own branch".into(),
             ),
+            OlderDefinition::TooLong if inbox => return Err(GitError::ReadLimited.into()),
             OlderDefinition::TooLong => RequirementVerdict::Malformed(
                 "requirement history too long to verify".into(),
             ),
@@ -884,12 +917,13 @@ fn requirement_verdict(
     }
 
     if spec.state == RequirementState::Pending {
-        let verdict = match prior_confirmation(git, &task.tip, &path, MAX_HISTORY)? {
+        let verdict = match prior_confirmation(git, &task.tip, &path, MAX_HISTORY, inbox)? {
             PriorConfirmation::Never => RequirementVerdict::Pending,
             PriorConfirmation::Confirmed => RequirementVerdict::Malformed(
                 "this requirement was confirmed and is now pending; a person must confirm it again"
                     .into(),
             ),
+            PriorConfirmation::TooLong if inbox => return Err(GitError::ReadLimited.into()),
             PriorConfirmation::TooLong => {
                 RequirementVerdict::Malformed("requirement history too long to verify".into())
             }
@@ -897,12 +931,9 @@ fn requirement_verdict(
         return Ok((verdict, None));
     }
     let Some(introduced) = store::latest_definition_commit(git, &task.tip, &path)? else {
-        return Ok((
-            RequirementVerdict::Malformed("the requirement has no authored definition".into()),
-            None,
-        ));
+        return malformed("the requirement has no authored definition".into());
     };
-    if store::commit_is_agent_authored(git, &introduced)? {
+    if store::commit_is_agent_authored_at(git, &introduced, inbox)? {
         return Ok((
             RequirementVerdict::Malformed(
                 "the requirement's definition was written by an agent".into(),
@@ -911,10 +942,11 @@ fn requirement_verdict(
         ));
     }
 
-    let check = match check::measure_constraint(git, candidate, goal, requirement) {
+    let check = match check::measure_constraint_at(git, candidate, goal, requirement, inbox) {
         Ok(check) => check,
         Err(CheckError::Git(error)) => return Err(CheckError::Git(error)),
         Err(CheckError::Action(error)) => return Err(CheckError::Action(error)),
+        Err(error @ CheckError::Format(_)) if inbox => return Err(error),
         Err(CheckError::Missing(text) | CheckError::Format(text)) => {
             let verdict = waive_or(waivers.get(requirement), RequirementVerdict::Uncovered(text));
             return Ok((verdict, None));
@@ -1018,10 +1050,14 @@ mod tests {
                 .unwrap();
         }
         assert!(
-            !choice_is_person_made(&git, &tip, &path, "decision-bound", &choice, 3).unwrap(),
+            !choice_is_person_made(&git, &tip, &path, "decision-bound", &choice, 3, false).unwrap(),
             "more path history than the limit must not count"
         );
-        assert!(choice_is_person_made(&git, &tip, &path, "decision-bound", &choice, 4).unwrap());
+        assert!(choice_is_person_made(&git, &tip, &path, "decision-bound", &choice, 4, false).unwrap());
+        assert!(matches!(
+            choice_is_person_made(&git, &tip, &path, "decision-bound", &choice, 3, true),
+            Err(CheckError::Git(GitError::ReadLimited)),
+        ));
         let _ = std::fs::remove_dir_all(root);
     }
 }

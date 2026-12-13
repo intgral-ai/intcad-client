@@ -145,6 +145,17 @@ pub fn actor_of_commit(message: &str) -> Option<Actor> {
     }
 }
 
+/// Read an actor claim without treating a malformed trailer as an absent one.
+pub fn read_recorded_actor(message: &str) -> Result<Option<Actor>, &'static str> {
+    let actor = actor_of_commit(message);
+    if actor.is_none() && message.lines().rev().take_while(|line| !line.trim().is_empty()).any(|line| {
+        line.starts_with(ACTOR_TRAILER.trim_end()) || line.starts_with(AGENT_TRAILER.trim_end())
+    }) {
+        return Err("the recorded actor trailers cannot be read");
+    }
+    Ok(actor)
+}
+
 /// One account name: the signed-in person, or a refusal when nobody is signed in.
 fn account_name(account: &str) -> Result<String, &'static str> {
     if account.is_empty() {

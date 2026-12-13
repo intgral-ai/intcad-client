@@ -618,22 +618,33 @@ pub(super) fn read_review_record(
     };
     const MAX_REVIEW_BYTES: u64 = 64 * 1024;
     let info = std::fs::symlink_metadata(&record).map_err(open_error)?;
-    if !info.is_file() || info.len() > MAX_REVIEW_BYTES {
-        return Err(DeliveryError::Invalid("expected a bounded regular frozen review file".into()));
+    if !info.is_file() {
+        return Err(DeliveryError::Invalid("the frozen review is not a regular file".into()));
+    }
+    if info.len() > MAX_REVIEW_BYTES {
+        return Err(GitError::ReadLimited.into());
     }
     let file = std::fs::File::open(&record).map_err(open_error)?;
     let mut bytes = Vec::new();
     file.take(MAX_REVIEW_BYTES + 1).read_to_end(&mut bytes).map_err(open_error)?;
     if bytes.len() as u64 > MAX_REVIEW_BYTES {
-        return Err(DeliveryError::Invalid("the frozen review exceeds its size limit".into()));
+        return Err(GitError::ReadLimited.into());
     }
     let review: FrozenReview = serde_json::from_slice(&bytes).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
     let reference = format!("refs/intcad/candidates/{review_id}");
-    if git.ref_target(&reference)?.as_deref() != Some(review.commit.as_str())
-        || git.commit_tree(&review.commit)? != review.tree
-        || git.parents(&review.commit)? != review.parents
-    {
-        return Err(DeliveryError::Invalid("confirmation does not match the frozen review; review the candidate again".into()));
+    let found = git.ref_target(&reference)?;
+    if found.as_deref() != Some(review.commit.as_str()) {
+        return Err(DeliveryError::Stale { reference, expected: review.commit, found: found.unwrap_or_default() });
+    }
+    let tree = git.commit_tree(&review.commit)?;
+    if tree != review.tree {
+        return Err(DeliveryError::Stale { reference: format!("{reference} tree"), expected: review.tree, found: tree });
+    }
+    let parents = git.parents(&review.commit)?;
+    if parents != review.parents {
+        return Err(DeliveryError::Stale {
+            reference: format!("{reference} parents"), expected: review.parents.join(" "), found: parents.join(" "),
+        });
     }
     Ok(review)
 }
@@ -673,7 +684,7 @@ pub fn latest_receipt_for_tip(git: &Git, item: &str, target_ref: &str, tip: &str
     }
     let git = git.evidence_reads();
     prepare_history_scan(&git, tip)?;
-    let (mut receipts, latest) = receipts_at(&git, item, target_ref, tip)?;
+    let (mut receipts, latest) = receipts_at(&git, item, target_ref, tip, true)?;
     Ok(latest.map(|index| receipts.swap_remove(index)))
 }
 
@@ -775,15 +786,16 @@ fn history_tree_entry(entry: &str) -> Option<(&str, &str)> {
 }
 
 fn history_at(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<History, DeliveryError> {
-    let (receipts, _) = receipts_at(git, item, target_ref, tip)?;
+    let (receipts, _) = receipts_at(git, item, target_ref, tip, false)?;
     Ok(History { receipts })
 }
 
-fn receipts_at(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<(Vec<Receipt>, Option<usize>), DeliveryError> {
+fn receipts_at(git: &Git, item: &str, target_ref: &str, tip: &str, inbox: bool) -> Result<(Vec<Receipt>, Option<usize>), DeliveryError> {
     let dir = format::Item::event_dir(item);
     let commits = git.text(&["log", "--first-parent", "--full-history", "--reverse", "--format=%H", tip, "--", &dir])?;
     let mut receipts = Vec::new();
     let mut seen = BTreeSet::new();
+    let mut decoded = BTreeMap::<String, Event>::new();
     for commit in commits.lines().filter(|commit| !commit.is_empty()) {
         let parents = git.parents(commit)?;
         let paths = if git.has_history_budget() {
@@ -793,25 +805,48 @@ fn receipts_at(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<(Ve
         };
         for entry in paths.split_terminator('\0') {
             let (blob, path) = if git.has_history_budget() {
-                let Some((blob, path)) = history_tree_entry(entry) else { continue };
+                let Some((blob, path)) = history_tree_entry(entry) else {
+                    if inbox && entry.split_once('\t').is_none_or(|(_, path)| format::event_id(path, item).is_some()) {
+                        return Err(invalid("a delivery activity record is not a readable regular file"));
+                    }
+                    continue;
+                };
                 (Some(blob), path)
             } else {
                 (None, entry)
             };
-            if seen.contains(path) || format::event_id(path, item).is_none() {
+            if (!inbox && seen.contains(path)) || format::event_id(path, item).is_none() {
                 continue;
             }
-            let bytes = if let Some(blob) = blob {
-                git.history_blob(blob)?
-            } else {
-                let Some(bytes) = git.blob(commit, path)? else { continue };
-                bytes
+            let (event, original_bytes) = match (inbox, blob) {
+                (true, Some(blob)) => (match decoded.entry(blob.to_owned()) {
+                    std::collections::btree_map::Entry::Occupied(entry) => entry.get().clone(),
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        let event: Event = format::parse_event(&git.history_blob(blob)?)
+                            .map_err(|error| invalid(error.to_string()))?;
+                        entry.insert(event).clone()
+                    }
+                }, None),
+                _ => {
+                    let bytes = if let Some(blob) = blob {
+                        git.history_blob(blob)?
+                    } else {
+                        let Some(bytes) = git.blob(commit, path)? else { continue };
+                        bytes
+                    };
+                    let Ok(event) = format::parse_event(&bytes) else { continue };
+                    (event, blob.is_none().then_some(bytes))
+                }
             };
-            let Ok(event) = format::parse_event(&bytes) else { continue };
-            if event.kind != "delivery"
+            if inbox && event.kind == "delivery"
+                && ["item", "target_ref", "source", "target", "candidate"].iter().any(|key| event.extra.get(*key).and_then(Value::as_str).is_none())
+            {
+                return Err(invalid("the recorded delivery has unreadable receipt fields"));
+            }
+            if seen.contains(path) || event.kind != "delivery"
                 || event.extra.get("item").and_then(Value::as_str) != Some(item)
                 || event.extra.get("target_ref").and_then(Value::as_str) != Some(target_ref)
-                || !verify_historical_receipt(git, commit, &parents, path, &event)?
+                || !verify_historical_receipt(git, commit, &parents, path, &event, inbox)?
             {
                 continue;
             }
@@ -823,7 +858,7 @@ fn receipts_at(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<(Ve
                 entries.split_terminator('\0').filter_map(history_tree_entry)
                     .any(|(object, entry)| entry == path && object == blob)
             } else {
-                git.blob(tip, path)?.as_deref() == Some(bytes.as_slice())
+                git.blob(tip, path)?.as_deref() == original_bytes.as_deref()
             };
             receipts.push(Receipt {
                 event,
@@ -835,11 +870,14 @@ fn receipts_at(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<(Ve
             });
         }
     }
-    let latest = if receipts.is_empty() { None } else { read_undo_history(git, tip, &mut receipts)? };
+    let latest = if receipts.is_empty() { None } else { read_undo_history(git, tip, &mut receipts, inbox)? };
+    if inbox && latest.is_none() && !receipts.is_empty() {
+        return Err(invalid("could not order verified receipts on the delivery history"));
+    }
     Ok((receipts, latest))
 }
 
-fn read_undo_history(git: &Git, tip: &str, receipts: &mut [Receipt]) -> Result<Option<usize>, DeliveryError> {
+fn read_undo_history(git: &Git, tip: &str, receipts: &mut [Receipt], inbox: bool) -> Result<Option<usize>, DeliveryError> {
     let log = git.text(&["log", "--first-parent", "--reverse", "--format=%H%x00%B%x00", tip])?;
     let mut effects: BTreeMap<String, (usize, bool)> = receipts.iter().enumerate()
         .map(|(index, receipt)| (receipt.commit.clone(), (index, false))).collect();
@@ -847,6 +885,9 @@ fn read_undo_history(git: &Git, tip: &str, receipts: &mut [Receipt]) -> Result<O
     let mut fields = log.split('\0');
     while let Some((commit, body)) = fields.next().zip(fields.next()) {
         let commit = commit.trim();
+        if inbox && (commit.len() != tip.len() || !commit.bytes().all(|byte| byte.is_ascii_hexdigit())) {
+            return Err(invalid("could not decode the recorded undo history"));
+        }
         if let Some(&(index, _)) = effects.get(commit) {
             latest = Some(index);
         }
@@ -1008,13 +1049,13 @@ fn matches_text_revert(git: &Git, blobs: [&[u8]; 3], result: &[u8]) -> Result<bo
     let [current, base, incoming] = files.each_ref().map(|file| file.as_os_str());
     use std::ffi::OsStr;
     let output = git.output(&[OsStr::new("merge-file"), OsStr::new("--stdout"), OsStr::new("--"), current, base, incoming])?;
-    if git.has_history_budget() && !matches!(output.status.code(), Some(0..=127)) {
+    if git.has_history_budget() && (!output.stderr.is_empty() || !matches!(output.status.code(), Some(0..=127))) {
         return Err(DeliveryError::Invalid("could not replay the recorded undo's text changes".into()));
     }
     Ok(output.status.success() && output.stdout == result)
 }
 
-fn verify_historical_receipt(git: &Git, commit: &str, parents: &[String], path: &str, event: &Event) -> Result<bool, DeliveryError> {
+fn verify_historical_receipt(git: &Git, commit: &str, parents: &[String], path: &str, event: &Event, inbox: bool) -> Result<bool, DeliveryError> {
     let field = |name| event.extra.get(name).and_then(Value::as_str);
     let (Some(target), Some(source), Some(candidate), Some(reference)) =
         (field("target"), field("source"), field("candidate"), field("target_ref"))
@@ -1023,16 +1064,15 @@ fn verify_historical_receipt(git: &Git, commit: &str, parents: &[String], path: 
     };
     let valid_id = |id: &str| matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit())
         && (!git.has_history_budget() || id.len() == commit.len());
-    if parents.first().map(String::as_str) != Some(target)
-        || !reference.starts_with("refs/heads/")
-        || !valid_id(source)
-        || !valid_id(candidate)
-    {
+    if !reference.starts_with("refs/heads/") || !valid_id(source) || !valid_id(candidate) || (inbox && !valid_id(target)) {
+        return if inbox { Err(invalid("the recorded delivery has invalid receipt pins")) } else { Ok(false) };
+    }
+    if parents.first().map(String::as_str) != Some(target) {
         return Ok(false);
     }
     if git.has_history_budget() {
         if git.text(&["cat-file", "-t", candidate])? != "tree" || git.text(&["cat-file", "-t", source])? != "commit" {
-            return Ok(false);
+            return if inbox { Err(invalid("the recorded delivery pins the wrong object kinds")) } else { Ok(false) };
         }
     } else if git.object_kind(candidate)?.as_deref() != Some("tree") {
         return Ok(false);

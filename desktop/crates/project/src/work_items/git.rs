@@ -607,8 +607,12 @@ impl Git {
             configs.clear();
         }
         let output = self.output(args)?;
-        if !output.status.success() {
+        if !output.status.success() || (self.has_history_budget() && !output.stderr.is_empty()) {
             return Err(git_failed(display_command(args), &output));
+        }
+        if self.has_history_budget() {
+            return std::str::from_utf8(&output.stdout).map(|text| text.trim_end().to_owned())
+                .map_err(|_| GitError::Repository("could not decode the complete Git evidence".into()));
         }
         Ok(String::from_utf8_lossy(&output.stdout)
             .trim_end()
@@ -1191,11 +1195,17 @@ impl Git {
         ];
         args.extend(patterns.iter().map(OsString::from));
         let output = self.output(&args)?;
-        if !output.status.success() {
+        if !output.status.success() || (self.has_history_budget() && !output.stderr.is_empty()) {
             return Err(git_failed("for-each-ref", &output));
         }
         let mut refs = Vec::new();
         for line in output.stdout.split(|byte| *byte == b'\n') {
+            if line.is_empty() {
+                continue;
+            }
+            if self.has_history_budget() && (std::str::from_utf8(line).is_err() || !line.contains(&0)) {
+                return Err(GitError::Repository("could not read the complete local ref list".into()));
+            }
             let line = String::from_utf8_lossy(line);
             let Some((name, object)) = line.split_once('\0') else {
                 continue;
@@ -1396,7 +1406,7 @@ impl Git {
     pub(crate) fn tree_entry(&self, tree: &str, path: &str) -> Result<Option<(String, String)>, GitError> {
         let args = ["--literal-pathspecs", "ls-tree", "--full-tree", "-z", tree, "--", path];
         let output = self.output(&args)?;
-        if !output.status.success() {
+        if !output.status.success() || (self.has_history_budget() && !output.stderr.is_empty()) {
             return Err(git_failed("ls-tree", &output));
         }
         if output.stdout.is_empty() {
@@ -1700,10 +1710,11 @@ impl Git {
             return Err(GitError::Repository("injected ref read failure".into()));
         }
         let output = self.output(&["show-ref", "--verify", "--quiet", name])?;
-        if !output.status.success() {
-            return Ok(None);
+        match output.status.code() {
+            Some(0) => Ok(Some(self.resolve(name)?)),
+            Some(1) => Ok(None),
+            _ => Err(git_failed("show-ref", &output)),
         }
-        Ok(Some(self.resolve(name)?))
     }
 
     /// Add a detached worktree at a private path, based on `revision`.

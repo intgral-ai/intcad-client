@@ -346,6 +346,10 @@ fn require_complete_local_inputs(
 }
 
 pub(super) fn exact_commit(git: &Git, candidate: &str) -> Result<String, CheckError> {
+    exact_commit_at(git, candidate, false)
+}
+
+pub(super) fn exact_commit_at(git: &Git, candidate: &str, inbox: bool) -> Result<String, CheckError> {
     let invalid = |message: &str| CheckError::Format(message.to_string());
     if !matches!(candidate.len(), 40 | 64) || !candidate.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(invalid("`candidate` must be an exact commit object ID"));
@@ -358,8 +362,9 @@ pub(super) fn exact_commit(git: &Git, candidate: &str) -> Result<String, CheckEr
     {
         return Err(invalid("`candidate` must be an exact commit object ID in the repository's object format"));
     }
-    let resolved = git.resolve(&format!("{candidate}^{{commit}}"))
-        .map_err(|_| invalid("the candidate is not a commit in this project"))?;
+    let resolved = git.resolve(&format!("{candidate}^{{commit}}")).map_err(|error| {
+        if inbox { CheckError::Git(error) } else { invalid("the candidate is not a commit in this project") }
+    })?;
     if !resolved.eq_ignore_ascii_case(candidate) {
         return Err(invalid("`candidate` must be an exact commit object ID, not a ref or tag"));
     }
@@ -406,11 +411,11 @@ pub(super) fn read_object(git: &Git, blob: &str) -> Result<Vec<u8>, CheckError> 
 }
 
 pub(super) fn recompute_goal_volume(git: &Git, candidate: &str, item: &str, requirement: &str) -> Result<(Check, f64), CheckError> {
-    compute_volume(git, candidate, item, requirement, goal_box_volume)
+    compute_volume(git, candidate, item, requirement, |bytes| Ok(goal_box_volume(bytes)))
 }
 
 fn recompute_volume(git: &Git, candidate: &str, item: &str, requirement: &str) -> Result<(Check, f64), CheckError> {
-    compute_volume(git, candidate, item, requirement, single_box_volume)
+    compute_volume(git, candidate, item, requirement, |bytes| single_box_volume(bytes, false))
 }
 
 pub(super) fn read_definition_at(
@@ -434,7 +439,8 @@ pub(super) fn read_definition_at(
 }
 
 fn compute_volume(
-    git: &Git, candidate: &str, item: &str, requirement: &str, measure: fn(&[u8]) -> Result<f64, String>,
+    git: &Git, candidate: &str, item: &str, requirement: &str,
+    measure: impl FnOnce(&[u8]) -> Result<Result<f64, String>, CheckError>,
 ) -> Result<(Check, f64), CheckError> {
     let invalid = |message: &str| CheckError::Format(message.to_string());
     for id in [item, requirement] {
@@ -461,7 +467,7 @@ fn compute_volume(
         paths, requirements, selection: Value::String("whole_design".into()), method: VOLUME_METHOD.into(),
         version: VOLUME_ENGINE.into(), units: "mm3".into(),
     };
-    let measurement = measure(&read_object(git, &inputs.paths[0].blob)?);
+    let measurement = measure(&read_object(git, &inputs.paths[0].blob)?)?;
     let (measured, result, uncovered) = match measurement {
         Ok(volume) => (Some(volume), if volume <= limit.max_mm3 { CheckResult::Pass } else { CheckResult::Miss }, Vec::new()),
         Err(reason) => (None, CheckResult::NotChecked, vec![reason]),
@@ -478,8 +484,14 @@ fn compute_volume(
 pub fn measure_constraint(
     git: &Git, candidate: &str, goal: &str, requirement: &str,
 ) -> Result<Check, CheckError> {
+    measure_constraint_at(git, candidate, goal, requirement, false)
+}
+
+pub(super) fn measure_constraint_at(
+    git: &Git, candidate: &str, goal: &str, requirement: &str, inbox: bool,
+) -> Result<Check, CheckError> {
     let invalid = |message: &str| CheckError::Format(message.to_string());
-    let candidate = exact_commit(git, candidate)?;
+    let candidate = exact_commit_at(git, candidate, inbox)?;
     for id in [goal, requirement] {
         format::safe_id(id).map_err(|error| CheckError::Format(error.to_string()))?;
     }
@@ -497,11 +509,11 @@ pub fn measure_constraint(
         .map_err(|error| CheckError::Format(error.to_string()))?;
     match spec.constraint {
         kinds::Constraint::VolumeLimit { .. } => {
-            let (check, _) = compute_volume(git, &candidate, goal, requirement, single_box_volume)?;
+            let (check, _) = compute_volume(git, &candidate, goal, requirement, |bytes| single_box_volume(bytes, inbox))?;
             Ok(check)
         }
         kinds::Constraint::Envelope { path, max_mm } => {
-            measure_envelope(git, &candidate, requirement, &path, max_mm)
+            measure_envelope(git, &candidate, requirement, &path, max_mm, inbox)
         }
         kinds::Constraint::Manual => {
             let (_, requirements) = pin_inputs_at(git, &candidate, &[], &[requirement.into()])?;
@@ -524,7 +536,7 @@ pub fn measure_constraint(
 }
 
 fn measure_envelope(
-    git: &Git, candidate: &str, requirement: &str, path: &str, max_mm: [f64; 3],
+    git: &Git, candidate: &str, requirement: &str, path: &str, max_mm: [f64; 3], inbox: bool,
 ) -> Result<Check, CheckError> {
     let (paths, requirements) =
         pin_inputs_at(git, candidate, &[path.to_string()], &[requirement.into()])?;
@@ -537,7 +549,7 @@ fn measure_envelope(
         units: "mm".into(),
     };
     // The bounding box comes from the same `inspect.measure` reply as the volume.
-    let (extents_mm, result, uncovered) = match single_box_envelope(&read_object(git, &inputs.paths[0].blob)?) {
+    let (extents_mm, result, uncovered) = match single_box_envelope(&read_object(git, &inputs.paths[0].blob)?, inbox)? {
         Ok(extents) => {
             let pass = extents.iter().zip(&max_mm).all(|(extent, limit)| *extent <= *limit + 1e-6);
             (Some(extents), if pass { CheckResult::Pass } else { CheckResult::Miss }, Vec::new())
@@ -621,10 +633,23 @@ pub(crate) fn label_git_check(event: &mut Event) {
     }
 }
 
-fn single_box_volume(bytes: &[u8]) -> Result<f64, String> {
-    let doc = solidcraft_io::read_design(bytes).map_err(|_| "the pinned blob is not a readable native design".to_string())?;
-    require_single_box(&doc)?;
-    measure_box(doc)
+fn measure_native_design<T>(
+    bytes: &[u8], inbox: bool,
+    measure: impl FnOnce(solidcraft_engine::doc::Document) -> Result<T, String>,
+) -> Result<Result<T, String>, CheckError> {
+    const UNREADABLE: &str = "the pinned blob is not a readable native design";
+    match solidcraft_io::read_design(bytes) {
+        Ok(doc) => Ok(measure(doc)),
+        Err(_) if inbox => Err(CheckError::Format(UNREADABLE.into())),
+        Err(_) => Ok(Err(UNREADABLE.into())),
+    }
+}
+
+fn single_box_volume(bytes: &[u8], inbox: bool) -> Result<Result<f64, String>, CheckError> {
+    measure_native_design(bytes, inbox, |doc| {
+        require_single_box(&doc)?;
+        measure_box(doc)
+    })
 }
 
 fn goal_box_volume(bytes: &[u8]) -> Result<f64, String> {
@@ -680,11 +705,11 @@ fn measure_box(doc: solidcraft_engine::doc::Document) -> Result<f64, String> {
     measure_box_reply(doc).map(|(volume, _)| volume)
 }
 
-fn single_box_envelope(bytes: &[u8]) -> Result<[f64; 3], String> {
-    let doc = solidcraft_io::read_design(bytes)
-        .map_err(|_| "the pinned blob is not a readable native design".to_string())?;
-    require_envelope_single_box(&doc)?;
-    measure_box_extents(doc)
+fn single_box_envelope(bytes: &[u8], inbox: bool) -> Result<Result<[f64; 3], String>, CheckError> {
+    measure_native_design(bytes, inbox, |doc| {
+        require_envelope_single_box(&doc)?;
+        measure_box_extents(doc)
+    })
 }
 
 fn measure_box_extents(doc: solidcraft_engine::doc::Document) -> Result<[f64; 3], String> {

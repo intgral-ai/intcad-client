@@ -2353,8 +2353,17 @@ pub(super) fn latest_definition_commit(
 /// Whether a commit's final trailers attribute it to an agent. The check reads the commit
 /// message, never the author Git configuration.
 pub(super) fn commit_is_agent_authored(git: &Git, commit: &str) -> Result<bool, GitError> {
+    commit_is_agent_authored_at(git, commit, false)
+}
+
+pub(super) fn commit_is_agent_authored_at(git: &Git, commit: &str, inbox: bool) -> Result<bool, GitError> {
     let message = git.text(&["log", "-1", "--format=%B", commit])?;
-    Ok(actor_of_commit(&message).is_some_and(|actor| actor.is_agent()))
+    let actor = if inbox {
+        super::actor::read_recorded_actor(&message).map_err(|error| GitError::Repository(error.into()))?
+    } else {
+        actor_of_commit(&message)
+    };
+    Ok(actor.is_some_and(|actor| actor.is_agent()))
 }
 
 fn task_ref(id: &str) -> String {
