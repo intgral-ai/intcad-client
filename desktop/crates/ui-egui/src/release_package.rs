@@ -112,7 +112,7 @@ fn at(rows: &Value) -> String {
 
 /// One line for each reason the package is not ready, in the interface's language, with the
 /// engine's own words on hover where it has any: a file not written names its body and why (the
-/// feature that changed a sheet metal body, the linked design it comes from, a mesh body, an open
+/// feature that changed a sheet metal body, the design it comes from, a mesh body, an open
 /// surface); a finish or process missing reads as the bill of materials' warning; a reason the
 /// engine adds later shows its code word.
 pub(crate) fn reasons(reply: &Value) -> Vec<(String, Option<String>)> {
@@ -588,7 +588,7 @@ mod tests {
         assert_eq!(lines[2], "Item 4: no STEP file was written, because SpacerBody is a mesh body");
         assert_eq!(lines[3], "Item 5: no STEP file was written, because CapFace is an open surface, not a closed body");
         assert_eq!(lines[4], "Lid.v2: no STEP file was written, because LidSkin is an open surface, not a closed body", "a part without a row");
-        assert_eq!(lines[5], "Item 3: the flat pattern of BracketBody was not written, because the body comes from the linked design bracket.sc");
+        assert_eq!(lines[5], "Item 3: the flat pattern of BracketBody was not written, because the body comes from the design bracket.sc");
     }
 
     /// Where the host has no folder dialog (the web), the File menu's entry is off and says why.
