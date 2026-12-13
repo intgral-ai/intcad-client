@@ -354,6 +354,17 @@ fn tickets_signed_in_comparison_prepares_and_publishes_the_exact_candidate() {
 }
 
 #[test]
+fn tickets_read_version_advances_for_a_fresh_item_list_not_a_state_push() {
+    let mut host = ReadHost::new();
+    let before = host.state()["workItems"]["readVersion"].as_u64().expect("verified read version");
+    assert_eq!(host.state()["workItems"]["readVersion"], before);
+    host.refresh();
+    let after = host.state()["workItems"]["readVersion"].as_u64().unwrap();
+    assert!(after > before);
+    assert_eq!(host.state()["workItems"]["readVersion"], after);
+}
+
+#[test]
 fn tickets_a_comparison_keeps_its_review_while_the_header_retries() {
     let mut host = ReadHost::new();
     let reference = host.add_contribution("Alice");
@@ -364,6 +375,7 @@ fn tickets_a_comparison_keeps_its_review_while_the_header_retries() {
     host.send(json!({"type":"ticket_work_items_compare", "context":context,
         "source":reference, "tip":tip})).unwrap();
     assert!(host.state()["workItems"]["comparison"].is_object());
+    let read_version = host.state()["workItems"]["readVersion"].clone();
     let comparison = host.state()["workItems"]["comparison"]["id"].as_str().unwrap().to_string();
     // A full refresh is refused with a comparison open, so the generic retry fallback cannot work.
     assert!(host.send(json!({"type":"ticket_work_items_refresh", "context":context})).is_err());
@@ -380,6 +392,7 @@ fn tickets_a_comparison_keeps_its_review_while_the_header_retries() {
         "comparison":comparison})).unwrap();
     host.settle_read();
     let recovered = host.state();
+    assert_eq!(recovered["workItems"]["readVersion"], read_version);
     assert!(recovered["workItems"]["comparison"].is_object(),
         "the successful retry dropped the open comparison: {recovered}");
     assert_eq!(recovered["workItems"]["checkoutError"], Value::Null, "{recovered}");
