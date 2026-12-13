@@ -856,21 +856,20 @@ fn new_project_window_refusals_explain_by_type_and_fold_raw_details() {
         let outer = host.project("RefusalOuter");
         let outer_folder = outer.to_string_lossy().into_owned();
         check(&mut host, "Inner", &outer_folder, None,
-            words.format("ui.work_items_new_project_inside_project", &[("folder", &outer_folder)]));
+            words.text("ui.work_items_new_project_inside_project").to_owned());
         // The project's own root as the chosen folder: the new project folder "would be" inside it.
         check(&mut host, "AtRoot", &outer_folder, None,
-            words.format("ui.work_items_new_project_inside_project", &[("folder", &outer_folder)]));
+            words.text("ui.work_items_new_project_inside_project").to_owned());
 
         // Inside another folder that keeps version history.
         let repo = host.root.join("versioned");
         std::fs::create_dir_all(&repo).unwrap();
         assert!(git(&repo, &["init", "-q", "-b", "main"]).status.success());
-        let toplevel = git_text(&repo, &["rev-parse", "--show-toplevel"]);
         check(&mut host, "Inner", &repo.to_string_lossy(), None,
-            words.format("ui.work_items_new_project_inside_version_history", &[("folder", &toplevel)]));
+            words.text("ui.work_items_new_project_inside_version_history").to_owned());
         // The version-history folder's own root as the chosen folder, likewise.
         check(&mut host, "AtRoot", &repo.to_string_lossy(), None,
-            words.format("ui.work_items_new_project_inside_version_history", &[("folder", &toplevel)]));
+            words.text("ui.work_items_new_project_inside_version_history").to_owned());
 
         // A folder of that name already exists.
         let parent = host.root.join("exists-parent");
@@ -885,9 +884,8 @@ fn new_project_window_refusals_explain_by_type_and_fold_raw_details() {
         // Beside a design that is already in a project.
         let project = host.project("RefusalBeside");
         let design = project.join("RefusalBeside.sc");
-        let canonical = std::fs::canonicalize(&project).unwrap().to_string_lossy().into_owned();
         check(&mut host, "RefusalBeside", &project.to_string_lossy(), Some(&design),
-            words.format("ui.work_items_new_project_inside_project_beside", &[("folder", &canonical)]));
+            words.text("ui.work_items_new_project_inside_project_beside").to_owned());
 
         // Beside a design in a subfolder of a larger versioned folder.
         let sub = repo.join("designs");
@@ -895,7 +893,7 @@ fn new_project_window_refusals_explain_by_type_and_fold_raw_details() {
         let sub_design = sub.join("Beside.sc");
         std::fs::write(&sub_design, b"design").unwrap();
         check(&mut host, "Beside", &sub.to_string_lossy(), Some(&sub_design),
-            words.format("ui.work_items_new_project_inside_version_history_beside", &[("folder", &toplevel)]));
+            words.text("ui.work_items_new_project_inside_version_history_beside").to_owned());
 
         // Beside a design whose folder already holds unfinished project files.
         let unfinished = host.root.join("unfinished");
