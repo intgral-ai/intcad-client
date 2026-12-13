@@ -313,29 +313,38 @@ fn record_recovery_checks_saved_bytes_even_after_the_journal_is_gone() {
 
 #[test]
 fn record_now_recovery_checks_the_checkout_again_after_a_failed_readback() {
-    for saved_changes_left in [false, true] {
+    for (language, previous_not_landed, saved_changes_left, neutral) in [
+        ("en", false, false, "No saved changes are waiting to be recorded. The earlier recording could not be verified."),
+        ("zh", true, false, "没有等待记录的已保存改动。之前的那次记录无法核实。"),
+        ("en", true, true, ""),
+    ] {
         let mut host = Host::new("record-now-recovery");
+        host.app.preferences.language = language.into();
         let context = host.context();
-        let journal = adoption_journal(&host, "recordnow", &design_bytes(5.0));
-        host.git_text(&["add", "--", &host.relative()]);
-        host.git_text(&["commit", "-qm", "Record saved designs"]);
-        let landed = host.head();
-        let mut saved: Value = serde_json::from_slice(&std::fs::read(&journal).unwrap()).unwrap();
-        saved["commit"] = json!(landed);
-        saved["tree"] = json!(host.git_text(&["rev-parse", "HEAD^{tree}"]));
-        std::fs::write(&journal, serde_json::to_vec(&saved).unwrap()).unwrap();
+        let base = host.head();
+        let original = std::fs::read(&host.design).unwrap();
+        if previous_not_landed {
+            // A prior recovery can verify nonpublication and remove the journal without
+            // there being a receipt available to this Check.
+            let journal = adoption_journal(&host, "recordnow", &design_bytes(5.0));
+            let git = intcad_project::work_items::Git::open(&host.root).unwrap();
+            assert!(matches!(intcad_project::work_items::recover(&git).unwrap().as_slice(),
+                [intcad_project::work_items::Recovery::SavedNotRecorded { .. }]));
+            assert!(!journal.exists());
+        } else {
+            std::fs::write(&host.design, design_bytes(5.0)).unwrap();
+        }
+        std::fs::write(&host.design, original).unwrap();
         ui::save_job::test_set_record_status(&mut host.app, host.root.clone(), None,
             ui::save_job::RecordStateView::Unverified { reason: "lost Record now reply".into() });
 
         host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
-        // The recovery worker can read and clear the landed journal. Only the owner's status
-        // read fails, leaving the next Check with no journal from which to recover an outcome.
         intcad_project::work_items::git::set_test_fail_command_after("status", 0);
         host.wait_recovery();
-        assert!(!journal.exists());
         let unavailable = host.state()["workItemsRecord"].clone();
         assert_eq!(unavailable["status"], "unverified", "{unavailable}");
         assert_eq!(unavailable["reason"]["action"], "recover");
+        assert!(unavailable["reason"]["details"].as_str().unwrap().contains("injected read failure"), "{unavailable}");
 
         if saved_changes_left {
             std::fs::write(&host.design, design_bytes(7.0)).unwrap();
@@ -350,11 +359,44 @@ fn record_now_recovery_checks_the_checkout_again_after_a_failed_readback() {
             assert_eq!(state["workItemsUnrecorded"]["canRecord"], true, "{state}");
             assert_eq!(state["workItemsUnrecorded"]["paths"], json!([host.relative()]));
         } else {
-            assert_eq!(checked["status"], "recorded", "{checked}");
-            assert_eq!(checked["commit"], landed);
+            assert_eq!(checked["status"], "checkSettled", "{checked}");
+            assert!(checked["commit"].is_null() && checked["reason"].is_null(), "{checked}");
+            assert_eq!(state["strings"]["workItemsRecordCheckSettled"], neutral);
+            assert!(host.app.status.as_ref().is_some_and(|(text, _, error)| text == neutral && !*error));
         }
-        assert!(unavailable["reason"]["details"].as_str().unwrap().contains("injected read failure"), "{unavailable}");
-        assert_eq!(host.head(), landed, "checking must not record another version");
+        assert_eq!(host.head(), base, "checking must not record another version");
+    }
+}
+
+#[test]
+fn record_now_recovery_uses_verified_adoption_even_if_the_status_read_fails() {
+    for landed in [false, true] {
+        let mut host = Host::new("record-now-verified");
+        let context = host.context();
+        let journal = adoption_journal(&host, "verifiedrecord", &design_bytes(5.0));
+        if landed {
+            host.git_text(&["add", "--", &host.relative()]);
+            host.git_text(&["commit", "-qm", "Record saved designs"]);
+            let mut saved: Value = serde_json::from_slice(&std::fs::read(&journal).unwrap()).unwrap();
+            saved["commit"] = json!(host.head());
+            saved["tree"] = json!(host.git_text(&["rev-parse", "HEAD^{tree}"]));
+            std::fs::write(&journal, serde_json::to_vec(&saved).unwrap()).unwrap();
+        }
+        ui::save_job::test_set_record_status(&mut host.app, host.root.clone(), None,
+            ui::save_job::RecordStateView::Unverified { reason: "lost Record now reply".into() });
+
+        host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+        intcad_project::work_items::git::set_test_fail_command_after("status", 0);
+        host.wait_recovery();
+        assert!(!journal.exists());
+        let checked = host.state()["workItemsRecord"].clone();
+        if landed {
+            assert_eq!(checked["status"], "recorded", "{checked}");
+            assert_eq!(checked["commit"], host.head());
+        } else {
+            assert_eq!(checked["status"], "notRecorded", "{checked}");
+            assert_eq!(checked["reason"]["action"], "none");
+        }
     }
 }
 
