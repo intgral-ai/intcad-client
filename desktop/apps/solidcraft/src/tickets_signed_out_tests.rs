@@ -252,36 +252,98 @@ fn a_door_refusal_identifies_the_exact_definition_or_requirement_request() {
 }
 
 #[test]
+fn queued_legacy_bookkeeping_does_not_transfer_to_a_new_writer() {
+    let (project, mut h) = setup(true);
+    install(&mut h.app, Who::SignedIn);
+    let person = tickets::Person { account: "synthetic-account".into(), name: "Fixture".into() };
+    let human = tickets::Who::of(tickets::Actor::Person, Some(&person));
+    let agent = tickets::Who::of(tickets::Actor::Agent, Some(&person));
+    ui::tickets::tick(&mut h.app);
+    let ticket = tickets::load(&project.root, "T-1").unwrap();
+    let ticket = tickets::start(&project.root, &ticket.id, ticket.revision, &human).unwrap();
+    ui::tickets::tick(&mut h.app);
+    h.app.run("solid.sphere", json!({"diameter": 12})).unwrap();
+    install(&mut h.app, Who::SignedOut);
+    tickets::finished(&project.root, &ticket.id, Some("Added a sphere"), &[], true, &agent).unwrap();
+    let picture = tickets::draft(&project.root, tickets::Draft {
+        title: "Needs a picture".into(), view: true, ..Default::default()
+    }, &agent, &tickets::Limit::default()).unwrap();
+    let goal = tickets::load_goal(&project.root, "G-1").unwrap();
+    let design = tickets::relative_design(&project.root, &project.design).unwrap();
+    tickets::close_goal(&project.root, &goal.id, tickets::Close {
+        design: Some(design), ..Default::default()
+    }, &human).unwrap();
+    assert!(tickets::load(&project.root, &picture.id).unwrap().wants_view);
+    assert_eq!(tickets::round_pictures_wanted(&project.root).unwrap(), [goal.id]);
+    without_project_changes(&project, || {
+        ui::tickets::tick(&mut h.app);
+        let error = receive(&mut h, json!({"type":"ticket_comment_attach", "id":ticket.id, "view":true})).unwrap_err();
+        assert_eq!(error, SIGN_IN);
+        install(&mut h.app, Who::SignedIn);
+        ui::tickets::tick(&mut h.app);
+        ui::save_job::tick(&mut h.app, true);
+    });
+    assert!(h.app.session.is_dirty());
+}
+
+#[test]
 fn page_handler_and_message_classification_stay_in_sync() {
     let source = include_str!("../../../crates/ui-egui/src/tickets.rs");
     let (before, table) = source.split_once("fn page_message_access(").expect("a single page-message classification");
     let (table, after) = table.split_once("\n}\n").expect("the classification function");
     fn messages(source: &str) -> std::collections::BTreeSet<&str> {
         source.split(['"', '\'']).filter(|text| {
-            text.starts_with("ticket_") && !text.ends_with('_')
-                && text.bytes().all(|c| c.is_ascii_lowercase() || c == b'_')
+            *text == "copy" || ((text.starts_with("ticket_") || text.starts_with("goal_")) && !text.ends_with('_')
+                && text.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_'))
         }).collect()
     }
-    let mut names = messages(before);
-    names.extend(messages(after));
-    for subhandler in [
+    // Match arms can continue on `|` lines. Only the pattern before `=>` counts,
+    // never a string in the arm body or a comment. Entry checks and Serde tags
+    // are separate dispatch forms and are enumerated explicitly below.
+    fn dispatch(source: &str) -> std::collections::BTreeSet<&str> {
+        let mut found = std::collections::BTreeSet::new();
+        let mut pattern = Vec::new();
+        for line in source.lines().map(str::trim) {
+            if line.starts_with("if kind == \"") || line.starts_with("#[serde(rename = \"") {
+                found.extend(messages(line));
+            }
+            if !line.starts_with('|') {
+                pattern.clear();
+            }
+            if !line.starts_with(['"', '|']) {
+                continue;
+            }
+            if let Some((last, _)) = line.split_once("=>") {
+                pattern.push(last);
+                found.extend(pattern.drain(..).flat_map(messages));
+            } else {
+                pattern.push(line);
+            }
+        }
+        found
+    }
+    let mut handlers = dispatch(after);
+    for delegated in [
         include_str!("../../../crates/ui-egui/src/tickets/goal.rs"),
         include_str!("../../../crates/ui-egui/src/tickets/contribution.rs"),
         include_str!("../../../crates/ui-egui/src/tickets/snapshot.rs"),
-        include_str!("../../../packages/assistant-web/src/host.ts"),
     ] {
-        names.extend(messages(subhandler));
+        handlers.extend(dispatch(delegated));
     }
+    let classified = messages(table);
+    assert_eq!(classified, handlers);
+    assert!(!before.contains("fn receive("), "the table must precede dispatch");
+    let mut posted = messages(include_str!("../../../packages/assistant-web/src/host.ts"));
     let frontend = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/assistant-web/src/tickets");
     let sources: Vec<_> = std::fs::read_dir(frontend).unwrap()
         .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap()).collect();
     for source in &sources {
-        names.extend(messages(source));
+        posted.extend(messages(source));
     }
     // `ticket_show` is an Assistant-page message; Tickets uses `ticket_show_parts`.
-    names.remove("ticket_show");
-    let classified = messages(table);
-    assert_eq!(classified, names);
+    posted.remove("ticket_show");
+    let unknown: Vec<_> = posted.difference(&classified).collect();
+    assert!(unknown.is_empty(), "page posts unclassified messages: {unknown:?}");
     let (_, writes) = table.split_once("Some(PageMessageAccess::Read),").unwrap();
     assert_eq!(messages(writes), WRITES.iter().copied().collect());
 }
