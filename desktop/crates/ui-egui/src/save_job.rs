@@ -46,7 +46,12 @@ pub struct Saving {
     path: Option<String>,
     /// The project root at save start, for an unsaved design with no path yet.
     root: Option<PathBuf>,
-    done: std::sync::mpsc::Receiver<(Session, Result<Value, String>, SavedCapture)>,
+    done: std::sync::mpsc::Receiver<(Session, Result<Value, SaveError>, SavedCapture)>,
+}
+
+enum SaveError {
+    Engine(String),
+    WriterGone,
 }
 
 /// Whether a save still writing belongs to an open design in this checkout. A save in another
@@ -178,7 +183,20 @@ impl RecordState {
 /// Run `file.save` or `file.save_as` with `params`. On the desktop it runs on a worker and is
 /// taken up by [`tick`] (true: it is under way); in the browser, or when no thread can start, it
 /// runs here and is finished on return (false).
-pub fn start(app: &mut SolveApp, command: &'static str, mut params: Value) -> bool {
+pub fn start(app: &mut SolveApp, command: &'static str, params: Value) -> bool {
+    start_with_writer(app, command, params, None)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn start_for_ticket_closure(app: &mut SolveApp) {
+    let Some(writer) = app.account.record_writer() else {
+        crate::tickets::page_sign_in_refusal(app);
+        return;
+    };
+    start_with_writer(app, "file.save", serde_json::json!({}), Some(writer));
+}
+
+fn start_with_writer(app: &mut SolveApp, command: &'static str, mut params: Value, writer: Option<crate::account::RecordWriter>) -> bool {
     if let Err(error) = app.guard_work_item_save(command, &mut params) {
         app.set_status(error, true);
         return false;
@@ -208,12 +226,18 @@ pub fn start(app: &mut SolveApp, command: &'static str, mut params: Value) -> bo
         let record = app.work_item_editor.is_none();
         #[cfg(feature = "test-support")]
         let before = TEST_BEFORE_SAVE.with(|hook| hook.take());
+        let worker_writer = writer.clone();
         let job = std::thread::Builder::new().name("save".into()).spawn(move || {
             #[cfg(feature = "test-support")]
             if let Some(before) = before {
                 before();
             }
-            let r = solidcraft_engine::io::vfs::scoped(scope, || copy.execute(command, &given)).map_err(|e| e.to_string());
+            let r = solidcraft_engine::io::vfs::scoped(scope, || {
+                if worker_writer.as_ref().is_some_and(|writer| !writer.may_start()) {
+                    return Err(SaveError::WriterGone);
+                }
+                copy.execute(command, &given).map_err(|error| SaveError::Engine(error.to_string()))
+            });
             let capture = if record && r.is_ok() { snapshot_after_save(&copy.path) } else { None };
             let _ = tx.send((copy, r, capture));
         });
@@ -229,6 +253,13 @@ pub fn start(app: &mut SolveApp, command: &'static str, mut params: Value) -> bo
         }
         // No thread to write on: save here, as before.
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if writer.is_some_and(|writer| !writer.may_start()) {
+        crate::tickets::page_sign_in_refusal(app);
+        return false;
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = writer;
     let result = app.run(command, params);
     let capture = if app.work_item_editor.is_none() && result.is_ok() {
         snapshot_after_save(&app.session.path)
@@ -282,7 +313,14 @@ pub fn tick(app: &mut SolveApp, wait: bool) {
     }
     let (r, capture, copy) = match outcome {
         Some((copy, Ok(v), capture)) => (Ok(v), capture, Some(copy)),
-        Some((_, Err(e), _)) => (Err(e), None, None),
+        Some((_, Err(SaveError::Engine(error)), _)) => (Err(error), None, None),
+        Some((_, Err(SaveError::WriterGone), _)) => {
+            #[cfg(not(target_arch = "wasm32"))]
+            let message = crate::tickets::page_sign_in_refusal(app);
+            #[cfg(target_arch = "wasm32")]
+            let message = crate::i18n::format_reading("ui.tickets_sign_in_to_change", &[]);
+            (Err(message), None, None)
+        }
         None => (Err(format!("{command}: the save stopped")), None, None),
     };
     if let Some(copy) = &copy {
@@ -829,7 +867,7 @@ pub fn clear_record_state(app: &mut SolveApp) {
 /// host carries a non-empty signed-in account. The Assistant's ticket, goal and Work Items writes
 /// follow it too (`execution_guard`). The embedded page never supplies an identity.
 pub fn signed_in_writer(app: &mut SolveApp) -> bool {
-    if !app.account.is_installed() || app.account.record_writer_revoked() {
+    if app.account.record_writer_account().is_none() {
         return false;
     }
     crate::tickets::pass_host(app);

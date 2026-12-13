@@ -1926,7 +1926,7 @@ fn save_on_close(app: &mut SolveApp) {
     if app.session.path.is_none() || !app.session.is_dirty() || app.session.read_only || app.session.disk_changed() {
         return;
     }
-    crate::save_job::start(app, "file.save", serde_json::json!({}));
+    crate::save_job::start_for_ticket_closure(app);
 }
 
 /// A goal's round closed with no picture: the app takes one of the whole design, once per round.
@@ -2952,7 +2952,7 @@ fn page_message_access(kind: &str) -> Option<PageMessageAccess> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn page_sign_in_refusal(app: &mut SolveApp) -> String {
+pub(crate) fn page_sign_in_refusal(app: &mut SolveApp) -> String {
     app.tickets.error = None;
     app.tickets.refusal = Some(serde_json::json!({"kind": "sign_in_to_make_changes"}));
     crate::i18n::format_reading("ui.tickets_sign_in_to_change", &[])
@@ -3689,12 +3689,16 @@ enum Target {
 /// ticket being created (`None`).
 #[cfg(not(target_arch = "wasm32"))]
 fn attach(app: &mut SolveApp, to: Option<Target>) {
+    let Some(writer) = app.account.record_writer() else {
+        page_sign_in_refusal(app);
+        return;
+    };
     app.pick_file(
         tr("ui.tickets_attachments"),
         &["pdf", "png", "jpg", "jpeg", "gif", "webp", "step", "stp", "dxf", "txt", "md"],
         move |app, path| {
             let (Some(path), Some(root)) = (path, root(app)) else { return };
-            if !crate::save_job::signed_in_writer(app) {
+            if !crate::save_job::signed_in_writer(app) || !writer.may_start() {
                 page_sign_in_refusal(app);
                 return;
             }
