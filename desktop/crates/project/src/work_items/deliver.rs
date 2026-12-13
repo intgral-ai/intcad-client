@@ -1002,8 +1002,8 @@ mod delivery_tests {
     use super::*;
     use crate::work_items::{Item, Recovery, WorkItems, integrate, recover, test_support::Temp};
 
-    fn fixture() -> (PathBuf, Git, Confirm, PathBuf) {
-        let parent = Temp::new("deliver-checked-out").keep();
+    fn fixture() -> (PathBuf, Git, Confirm, Temp) {
+        let parent = Temp::new("deliver-checked-out");
         let created = crate::project::create(&parent, "project", "Box").unwrap();
         let root = created.project.root().to_path_buf();
         let run = |args: &[&str]| {
@@ -1043,7 +1043,7 @@ mod delivery_tests {
 
     #[test]
     fn an_undone_delivery_refuses_a_new_review_without_a_candidate() {
-        let (root, git, confirm, parent) = fixture();
+        let (root, git, confirm, _parent) = fixture();
         let delivery = deliver(&root, &confirm, "reported-actor", "approved").unwrap();
         let undo = revert(&root, "refs/heads/main", &delivery.commit, Some(1)).unwrap();
         let candidates = git.refs(&["refs/intcad/candidates"]).unwrap();
@@ -1101,7 +1101,6 @@ mod delivery_tests {
             review: candidate.review,
         }, "reported-actor", "approved").unwrap();
         assert_ne!(again.commit, delivery.commit, "the changed task delivered again");
-        let _ = std::fs::remove_dir_all(parent);
     }
 
     #[test]
@@ -1140,7 +1139,7 @@ mod delivery_tests {
 
     #[test]
     fn a_checked_out_delivery_refuses_saved_changes_without_publishing() {
-        let (root, git, confirm, parent) = fixture();
+        let (root, git, confirm, _parent) = fixture();
         let base = git.resolve("refs/heads/main").unwrap();
         let mut changed = solidcraft_engine::Session::default();
         changed.execute("solid.box", &serde_json::json!({"length": 9, "width": 4, "height": 3})).unwrap();
@@ -1152,7 +1151,6 @@ mod delivery_tests {
         assert_eq!(situation.summary().0, "The project has saved changes that are not recorded yet.");
         assert_eq!(situation.next().0, "Use Record now to record the saved changes, then try again.");
         assert_eq!(git.resolve("refs/heads/main").unwrap(), base, "the refused delivery moved the target");
-        let _ = std::fs::remove_dir_all(parent);
     }
 
     #[test]
@@ -1177,7 +1175,7 @@ mod delivery_tests {
             ("publication-checkout", false), ("publication-checkout-guard", true),
             ("publication-ref", false), ("publication-retire", false),
         ] {
-            let (root, git, confirm, parent) = fixture();
+            let (root, git, confirm, _parent) = fixture();
             let base = git.resolve("refs/heads/main").unwrap();
             let delivered = git.blob(&confirm.candidate, "Box.sc").unwrap().unwrap();
             let checkpoint = stop.strip_suffix("-guard").unwrap_or(stop);
@@ -1234,7 +1232,6 @@ mod delivery_tests {
                 _ => unreachable!(),
             }
             assert!(consistent(&git), "{stop}: recovery leaves a consistent checkout");
-            let _ = std::fs::remove_dir_all(parent);
         }
     }
 
