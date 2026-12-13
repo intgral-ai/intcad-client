@@ -872,6 +872,12 @@ pub fn record_status(app: &SolveApp) -> Option<&RecordStatus> {
     app.save_record.last.as_ref()
 }
 
+/// Replace the last record status, for host tests of the page's control choices.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_set_record_status(app: &mut SolveApp, root: PathBuf, path: Option<String>, view: RecordStateView) {
+    app.save_record.last = Some(RecordStatus { root, path, view });
+}
+
 /// Whether a record job is running or queued, for host tests and diagnostics.
 pub fn record_busy(app: &SolveApp) -> bool {
     app.save_record.busy()
