@@ -2785,6 +2785,14 @@ pub fn localize_for_test(value: &mut serde_json::Value, language: &str) {
     localize_page_errors(value, language);
 }
 
+pub(crate) fn page_error_summary(reason: intcad_project::work_items::RefusalReason) -> Option<String> {
+    use intcad_project::work_items::RefusalReason;
+    match reason {
+        RefusalReason::SavedDesignName => Some(crate::i18n::format_reading("ui.work_items_saved_design_name", &[])),
+        _ => None,
+    }
+}
+
 fn localize_page_errors(value: &mut serde_json::Value, language: &str) {
     match value {
         serde_json::Value::Object(map) => {
@@ -2811,6 +2819,8 @@ fn localize_page_errors(value: &mut serde_json::Value, language: &str) {
                     || if zh { "此文件" } else { "this file" }.to_string(),
                     |file| format!("\u{2068}{}\u{2069}", file.as_str()),
                 ));
+                let _language = crate::i18n::scope(language);
+                let summary = refusal.and_then(page_error_summary).unwrap_or(summary);
                 // Never trust a summary, next step, action or file supplied by the page state.
                 map.insert("summary".into(), serde_json::Value::from(summary));
                 map.insert("next".into(), serde_json::Value::from(if zh { next_zh } else { next_en }));

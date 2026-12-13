@@ -330,6 +330,7 @@ pub enum RefusalReason {
     SavedNotRecordedBusy,
     /// A saved file was not recorded and retrying it cannot succeed.
     SavedNotRecordedNoRetry,
+    SavedDesignName,
     /// An explicit Record now did not record the project changes and cannot be retried as a
     /// saved design.
     RecordNowNoRetry,
@@ -396,6 +397,7 @@ impl RefusalReason {
             Self::SavedNotRecordedForeignChanges => "saved_not_recorded_foreign_changes",
             Self::SavedNotRecordedBusy => "saved_not_recorded_busy",
             Self::SavedNotRecordedNoRetry => "saved_not_recorded_no_retry",
+            Self::SavedDesignName => "saved_design_name",
             Self::RecordNowNoRetry => "record_now_no_retry",
             Self::RecordUnverified => "record_unverified",
             Self::RecordFilesIncomplete => "record_files_incomplete",
@@ -444,6 +446,7 @@ impl RefusalReason {
             "saved_not_recorded_foreign_changes" => Self::SavedNotRecordedForeignChanges,
             "saved_not_recorded_busy" => Self::SavedNotRecordedBusy,
             "saved_not_recorded_no_retry" => Self::SavedNotRecordedNoRetry,
+            "saved_design_name" => Self::SavedDesignName,
             "record_now_no_retry" => Self::RecordNowNoRetry,
             "record_unverified" => Self::RecordUnverified,
             "record_files_incomplete" => Self::RecordFilesIncomplete,
@@ -559,7 +562,7 @@ impl RefusalReason {
                 "Your file is saved. Another program was using the project, so it has not been recorded as a version yet.",
                 "文件已保存。另一个程序当时正在使用此项目，因此尚未记录为版本。",
             ),
-            Self::SavedNotRecordedNoRetry => (
+            Self::SavedNotRecordedNoRetry | Self::SavedDesignName => (
                 "Your change was saved but could not be recorded.",
                 "更改已保存，但无法记录。",
             ),
@@ -736,6 +739,7 @@ impl RefusalReason {
                 "Save the design again, then try recording it.",
                 "请重新保存设计，然后再次尝试记录。",
             ),
+            Self::SavedDesignName => ("", ""),
             Self::RecordUnverified | Self::RecordFilesIncomplete => (
                 "Use Recover to check before trying again.",
                 "请先使用“恢复”检查，再重试。",
@@ -847,7 +851,7 @@ impl RefusalReason {
         Self::CloseComparison, Self::SelectItem, Self::ProjectUnavailable, Self::CheckoutChanged,
         Self::WaitForOperation, Self::ItemUnavailable, Self::RecoveryManual, Self::RecoveryNotDelivery,
         Self::DeliveryMoved, Self::CheckoutMoved, Self::SavedNotRecorded, Self::SavedNotRecordedForeignChanges,
-        Self::SavedNotRecordedBusy, Self::SavedNotRecordedNoRetry, Self::RecordNowNoRetry, Self::ContributionLabel,
+        Self::SavedNotRecordedBusy, Self::SavedNotRecordedNoRetry, Self::SavedDesignName, Self::RecordNowNoRetry, Self::ContributionLabel,
         Self::RecordUnverified, Self::RecordFilesIncomplete, Self::RecordOpenDesign, Self::RecordUnfinishedProject,
         Self::NameTaken, Self::ChooseEachFile, Self::NothingToRecord, Self::NothingToRecover,
         Self::ItemNoLongerListed, Self::ComparisonClosed, Self::SelectVersion, Self::CannotUndo,
@@ -863,7 +867,7 @@ impl RefusalReason {
             | Self::ChooseEachFile | Self::SelectVersion | Self::CannotUndo
             | Self::ConfirmReplacement | Self::SelectMainline | Self::InvalidInput
             | Self::ContributionLabel | Self::NameTaken
-            | Self::SavedNotRecordedNoRetry | Self::RecordNowNoRetry | Self::RecordOpenDesign
+            | Self::SavedNotRecordedNoRetry | Self::SavedDesignName | Self::RecordNowNoRetry | Self::RecordOpenDesign
             | Self::RecordUnfinishedProject => Action::None,
             Self::RecordUnverified | Self::RecordFilesIncomplete => Action::Recover,
             Self::WaitForSave | Self::WaitForOperation | Self::NotReady | Self::TryAgain => Action::RetryRead,

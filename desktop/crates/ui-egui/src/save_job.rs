@@ -402,10 +402,14 @@ pub fn after_save(app: &mut SolveApp, capture: SavedCapture) {
         }
         Some(Err(error)) => {
             let Some(root) = current_root(app) else { return };
+            use intcad_project::work_items::{ActionError, PageError, RefusalReason};
             let status = RecordStatus {
                 root,
                 path: app.session.path.clone(),
-                view: record_outcome_view(&capture_failure(&error)),
+                view: match error {
+                    ActionError::Path(_) => RecordStateView::Refused(PageError::refused(RefusalReason::SavedDesignName, error.to_string())),
+                    _ => record_outcome_view(&capture_failure(&error)),
+                },
             };
             report(app, status);
         }
@@ -869,7 +873,9 @@ fn show_record_status(app: &mut SolveApp, status: RecordStatus) {
     app.save_record.last = Some(status);
     if let Some(notice) = notice {
         let needs_checking = notice.action() == intcad_project::work_items::Action::Recover;
-        app.set_status(notice.localized(crate::i18n::language() == "zh").0, needs_checking);
+        let summary = notice.refusal().and_then(crate::tickets::page_error_summary)
+            .unwrap_or_else(|| notice.localized(crate::i18n::language() == "zh").0);
+        app.set_status(summary, needs_checking);
         return;
     }
     match view {
