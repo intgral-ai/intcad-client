@@ -28,7 +28,8 @@
     "ui.work_items_session_edit_busy": "Finish the current design change before recording.",
     "ui.work_items_owner_operation_edit": "Wait for the recording to finish before changing this design.",
     "ui.work_items_reload_failed": "The installed change could not be reloaded. Reopen the design to use the installed file.",
-    "ui.work_items_reload_retrying": "The installed change did not load; trying again…"
+    "ui.work_items_reload_retrying": "The installed change did not load; trying again…",
+    "ui.work_items_sign_in_unavailable": "Signing in is not available in this app. Ask whoever installed it to enable your account."
   },
   "zh": {
     "ui.work_items_record_recording": "正在本地记录…",
@@ -59,6 +60,7 @@
     "ui.work_items_session_edit_busy": "请先完成当前的设计更改，再进行记录。",
     "ui.work_items_owner_operation_edit": "请等待记录完成后再更改此设计。",
     "ui.work_items_reload_failed": "无法重新加载已安装的更改。请重新打开设计以使用已安装的文件。",
-    "ui.work_items_reload_retrying": "已安装的更改未能加载；正在重试…"
+    "ui.work_items_reload_retrying": "已安装的更改未能加载；正在重试…",
+    "ui.work_items_sign_in_unavailable": "此应用无法登录。请让安装此应用的人启用账户。"
   }
 }
