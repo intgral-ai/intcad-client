@@ -1608,6 +1608,7 @@ fn a_project_inside_another_repository_is_refused_as_ambiguous() {
     // shape, so build the project outside and move it in before planning.
     let owner = Temp::new("nested-build");
     let building = owner.join("build");
+    std::fs::create_dir(&building).unwrap();
     let made = project::create(&building, "Bracket", "Bracket").unwrap();
     let inner = repo.path.join("designs");
     std::fs::create_dir_all(&inner).unwrap();
