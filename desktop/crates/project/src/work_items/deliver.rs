@@ -618,30 +618,36 @@ pub(super) fn read_review_record(
     };
     const MAX_REVIEW_BYTES: u64 = 64 * 1024;
     let info = std::fs::symlink_metadata(&record).map_err(open_error)?;
-    if !info.is_file() {
-        return Err(DeliveryError::Invalid("the frozen review is not a regular file".into()));
-    }
-    if info.len() > MAX_REVIEW_BYTES {
-        return Err(GitError::ReadLimited.into());
+    let inbox = git.is_inbox_read();
+    if !info.is_file() || info.len() > MAX_REVIEW_BYTES {
+        if inbox && info.is_file() {
+            return Err(GitError::ReadLimited.into());
+        }
+        return Err(DeliveryError::Invalid("expected a bounded regular frozen review file".into()));
     }
     let file = std::fs::File::open(&record).map_err(open_error)?;
     let mut bytes = Vec::new();
     file.take(MAX_REVIEW_BYTES + 1).read_to_end(&mut bytes).map_err(open_error)?;
     if bytes.len() as u64 > MAX_REVIEW_BYTES {
-        return Err(GitError::ReadLimited.into());
+        return Err(if inbox { GitError::ReadLimited.into() }
+            else { DeliveryError::Invalid("the frozen review exceeds its size limit".into()) });
     }
     let review: FrozenReview = serde_json::from_slice(&bytes).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
     let reference = format!("refs/intcad/candidates/{review_id}");
+    let mismatch = || DeliveryError::Invalid("confirmation does not match the frozen review; review the candidate again".into());
     let found = git.ref_target(&reference)?;
     if found.as_deref() != Some(review.commit.as_str()) {
+        if !inbox { return Err(mismatch()); }
         return Err(DeliveryError::Stale { reference, expected: review.commit, found: found.unwrap_or_default() });
     }
     let tree = git.commit_tree(&review.commit)?;
     if tree != review.tree {
+        if !inbox { return Err(mismatch()); }
         return Err(DeliveryError::Stale { reference: format!("{reference} tree"), expected: review.tree, found: tree });
     }
     let parents = git.parents(&review.commit)?;
     if parents != review.parents {
+        if !inbox { return Err(mismatch()); }
         return Err(DeliveryError::Stale {
             reference: format!("{reference} parents"), expected: review.parents.join(" "), found: parents.join(" "),
         });
@@ -1049,7 +1055,7 @@ fn matches_text_revert(git: &Git, blobs: [&[u8]; 3], result: &[u8]) -> Result<bo
     let [current, base, incoming] = files.each_ref().map(|file| file.as_os_str());
     use std::ffi::OsStr;
     let output = git.output(&[OsStr::new("merge-file"), OsStr::new("--stdout"), OsStr::new("--"), current, base, incoming])?;
-    if git.has_history_budget() && (!output.stderr.is_empty() || !matches!(output.status.code(), Some(0..=127))) {
+    if git.has_history_budget() && ((git.is_inbox_read() && !output.stderr.is_empty()) || !matches!(output.status.code(), Some(0..=127))) {
         return Err(DeliveryError::Invalid("could not replay the recorded undo's text changes".into()));
     }
     Ok(output.status.success() && output.stdout == result)

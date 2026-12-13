@@ -162,6 +162,7 @@ pub struct Git {
     version: Version,
     index: Option<PathBuf>,
     exact_local_objects: bool,
+    inbox_read: bool,
     history_budget: Option<Arc<Mutex<HistoryBudget>>>,
     facts: RepoFacts,
 }
@@ -463,6 +464,7 @@ impl Git {
             version,
             index: None,
             exact_local_objects: false,
+            inbox_read: false,
             history_budget: None,
             facts: RepoFacts::default(),
         })
@@ -491,6 +493,7 @@ impl Git {
             version,
             index: None,
             exact_local_objects: true,
+            inbox_read: false,
             history_budget: Some(budget),
             facts: RepoFacts::default(),
         })
@@ -607,10 +610,10 @@ impl Git {
             configs.clear();
         }
         let output = self.output(args)?;
-        if !output.status.success() || (self.has_history_budget() && !output.stderr.is_empty()) {
+        if !output.status.success() || (self.inbox_read && !output.stderr.is_empty()) {
             return Err(git_failed(display_command(args), &output));
         }
-        if self.has_history_budget() {
+        if self.inbox_read {
             return std::str::from_utf8(&output.stdout).map(|text| text.trim_end().to_owned())
                 .map_err(|_| GitError::Repository("could not decode the complete Git evidence".into()));
         }
@@ -713,6 +716,16 @@ impl Git {
     pub(crate) fn exact_local_objects(mut self) -> Self {
         self.exact_local_objects = true;
         self
+    }
+
+    /// Opt in to the inbox projection's incomplete-read policy on this handle only.
+    pub fn for_inbox_read(mut self) -> Self {
+        self.inbox_read = true;
+        self
+    }
+
+    pub(super) fn is_inbox_read(&self) -> bool {
+        self.inbox_read
     }
 
     pub(super) fn bounded_history(&self, final_probe: bool) -> Self {
@@ -1195,7 +1208,7 @@ impl Git {
         ];
         args.extend(patterns.iter().map(OsString::from));
         let output = self.output(&args)?;
-        if !output.status.success() || (self.has_history_budget() && !output.stderr.is_empty()) {
+        if !output.status.success() || (self.inbox_read && !output.stderr.is_empty()) {
             return Err(git_failed("for-each-ref", &output));
         }
         let mut refs = Vec::new();
@@ -1203,7 +1216,7 @@ impl Git {
             if line.is_empty() {
                 continue;
             }
-            if self.has_history_budget() && (std::str::from_utf8(line).is_err() || !line.contains(&0)) {
+            if self.inbox_read && (std::str::from_utf8(line).is_err() || !line.contains(&0)) {
                 return Err(GitError::Repository("could not read the complete local ref list".into()));
             }
             let line = String::from_utf8_lossy(line);
@@ -1406,7 +1419,7 @@ impl Git {
     pub(crate) fn tree_entry(&self, tree: &str, path: &str) -> Result<Option<(String, String)>, GitError> {
         let args = ["--literal-pathspecs", "ls-tree", "--full-tree", "-z", tree, "--", path];
         let output = self.output(&args)?;
-        if !output.status.success() || (self.has_history_budget() && !output.stderr.is_empty()) {
+        if !output.status.success() || (self.inbox_read && !output.stderr.is_empty()) {
             return Err(git_failed("ls-tree", &output));
         }
         if output.stdout.is_empty() {
@@ -1712,7 +1725,7 @@ impl Git {
         let output = self.output(&["show-ref", "--verify", "--quiet", name])?;
         match output.status.code() {
             Some(0) => Ok(Some(self.resolve(name)?)),
-            Some(1) => Ok(None),
+            status if status == Some(1) || !self.inbox_read => Ok(None),
             _ => Err(git_failed("show-ref", &output)),
         }
     }

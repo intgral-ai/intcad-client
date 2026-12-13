@@ -391,7 +391,7 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
     intcad_project::work_items::git::reset_test_spawn_count();
     let copy = scope.live.copy().expect("inbox read has a copy");
     let store = WorkItems::open_evidence_read(copy.root())?;
-    let git = store.git();
+    let git = &store.git().clone().for_inbox_read();
     let patterns = ["refs/heads", "refs/intcad/candidates"];
     let refs = git.refs(&patterns)?;
     if known == Some(&refs) {

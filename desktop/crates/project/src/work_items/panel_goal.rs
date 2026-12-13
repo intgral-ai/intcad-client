@@ -1438,22 +1438,36 @@ fn read_gated_closure(
     if field("goal_ref") != Some(WorkItems::task_ref_for(item).as_str()) {
         malformed!("the closure is not for this goal branch");
     }
-    let parents = check::raw_commit_parents(git, commit)?;
-    // An event already present on any parent was carried, not recorded here.
-    for parent in &parents {
-        if git.tree_entry(parent, path)?.is_some() {
-            return Ok(None);
+    let inbox = git.is_inbox_read();
+    let parents = if inbox {
+        let parents = check::raw_commit_parents(git, commit)?;
+        // A merge that only carries an event adds no outcome to the inbox.
+        for parent in &parents {
+            if git.tree_entry(parent, path)?.is_some() {
+                return Ok(None);
+            }
         }
-    }
-    let [parent] = parents.as_slice() else {
-        malformed!("the closure commit is not a single-parent addition");
+        Some(parents)
+    } else {
+        None
     };
-    let candidate = match check::exact_commit_at(git, &record.candidate, true) {
+    let candidate = match check::exact_commit_at(git, &record.candidate, inbox) {
         Ok(candidate) => candidate,
+        Err(_) if !inbox => malformed!("the closure candidate is not an exact commit"),
         Err(CheckError::Format(reason)) => malformed!(reason),
         Err(error) => return Err(error),
     };
     record.candidate = candidate.clone();
+    let parents = parents.map_or_else(|| check::raw_commit_parents(git, commit), Ok)?;
+    let Some(parent) = parents.first() else {
+        malformed!("the closure commit has no parent");
+    };
+    if parents.len() != 1 {
+        malformed!("the closure commit is not a single-parent addition");
+    }
+    if !inbox && git.tree_entry(parent, path)?.is_some() {
+        return Ok(None);
+    }
     if git.commit_tree(&candidate)? != record.candidate_tree {
         malformed!("the closure candidate tree does not match");
     }
@@ -1574,6 +1588,7 @@ fn read_gated_closure(
             }
         }
         Err(super::deliver::DeliveryError::Git(error)) => return Err(CheckError::Git(error)),
+        Err(error) if !inbox => stale!(error.to_string()),
         Err(error @ (super::deliver::DeliveryError::Stale { .. } | super::deliver::DeliveryError::MissingCandidate(_))) => stale!(error.to_string()),
         Err(super::deliver::DeliveryError::Invalid(reason)) => malformed!(reason),
         Err(error) => return Err(CheckError::Format(error.to_string())),
