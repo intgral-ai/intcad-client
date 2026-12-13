@@ -815,19 +815,28 @@ pub(crate) fn settle_recovered_record(
             situation: Situation::NotRecorded, retryable: path.is_some(), identity: false,
         }
     } else if outcomes.iter().any(|outcome| matches!(outcome, Recovery::Cleaned(_))) {
-        let git = git.bounded_reads(std::time::Instant::now() + std::time::Duration::from_secs(2), 32);
+        let Ok(git) = intcad_project::work_items::Git::open_bounded(
+            git.root(), std::time::Instant::now() + std::time::Duration::from_secs(2), 32,
+        ) else { return };
+        if !checkout.verifies_opened(git.root()) {
+            return;
+        }
+        let Ok(head) = git.resolve("HEAD") else { return };
         let Ok(entries) = git.blocking_status() else { return };
         let commit = if let Some(path) = path.as_deref() {
             if entries.iter().any(|entry| entry.path == path) {
                 return;
             }
-            git.text(&["log", "-1", "--format=%H", "HEAD", "--", path]).ok()
+            git.text(&["log", "-1", "--format=%H", &head, "--", path]).ok()
         } else if entries.is_empty() {
-            git.resolve("HEAD").ok()
+            Some(head.clone())
         } else {
             None
         };
         let Some(commit) = commit.filter(|commit| !commit.is_empty()) else { return };
+        if git.resolve("HEAD").ok().as_ref() != Some(&head) {
+            return;
+        }
         RecordStateView::Recorded { commit, warning: None }
     } else {
         return;
