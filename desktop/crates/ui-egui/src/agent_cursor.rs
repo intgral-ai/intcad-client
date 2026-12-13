@@ -165,6 +165,14 @@ pub struct AgentCursor {
 }
 
 impl AgentCursor {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn take_unstarted_on_exit(&mut self) -> Option<crate::control::Reissue> {
+        if self.job.as_ref()?.reissue.has_started() {
+            return None;
+        }
+        self.job.take().map(|job| job.reissue)
+    }
+
     /// A request is being acted out (later requests wait behind it).
     pub fn busy(&self) -> bool {
         self.job.is_some()

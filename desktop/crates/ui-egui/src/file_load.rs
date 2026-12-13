@@ -416,6 +416,7 @@ pub fn control(app: &mut SolveApp, mut req: crate::control::ControlRequest) -> O
     // Also defend direct callers: unsupported guarded routes must never consume the request
     // into a loader that cannot preserve its original document precondition.
     if let Err(error) = crate::execution_guard::admit(app, &mut req) {
+        crate::control::release_unstarted_with(app, &mut req, error.release_code());
         let _ = req.reply.send(crate::execution_guard::refusal_json(&error));
         return None;
     }
@@ -449,10 +450,14 @@ pub fn control(app: &mut SolveApp, mut req: crate::control::ControlRequest) -> O
     let scope = match crate::control::request_scope(app, &req.params) {
         Ok(scope) => scope,
         Err(e) => {
+            crate::control::release_unstarted(app, &mut req);
             let _ = req.reply.send(json!({"ok": false, "error": e}));
             return None;
         }
     };
+    // The loader queue owns only free file operations and replies. Never transfer a billing
+    // admission into it; a bridge request still has its own settlement owner.
+    crate::control::release_unstarted(app, &mut req);
     // Everything but the path, as given: taking only `up` and `names` dropped an import's
     // `matrix` and `name`, so it landed at the origin with nothing said (#4676).
     let mut options = params.and_then(Value::as_object).cloned().unwrap_or_default();

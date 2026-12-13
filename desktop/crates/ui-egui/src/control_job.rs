@@ -242,6 +242,10 @@ fn evaluate_ahead(
     request: &Value,
     commands: Vec<(String, Value)>,
 ) -> Option<(Receiver<Option<Value>>, Arc<KeptResults>, Arc<Steps>)> {
+    // The worker receives this exact, owned plan; its command ids cannot change after checking.
+    for (id, _) in &commands {
+        crate::execution_guard::RequestedCommand(id).checked().ok()?;
+    }
     let scope = crate::control::request_scope(app, request).ok()?;
     let ahead = app.session.ahead();
     let kept = ahead.kept();
@@ -462,6 +466,15 @@ impl SolveApp {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn take_unstarted_ahead_on_exit(&mut self) -> Option<ControlRequest> {
+        let job = self.control_job.as_ref()?;
+        if job.req.work_started.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        self.control_job.take().map(|job| job.req)
+    }
+
     /// Take a control request off the window thread when it computes long (see the module
     /// notes). Returns it when it should simply run here now.
     pub(crate) fn offload_control(&mut self, ctx: &egui::Context, mut req: ControlRequest) -> Option<ControlRequest> {
@@ -559,7 +572,7 @@ impl SolveApp {
         let s = &self.session;
         let own = (id == "document.inspect").then(|| (s.undo.len(), s.redo.len(), s.path.clone()));
         let rx = spawn(scope, move || {
-            let mut reply = match copy.execute(id, &params) {
+            let mut reply = match crate::execution_guard::RequestedCommand(id).execute(&mut copy, &params) {
                 Ok(mut v) => {
                     if let (Some((undo, redo, path)), Some(o)) = (own, v.as_object_mut()) {
                         o.insert("undo".into(), json!(undo));
