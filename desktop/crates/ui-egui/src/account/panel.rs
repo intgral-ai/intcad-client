@@ -119,7 +119,7 @@ fn account_state(app: &SolveApp, view: &AccountView) -> Option<AccountButton> {
     if view.sign_in_state.recovering() {
         return Some(AccountButton::Checking);
     }
-    if view.sign_in_state == SignInState::StorageUnavailable
+    if matches!(view.sign_in_state, SignInState::StorageUnavailable | SignInState::RecoveryFailed)
         || needs_sign_out_attention(view)
         || upgrade_required(view, app.account.notice().map(|refusal| refusal.code))
     {
@@ -449,7 +449,17 @@ fn account_panel(app: &mut SolveApp, ui: &mut Ui, focus: Option<FocusRequest>) -
     if upgrade_required {
         ui.add_space(t.space_16);
         upgrade_controls(app, ui, focus_on_open);
-    } else if view.sign_in_state.recovering() {
+        let saved_login = view.account_label.is_some() || view.sign_in_state.recovering() || view.sign_in_state == SignInState::RecoveryFailed;
+        if saved_login && !needs_sign_out_attention(&view) {
+            ui.add_space(t.space_8);
+            let sign_out = ui.add_enabled_ui(pending.is_none(), |ui| button(ui, app.tr("account.sign_out"), Button::Small)).inner;
+            publish("account:sign_out", &sign_out);
+            if sign_out.clicked() {
+                app.account.request(Action::SignOut);
+                action = true;
+            }
+        }
+    } else if view.sign_in_state.recovering() || view.sign_in_state == SignInState::RecoveryFailed {
         ui.add_space(t.space_16);
         let (retry, sign_out) = identity_recovery_controls(app, ui, &view, focus_on_open);
         if retry {
@@ -785,7 +795,11 @@ fn needs_sign_out_attention(view: &AccountView) -> bool {
 
 fn identity_recovery_controls(app: &SolveApp, ui: &mut Ui, view: &AccountView, focus_on_open: bool) -> (bool, bool) {
     let t = Tokens::get();
-    let message = if view.sign_in_state == SignInState::PendingVerification { "account.identity_pending" } else { "account.identity_recovering" };
+    let message = match view.sign_in_state {
+        SignInState::RecoveryFailed => "account.identity_recovery_failed",
+        SignInState::PendingVerification => "account.identity_pending",
+        _ => "account.identity_recovering",
+    };
     panel_detail(ui, crate::i18n::tr_reading(message));
     if let Some(label) = &view.account_label {
         panel_detail(ui, label);
@@ -1160,7 +1174,8 @@ fn sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, focus: 
         SignInState::Expired | SignInState::Failed => Some(usize::from(view.sign_in_challenge_received)),
         SignInState::Starting | SignInState::IdentityExpired => Some(0),
         SignInState::Idle if starts_sign_in(pending) => Some(0),
-        SignInState::Idle | SignInState::Recovering | SignInState::PendingVerification | SignInState::StorageUnavailable => None,
+        SignInState::Idle | SignInState::Recovering | SignInState::PendingVerification
+        | SignInState::RecoveryFailed | SignInState::StorageUnavailable => None,
     };
     if let Some(step) = step {
         sign_in_steps(app, ui, step);
@@ -1169,7 +1184,7 @@ fn sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, focus: 
     let mut described = false;
     let mut retry = false;
     let label = match view.sign_in_state {
-        SignInState::Recovering | SignInState::PendingVerification | SignInState::StorageUnavailable => return false,
+        SignInState::Recovering | SignInState::PendingVerification | SignInState::RecoveryFailed | SignInState::StorageUnavailable => return false,
         SignInState::IdentityExpired => {
             panel_detail(ui, crate::i18n::tr_reading("account.identity_expired"));
             described = true;
