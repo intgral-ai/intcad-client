@@ -162,14 +162,6 @@ pub struct Receipt {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct History {
     pub receipts: Vec<Receipt>,
-    latest: Option<usize>,
-}
-
-impl History {
-    /// The receipt affected by the latest verified change on this destination's first parent.
-    pub fn latest(&self) -> Option<&Receipt> {
-        self.latest.and_then(|index| self.receipts.get(index))
-    }
 }
 
 /// The earlier delivery of this exact source to a target, when history still holds it.
@@ -671,8 +663,8 @@ pub fn history(root: &Path, item: &str, target_ref: &str, tip: &str) -> Result<H
     history_at(&git, item, target_ref, &tip)
 }
 
-/// Read delivery receipts at a captured target revision within the caller's evidence budget.
-pub fn history_for_tip(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<History, DeliveryError> {
+/// Read the receipt affected by the latest verified change on a captured target's first parent.
+pub fn latest_receipt_for_tip(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<Option<Receipt>, DeliveryError> {
     format::safe_id(item).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
     if !kinds::valid_delivery_target(target_ref)
         || !matches!(tip.len(), 40 | 64) || !tip.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -681,7 +673,8 @@ pub fn history_for_tip(git: &Git, item: &str, target_ref: &str, tip: &str) -> Re
     }
     let git = git.evidence_reads();
     prepare_history_scan(&git, tip)?;
-    history_at(&git, item, target_ref, tip)
+    let (mut receipts, latest) = receipts_at(&git, item, target_ref, tip)?;
+    Ok(latest.map(|index| receipts.swap_remove(index)))
 }
 
 /// Index event paths once per destination tip. The index only skips empty histories;
@@ -782,6 +775,11 @@ fn history_tree_entry(entry: &str) -> Option<(&str, &str)> {
 }
 
 fn history_at(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<History, DeliveryError> {
+    let (receipts, _) = receipts_at(git, item, target_ref, tip)?;
+    Ok(History { receipts })
+}
+
+fn receipts_at(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<(Vec<Receipt>, Option<usize>), DeliveryError> {
     let dir = format::Item::event_dir(item);
     let commits = git.text(&["log", "--first-parent", "--full-history", "--reverse", "--format=%H", tip, "--", &dir])?;
     let mut receipts = Vec::new();
@@ -838,7 +836,7 @@ fn history_at(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<Hist
         }
     }
     let latest = if receipts.is_empty() { None } else { read_undo_history(git, tip, &mut receipts)? };
-    Ok(History { receipts, latest })
+    Ok((receipts, latest))
 }
 
 fn read_undo_history(git: &Git, tip: &str, receipts: &mut [Receipt]) -> Result<Option<usize>, DeliveryError> {

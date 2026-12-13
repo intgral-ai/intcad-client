@@ -9,6 +9,7 @@ use serde::Serialize;
 use crate::{SolveApp, account::RecordWriter, work_items_session::{self, WindowContext}};
 
 const RECHECK: Duration = Duration::from_secs(2);
+const LIMITED_RECHECK: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -329,14 +330,16 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
                     if data.limited {
                         suppress_success(&mut state.snapshot);
                     }
-                    state.refs = Some(data.refs);
+                    // An unchanged ref list does not prove that a timed-out read is now complete.
+                    state.refs = (!data.limited).then_some(data.refs);
                 }
                 Ok(Ok(None)) => {}
                 result => read_failed(state, matches!(result, Ok(Err(StoreError::Git(GitError::ReadLimited))))),
             }
         }
         state.reading = None;
-        state.next = Some(Instant::now() + RECHECK);
+        let delay = if state.snapshot.read_limited { LIMITED_RECHECK } else { RECHECK };
+        state.next = Some(Instant::now() + delay);
     }
     let Some(scope) = state.scope.clone().filter(|scope| scope.live.copy().is_some()) else { return };
     let now = Instant::now();
@@ -352,7 +355,12 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
             read_failed(state, false);
         }
     }
-    ctx.request_repaint_after(if state.reading.is_some() { Duration::from_millis(50) } else { RECHECK });
+    let delay = if state.reading.is_some() {
+        Duration::from_millis(50)
+    } else {
+        state.next.map_or(RECHECK, |next| next.saturating_duration_since(now))
+    };
+    ctx.request_repaint_after(delay);
 }
 
 fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, StoreError> {
@@ -486,7 +494,7 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
         if goal_spec.is_some() && target.is_none() && !destinations_limited {
             requests.push(request(item, found, item, RequestKind::SetTarget, Vec::new()));
         }
-        let outcome = match recorded_outcome(git, &item.id, &found.tip, &targets, &history) {
+        let outcome = match recorded_outcome(git, &item.id, &found.tip, target.as_ref(), &targets, &history) {
             Ok(outcome) => outcome,
             Err(error) => {
                 limited |= matches!(error, CheckError::Git(GitError::ReadLimited));
@@ -543,48 +551,41 @@ fn request(goal: &Item, found: &gate::LocalTask, item: &Item, kind: RequestKind,
 }
 
 fn recorded_outcome(
-    git: &Git, goal: &str, tip: &str, targets: &[DeliveryTarget], histories: &BTreeMap<String, BTreeSet<String>>,
+    git: &Git, goal: &str, tip: &str, current: Option<&DeliveryTarget>,
+    targets: &[DeliveryTarget], histories: &BTreeMap<String, BTreeSet<String>>,
 ) -> Result<Option<RecordedOutcome>, CheckError> {
     let mut records: Vec<_> = panel::inbox_closures(git, goal, tip)?.into_iter().rev().take(1)
         .map(|(commit, actor)| (commit, OutcomeKind::Closed, Some(actor), None)).collect();
     for target in targets.iter().filter(|target| histories.get(&target.tip).is_some_and(|items| items.contains(goal))) {
-        let history = deliver::history_for_tip(git, goal, &target.reference, &target.tip).map_err(|error| match error {
+        let receipt = deliver::latest_receipt_for_tip(git, goal, &target.reference, &target.tip).map_err(|error| match error {
             deliver::DeliveryError::Git(error) => CheckError::Git(error),
             _ => CheckError::Format(error.to_string()),
         })?;
-        if let Some(receipt) = history.latest() {
-            if let Some(commit) = &receipt.undo_change {
-                let message = git.text(&["log", "-1", "--format=%B", commit])?;
+        if let Some(receipt) = receipt {
+            if let Some(commit) = receipt.undo_change {
+                let message = git.text(&["log", "-1", "--format=%B", &commit])?;
                 let actor = intcad_project::work_items::actor::actor_of_commit(&message).map(|actor| actor.account);
                 let kind = if receipt.undone { OutcomeKind::Undone } else { OutcomeKind::Delivered };
-                records.push((commit.clone(), kind, actor, Some(target.name.clone())));
+                records.push((commit, kind, actor, Some(target.name.clone())));
             } else {
-                records.push((receipt.commit.clone(), OutcomeKind::Delivered, Some(receipt.event.actor.clone()), Some(target.name.clone())));
+                records.push((receipt.commit, OutcomeKind::Delivered, Some(receipt.event.actor), Some(target.name.clone())));
             }
         }
     }
-    let mut latest: Option<(String, i64, RecordedOutcome)> = None;
+    // Each destination supplies its latest verified first-parent event. Between
+    // destinations, prefer the current one only when the recorded seconds tie.
+    let mut latest = None;
     for (commit, kind, actor, destination) in records {
         let timestamp = git.text(&["log", "-1", "--format=%ct %cI", &commit])?;
         let (epoch, at) = timestamp.split_once(' ').ok_or_else(|| CheckError::Format("invalid record time".into()))?;
         let epoch: i64 = epoch.parse().map_err(|_| CheckError::Format("invalid record time".into()))?;
-        if let Some((previous, time, _)) = &latest
-            && !is_ancestor(git, previous, &commit)?
-            && (epoch < *time || is_ancestor(git, &commit, previous)?)
-        {
-            continue;
+        let is_current = current.is_some_and(|target| destination.as_deref() == Some(target.name.as_str()));
+        let order = (epoch, is_current);
+        if latest.as_ref().is_none_or(|(previous, _)| order >= *previous) {
+            latest = Some((order, RecordedOutcome { kind, actor, at: Some(at.into()), destination }));
         }
-        latest = Some((commit, epoch, RecordedOutcome { kind, actor, at: Some(at.into()), destination }));
     }
-    Ok(latest.map(|(_, _, outcome)| outcome))
-}
-
-fn is_ancestor(git: &Git, ancestor: &str, descendant: &str) -> Result<bool, CheckError> {
-    match git.output(&["merge-base", "--is-ancestor", ancestor, descendant])?.status.code() {
-        Some(0) => Ok(true),
-        Some(1) => Ok(false),
-        _ => Err(CheckError::Format("could not order recorded outcomes".into())),
-    }
+    Ok(latest.map(|(_, outcome)| outcome))
 }
 
 /// Accept a response from a trusted native panel. Success means the response was
