@@ -30,6 +30,7 @@ const MAX_SENDS: u8 = 3;
 const REPLAY_WINDOW: Duration = Duration::from_secs(30);
 const COOLDOWN_BASE: Duration = Duration::from_secs(5);
 const MANUAL_RETRY_INTERVAL: Duration = Duration::from_secs(2);
+static NEVER_CANCELLED: AtomicBool = AtomicBool::new(false);
 const MAX_COOLDOWN_STEP: u8 = 3;
 // Reserved values in the durable attempt format; neither permits automatic replay.
 const PROTOCOL_BLOCKED: u8 = u8::MAX;
@@ -581,11 +582,19 @@ impl IdentityLifecycle {
     /// Notify a host when there is no cached lease and recovery may do network work.
     /// The callback must not call back into this lifecycle.
     pub fn ensure_with_recovery(&self, trigger: IdentityTrigger, wait: Duration, recovering: impl FnOnce()) -> Result<IdentityLease, IdentityError> {
+        self.ensure_cancellable(trigger, wait, &NEVER_CANCELLED, recovering)
+    }
+
+    /// Cancellation fences new sends for this call only. An in-flight refresh must
+    /// still persist its result, even if verification has to wait for the next launch.
+    pub fn ensure_cancellable(
+        &self, trigger: IdentityTrigger, wait: Duration, cancelled: &AtomicBool, recovering: impl FnOnce(),
+    ) -> Result<IdentityLease, IdentityError> {
         self.check_local_barrier()?;
         if trigger == IdentityTrigger::Resume {
             self.invalidate_readiness()?;
         }
-        let wait = LockWait::new(wait);
+        let wait = LockWait { cancelled, ..LockWait::new(wait) };
         {
             let _barrier = self.barrier_lock(&wait)?;
             if trigger == IdentityTrigger::Resume {
@@ -646,8 +655,13 @@ impl IdentityLifecycle {
 
     /// One explicit check may verify both the original and its replacement during cooldown.
     pub fn recheck_status(&self, wait: Duration) -> Result<IdentityLease, IdentityError> {
+        self.recheck_status_cancellable(wait, &NEVER_CANCELLED)
+    }
+
+    /// Explicit recheck with the same per-call send fence as [`Self::ensure_cancellable`].
+    pub fn recheck_status_cancellable(&self, wait: Duration, cancelled: &AtomicBool) -> Result<IdentityLease, IdentityError> {
         self.invalidate_readiness()?;
-        self.ensure(IdentityTrigger::UserRetry, wait)
+        self.ensure_cancellable(IdentityTrigger::UserRetry, wait, cancelled, || {})
     }
 
     /// Revalidate a bearer refused by the product without escalating to a user retry.
@@ -869,6 +883,7 @@ impl IdentityLifecycle {
             let current = self.snapshot(self.store()?.as_ref())?;
             Self::check_unchanged(&old, &current)?;
             let now = self.clock.now_unix_seconds();
+            wait.check_cancelled()?;
             self.mark_send(current, trigger, now)?
         };
         self.check_local_barrier()?;
@@ -881,6 +896,7 @@ impl IdentityLifecycle {
         self.record_manual_send(trigger)?;
         // Network latency consumes part of the replacement's lifetime.
         let sent_at = self.clock.now_unix_seconds();
+        wait.check_cancelled()?;
         let response = self
             .transport
             .refresh(self.domain.client_id(), &refresh_token)
@@ -1177,6 +1193,7 @@ impl IdentityLifecycle {
             }
             let remaining = BATCH_BUDGET.saturating_sub(Duration::from_secs(now.saturating_sub(attempt.started)));
             let reserved_at = self.clock.monotonic_now();
+            wait.check_cancelled()?;
             self.journal.write_status_attempt(&attempt)?;
             (attempt, remaining, reserved_at, previous_next)
         };
@@ -1188,7 +1205,9 @@ impl IdentityLifecycle {
             return Err(IdentityError::Transient);
         }
         self.record_manual_send(trigger)?;
-        let result = self.verifier.verify(&Secret::new(snapshot.record.access_token.clone()));
+        let bearer = Secret::new(snapshot.record.access_token.clone());
+        wait.check_cancelled()?;
+        let result = self.verifier.verify(&bearer);
         let now = self.clock.now_unix_seconds();
         // Count the rejected active bearer against the batch, but allow the replacement
         // to be verified immediately if the batch still has room.
@@ -1519,18 +1538,26 @@ impl IdentityLifecycle {
 
 /// All lock polls in one call share a wait budget. Use elapsed time (not a wall-clock deadline)
 /// and try once even with zero budget. The injected clock governs identity policy, not sleeps.
-struct LockWait {
+struct LockWait<'a> {
     started: Instant,
     budget: Duration,
     lock_budget: Duration,
+    cancelled: &'a AtomicBool,
 }
 
-impl LockWait {
+impl LockWait<'_> {
     fn new(budget: Duration) -> Self {
-        Self { started: Instant::now(), budget, lock_budget: budget.min(MUTATION_WAIT) }
+        Self { started: Instant::now(), budget, lock_budget: budget.min(MUTATION_WAIT), cancelled: &NEVER_CANCELLED }
+    }
+
+    // Never gate lock polling or response handling on cancellation: the provider
+    // may already have consumed the saved refresh credential.
+    fn check_cancelled(&self) -> Result<(), IdentityError> {
+        if self.cancelled.load(Ordering::SeqCst) { Err(IdentityError::SessionChanged) } else { Ok(()) }
     }
 
     fn require_request(&self) -> Result<(), IdentityError> {
+        self.check_cancelled()?;
         if self.budget.saturating_sub(self.started.elapsed()) < REQUEST_TIMEOUT { Err(IdentityError::Transient) } else { Ok(()) }
     }
 
