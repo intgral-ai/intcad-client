@@ -45,8 +45,9 @@ function Pin({ pin, label }: { pin: WorkItemDefinitionPin; label: string }) {
   </dl>;
 }
 
-export function WorkItemDefinitionForm({ editor, view, words, canWrite, onClose, writeRefusals, onLocked }: {
+export function WorkItemDefinitionForm({ editor, view, words, visible, canWrite, onClose, writeRefusals, onLocked }: {
   editor: DefinitionEditor; view: WorkItemsSnapshot; words: TicketsState['strings']; canWrite: boolean;
+  visible: boolean;
   onClose: (receipt?: Recorded) => void;
   writeRefusals?: TicketsState['ticketWriteRefusals'];
   /** Whether the form holds a write whose outcome is unknown; the page keeps its draft then. */
@@ -79,6 +80,7 @@ export function WorkItemDefinitionForm({ editor, view, words, canWrite, onClose,
   const reread = submittedRead.current !== undefined && view.readVersion !== undefined
     && view.readVersion > submittedRead.current;
   const pinMoved = !samePin(pin, live?.pin);
+  const livePinMoved = live !== null && pinMoved;
   const stale = reviewRequired || pinMoved || reply?.status === 'stale';
   const writable = canWrite && !view.definitionAdmissionError && !view.comparison;
   const baseline = live?.definition;
@@ -87,7 +89,7 @@ export function WorkItemDefinitionForm({ editor, view, words, canWrite, onClose,
   const reviewOutdated = reviewed !== null && !sameVersion(reviewed, live);
   const candidate = stale && !reviewOutdated ? reviewed : null;
 
-  useEffect(() => { titleInput.current?.focus(); }, []);
+  useEffect(() => { if (visible) titleInput.current?.focus(); }, [visible]);
   useLayoutEffect(() => {
     onLocked(locked);
   }, [onLocked, locked]);
@@ -104,9 +106,9 @@ export function WorkItemDefinitionForm({ editor, view, words, canWrite, onClose,
     setLastReply(null);
   }, [request, reread, waiting, uncertain]);
   useEffect(() => {
-    if (pinMoved || reply?.status === 'stale') requireReview(true);
+    if (livePinMoved || reply?.status === 'stale') requireReview(true);
     if (reviewOutdated) setReviewed(null);
-  }, [pinMoved, reply?.status, reviewOutdated]);
+  }, [livePinMoved, reply?.status, reviewOutdated]);
   useEffect(() => {
     if (!request) return;
     const timer = window.setTimeout(() => setTimedOut(true), 10_000);

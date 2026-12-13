@@ -196,7 +196,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   const returnFromHistory = useRef(false);
   const [comparisonPending, setComparisonPending] = useState(false);
   const openComparison = (action: WorkItemsComparisonOpen) => {
-    if (comparisonPending || goalBlocks) return;
+    if (editor || comparisonPending || goalBlocks) return;
     setComparisonPending(true);
     ask(action, () => setComparisonPending(false));
   };
@@ -204,11 +204,14 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   const [submitted, setSubmitted] = useState<{ id: string; request: string; text: string } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [editor, setEditor] = useState<DefinitionEditor | null>(null);
-  // A create/edit whose receipt has not settled: the page must not discard its draft and request.
+  // Keep the form mounted while the list is shown so the draft can still receive its reply.
+  const [definitionParked, setDefinitionParked] = useState(false);
   const [definitionLocked, setDefinitionLocked] = useState(false);
+  const showingDefinition = editor !== null && !definitionParked;
   const [recorded, setRecorded] = useState<Extract<WorkItemDefinitionReceipt, { status: 'recorded' }> | null>(null);
   const newDefinition = useRef<HTMLElement>(null);
   const editDefinition = useRef<HTMLElement>(null);
+  const resumeDefinition = useRef<HTMLElement>(null);
   const refreshButton = useRef<HTMLElement>(null);
   const returnFromDefinition = useRef<'create' | 'edit' | 'recorded' | null>(null);
   const canWrite = canComment && !view.definitionAdmissionError;
@@ -216,8 +219,12 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
     returnFromDefinition.current = receipt ? 'recorded' : editor?.operation ?? null;
     setRecorded(receipt ?? null);
     setDefinitionLocked(false);
+    setDefinitionParked(false);
     setEditor(null);
   }, [editor]);
+  useEffect(() => {
+    if (definitionParked) resumeDefinition.current?.focus();
+  }, [definitionParked]);
   const deniedComment = submitted && ticketWriteRefusal(writeRefusals, 'ticket_work_items_comment', context, submitted.request, words);
   const reply = submitted?.request === view.comment?.request ? view.comment : deniedComment
     ? { status: 'refused' as const, error: deniedComment, identity: false } : null;
@@ -228,7 +235,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   const waiting = submitted !== null && !reply;
   const commentBlocksDefinition = waiting || refreshing || reply?.status === 'uncertain' || comparisonPending || goalBlocks;
   const openDefinition = (next: DefinitionEditor) => {
-    if (commentBlocksDefinition) return;
+    if (editor || commentBlocksDefinition) return;
     // The editor can reread the snapshot and retire a terminal comment reply.
     // Settle that matching request now, without changing any comment draft.
     if (reply) setSubmitted(null);
@@ -404,20 +411,22 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   return (
     <div className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background text-foreground">
       <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-3">
-        {(detail && !editor) || (editor && !definitionLocked) ? (
+        {detail || showingDefinition ? (
           <Button size="sm" variant="ghost" icon={<ChevronLeft />}
-            disabled={waiting || (!editor && (reply?.status === 'uncertain' || comparisonPending || inGoal))}
+            disabled={!showingDefinition && (waiting || reply?.status === 'uncertain' || comparisonPending || inGoal)}
             onClick={() => {
-              // The form replaces the item page; its header leaves it, except while the form
-              // holds an unsettled definition write and the page must keep that draft and request.
-              if (editor) { closeDefinition(); return; }
+              if (showingDefinition) {
+                if (!definitionLocked) { closeDefinition(); return; }
+                setDefinitionParked(true);
+                if (!detail) return;
+              }
               setSubmitted(null);
               post({ type: 'ticket_work_items_close', context });
             }}>
             {words.workItemsTitle}
           </Button>
         ) : <h1 className="min-w-0 truncate text-sm font-semibold">{words.workItemsTitle}</h1>}
-        {!editor && <Button ref={refreshButton} size="sm" variant="ghost" icon={<RefreshCw />} disabled={waiting || comparisonPending || goalBusy} onClick={refresh}>
+        {!showingDefinition && <Button ref={refreshButton} size="sm" variant="ghost" icon={<RefreshCw />} disabled={waiting || comparisonPending || goalBusy} onClick={refresh}>
           {words.workItemsRefresh}
         </Button>}
       </header>
@@ -542,8 +551,15 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
           </section>
         )}
         {view.definitionAdmissionError && <DefinitionNotice words={words} context={view.context} summary="workItemsDefAdmission" detail={view.definitionAdmissionError} />}
-        {editor ? <WorkItemDefinitionForm editor={editor} view={view} words={words} canWrite={canWrite && !owned} writeRefusals={writeRefusals}
-          onLocked={setDefinitionLocked} onClose={closeDefinition} /> : <>
+        {editor && <div hidden={definitionParked}>
+          <WorkItemDefinitionForm editor={editor} view={view} words={words} visible={showingDefinition}
+            canWrite={canWrite && !owned} writeRefusals={writeRefusals} onLocked={setDefinitionLocked} onClose={closeDefinition} />
+        </div>}
+        {!showingDefinition && <>
+        {definitionParked && <Button ref={resumeDefinition} className="mb-3" size="sm" onClick={() => {
+          if (editor?.operation === 'edit' && detailId !== editor.item) open(editor.item);
+          setDefinitionParked(false);
+        }}>{words.workItemsDefRetainedDraft}</Button>}
         {recorded && <div role="status" className="mb-3 space-y-1 text-sm">
           <p>{words.workItemsDefRecorded}</p>
           <p className="break-all font-mono text-xs">{recorded.item}</p>
@@ -579,7 +595,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
         ))}
         {!detail ? (
           <>
-          {canWrite && (
+          {canWrite && !editor && (
             <Button ref={newDefinition} className="mb-3" size="sm" variant={view.createBase ? 'primary' : 'default'} icon={<Plus />}
               disabled={owned || !view.createBase || commentBlocksDefinition}
               title={view.createBase ? undefined : words.workItemsSetupHint}
@@ -619,9 +635,9 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
             </h1>
             <p className="break-all font-mono text-xs text-muted-foreground">{detail.definition?.key ? `${detail.definition.key} · ` : ''}{detail.id}</p>
             {detail.definition?.description && <p className="whitespace-pre-wrap break-words text-sm">{detail.definition.description}</p>}
-            <Button ref={historyButton} size="sm" variant="ghost" disabled={historyBusy || commentBlocksDefinition}
+            <Button ref={historyButton} size="sm" variant="ghost" disabled={!!editor || historyBusy || commentBlocksDefinition}
               onClick={() => setHistoryItem(detail.id)}>{words.workItemsHistoryOpen}</Button>
-            {canWrite && detail.editTarget && detail.definition && (
+            {canWrite && !editor && detail.editTarget && detail.definition && (
               <Button ref={editDefinition} size="sm" variant="ghost" disabled={owned || commentBlocksDefinition} onClick={() => {
                 if (!detail.editTarget || !detail.definition) return;
                 openDefinition({ operation: 'edit', item: detail.id, pin: detail.editTarget,
@@ -711,7 +727,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
                 </select>
                 {deliveryTarget && <p className="break-all font-mono text-xs text-muted-foreground">{deliveryTarget.tip}</p>}
                 {deliveryTarget?.open && <p role="status" className="text-xs">{words.workItemsDeliveryWindowUpdate}</p>}
-                <button ref={deliveryButton} type="button" disabled={!deliveryTarget || commentBlocksDefinition}
+                <button ref={deliveryButton} type="button" disabled={!!editor || !deliveryTarget || commentBlocksDefinition}
                   className="rounded border border-border px-2 py-1 text-sm hover:bg-fill-subtle focus-visible:outline-2 focus-visible:outline-border-focus disabled:opacity-60"
                   onClick={() => deliveryTarget && openComparison({ type: 'ticket_work_items_delivery_open', context, target: deliveryTarget.reference, targetTip: deliveryTarget.tip })}>
                   {words.workItemsDeliveryOpen}
@@ -752,7 +768,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
                   ) : null}
                   <button type="button" className="shrink-0 rounded border border-border px-2 py-1 text-sm hover:bg-fill-subtle focus-visible:outline-2 focus-visible:outline-border-focus"
                     ref={node => { if (node) compareButtons.current.set(branch.reference, node); else compareButtons.current.delete(branch.reference); }}
-                    disabled={commentBlocksDefinition || detail.contributionsPending === true}
+                    disabled={!!editor || commentBlocksDefinition || detail.contributionsPending === true}
                     onClick={() => openComparison({ type: 'ticket_work_items_compare', context, source: branch.reference, tip: branch.tip })}>
                     {words.workItemsCompare}
                   </button>
