@@ -734,6 +734,9 @@ impl WorkItems {
             ..Default::default()
         };
         goal.extra.insert("design_path".into(), serde_json::json!(draft.design));
+        if draft.extract {
+            goal.extra.insert("extract_requirements".into(), Value::Bool(true));
+        }
         let (tip, _, _) = self.ensure_panel_created(actor, &goal_id, goal, verify_only)?;
         for (id, bytes) in requirements {
             if self.git.blob(&tip, &Item::path(&id))?.as_deref() != Some(bytes.as_slice()) {
@@ -741,6 +744,31 @@ impl WorkItems {
             }
         }
         Ok(goal_id)
+    }
+
+    /// Read the current goal and its exact carries before opening an Assistant.
+    /// Later human edits can change the definition without changing its identity.
+    pub fn handoff_design(&self, id: &str, seen: &str) -> Result<(String, bool), StoreError> {
+        let (tip, item) = self.panel_goal(id)?;
+        if tip != seen {
+            return Err(StoreError::Conflict { ref_name: task_ref(id), expected: seen.into(), found: tip });
+        }
+        let bytes = format::item_bytes(&item)?;
+        let spec = kinds::goal(&bytes).map_err(|error| StoreError::Refused(error.to_string()))?;
+        let design = spec.design_path.ok_or_else(|| StoreError::Refused("the goal does not name a design".into()))?;
+        let target = spec.delivery_target.expect("panel_goal checked the target");
+        let base = self.git.ref_target(&target)?.ok_or_else(|| StoreError::Missing(target.clone()))?;
+        require_inventory_design(&self.git, &base, &design)?;
+        for link in item.links.iter().filter(|link| link.rel == "requires") {
+            let (_, bytes, _) = self.local_definition(&link.id)?.ok_or_else(|| StoreError::Missing(link.id.clone()))?;
+            let rule = kinds::requirement(&bytes).map_err(|error| StoreError::Refused(error.to_string()))?;
+            if rule.state == kinds::RequirementState::Confirmed
+                && self.git.blob(seen, &Item::path(&link.id))?.as_deref() != Some(bytes.as_slice())
+            {
+                return Err(StoreError::Mismatch("the current goal does not carry the confirmed requirement".into()));
+            }
+        }
+        Ok((design, item.extra.get("extract_requirements").and_then(Value::as_bool).unwrap_or(false)))
     }
 
     fn local_definition(&self, id: &str) -> Result<Option<(String, Vec<u8>, Item)>, StoreError> {
@@ -808,7 +836,9 @@ impl WorkItems {
         let (tip, item) = self.panel_goal(goal)?;
         let id = reserved_panel_id(request, "standalone requirement");
         let linked = item.links.iter().any(|link| link.rel == "requires" && link.id == id);
-        if !linked && tip != seen {
+        if !linked && tip != seen
+            && self.git.blob(seen, &Item::path(goal))? != self.git.blob(&tip, &Item::path(goal))?
+        {
             return Err(StoreError::Conflict { ref_name: task_ref(goal), expected: seen.into(), found: tip });
         }
         if let kinds::Constraint::VolumeLimit { path, .. } | kinds::Constraint::Envelope { path, .. } = &constraint {
@@ -816,7 +846,7 @@ impl WorkItems {
         }
         let draft = self.person_requirement_draft(actor, title, "", constraint)?;
         let (_, bytes, _) = self.ensure_panel_created(actor, &id, draft, linked)?;
-        let tip = if linked { tip } else { self.link_requirement(actor, goal, &id, seen)?.commit };
+        let tip = if linked { tip } else { self.link_requirement(actor, goal, &id, &tip)?.commit };
         if self.git.blob(&tip, &Item::path(&id))?.as_deref() != Some(bytes.as_slice()) {
             return Err(StoreError::Mismatch("the goal does not carry the confirmed requirement".into()));
         }
@@ -2387,7 +2417,7 @@ impl WorkItems {
             changes.push((Item::path(requirement), Some(requirement_bytes)));
         }
         let message = format!("Work Items: link requirement\n\n{}", actor.trailers());
-        self.commit_on_reviewed_tip(&goal_ref, &goal_tip, &changes, &message)
+        commit_reviewed_pinned(&self.git, &goal_ref, &goal_tip, &changes, &message, &[(&requirement_ref, &requirement_tip)])
     }
 
     /// Commit reviewed bytes on a ref only while it still points at `reviewed_tip`. A ref that

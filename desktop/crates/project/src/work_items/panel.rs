@@ -1911,6 +1911,13 @@ impl Panel {
         self.submit_definition(host, context, request, DefinitionRequest::Create(draft))
     }
 
+    /// Feed the ordinary definition form the result of its multi-record create worker.
+    pub fn finish_delegated_definition(&mut self, context: &str, request: String, result: DefinitionResult) {
+        if let Some(view) = self.snapshot.as_mut().filter(|view| view.context == context) {
+            view.definition_receipt = Some(DefinitionReceipt { request, operation: DefinitionOperation::Create, result });
+        }
+    }
+
     /// Replace only the selected definition's title and description under the
     /// same exclusive-access requirement as creation.
     pub fn submit_edit(&mut self, host: &Host, context: &str, request: &str, draft: EditDefinition) {

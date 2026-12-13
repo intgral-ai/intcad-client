@@ -16,7 +16,7 @@ fn delegate(fixture: &mut Goal) -> Value {
     let state = fixture.state();
     let context = &state["workItemsContext"];
     fixture.send(json!({"type":"ticket_work_items_delegate_goal","context":context,"request":"delegate",
-        "description":"Improve the bracket","design":"Box.sc","requirements":["Keep the mounting holes","Check the finish"],"extract":true}))
+        "draft":{"description":"Improve the bracket","design":"Box.sc","requirements":["Keep the mounting holes","Check the finish"],"extract":true}}))
         .expect("the native handoff admits a goal with requirements");
     settle_delegation(fixture)
 }
@@ -26,11 +26,44 @@ fn settle_delegation(fixture: &mut Goal) -> Value {
     loop {
         fixture.app.logic(&fixture.ctx);
         ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
-        let receipt = fixture.state()["workItemsDelegation"].clone();
-        if receipt["request"] == "delegate" && !matches!(receipt["status"].as_str(), Some("recording" | "opening")) {
+        let receipt = fixture.state()["workItems"]["definitionReceipt"].clone();
+        if receipt["request"] == "delegate" {
             return receipt;
         }
         assert!(Instant::now() < deadline, "{receipt}");
+        std::thread::yield_now();
+    }
+}
+
+fn ready_assistant(fixture: &mut Goal) {
+    use ui::agent_chat::backend::{ChatBackend, Event, PromptPart};
+    struct Ready;
+    impl ChatBackend for Ready {
+        fn poll(&mut self) -> Vec<Event> { Vec::new() }
+        fn prompt(&mut self, _: &[PromptPart]) {}
+        fn cancel(&mut self) {}
+        fn new_session(&mut self) {}
+        fn answer_permission(&mut self, _: u64, _: Option<&str>) {}
+        fn authenticate(&mut self, _: &str) {}
+        fn shutdown(&mut self, _: bool) {}
+    }
+    ui::agent_chat::install_test_backend(&mut fixture.app, Box::new(Ready));
+}
+
+fn open_assistant_action(fixture: &mut Goal, id: &str, title: Option<&str>) -> Value {
+    let inbox = fixture.inbox(|inbox| inbox["goals"].as_array().unwrap().iter()
+        .any(|goal| goal["goal"] == id && title.is_none_or(|title| goal["title"] == title)));
+    let goal = inbox["goals"].as_array().unwrap().iter().find(|goal| goal["goal"] == id).unwrap();
+    json!({"type":"ticket_work_items_resume_goal","context":fixture.state()["workItemsContext"],
+        "generation":inbox["generation"],"goal":id,"seen":goal["seen"]})
+}
+
+fn await_preset(fixture: &mut Goal) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !fixture.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })) {
+        assert!(Instant::now() < deadline, "the goal's preset was not sent");
+        fixture.app.logic(&fixture.ctx);
+        ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
         std::thread::yield_now();
     }
 }
@@ -40,8 +73,8 @@ fn panel_delegate_records_two_requirements_before_chat() {
     use intcad_project::work_items::{WorkItems, kinds};
     let mut fixture = Goal::bare();
     let receipt = delegate(&mut fixture);
-    assert_eq!(receipt["status"], "started", "{receipt}");
-    let id = receipt["goal"].as_str().unwrap();
+    assert_eq!(receipt["status"], "recorded", "{receipt}");
+    let id = receipt["item"].as_str().unwrap();
     let store = WorkItems::open(&fixture.root).unwrap();
     let found = store.load(id).unwrap();
     let item = found.item.unwrap();
@@ -57,6 +90,11 @@ fn panel_delegate_records_two_requirements_before_chat() {
         assert_eq!(store.git().blob(&requirement.tip, &path).unwrap().unwrap(), carried);
         assert_eq!(kinds::requirement(&carried).unwrap().state, kinds::RequirementState::Confirmed);
     }
+    assert!(!fixture.app.agent_chat.open);
+    ready_assistant(&mut fixture);
+    let action = open_assistant_action(&mut fixture, id, None);
+    fixture.send(action).unwrap();
+    await_preset(&mut fixture);
     let prompts: Vec<_> = fixture.app.agent_chat.items.iter().filter_map(|item| match item {
         ui::agent_chat::Item::User { text, .. } => Some(text),
         _ => None,
@@ -83,9 +121,17 @@ fn panel_delegate_opens_the_design_from_the_project_inventory() {
     fixture.git.text(&["commit", "-m", "Add second design"]).unwrap();
     let state = fixture.state();
     fixture.send(json!({"type":"ticket_work_items_delegate_goal","context":state["workItemsContext"],"request":"delegate",
-        "description":"Improve the second design","design":"Other.sc","requirements":[]})).unwrap();
+        "draft":{"description":"Improve the second design","design":"Other.sc","requirements":[]}})).unwrap();
     let receipt = settle_delegation(&mut fixture);
-    assert_eq!(receipt["status"], "started", "{receipt}");
+    assert_eq!(receipt["status"], "recorded", "{receipt}");
+    let action = open_assistant_action(&mut fixture, receipt["item"].as_str().unwrap(), None);
+    fixture.send(action).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !fixture.app.agent_chat.open {
+        assert!(Instant::now() < deadline);
+        fixture.app.logic(&fixture.ctx);
+        ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+    }
     assert_eq!(fixture.app.session.path.as_deref(), other.to_str());
     assert_eq!(ui::documents::open_sessions(&fixture.app).len(), 2);
 }
@@ -98,7 +144,7 @@ fn panel_delegate_retry_does_not_duplicate_goal() {
     let first = delegate(&mut fixture);
     assert_eq!(first["status"], "recorded", "{first}");
     let store = WorkItems::open(&fixture.root).unwrap();
-    let id = first["goal"].as_str().unwrap();
+    let id = first["item"].as_str().unwrap();
     store.comment(id, &Actor::human("bob").unwrap(), "I can review the finish.", None).unwrap();
     let found = store.load(id).unwrap();
     let mut goal = found.item.unwrap();
@@ -107,13 +153,11 @@ fn panel_delegate_retry_does_not_duplicate_goal() {
     let refs = fixture.git.text(&["show-ref"]).unwrap();
     assert!(!fixture.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })));
     ui::work_items_session::end(&mut fixture.app, &unrelated).unwrap();
-    let state = fixture.state();
-    fixture.send(json!({"type":"ticket_work_items_resume_goal","context":state["workItemsContext"],
-        "request":"delegate","goal":first["goal"]})).unwrap();
-    let second = settle_delegation(&mut fixture);
-    assert_eq!(second["goal"], first["goal"]);
-    assert_eq!(second["status"], "started");
-    assert_eq!(delegate(&mut fixture)["status"], "started");
+    ready_assistant(&mut fixture);
+    let action = open_assistant_action(&mut fixture, id, Some(&goal.title));
+    fixture.send(action.clone()).unwrap();
+    await_preset(&mut fixture);
+    assert!(fixture.send(action).is_err());
     assert_eq!(fixture.app.agent_chat.items.iter().filter(|item| matches!(item, ui::agent_chat::Item::User { .. })).count(), 1);
     assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), refs);
 }
@@ -125,13 +169,10 @@ fn panel_delegate_changed_account_cannot_retry_the_recorded_goal() {
     let first = delegate(&mut fixture);
     assert_eq!(first["status"], "recorded", "{first}");
     ui::work_items_session::end(&mut fixture.app, &unrelated).unwrap();
+    let action = open_assistant_action(&mut fixture, first["item"].as_str().unwrap(), None);
     let refs = fixture.git.text(&["show-ref"]).unwrap();
     fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
-    let state = fixture.state();
-    assert!(fixture.send(json!({"type":"ticket_work_items_resume_goal","context":state["workItemsContext"],
-        "request":"delegate","goal":first["goal"]})).is_err());
-    assert!(fixture.send(json!({"type":"ticket_work_items_delegate_goal","context":state["workItemsContext"],
-        "request":"delegate","description":"Improve the bracket","design":"Box.sc","requirements":[]})).is_err());
+    assert!(fixture.send(action).is_err());
     assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), refs);
     assert!(!fixture.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })));
 }

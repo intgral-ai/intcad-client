@@ -18,15 +18,20 @@ await fixture(async function newGoalHasNoKindPicker(page, push, language) {
   await page.locator('#work-item-goal-requirements').fill('Keep the mounting holes\nCheck the finish');
   await handoff.click();
   const sent = await page.evaluate(() => window.messages.find(message => message.type === 'ticket_work_items_delegate_goal'));
-  assert.equal(sent.design, 'Box.sc');
-  assert.deepEqual(sent.requirements, ['Keep the mounting holes', 'Check the finish']);
-  await push({ ...initial, workItemsDelegation: { request: sent.request, status: 'recorded', goal: 'goal' } });
-  const retry = page.getByRole('button', { name: zh ? '打开助手' : 'Open Assistant', exact: true });
-  await retry.click();
+  assert.equal(sent.draft.design, 'Box.sc');
+  assert.deepEqual(sent.draft.requirements, ['Keep the mounting holes', 'Check the finish']);
+  const goal = { goal: 'goal', seen: 'confirmed', designPath: 'Box.sc', title: 'Improve the bracket', requirements: [], tasks: [] };
+  const inbox = { ...initial.workItemsInbox, generation: 2, goals: [goal] };
+  await push({ ...initial, workItemsInbox: inbox,
+    workItems: { ...initial.workItems, definitionReceipt: { request: sent.request, operation: 'create', status: 'recorded', item: 'goal' } } });
   const resumed = await page.evaluate(() => window.messages.find(message => message.type === 'ticket_work_items_resume_goal'));
-  assert.equal(resumed.request, sent.request);
+  assert.equal(resumed.generation, 2);
+  assert.equal(resumed.seen, 'confirmed');
   assert.equal(resumed.goal, 'goal');
   assert.equal(await page.evaluate(() => window.messages.filter(message => message.type === 'ticket_work_items_delegate_goal').length), 1);
+  await push({ ...initial, workItemsInbox: { ...inbox, generation: 3, goals: [{ ...goal, seen: 'edited' }] } });
+  await page.getByRole('button', { name: zh ? '打开助手' : 'Open Assistant', exact: true }).click();
+  assert.equal(await page.evaluate(() => window.messages.filter(message => message.type === 'ticket_work_items_resume_goal').at(-1).seen), 'edited');
   console.log(`newGoalHasNoKindPicker (${language}): passed`);
 });
 

@@ -93,11 +93,11 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   goalPage, goalBusy, goalReply, goalUncertain, deliveryReply, deliveryHold, snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy,
   contributionPage, contributionPlan, contribution, contributionOpenError, record, unrecorded,
   notice, additionalNotices, recordedNotice, language, writeRefusals, activation, inbox, canReturnToMain,
-  designs = [], delegation }: {
+  designs = [], requirementWrite }: {
   inbox?: WorkItemsInbox;
   canReturnToMain?: boolean;
   designs?: TicketsState['workItemsDelegationDesigns'];
-  delegation?: TicketsState['workItemsDelegation'];
+  requirementWrite?: TicketsState['workItemsRequirementWrite'];
   view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean; setupError?: WorkItemsError | null;
   readOnly: boolean; readOnlyNotice?: React.ReactNode;
   writeRefusals?: TicketsState['ticketWriteRefusals'];
@@ -227,6 +227,10 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   const refreshButton = useRef<HTMLElement>(null);
   const returnFromDefinition = useRef<'create' | 'edit' | 'recorded' | null>(null);
   const canWrite = canComment && !view.definitionAdmissionError;
+  const openAssistant = (goal: WorkItemsGoalProgress) => {
+    if (!canWrite || owned || inbox?.generation == null || !goal.seen) return;
+    ask({ type: 'ticket_work_items_resume_goal', context, generation: inbox.generation, goal: goal.goal, seen: goal.seen });
+  };
   const editedGoal = editor?.operation === 'edit' && editor.goal && inbox
     ? inbox.goals.find(goal => goal.goal === editor.item) ?? null : undefined;
   const goalEditorReadOnly = editedGoal === null || !!(editedGoal?.legacy || editedGoal?.readOnly);
@@ -458,6 +462,8 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
       case 'setTarget': return canWrite && inbox && flowRequest && <MissingDestination
         key={`${context}/${flowGoal.goal}`} goal={flowGoal} request={flowRequest} inbox={inbox} context={context}
         blocked={owned || goalBlocks} words={words} />;
+      case 'openAssistant': return canWrite && <Button size="sm" disabled={owned || goalBlocks}
+        onClick={() => openAssistant(flowGoal)}>{next.action}</Button>;
       default: return null;
     }
   };
@@ -606,23 +612,14 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
         {view.definitionAdmissionError && <DefinitionNotice words={words} context={view.context} summary="workItemsDefAdmission" detail={view.definitionAdmissionError} />}
         {editor && <div hidden={definitionParked}>
           {editor.operation === 'create' && editor.goalOnly ? <GoalHandoffForm editor={editor} context={context} words={words}
-            designs={designs} receipt={delegation} visible={showingDefinition} canWrite={canWrite && !owned}
-            onLocked={setDefinitionLocked} onClose={closeDefinition} />
+            designs={designs} receipt={view.definitionReceipt} inbox={inbox} visible={showingDefinition} canWrite={canWrite && !owned}
+            openAssistant={openAssistant} onLocked={setDefinitionLocked} onClose={closeDefinition} />
             : <WorkItemDefinitionForm editor={editor} view={view} words={words} visible={showingDefinition}
               canWrite={canWrite && !owned && !goalEditorReadOnly} writeRefusals={writeRefusals}
               readNotice={goalEditorReadOnly ? inbox?.readNotice || words.workItemsInboxIncomplete : undefined}
               onLocked={setDefinitionLocked} onClose={closeDefinition} />}
         </div>}
         {!showingDefinition && <>
-        {delegation?.handoff && (delegation.status === 'recorded' || delegation.status === 'uncertain') &&
-          <div className="mb-3 space-y-2 rounded-md border border-border p-2 text-sm" role="status">
-            <p>{delegation.status === 'recorded' ? words.workItemsHandoffRecorded : words.workItemsHandoffUnverified}</p>
-            {delegation.details && <TechnicalDetails words={words} text={delegation.details} />}
-            {canWrite && <Button size="sm" disabled={owned}
-              onClick={() => ask({ type: 'ticket_work_items_resume_goal', context, request: delegation.request, goal: delegation.goal ?? null })}>
-              {delegation.status === 'recorded' ? words.workItemsHandoffOpen : words.workItemsHandoffRecheck}
-            </Button>}
-          </div>}
         {definitionParked && <Button ref={resumeDefinition} className="mb-3" size="sm" onClick={() => {
           if (editor?.operation === 'edit' && detailId !== editor.item) open(editor.item);
           setDefinitionParked(false);
@@ -654,7 +651,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
         {!detail ? (
           <>
           {inbox && <GoalHome inbox={inbox} otherGoals={otherGoals} words={words} canCreate={!!view.createBase && canWrite && !owned && designs.length > 0}
-            canWrite={canWrite} open={open} openResult={openNoticeHistory} create={createGoal} retry={refresh} />}
+            canWrite={canWrite} open={open} openResult={openNoticeHistory} openAssistant={openAssistant} create={createGoal} retry={refresh} />}
           <Manual className="mt-3 space-y-2">
           {inbox && <summary className="cursor-pointer text-sm font-medium">{words.workItemsGoalManual}</summary>}
           {canWrite && !editor && !inbox && (
@@ -735,7 +732,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
               </li>)}
             </ul>}
             {standaloneRequirement && showingRequirement && <StandaloneRequirementForm editor={standaloneRequirement} context={context}
-              designs={designs} receipt={delegation} words={words} canWrite={canWrite && !owned && !goalBlocks}
+              designs={designs} receipt={requirementWrite} words={words} canWrite={canWrite && !owned && !goalBlocks}
               onClose={() => setStandaloneRequirement(null)} />}
             {!inbox && canWrite && detail.editTarget && detail.definition?.kind === 'goal' && !hasRequirement && !detail.requirementError && (
               <Button size="sm" variant="ghost" data-work-items-requirement-start

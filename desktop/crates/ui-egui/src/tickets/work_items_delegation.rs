@@ -1,18 +1,15 @@
-//! Native goal handoff and standalone requirement editing. A receipt belongs to the
-//! admitted checkout and account. The worker records; only the owner starts chat.
+//! Record the form through the definition receipt. Opening the Assistant is an
+//! independent operation on the current goal, with no completed handoff state.
 
-use std::{collections::BTreeMap, path::Path, sync::mpsc};
+use std::{path::PathBuf, sync::mpsc, time::Duration};
 
-use intcad_project::work_items::{Actor, WorkItems, format, kinds, store::GoalDelegation};
+use intcad_project::work_items::{Actor, WorkItems, format, kinds, panel::DefinitionResult, store::GoalDelegation};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{WorkItemsRootKey, work_items_record};
+use super::{WorkItemsRootKey, work_items_inbox, work_items_record};
 use crate::{SolveApp, account::RecordWriter, agent_chat, file_load};
 
-const UNAVAILABLE: &str = "ui.work_items_handoff_unverified";
-
-#[derive(Clone, PartialEq)]
 struct Owner {
     checkout: WorkItemsRootKey,
     writer: RecordWriter,
@@ -26,7 +23,7 @@ impl Owner {
     }
 }
 
-#[derive(Clone, Deserialize, PartialEq)]
+#[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 enum RequirementChange {
     Create { goal: String, seen: String, title: String, constraint: RequirementConstraint },
@@ -34,7 +31,7 @@ enum RequirementChange {
     Carry { goal: String, seen: String, item: String },
 }
 
-#[derive(Clone, Deserialize, PartialEq)]
+#[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum RequirementConstraint {
     Manual,
@@ -50,172 +47,145 @@ impl From<RequirementConstraint> for kinds::Constraint {
     }
 }
 
-#[derive(Clone, PartialEq)]
-enum Change {
-    Delegate(GoalDelegation),
-    Requirement(RequirementChange),
-}
-
-#[derive(Clone, Copy, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-enum Status { Recording, Opening, Recorded, Started, Saved, CarryNeeded, Uncertain }
+enum Change { Goal(GoalDelegation), Requirement(RequirementChange) }
+enum Recorded { Definition(DefinitionResult), Requirement(bool) }
 
 #[derive(Serialize)]
-pub(super) struct Receipt {
+pub(super) struct RequirementReceipt {
     request: String,
-    handoff: bool,
-    status: Status,
-    goal: Option<String>,
+    status: &'static str,
     details: Option<String>,
 }
 
-struct Entry {
+struct Writing {
     owner: Owner,
-    change: Change,
-    receipt: Receipt,
+    context: String,
+    request: String,
+    definition: bool,
+    reply: mpsc::Receiver<Result<Recorded, String>>,
 }
 
-type Recorded = Result<(Option<String>, Status), String>;
-
-struct Writing {
-    request: String,
-    checkout: WorkItemsRootKey,
-    reply: mpsc::Receiver<Recorded>,
+enum OpenStage {
+    Verify(mpsc::Receiver<Result<(String, bool), String>>),
+    Open { path: PathBuf, extract: bool, reply: mpsc::Receiver<Value> },
+    Connect { path: PathBuf, extract: bool },
 }
 
 struct Opening {
-    request: String,
-    path: String,
-    reply: mpsc::Receiver<crate::control::ControlResponse>,
+    owner: Owner,
+    goal: String,
+    stage: OpenStage,
 }
 
 #[derive(Default)]
 pub(super) struct State {
-    entries: BTreeMap<String, Entry>,
-    shown: Option<String>,
     writing: Option<Writing>,
+    requirement: Option<(Owner, RequirementReceipt)>,
     opening: Option<Opening>,
 }
 
 impl State {
     pub(super) fn checkout(&self) -> Option<&WorkItemsRootKey> {
-        self.writing.as_ref().map(|writing| &writing.checkout)
+        self.writing.as_ref().map(|writing| &writing.owner.checkout)
     }
 
-    pub(super) fn page(&self, app: &SolveApp) -> Option<&Receipt> {
-        let entry = self.entries.get(self.shown.as_ref()?)?;
-        entry.owner.current(app).then_some(&entry.receipt)
+    pub(super) fn requirement(&self, app: &SolveApp) -> Option<&RequirementReceipt> {
+        let (owner, receipt) = self.requirement.as_ref()?;
+        owner.current(app).then_some(receipt)
     }
-}
-
-fn owner(app: &mut SolveApp) -> Option<Owner> {
-    Some(Owner {
-        checkout: work_items_record::readable_checkout(app)?.clone(),
-        writer: app.account.record_writer()?,
-        account: app.account.record_writer_account()?.to_owned(),
-    })
 }
 
 fn unavailable() -> String {
-    crate::i18n::tr_reading(UNAVAILABLE).to_owned()
+    crate::i18n::tr_reading("ui.work_items_handoff_unverified").to_owned()
 }
 
 pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, kind: &str, action: &Value) -> Result<(), String> {
-    if !app.tickets.host.enabled || action["context"].as_str() != Some(app.tickets.work_items.context().as_str())
-        || !work_items_record::verify_shown_checkout(app)
-    {
+    let context = action["context"].as_str().filter(|context| *context == app.tickets.work_items.context())
+        .ok_or(super::STALE_PAGE)?;
+    if !app.tickets.host.enabled || !work_items_record::verify_shown_checkout(app) {
         return Err(super::STALE_PAGE.into());
     }
-    let owner = owner(app).ok_or_else(unavailable)?;
-    let request = action["request"].as_str().filter(|id| id.len() <= 128 && format::safe_id(id).is_ok())
-        .ok_or_else(unavailable)?;
-    let resume = kind == "ticket_work_items_resume_goal";
-    let change = if resume {
-        let entry = app.tickets.work_items_delegation.entries.get(request).ok_or_else(unavailable)?;
-        if !matches!(entry.change, Change::Delegate(_)) || entry.receipt.goal.as_deref() != action["goal"].as_str()
-        {
-            return Err(unavailable());
-        }
-        entry.change.clone()
-    } else if kind == "ticket_work_items_delegate_goal" {
-        let draft: GoalDelegation = serde_json::from_value(serde_json::json!({
-            "description": action["description"], "design": action["design"], "requirements": action["requirements"],
-            "extract": action["extract"].as_bool().unwrap_or(false),
-        })).map_err(|_| unavailable())?;
-        if draft.description.trim().is_empty() || draft.description.len() > 8_000 || draft.requirements.len() > 64
-            || draft.requirements.iter().any(|text| text.trim().is_empty() || text.len() > 800)
-        {
-            return Err(unavailable());
-        }
-        Change::Delegate(draft)
-    } else {
-        Change::Requirement(serde_json::from_value(action["draft"].clone()).map_err(|_| unavailable())?)
+    let owner = Owner {
+        checkout: work_items_record::readable_checkout(app).ok_or_else(unavailable)?.clone(),
+        writer: app.account.record_writer().ok_or_else(unavailable)?,
+        account: app.account.record_writer_account().ok_or_else(unavailable)?.into(),
     };
     let pipeline = &app.tickets.work_items_delegation;
-    let previous = pipeline.entries.get(request);
-    if let Some(entry) = previous {
-        if entry.owner != owner || entry.change != change {
-            return Err(unavailable());
-        }
-        if !matches!(entry.receipt.status, Status::Uncertain | Status::Recorded) {
-            app.tickets.work_items_delegation.shown = Some(request.into());
-            return Ok(());
-        }
-    }
-    if pipeline.writing.is_some() || pipeline.opening.is_some()
+    if pipeline.writing.is_some()
         || super::work_items_checkout_owner_reason(app, &owner.checkout).is_some()
         || super::work_items_edit_blocked(app)
     {
         return Err(crate::i18n::tr_reading("ui.work_items_inbox_busy").into());
     }
-    if pipeline.entries.iter().any(|(id, entry)| id != request && entry.owner == owner
-        && matches!(entry.change, Change::Delegate(_)) && entry.receipt.status == Status::Uncertain)
-        && matches!(change, Change::Delegate(_))
-    {
-        return Err(unavailable());
+    if kind == "ticket_work_items_resume_goal" {
+        return open_goal(app, ctx, owner, action);
     }
-    let goal = previous.and_then(|entry| entry.receipt.goal.clone());
+    let request = action["request"].as_str().filter(|id| id.len() <= 128 && format::safe_id(id).is_ok())
+        .ok_or_else(unavailable)?.to_owned();
+    let definition = kind == "ticket_work_items_delegate_goal";
+    let change = if definition {
+        Change::Goal(serde_json::from_value(action["draft"].clone()).map_err(|_| unavailable())?)
+    } else {
+        Change::Requirement(serde_json::from_value(action["draft"].clone()).map_err(|_| unavailable())?)
+    };
+    let actor = Actor::human(app.account.record_writer_account().ok_or_else(unavailable)?)
+        .map_err(|_| unavailable())?;
     let (send, reply) = mpsc::channel();
-    let worker_owner = owner.clone();
-    let worker_request = request.to_owned();
-    let worker_change = change.clone();
-    let verify_only = goal.is_some();
+    let checkout = owner.checkout.clone();
+    let writer = owner.writer.clone();
+    let id = request.clone();
     std::thread::Builder::new().name("work-items-panel-record".into()).spawn(move || {
-        let result = record(&worker_owner, &worker_request, &worker_change, verify_only);
-        let _ = send.send(result);
+        let _ = send.send(record(&checkout, &writer, &actor, &id, change));
     }).map_err(|_| unavailable())?;
     let pipeline = &mut app.tickets.work_items_delegation;
-    pipeline.writing = Some(Writing { request: request.into(), checkout: owner.checkout.clone(), reply });
-    pipeline.shown = Some(request.into());
-    pipeline.entries.insert(request.into(), Entry {
-        receipt: Receipt { request: request.into(), handoff: matches!(change, Change::Delegate(_)),
-            status: Status::Recording, goal, details: None },
-        change, owner,
-    });
+    if !definition { pipeline.requirement = None; }
+    pipeline.writing = Some(Writing { owner, context: context.into(), request, definition, reply });
     ctx.request_repaint();
     Ok(())
 }
 
-fn record(owner: &Owner, request: &str, change: &Change, verify_only: bool) -> Recorded {
-    let store = WorkItems::open_exact_writer(&owner.checkout).map_err(|error| error.to_string())?;
-    if !owner.checkout.verifies_opened(store.git().root()) || !owner.writer.may_start() {
+fn record(checkout: &WorkItemsRootKey, writer: &RecordWriter, actor: &Actor, request: &str, change: Change) -> Result<Recorded, String> {
+    let store = WorkItems::open_exact_writer(checkout).map_err(|error| error.to_string())?;
+    if !checkout.verifies_opened(store.git().root()) || !writer.may_start() {
         return Err("the writing account or project checkout changed".into());
     }
-    let actor = Actor::human(&owner.account).map_err(|error| error.to_string())?;
     let result = match change {
-        Change::Delegate(draft) => store.record_delegated_goal(&actor, request, draft, verify_only)
-            .map(|goal| (Some(goal), Status::Recorded)),
+        Change::Goal(draft) => store.record_delegated_goal(actor, request, &draft, false)
+            .and_then(|item| {
+                let reference = WorkItems::task_ref_for(&item);
+                let commit = store.load(&item)?.tip;
+                Ok(Recorded::Definition(DefinitionResult::Recorded { item, reference, commit }))
+            }),
         Change::Requirement(RequirementChange::Create { goal, seen, title, constraint }) =>
-            store.create_panel_requirement(&actor, request, goal, seen, title, constraint.clone().into())
-                .map(|_| (None, Status::Saved)),
+            store.create_panel_requirement(actor, request, &goal, &seen, &title, constraint.into()).map(|_| Recorded::Requirement(false)),
         Change::Requirement(RequirementChange::Edit { item, seen, title, constraint }) =>
-            store.edit_panel_requirement(&actor, item, seen, title, constraint.clone().map(Into::into))
-                .map(|edited| (None, if edited.skipped.is_empty() { Status::Saved } else { Status::CarryNeeded })),
+            store.edit_panel_requirement(actor, &item, &seen, &title, constraint.map(Into::into))
+                .map(|edited| Recorded::Requirement(!edited.skipped.is_empty())),
         Change::Requirement(RequirementChange::Carry { goal, seen, item }) =>
-            store.panel_goal(goal).and_then(|_| store.carry_requirement(&actor, goal, item, seen))
-                .map(|_| (None, Status::Saved)),
+            store.panel_goal(&goal).and_then(|_| store.carry_requirement(actor, &goal, &item, &seen))
+                .map(|_| Recorded::Requirement(false)),
     };
     result.map_err(|error| error.to_string())
+}
+
+fn open_goal(app: &mut SolveApp, ctx: &egui::Context, owner: Owner, action: &Value) -> Result<(), String> {
+    let generation = action["generation"].as_u64().ok_or_else(unavailable)?;
+    let goal = action["goal"].as_str().ok_or_else(unavailable)?.to_owned();
+    let seen = action["seen"].as_str().ok_or_else(unavailable)?.to_owned();
+    work_items_inbox::handoff_pin(app, generation, &goal, &seen).map_err(|error| crate::i18n::tr_reading(error.message_key()).to_owned())?;
+    if app.work_items_session.session_active() || app.tickets.work_items_delegation.opening.is_some() {
+        return Err(crate::i18n::tr_reading("ui.work_items_handoff_recorded").into());
+    }
+    let checkout = owner.checkout.clone();
+    let worker_goal = goal.clone();
+    let (send, reply) = mpsc::channel();
+    std::thread::Builder::new().name("work-items-open-assistant".into()).spawn(move || {
+        let result = WorkItems::open_exact_writer(&checkout).and_then(|store| store.handoff_design(&worker_goal, &seen));
+        let _ = send.send(result.map_err(|error| error.to_string()));
+    }).map_err(|_| unavailable())?;
+    app.tickets.work_items_delegation.opening = Some(Opening { owner, goal, stage: OpenStage::Verify(reply) });
+    ctx.request_repaint();
+    Ok(())
 }
 
 pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
@@ -224,85 +194,94 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
         let outcome = match writing.reply.try_recv() {
             Ok(outcome) => outcome,
             Err(mpsc::TryRecvError::Empty) => {
-                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                ctx.request_repaint_after(Duration::from_millis(50));
                 return;
             }
             Err(mpsc::TryRecvError::Disconnected) => Err("the write did not return a receipt".into()),
         };
-        let request = pipeline.writing.take().unwrap().request;
-        let entry = pipeline.entries.get_mut(&request).unwrap();
-        match outcome {
-            Ok((goal, status)) => {
-                entry.receipt.goal = goal;
-                entry.receipt.status = status;
+        let write = pipeline.writing.take().unwrap();
+        if write.owner.current(app) {
+            match outcome {
+                Ok(Recorded::Definition(result)) => app.tickets.work_items.finish_delegated_definition(&write.context, write.request, result),
+                Err(details) if write.definition => app.tickets.work_items.finish_delegated_definition(&write.context, write.request,
+                    DefinitionResult::Unverified { error: intcad_project::work_items::PageError::interrupted(details) }),
+                outcome => {
+                    let (status, details) = match outcome {
+                        Ok(Recorded::Requirement(true)) => ("carryNeeded", None),
+                        Ok(Recorded::Requirement(false)) => ("saved", None),
+                        Err(details) => ("uncertain", Some(details)),
+                        Ok(Recorded::Definition(_)) => unreachable!("handled above"),
+                    };
+                    app.tickets.work_items_delegation.requirement = Some((write.owner, RequirementReceipt { request: write.request, status, details }));
+                }
             }
-            Err(details) => {
-                entry.receipt.status = Status::Uncertain;
-                entry.receipt.details = Some(details);
-            }
+            app.tickets.work_items_inbox.records_changed();
         }
-        let start_chat = entry.receipt.status == Status::Recorded;
         work_items_record::read_again(app);
-        if start_chat {
-            open_design(app, ctx, &request);
-        }
         ctx.request_repaint();
     }
-    let pipeline = &mut app.tickets.work_items_delegation;
-    if let Some(opening) = &pipeline.opening {
-        if matches!(opening.reply.try_recv(), Err(mpsc::TryRecvError::Empty)) {
-            ctx.request_repaint_after(std::time::Duration::from_millis(50));
-            return;
+    if let Some(mut opening) = app.tickets.work_items_delegation.opening.take()
+        && opening.owner.current(app) && advance_opening(app, ctx, &mut opening)
+    {
+        app.tickets.work_items_delegation.opening = Some(opening);
+        ctx.request_repaint_after(Duration::from_millis(50));
+    }
+}
+
+fn displays(app: &SolveApp, path: &std::path::Path) -> bool {
+    path.to_str().zip(app.session.path.as_deref()).is_some_and(|(path, current)| crate::documents::same_path(current, path))
+}
+
+/// Returns true only while the actual file load or connection is still pending.
+fn advance_opening(app: &mut SolveApp, ctx: &egui::Context, opening: &mut Opening) -> bool {
+    match &opening.stage {
+        OpenStage::Verify(reply) => match reply.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => true,
+            Ok(Ok((design, extract))) => {
+                let root = &opening.owner.checkout;
+                let path = root.join(design);
+                if !path.is_file() || intcad_project::path::relative_within(&path, root).is_none() { return false }
+                if displays(app, &path) {
+                    opening.stage = OpenStage::Connect { path, extract };
+                    return begin_connection(app, ctx, opening);
+                }
+                if !app.file_load.idle() || app.saving.is_some() || super::work_items_edit_blocked_path(app, &path) { return false }
+                let Some(text) = path.to_str() else { return false };
+                let (send, reply) = mpsc::channel();
+                let mut request = file_load::Request::new(text, file_load::Kind::Open);
+                request.reply = Some(send);
+                request.design = app.session.path.clone();
+                if file_load::begin_request(app, request).is_err() { return false }
+                opening.stage = OpenStage::Open { path, extract, reply };
+                true
+            }
+            _ => false,
+        },
+        OpenStage::Open { path, extract, reply } => {
+            if matches!(reply.try_recv(), Err(mpsc::TryRecvError::Empty)) { return true }
+            if !displays(app, path) { return false }
+            opening.stage = OpenStage::Connect { path: path.clone(), extract: *extract };
+            begin_connection(app, ctx, opening)
         }
-        let opening = pipeline.opening.take().unwrap();
-        pipeline.entries.get_mut(&opening.request).unwrap().receipt.status = Status::Recorded;
-        start_chat(app, ctx, &opening.request, &opening.path);
-        ctx.request_repaint();
+        OpenStage::Connect { path, extract } => {
+            if !app.agent_chat.open || !displays(app, path) || !agent_chat::can_start_goal_handoff(app) { return false }
+            match app.agent_chat.state() {
+                agent_chat::State::Ready => {
+                    let _ = agent_chat::start_goal_handoff(app, ctx, &opening.goal, *extract);
+                    false
+                }
+                agent_chat::State::Starting | agent_chat::State::NeedsAuth => true,
+                _ => false,
+            }
+        }
     }
 }
 
-fn open_design(app: &mut SolveApp, ctx: &egui::Context, request: &str) {
-    let entry = &app.tickets.work_items_delegation.entries[request];
-    let Change::Delegate(draft) = &entry.change else { return };
-    if !entry.owner.current(app) || app.work_items_session.session_active() {
-        return;
+fn begin_connection(app: &mut SolveApp, ctx: &egui::Context, opening: &mut Opening) -> bool {
+    if !agent_chat::can_start_goal_handoff(app) { return false }
+    app.agent_chat.open = true;
+    if matches!(app.agent_chat.state(), agent_chat::State::Off | agent_chat::State::Failed | agent_chat::State::Exited) {
+        agent_chat::connect(app, ctx);
     }
-    let root = &entry.owner.checkout;
-    let path = root.join(&draft.design);
-    if !path.is_file() || intcad_project::path::relative_within(&path, root).is_none() { return }
-    let Some(path) = path.to_str() else { return };
-    if displays(app, path) {
-        start_chat(app, ctx, request, path);
-        return;
-    }
-    if !app.file_load.idle() || app.saving.is_some() || super::work_items_edit_blocked_path(app, Path::new(path)) {
-        return;
-    }
-    let path = path.to_owned();
-    let (send, reply) = mpsc::channel();
-    let mut open = file_load::Request::new(&path, file_load::Kind::Open);
-    open.reply = Some(send);
-    open.design = app.session.path.clone();
-    if file_load::begin_request(app, open).is_ok() {
-        let pipeline = &mut app.tickets.work_items_delegation;
-        pipeline.entries.get_mut(request).unwrap().receipt.status = Status::Opening;
-        pipeline.opening = Some(Opening { request: request.into(), path, reply });
-    }
-}
-
-fn displays(app: &SolveApp, path: &str) -> bool {
-    app.session.path.as_deref().is_some_and(|current| crate::documents::same_path(current, path))
-}
-
-fn start_chat(app: &mut SolveApp, ctx: &egui::Context, request: &str, path: &str) {
-    let entry = &app.tickets.work_items_delegation.entries[request];
-    let (Change::Delegate(draft), Some(goal)) = (&entry.change, &entry.receipt.goal) else { return };
-    if !displays(app, path) || !entry.owner.current(app) || !agent_chat::can_start_goal_handoff(app) {
-        return;
-    }
-    let goal = goal.clone();
-    let extract = draft.extract;
-    if agent_chat::start_goal_handoff(app, ctx, &goal, extract).is_ok() {
-        app.tickets.work_items_delegation.entries.get_mut(request).unwrap().receipt.status = Status::Started;
-    }
+    advance_opening(app, ctx, opening)
 }

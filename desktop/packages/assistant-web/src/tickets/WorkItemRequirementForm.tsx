@@ -5,7 +5,7 @@ import { ErrorNotice, TechnicalDetails } from './ErrorNotice';
 import { ask, post, ticketWriteRefusal } from '../host';
 import { GitIdentity } from './GitIdentity';
 import { workItemRequestId } from './shared';
-import type { TicketsState, WorkItemDefinitionPin, WorkItemRequirementReceipt, WorkItemsDelegationReceipt, WorkItemsDesignChoice, WorkItemsRequirementChange, WorkItemsSnapshot } from '../host';
+import type { TicketsState, WorkItemDefinitionPin, WorkItemRequirementReceipt, WorkItemsRequirementWriteReceipt, WorkItemsDesignChoice, WorkItemsRequirementChange, WorkItemsSnapshot } from '../host';
 
 /** The most a goal's typed whole-design volume may be, in mm³; the native write refuses more. */
 const MAX_VOLUME_MM3 = 1e12;
@@ -17,7 +17,7 @@ export type RequirementEditor = { seen: string } & (
 );
 
 export function StandaloneRequirementForm({ editor, context, designs, receipt, words, canWrite, onClose }: {
-  editor: RequirementEditor; context: string; designs: WorkItemsDesignChoice[]; receipt?: WorkItemsDelegationReceipt | null;
+  editor: RequirementEditor; context: string; designs: WorkItemsDesignChoice[]; receipt?: WorkItemsRequirementWriteReceipt | null;
   words: TicketsState['strings']; canWrite: boolean; onClose: () => void;
 }) {
   const editing = editor.operation === 'edit';
@@ -30,7 +30,7 @@ export function StandaloneRequirementForm({ editor, context, designs, receipt, w
   const [sending, setSending] = useState(false);
   const [noAnswer, setNoAnswer] = useState(false);
   const reply = receipt?.request === request ? receipt : null;
-  const busy = (sending && !reply) || reply?.status === 'recording';
+  const busy = sending && !reply || !canWrite && request !== null && !reply;
   const uncertain = noAnswer || reply?.status === 'uncertain';
   const saved = reply?.status === 'saved' || reply?.status === 'carryNeeded';
   const max = Number(maximum);

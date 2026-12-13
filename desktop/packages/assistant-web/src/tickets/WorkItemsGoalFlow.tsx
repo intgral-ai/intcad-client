@@ -17,7 +17,7 @@ function counts(goal: Goal) {
   };
 }
 
-type GoalAction = 'new' | 'retry' | 'result' | 'confirm' | 'choose' | 'setTarget' | 'noTarget' | 'review' | 'progress';
+type GoalAction = 'new' | 'retry' | 'result' | 'confirm' | 'choose' | 'setTarget' | 'noTarget' | 'review' | 'progress' | 'openAssistant';
 type Group = 'pending' | 'active' | 'completed';
 type NextStep = { kind: GoalAction; group: Group; state: string; action: string; step: number; secondary?: boolean; verifying?: boolean };
 
@@ -44,7 +44,9 @@ function describeGoal(goal: Goal, request: Request | undefined, words: Words): N
   if (request?.kind === 'confirm') return { kind: 'confirm', group: 'pending', state: request.title, action: words.workItemsGoalConfirmRequirements, step: 0 };
   if (request?.kind === 'choose') return { kind: 'choose', group: 'pending', state: request.title, action: words.workItemsGoalDecide, step: 2 };
   // Task 11 switches the stopped/undone label and action together when continuation is enabled.
-  const stopped = { kind: 'progress', group: 'active', action: words.workItemsGoalProgress } as const;
+  const stopped = goal.designPath
+    ? { kind: 'openAssistant', group: 'active', action: words.workItemsHandoffOpen } as const
+    : { kind: 'progress', group: 'active', action: words.workItemsGoalProgress } as const;
   if (outcome === 'undone') return { ...stopped, state: words.workItemsGoalUndone, step: 3 };
   if (outcome === 'closed' || (!goal.session && goal.tasks.length > 0 && integrated
     && !goal.requirements.some(row => row.confirmed && row.constraint && row.constraint.kind !== 'manual'))) {
@@ -72,10 +74,10 @@ function progressText(goal: Goal, words: Words) {
   ];
 }
 
-export function GoalHome({ inbox, otherGoals, words, canCreate, canWrite, open, openResult, create, retry }: {
+export function GoalHome({ inbox, otherGoals, words, canCreate, canWrite, open, openResult, openAssistant, create, retry }: {
   inbox: WorkItemsInbox; words: Words; canCreate: boolean; canWrite: boolean;
   otherGoals: { id: string; title: string | null; fetched: boolean }[];
-  open: (id: string) => void; openResult: (id: string) => void; create: (goal?: Goal) => void; retry: () => void;
+  open: (id: string) => void; openResult: (id: string) => void; openAssistant: (goal: Goal) => void; create: (goal?: Goal) => void; retry: () => void;
 }) {
   const cards = inbox.goals.map(goal => ({ goal, next: goalNextStep(goal, goalRequest(inbox, goal), words) }));
   const active = cards.filter(({ next }) => next.group !== 'completed')
@@ -92,7 +94,7 @@ export function GoalHome({ inbox, otherGoals, words, canCreate, canWrite, open, 
       <p className="break-words text-sm">{next.state}</p>
       {task && !goal.unknown && <p className="break-words text-xs">{task.title}</p>}
       {!goal.unknown && <p className="text-xs text-muted-foreground">{progressText(goal, words).join(' · ')}</p>}
-      {next.action && (!['new', 'setTarget'].includes(next.kind) || canWrite) && <Button size="sm" variant={next.secondary ? 'ghost' : 'primary'}
+      {next.action && (!['new', 'setTarget', 'openAssistant'].includes(next.kind) || canWrite) && <Button size="sm" variant={next.secondary ? 'ghost' : 'primary'}
         disabled={next.kind === 'new' && !canCreate}
         aria-disabled={next.verifying && next.kind === 'result' ? true : undefined}
         onClick={() => {
@@ -100,6 +102,7 @@ export function GoalHome({ inbox, otherGoals, words, canCreate, canWrite, open, 
             case 'new': return create(goal);
             case 'retry': return retry();
             case 'result': return next.verifying ? undefined : openResult(goal.goal);
+            case 'openAssistant': return next.verifying ? undefined : openAssistant(goal);
             default: return open(goal.goal);
           }
         }}>{next.action}</Button>}

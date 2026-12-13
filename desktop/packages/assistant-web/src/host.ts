@@ -494,7 +494,7 @@ export type TicketStringKey =
   | 'workItemsFieldTitle' | 'workItemsActivity' | 'workItemsComment' | 'workItemsCancel'
   | 'workItemsHandoffIntent' | 'workItemsHandoffDesign' | 'workItemsHandoffRequirements' | 'workItemsHandoffExtract'
   | 'workItemsHandoffSubmit' | 'workItemsHandoffRecording' | 'workItemsHandoffRecorded' | 'workItemsHandoffOpen'
-  | 'workItemsHandoffStarted' | 'workItemsHandoffBound' | 'workItemsHandoffUnverified' | 'workItemsHandoffRecheck'
+  | 'workItemsHandoffBound' | 'workItemsHandoffUnverified' | 'workItemsHandoffUnlinked' | 'workItemsHandoffRecheck'
   | 'workItemsSetupAction' | 'workItemsSetupHint'
   | 'workItemsRecordRecording' | 'workItemsRecordRecorded' | 'workItemsRecordNoChange' | 'workItemsRecordSuperseded'
   | 'workItemsRecordSupersededSaveAgain'
@@ -691,6 +691,7 @@ type GoalVerdict = 'pending' | 'pass' | 'miss' | 'waived' | 'uncovered' | 'unkno
 
 export interface WorkItemsGoalProgress {
   goal: string;
+  seen?: string;
   title: string;
   description: string;
   designName?: string | null;
@@ -880,6 +881,7 @@ export type WorkItemDefinitionKind = 'goal' | 'ticket' | 'requirement' | 'decisi
 interface WorkItemDefinitionText { title: string; description: string }
 interface WorkItemPublication { item: string; reference: string; commit: string }
 export type WorkItemDefinitionReceipt = { request: string; operation: 'create' | 'edit' } & (
+  | { status: 'unverified'; error: WorkItemsError }
   | ({ status: 'recorded' } & WorkItemPublication)
   | ({ status: 'uncertain'; error: WorkItemsError } & WorkItemPublication)
   | { status: 'stale' }
@@ -1037,10 +1039,8 @@ type WorkItemsNavigation =
 type WorkItemsSetDestination = { type: 'ticket_work_items_set_destination'; context: string; generation: number; goal: string; seen: string; name: string };
 
 export type WorkItemsDesignChoice = { path: string; name: string };
-export type WorkItemsDelegationReceipt = {
-  request: string; status: 'recording' | 'opening' | 'recorded' | 'started' | 'saved' | 'carryNeeded' | 'uncertain';
-  handoff?: boolean;
-  goal?: string | null; details?: string | null;
+export type WorkItemsRequirementWriteReceipt = {
+  request: string; status: 'saved' | 'carryNeeded' | 'uncertain'; details?: string | null;
 };
 type WorkItemsRequirementConstraint = { kind: 'manual' } | { kind: 'volume'; path: string; max_mm3: number };
 export type WorkItemsRequirementChange =
@@ -1048,14 +1048,14 @@ export type WorkItemsRequirementChange =
   | { operation: 'edit'; item: string; seen: string; title: string; constraint?: WorkItemsRequirementConstraint }
   | { operation: 'carry'; goal: string; seen: string; item: string };
 type WorkItemsPanelRecord = (
-  | { type: 'ticket_work_items_delegate_goal'; description: string; design: string; requirements: string[]; extract: boolean }
-  | { type: 'ticket_work_items_resume_goal'; goal: string | null }
+  | { type: 'ticket_work_items_delegate_goal'; draft: { description: string; design: string; requirements: string[]; extract: boolean } }
   | { type: 'ticket_work_items_requirement_write'; draft: WorkItemsRequirementChange }
 ) & { request: string; context: string };
+type WorkItemsOpenAssistant = { type: 'ticket_work_items_resume_goal'; context: string; generation: number; goal: string; seen: string };
 
 type WorkItemsPanelAction = (
   | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsGoalAction | WorkItemsDeliveryChangeAction | WorkItemsNavigation
-  | WorkItemsSetDestination | WorkItemsPanelRecord
+  | WorkItemsSetDestination | WorkItemsPanelRecord | WorkItemsOpenAssistant
   | DeliveredSnapshotAction | DeliveredResultAction
   | { type: 'ticket_work_items_history_close'; context: string }
   | { type: 'ticket_work_items_open'; context: string; id: string }
@@ -1084,7 +1084,7 @@ type WorkItemsPanelAction = (
 export interface TicketsState {
   workItemsInbox?: WorkItemsInbox;
   workItemsDelegationDesigns?: WorkItemsDesignChoice[];
-  workItemsDelegation?: WorkItemsDelegationReceipt | null;
+  workItemsRequirementWrite?: WorkItemsRequirementWriteReceipt | null;
   workItemsCanReturnToMain?: boolean;
   view: 'tickets';
   dark: boolean;
@@ -1265,7 +1265,7 @@ let latest: TicketsState | null = null;
 const ANSWER_WAIT_MS = 10_000;
 
 /** Send a tickets view request with a number of its own; `then` hears once whether the host took it. */
-export function ask(action: TicketAction | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsNavigation | WorkItemsSetDestination | WorkItemsPanelRecord
+export function ask(action: TicketAction | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsNavigation | WorkItemsSetDestination | WorkItemsPanelRecord | WorkItemsOpenAssistant
   | Extract<WorkItemsPanelAction, { type: 'ticket_work_items_refresh' | 'ticket_work_items_close' }>, then?: (ok: boolean) => void) {
   // A reloaded WebView starts numbering again, but the native host retains
   // previous answers. Only answers beyond the pre-send host sequence count.

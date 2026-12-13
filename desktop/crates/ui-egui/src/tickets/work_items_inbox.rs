@@ -199,6 +199,12 @@ pub(super) struct State {
 }
 
 impl State {
+    pub(super) fn records_changed(&mut self) {
+        self.snapshot.generation = generation();
+        self.refs = None;
+        self.next = None;
+    }
+
     pub(super) fn writing_checkout(&self) -> Option<&super::WorkItemsRootKey> {
         self.writing.as_ref().map(|(_, checkout, _)| checkout)
     }
@@ -772,6 +778,18 @@ pub(super) fn set_missing_destination(app: &mut SolveApp, action: &serde_json::V
         generation, item: item.into(), goal: item.into(), seen: seen.into(),
         action: HumanAction::SetTarget { name: name.into() },
     })
+}
+
+pub(super) fn handoff_pin(app: &mut SolveApp, generation: u64, item: &str, seen: &str) -> Result<(), ResponseError> {
+    observe(app);
+    let snapshot = &app.tickets.work_items_inbox.snapshot;
+    if snapshot.read_only { return Err(ResponseError::SignIn) }
+    if snapshot.generation != generation || !snapshot.goals.iter().any(|goal| {
+        goal.goal == item && goal.seen == seen && !goal.legacy && !goal.read_only && goal.design_path.is_some()
+    }) {
+        return Err(ResponseError::Changed);
+    }
+    Ok(())
 }
 
 fn write(

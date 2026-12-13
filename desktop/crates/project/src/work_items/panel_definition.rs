@@ -199,6 +199,8 @@ pub enum DefinitionOperation {
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum DefinitionResult {
     Recorded { item: String, reference: String, commit: String },
+    /// A multi-record create can be reconciled by reusing its reserved request IDs.
+    Unverified { error: super::PageError },
     Stale,
     Refused {
         error: super::PageError,
