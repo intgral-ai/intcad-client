@@ -87,6 +87,31 @@ fn every_page_write_stops_at_the_signed_out_door() {
 }
 
 #[test]
+fn every_page_write_requires_the_activation_of_its_writer() {
+    let (project, mut h) = setup(false);
+    install(&mut h.app, Who::SignedIn);
+    let old = page(&mut h);
+    h.app.account = ui::account::State::with_port(Box::new(Account {
+        view: AccountView { signed_in: true, account_label: Some("replacement-writer".into()), ..AccountView::signed_out() },
+        lifecycle: None,
+    }));
+    let current = page(&mut h);
+    assert_ne!(current["ticketActivation"], old["ticketActivation"]);
+    assert_eq!(current["workItemsContext"], old["workItemsContext"]);
+    let before = project_evidence(&project.root);
+    for kind in WRITES {
+        for activation in [old["ticketActivation"].clone(), Value::Null] {
+            let result = receive(&mut h, json!({
+                "type":kind, "activation":activation, "context":old["workItemsContext"],
+                "id":project.item.item.id, "tip":project.item.commit,
+            }));
+            assert_eq!(result.as_ref().err().map(String::as_str), Some("the Tickets project changed; open it again"), "{kind}: {result:?}");
+        }
+    }
+    assert_eq!(project_evidence(&project.root), before);
+}
+
+#[test]
 fn panel_read_only_state_tracks_account_without_reopening() {
     for legacy in [true, false] {
         let (project, mut h) = setup(legacy);
