@@ -324,6 +324,29 @@ fn tickets_a_retained_row_cannot_start_a_comparison_while_the_list_is_pending() 
 }
 
 #[test]
+fn tickets_signed_in_comparison_prepares_and_publishes_the_exact_candidate() {
+    let mut host = ReadHost::new();
+    let reference = host.add_contribution("Alice");
+    let parent = host.git.resolve(&reference).unwrap();
+    let tree = host.git.tree_from(Some(&parent), &[("note.txt".into(), Some(b"Contribution\n".to_vec()))]).unwrap();
+    let tip = host.git.commit_object(&tree, &[parent], "Local contribution").unwrap();
+    host.git.text(&["update-ref", &reference, &tip]).unwrap();
+    host.refresh();
+    let context = host.context();
+    let task = format!("refs/heads/task/{}", host.item);
+
+    host.send(json!({"type":"ticket_work_items_compare", "context":context, "source":reference, "tip":tip})).unwrap();
+    let state = host.state();
+    let comparison = state["workItems"]["comparison"]["id"].as_str().unwrap();
+    host.send(json!({"type":"ticket_work_items_compare_prepare", "context":context, "comparison":comparison})).unwrap();
+    assert_eq!(host.git.resolve(&task).unwrap(), host.task_tip);
+    let state = host.state();
+    let candidate = state["workItems"]["comparison"]["candidate"]["commit"].as_str().unwrap();
+    host.send(json!({"type":"ticket_work_items_compare_publish", "context":context, "comparison":comparison, "candidate":candidate})).unwrap();
+    assert_eq!(host.git.resolve(&task).unwrap(), candidate);
+}
+
+#[test]
 fn tickets_a_comparison_keeps_its_review_while_the_header_retries() {
     let mut host = ReadHost::new();
     let reference = host.add_contribution("Alice");
