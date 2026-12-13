@@ -3100,6 +3100,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             if app.tickets.work_items.snapshot().is_none() || app.tickets.work_items.context() != context {
                 return Ok(()); // Delayed IPC from a different activation.
             }
+            work_items_record::write_requested(app);
             let signed_in_host = app.account.is_installed();
             if signed_in_host {
                 pass_host(app);
@@ -3121,6 +3122,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             if app.tickets.work_items.snapshot().is_none() || app.tickets.work_items.context() != context {
                 return Ok(()); // Delayed IPC from a different activation.
             }
+            work_items_record::write_requested(app);
             let signed_in_host = app.account.is_installed();
             if signed_in_host {
                 pass_host(app);
@@ -3136,6 +3138,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
         "ticket_work_items_comment" if app.account.is_installed() => {
             // Re-read the native signed-in identity at dispatch. No account,
             // ref, or file path is accepted from the embedded page.
+            work_items_record::write_requested(app);
             pass_host(app);
             let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
             app.tickets.work_items.submit_comment(&app.tickets.host, field("context"), field("id"),

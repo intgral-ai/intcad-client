@@ -381,6 +381,10 @@ pub(super) fn receive(
     } else if !request_valid {
         return Err("invalid contribution request ID".into());
     }
+    if operation == Operation::Start {
+        // Starting a contribution is a new Work Items write in this project.
+        super::work_items_record::write_requested(app);
+    }
     if operation != Operation::Open {
         if app.tickets.work_items_contribution.accepted.contains(request) {
             return Ok(());
