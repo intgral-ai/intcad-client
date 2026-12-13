@@ -2351,6 +2351,41 @@ fn inspect_is_a_read_even_when_unsigned_or_stale() {
 }
 
 #[test]
+fn revoked_writer_cannot_start_explicit_recovery_or_record_now() {
+    use crate::assistant_ticket_writes_tests::project_evidence;
+
+    let mut recovery = Host::new("revoked-recovery");
+    let context = recovery.context();
+    let journal = adoption_journal(&recovery, "revoked", &design_bytes(5.0));
+    let before = project_evidence(&recovery.root);
+    let gate = ui::tickets::test_stall_next_recovery_worker();
+    recovery.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+    assert!(ui::tickets::test_recovery_worker_running(&recovery.app));
+    recovery.app.account.request(ui::account::Action::SignOut);
+    gate.send(()).unwrap();
+    recovery.wait_recovery();
+    assert!(journal.exists(), "recovery removed the journal after writer revocation");
+    assert_eq!(project_evidence(&recovery.root), before);
+    assert_eq!(ui::tickets::test_recovery_page(&recovery.app)["error"]["refusal"], "sign_in");
+
+    let mut record = Host::new("revoked-record-now");
+    let context = record.context();
+    std::fs::write(&record.design, design_bytes(7.0)).unwrap();
+    let before = project_evidence(&record.root);
+    let (release, wait) = std::sync::mpsc::channel();
+    ui::save_job::test_record_worker_hooks(move || { wait.recv().unwrap(); }, || {});
+    record.send(json!({"type":"ticket_work_items_record_now","context":context})).unwrap();
+    assert!(ui::save_job::record_busy(&record.app));
+    record.app.account.request(ui::account::Action::SignOut);
+    release.send(()).unwrap();
+    record.wait_record();
+    assert_eq!(project_evidence(&record.root), before);
+    assert!(matches!(ui::save_job::record_status(&record.app).map(|status| &status.view),
+        Some(ui::save_job::RecordStateView::Refused(error))
+            if error.refusal() == Some(intcad_project::work_items::RefusalReason::SignIn)));
+}
+
+#[test]
 fn a_valid_inspect_does_not_recover_and_explicit_recovery_does() {
     let mut host = Host::new("inspect-read-only");
     host.state();
