@@ -108,8 +108,12 @@ pub struct Baseline {
     pub identity_mode: bool,
     /// A Tickets page form must still have a signed-in writer at confirmation.
     ticket_activation: Option<u64>,
+    /// The Tickets session changed between the form's last draw and its confirmation.
+    ticket_stale: bool,
     // The refreshed preview cannot tell whether the failed action was an identity save.
     attempted_identity: bool,
+    // Likewise, it cannot tell whether the failed action was a first version or project files.
+    attempted_project_files: bool,
 }
 
 impl Baseline {
@@ -136,7 +140,9 @@ impl Baseline {
             scroll_to_top: true,
             identity_mode: false,
             ticket_activation: None,
+            ticket_stale: false,
             attempted_identity: false,
+            attempted_project_files: false,
         };
         baseline.reload();
         baseline
@@ -270,6 +276,7 @@ impl Baseline {
                 "a Git name and email must not contain control characters or line breaks",
             ));
         }
+        self.attempted_project_files = false;
         self.attempted_identity = self.identity_only();
         if self.attempted_identity {
             if plan.create_repository {
@@ -331,6 +338,9 @@ impl Baseline {
         } else {
             None
         };
+        // Keep what was attempted: Check again replaces the plan, which no longer says whether
+        // this was a first version or project files added to existing history.
+        self.attempted_project_files = plan.project_files_commit();
         // This inline setup writes Git configuration and/or the baseline without creating
         // a Work Items journal. Its page hand-off re-reads setup; it cannot admit recovery
         // of a different operation's journal.
@@ -467,6 +477,59 @@ pub fn open_from_tickets(app: &mut SolveApp, root: &Path, identity: bool) {
     }
 }
 
+/// The Tickets facts that decide whether this form may still act. Computed where the step is
+/// selected so no other sentence or button can stay beside them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum TicketGate {
+    None,
+    SignedOut,
+    Stale,
+    Owned(String),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn ticket_gate(app: &mut SolveApp, baseline: &Baseline) -> TicketGate {
+    let Some(activation) = baseline.ticket_activation else { return TicketGate::None };
+    if !crate::save_job::signed_in_writer(app) {
+        return TicketGate::SignedOut;
+    }
+    if baseline.ticket_stale || crate::tickets::page_activation(app) != activation {
+        return TicketGate::Stale;
+    }
+    match owner_reason_for(app, &baseline.root) {
+        Some(reason) => TicketGate::Owned(reason),
+        None => TicketGate::None,
+    }
+}
+
+/// The same owner fact the page shows (`workItemsOwnerReason`), read through its public parts:
+/// unsettled writes name their reason; the running Inspect, record and publication workers use
+/// the shared owner sentence.
+#[cfg(not(target_arch = "wasm32"))]
+fn owner_reason_for(app: &mut SolveApp, root: &Path) -> Option<String> {
+    let checkout = crate::tickets::WorkItemsRootKey::new(root);
+    if let Some(reason) = crate::tickets::work_items_checkout_owner_reason(app, &checkout) {
+        return Some(reason);
+    }
+    let owner_here = |operation: &str| {
+        let operation = crate::i18n::tr_reading(operation);
+        crate::i18n::format_reading("ui.work_items_owner_here", &[("operation", operation)])
+    };
+    if crate::save_job::recording_checkout(app) == Some(&checkout) {
+        return Some(owner_here("ui.work_items_owner_recording"));
+    }
+    if crate::tickets::work_items_publication_busy(app) {
+        return Some(owner_here("ui.work_items_owner_delivery"));
+    }
+    if crate::tickets::work_items_recovery_busy(app) {
+        return Some(owner_here("ui.work_items_owner_recovery"));
+    }
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+fn ticket_gate(_app: &mut SolveApp, _baseline: &Baseline) -> TicketGate { TicketGate::None }
+
 #[derive(Clone, Copy)]
 enum ReadAction {
     CheckWrite,
@@ -503,7 +566,7 @@ struct DialogStep {
 
 /// Select the one instruction and all its controls from the same snapshot. Git installation
 /// failures always need a restart; the summary still puts an unresolved write first.
-fn dialog_step(baseline: &Baseline, windows: bool) -> DialogStep {
+fn dialog_step(baseline: &Baseline, windows: bool, gate: &TicketGate) -> DialogStep {
     let unresolved = baseline.confirm_state != ConfirmState::None;
     let identity_without_history = baseline.identity_mode
         && baseline.plan.as_ref().is_some_and(|plan| plan.create_repository);
@@ -520,6 +583,53 @@ fn dialog_step(baseline: &Baseline, windows: bool) -> DialogStep {
         name: tr("ui.work_items_baseline_name"),
         email: tr("ui.work_items_baseline_email"),
     };
+    // The Tickets gate owns the step: one sentence and no other action. The owner wait keeps a
+    // disabled Confirm and clears when the owner is gone; the other two keep Close only.
+    match gate {
+        TicketGate::SignedOut => {
+            step.primary = "";
+            step.primary_enabled = false;
+            step.cancel = tr("ui.close");
+            step.read = None;
+            step.summary = None;
+            step.next = Some(("baseline_next", tr("ui.tickets_sign_in_to_change").to_owned()));
+            step.git_versions = None;
+            step.git_website = None;
+            return step;
+        }
+        TicketGate::Stale => {
+            step.primary = "";
+            step.primary_enabled = false;
+            step.cancel = tr("ui.close");
+            step.read = None;
+            step.summary = None;
+            step.next = Some(("baseline_next", tr("ui.tickets_project_changed").to_owned()));
+            step.git_versions = None;
+            step.git_website = None;
+            return step;
+        }
+        TicketGate::Owned(reason) => {
+            if baseline.applied.is_none() && !identity_without_history
+                && (unresolved || baseline.has_work() || baseline.needs_identity)
+            {
+                let identity = if unresolved { baseline.attempted_identity } else { baseline.identity_only() };
+                step.primary = if identity {
+                    tr("ui.work_items_baseline_identity_save")
+                } else {
+                    tr("ui.work_items_baseline_start")
+                };
+                step.cancel = tr("ui.work_items_baseline_later");
+            }
+            step.primary_enabled = false;
+            step.read = None;
+            step.summary = None;
+            step.next = Some(("baseline_next", reason.clone()));
+            step.git_versions = None;
+            step.git_website = None;
+            return step;
+        }
+        TicketGate::None => {}
+    }
     let cause = if baseline.git_missing {
         Some(tr("ui.work_items_baseline_git_absent").to_owned())
     } else if let Some(found) = baseline.git_too_old {
@@ -569,7 +679,6 @@ fn dialog_step(baseline: &Baseline, windows: bool) -> DialogStep {
         };
         step.cancel = tr("ui.work_items_baseline_later");
     }
-
     if let Some(error) = baseline.confirm_error.as_ref().filter(|_| unresolved) {
         let summary = if baseline.confirm_state == ConfirmState::AppliedUnread {
             tr("ui.work_items_baseline_applied_unread_summary").to_owned()
@@ -653,17 +762,8 @@ fn dialog_step(baseline: &Baseline, windows: bool) -> DialogStep {
 /// Draw the step when it is open. Called once per frame.
 pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     let Some(mut baseline) = app.new_project_baseline.take() else { return };
-    let mut step = dialog_step(&baseline, ctx.os() == egui::os::OperatingSystem::Windows);
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Some(activation) = baseline.ticket_activation {
-        if !crate::save_job::signed_in_writer(app) {
-            step.primary_enabled = false;
-            step.next = Some(("baseline_sign_in", tr("ui.tickets_sign_in_to_change").to_owned()));
-        } else if crate::tickets::page_activation(app) != activation {
-            step.primary_enabled = false;
-            step.next = Some(("baseline_stale_tickets", tr("ui.tickets_project_changed").to_owned()));
-        }
-    }
+    let gate = ticket_gate(app, &baseline);
+    let step = dialog_step(&baseline, ctx.os() == egui::os::OperatingSystem::Windows, &gate);
     let title = if baseline.identity_mode {
         crate::i18n::tr("ui.work_items_baseline_identity_title")
     } else {
@@ -700,10 +800,20 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     }
     if read.is_none() && action == ui_kit::Action::Ok && step.primary_enabled && baseline.ready() {
         #[cfg(not(target_arch = "wasm32"))]
-        if baseline.ticket_activation.is_some_and(|activation| !crate::tickets::verify_page_activation(app, activation)) {
-            app.new_project_baseline = Some(baseline);
-            ctx.request_repaint();
-            return;
+        if let Some(activation) = baseline.ticket_activation {
+            // Confirm checks the same gate the window drew with: a sign-out, a stale session or
+            // another write that appeared since the last frame never writes silently.
+            if ticket_gate(app, &baseline) != TicketGate::None {
+                app.new_project_baseline = Some(baseline);
+                ctx.request_repaint();
+                return;
+            }
+            if !crate::tickets::verify_page_activation(app, activation) {
+                baseline.ticket_stale = true;
+                app.new_project_baseline = Some(baseline);
+                ctx.request_repaint();
+                return;
+            }
         }
         match baseline.confirm() {
             Ok(applied) => {
@@ -806,7 +916,8 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui, step: &DialogStep) -> Option
         ui_kit::row(ui, tr("ui.work_items_baseline_result_line"), |ui| {
             ui_kit::text(ui, &applied.branch, ui_kit::Text::MonoNote("baseline_result_line"));
         });
-        let saved = if baseline.plan.as_ref().is_some_and(InitPlan::project_files_commit) {
+        // The plan was replaced by Check again; the attempted operation is what is reported.
+        let saved = if baseline.attempted_project_files {
             tr("ui.work_items_baseline_result_project_saved")
         } else {
             tr("ui.work_items_baseline_result_first")

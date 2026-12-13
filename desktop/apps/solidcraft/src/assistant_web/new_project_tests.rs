@@ -1120,24 +1120,21 @@ fn tickets_setup_waits_for_another_write_and_returns() {
     std::fs::write(&design, solidcraft_engine::io::write_design(&host.app.session.doc)).unwrap();
     ui::tickets::tick(&mut host.app);
     let context = host.state()["workItemsContext"].as_str().expect("the project context").to_owned();
-    let gate = ui::tickets::test_stall_next_inspect_worker();
-    ui::tickets::receive(&mut host.app, &host.ctx, &json!({"type":"ticket_work_items_record_inspect","context":context}).to_string()).unwrap();
+    let gate = ui::tickets::test_stall_next_recovery_worker();
+    ui::tickets::receive(&mut host.app, &host.ctx, &json!({"type":"ticket_work_items_recovery_run","context":context}).to_string()).unwrap();
     let reason = host.state()["workItemsOwnerReason"].as_str().expect("the owner reason").to_owned();
 
-    let mut baseline = ui::new_project_baseline::Baseline::new(&root);
-    enter_identity(&mut baseline);
-    assert!(baseline.ready());
-    host.app.new_project_baseline = Some(baseline);
     ui::new_project_baseline::open_from_tickets(&mut host.app, &root, false);
+    enter_identity(host.app.new_project_baseline.as_mut().unwrap());
     let size = egui::vec2(1400.0, 1000.0);
     assert_dialog_step(&mut host, language, size, &reason, None);
     assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(0.0), "Confirm is disabled while another write owns the project");
 
     gate.send(()).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-    while ui::tickets::work_items_inspect_busy(&host.app) {
-        host.app.logic(&host.ctx);
-        assert!(std::time::Instant::now() < deadline, "Inspect did not release the project");
+    while ui::tickets::work_items_recovery_busy(&host.app) {
+        ui::tickets::tick(&mut host.app);
+        assert!(std::time::Instant::now() < deadline, "recovery did not release the project");
         std::thread::yield_now();
     }
     settle_dialog(&mut host, language, size);
@@ -1614,7 +1611,7 @@ fn new_project_detached_checkout_shows_a_plain_branch_step_and_rereads() {
                 "此文件夹不在项目的正常工作线上，因此无法在此开始或继续版本历史。请让设置此文件夹的人将其放回该工作线，然后选择“检查”再次检查。",
                 "检查",
                 "开始版本历史",
-                "暂不创建",
+                "稍后",
             )
         } else {
             (
