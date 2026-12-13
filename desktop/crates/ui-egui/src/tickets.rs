@@ -162,8 +162,6 @@ pub struct State {
     #[cfg(not(target_arch = "wasm32"))]
     write_refusals: Vec<serde_json::Value>,
     #[cfg(not(target_arch = "wasm32"))]
-    legacy_writer: Option<crate::account::RecordWriter>,
-    #[cfg(not(target_arch = "wasm32"))]
     work_items: intcad_project::work_items::panel::Panel,
     #[cfg(not(target_arch = "wasm32"))]
     work_items_picture: Option<WorkItemsPicture>,
@@ -1990,13 +1988,12 @@ fn attach_round_pictures(app: &mut SolveApp, writer: &crate::account::RecordWrit
     let Some(root) = root(app) else { return };
     refresh(app);
     for goal in app.tickets.rounds_wanted.clone() {
-        if !app.tickets.round_pictures_tried.insert(goal.clone()) {
+        if app.tickets.round_pictures_tried.contains(&goal) {
             continue;
         }
-        match picture(app).and_then(|png| {
-            check_attachment_writer(app, writer)?;
-            tickets::attach_round_picture(&root, &goal, &png).map_err(|error| error.to_string())
-        }) {
+        let Some(captured) = capture_for_writer(app, writer, &mut picture) else { return };
+        app.tickets.round_pictures_tried.insert(goal.clone());
+        match captured.and_then(|png| tickets::attach_round_picture(&root, &goal, &png).map_err(|error| error.to_string())) {
             Ok(_) => refresh(app),
             Err(error) => log::warn!("the picture of {goal}'s round was not taken: {error}"),
         }
@@ -2522,22 +2519,10 @@ fn tick_with_picture(app: &mut SolveApp, mut picture: impl FnMut(&mut SolveApp, 
     }
     let Some(root) = root(app) else { return };
     refresh(app);
-    let writer = crate::save_job::signed_in_writer(app).then(|| app.account.record_writer()).flatten();
-    let state = &mut app.tickets;
-    let replaced = state.legacy_writer.as_ref().is_some_and(|previous| !previous.may_start());
-    state.legacy_writer.clone_from(&writer);
-    if writer.is_none() || replaced {
-        // While this checkout stays active, reset the move baseline and mark its current
-        // picture requests seen. Reopening a checkout can discover stored requests again.
-        state.last_states = None;
-        state.followed = None;
-        state.started_bodies.clear();
-        state.turn_bodies = None;
-        state.viewed.extend(state.tickets.iter().filter(|ticket| ticket.wants_view).map(|ticket| ticket.id.clone()));
-        state.views_tried.extend(state.views.iter().cloned());
-        state.round_pictures_tried.extend(state.rounds_wanted.iter().cloned());
+    if !crate::save_job::signed_in_writer(app) {
+        return;
     }
-    let Some(writer) = writer else { return };
+    let Some(writer) = app.account.record_writer() else { return };
     // Moves are looked for only when the store was read again.
     if app.tickets.followed != Some(app.tickets.reads) {
         app.tickets.followed = Some(app.tickets.reads);
@@ -2568,12 +2553,12 @@ pub fn work_items_record_read_again(_app: &mut SolveApp) {}
 fn attach_wanted_view(app: &mut SolveApp, writer: &crate::account::RecordWriter, picture: impl FnOnce(&mut SolveApp) -> Result<Vec<u8>, String>) {
     let wanted = app.tickets.tickets.iter().find(|t| t.wants_view && !t.deleted && !app.tickets.viewed.contains(&t.id)).map(|t| t.id.clone());
     let Some(id) = wanted else { return };
+    let Some(captured) = capture_for_writer(app, writer, picture) else { return };
     app.tickets.viewed.insert(id.clone());
-    match picture(app) {
-        Ok(png) if check_attachment_writer(app, writer).is_ok() => {
+    match captured {
+        Ok(png) => {
             apply(app, |root| tickets::attach_view(root, &id, &png));
         }
-        Ok(_) => {}
         Err(error) => log::warn!("the 3D view's picture for {id} was not taken: {error}"),
     }
 }
@@ -3911,16 +3896,27 @@ pub(crate) fn comment_view_now(app: &mut SolveApp, id: &str, picture: impl FnOnc
 #[cfg(not(target_arch = "wasm32"))]
 fn attach_comment_views(app: &mut SolveApp, writer: &crate::account::RecordWriter, picture: impl FnOnce(&mut SolveApp) -> Result<Vec<u8>, String>) {
     let Some(wanted) = app.tickets.views.iter().find(|line| !app.tickets.views_tried.contains(line)).cloned() else { return };
-    app.tickets.views_tried.insert(wanted.clone());
     let Some(root) = root(app) else { return };
+    let Some(captured) = capture_for_writer(app, writer, picture) else { return };
+    app.tickets.views_tried.insert(wanted.clone());
     let (id, at) = wanted;
-    match picture(app).and_then(|png| {
-        check_attachment_writer(app, writer)?;
-        tickets::comment_view(&root, &id, &at, &png).map_err(|error| error.to_string())
-    }) {
+    match captured.and_then(|png| tickets::comment_view(&root, &id, &at, &png).map_err(|error| error.to_string())) {
         Ok(_) => refresh(app),
         Err(error) => log::warn!("the 3D view's picture for a line of {id} was not added: {error}"),
     }
+}
+
+/// A revoked capture leaves the stored request pending for the next live writer.
+#[cfg(not(target_arch = "wasm32"))]
+fn capture_for_writer(
+    app: &mut SolveApp, writer: &crate::account::RecordWriter, picture: impl FnOnce(&mut SolveApp) -> Result<Vec<u8>, String>,
+) -> Option<Result<Vec<u8>, String>> {
+    if !writer.may_start() {
+        return None;
+    }
+    let captured = picture(app);
+    check_attachment_writer(app, writer).ok()?;
+    Some(captured)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
