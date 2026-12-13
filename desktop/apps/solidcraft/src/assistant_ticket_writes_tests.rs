@@ -87,6 +87,13 @@ pub(super) fn sign_in_fixture(app: &mut ui::SolveApp) {
     install(app, Who::SignedIn);
 }
 
+pub(super) fn stamp_tickets_message(app: &mut ui::SolveApp, mut action: Value) -> String {
+    if action.get("activation").is_none() {
+        action["activation"] = ui::tickets::test_page_activation(app).into();
+    }
+    action.to_string()
+}
+
 fn app(who: Who) -> Harness {
     let mut h = Harness::new();
     install(&mut h.app, who);

@@ -1140,10 +1140,7 @@ export function pictureUrl(key: string) {
 }
 
 export function post(action: Action | TicketAction | WorkItemsPanelAction) {
-  const kind = action.type;
-  const fromTicketProject = (kind.startsWith('ticket_') && !kind.startsWith('ticket_work_items_'))
-    || kind === 'ticket_work_items_setup' || kind === 'ticket_work_items_identity';
-  const activation = fromTicketProject ? latest?.ticketActivation : undefined;
+  const activation = action.type.startsWith('ticket_') ? latest?.ticketActivation : undefined;
   window.ipc?.postMessage(JSON.stringify(activation === undefined ? action : { ...action, activation }));
 }
 

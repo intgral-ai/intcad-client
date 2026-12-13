@@ -186,11 +186,9 @@ impl Host {
         self.state()["workItemsContext"].as_str().unwrap().to_string()
     }
 
-    fn send(&mut self, mut payload: Value) -> Result<(), String> {
-        if matches!(payload["type"].as_str(), Some("ticket_work_items_setup" | "ticket_work_items_identity")) && payload.get("activation").is_none() {
-            payload["activation"] = self.state()["ticketActivation"].clone();
-        }
-        ui::tickets::receive(&mut self.app, &self.ctx, &payload.to_string())
+    fn send(&mut self, payload: Value) -> Result<(), String> {
+        let message = crate::assistant_ticket_writes_tests::stamp_tickets_message(&mut self.app, payload);
+        ui::tickets::receive(&mut self.app, &self.ctx, &message)
     }
 
     /// A message from an archive control on this fixture's project.

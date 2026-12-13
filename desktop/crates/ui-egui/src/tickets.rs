@@ -386,6 +386,11 @@ pub(crate) fn page_activation(app: &mut SolveApp) -> u64 {
     app.tickets.page_activation
 }
 
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_page_activation(app: &mut SolveApp) -> String {
+    page_activation(app).to_string()
+}
+
 /// Before a write, prove the captured checkout still exists even between identity probes.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn verify_page_activation(app: &mut SolveApp, activation: u64) -> bool {
@@ -3104,10 +3109,10 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
         ctx.request_repaint();
         return Err(format!("unknown action {kind}"));
     }
-    let needs_activation = (kind.starts_with("ticket_") && !kind.starts_with("ticket_work_items_"))
-        || matches!(kind, "ticket_work_items_setup" | "ticket_work_items_identity");
+    let write = access == Some(PageMessageAccess::Write);
+    let needs_activation = write || (kind.starts_with("ticket_") && !kind.starts_with("ticket_work_items_"));
     if needs_activation && !action["activation"].as_str().and_then(|value| value.parse::<u64>().ok()).is_some_and(|activation| {
-        if access == Some(PageMessageAccess::Write) {
+        if write {
             verify_page_activation(app, activation)
         } else {
             page_activation(app) == activation
@@ -3148,7 +3153,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
     if review.is_none() && (kind.starts_with("ticket_work_items_goal_") || kind.starts_with("ticket_work_items_delivery_change_")) {
         return Err("unknown Tickets review action".into());
     }
-    if kind.starts_with("ticket_work_items_") && !work_items_record::verify_shown_checkout(app) {
+    if !write && kind.starts_with("ticket_work_items_") && !work_items_record::verify_shown_checkout(app) {
         answer(app, (n, ask, false));
         ctx.request_repaint();
         return Err("the project checkout could not be verified; check it again".into());

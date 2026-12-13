@@ -125,7 +125,8 @@ impl Contribution {
     }
 
     fn post(&mut self, payload: Value) {
-        self.web.receive(&mut self.app, &self.ctx, &payload.to_string());
+        let message = crate::assistant_ticket_writes_tests::stamp_tickets_message(&mut self.app, payload);
+        self.web.receive(&mut self.app, &self.ctx, &message);
     }
 
     fn settle_read(&mut self) {
@@ -485,6 +486,7 @@ fn contribution_start_has_no_assistant_or_control_route() {
 
 impl Contribution {
     fn send(&mut self, payload: Value) -> Result<(), String> {
-        ui::tickets::receive(&mut self.app, &self.ctx, &payload.to_string())
+        let message = crate::assistant_ticket_writes_tests::stamp_tickets_message(&mut self.app, payload);
+        ui::tickets::receive(&mut self.app, &self.ctx, &message)
     }
 }

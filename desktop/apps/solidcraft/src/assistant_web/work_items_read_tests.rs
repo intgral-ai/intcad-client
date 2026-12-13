@@ -102,7 +102,8 @@ impl ReadHost {
     }
 
     fn send(&mut self, payload: Value) -> Result<(), String> {
-        ui::tickets::receive(&mut self.app, &self.ctx, &payload.to_string())
+        let message = crate::assistant_ticket_writes_tests::stamp_tickets_message(&mut self.app, payload);
+        ui::tickets::receive(&mut self.app, &self.ctx, &message)
     }
 
     fn post(&mut self, payload: Value) {
