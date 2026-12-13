@@ -690,7 +690,7 @@ pub(super) fn apply_write_report(app: &mut SolveApp, report: WriteReport, stamp:
         return;
     }
     if started {
-        update_notices(&mut app.tickets.work_items_record, &root, notice, effect, account, stamp);
+        update_notices(&mut app.tickets.work_items_record, &root, notice, &effect, account, stamp);
     }
     if !started || matches!(effect, WriteEffect::NoticeOnly) {
         return;
@@ -710,7 +710,7 @@ pub(super) fn report_new_notice_only_write(
 }
 
 fn update_notices(
-    state: &mut State, root: &RootKey, notice: Option<WriteNotice>, effect: WriteEffect,
+    state: &mut State, root: &RootKey, notice: Option<WriteNotice>, effect: &WriteEffect,
     account: AccountEpoch, stamp: CompletionStamp,
 ) {
     if notice.is_none() && matches!(effect, WriteEffect::ResolveJournal) {
