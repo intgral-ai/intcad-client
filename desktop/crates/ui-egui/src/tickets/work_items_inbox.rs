@@ -46,6 +46,8 @@ pub struct GoalProgress {
     pub target: Option<DeliveryTarget>,
     pub target_choices: Vec<DeliveryTarget>,
     pub outcome: Option<RecordedOutcome>,
+    #[serde(skip)]
+    write_ready: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -91,7 +93,7 @@ pub struct RecordedOutcome {
     pub destination: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum OutcomeKind { Closed, Delivered, Undone }
 
@@ -243,6 +245,9 @@ fn read_failed(state: &mut State, limited: bool) {
     state.snapshot.read_limited = limited;
     state.snapshot.read_notice = Some(crate::i18n::tr_reading("ui.work_items_inbox_incomplete").into());
     suppress_success(&mut state.snapshot);
+    for goal in &mut state.snapshot.goals {
+        goal.write_ready = false;
+    }
     state.refs = None;
 }
 
@@ -288,7 +293,7 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
                             if !data.goals.iter().any(|goal| goal.goal == previous.goal)
                                 && data.refs.iter().any(|(name, _)| name == &WorkItems::task_ref_for(&previous.goal))
                             {
-                                data.goals.push(previous.clone());
+                                data.goals.push(GoalProgress { write_ready: false, ..previous.clone() });
                                 data.requests.extend(state.snapshot.requests.iter().filter(|request| request.goal == previous.goal).cloned());
                             }
                         }
@@ -341,12 +346,13 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
     if known == Some(&refs) {
         return Ok(None);
     }
-    let (tasks, mut limited) = gate::inbox_tasks(git, &refs).map_err(check_error)?;
-    let branches = match git.direct_history_branches("refs/heads") {
-        Ok(branches) => branches,
-        Err(GitError::ReadLimited) => { limited = true; Vec::new() }
+    let (tasks, inventory_limited) = gate::inbox_tasks(git, &refs).map_err(check_error)?;
+    let (branches, destinations_limited) = match git.direct_history_branches("refs/heads") {
+        Ok(branches) => (branches, false),
+        Err(GitError::ReadLimited) => (Vec::new(), true),
         Err(error) => return Err(error.into()),
     };
+    let mut limited = inventory_limited || destinations_limited;
     let targets: Vec<_> = branches.into_iter()
         .filter(|(reference, _)| kinds::valid_delivery_target(reference))
         .map(|(reference, tip)| DeliveryTarget {
@@ -354,13 +360,13 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
         }).collect();
     let items: BTreeMap<_, _> = tasks.iter().map(|task| (task.id.as_str(), task)).collect();
     let mut history = BTreeMap::new();
-    let mut incomplete_history = false;
+    let mut incomplete_history = BTreeSet::new();
     for target in &targets {
-        if history.contains_key(&target.tip) { continue; }
+        if history.contains_key(&target.tip) || incomplete_history.contains(&target.tip) { continue; }
         match deliver::inbox_history_items(git, &target.tip) {
             Ok(ids) => { history.insert(target.tip.clone(), ids); }
             Err(error) => {
-                incomplete_history = true;
+                incomplete_history.insert(target.tip.clone());
                 limited |= matches!(error, deliver::DeliveryError::Git(GitError::ReadLimited));
             }
         }
@@ -380,7 +386,7 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
         let goal_spec = found.bytes.as_deref().and_then(|bytes| kinds::goal(bytes).ok());
         let target = goal_spec.as_ref().and_then(|spec| spec.delivery_target.as_deref())
             .and_then(|reference| targets.iter().find(|target| target.reference == reference)).cloned();
-        let gate = if limited || unknown_waivers { None } else {
+        let gate = if inventory_limited { None } else {
             match gate::evaluate_inbox_tip(git, found, &tasks, &waivers) {
                 Ok(report) => Some(report),
                 Err(error) => {
@@ -389,7 +395,13 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
                 }
             }
         };
-        let mut goal_unknown = incomplete_history || goal_spec.is_none() || gate.as_ref().is_none_or(|gate| !gate.current || !gate.unreadable_items.is_empty());
+        let mut goal_unknown = unknown_waivers || !incomplete_history.is_empty() || goal_spec.is_none()
+            || gate.as_ref().is_none_or(|gate| !gate.current || !gate.unreadable_items.is_empty());
+        // Historical outcomes can be incomplete on another destination without making
+        // this goal's exact request revision or its own destination unreadable.
+        let mut write_ready = !destinations_limited && goal_spec.is_some()
+            && gate.as_ref().is_some_and(|gate| gate.current)
+            && target.as_ref().is_none_or(|target| !incomplete_history.contains(&target.tip));
         let mut outstanding = false;
         let linked: Vec<_> = tasks.iter().filter_map(|found| found.item.as_ref())
             .filter(|child| child.kind == "ticket" && child.links.iter().any(|link| link.rel == "parent" && link.id == item.id))
@@ -422,6 +434,7 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
                 requests.push(request(item, found, req, RequestKind::Confirm, Vec::new()));
             }
             goal_unknown |= definition.is_none() || verdict == Verdict::Unknown;
+            write_ready &= definition.is_some();
             let measurement = evidence.and_then(|(_, _, check)| check.as_ref());
             let confirmed = definition.as_ref().map(|(_, _, spec)| spec.state == kinds::RequirementState::Confirmed);
             let constraint = definition.as_ref().map(|(_, _, spec)| match &spec.constraint {
@@ -447,9 +460,10 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
                 requests.push(request(item, decision, decision_item, RequestKind::Choose, spec.alternatives));
             } else {
                 goal_unknown = true;
+                write_ready = false;
             }
         }
-        if goal_spec.is_some() && target.is_none() && !limited {
+        if goal_spec.is_some() && target.is_none() && !destinations_limited {
             requests.push(request(item, found, item, RequestKind::SetTarget, Vec::new()));
         }
         let outcome = match recorded_outcome(git, &item.id, &found.tip, &targets, &history) {
@@ -457,6 +471,7 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
             Err(error) => {
                 limited |= matches!(error, CheckError::Git(GitError::ReadLimited));
                 goal_unknown = true;
+                write_ready = false;
                 None
             }
         };
@@ -474,13 +489,16 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
         goals.push(GoalProgress {
             goal: item.id.clone(), seen: found.tip.clone(), title: item.title.clone(), description: item.description.clone(),
             session, current_ticket, requirements, open_tickets: gate.map_or(linked, |gate| gate.unintegrated_tickets),
-            satisfied, unknown: goal_unknown, candidate_tree, reviewed_waivers, target, target_choices: targets.clone(), outcome,
+            satisfied, unknown: goal_unknown, candidate_tree, reviewed_waivers, target, target_choices: targets.clone(), outcome, write_ready,
         });
     }
     match git.refs(&patterns) {
         Ok(current) if current == refs => {}
         Ok(_) => return Err(StoreError::Refused("the inbox records changed while being read".into())),
-        Err(GitError::ReadLimited) => limited = true,
+        Err(GitError::ReadLimited) => {
+            limited = true;
+            for goal in &mut goals { goal.write_ready = false; }
+        }
         Err(error) => return Err(error.into()),
     }
     Ok(Some(Projection {
@@ -507,34 +525,46 @@ fn request(goal: &Item, found: &gate::LocalTask, item: &Item, kind: RequestKind,
 fn recorded_outcome(
     git: &Git, goal: &str, tip: &str, targets: &[DeliveryTarget], histories: &BTreeMap<String, BTreeSet<String>>,
 ) -> Result<Option<RecordedOutcome>, CheckError> {
-    let mut records: Vec<_> = panel::inbox_closures(git, goal, tip)?.into_iter()
+    let mut records: Vec<_> = panel::inbox_closures(git, goal, tip)?.into_iter().rev().take(1)
         .map(|(commit, actor)| (commit, OutcomeKind::Closed, Some(actor), None)).collect();
     for target in targets.iter().filter(|target| histories.get(&target.tip).is_some_and(|items| items.contains(goal))) {
         let history = deliver::history_for_tip(git, goal, &target.reference, &target.tip).map_err(|error| match error {
             deliver::DeliveryError::Git(error) => CheckError::Git(error),
             _ => CheckError::Format(error.to_string()),
         })?;
-        for receipt in history.receipts {
-            if let Some(commit) = receipt.undo_change {
-                let message = git.text(&["log", "-1", "--format=%B", &commit])?;
+        if let Some(receipt) = history.latest() {
+            if let Some(commit) = &receipt.undo_change {
+                let message = git.text(&["log", "-1", "--format=%B", commit])?;
                 let actor = intcad_project::work_items::actor::actor_of_commit(&message).map(|actor| actor.account);
                 let kind = if receipt.undone { OutcomeKind::Undone } else { OutcomeKind::Delivered };
-                records.push((commit, kind, actor, Some(target.name.clone())));
+                records.push((commit.clone(), kind, actor, Some(target.name.clone())));
             } else {
-                records.push((receipt.commit, OutcomeKind::Delivered, Some(receipt.event.actor), Some(target.name.clone())));
+                records.push((receipt.commit.clone(), OutcomeKind::Delivered, Some(receipt.event.actor.clone()), Some(target.name.clone())));
             }
         }
     }
-    let mut latest = None;
+    let mut latest: Option<(String, i64, RecordedOutcome)> = None;
     for (commit, kind, actor, destination) in records {
         let timestamp = git.text(&["log", "-1", "--format=%ct %cI", &commit])?;
         let (epoch, at) = timestamp.split_once(' ').ok_or_else(|| CheckError::Format("invalid record time".into()))?;
         let epoch: i64 = epoch.parse().map_err(|_| CheckError::Format("invalid record time".into()))?;
-        if latest.as_ref().is_none_or(|(order, _)| (epoch, kind) >= *order) {
-            latest = Some(((epoch, kind), RecordedOutcome { kind, actor, at: Some(at.into()), destination }));
+        if let Some((previous, time, _)) = &latest
+            && !is_ancestor(git, previous, &commit)?
+            && (epoch < *time || is_ancestor(git, &commit, previous)?)
+        {
+            continue;
         }
+        latest = Some((commit, epoch, RecordedOutcome { kind, actor, at: Some(at.into()), destination }));
     }
-    Ok(latest.map(|(_, outcome)| outcome))
+    Ok(latest.map(|(_, _, outcome)| outcome))
+}
+
+fn is_ancestor(git: &Git, ancestor: &str, descendant: &str) -> Result<bool, CheckError> {
+    match git.output(&["merge-base", "--is-ancestor", ancestor, descendant])?.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(CheckError::Format("could not order recorded outcomes".into())),
+    }
 }
 
 /// Accept a response from a trusted native panel. Success means the response was
@@ -546,11 +576,12 @@ pub fn apply_human(app: &mut SolveApp, response: HumanResponse) -> Result<(), Re
     let open = matches!(response.action, HumanAction::OpenItem);
     if !open && scope.writer.is_none() { return Err(ResponseError::SignIn) }
     if state.writing.is_some() { return Err(ResponseError::Busy) }
-    if !open && (state.reading.is_some() || state.snapshot.read_notice.is_some()) {
+    if !open && state.reading.is_some() {
         return Err(ResponseError::Unavailable);
     }
     if state.snapshot.generation != response.generation { return Err(ResponseError::Changed) }
     let goal = state.snapshot.goals.iter().find(|goal| goal.goal == response.goal).ok_or(ResponseError::Changed)?.clone();
+    if !open && !goal.write_ready { return Err(ResponseError::Unavailable) }
     let request = state.snapshot.requests.iter().find(|request| {
         request.item == response.item && request.seen == response.seen && request.goal == response.goal
     }).cloned();

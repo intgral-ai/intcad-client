@@ -162,6 +162,14 @@ pub struct Receipt {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct History {
     pub receipts: Vec<Receipt>,
+    latest: Option<usize>,
+}
+
+impl History {
+    /// The receipt affected by the latest verified change on this destination's first parent.
+    pub fn latest(&self) -> Option<&Receipt> {
+        self.latest.and_then(|index| self.receipts.get(index))
+    }
 }
 
 /// The earlier delivery of this exact source to a target, when history still holds it.
@@ -682,7 +690,7 @@ pub fn inbox_history_items(git: &Git, tip: &str) -> Result<BTreeSet<String>, Del
     prepare_history_scan(git, tip)?;
     let directory = format!(".intcad/{}", format::ROOT);
     let paths = git.text(&[
-        "log", "--first-parent", "--full-history", "--diff-merges=first-parent", "--format=",
+        "log", "--first-parent", "--full-history", "-m", "--format=",
         "--name-only", "-z", tip, "--", &directory,
     ])?;
     let prefix = format!("{directory}/");
@@ -829,18 +837,21 @@ fn history_at(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<Hist
             });
         }
     }
-    if !receipts.is_empty() {
-        read_undo_history(git, tip, &mut receipts)?;
-    }
-    Ok(History { receipts })
+    let latest = if receipts.is_empty() { None } else { read_undo_history(git, tip, &mut receipts)? };
+    Ok(History { receipts, latest })
 }
 
-fn read_undo_history(git: &Git, tip: &str, receipts: &mut [Receipt]) -> Result<(), DeliveryError> {
+fn read_undo_history(git: &Git, tip: &str, receipts: &mut [Receipt]) -> Result<Option<usize>, DeliveryError> {
     let log = git.text(&["log", "--first-parent", "--reverse", "--format=%H%x00%B%x00", tip])?;
     let mut effects: BTreeMap<String, (usize, bool)> = receipts.iter().enumerate()
         .map(|(index, receipt)| (receipt.commit.clone(), (index, false))).collect();
+    let mut latest = None;
     let mut fields = log.split('\0');
     while let Some((commit, body)) = fields.next().zip(fields.next()) {
+        let commit = commit.trim();
+        if let Some(&(index, _)) = effects.get(commit) {
+            latest = Some(index);
+        }
         let Some(previous) = body.lines().find_map(|line| {
             line.strip_prefix("Work-Items-Reverts: ").or_else(|| {
                 line.strip_prefix("This reverts commit ")
@@ -850,15 +861,15 @@ fn read_undo_history(git: &Git, tip: &str, receipts: &mut [Receipt]) -> Result<(
             continue;
         };
         let Some(&(index, prior)) = effects.get(previous) else { continue };
-        let commit = commit.trim();
         if !has_inverse_delta(git, commit, previous)? {
             continue;
         }
         receipts[index].undone = !prior;
         receipts[index].undo_change = Some(commit.to_owned());
         effects.insert(commit.to_string(), (index, !prior));
+        latest = Some(index);
     }
-    Ok(())
+    Ok(latest)
 }
 
 /// A message is only a locator. Compare the recorded path, mode and object changes.
