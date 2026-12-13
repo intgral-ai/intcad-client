@@ -1132,15 +1132,10 @@ fn write_empty_design(path: &Path) -> Result<(), ProjectError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::work_items::test_support::Temp;
 
-    fn name_test_parent(label: &str) -> PathBuf {
-        let parent = std::env::temp_dir().join(format!(
-            "intcad-project-name-{label}-{}-{}",
-            std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
-        ));
-        fs::create_dir_all(&parent).unwrap();
-        parent
+    fn name_test_parent(label: &str) -> Temp {
+        Temp::new(&format!("project-name-{label}"))
     }
 
     #[test]
@@ -1154,7 +1149,6 @@ mod tests {
         let created = create(&parent, "trailing.", "Box").unwrap();
         assert_eq!(created.project.root(), parent.join("trailing."));
         assert!(parent.join("trailing.").is_dir());
-        fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
@@ -1165,6 +1159,5 @@ mod tests {
             assert!(error.contains("Windows cannot use"), "{name}: {error}");
             assert!(!parent.join("project").exists(), "{name} must write nothing");
         }
-        fs::remove_dir_all(parent).unwrap();
     }
 }
