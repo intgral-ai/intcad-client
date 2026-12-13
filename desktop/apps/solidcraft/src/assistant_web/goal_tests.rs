@@ -707,6 +707,23 @@ fn panel_goal_projection_distinguishes_uncovered_from_unreadable() {
 }
 
 #[test]
+fn panel_goal_projection_reads_embedded_requirement_when_gate_fails() {
+    let mut fixture = Goal::new();
+    let mut item = format::parse_item(&fixture.git.blob(&fixture.tip, &Item::path("goal")).unwrap().unwrap()).unwrap();
+    item.extra.insert("delivery_target".into(), json!("refs/heads/main"));
+    let tree = fixture.git.tree_from(Some(&fixture.tip), &[(Item::path("goal"), Some(format::item_bytes(&item).unwrap()))]).unwrap();
+    let tip = fixture.git.commit_object(&tree, &[fixture.tip.clone()], "Set destination").unwrap();
+    fixture.git.text(&["update-ref", GOAL_REF, &tip]).unwrap();
+    ui::tickets::work_items_inbox::test_fail_next_inbox_git_read(&mut fixture.app, &format!("{tip}^{{tree}}"));
+    let inbox = fixture.inbox(|inbox| inbox["goals"][0]["seen"] == tip);
+    let goal = &inbox["goals"][0];
+    assert_eq!(goal["unknown"], true, "{goal}");
+    assert_eq!(goal["legacy"], true, "{goal}");
+    assert_eq!(goal["requirements"][0]["title"], "Volume limit", "{goal}");
+    assert!(inbox["requests"].as_array().unwrap().is_empty(), "{inbox}");
+}
+
+#[test]
 fn panel_goal_projection_returns_to_the_main_design_without_losing_copy_edits() {
     let mut goal = Goal::bare();
     let (copy, _, _) = goal.contribution("Alice");

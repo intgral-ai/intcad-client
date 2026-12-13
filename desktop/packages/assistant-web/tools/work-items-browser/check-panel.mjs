@@ -18,11 +18,16 @@ await fixture(async function goalHomeAndFlow(page, push, language) {
     requirements: [{ item: 'confirmed', title: 'Keep it light', verdict: 'pass', confirmed: true }],
   });
   const undone = progress('undone-internal-id', 'Undone goal', { outcome: { kind: 'undone' } });
-  const goals = [legacy, stopped, done, waiting, working, undone];
+  const missing = progress('missing-destination', 'Choose a destination', { seen: 'old', targetChoices: [{ name: 'main' }] });
+  const fetched = { id: 'fetched', title: 'Goal from another copy', kind: 'goal', locations: [{ reference: 'refs/remotes/origin/task/fetched' }] };
+  const goals = [legacy, stopped, done, waiting, working, undone, missing];
   const workItems = { context: '1', items: goals.map(goal => ({
     id: goal.goal, title: goal.title, kind: 'goal', locations: [],
-  })), detail: null, error: null, createBase: { reference: 'refs/heads/main', tip: 'head' } };
-  const inbox = { loaded: true, goals, requests: [{ goal: waiting.goal, item: 'req', kind: 'confirm', title: 'Review dimensions' }] };
+  })).concat(fetched), detail: null, error: null, createBase: { reference: 'refs/heads/main', tip: 'head' } };
+  const inbox = { generation: 2, loaded: true, goals, requests: [
+    { goal: waiting.goal, item: 'req', kind: 'confirm', title: 'Review dimensions' },
+    { goal: missing.goal, item: missing.goal, seen: 'old', kind: 'setTarget', title: missing.title },
+  ] };
   await push({ workItems, workItemsInbox: inbox });
   const cards = page.locator('[data-goal-card]');
   assert.equal(await cards.first().getByText(waiting.title, { exact: true }).count(), 1,
@@ -30,11 +35,30 @@ await fixture(async function goalHomeAndFlow(page, push, language) {
   const card = goal => cards.filter({ hasText: goal.title });
   const action = (goal, name) => card(goal).getByRole('button', { name, exact: true });
   assert.equal(await action(legacy, zh ? '新目标' : 'New goal').count(), 1);
-  assert.equal(await action(stopped, zh ? '让助手继续' : 'Let the assistant continue').count(), 1);
-  assert.equal(await action(undone, zh ? '让助手继续' : 'Let the assistant continue').count(), 1);
+  const progressAction = zh ? '查看进度' : 'View progress';
+  assert.equal(await action(stopped, progressAction).count(), 1, 'goalHomeAndFlow: stopped goals offer progress while dispatch is off');
+  assert.equal(await action(undone, progressAction).count(), 1);
+  assert.equal(await card(fetched).count(), 1, 'goalHomeAndFlow: fetched-only goal stays visible');
+  assert.equal(await card(fetched).getByText(zh ? '此副本中还没有这个目标。' : 'This goal is not yet in this copy.').count(), 1);
   assert.equal(await action(done, zh ? '查看结果' : 'View result').isVisible(), false);
   await page.getByText(zh ? '已完成' : 'Completed', { exact: true }).click();
   assert.equal(await action(done, zh ? '查看结果' : 'View result').count(), 1);
+  const finishedTitle = card(done).getByRole('button', { name: done.title });
+  await finishedTitle.focus();
+  const scan = { ...inbox, loaded: false, refreshing: true, goals: goals.map(goal => ({
+    ...goal, outcome: null, unknown: true, keepInCompleted: goal === done,
+  })) };
+  await push({ workItems, workItemsInbox: scan });
+  assert.ok(await finishedTitle.isVisible(), 'goalHomeAndFlow: routine scans keep Completed open');
+  assert.equal(await finishedTitle.evaluate(button => button === document.activeElement), true);
+  await push({ workItems, workItemsInbox: inbox });
+  const destination = zh ? '选择交付去向' : 'Choose where to deliver';
+  await action(missing, destination).click();
+  await push({ workItems: { ...workItems, detail: { id: missing.goal, definition: { title: missing.title, kind: 'goal' }, locations: [], events: [] } }, workItemsInbox: inbox });
+  await page.getByLabel(destination, { exact: true }).selectOption('main');
+  await page.getByRole('button', { name: destination, exact: true }).click();
+  assert.ok(await page.evaluate(() => window.messages.some(message => message.type === 'ticket_work_items_set_destination' && message.name === 'main' && message.generation === 2)));
+  await push({ workItems, workItemsInbox: inbox });
   assert.equal(await card(working).getByText('Make the bracket', { exact: true }).count(), 1);
   assert.match(await card(working).innerText(), /1\s*\/\s*1/);
   assert.equal(await cards.filter({ hasText: waiting.title }).count(), 1);
@@ -48,6 +72,19 @@ await fixture(async function goalHomeAndFlow(page, push, language) {
   assert.deepEqual(await flow.locator('[data-goal-step]').evaluateAll(nodes => nodes.map(node => node.dataset.goalStep)),
     ['requirements', 'tasks', 'checks', 'delivery']);
   assert.ok(!(await page.locator('body').innerText()).includes('waiting-internal-id'));
+  const reviewGoal = { ...working, outcome: { kind: 'closed' } };
+  const reviewInbox = { ...inbox, goals: [reviewGoal] };
+  const reviewView = { ...workItems, detail: { id: reviewGoal.goal, definition: { title: reviewGoal.title, kind: 'goal' },
+    locations: [{ reference: `refs/heads/task/${reviewGoal.goal}`, tip: 'goal-tip' }], events: [] } };
+  await push({ workItems: reviewView, workItemsInbox: reviewInbox, workItemsGoalPage: 'review-page' });
+  await page.getByRole('button', { name: zh ? '检查目标' : 'Review goal', exact: true }).click();
+  const closeReview = page.getByRole('button', { name: zh ? '关闭目标检查' : 'Close goal review', exact: true });
+  await closeReview.focus();
+  await push({ workItems: reviewView, workItemsGoalPage: 'review-page',
+    workItemsInbox: { ...reviewInbox, loaded: false, refreshing: true, goals: [{ ...reviewGoal, outcome: null, unknown: true }] } });
+  assert.equal(await closeReview.count(), 1, 'goalHomeAndFlow: routine scans never remount an open review');
+  assert.equal(await closeReview.evaluate(button => button === document.activeElement), true);
+  await closeReview.click();
   await push({ workItems, workItemsInbox: inbox });
   await action(legacy, zh ? '新目标' : 'New goal').click();
   assert.equal(await page.locator('#work-item-kind').count(), 0);
