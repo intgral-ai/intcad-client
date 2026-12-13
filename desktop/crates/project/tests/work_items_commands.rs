@@ -1482,7 +1482,7 @@ fn a_check_report_pins_model_and_requirements_from_the_same_revision() {
 #[test]
 fn panel_history_reads_a_pinned_checked_out_target_without_writing() {
     use intcad_project::work_items::{Item, deliver::{self, Confirm}, integrate};
-    let (root, git, mut panel, item) = history_panel();
+    let HistoryPanel { root, git, mut panel, item } = history_panel();
     let context = panel.context();
     let target = "refs/heads/main";
     let source_ref = format!("refs/heads/task/{item}");
@@ -1682,7 +1682,15 @@ fn panel_delivery_change_publishes_on_the_checked_out_main() {
     );
 }
 
-fn history_panel() -> (Temp, intcad_project::work_items::Git, intcad_project::work_items::panel::Panel, String) {
+struct HistoryPanel {
+    git: intcad_project::work_items::Git,
+    panel: intcad_project::work_items::panel::Panel,
+    item: String,
+    // Fields drop in declaration order; keep the checkout alive through panel teardown.
+    root: Temp,
+}
+
+fn history_panel() -> HistoryPanel {
     use intcad_project::work_items::{Git, panel::Panel};
     let (root, mut session) = project();
     let item = command::execute(&mut session, &Host { enabled: true, ..Default::default() },
@@ -1695,7 +1703,7 @@ fn history_panel() -> (Temp, intcad_project::work_items::Git, intcad_project::wo
     settle_read(&mut panel);
     let context = panel.context();
     load_history_targets(&mut panel, &context, &item);
-    (root, git, panel, item)
+    HistoryPanel { git, panel, item, root }
 }
 
 fn load_history_targets(panel: &mut intcad_project::work_items::panel::Panel, context: &str, item: &str) {
@@ -1768,7 +1776,7 @@ impl DeliveryChangeFixture {
         delivered: &[u8], executable_baseline: bool, files: Vec<(String, Option<Vec<u8>>)>,
     ) -> Self {
         use intcad_project::work_items::{Item, Link, deliver::{self, Confirm}, integrate};
-        let (root, git, panel, item) = history_panel();
+        let HistoryPanel { root, git, panel, item } = history_panel();
         std::fs::write(root.join(change), old).unwrap();
         #[cfg(unix)]
         if executable_baseline {
@@ -3185,7 +3193,7 @@ fn panel_delivery_undo_does_not_execute_configured_drivers_or_signers() {
 
 #[test]
 fn panel_history_refuses_moved_deleted_and_symbolic_targets() {
-    let (_root, git, mut panel, item) = history_panel();
+    let HistoryPanel { root: _root, git, mut panel, item } = history_panel();
     let context = panel.context();
     let target = "refs/heads/release";
     let tip = git.resolve("HEAD").unwrap();
@@ -3211,7 +3219,7 @@ fn panel_history_refuses_moved_deleted_and_symbolic_targets() {
 
 #[test]
 fn panel_history_drops_late_results_after_close_refresh_reopen_and_checkout_change() {
-    let (root, git, mut panel, item) = history_panel();
+    let HistoryPanel { root, git, mut panel, item } = history_panel();
     let context = panel.context();
     let target = "refs/heads/main";
     let tip = git.resolve(target).unwrap();
@@ -3247,7 +3255,7 @@ fn panel_history_drops_late_results_after_close_refresh_reopen_and_checkout_chan
 #[test]
 fn panel_history_distinguishes_limits_and_missing_history_from_empty() {
     use intcad_project::work_items::Item;
-    let (root, git, mut panel, item) = history_panel();
+    let HistoryPanel { root, git, mut panel, item } = history_panel();
     let context = panel.context();
     let target = "refs/heads/main";
     let run = |panel: &mut intcad_project::work_items::panel::Panel| {
@@ -3287,7 +3295,7 @@ fn panel_history_distinguishes_limits_and_missing_history_from_empty() {
 
 #[test]
 fn panel_history_picker_is_deferred_and_reports_only_complete_choices() {
-    let (_root, git, mut panel, item) = history_panel();
+    let HistoryPanel { root: _root, git, mut panel, item } = history_panel();
     let context = panel.context();
     let main = "refs/heads/main";
     let tip = git.resolve(main).unwrap();
@@ -3339,7 +3347,7 @@ fn panel_history_picker_is_deferred_and_reports_only_complete_choices() {
 
 #[test]
 fn panel_history_picker_refuses_git_warnings_with_or_without_valid_refs() {
-    let (_root, git, mut panel, item) = history_panel();
+    let HistoryPanel { root: _root, git, mut panel, item } = history_panel();
     let context = panel.context();
     let target = "refs/heads/main";
     let scan = panel.begin_history(&context, &item, target, &git.resolve(target).unwrap()).unwrap();
@@ -3364,7 +3372,7 @@ fn panel_history_picker_refuses_git_warnings_with_or_without_valid_refs() {
 #[test]
 fn panel_history_keeps_the_receipt_when_an_undo_claim_requires_binary_replay() {
     use intcad_project::work_items::{deliver::{self, Confirm}, integrate};
-    let (root, git, mut panel, item) = history_panel();
+    let HistoryPanel { root, git, mut panel, item } = history_panel();
     let context = panel.context();
     let target = "refs/heads/main";
     let task = format!("refs/heads/task/{item}");
@@ -3406,7 +3414,7 @@ fn panel_history_keeps_the_receipt_when_an_undo_claim_requires_binary_replay() {
 #[test]
 fn panel_history_bounds_work_even_with_many_small_malformed_events() {
     use intcad_project::work_items::Item;
-    let (root, git, mut panel, item) = history_panel();
+    let HistoryPanel { root, git, mut panel, item } = history_panel();
     let context = panel.context();
     let dir = root.join(Item::event_dir(&item));
     std::fs::create_dir_all(&dir).unwrap();
