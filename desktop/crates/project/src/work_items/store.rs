@@ -414,7 +414,7 @@ impl WorkItems {
         match Git::open(&root) {
             Ok(git) => return Ok(git.require_identity().is_ok()),
             Err(GitError::Unavailable(message)) => return Err(StoreError::GitMissing(message)),
-            Err(error @ GitError::TooOld { .. }) => return Err(error.into()),
+            Err(error @ (GitError::TooOld { .. } | GitError::VersionUnknown(_))) => return Err(error.into()),
             Err(_) => {}
         }
         for name in ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"] {

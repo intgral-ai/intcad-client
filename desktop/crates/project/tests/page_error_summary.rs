@@ -287,6 +287,7 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
     let git_all = vec![
         GitError::Unavailable(text.clone()), GitError::Busy { command: text.clone(), status: Some(1), stderr: text.clone() },
         GitError::TooOld { found, required },
+        GitError::VersionUnknown(text.clone()),
         GitError::Failed { command: text.clone(), status: Some(1), stderr: text.clone() },
         GitError::Identity(text.clone()), GitError::Repository(text.clone()),
         GitError::OutsideRepository(text.clone()), GitError::ReadLimited,
@@ -296,7 +297,7 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
         match error {
             GitError::Unavailable(_) | GitError::Busy { .. } | GitError::Failed { .. }
             | GitError::Identity(_) | GitError::Repository(_) | GitError::OutsideRepository(_)
-            | GitError::ReadLimited | GitError::TooOld { .. } => {}
+            | GitError::ReadLimited | GitError::TooOld { .. } | GitError::VersionUnknown(_) => {}
         }
     }
     for error in &git_all { git_exhaustive(error); }

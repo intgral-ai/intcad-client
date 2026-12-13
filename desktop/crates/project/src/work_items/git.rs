@@ -21,6 +21,8 @@ pub enum GitError {
     Unavailable(String),
     /// Git can run, but is below the required floor.
     TooOld { found: Version, required: Version },
+    /// The probe did not report a usable version. Its diagnostic is kept for support.
+    VersionUnknown(String),
     /// A command returned a non-zero status.
     Failed {
         command: String,
@@ -52,6 +54,7 @@ impl fmt::Display for GitError {
             Self::TooOld { found, required } => {
                 write!(f, "Work Items needs Git {required} or later; this computer has Git {found}")
             }
+            Self::VersionUnknown(message) => write!(f, "{message}"),
             Self::Failed {
                 command,
                 status,
@@ -1743,25 +1746,37 @@ pub fn version() -> Result<Version, GitError> {
         .env_remove("GIT_INDEX_FILE")
         .env("LC_ALL", "C")
         .output()
-        .map_err(|error| GitError::Unavailable(format!("could not run `git`: {error}")))?;
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                GitError::Unavailable(format!("could not run `git`: {error}"))
+            } else {
+                GitError::VersionUnknown(format!("could not run `git version`: {error}"))
+            }
+        })?;
     version_from_output(&output)
 }
 
 fn version_from_output(output: &Output) -> Result<Version, GitError> {
-    if !output.status.success() {
-        return Err(GitError::Unavailable("`git version` failed".into()));
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let number = text.split_whitespace().nth(2).unwrap_or("");
-    let mut parts = number.split('.').map(|part| {
-        part.chars()
-            .take_while(|c| c.is_ascii_digit())
-            .collect::<String>()
-    });
-    let major = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
-    let minor = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
-    let patch = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
-    Ok(Version(major, minor, patch))
+    let parse = || {
+        if !output.status.success() {
+            return None;
+        }
+        // Git for Windows adds dot-separated components; some prereleases have a suffix.
+        // Neither allows us to infer a missing numeric component.
+        let text = std::str::from_utf8(&output.stdout).ok()?;
+        let number = text.strip_prefix("git version ")?.split_whitespace().next()?;
+        let mut parts = number.split('.');
+        let major = parts.next()?.parse().ok()?;
+        let minor = parts.next()?.parse().ok()?;
+        let patch = parts.next()?.split('-').next()?.parse().ok()?;
+        Some(Version(major, minor, patch))
+    };
+    parse().ok_or_else(|| GitError::VersionUnknown(format!(
+        "`git version` did not report a usable version ({}).\nstdout:\n{}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    )))
 }
 
 /// A path that becomes a Git argument, in the ordinary spelling. It need not exist yet (a new
