@@ -76,28 +76,29 @@ pub(super) struct State {
     // same desktop session. History is read-only and never lifts the hold.
     uncertain: BTreeMap<(RootKey, String), Uncertain>,
     delivery_holds: BTreeMap<(RootKey, String), DeliveryChangeOutcome>,
-    cancelled_delivery: BTreeMap<(RootKey, String), CancelledDelivery>,
-    window_design_notices: BTreeMap<(RootKey, String, String), BTreeSet<WindowDesignNotice>>,
+    design_notices: BTreeMap<(RootKey, String, String), DesignNotice>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum WindowDesignNotice {
+#[derive(Clone, Copy)]
+pub(crate) enum DesignNotice {
+    PanelConfirmation { switched_design: bool },
     ContributionCreated,
     UnapprovedRequest,
 }
 
-impl WindowDesignNotice {
+impl DesignNotice {
     fn message(self) -> &'static str {
         match self {
+            Self::PanelConfirmation { switched_design: true } => "ui.work_items_confirmed_change_tab_switched",
+            Self::PanelConfirmation { switched_design: false } => "ui.work_items_confirmed_change_review_closed",
             Self::ContributionCreated => "ui.window_work_contribution_created_not_opened",
             Self::UnapprovedRequest => "ui.window_work_action_unapproved_tab_switched",
         }
     }
-}
 
-struct CancelledDelivery {
-    account: String,
-    switched_design: bool,
+    fn is_panel_confirmation(self) -> bool {
+        matches!(self, Self::PanelConfirmation { .. })
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -167,8 +168,7 @@ impl State {
 
     pub(super) fn clear_checkout_holds(&mut self, checkout: &RootKey) {
         self.clear_delivery_holds(checkout);
-        self.cancelled_delivery.retain(|(key, _), _| key != checkout);
-        self.window_design_notices.retain(|(key, _, _), _| key != checkout);
+        self.design_notices.retain(|(key, _, _), _| key != checkout);
         self.uncertain.retain(|(held, _), _| held != checkout);
         self.deferred_publications.retain(|result| &result.checkout != checkout);
     }
@@ -292,7 +292,7 @@ fn invalidate_from_design(state: &mut super::State, current: Option<&str>) {
         && let (Some(design), Some(account)) = (live.design.clone(), live.actor.clone())
     {
         let switched_design = current.is_some_and(|path| path != design);
-        goal.cancelled_delivery.insert((root, design), CancelledDelivery { account, switched_design });
+        goal.design_notices.insert((root, design, account), DesignNotice::PanelConfirmation { switched_design });
     }
     dismiss(state);
     snapshot::invalidate(state);
@@ -301,65 +301,35 @@ fn invalidate_from_design(state: &mut super::State, current: Option<&str>) {
 }
 
 pub(crate) fn design_notice_message(app: &mut SolveApp) -> Option<&'static str> {
-    let account = app.account.record_writer_account().map(str::to_owned);
-    let goal = &mut app.tickets.work_items_goal;
-    goal.cancelled_delivery.retain(|_, result| Some(result.account.as_str()) == account.as_deref());
+    let account = app.account.record_writer_account();
+    let notices = &mut app.tickets.work_items_goal.design_notices;
+    notices.retain(|(_, _, owner), notice| !notice.is_panel_confirmation() || Some(owner.as_str()) == account);
     let account = account?;
-    let design = app.session.path.clone()?;
-    if app.home.open || !(goal.cancelled_delivery.keys().any(|(_, path)| path == &design)
-        || goal.window_design_notices.keys().any(|(_, path, owner)| path == &design && owner == &account))
+    let design = app.session.path.as_deref()?;
+    if app.home.open || !notices.keys().any(|(_, path, owner)| path == design && owner == account)
     {
         return None;
     }
+    let (design, account) = (design.to_owned(), account.to_owned());
     root(app);
     let checkout = super::work_items_record::readable_checkout(app)?.clone();
-    let goal = &app.tickets.work_items_goal;
-    if let Some(notice) = goal.window_design_notices.get(&(checkout.clone(), design.clone(), account))
-        .and_then(|notices| notices.first())
-    {
-        return Some(notice.message());
-    }
-    let result = goal.cancelled_delivery.get(&(checkout, design))?;
-    Some(if result.switched_design {
-        "ui.work_items_confirmed_change_tab_switched"
-    } else {
-        "ui.work_items_confirmed_change_review_closed"
-    })
+    app.tickets.work_items_goal.design_notices.get(&(checkout, design, account))
+        .map(|notice| notice.message())
 }
 
-pub(crate) fn record_cancelled_work_approval(
-    app: &mut SolveApp, checkout: RootKey, design: String, account: String,
+pub(crate) fn record_design_notice(
+    app: &mut SolveApp, checkout: RootKey, design: String, account: String, notice: DesignNotice,
 ) {
-    if app.account.record_writer_account() == Some(account.as_str()) {
-        app.tickets.work_items_goal.window_design_notices.entry((checkout, design, account))
-            .or_default().insert(WindowDesignNotice::UnapprovedRequest);
-    }
+    app.tickets.work_items_goal.design_notices.insert((checkout, design, account), notice);
 }
 
-pub(crate) fn record_work_contribution_notice(
-    app: &mut SolveApp, checkout: RootKey, design: String, account: String,
-) {
-    app.tickets.work_items_goal.window_design_notices.entry((checkout, design, account))
-        .or_default().insert(WindowDesignNotice::ContributionCreated);
-}
-
-pub(crate) fn dismiss_design_notice(app: &mut SolveApp, message: &str) {
-    if let (Some(checkout), Some(design)) = (super::work_items_record::readable_checkout(app).cloned(), app.session.path.clone()) {
-        let goal = &mut app.tickets.work_items_goal;
-        if let Some(account) = app.account.record_writer_account() {
-            let scope = (checkout.clone(), design.clone(), account.to_owned());
-            if let Some(notices) = goal.window_design_notices.get_mut(&scope) {
-                let contained = notices.iter().any(|notice| notice.message() == message);
-                notices.retain(|notice| notice.message() != message);
-                if notices.is_empty() {
-                    goal.window_design_notices.remove(&scope);
-                }
-                if contained {
-                    return;
-                }
-            }
-        }
-        goal.cancelled_delivery.remove(&(checkout, design));
+pub(crate) fn dismiss_design_notice(app: &mut SolveApp) {
+    if let (Some(checkout), Some(design), Some(account)) = (
+        super::work_items_record::readable_checkout(app).cloned(),
+        app.session.path.clone(),
+        app.account.record_writer_account(),
+    ) {
+        app.tickets.work_items_goal.design_notices.remove(&(checkout, design, account.to_owned()));
     }
 }
 
@@ -372,11 +342,7 @@ pub(super) fn reset(state: &mut super::State, ready: bool) {
 /// any open result inspection. Every actionable review, confirmation, pending
 /// worker reply and snapshot receipt view is revoked exactly as before.
 fn account_transition(state: &mut super::State) {
-    state.work_items_goal.cancelled_delivery.clear();
-    state.work_items_goal.window_design_notices.retain(|_, notices| {
-        notices.remove(&WindowDesignNotice::UnapprovedRequest);
-        !notices.is_empty()
-    });
+    state.work_items_goal.design_notices.retain(|_, notice| !notice.is_panel_confirmation());
     let context = state.work_items.context();
     state.work_items.cancel_goal_review(&context);
     state.work_items.cancel_delivery_change(&context);
@@ -1071,7 +1037,8 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
                 _ => return Err("invalid delivery mainline".into()),
             };
             if let (Some(root), Some(design)) = (state.work_items_goal.checkout.clone(), app.session.path.clone()) {
-                state.work_items_goal.cancelled_delivery.remove(&(root, design));
+                state.work_items_goal.design_notices.retain(|(checkout, path, _), notice|
+                    checkout != &root || path != &design || !notice.is_panel_confirmation());
             }
             match state.work_items.begin_delivery_change_confirmation(
                 &host, &request.context, field("review"), mainline, action["exclusive"].as_bool() == Some(true),

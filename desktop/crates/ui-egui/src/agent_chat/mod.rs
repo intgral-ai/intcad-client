@@ -2092,7 +2092,7 @@ pub(crate) fn record_departing_work_approval(app: &mut SolveApp) {
         pending.cancellation_at(app.session.path.as_deref())
     });
     if let Some((checkout, design, account)) = origin {
-        crate::tickets::record_cancelled_work_approval(app, checkout, design, account);
+        crate::tickets::record_design_notice(app, checkout, design, account, crate::tickets::DesignNotice::UnapprovedRequest);
     }
 }
 
@@ -2929,16 +2929,6 @@ fn hand_over(app: &mut SolveApp, mut req: ControlRequest) {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn record_sign_in_notice(app: &mut SolveApp) {
     app.agent_chat.notice(Phrase::theirs(crate::execution_guard::SIGN_IN_TO_CHANGE), true);
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn record_contribution_not_opened(app: &mut SolveApp, turn: Option<&Arc<std::sync::atomic::AtomicBool>>) -> bool {
-    if turn.is_some_and(|active| app.agent_chat.turn.as_ref().is_some_and(|turn| Arc::ptr_eq(active, &turn.active))) {
-        app.agent_chat.notice(Phrase::id("ui.window_work_contribution_created_not_opened"), false);
-        true
-    } else {
-        false
-    }
 }
 
 /// Host tests: start the turn on a copy of the design and hand one request to the preview route

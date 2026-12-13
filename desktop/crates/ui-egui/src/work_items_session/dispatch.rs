@@ -337,11 +337,12 @@ pub(crate) fn submit(app: &mut SolveApp, mut req: ControlRequest) {
         && let Some((checkout, design)) = &pending.origin
         && app.session.path.as_deref() != Some(design.as_str())
     {
-        crate::tickets::record_cancelled_work_approval(
+        crate::tickets::record_design_notice(
             app,
             checkout.clone(),
             design.clone(),
             pending.lease.actor().account.clone(),
+            crate::tickets::DesignNotice::UnapprovedRequest,
         );
     }
     if let Err(error) = execution_guard::admit(app, &mut req) {
@@ -969,14 +970,13 @@ pub(crate) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
             if opened {
                 Ok(json!({}))
             } else {
-                let shown_in_chat = current
-                    && crate::agent_chat::record_contribution_not_opened(app, worker.turn.as_ref());
-                if !shown_in_chat && let Some((checkout, design)) = worker.contribution_origin {
-                    crate::tickets::record_work_contribution_notice(
+                if let Some((checkout, design)) = worker.contribution_origin {
+                    crate::tickets::record_design_notice(
                         app,
                         checkout,
                         design,
                         worker.lease.actor().account.clone(),
+                        crate::tickets::DesignNotice::ContributionCreated,
                     );
                 }
                 let message = crate::i18n::Locale::for_language(&app.preferences.language)

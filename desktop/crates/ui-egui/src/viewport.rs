@@ -5771,7 +5771,7 @@ pub(crate) fn transient_messages(app: &mut SolveApp, ui: &egui::Ui, viewport: Re
         free.max.y = r.top() - t.space_8;
         shown.push(r);
         if toast.closed {
-            crate::tickets::dismiss_design_notice(app, message);
+            crate::tickets::dismiss_design_notice(app);
             ui.ctx().request_repaint();
         }
     }
