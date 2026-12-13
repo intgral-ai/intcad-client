@@ -739,6 +739,68 @@ fn record_save_as_into_the_project_records_and_outside_records_nothing() {
 }
 
 #[test]
+fn record_save_destinations_refuse_project_owned_work_items_data() {
+    use crate::assistant_ticket_writes_tests::project_evidence;
+    use intcad_project::{project::{self, tickets}, work_items::{CreateDraft, Item, WorkItems, format, migrate}};
+
+    let mut host = Host::signed_out("reserved-save");
+    let store = WorkItems::open(&host.root).unwrap();
+    let item = store.create(CreateDraft { kind: "goal".into(), title: "Save destination".into(), ..Default::default() }).unwrap();
+    store.comment(&item.item.id, "Fixture", "Keep this event", None).unwrap();
+    host.git_text(&["switch", item.branch.strip_prefix("refs/heads/").unwrap()]);
+    let events = store.events(&item.item.id).unwrap();
+    assert_eq!(events.len(), 1);
+    let event_dir = Item::event_dir(&item.item.id);
+    let trees = [event_dir.clone(), migrate::RECEIPT_DIR.into(), migrate::LEGACY_DIR.into(), tickets::rounds_folder()];
+    for tree in &trees {
+        std::fs::create_dir_all(host.root.join(tree)).unwrap();
+    }
+    host.change_design();
+    let before = project_evidence(&host.root);
+    let mut destinations = Vec::new();
+    for tree in trees {
+        for extension in ["sc", "json"] {
+            destinations.push(format!("{tree}/Wrong.{extension}"));
+        }
+    }
+    for name in [format::ROOT, tickets::DIR, tickets::ROUNDS] {
+        destinations.push(format!("{}/{}/Wrong.sc", project::FOLDER, name.to_ascii_uppercase()));
+        destinations.push(format!("{}/{name}. /Wrong.json", project::FOLDER.to_ascii_uppercase()));
+    }
+    for (locale, reason) in [
+        ("en", "Choose another folder: this one holds the project's own records"),
+        ("zh", "请选择其他文件夹：此文件夹存放项目自己的记录"),
+    ] {
+        let _language = ui::i18n::scope(locale);
+        for relative in &destinations {
+            let path = host.root.join(relative);
+            assert!(!ui::save_job::start(&mut host.app, "file.save_as", json!({"path": path, "overwrite": true})),
+                "Save As admitted a worker for {relative}");
+            assert!(host.app.status.as_ref().is_some_and(|(text, _, error)| *error && text == reason),
+                "{locale} {relative}: {:?}", host.app.status);
+            assert!(!path.exists(), "{relative}");
+        }
+        let path = host.root.join(&event_dir).join("Wrong.sc");
+        host.app.session.path = Some(path.to_string_lossy().into_owned());
+        assert!(!ui::save_job::start(&mut host.app, "file.save", json!({})));
+        assert!(host.app.status.as_ref().is_some_and(|(text, _, error)| *error && text == reason),
+            "{locale} Save: {:?}", host.app.status);
+        assert!(!path.exists());
+        host.app.session.path = Some(host.design.to_string_lossy().into_owned());
+    }
+    assert_eq!(project_evidence(&host.root), before);
+    assert_eq!(store.events(&item.item.id).unwrap(), events);
+
+    let base = host.count();
+    let path = host.root.join("Other.sc");
+    host.save("file.save_as", json!({"path": path, "overwrite": true}));
+    assert!(path.is_file());
+    assert_eq!(host.count(), base + 1);
+    assert_eq!(host.commit_paths("HEAD"), ["Other.sc"]);
+    assert_eq!(host.state()["workItemsRecord"]["status"], "recorded");
+}
+
+#[test]
 fn record_two_quick_saves_never_lose_the_last_save() {
     let mut host = Host::new("two-saves");
     let base = host.count();

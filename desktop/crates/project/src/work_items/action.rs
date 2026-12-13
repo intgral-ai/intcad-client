@@ -6776,6 +6776,76 @@ pub(super) mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
 
+    fn record_item_checkout(label: &str) -> (PathBuf, PathBuf, super::super::WorkItems, super::super::Created) {
+        let (parent, root, design) = scratch_project(label);
+        let store = super::super::WorkItems::open(&root).unwrap();
+        let item = store.create(super::super::CreateDraft {
+            kind: "goal".into(), title: "Keep the item readable".into(), ..Default::default()
+        }).unwrap();
+        store.comment(&item.item.id, "Fixture", "Keep this event", None).unwrap();
+        store.git().text(&["switch", item.branch.strip_prefix("refs/heads/").unwrap()]).unwrap();
+        (parent, design, store, item)
+    }
+
+    #[test]
+    fn record_snapshot_skips_designs_in_item_events() {
+        let (parent, design, store, item) = record_item_checkout("reserved-snapshot");
+        let git = store.git();
+        let dir = super::super::Item::event_dir(&item.item.id);
+        let path = git.root().join(dir).join("Wrong.sc");
+        std::fs::copy(design, &path).unwrap();
+        assert!(snapshot_saved(&path).unwrap().is_none(), "took a save snapshot in an item event directory");
+        assert_eq!(store.events(&item.item.id).unwrap().len(), 1);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn record_saved_refuses_a_snapshot_in_item_events() {
+        let (parent, design, store, item) = record_item_checkout("reserved-record");
+        let git = store.git();
+        let path = format!("{}/Wrong.sc", super::super::Item::event_dir(&item.item.id));
+        std::fs::copy(&design, git.root().join(&path)).unwrap();
+        let refs = || git.text(&["for-each-ref", "--format=%(refname) %(objectname)"]).unwrap();
+        let before = refs();
+        let events = store.events(&item.item.id).unwrap();
+        let snapshot = SavedSnapshot {
+            root: git.root().to_path_buf(),
+            path,
+            blob: git.hash_blob(&std::fs::read(design).unwrap()).unwrap(),
+            base_commit: git.resolve("HEAD").unwrap(),
+            branch_ref: item.branch,
+        };
+        let outcome = record_saved(git, &snapshot, "Save reserved design");
+        assert!(matches!(outcome, RecordOutcome::NotRecorded {
+            published: false, situation: super::super::Situation::NotRecorded, retryable: false, ..
+        }), "{outcome:?}");
+        assert_eq!(refs(), before);
+        assert_eq!(store.events(&item.item.id).unwrap(), events);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn record_current_refuses_a_tracked_design_in_item_data() {
+        let (parent, design, store, item) = record_item_checkout("reserved-current");
+        let git = store.git();
+        let path = super::super::Item::path(&item.item.id).replace(super::super::format::ITEM_FILE, "Old.sc");
+        std::fs::copy(design, git.root().join(&path)).unwrap();
+        git.text(&["add", "--", &path]).unwrap();
+        git.text(&["commit", "-qm", "Pre-existing design alongside item definition"]).unwrap();
+        std::fs::write(git.root().join(&path), b"edited tracked design").unwrap();
+        let refs = || git.text(&["for-each-ref", "--format=%(refname) %(objectname)"]).unwrap();
+        let before = refs();
+        let events = store.events(&item.item.id).unwrap();
+        let outcome = record_current(git, std::slice::from_ref(&path));
+        assert!(matches!(outcome, RecordOutcome::NotRecorded {
+            published: false, situation: super::super::Situation::NotRecorded, retryable: false, ..
+        }), "{outcome:?}");
+        assert!(!unrecorded_changes(git).contains(&path));
+        assert_eq!(refs(), before);
+        assert_eq!(store.events(&item.item.id).unwrap(), events);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
     #[test]
     fn index_path_spelling_normalization_only_folds_when_ignorecase_is_true() {
         // A case-sensitive repository keeps the selected spelling: these are different files.
