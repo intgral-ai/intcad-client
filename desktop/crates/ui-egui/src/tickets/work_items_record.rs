@@ -1657,6 +1657,7 @@ impl RecoveryKind {
 }
 
 fn start_recovery(app: &mut SolveApp, ctx: &egui::Context, kind: RecoveryKind) -> Result<(), PageError> {
+    let writer = app.account.record_writer().ok_or_else(recovery_writer_gone)?;
     let root = shown_checkout(app)
         .ok_or_else(|| PageError::refused(RefusalReason::ProjectUnavailable, "the open design is not in a project"))?;
     if kind.run_slot(&mut app.tickets.work_items_record).is_some() {
@@ -1692,14 +1693,21 @@ fn start_recovery(app: &mut SolveApp, ctx: &egui::Context, kind: RecoveryKind) -
             let injected: Option<Vec<Recovery>> = None;
             let mut may_have_written = false;
             let result = if let Some(outcomes) = injected {
-                may_have_written = true;
-                Ok(outcomes)
+                if writer.may_start() {
+                    may_have_written = true;
+                    Ok(outcomes)
+                } else {
+                    Err(recovery_writer_gone())
+                }
             } else {
                 WorkItems::open_bounded(&root, std::time::Instant::now() + std::time::Duration::from_secs(60), 2048)
                     .map_err(|error| PageError::of_store_read(&error))
                     .and_then(|store| {
                         if !root.verifies_opened(store.git().root()) {
                             return Err(changed_checkout());
+                        }
+                        if !writer.may_start() {
+                            return Err(recovery_writer_gone());
                         }
                         intcad_project::work_items::recover_tracked(store.git(), || may_have_written = true)
                             .map_err(|error| PageError::of_action(&error))
@@ -1725,6 +1733,10 @@ fn start_recovery(app: &mut SolveApp, ctx: &egui::Context, kind: RecoveryKind) -
         Err(error) => Err(PageError::refused(RefusalReason::TryAgain,
             format!("the recovery worker could not start; nothing was changed: {error}"))),
     }
+}
+
+fn recovery_writer_gone() -> PageError {
+    PageError::refused(RefusalReason::SignIn, "sign in to recover Work Items writes")
 }
 
 /// Take a finished recovery result on the owner. Holds are cleared for the recovered checkout

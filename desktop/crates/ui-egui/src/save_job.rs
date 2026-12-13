@@ -98,8 +98,8 @@ pub fn end_test_save(app: &mut SolveApp) {
 #[derive(Clone)]
 enum RecordTask {
     Snapshot(intcad_project::work_items::SavedSnapshot),
-    Resnapshot { root: PathBuf, path: PathBuf },
-    Current(PathBuf),
+    Resnapshot { root: PathBuf, path: PathBuf, writer: crate::account::RecordWriter },
+    Current { root: PathBuf, writer: Option<crate::account::RecordWriter> },
 }
 
 impl RecordTask {
@@ -107,7 +107,7 @@ impl RecordTask {
         match self {
             Self::Snapshot(snapshot) => snapshot.root.clone(),
             Self::Resnapshot { root, .. } => root.clone(),
-            Self::Current(root) => root.clone(),
+            Self::Current { root, .. } => root.clone(),
         }
     }
 
@@ -115,7 +115,7 @@ impl RecordTask {
         match self {
             Self::Snapshot(snapshot) => Some(snapshot.path.clone()),
             Self::Resnapshot { path, .. } => Some(path.to_string_lossy().into_owned()),
-            Self::Current(_) => None,
+            Self::Current { .. } => None,
         }
     }
 }
@@ -614,24 +614,42 @@ fn run_record_task(
     use intcad_project::work_items::{Git, RecordOutcome, record_current_changes, snapshot_saved};
     let outcome = match task {
         RecordTask::Snapshot(snapshot) => run_snapshot(snapshot, checkout)?,
-        RecordTask::Resnapshot { root, path } => match snapshot_saved(path) {
-            Ok(Some(snapshot)) if same_checkout(&snapshot.root, root) => run_snapshot(&snapshot, checkout)?,
-            Ok(Some(_)) => RecordOutcome::Superseded,
-            Ok(None) => RecordOutcome::NotRecorded {
-                published: false,
-                reason: "the saved design is not in a usable Work Items repository".into(),
-                situation: intcad_project::work_items::Situation::ProjectUnusable,
-                retryable: false,
-                identity: false,
-            },
-            Err(error) => capture_failure(&error),
-        },
-        RecordTask::Current(root) => match Git::open(root) {
+        RecordTask::Resnapshot { root, path, writer } => {
+            if !checkout.verifies_opened(root) {
+                return Err(crate::tickets::work_items_checkout_changed_error());
+            }
+            // Capturing the snapshot itself writes the blob. A retry past this check can finish.
+            if !writer.may_start() {
+                return Err(record_writer_gone());
+            }
+            match snapshot_saved(path) {
+                Ok(Some(snapshot)) if same_checkout(&snapshot.root, root) => run_snapshot(&snapshot, checkout)?,
+                Ok(Some(_)) => RecordOutcome::Superseded,
+                Ok(None) => RecordOutcome::NotRecorded {
+                    published: false,
+                    reason: "the saved design is not in a usable Work Items repository".into(),
+                    situation: intcad_project::work_items::Situation::ProjectUnusable,
+                    retryable: false,
+                    identity: false,
+                },
+                Err(error) => capture_failure(&error),
+            }
+        }
+        RecordTask::Current { root, writer } => match Git::open(root) {
             Ok(git) => {
                 if !checkout.verifies_opened(git.root()) {
                     return Err(crate::tickets::work_items_checkout_changed_error());
                 }
-                record_current_changes(&git, || checkout.verifies_opened(git.root()))
+                let mut revoked = false;
+                let outcome = record_current_changes(&git, || {
+                    let current = checkout.verifies_opened(git.root());
+                    revoked = writer.as_ref().is_none_or(|writer| !writer.may_start());
+                    current && !revoked
+                });
+                if revoked {
+                    return Err(record_writer_gone());
+                }
+                outcome
             }
             Err(error) => RecordOutcome::NotRecorded {
                 published: false,
@@ -823,7 +841,7 @@ fn record_notice(app: &SolveApp, status: &RecordStatus) -> Option<intcad_project
 pub fn retry_record(app: &mut SolveApp) -> Result<(), intcad_project::work_items::PageError> {
     use intcad_project::work_items::{PageError, RefusalReason, Situation};
     if !panel_write_allowed(app) {
-        return Err(PageError::refused(RefusalReason::SignIn, "sign in to record saved Work Items changes"));
+        return Err(record_writer_gone());
     }
     let root = current_root(app).ok_or_else(|| PageError::refused(
         RefusalReason::ProjectUnavailable,
@@ -859,7 +877,8 @@ pub fn retry_record(app: &mut SolveApp) -> Result<(), intcad_project::work_items
             return Err(PageError::refused(RefusalReason::AlreadyDone, "the saved design has already been recorded"));
         }
     }
-    start_record(app, RecordTask::Resnapshot { root, path: PathBuf::from(open) });
+    let writer = app.account.record_writer().ok_or_else(record_writer_gone)?;
+    start_record(app, RecordTask::Resnapshot { root, path: PathBuf::from(open), writer });
     Ok(())
 }
 
@@ -870,8 +889,14 @@ pub fn record_now(app: &mut SolveApp) -> Result<(), String> {
         return Err("sign in to record saved Work Items changes".into());
     }
     let root = crate::tickets::root(app).or_else(|| current_root(app)).ok_or("the open design is not in a project")?;
-    start_record(app, RecordTask::Current(root));
+    let writer = app.account.record_writer().ok_or_else(|| record_writer_gone().details().to_string())?;
+    start_record(app, RecordTask::Current { root, writer: Some(writer) });
     Ok(())
+}
+
+fn record_writer_gone() -> intcad_project::work_items::PageError {
+    use intcad_project::work_items::{PageError, RefusalReason};
+    PageError::refused(RefusalReason::SignIn, "sign in to record saved Work Items changes")
 }
 
 /// Run the task that failed only for a missing identity, after the form wrote it locally.
@@ -1000,7 +1025,7 @@ pub fn test_complete_record_outcome(
     let checkout = crate::tickets::WorkItemsRootKey::new(&root);
     let account = crate::tickets::work_items_account_epoch(app);
     complete_record(app, RecordReply {
-        task: RecordTask::Current(root.clone()), root, path, outcome: Ok(outcome),
+        task: RecordTask::Current { root: root.clone(), writer: None }, root, path, outcome: Ok(outcome),
     }, checkout, account);
 }
 
@@ -1009,7 +1034,7 @@ pub fn test_complete_changed_record(app: &mut SolveApp, root: PathBuf, path: Opt
     let checkout = crate::tickets::WorkItemsRootKey::new(&root);
     let account = crate::tickets::work_items_account_epoch(app);
     complete_record(app, RecordReply {
-        task: RecordTask::Current(root.clone()), root, path,
+        task: RecordTask::Current { root: root.clone(), writer: None }, root, path,
         outcome: Err(crate::tickets::work_items_checkout_changed_error()),
     }, checkout, account);
 }
@@ -1143,7 +1168,7 @@ mod tests {
     fn reply(outcome: intcad_project::work_items::RecordOutcome) -> super::RecordReply {
         let root = std::env::temp_dir();
         super::RecordReply {
-            task: super::RecordTask::Current(root.clone()), root,
+            task: super::RecordTask::Current { root: root.clone(), writer: None }, root,
             path: Some("Box.sc".into()), outcome: Ok(outcome),
         }
     }
