@@ -2010,9 +2010,9 @@ fn finish_reopened_history(host: &mut Host, language: &str, root: &Path) {
     enter_identity(host.app.new_project_baseline.as_mut().unwrap());
     let size = egui::vec2(1400.0, 1000.0);
     let (summary, next) = if language == "zh" {
-        ("版本历史已开始设置，但尚未保存初始版本。", "请查看当前预览，然后选择“创建仓库和基线”。")
+        ("版本历史已开始设置，但尚未保存初始版本。", "请查看当前预览，然后选择“开始版本历史”。")
     } else {
-        ("Version history was started, but the first version has not been saved.", "Review the preview, then choose “Create repository and baseline”.")
+        ("Version history was started, but the first version has not been saved.", "Review the preview, then choose “Start version history”.")
     };
     let output = settle_dialog(host, language, size);
     assert!(says(&output, summary));
