@@ -4944,6 +4944,57 @@ fn window_work_inbox_scopes_reviewed_waiver_and_refuses_moved_choice() {
 }
 
 #[test]
+fn window_work_inbox_retries_transient_waiver_evidence_error() {
+    use intcad_project::work_items::{integrate::Integration, kinds};
+    use ui::tickets::work_items_inbox::{HumanAction, HumanResponse, ResponseError, apply_human, test_fail_next_inbox_git_read};
+
+    let mut host = Host::new("inbox-retry-waiver");
+    let (ready_goal, _, ready_decision) = inbox_records(&host);
+    let (affected_goal, requirements, _) = inbox_records(&host);
+    let [waived, pending] = &requirements[..] else { panic!("expected two requirements") };
+    let store = WorkItems::open(&host.root).unwrap();
+    let person = Actor::human("alice").unwrap();
+    store.confirm_requirement(&person, waived, &store.load(waived).unwrap().tip).unwrap();
+    let mut integration = Integration::start(&host.root, &WorkItems::task_ref_for(&affected_goal), "refs/heads/main").unwrap();
+    let review = integration.finish_review(Some(&affected_goal), &person, "Review waiver").unwrap();
+    drop(integration);
+    let decision = store.open_decision(&person, "Waive a requirement", "", &[affected_goal.clone(), waived.clone()], vec![
+        kinds::Alternative {
+            id: "reviewed".into(), title: "Reviewed result".into(), candidate: Some(review.commit),
+            review: Some(review.review), note: String::new(),
+        },
+    ]).unwrap();
+    store.choose_decision(&person, &decision.item.id, &decision.commit, "reviewed", "This result is acceptable",
+        Some(kinds::Waiver { candidate_tree: review.tree, requirements: vec![waived.clone()] }),
+    ).unwrap();
+    let refs = host.git_text(&["for-each-ref"]);
+
+    // The waiver's provenance walk is the first use of this option in the inbox worker.
+    test_fail_next_inbox_git_read(&mut host.app, "--no-show-signature");
+    let incomplete = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
+    assert!(incomplete["readNotice"].as_str().is_some_and(|notice| notice.contains("Could not read everything")), "{incomplete}");
+    let response = |inbox: &Value, goal: &str, item: &str, action| {
+        let row = inbox["requests"].as_array().unwrap().iter().find(|row| row["item"] == item && row["goal"] == goal).unwrap();
+        HumanResponse {
+            generation: inbox["generation"].as_u64().unwrap(), item: item.into(), goal: goal.into(),
+            seen: row["seen"].as_str().unwrap().into(), action,
+        }
+    };
+    let confirm = |inbox: &Value| response(inbox, &affected_goal, pending, HumanAction::Confirm);
+    assert_eq!(apply_human(&mut host.app, confirm(&incomplete)), Err(ResponseError::Unavailable));
+    assert_eq!(apply_human(&mut host.app, response(&incomplete, &ready_goal, &ready_decision, HumanAction::Choose {
+        alternative: "absent".into(), reason: "Check eligibility without recording".into(), waive: None,
+    })), Err(ResponseError::Changed));
+    let recovered = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["readNotice"].is_null());
+    assert_eq!(host.git_text(&["for-each-ref"]), refs);
+    let goal = recovered["goals"].as_array().unwrap().iter().find(|goal| goal["goal"] == affected_goal).unwrap();
+    assert_eq!(goal["reviewedWaivers"][0]["decision"], decision.item.id);
+    apply_human(&mut host.app, confirm(&recovered)).unwrap();
+    let recorded = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["lastResponse"]["item"] == *pending);
+    assert!(recorded["lastResponse"]["error"].is_null(), "{recorded}");
+}
+
+#[test]
 fn window_work_inbox_native_responses() {
     use ui::tickets::work_items_inbox::{HumanAction, HumanResponse, ResponseError, apply_human};
 
