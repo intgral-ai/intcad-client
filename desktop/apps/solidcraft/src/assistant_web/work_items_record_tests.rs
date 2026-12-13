@@ -780,7 +780,7 @@ fn all_write_messages_wait_for_recovery_in_another_open_project() {
     let gate = ui::tickets::test_stall_next_recovery_worker();
     let context = host.context();
     host.send(json!({"type": "ticket_work_items_recovery_run", "context": context})).unwrap();
-    let (other, _) = open_second_project(&mut host.app);
+    let (other, _, _owner_b) = open_second_project(&mut host.app);
     ui::tickets::tick(&mut host.app);
     ui::tickets::goal_page_reset(&mut host.app, true);
     let state = host.state();
