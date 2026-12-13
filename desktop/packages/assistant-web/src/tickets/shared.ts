@@ -129,6 +129,8 @@ export function refusalText(state: TicketsState) {
       return fill(words.whyBusy, { id: why.id });
     case 'offline':
       return words.whyOffline;
+    case 'sign_in_to_make_changes':
+      return words.ticketsSignInToChange;
   }
 }
 

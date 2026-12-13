@@ -117,7 +117,7 @@ export function Tickets({ state }: { state: TicketsState }) {
     <WorkItemsCanWrite.Provider value={state.workItemsCanComment === true}>
     <RecoveryRunning.Provider value={state.workItemsUnrecorded?.recoveryRunning === true}>
     <WorkItemsView key={state.workItems.context} view={state.workItems} words={state.strings} canComment={state.workItemsCanComment === true}
-      readOnlyNotice={<ReadOnlyNotice state={state} />}
+      readOnly={state.ticketPanelReadOnly === true} readOnlyNotice={<ReadOnlyNotice state={state} />}
       setupError={state.workItemsSetupError}
       historyBusy={state.workItemsHistoryBusy === true} answers={state.answered}
       goalPage={state.workItemsGoalPage} goalBusy={state.workItemsGoalBusy === true}
