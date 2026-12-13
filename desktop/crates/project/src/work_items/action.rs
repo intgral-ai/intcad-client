@@ -396,7 +396,7 @@ impl<'a> Writer<'a> {
     /// Take the lock and verify that the repository may record an action right now.
     pub fn begin(git: &'a Git) -> Result<Self, ActionError> {
         let lock = Lock::acquire(git)?;
-        require_no_unfinished_action(git)?;
+        require_checkout_idle(git, CheckoutAdmission::HoldingLock)?;
         if !git.has_head()? {
             return Err(ActionError::Io(
                 "the project has no baseline commit; commit its files before recording Work Items"
@@ -441,7 +441,7 @@ impl<'a> Writer<'a> {
         message: &str,
         changes: &[(String, Option<Vec<u8>>)],
     ) -> Result<ActionResult, ActionError> {
-        require_no_unfinished_action(self.git)?;
+        require_checkout_idle(self.git, CheckoutAdmission::HoldingLock)?;
         if changes.is_empty() {
             return Err(ActionError::Io(
                 "an action with no file changes cannot be recorded".into(),
@@ -837,13 +837,13 @@ pub(super) fn publish_target_outcome(
 pub(super) fn publish_target_tracked(
     git: &Git, update: RefUpdate, expected: &[(&str, &str)], begin: impl FnOnce(),
 ) -> Result<TargetPublication, ActionError> {
-    require_no_unfinished_action(git)?;
     require_no_publication_hooks(git)?;
     ensure_target_checkout(git, &update.name)?;
     if current_ref(git, &update.name) {
         let paths = publish_checkout_tracked(git, &update, expected, None, || Ok(()), begin)?;
         Ok(TargetPublication { checked_out: true, paths })
     } else {
+        require_no_unfinished_action(git)?;
         begin();
         if expected.is_empty() {
             git.update_ref(&update)?;
@@ -881,7 +881,6 @@ pub(super) fn publish_import(
     git: &Git, base: &RefUpdate, tasks: &[RefUpdate],
 ) -> Result<(), ActionError> {
     require_no_publication_hooks(git)?;
-    require_no_import_operation(git)?;
     publish_checkout(git, base, &[], Some(tasks), || Ok(()))?;
     Ok(())
 }
@@ -902,13 +901,15 @@ pub(super) fn checkout_operation_active(git: &Git) -> Result<bool, ActionError> 
 }
 
 #[derive(Clone, Copy)]
-enum RecordAdmission {
+pub(super) enum CheckoutAdmission<'a> {
     BeforeLock,
     HoldingLock,
+    OwnJournal(&'a Path),
+    Recovery,
 }
 
-fn record_journal_refusal(git: &Git, admission: RecordAdmission) -> ActionError {
-    if matches!(admission, RecordAdmission::BeforeLock) {
+fn record_journal_refusal(git: &Git, admission: CheckoutAdmission<'_>) -> ActionError {
+    if matches!(admission, CheckoutAdmission::BeforeLock) {
         match Lock::presence(git) {
             Ok(Presence::Live { pid }) => {
                 let path = match git.common_dir() {
@@ -922,23 +923,22 @@ fn record_journal_refusal(git: &Git, admission: RecordAdmission) -> ActionError 
         }
     }
     // Once we hold the lock, its live marker is ours. Any journal still blocks the write.
-    GitError::InterruptedAction("an earlier Work Items action still has a journal; recover it before recording".into()).into()
+    GitError::InterruptedAction("an unfinished action needs recovery before recording more work".into()).into()
 }
 
-/// Read-only admission shared by capture and both record forms.
-fn require_record_checkout_idle(git: &Git, admission: RecordAdmission) -> Result<(), ActionError> {
-    if journal_pending(git, std::time::Instant::now() + std::time::Duration::from_secs(2))? {
+/// Read-only admission for checkout writes. Recovery must be able to open existing journals.
+pub(super) fn require_checkout_idle(git: &Git, admission: CheckoutAdmission<'_>) -> Result<(), ActionError> {
+    let own = match admission {
+        CheckoutAdmission::OwnJournal(path) => Some(path),
+        _ => None,
+    };
+    if !matches!(admission, CheckoutAdmission::Recovery)
+        && journal_pending_except(git, std::time::Instant::now() + std::time::Duration::from_secs(2), own)?
+    {
         return Err(record_journal_refusal(git, admission));
     }
     if checkout_operation_active(git).map_err(|error| GitError::CheckoutRead(error.to_string()))? {
         return Err(GitError::UnfinishedChanges("an outside operation is still active".into()).into());
-    }
-    Ok(())
-}
-
-fn require_no_import_operation(git: &Git) -> Result<(), ActionError> {
-    if checkout_operation_active(git)? {
-        return Err(ActionError::Verification("finish the in-progress Git operation before importing".into()));
     }
     Ok(())
 }
@@ -971,7 +971,7 @@ fn publish_checkout_tracked(
     after_checkout: impl FnOnce() -> Result<(), ActionError>,
     begin: impl FnOnce(),
 ) -> Result<Vec<String>, ActionError> {
-    require_no_unfinished_action(git)?;
+    require_checkout_idle(git, CheckoutAdmission::HoldingLock)?;
     let branch = update.name.strip_prefix("refs/heads/").ok_or_else(|| ActionError::Verification("expected a local target branch".into()))?;
     require_publication_base(git, &update.name, &update.old)?;
     if git.parents(&update.new)?.first() != Some(&update.old) {
@@ -1051,9 +1051,7 @@ fn publish_checkout_tracked(
     tests::interrupt_at("publication-journal");
     ensure_target_checkout(git, &update.name)?;
     require_publication_base(git, &update.name, &update.old)?;
-    if import.is_some() {
-        require_no_import_operation(git)?;
-    }
+    require_checkout_idle(git, CheckoutAdmission::OwnJournal(&journal_path))?;
     if !original_is_intact(git, &journal, &backups)? {
         return Err(ActionError::Verification("the checked-out target changed; the publication was not installed".into()));
     }
@@ -1075,8 +1073,8 @@ fn publish_checkout_tracked(
         return Err(ActionError::Verification("the checkout changed during publication; recover the pending action".into()));
     }
     ensure_target_checkout(git, &update.name)?;
+    require_checkout_idle(git, CheckoutAdmission::OwnJournal(&journal_path))?;
     if let Some(tasks) = import {
-        require_no_import_operation(git)?;
         let mut updates = tasks.to_vec();
         updates.push(update.clone());
         git.update_refs(&updates)?;
@@ -1461,7 +1459,7 @@ pub fn snapshot_saved(design_path: &Path) -> Result<Option<SavedSnapshot>, Actio
     if !matches!(git.has_head(), Ok(true)) {
         return Ok(None);
     }
-    require_record_checkout_idle(git, RecordAdmission::BeforeLock)?;
+    require_checkout_idle(git, CheckoutAdmission::BeforeLock)?;
     let Ok(branch) = git.branch() else {
         return Ok(None);
     };
@@ -1532,7 +1530,7 @@ pub fn snapshot_saved(design_path: &Path) -> Result<Option<SavedSnapshot>, Actio
     if !native_design {
         return Ok(None);
     }
-    require_record_checkout_idle(git, RecordAdmission::BeforeLock)?;
+    require_checkout_idle(git, CheckoutAdmission::BeforeLock)?;
     let blob = git.write_blob(&bytes)?;
     Ok(Some(SavedSnapshot {
         root: git.root().to_path_buf(),
@@ -2051,7 +2049,7 @@ fn record_current_selection(git: &Git, paths: Option<&[String]>, same_checkout: 
         Err(error) => return not_recorded_situation(error.to_string(), super::Situation::CheckoutRead, false),
     };
     match classify_dirty(&read, &entries) {
-        Ok(DirtyKind::Interrupted) => return record_admission_failure(record_journal_refusal(&read, RecordAdmission::BeforeLock)),
+        Ok(DirtyKind::Interrupted) => return record_admission_failure(record_journal_refusal(&read, CheckoutAdmission::BeforeLock)),
         Ok(DirtyKind::Unfinished) => return not_recorded_situation("an outside operation is still active", super::Situation::UnfinishedProject, false),
         Ok(DirtyKind::Other) if entries.is_empty() && paths.is_none() => return RecordOutcome::NoChange,
         Ok(DirtyKind::Other) if paths.is_none() => return not_recorded_situation("other project changes are present", super::Situation::OtherProjectChanges, false),
@@ -2192,14 +2190,14 @@ fn record_adoption(
     requests: Vec<(String, Option<String>)>,
     message: &str,
 ) -> RecordOutcome {
-    if let Err(error) = require_record_checkout_idle(git, RecordAdmission::BeforeLock) {
+    if let Err(error) = require_checkout_idle(git, CheckoutAdmission::BeforeLock) {
         return record_admission_failure(error);
     }
     let _lock = match Lock::acquire(git) {
         Ok(lock) => lock,
         Err(error) => return not_recorded_error(&error.into(), true),
     };
-    if let Err(error) = require_record_checkout_idle(git, RecordAdmission::HoldingLock) {
+    if let Err(error) = require_checkout_idle(git, CheckoutAdmission::HoldingLock) {
         return record_admission_failure(error);
     }
     if !matches!(git.has_head(), Ok(true)) {
@@ -3058,6 +3056,7 @@ pub fn recover(git: &Git) -> Result<Vec<Recovery>, ActionError> {
 /// Identifies the write-capable portion of recovery, after the writer lock is acquired.
 pub fn recover_tracked(git: &Git, begin: impl FnOnce()) -> Result<Vec<Recovery>, ActionError> {
     let mut lock = Lock::acquire_for_recovery(git)?;
+    require_checkout_idle(git, CheckoutAdmission::Recovery)?;
     begin();
     let outcomes = recover_journals(git)?;
     lock.finish_recovery();
@@ -3507,6 +3506,7 @@ pub fn restore_recovery_archive_tracked(
 ) -> Result<RestoreOutcome, ActionError> {
     format::safe_id(action)?;
     let _lock = Lock::acquire(git)?;
+    require_checkout_idle(git, CheckoutAdmission::Recovery)?;
     guard().map_err(|(reason, message)| ActionError::refused(reason, message))?;
     let (directory, manifest) = load_recovery_archive(git, action)?;
     let head = git.resolve("HEAD")?;
@@ -3614,6 +3614,7 @@ pub fn discard_publication_archive_tracked(
 ) -> Result<DiscardOutcome, ActionError> {
     format::safe_id(action)?;
     let _lock = Lock::acquire(git)?;
+    require_checkout_idle(git, CheckoutAdmission::Recovery)?;
     let (_directory, manifest) = load_archive_manifest(git, action)?;
     if !matches!(manifest.journal.kind, JournalKind::Install) {
         return Err(ActionError::refused(super::RefusalReason::RecoveryNotDelivery, "this recovery archive is not an unfinished delivery"));

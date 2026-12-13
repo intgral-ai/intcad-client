@@ -620,6 +620,16 @@ pub(super) fn delta(git: &Git, from: &str, to: &str) -> Result<Vec<DeliveryPathC
 }
 
 fn write_admission(git: &Git, target: &str, until: Instant) -> Result<(), GitError> {
+    let checked_out = action::current_ref(git, target);
+    let idle = if checked_out {
+        action::require_checkout_idle(git, action::CheckoutAdmission::HoldingLock)
+    } else {
+        action::require_no_unfinished_action_bounded(git, until)
+    };
+    idle.map_err(|error| match error {
+        action::ActionError::Git(error) => error,
+        other => invalid(other.to_string()),
+    })?;
     if let Err(error) = panel_definition::available(git) {
         if action::checkout_operation_active(git).map_err(|error| GitError::CheckoutRead(error.to_string()))? {
             let dirty = git.blocking_status().map_err(|error| GitError::CheckoutRead(error.to_string()))?;
@@ -630,10 +640,6 @@ fn write_admission(git: &Git, target: &str, until: Instant) -> Result<(), GitErr
         }
         return Err(invalid(error.to_string()));
     }
-    action::require_no_unfinished_action_bounded(git, until).map_err(|error| match error {
-        action::ActionError::Git(error) => error,
-        other => invalid(other.to_string()),
-    })?;
     require_delivery_target(git, target)?;
     if action::bounded_worktree_operation_owns(git, target, until)
         .map_err(|error| invalid(error.to_string()))?
@@ -658,8 +664,8 @@ fn prepare(
     if !unchanged(&read, view)? {
         return Err(Stale);
     }
-    write_admission(&read, &request.target, until)?;
     let _lock = Lock::acquire(&read).map_err(|error| invalid(error.to_string()))?;
+    write_admission(&read, &request.target, until)?;
     if !unchanged(&read, view)? {
         return Err(Stale);
     }

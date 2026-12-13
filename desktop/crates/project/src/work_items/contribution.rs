@@ -336,7 +336,7 @@ fn start_contribution_tracked(
     // The folder is re-validated under the lock. Between the first look and this point another
     // start may have created and registered its worktree here; that copy must be left alone.
     let (directory, existed) = validate_directory(git, &plan.directory)?;
-    action::require_no_unfinished_action(git)?;
+    action::require_checkout_idle(git, action::CheckoutAdmission::HoldingLock)?;
     if git.is_partial_clone()? {
         return Err(refused(super::RefusalReason::ProjectUnavailable, "starting a contribution requires a complete local repository"));
     }

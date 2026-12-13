@@ -485,6 +485,7 @@ impl WorkItems {
         }
         let git = Git::open_with_version(&plan.root, version)?;
         let _guard = lock::Lock::acquire(&git)?;
+        action::require_checkout_idle(&git, action::CheckoutAdmission::HoldingLock)?;
         if plan.create_repository && !git.has_head()? {
             git.text(&["symbolic-ref", "HEAD", "refs/heads/main"])?;
         }

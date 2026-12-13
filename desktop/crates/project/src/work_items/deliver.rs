@@ -252,6 +252,9 @@ fn deliver_with_review_tracked(
     let target_ref = full_ref(&git, &confirm.target_ref)?
         .ok_or_else(|| DeliveryError::Invalid(format!("`{}` does not exist", confirm.target_ref)))?;
     ensure_delivery_checkout(&git, &target_ref)?;
+    if current_ref(&git, &target_ref) {
+        super::action::require_checkout_idle(&git, super::action::CheckoutAdmission::HoldingLock)?;
+    }
     if shown.is_some() && !is_panel_destination(&target_ref) {
         return Err(DeliveryError::Invalid("choose a local delivery branch; a task or contribution branch is not a destination".into()));
     }
@@ -817,6 +820,7 @@ pub fn revert(
         .ref_target(&target_ref)?
         .ok_or_else(|| DeliveryError::Invalid(format!("`{target_ref}` does not exist")))?;
     if current_ref(&git, &target_ref) {
+        super::action::require_checkout_idle(&git, super::action::CheckoutAdmission::HoldingLock)?;
         super::action::require_publication_base(&git, &target_ref, &tip)?;
     }
     if commit.is_empty() || commit.starts_with('-') {
@@ -891,6 +895,9 @@ pub fn restore(
     let target_ref = full_ref(&git, target_ref)?
         .ok_or_else(|| DeliveryError::Invalid(format!("`{target_ref}` does not exist")))?;
     ensure_delivery_checkout(&git, &target_ref)?;
+    if current_ref(&git, &target_ref) {
+        super::action::require_checkout_idle(&git, super::action::CheckoutAdmission::HoldingLock)?;
+    }
     let tip = git
         .ref_target(&target_ref)?
         .ok_or_else(|| DeliveryError::Invalid(format!("`{target_ref}` does not exist")))?;

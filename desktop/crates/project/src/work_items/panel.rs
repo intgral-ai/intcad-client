@@ -2497,7 +2497,11 @@ fn record_comment(store: &WorkItems, id: &str, reference: &str, seen: &str, acto
             return Err(super::ActionError::Verification("comments require a complete local repository".into()));
         }
         let _lock = Lock::acquire(git)?;
-        action::require_no_unfinished_action(git)?;
+        if action::current_ref(git, reference) {
+            action::require_checkout_idle(git, action::CheckoutAdmission::HoldingLock)?;
+        } else {
+            action::require_no_unfinished_action(git)?;
+        }
         git.require_identity()?;
         if git.ref_target(reference)?.as_deref() != Some(seen) {
             return Ok(CommentResult::Stale);
