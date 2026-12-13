@@ -1136,6 +1136,64 @@ fn record_quit_drains_the_save_and_its_record_on_the_exit_path() {
 }
 
 #[test]
+fn record_quit_keeps_the_save_queued_behind_a_running_record() {
+    const EXIT_CHILD: &str = "INTCAD_TEST_QUEUED_SAVE_EXIT_CHILD";
+    if std::env::var_os(EXIT_CHILD).is_none() {
+        // The real exit path shuts down process-wide services. Exercise it in this test alone.
+        let outcome = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "assistant_web::work_items_record_tests::record_quit_keeps_the_save_queued_behind_a_running_record", "--nocapture"])
+            .env(EXIT_CHILD, "1").output().unwrap();
+        assert!(outcome.status.success(), "{}\n{}", String::from_utf8_lossy(&outcome.stdout), String::from_utf8_lossy(&outcome.stderr));
+        return;
+    }
+    let mut host = Host::new("quit-queued-record");
+    host.context();
+    let base = host.count();
+    let (release, parked) = std::sync::mpsc::channel();
+    let (entered, ready) = std::sync::mpsc::channel();
+    ui::save_job::test_record_worker_hooks(|| {}, move || {
+        entered.send(()).unwrap();
+        parked.recv().unwrap();
+    });
+    host.change_design();
+    assert!(ui::save_job::start(&mut host.app, "file.save", json!({})));
+    ui::save_job::tick(&mut host.app, true);
+    ready.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert_eq!(host.count(), base + 1);
+
+    host.change_design();
+    assert!(ui::save_job::start(&mut host.app, "file.save", json!({})));
+    ui::save_job::tick(&mut host.app, true);
+    let saved = std::fs::read(&host.design).unwrap();
+    assert_ne!(host.show_bytes(&format!("HEAD:{}", host.relative())), saved);
+    let git = intcad_project::work_items::Git::open(&host.root).unwrap();
+    let relative = host.relative();
+    let shell = AssistantWeb::new(&mut host.app);
+    let mut desktop = crate::App {
+        solve: host.app,
+        runtime_policy: crate::work_item_editor::RuntimePolicy::new(true, true),
+        starting: None,
+        frames: 0,
+        take_focus_unwanted: false,
+        come_forward: Default::default(),
+        gpu: None,
+        space_mouse: crate::space_mouse::SpaceMouse::test_inert(),
+        #[cfg(target_os = "macos")]
+        native_menu: None,
+        assistant_web: shell,
+        tickets_web: AssistantWeb::tickets(),
+        nav_bridge: crate::nav_bridge::NavBridge::test_inert(),
+        dialog_folder: Default::default(),
+        prefs_writer: Default::default(),
+    };
+    release.send(()).unwrap();
+    eframe::App::on_exit(&mut desktop);
+    assert_eq!(git.blob("HEAD", &relative).unwrap().as_deref(), Some(saved.as_slice()),
+        "normal Quit dropped the already-saved second design from version history");
+    assert_eq!(git.text(&["rev-list", "--count", "HEAD"]).unwrap(), (base + 2).to_string());
+}
+
+#[test]
 fn record_quit_finishes_a_pending_save_or_an_already_running_record() {
     for save_already_finished in [false, true] {
         let mut host = Host::new("quit-record");
