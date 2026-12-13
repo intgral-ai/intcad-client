@@ -1507,11 +1507,7 @@ impl SolveApp {
 
     pub(crate) fn guard_work_item_save(&self, command: &str, params: &mut Value) -> Result<(), String> {
         let Some(path) = self.work_item_editor.as_deref() else { return Ok(()) };
-        if command != "file.save" || self.session.path.as_deref() != Some(path)
-            || params.get("path").is_some_and(|value| value.as_str() != Some(path))
-            || !std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
-            || !(params.is_object() || params.is_null())
-        {
+        if !save_job::assigned_editor_save(path, &self.session, command, params) {
             return Err("the third-result editor can only save its assigned scratch model".into());
         }
         params["cache"] = false.into();

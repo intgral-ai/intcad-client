@@ -820,7 +820,10 @@ pub(crate) fn work_items_save_block_reason(app: &SolveApp, command: &str, params
     } else {
         explicit.or(app.session.path.as_deref())
     }.map(std::path::Path::new);
-    if crate::save_job::protected_destination(&app.session, command, params) {
+    let assigned_editor = app.work_item_editor.as_deref().is_some_and(|path| {
+        crate::save_job::assigned_editor_save(path, &app.session, command, params)
+    });
+    if !assigned_editor && crate::save_job::protected_destination(&app.session, command, params) {
         return Some("ui.work_items_save_project_records");
     }
     // The two conditions are independent: another checkout's writer must not mask a reload that

@@ -275,7 +275,7 @@ fn first_matching_command(
 /// Generic agent/control calls have no approved Work Items save lease. Refuse them before
 /// dispatch (including scripts that otherwise write directly through the Engine).
 pub(crate) fn unbound_save(app: &SolveApp, req: &ControlRequest) -> bool {
-    if req.chat_turn.is_none() && control::free_entry(req.entry) {
+    if req.chat_turn.is_none() && control::free_entry(req.entry) && app.work_item_editor.is_none() {
         return false;
     }
     let in_project = |path: &str| {
@@ -284,7 +284,7 @@ pub(crate) fn unbound_save(app: &SolveApp, req: &ControlRequest) -> bool {
         locate(path).is_some()
             || intcad_project::path::canonical_with_missing(path).as_deref().and_then(locate).is_some()
     };
-    let open_project = || app.session.path.as_deref().is_some_and(in_project);
+    let open_project = || app.work_item_editor.is_some() || app.session.path.as_deref().is_some_and(in_project);
     let agent = req.chat_turn.is_some() || matches!(req.entry,
         intcad_entitlement::EntryCategory::Mastra | intcad_entitlement::EntryCategory::GuiBridgeMcp
         | intcad_entitlement::EntryCategory::ExternalAcpMcp | intcad_entitlement::EntryCategory::HeadlessMcp);

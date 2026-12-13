@@ -15,6 +15,14 @@ use solidcraft_engine::Session;
 
 use crate::SolveApp;
 
+/// Only the isolated editor's assigned regular file may use its private write scope.
+pub(crate) fn assigned_editor_save(path: &str, session: &Session, command: &str, params: &Value) -> bool {
+    command == "file.save" && session.path.as_deref() == Some(path)
+        && params.get("path").is_none_or(|value| value.as_str() == Some(path))
+        && (params.is_object() || params.is_null())
+        && std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
+}
+
 /// Shared destination check for app saves and exports, including copies used by workers.
 pub(crate) fn protected_destination(session: &Session, command: &str, params: &Value) -> bool {
     #[cfg(target_arch = "wasm32")]
@@ -28,8 +36,59 @@ pub(crate) fn protected_destination(session: &Session, command: &str, params: &V
             return false;
         }
         let explicit = params.get("path").and_then(Value::as_str).filter(|path| !path.trim().is_empty());
-        explicit.or_else(|| if command == "file.save" { session.path.as_deref() } else { None })
-            .map(Path::new).is_some_and(intcad_project::work_items::action::is_protected_file_destination)
+        let Some(path) = explicit.or_else(|| if command == "file.save" { session.path.as_deref() } else { None }) else {
+            return false;
+        };
+        intcad_project::work_items::action::is_protected_file_destination(Path::new(path))
+            || protected_export_sidecar(session, command, path, params)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn protected_export_sidecar(session: &Session, command: &str, path: &str, params: &Value) -> bool {
+    use solidcraft_engine::io::Format;
+    let format = match command {
+        "file.export_obj" => Format::Obj,
+        "file.export_urdf" => Format::Urdf,
+        "file.export" => match Format::from_name(params.get("format").and_then(Value::as_str).unwrap_or(path)) {
+            Ok(format) => format,
+            Err(_) => return false, // The Engine refuses unsupported formats before writing.
+        },
+        _ => return false,
+    };
+    let path = Path::new(path);
+    let unsafe_sidecar = |path: &Path| {
+        intcad_project::work_items::action::is_protected_file_destination(path)
+            || match std::fs::symlink_metadata(path) {
+                Ok(metadata) => metadata.is_symlink(),
+                Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+            }
+    };
+    match format {
+        Format::Obj => unsafe_sidecar(&path.with_extension("mtl")),
+        Format::Urdf => {
+            // The pinned exporter sanitizes `{stem}-{label}` (with optional
+            // collision and uniqueness suffixes). Check every existing name
+            // in that family without generating the meshes twice.
+            let stem = path.file_stem().map(|name| name.to_string_lossy())
+                .unwrap_or_else(|| session.doc.name.as_str().into());
+            let mut prefix: String = stem.chars().map(|ch| match ch {
+                'A'..='Z' => ch.to_ascii_lowercase(),
+                'a'..='z' | '0'..='9' | '_' | '-' => ch,
+                _ => '_',
+            }).collect();
+            prefix.push('-');
+            let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+            match std::fs::read_dir(dir) {
+                Ok(mut entries) => entries.any(|entry| {
+                    let Ok(entry) = entry else { return true };
+                    let name = entry.file_name().to_string_lossy().trim_end_matches(['.', ' ']).to_ascii_lowercase();
+                    name.starts_with(&prefix) && name.ends_with(".stl") && unsafe_sidecar(&entry.path())
+                }),
+                Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+            }
+        }
+        _ => false,
     }
 }
 
@@ -75,6 +134,8 @@ pub struct Saving {
 enum SaveError {
     Engine(String),
     WriterGone,
+    #[cfg(not(target_arch = "wasm32"))]
+    Refused(&'static str),
     #[cfg(not(target_arch = "wasm32"))]
     ProtectedDestination,
     #[cfg(not(target_arch = "wasm32"))]
@@ -328,7 +389,8 @@ fn start_with_writer(
         let given = params.clone();
         let scope = app.work_item_editor_scope().or_else(solidcraft_engine::io::vfs::current_scope);
         // The third-result editor works in its own scratch model; never record its save.
-        let record = app.work_item_editor.is_none();
+        let editor = app.work_item_editor.clone();
+        let record = editor.is_none();
         #[cfg(feature = "test-support")]
         let before = TEST_BEFORE_SAVE.with(|hook| hook.take());
         #[cfg(feature = "test-support")]
@@ -341,7 +403,8 @@ fn start_with_writer(
                 before();
             }
             let r = solidcraft_engine::io::vfs::scoped(scope, || {
-                if protected_destination(&copy, command, &given) {
+                let assigned_editor = editor.as_deref().is_some_and(|path| assigned_editor_save(path, &copy, command, &given));
+                if !assigned_editor && protected_destination(&copy, command, &given) {
                     return Err(SaveError::ProtectedDestination);
                 }
                 if target.as_ref().is_some_and(|target| {
@@ -362,7 +425,13 @@ fn start_with_writer(
                 if let Some(after_check) = after_check {
                     after_check();
                 }
-                copy.execute(command, &given).map_err(|error| SaveError::Engine(error.to_string()))
+                copy.execute(command, &given).map_err(|error| {
+                    if target.is_some() && let Some(reason) = engine_save_refusal(&copy, &error) {
+                        SaveError::Refused(reason)
+                    } else {
+                        SaveError::Engine(error.to_string())
+                    }
+                })
             });
             let capture = if record && r.is_ok() {
                 let same_disk_save = || copy.path.as_deref().is_some_and(|path| {
@@ -410,6 +479,22 @@ fn start_with_writer(
     };
     after_save(app, capture);
     false
+}
+
+/// The pinned Engine returns these two no-write refusals as `Other`, with
+/// the exact destination prepended. Match its full reason, never a substring
+/// of a filesystem error or of a filename supplied by the caller.
+#[cfg(not(target_arch = "wasm32"))]
+fn engine_save_refusal(session: &Session, error: &solidcraft_engine::EngineError) -> Option<&'static str> {
+    let solidcraft_engine::EngineError::Other(message) = error else { return None };
+    let reason = message.strip_prefix(session.path.as_deref()?)?.strip_prefix(": ")?;
+    match reason {
+        "the design was opened read-only; save it to another file with file.save_as" =>
+            Some("ui.window_work_save_read_only"),
+        "the file was changed by another program or computer since it was opened or last saved; save to another file with file.save_as, or pass `overwrite: true` to replace it" =>
+            Some("ui.window_work_save_changed_on_disk"),
+        _ => None,
+    }
 }
 
 #[cfg(feature = "test-support")]
@@ -470,6 +555,7 @@ pub fn tick(app: &mut SolveApp, wait: bool) {
             Some((_, Err(SaveError::CopyChanged), _)) => work.finish(app, WorkSaveResult::Refused("ui.window_work_save_context_changed")),
             Some((_, Err(SaveError::ProtectedDestination), _)) => work.finish(app, WorkSaveResult::Refused("ui.work_items_save_project_records")),
             Some((_, Err(SaveError::Cancelled), _)) => work.finish(app, WorkSaveResult::Refused("ui.window_work_save_cancelled")),
+            Some((_, Err(SaveError::Refused(reason)), _)) => work.finish(app, WorkSaveResult::Refused(reason)),
             Some((_, Err(SaveError::Engine(_)), _)) | None => work.finish(app, WorkSaveResult::SaveUnverified),
         }
         return;
@@ -495,7 +581,9 @@ pub fn tick(app: &mut SolveApp, wait: bool) {
             crate::i18n::Locale::for_language(&app.preferences.language).format("ui.work_items_save_project_records", &[])
         ), None, None),
         #[cfg(not(target_arch = "wasm32"))]
-        Some((_, Err(SaveError::CopyChanged | SaveError::Cancelled), _)) => unreachable!("only bound saves check their authority"),
+        Some((_, Err(SaveError::CopyChanged | SaveError::Cancelled | SaveError::Refused(_)), _)) => {
+            unreachable!("only bound saves return attributed save refusals")
+        }
         None => (Err(format!("{command}: the save stopped")), None, None),
     };
     if let Some(copy) = &copy {
