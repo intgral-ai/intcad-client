@@ -465,7 +465,7 @@ export interface TicketEvent {
 /** The names of the tickets view's words: the list `page_strings` sends in crates/ui-egui/src/tickets.rs. */
 // prettier-ignore
 export type TicketStringKey =
-  | 'ticketsSignInToChange' | 'ticketsSignInAction'
+  | 'ticketsSignInToChange' | 'ticketsSignInAction' | 'workItemsRecoverySignInWait'
   | 'title' | 'newTicket' | 'empty' | 'noProject' | 'previous' | 'next' | 'more'
   | 'stateDraft' | 'stateConfirmed' | 'stateInProgress' | 'stateWaiting' | 'stateDone' | 'stateBlocked'
   | 'properties' | 'part' | 'noPart'
@@ -621,6 +621,7 @@ export interface WorkItemsWriteNotice {
 
 /** The saved-changes banner: tracked modifications `record_current` may adopt, plus recovery notes. */
 export interface WorkItemsUnrecorded {  paths: string[];
+  waitingForWriter?: boolean;
   manual: string[];
   inspect?: { path: string; base: string | null; current: string | null }[] | null;
   error?: WorkItemsError | null;
