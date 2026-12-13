@@ -1079,6 +1079,11 @@ pub fn test_stall_next_contribution_start(app: &mut SolveApp) -> std::sync::mpsc
     release
 }
 
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_after_publication_writer_check(app: &mut SolveApp, callback: impl FnOnce() + Send + 'static) {
+    assert!(app.tickets.work_items_goal.test_after_writer_check.replace(Box::new(callback)).is_none());
+}
+
 /// Whether a detached contribution plan or start is ready for the native owner.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn contribution_completion_ready(app: &SolveApp) -> bool {

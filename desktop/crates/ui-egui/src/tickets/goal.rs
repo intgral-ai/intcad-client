@@ -60,6 +60,8 @@ pub(super) struct State {
     /// Only the next worker of this fixture can take its stall.
     #[cfg(feature = "test-support")]
     test_worker_gate: Option<mpsc::Receiver<()>>,
+    #[cfg(feature = "test-support")]
+    pub(super) test_after_writer_check: Option<Box<dyn FnOnce() + Send>>,
     epoch: u64,
     ready: bool,
     visible: bool,
@@ -585,12 +587,22 @@ fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
 /// request; reconciliation does not depend on the view still showing it.
 fn apply_publication(app: &mut SolveApp, result: CompletedPublication) {
     let CompletedPublication { checkout: root, request, completion, notice: publication_notice, account, stamp } = result;
+    let writer_refused = matches!(&completion, Completion::PublicationRefused(error)
+        if error.refusal() == Some(RefusalReason::SignIn));
+    if writer_refused {
+        observe(app);
+    }
     pass_host(app);
     let state = &mut app.tickets;
     let mut reload = None;
     let (outcome, report) = match completion {
         Completion::PublicationRefused(error) => {
-            if state.work_items_goal.reply.as_ref().is_some_and(|reply| reply.request == request) {
+            let signed_out_here = writer_refused && app.account.record_writer_account().is_none()
+                && state.work_items_goal.visible && state.work_items_goal.ready
+                && state.work_items_goal.checkout.as_ref() == Some(&root)
+                && state.work_items.context() == request.context
+                && state.work_items_goal.reply.is_none();
+            if signed_out_here || state.work_items_goal.reply.as_ref().is_some_and(|reply| reply.request == request) {
                 state.work_items_goal.reply = Some(Reply { request, outcome: Outcome::Failed { error } });
             }
             return;
@@ -741,7 +753,10 @@ fn spawn_publication(
     let gate = app.tickets.work_items_goal.test_worker_gate.take();
     #[cfg(feature = "test-support")]
     let panic_root = root.as_path().to_owned();
+    #[cfg(feature = "test-support")]
+    let after_writer_check = app.tickets.work_items_goal.test_after_writer_check.take();
     let checkout = root.clone();
+    let writer = app.account.record_writer();
     let thread = thread::Builder::new().name("work-item-publication".into()).spawn(move || {
         #[cfg(feature = "test-support")]
         if let Some(gate) = gate { let _ = gate.recv(); }
@@ -750,10 +765,14 @@ fn spawn_publication(
             repaint.request_repaint();
             panic!("test publication worker stopped without a result");
         }
-        let completion = if checkout.verifies_opened(checkout.as_path()) {
-            run()
-        } else {
+        let completion = if !checkout.verifies_opened(checkout.as_path()) {
             Completion::PublicationRefused(super::work_items_record::changed_checkout())
+        } else if !writer.is_some_and(|writer| writer.may_start()) {
+            Completion::PublicationRefused(PageError::refused(RefusalReason::SignIn, "sign in to publish Work Items changes"))
+        } else {
+            #[cfg(feature = "test-support")]
+            if let Some(after_writer_check) = after_writer_check { after_writer_check(); }
+            run()
         };
         let _ = send.send(completion);
         repaint.request_repaint();
