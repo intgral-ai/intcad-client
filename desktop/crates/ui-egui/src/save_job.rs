@@ -557,7 +557,7 @@ fn run_record_task(
                 if !checkout.verifies_opened(git.root()) {
                     return Err(crate::tickets::work_items_checkout_changed_error());
                 }
-                record_current_changes(&git)
+                record_current_changes(&git, || checkout.verifies_opened(git.root()))
             }
             Err(error) => RecordOutcome::NotRecorded {
                 published: false,
@@ -689,7 +689,7 @@ fn show_record_status(app: &mut SolveApp, status: RecordStatus) {
     app.save_record.last = Some(status);
     if let Some(notice) = notice {
         let needs_checking = notice.action() == intcad_project::work_items::Action::Recover;
-        app.set_status(notice.localized(app.preferences.language.starts_with("zh")).0, needs_checking);
+        app.set_status(notice.localized(crate::i18n::language() == "zh").0, needs_checking);
         return;
     }
     match view {
@@ -872,7 +872,8 @@ pub fn record_page(app: &SolveApp) -> Option<serde_json::Value> {
 }
 
 fn localized_record_error(app: &SolveApp, error: &intcad_project::work_items::PageError) -> serde_json::Value {
-    let (summary, next) = error.localized(app.preferences.language.starts_with("zh"));
+    let _language = crate::i18n::scope(&app.preferences.language);
+    let (summary, next) = error.localized(crate::i18n::language() == "zh");
     let mut value = serde_json::to_value(error).expect("serializable record notice");
     value["summary"] = summary.into();
     value["next"] = next.into();

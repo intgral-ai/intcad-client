@@ -1422,6 +1422,13 @@ fn a_publication_completes_on_the_always_run_path_on_the_assistant_page() {
         assert!(Instant::now() < deadline, "the owner never admitted the delivery publication");
         std::thread::yield_now();
     }
+    let state = fixture.state();
+    assert_eq!(state["workItemsOwned"], true);
+    for route in ["ticket_work_items_recovery_run", "ticket_work_items_record_retry", "ticket_work_items_record_now"] {
+        let result = ui::tickets::receive(&mut fixture.app, &fixture.ctx,
+            &json!({"type": route, "context": state["workItemsContext"]}).to_string());
+        assert!(result.unwrap_err().contains("Wait"), "{route}");
+    }
     fixture.web.page = super::Page::Assistant;
     fixture.app.home.open = true;
     publish.send(()).unwrap();
@@ -5338,6 +5345,7 @@ fn check_deferred_delivery_change(undo: bool, newer_receipt: bool, save_copy: bo
     ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
     let hidden = fixture.state();
     assert!(hidden["workItemsNotice"]["primaryAction"].is_null());
+    assert_eq!(hidden["workItemsOwned"], true, "a deferred publication still owns the project");
     let inside = fixture.root.join("Another.sc");
     let outside = fixture.root.with_extension("copy.sc");
     if !newer_receipt {

@@ -1963,15 +1963,16 @@ fn head_manifest_json_designs(git: &Git, head: &str) -> Result<std::collections:
 /// concurrent later save turns the attempt into [`RecordOutcome::Superseded`] rather than
 /// recording the wrong bytes.
 pub fn record_current(git: &Git, paths: &[String]) -> RecordOutcome {
-    record_current_selection(git, Some(paths))
+    record_current_selection(git, Some(paths), || true)
 }
 
 /// Record now selects from a fresh checkout read rather than from the page's banner.
-pub fn record_current_changes(git: &Git) -> RecordOutcome {
-    record_current_selection(git, None)
+/// Recheck the caller's checkout identity after the reads and before the write.
+pub fn record_current_changes(git: &Git, same_checkout: impl FnOnce() -> bool) -> RecordOutcome {
+    record_current_selection(git, None, same_checkout)
 }
 
-fn record_current_selection(git: &Git, paths: Option<&[String]>) -> RecordOutcome {
+fn record_current_selection(git: &Git, paths: Option<&[String]>, same_checkout: impl FnOnce() -> bool) -> RecordOutcome {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
     let read = git.bounded_reads(until, 64);
     let entries = match read.blocking_status() {
@@ -1979,7 +1980,7 @@ fn record_current_selection(git: &Git, paths: Option<&[String]>) -> RecordOutcom
         Err(error) => return not_recorded_situation(error.to_string(), super::Situation::CheckoutRead, false),
     };
     match classify_dirty(&read, &entries) {
-        Ok(DirtyKind::Interrupted) => return not_recorded_situation("an earlier Work Items action still has a journal", super::Situation::Interrupted, false),
+        Ok(DirtyKind::Interrupted) => return not_recorded_situation("an earlier Work Items action still has a journal; recover it before recording", super::Situation::Interrupted, false),
         Ok(DirtyKind::Unfinished) => return not_recorded_situation("an outside operation is still active", super::Situation::UnfinishedProject, false),
         Ok(DirtyKind::Other) if entries.is_empty() && paths.is_none() => return RecordOutcome::NoChange,
         Ok(DirtyKind::Other) if paths.is_none() => return not_recorded_situation("other project changes are present", super::Situation::OtherProjectChanges, false),
@@ -2019,6 +2020,9 @@ fn record_current_selection(git: &Git, paths: Option<&[String]>) -> RecordOutcom
             return not_recorded(format!("`{path}` was selected more than once"), false);
         }
         requests.push((path, None));
+    }
+    if !same_checkout() {
+        return not_recorded_situation("the checkout changed while reading saved designs", super::Situation::Changed, false);
     }
     record_adoption(git, None, requests, RECORD_CURRENT_MESSAGE)
 }
@@ -5427,7 +5431,7 @@ pub(super) mod tests {
             // A directory suffices for admission and does not manufacture a conflicted index.
             std::fs::create_dir(&path).unwrap();
             assert_eq!(classify_dirty(&git, &[]).unwrap(), DirtyKind::Unfinished, "{marker}");
-            assert!(matches!(record_current_changes(&git),
+            assert!(matches!(record_current_changes(&git, || true),
                 RecordOutcome::NotRecorded { situation: super::super::Situation::UnfinishedProject, published: false, .. }
             ), "{marker}");
             std::fs::remove_dir(path).unwrap();
@@ -6367,7 +6371,7 @@ pub(super) mod tests {
         std::fs::write(git.private("journal").unwrap().join("undisposed.json"), b"{}").unwrap();
         let reference = "refs/heads/task/probe";
         let result = commit_on_ref(&git, reference, Some(&base), &[("probe.txt".into(), Some(b"probe\n".to_vec()))], "probe", true);
-        assert!(matches!(result, Err(ActionError::Verification(_))));
+        assert!(matches!(result, Err(ActionError::Git(GitError::InterruptedAction(_)))));
         assert!(git.ref_target(reference).unwrap().is_none());
         std::fs::remove_dir_all(root).unwrap();
     }

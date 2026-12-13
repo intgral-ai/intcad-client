@@ -679,6 +679,41 @@ fn uncertain_record_outcomes_never_offer_to_save_again() {
 }
 
 #[test]
+fn a_record_that_wrote_nothing_names_only_its_available_next_step() {
+    use intcad_project::work_items::Situation;
+    let mut host = Host::new("record-no-write");
+    let matching = host.relative();
+    for (path, retryable, action, summaries, next_steps) in [
+        (Some(matching.as_str()), true, "retry",
+            ["Your file is saved. It has not been recorded as a version yet.", "文件已保存，但尚未记录为版本。"],
+            ["Use Retry to record it.", "请使用“重试”来记录。"]),
+        (Some("Another.sc"), true, "none",
+            ["Your saved design was not recorded.", "已保存的设计尚未记录。"],
+            ["Open the design you saved, then use Retry.", "请打开之前保存的设计，再选择“重试”。"]),
+        (Some(matching.as_str()), false, "none",
+            ["Your change was saved but could not be recorded.", "更改已保存，但无法记录。"],
+            ["Save the design again, then try recording it.", "请重新保存设计，然后再次尝试记录。"]),
+        (None, true, "none",
+            ["Record now did not record the project changes.", "“立即记录”未能记录项目更改。"],
+            ["Refresh to check the project, then try again.", "请刷新以检查项目，然后重试。"]),
+    ] {
+        for (index, language) in ["en", "zh"].into_iter().enumerate() {
+            host.app.preferences.language = language.into();
+            ui::save_job::test_set_record_status(&mut host.app, host.root.clone(), path.map(str::to_owned),
+                ui::save_job::RecordStateView::NotRecorded {
+                    reason: "raw detail".into(), situation: Situation::NotRecorded, retryable, identity: false,
+                });
+            let state = host.state();
+            let reason = &state["workItemsRecord"]["reason"];
+            assert_eq!(reason["action"], action);
+            assert_eq!(reason["summary"], summaries[index]);
+            assert_eq!(reason["next"], next_steps[index]);
+            assert_eq!(host.app.status.as_ref().unwrap().0, summaries[index]);
+        }
+    }
+}
+
+#[test]
 fn record_controls_share_the_project_ownership_gate() {
     let mut host = Host::new("record-owned");
     let context = host.context();
@@ -694,6 +729,10 @@ fn record_controls_share_the_project_ownership_gate() {
     host.wait_recovery();
     assert_eq!(host.state()["workItemsOwned"], false);
 
+    let mut host = Host::new("inspect-worker-owned");
+    host.change_design();
+    std::fs::write(&host.design, solidcraft_engine::io::write_design(&host.app.session.doc)).unwrap();
+    ui::tickets::tick(&mut host.app);
     let gate = ui::tickets::test_stall_next_inspect_worker();
     let context = host.context();
     host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap();
@@ -702,6 +741,13 @@ fn record_controls_share_the_project_ownership_gate() {
         assert!(host.send(json!({"type":route,"context":context})).unwrap_err().contains("Wait"));
     }
     gate.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while ui::tickets::work_items_inspect_busy(&host.app) {
+        host.app.logic(&host.ctx);
+        assert!(Instant::now() < deadline, "Inspect did not release the project");
+        std::thread::yield_now();
+    }
+    assert_eq!(host.state()["workItemsOwned"], false);
 
     let mut host = Host::new("record-worker-owned");
     let context = host.context();
