@@ -20,6 +20,11 @@ use crate::SolveApp;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod dispatch;
 
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_last_worker_spawns(app: &SolveApp) -> usize {
+    app.work_items_session.dispatch.last_spawns
+}
+
 /// A process-wide counter, never persisted. Each window takes one value for itself and another
 /// every time its identity context changes; a restarted window therefore can never reuse a
 /// binding's generation.

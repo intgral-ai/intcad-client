@@ -310,6 +310,8 @@ struct Review {
 #[derive(Default)]
 pub(crate) struct State {
     #[cfg(feature = "test-support")]
+    pub(super) last_spawns: usize,
+    #[cfg(feature = "test-support")]
     ready: bool,
     worker: Option<Worker>,
     review: Option<(WorkLease, Review)>,
@@ -329,6 +331,8 @@ struct Worker {
     contribution_origin: Option<(crate::tickets::WorkItemsRootKey, String)>,
     result: mpsc::Receiver<Result<Outcome, WorkFailure>>,
     reply: Option<control::WindowWorkCompletion>,
+    #[cfg(feature = "test-support")]
+    spawns: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 enum Outcome {
@@ -642,6 +646,10 @@ fn start_with_effect(
     let account = crate::tickets::work_items_account_epoch(app);
     let document = app.session.document_stamp();
     let (send, result) = mpsc::channel();
+    #[cfg(feature = "test-support")]
+    let spawns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    #[cfg(feature = "test-support")]
+    let measured = spawns.clone();
     let (writes, kind) = (action.writes(), action.kind());
     let contribution_origin = if kind == Kind::StartContribution {
         app.session
@@ -665,6 +673,8 @@ fn start_with_effect(
                 worker_copy,
                 started,
             );
+            #[cfg(feature = "test-support")]
+            measured.store(work_items::git::test_spawn_count(), Ordering::Relaxed);
             let _ = send.send(answer);
         })
         .map_err(|_| WorkFailure::new(Reason::Unavailable))?;
@@ -685,6 +695,8 @@ fn start_with_effect(
         contribution_origin,
         result,
         reply: None,
+        #[cfg(feature = "test-support")]
+        spawns,
     });
     Ok(())
 }
@@ -1083,6 +1095,8 @@ pub(crate) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
         .worker
         .take()
         .expect("observed worker");
+    #[cfg(feature = "test-support")]
+    { app.work_items_session.dispatch.last_spawns = worker.spawns.load(Ordering::Relaxed); }
     let current = check_save_lease(app, &worker.lease).is_ok()
         && app.session.document_stamp() == worker.document;
     let effect =

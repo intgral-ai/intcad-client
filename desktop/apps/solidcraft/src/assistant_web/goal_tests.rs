@@ -368,6 +368,62 @@ struct WindowJourney {
     scope: intcad_entitlement::AuthenticatedHostScope,
 }
 
+#[test]
+fn window_work_close_and_deliver_budget_12_and_50_goals() {
+    use intcad_project::work_items::{Actor, CreateDraft, WorkItems};
+    for size in [12, 50] {
+        let mut fixture = Goal::new();
+        let store = WorkItems::open(&fixture.root).unwrap();
+        for index in 1..size {
+            store.create_as(&Actor::human("alice").unwrap(), CreateDraft {
+                kind: "goal".into(), title: format!("Other goal {index}"), ..Default::default()
+            }).unwrap();
+        }
+        bind_window_goal(&mut fixture);
+        let run = ui::agent_chat::test_run_work_command;
+        let review = run(&mut fixture.app, &fixture.ctx, "work_item.integrate", json!({}));
+        assert_eq!(review["ok"], true, "{review}");
+        for tool in ["work_item.close_goal", "work_item.deliver_goal"] {
+            let result = run(&mut fixture.app, &fixture.ctx, tool, json!({}));
+            assert_eq!(result["ok"], true, "{result}");
+            let count = ui::work_items_session::test_last_worker_spawns(&fixture.app);
+            eprintln!("{size} goals {tool}: {count} Git spawns");
+            assert!(count <= 250, "{size} goals {tool}: {count} Git spawns");
+        }
+    }
+}
+
+#[test]
+fn window_work_bound_goal_scope_and_decisions() {
+    use intcad_project::work_items::{Actor, CreateDraft, WorkItems};
+    let mut journey = WindowJourney::new(Goal::new());
+    let actor = Actor::human("alice").unwrap();
+    let store = WorkItems::open(&journey.fixture.root).unwrap();
+    let other = store.create_as(&actor, CreateDraft {
+        kind: "goal".into(), title: "Unrelated".into(), ..Default::default()
+    }).unwrap();
+    let linked = journey.write("open_decision", json!({
+        "title":"Review the volume", "resolves":["limit"],
+        "alternatives":[{"id":"one","title":"Review","note":"A person reviews this"}]
+    }));
+    assert_eq!(linked["ok"], true, "{linked}");
+    assert_eq!(journey.call("open_decisions", json!({}), None)["decisions"][0]["id"], linked["item"]["id"]);
+    let before = journey.fixture.git.text(&["show-ref"]).unwrap();
+    for (tool, args) in [
+        ("comment", json!({"id":other.item.id,"text":"No"})),
+        ("edit", json!({"id":other.item.id,"seen":other.commit,"title":"No"})),
+        ("check", json!({"item":other.item.id,"result":"manual","paths":["Box.sc"]})),
+        ("open_decision", json!({
+            "title":"Out of scope","resolves":[other.item.id],
+            "alternatives":[{"id":"one","title":"Review","note":"A person reviews this"}]
+        })),
+    ] {
+        let result = journey.write(tool, args);
+        assert_eq!(result["errorDetails"]["code"], "INVALID_REQUEST", "{tool}: {result}");
+    }
+    assert_eq!(journey.fixture.git.text(&["show-ref"]).unwrap(), before);
+}
+
 impl WindowJourney {
     fn new(mut fixture: Goal) -> Self {
         bind_window_goal(&mut fixture);
