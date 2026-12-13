@@ -280,7 +280,22 @@ fn a_signed_out_replay_does_not_claim_a_cached_definition_wrote_nothing() {
 }
 
 #[test]
-fn queued_legacy_bookkeeping_does_not_transfer_to_a_new_writer() {
+fn an_old_activation_cannot_follow_a_checkout_replaced_at_the_same_path() {
+    let (original, mut h) = setup(true);
+    let (replacement, _) = setup(true);
+    install(&mut h.app, Who::SignedIn);
+    let activation = page(&mut h)["ticketActivation"].clone();
+    std::fs::rename(&original.root, original.base.join("old-project")).unwrap();
+    std::fs::rename(&replacement.root, &original.root).unwrap();
+    without_project_changes(&original, || {
+        let action = json!({"type":"ticket_comment","activation":activation,"id":"T-1","text":"For the old checkout"});
+        assert_eq!(receive(&mut h, action).unwrap_err(), "the Tickets project changed; open it again");
+    });
+    assert_ne!(page(&mut h)["ticketActivation"], activation);
+}
+
+#[test]
+fn observed_legacy_bookkeeping_does_not_transfer_to_a_new_writer_in_the_same_activation() {
     let (project, mut h) = setup(true);
     install(&mut h.app, Who::SignedIn);
     let person = tickets::Person { account: "synthetic-account".into(), name: "Fixture".into() };
