@@ -70,8 +70,16 @@ const AHEAD_AREAS: &[&str] = &[
 const NAMES_A_FILE: &[&str] = &["path", "paths", "file", "files", "dir", "folder", "url", "out"];
 
 /// Commands that change nothing in the design and write a file: they run on a copy.
-const ANSWERED_ON_A_COPY: &[&str] =
-    &["file.export", "file.export_3mf", "file.export_obj", "file.export_step", "file.export_stl", "file.export_urdf", "file.save_mesh"];
+const ANSWERED_ON_A_COPY: &[&str] = &[
+    "file.export",
+    "file.export_3mf",
+    "file.export_obj",
+    "file.export_release",
+    "file.export_step",
+    "file.export_stl",
+    "file.export_urdf",
+    "file.save_mesh",
+];
 
 /// Commands that only read the design, which can take long on a large one (a measure of every
 /// body, an inspection that measures them, #4604; a clearance or interference check of every pair
@@ -524,9 +532,10 @@ impl SolveApp {
         // reads this pinned copy; answered rechecks the live source, never the scratch stamp.
         let source = req.guarded.as_ref().map(|_| self.session.document_stamp());
         let mut copy = self.session.scratch();
-        if id == "document.snapshot.capture" {
+        if matches!(id, "document.snapshot.capture" | "file.export_release") {
             // `scratch` drops the file path; a snapshot must resolve relative design links from
-            // the caller's design folder, never from the process working directory.
+            // the caller's design folder, never from the process working directory, and a release
+            // package records the design file it was made from and its unsaved changes.
             copy.path = self.session.path.clone();
         }
         if let Some(level) = level {

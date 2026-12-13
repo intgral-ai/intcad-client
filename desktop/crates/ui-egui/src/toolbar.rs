@@ -878,6 +878,15 @@ fn file_menu(app: &mut SolveApp, ctx: &egui::Context) {
                     FileAction::Command("file.export_urdf").run(app);
                     close = true;
                 }
+                // A folder a shop quotes every made part from (BM-8): it asks for the folder, which
+                // a host without a folder dialog (the web) cannot, and says so on hover.
+                let release = format!("{}…", app.tr_label("Export Release Package"));
+                let no_dialog = app.services.pick_folder.is_none().then(|| crate::i18n::tr("ui.release.no_folder_dialog"));
+                let release = crate::context_menu::Item::action(&release, &release, "export").on_if(shown).unless(no_dialog);
+                if crate::context_menu::list_row(ui, &release).is_some() {
+                    FileAction::Command("file.export_release").run(app);
+                    close = true;
+                }
                 if item(ui, "Export Design as JSON…", "", "export") {
                     FileAction::Export("json").run(app);
                     close = true;

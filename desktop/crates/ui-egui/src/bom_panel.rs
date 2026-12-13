@@ -20,6 +20,7 @@ use solidcraft_engine::doc::progress::Progress;
 
 use crate::SolveApp;
 use crate::theme::Tokens;
+use crate::ui_kit::BackingTooltipExt as _;
 
 /// The window's state; the rows come from the engine.
 #[derive(Default)]
@@ -267,6 +268,56 @@ fn differs_label(word: &str) -> String {
     }
 }
 
+/// Rows by item, as a warning or a release package's reason names them: "Item 2", "Items 2, 5";
+/// empty when it names none.
+pub(crate) fn items_words(rows: &Value) -> String {
+    let items: Vec<String> = rows.as_array().into_iter().flatten().map(Value::to_string).collect();
+    match items.as_slice() {
+        [] => String::new(),
+        [one] => crate::i18n::format("bom.warning.item", &[("items", one)]),
+        _ => crate::i18n::format("bom.warning.items", &[("items", &items.join(", "))]),
+    }
+}
+
+/// A warning of `assembly.bom` in the interface's language, naming its rows by item (BM-10); a
+/// code the engine adds later shows as it is.
+pub(crate) fn warning_words(warning: &Value) -> String {
+    let code = warning["code"].as_str().unwrap_or_default();
+    let id = match code {
+        "part_number_conflict" => "bom.warning.part_number_conflict",
+        "material_none" => "bom.warning.material_none",
+        "material_generic" => "bom.warning.material_generic",
+        "material_mixed" => "bom.warning.material_mixed",
+        "material_grade_unreviewed" => "bom.warning.material_grade_unreviewed",
+        "material_property_mismatch" => "bom.warning.material_property_mismatch",
+        "material_process_mismatch" => "bom.warning.material_process_mismatch",
+        "finish_missing" => "bom.warning.finish_missing",
+        "process_missing" => "bom.warning.process_missing",
+        "finish_property_mismatch" => "bom.warning.finish_property_mismatch",
+        "process_property_mismatch" => "bom.warning.process_property_mismatch",
+        "mass_unknown" => "bom.warning.mass_unknown",
+        "mass_assumed" => "bom.warning.mass_assumed",
+        "mass_declared_mismatch" => "bom.warning.mass_declared_mismatch",
+        "mass_declared_on_make" => "bom.warning.mass_declared_on_make",
+        "mass_declared_nested" => "bom.warning.mass_declared_nested",
+        _ => "bom.warning.other",
+    };
+    let place = items_words(&warning["rows"]);
+    if place.is_empty() && id == "bom.warning.other" {
+        return code.to_string();
+    }
+    crate::i18n::format(id, &[("where", &place), ("code", code)])
+}
+
+/// The line at the top of the window (BM-10): how many warnings the bill of materials has and
+/// the first, with every one on hover; `None` without warnings.
+fn warning_notice(bom: &Value) -> Option<(String, String)> {
+    let every: Vec<String> = bom["warnings"].as_array()?.iter().map(warning_words).collect();
+    let first = every.first()?;
+    let line = crate::i18n::format("bom.warning_notice", &[("count", &every.len().to_string()), ("warning", first)]);
+    Some((line, every.join("\n")))
+}
+
 /// What one of the row weighs: grams, marked when declared by its supplier (「填入」) or assumed,
 /// Unknown when it is not known, empty when it has no closed body.
 fn mass(row: &Value) -> String {
@@ -378,6 +429,10 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     let (mut export, mut apply_row) = (None, None);
     let closed =
         crate::ui_kit::Window::new(egui::Id::new("sc_bom"), "bom", crate::i18n::tr_label("Bill of Materials")).cards(4.0).show_body(ctx, |ui| {
+            // How many warnings, and the first; every one on hover (BM-10).
+            if let Some((line, every)) = warning_notice(&bom) {
+                ui.label(RichText::new(line).color(t.warning)).backing_on_hover_text(every);
+            }
             ui.horizontal_wrapped(|ui| {
                 let was = (d.top, d.by_definition, d.group_children);
                 let mut levels = usize::from(d.top);
@@ -1042,5 +1097,76 @@ mod tests {
         h.frames(2);
         assert!(h.widget("12.500 g (declared)").is_some(), "the bolt's declared mass");
         assert!(h.widget("Unknown").is_none(), "every mass is known now");
+    }
+
+    /// BM-10: the top of the window counts the bill of materials' warnings and names the first,
+    /// in the interface's language; a bill without warnings has no such line.
+    #[test]
+    fn the_top_line_counts_the_warnings_and_names_the_first() {
+        let mut h = Harness::new();
+        h.app.run("component.create", json!({"name": "Plate"})).unwrap();
+        h.app.run("solid.box", json!({"length": 40, "width": 20, "height": 3})).unwrap();
+        h.app.run("component.activate", json!({"component": 0})).unwrap();
+        let bom = h.app.session.execute("assembly.bom", &json!({})).unwrap();
+        let count = bom["warnings"].as_array().map_or(0, Vec::len);
+        assert!(count >= 3 && bom["warnings"][0]["code"] == "material_none", "no material, finish or process: {bom}");
+        h.app.preferences.language = "en".into();
+        h.step(&json!({"start": "assembly.bom"})).unwrap();
+        h.frames(2);
+        let english = format!("Warnings: {count}. First: Item 1: no material");
+        assert!(h.widget(&english).is_some(), "{english}");
+        h.app.preferences.language = "zh".into();
+        h.frames(2);
+        let chinese = format!("警告：{count} 条。第一条：序号 1：没有材质");
+        assert!(h.widget(&chinese).is_some(), "{chinese}");
+        h.app.preferences.language = "en".into();
+        h.app.run("component.material.set", json!({"component": "Plate", "material": "6061-T6", "acknowledge_reference": true})).unwrap();
+        h.app.run("component.metadata.set", json!({"component": "Plate", "process": "Laser cutting", "finish": "Anodize, clear"})).unwrap();
+        h.frames(2);
+        let bom = h.app.session.execute("assembly.bom", &json!({})).unwrap();
+        assert_eq!(bom["warnings"], json!([]), "{bom}");
+        assert!(h.widget("1 rows, 1 placed").is_some(), "the rows are in");
+        assert!(super::warning_notice(&bom).is_none() && h.widget(&english).is_none(), "no warnings, no line");
+    }
+
+    /// Each warning reads as words in the interface's language, never the engine's code word,
+    /// naming its rows by item; a code the engine adds later shows as it is.
+    #[test]
+    fn every_warning_reads_in_the_interfaces_language() {
+        let codes = [
+            "part_number_conflict",
+            "material_none",
+            "material_generic",
+            "material_mixed",
+            "material_grade_unreviewed",
+            "material_property_mismatch",
+            "material_process_mismatch",
+            "finish_missing",
+            "process_missing",
+            "finish_property_mismatch",
+            "process_property_mismatch",
+            "mass_unknown",
+            "mass_assumed",
+            "mass_declared_mismatch",
+            "mass_declared_on_make",
+            "mass_declared_nested",
+        ];
+        {
+            let _zh = crate::i18n::scope("zh");
+            for code in codes {
+                let words = super::warning_words(&json!({"code": code, "rows": [1, 3]}));
+                assert!(words.contains("1, 3") && !words.chars().any(|c| c.is_ascii_alphabetic() || c == '_'), "{code}: {words}");
+            }
+        }
+        let _en = crate::i18n::scope("en");
+        assert_eq!(super::warning_words(&json!({"code": "finish_missing", "rows": [2]})), "Item 2: no finish");
+        assert_eq!(super::warning_words(&json!({"code": "finish_missing", "rows": [2, 5]})), "Items 2, 5: no finish");
+        assert_eq!(super::warning_words(&json!({"code": "a_later_code", "rows": [2]})), "Item 2: a_later_code");
+        let mismatch = super::warning_words(&json!({"code": "mass_declared_mismatch", "rows": [2]}));
+        assert_eq!(mismatch, "Item 2: linked designs declare different masses", "true of two designs below this one too");
+        let bom = json!({"warnings": [{"code": "process_missing", "rows": [4]}, {"code": "mass_unknown", "rows": [4, 6]}]});
+        let (line, hover) = super::warning_notice(&bom).expect("two warnings");
+        assert_eq!(line, "Warnings: 2. First: Item 4: no process");
+        assert_eq!(hover, "Item 4: no process\nItems 4, 6: mass unknown");
     }
 }

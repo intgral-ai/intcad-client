@@ -364,12 +364,16 @@ fn load_with(
         s.execute("doc.open", &json!({"path": path})).map_err(|e| e.to_string())?;
         return Ok(s);
     }
+    // As `doc.open` does, before the file is read: what another program writes to it from here on
+    // is seen by a save and by a release package.
+    let disk = solidcraft_engine::io::design_lock::stamp(path);
     let bytes = solidcraft_engine::io::limits::read(path, solidcraft_engine::io::limits::Kind::Design).map_err(|e| format!("{path}: {e}"))?;
     if solidcraft_engine::io::is_design_container(&bytes) {
         let doc = solidcraft_engine::io::read_design(&bytes).map_err(|e| format!("{path}: {e}"))?;
         let mut session = with_render_provider(Session::opened_at_validating(doc, None, Some(path), validation));
         session.param_check = check;
         session.unassigned_material_mass = mass;
+        session.disk = disk;
         return Ok(session);
     }
     let v: Value = serde_json::from_slice(&bytes).map_err(|e| format!("{path}: {e}"))?;
@@ -1209,6 +1213,36 @@ mod attribution_tests {
         assert!(text.contains(UPSTREAM_NOTICES_HEADING));
         let upstream = solidcraft_engine::licences::all();
         assert!(text.contains(upstream.as_str()), "upstream Engine notices changed");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod open_tests {
+    use super::*;
+
+    /// A design opened for the command line or the headless server knows its file: once another
+    /// program writes it, a release package says it is not made from that file, and a save does
+    /// not replace it unasked.
+    #[test]
+    fn a_design_opened_here_knows_its_file_was_written_since() {
+        let dir = std::env::temp_dir().join(format!("intcad-cli-open-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("part.sc");
+        let cube = |height: u32| json!({"length": 10, "width": 10, "height": height, "corner": [20 * height, 0, 0]});
+        let mut other = new_session();
+        other.execute("solid.box", &cube(10)).unwrap();
+        other.execute("file.save", &json!({"path": file})).unwrap();
+        let mut s = load(&file.to_string_lossy()).unwrap();
+        assert!(!s.disk_changed(), "as it was read");
+        other.execute("solid.box", &cube(20)).unwrap();
+        other.execute("file.save", &json!({})).unwrap();
+        assert!(s.disk_changed(), "written since");
+        let r = s.execute("file.export_release", &json!({"path": dir.join("release")})).unwrap();
+        let codes: Vec<&str> = r["not_ready"].as_array().unwrap().iter().filter_map(|n| n["code"].as_str()).collect();
+        assert!(codes.contains(&"design_file_changed"), "{r}");
+        assert!(s.execute("file.save", &json!({})).is_err(), "a save asks first");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 

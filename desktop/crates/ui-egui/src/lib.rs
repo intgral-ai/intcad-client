@@ -236,6 +236,7 @@ pub(crate) mod recent_colors;
 pub mod recovery_ui;
 pub mod ref_images;
 pub(crate) mod refused_part;
+pub mod release_package;
 mod render_ui;
 pub mod render_workspace;
 pub mod resume_ui;
@@ -596,6 +597,8 @@ pub struct SolveApp {
     pub sketch_report: Option<sketch_report::SketchReport>,
     /// The Bill of Materials window, when open.
     pub bom: Option<bom_panel::BomPanel>,
+    /// The Release Package window (File › Export Release Package…), when open.
+    pub release: Option<release_package::ReleaseWindow>,
     /// The Part Material and Declared Mass windows, and the Properties window's declared mass.
     pub part_record: part_record::State,
     material_card_review: Option<material_card_review::ReviewWindow>,
@@ -918,6 +921,7 @@ impl SolveApp {
             design_properties: None,
             sketch_report: None,
             bom: None,
+            release: None,
             part_record: part_record::State::default(),
             material_card_review: None,
             menu: context_menu::MenuState::default(),
@@ -1740,6 +1744,8 @@ impl SolveApp {
                     dim_view::cancel();
                     design_properties::close_object(self);
                     self.part_record = part_record::State::default();
+                    // A package still being written was for the design replaced; dropping it stops it.
+                    self.release = None;
                     timeline::stop_playback(self);
                     self.menu.props = None;
                     sketch_attachment_ui::clear(self);
@@ -2106,6 +2112,11 @@ impl SolveApp {
         self.tool = None;
         self.home.open = false;
         if dialogs_sheet::start_export(self, id) || toolbar::start_export(self, id) {
+            return;
+        }
+        // A release package asks for its folder, then shows how it went (BM-8).
+        if id == "file.export_release" {
+            release_package::start(self);
             return;
         }
         if id == "component.finish_edit" {
@@ -3618,6 +3629,7 @@ impl SolveApp {
         design_properties::show(self, ui.ctx());
         sketch_report::show(self, ui.ctx());
         bom_panel::show(self, ui.ctx());
+        release_package::show(self, ui.ctx());
         part_record::show(self, ui.ctx());
         material_card_review::show(self, ui.ctx());
         recovery_ui::show(self, ui.ctx());
