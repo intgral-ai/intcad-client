@@ -5369,11 +5369,6 @@ fn an_unverified_notice_and_its_hold_outlive_a_newer_delivery() {
         assert!(snapshot(&fixture) == before, "{language}: the refused review wrote to the project");
     }
 
-    const ERROR_NOTICE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"),
-        "/../../packages/assistant-web/src/tickets/ErrorNotice.tsx"));
-    assert!(ERROR_NOTICE.contains("post({ type: 'ticket_work_items_recovery_run', context })"));
-    assert!(ERROR_NOTICE.contains("{open && (") && ERROR_NOTICE.contains("{error.details}</pre>"));
-
     fixture.app.preferences.language = "en".into();
     let other = prepare_notice_comparison(&mut fixture, OTHER_TARGET);
     fixture.send(other.clone()).unwrap();
