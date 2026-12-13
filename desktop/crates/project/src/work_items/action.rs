@@ -665,7 +665,15 @@ fn inspect_journal(git: &Git, until: Option<std::time::Instant>) -> Result<(), A
         Ok(())
     };
     check_time()?;
-    let path = git.private("journal")?;
+    let path = git.private_read_path("journal");
+    for directory in [path.parent().expect("private journal has a parent"), path.as_path()] {
+        match std::fs::symlink_metadata(directory) {
+            Ok(metadata) if metadata.is_dir() && !metadata_is_reparse(&metadata) => {}
+            Ok(_) => return Err(ActionError::Io(format!("expected a private directory at {}", directory.display()))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return check_time(),
+            Err(error) => return Err(ActionError::Io(error.to_string())),
+        }
+    }
     for (index, entry) in std::fs::read_dir(path).map_err(|error| ActionError::Io(error.to_string()))?.enumerate() {
         check_time()?;
         if until.is_some() && index >= MAX_ENTRIES {
