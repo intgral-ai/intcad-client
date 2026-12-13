@@ -113,7 +113,7 @@
     "ui.work_items_baseline_name": "姓名",
     "ui.work_items_baseline_email": "邮箱",
     "ui.work_items_baseline_start": "开始版本历史",
-    "ui.work_items_baseline_later": "暂不创建",
+    "ui.work_items_baseline_later": "稍后",
     "ui.work_items_baseline_applied": "版本历史已就绪。",
     "ui.work_items_baseline_started_summary": "版本历史已开始设置，但尚未保存初始版本。",
     "ui.work_items_baseline_finish_next": "请查看当前预览，然后选择“{action}”。",

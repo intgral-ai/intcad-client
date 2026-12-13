@@ -30,7 +30,7 @@ use super::{
 pub enum Situation {
     /// Another program is using the project's Git index or writer lock.
     Busy,
-    /// The project has changes Intcad did not make.
+    /// The project has changes IntCAD did not make.
     ForeignChanges,
     /// Git is not installed or cannot run.
     GitMissing,
@@ -130,8 +130,8 @@ impl Situation {
                 "另一个程序正在使用此项目。没有丢失任何内容。",
             ),
             Self::ForeignChanges => (
-                "The project has changes Intcad did not make.",
-                "项目中存在并非 Intcad 所做的更改。",
+                "The project has changes IntCAD did not make.",
+                "项目中存在并非 IntCAD 所做的更改。",
             ),
             Self::GitMissing => (
                 "Git is not installed.",

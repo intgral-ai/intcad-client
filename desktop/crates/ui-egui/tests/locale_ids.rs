@@ -160,12 +160,12 @@ const INSTALLATION_KEYS: &[&str] = &[
 /// Words that name Git or its data outside the folded Technical details.
 fn git_word(text: &str) -> Option<&'static str> {
     let lower = text.to_ascii_lowercase();
-    for word in ["git", "tree", "pinned", "branch", "commit", "checkout", "worktree", "detached", "repository", "hash", "parent", "merge", "rebase", "index", "stage", "blob"] {
+    for word in ["git", "tree", "pinned", "branch", "commit", "checkout", "worktree", "detached", "repository", "hash", "parent", "merge", "rebase", "index", "stage", "blob", "push"] {
         if lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|part| part == word) {
             return Some(word);
         }
     }
-    for word in ["分支", "引用", "顶端", "检出", "工作树", "分离头", "仓库", "哈希", "父提交", "合并", "变基", "暂存", "对象", "目标树", "固定版本"] {
+    for word in ["分支", "引用", "顶端", "检出", "工作树", "分离头", "仓库", "哈希", "父提交", "合并", "变基", "暂存", "对象", "目标树", "固定版本", "推送"] {
         if text.contains(word) {
             return Some(word);
         }

@@ -120,9 +120,12 @@ not define, or when a translation drops a value its English text or a page fills
 The Work Items view requests `ui.work_items_*` ids that no restored catalog
 defines; the held overlays listed in `LOCALE-ATTRIBUTION.md` stay held. They are
 defined by the Client-authored pending overlays
-`assets/locales/pending/work-items-{contribution,copy,definition,goal,history,preferences,project,read-only,record,requirement,shell,snapshot}.json`
+`assets/locales/pending/work-items-{contribution,copy,definition,discard,errors,goal,guards,history,notice,preferences,project,read-only,record,requirement,shell,signed-out,snapshot}.json`
 in `en` and `zh`, written with an AI coding agent from the page and host source
-and not yet reviewed by native speakers. Other locales fall back to English.
+and not yet reviewed by native speakers. The `work-items-signed-out.json` overlay
+also carries `ar`, `he`, `ja` and `vi`, for the sign-in instructions and the
+stale-session sentence the page may show in those languages. Other locales fall
+back to English.
 The `prefs.part_tickets.*` labels live in `work-items-preferences.json`; the New
 Project dialog's own `new_project.*` ids come from `issue123-panels.json`, and the
 baseline step that follows it uses the `ui.work_items_baseline_*` ids in
