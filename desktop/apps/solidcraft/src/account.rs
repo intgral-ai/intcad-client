@@ -66,6 +66,8 @@ const IDENTITY_POLL_INTERVAL: Duration = Duration::from_secs(5);
 const RESTORE_BUDGET: Duration = Duration::from_secs(30);
 const RESTORE_MAX_FAILURES: u8 = 3;
 const MAX_RESTART_WORKERS: usize = 4;
+// One five-second WorkOS request plus a second to commit the replacement pair.
+const RESTART_SHUTDOWN_TIMEOUT: Duration = PRODUCT_REQUEST_TIMEOUT.saturating_add(Duration::from_secs(1));
 
 struct RestoreWindow {
     started: Instant,
@@ -89,6 +91,7 @@ struct RestartShared {
 /// One bounded background restart check. It publishes the verified scope so the host can install
 /// one account service for that exact session; it never invents a scope.
 struct RestartJob {
+    worker_id: std::thread::ThreadId,
     cancel: RestartCancellation,
     shared: Arc<Mutex<RestartShared>>,
 }
@@ -1511,9 +1514,9 @@ impl RestartVerifier {
         }
         let lease = if recheck {
             self.identity_ready.store(false, Ordering::Release);
-            self.identity.recheck_status(RESTART_STATUS_TIMEOUT)
+            self.identity.recheck_status_cancellable(RESTART_STATUS_TIMEOUT, &cancel.0)
         } else {
-            self.identity.ensure_with_recovery(trigger, RESTART_STATUS_TIMEOUT, || self.identity_ready.store(false, Ordering::Release))
+            self.identity.ensure_cancellable(trigger, RESTART_STATUS_TIMEOUT, &cancel.0, || self.identity_ready.store(false, Ordering::Release))
         }?;
         if !lease.matches_binding(binding.scope.account().as_str(), binding.scope.session_binding().as_str()) {
             return Err(IdentityError::SessionChanged);
@@ -1736,6 +1739,8 @@ struct DesktopAccountPort {
     identity_expired: bool,
     // Unlike credential cleanup, a retired network check must not hold up exit.
     restart_workers: Vec<std::thread::JoinHandle<()>>,
+    #[cfg(test)]
+    on_restart_wait: Option<mpsc::Sender<()>>,
     workers: Vec<std::thread::JoinHandle<()>>,
     login_attempt: u64,
     login_status: Arc<Mutex<LoginStatus>>,
@@ -1816,6 +1821,8 @@ impl DesktopAccountPort {
             authority_handed_off: None,
             identity_expired: false,
             restart_workers: Vec::new(),
+            #[cfg(test)]
+            on_restart_wait: None,
             workers: Vec::new(),
             login_attempt: 0,
             login_status: Arc::new(Mutex::new(LoginStatus::default())),
@@ -1915,8 +1922,9 @@ impl DesktopAccountPort {
         });
         match worker {
             Ok(handle) => {
+                let worker_id = handle.thread().id();
                 self.restart_workers.push(handle);
-                self.restart = Some(RestartJob { cancel, shared });
+                self.restart = Some(RestartJob { worker_id, cancel, shared });
             }
             Err(_) => {
                 solidcraft_engine::note!("account: the bounded restart check could not start; signed-in view stays closed");
@@ -1930,6 +1938,33 @@ impl DesktopAccountPort {
         self.restore = None;
         if let Some(job) = self.restart.take() {
             job.cancel.cancel();
+        }
+    }
+
+    fn shutdown_restart(&mut self) {
+        let current = self.restart.as_ref().map(|job| job.worker_id);
+        self.cancel_restart();
+        // Cancellation closes publication, but a refresh already sent may have
+        // consumed the saved token. Let that worker persist its replacement.
+        // A previously retired worker must never consume the shutdown budget.
+        let deadline = Instant::now() + RESTART_SHUTDOWN_TIMEOUT;
+        for worker in self.restart_workers.drain(..) {
+            if Some(worker.thread().id()) != current {
+                continue;
+            }
+            while !worker.is_finished() {
+                #[cfg(test)]
+                if let Some(waiting) = self.on_restart_wait.take() {
+                    let _ = waiting.send(());
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    solidcraft_engine::note!("account: current sign-in check exceeded the shutdown deadline");
+                    return;
+                }
+                std::thread::sleep(remaining.min(Duration::from_millis(10)));
+            }
+            let _ = worker.join();
         }
     }
 
@@ -2908,10 +2943,7 @@ impl AccountPort for DesktopAccountPort {
 
     fn shutdown(&mut self) {
         self.runtime.clear_account_service();
-        self.cancel_restart();
-        // Retired jobs own their resources and have no result reader. Dropping
-        // their handles detaches even a stuck transport; cleanup is still joined.
-        self.restart_workers.clear();
+        self.shutdown_restart();
         if let Some(mut job) = self.runtime.control_renewal.take() {
             job.cancel();
             if let Some(worker) = job.worker.take() {
@@ -6384,6 +6416,136 @@ mod tests {
         port.shutdown();
     }
 
+    fn assert_saved_startup(store: TestStore, root: &IdentityScratch, expected_authorization: &str) {
+        // No cached lease or seeded login. FixtureRefresh panics on any refresh.
+        let config = test_config();
+        let product = ScriptedProduct::scripted(vec![ok_status("acct_desktop_0001")]);
+        let identity = identity_fixture(&config, &store, &root.0, product.clone());
+        let mut runtime = AccountRuntime::new(CredentialSession::new(Box::new(store)), None, Some(config));
+        runtime.identity_root = Some(root.0.clone());
+        runtime.identity = Some(identity);
+        runtime.restart_transport = Some(Arc::new(|| Box::new(ScriptedProduct::default())));
+        let startup = runtime.startup();
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+        wait_for_restart(&port);
+        assert!(port.poll().unwrap().signed_in);
+        assert_eq!(product.requests().len(), 1);
+        assert_eq!(product.requests()[0].header("Authorization"), Some(expected_authorization));
+        assert!(port.take_commit_authority().is_some());
+        port.shutdown();
+    }
+
+    #[test]
+    fn cancelled_restart_does_not_start_status_after_a_blocked_keychain_read() {
+        let store = TestStore::default();
+        let product = ScriptedProduct::scripted(vec![ok_status("acct_desktop_0001")]);
+        let runtime = fixture_runtime(activate_session(&store), test_config(), &store, product.clone());
+        seed_identity(runtime.identity.as_ref().unwrap(), &runtime.authenticated_scope().unwrap(), Secret::new("fixture_bearer"));
+        let startup = runtime.startup();
+        let (finish, release) = channel();
+        store.block_next_get(release);
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+        wait_for_counter(&store.get_waiting, 1);
+        port.cancel_restart();
+        finish.send(()).unwrap();
+        wait_for_restart_workers(&mut port);
+        assert!(product.requests().is_empty(), "a cancelled check sent its initial status");
+    }
+
+    #[test]
+    fn shutdown_during_status_rejection_keeps_the_original_pair_without_refreshing() {
+        let store = TestStore::default();
+        let root = IdentityScratch::new();
+        let config = test_config();
+        let session = activate_session(&store);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (entered, started) = channel();
+        let (finish, release) = channel();
+        let gate = Mutex::new(Some(release));
+        let mut product = ScriptedProduct::scripted(vec![Ok(WireResponse::new(401, "")), ok_status("acct_desktop_0001")]);
+        product.on_send(move || {
+            if let Some(release) = gate.lock().unwrap().take() {
+                entered.send(()).unwrap();
+                release.recv_timeout(Duration::from_secs(5)).unwrap();
+            }
+        });
+        let identity = identity_fixture_with(
+            &config, &store, &root.0, product.clone(), Box::new(RestartRefresh { calls: calls.clone(), invalid_grant: false }),
+        );
+        seed_identity(&identity, &session.authenticated_scope().unwrap(), WireCredentials::product_session(&session).unwrap());
+        let mut runtime = AccountRuntime::new(session, None, Some(config.clone()));
+        runtime.identity_root = Some(root.0.clone());
+        runtime.identity = Some(identity);
+        let startup = runtime.startup();
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        port.on_restart_wait = Some(finish);
+        port.shutdown();
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "a late 401 started a new refresh");
+        assert_eq!(product.requests().len(), 1);
+        assert!(port.take_commit_authority().is_none());
+        drop(port);
+        assert_eq!(store.get(&identity_refresh_key(&config)).unwrap().as_deref(), Some("fixture_refresh"));
+        assert_saved_startup(store, &root, "Bearer product_session_test_0000000000");
+    }
+
+    #[test]
+    fn shutdown_preserves_an_in_flight_rotation_for_the_next_startup() {
+        let store = TestStore::default();
+        let root = IdentityScratch::new();
+        let config = test_config();
+        let session = activate_session(&store);
+        let product = ScriptedProduct::scripted(vec![Ok(WireResponse::new(401, "")), ok_status("acct_desktop_0001")]);
+        let (entered, started) = channel();
+        let (finish, release) = channel();
+        let identity = identity_fixture_with(
+            &config, &store, &root.0, product.clone(), Box::new(GatedRefresh { entered, release: Mutex::new(release) }),
+        );
+        seed_identity(&identity, &session.authenticated_scope().unwrap(), WireCredentials::product_session(&session).unwrap());
+        let mut runtime = AccountRuntime::new(session, None, Some(config.clone()));
+        runtime.identity_root = Some(root.0.clone());
+        runtime.identity = Some(identity);
+        let startup = runtime.startup();
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        // Only the shutdown wait loop can release the in-flight response.
+        port.on_restart_wait = Some(finish);
+        port.shutdown();
+        let key = format!("identity/{}/session/2/refresh", fixture_domain(&config).storage_key());
+        assert_eq!(store.get(&key).unwrap().as_deref(), Some("rotated_refresh"));
+        assert_eq!(product.requests().len(), 1, "shutdown must defer replacement verification");
+        assert!(port.take_commit_authority().is_none());
+        drop(port);
+        assert_saved_startup(store, &root, "Bearer rotated_bearer");
+    }
+
+    #[test]
+    fn shutdown_bounds_the_wait_for_a_current_restart_stalled_in_the_keychain() {
+        let store = TestStore::default();
+        let session = activate_session(&store);
+        let runtime = fixture_runtime(session, test_config(), &store, ScriptedProduct::default());
+        seed_identity(runtime.identity.as_ref().unwrap(), &runtime.authenticated_scope().unwrap(), Secret::new("fixture_bearer"));
+        let startup = runtime.startup();
+        let (finish, release) = channel();
+        store.block_next_get(release);
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+        wait_for_counter(&store.get_waiting, 1);
+        let (done, returned) = channel();
+        std::thread::scope(|scope| {
+            let before = Instant::now();
+            scope.spawn(|| {
+                port.shutdown();
+                let _ = done.send(());
+            });
+            let result = returned.recv_timeout(Duration::from_secs(12));
+            let elapsed = before.elapsed();
+            finish.send(()).unwrap();
+            assert!(result.is_ok(), "a stalled keychain held up exit");
+            assert!(elapsed >= Duration::from_secs(5), "the current worker was detached immediately");
+        });
+        assert!(port.take_commit_authority().is_none());
+    }
+
     #[test]
     fn shutdown_does_not_join_a_retired_stalled_restart() {
         let (entered, started) = channel();
@@ -6398,7 +6560,18 @@ mod tests {
         let startup = runtime.startup();
         let mut port = DesktopAccountPort::new(runtime, &startup);
         started.recv_timeout(Duration::from_secs(5)).unwrap();
-        port.cancel_restart();
+        port.restore.as_mut().unwrap().started = Instant::now() - RESTORE_BUDGET;
+        assert_eq!(port.poll().unwrap().sign_in_state, SignInState::RecoveryFailed);
+        // A subsequent check can finish and be reaped while the older one is
+        // still stalled. The last remaining handle is not necessarily current.
+        let current = verified_restart_runtime(port.runtime.credentials.clone());
+        port.runtime.identity = current.identity.clone();
+        port.refresh_status().unwrap();
+        wait_for_restart(&port);
+        wait_until("only the retired worker remains", || {
+            port.reap_workers();
+            port.restart_workers.len() == 1
+        });
         let before = Instant::now();
         port.shutdown();
         assert!(before.elapsed() < Duration::from_secs(1), "shutdown waited for a retired transport");
@@ -6425,7 +6598,7 @@ mod tests {
 
         wait_for_counter(&entered, 1);
         assert!(port.startup_waiting());
-        // Shutdown follows this same retirement step before detaching its worker.
+        // Retirement closes the result reader without waiting for the worker.
         port.cancel_restart();
         assert!(!port.startup_waiting(), "retirement marks shared done immediately");
         gate_tx.send(()).unwrap();
