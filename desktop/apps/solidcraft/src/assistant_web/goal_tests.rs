@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 use solidcraft_engine::Session;
 use solidcraft_ui_egui::{self as ui, account::{AccountPort, AccountView, DeleteAccountGuide, DeviceCode, OwnModelView}};
 
+use super::test_support::Temp;
+
 use super::{AssistantWeb, SolveApp};
 
 const GOAL_REF: &str = "refs/heads/task/goal";
@@ -40,6 +42,10 @@ struct Goal {
     git: Git,
     tip: String,
     worktrees: Vec<PathBuf>,
+    worktree_owners: Vec<Temp>,
+    // Fields drop after Drop::drop in declaration order; the owned folder goes last.
+    #[allow(dead_code)] // owned for its Drop, never otherwise read
+    root_owner: Temp,
 }
 
 impl Drop for Goal {
@@ -49,7 +55,6 @@ impl Drop for Goal {
             let _ = std::fs::remove_dir_all(worktree);
         }
         let _ = self.git.text(&["worktree", "prune"]);
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 
@@ -71,8 +76,8 @@ impl Goal {
     }
 
     fn build(branches: &[&str], with_requirement: bool, signed_in: bool) -> Self {
-        let root = std::env::temp_dir().join(format!("intcad-goal-host-{}", format::new_id()));
-        std::fs::create_dir(&root).unwrap();
+        let root_owner = Temp::new("goal-host");
+        let root = root_owner.to_path_buf();
         let output = std::process::Command::new("git").current_dir(&root).args(["init", "-qb", "main"]).output().unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let git = Git::open(&root).unwrap();
@@ -122,7 +127,7 @@ impl Goal {
         web.finish_goal_frame(&mut app, &ctx);
         web.logic(&mut app, &ctx);
         web.receive(&mut app, &ctx, r#"{"type":"ready"}"#);
-        let mut fixture = Self { app, web, ctx, root, git, tip, worktrees: Vec::new() };
+        let mut fixture = Self { app, web, ctx, git, tip, worktrees: Vec::new(), worktree_owners: Vec::new(), root, root_owner };
         let snapshot = fixture.state();
         fixture.post(json!({"type":"ticket_work_items_open","context":snapshot["workItemsContext"],"id":"goal"}));
         fixture.settle_read();
@@ -229,11 +234,13 @@ impl Goal {
         let start = self.git.commit_object(&tree, std::slice::from_ref(&self.tip), &message).unwrap();
         let reference = format!("refs/heads/work/goal/{uuid}");
         self.git.text(&["update-ref", &reference, &start]).unwrap();
-        let path = std::env::temp_dir().join(format!("intcad-goal-contrib-{}", format::new_id()));
+        let owner = Temp::new("goal-contrib");
+        let path = owner.join("checkout");
         let text = path.to_string_lossy().into_owned();
         let branch = reference.strip_prefix("refs/heads/").unwrap();
         self.git.text(&["worktree", "add", "--quiet", &text, branch]).unwrap();
         self.worktrees.push(path.clone());
+        self.worktree_owners.push(owner);
         (path, reference, start)
     }
 
@@ -571,7 +578,7 @@ fn a_checked_out_publication_reloads_only_its_own_root_after_a_switch() {
         std::thread::yield_now();
     }
     let root_a = fixture.root.clone();
-    let (root_b, uid_b) = open_second_project(&mut fixture.app);
+    let (root_b, uid_b, _owner_b) = open_second_project(&mut fixture.app);
     ui::tickets::tick(&mut fixture.app);
     publish.send(()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -615,7 +622,6 @@ fn a_checked_out_publication_reloads_only_its_own_root_after_a_switch() {
     assert!(ui::save_job::start(&mut fixture.app, "file.save", json!({})),
         "a save after A's reload was still refused");
     ui::save_job::tick(&mut fixture.app, true);
-    std::fs::remove_dir_all(root_b).unwrap();
 }
 
 #[test]
@@ -628,7 +634,7 @@ fn a_cross_project_reload_applies_the_changed_box_bytes() {
     ui::tickets::test_apply_recovery(&mut goal.app, vec![
         intcad_project::work_items::Recovery::PublicationCompleted { action: "changed-box".into(), paths: vec!["Box.sc".into()] },
     ]);
-    let (root_b, _) = open_second_project(&mut goal.app);
+    let (_root_b, _, _owner_b) = open_second_project(&mut goal.app);
     ui::tickets::tick(&mut goal.app);
     assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root));
     assert!(!ui::save_job::start(&mut goal.app, "file.save_as",
@@ -650,7 +656,6 @@ fn a_cross_project_reload_applies_the_changed_box_bytes() {
         "the reloaded model is not the changed Box bytes");
     assert_eq!(std::fs::read(&path).unwrap(), changed);
     assert_eq!(goal.git.resolve("refs/heads/main").unwrap(), main_before);
-    std::fs::remove_dir_all(root_b).unwrap();
 }
 
 #[test]
@@ -661,7 +666,7 @@ fn a_pending_reload_in_one_project_is_not_masked_by_an_owner_in_another() {
     ui::tickets::test_apply_recovery(&mut goal.app, vec![
         intcad_project::work_items::Recovery::PublicationCompleted { action: "reload-a".into(), paths: vec!["Box.sc".into()] },
     ]);
-    let (root_b, _) = open_second_project(&mut goal.app);
+    let (_root_b, _, _owner_b) = open_second_project(&mut goal.app);
     let gate = ui::tickets::test_stall_next_recovery_worker();
     ui::tickets::test_start_recovery_worker(&mut goal.app, &goal.ctx).unwrap();
     assert!(ui::tickets::work_items_recovery_busy(&goal.app));
@@ -676,7 +681,6 @@ fn a_pending_reload_in_one_project_is_not_masked_by_an_owner_in_another() {
         assert!(Instant::now() < deadline, "the recovery worker did not finish");
         std::thread::yield_now();
     }
-    std::fs::remove_dir_all(root_b).unwrap();
 }
 
 #[test]
@@ -687,7 +691,7 @@ fn a_dialog_reopened_design_still_reloads_after_a_write_while_another_project_is
     let rel_a = path_a.to_string_lossy().into_owned();
     // The observed route: another design's tab is open when A's tab is closed and reopened,
     // so the dialog installs A through `documents::open_tab`, not `adopt`.
-    let (root_b, uid_b) = open_second_project(&mut goal.app);
+    let (root_b, uid_b, _owner_b) = open_second_project(&mut goal.app);
     let path_b = root_b.join("Box.sc");
     let rel_b = path_b.to_string_lossy().into_owned();
     let bytes_b = std::fs::read(&path_b).unwrap();
@@ -750,7 +754,6 @@ fn a_dialog_reopened_design_still_reloads_after_a_write_while_another_project_is
     assert!(ui::save_job::start(&mut goal.app, "file.save", json!({})),
         "a save after A's reload was still refused");
     ui::save_job::tick(&mut goal.app, true);
-    std::fs::remove_dir_all(root_b).unwrap();
 }
 
 #[test]
@@ -1040,9 +1043,9 @@ fn manual_reopen_history(app: &SolveApp) -> usize {
 }
 
 /// A second real project with its own Box.sc, written but not opened.
-fn second_project_box(length: u32, width: u32, height: u32) -> (PathBuf, Vec<u8>) {
-    let root = std::env::temp_dir().join(format!("intcad-goal-held-{}", format::new_id()));
-    std::fs::create_dir(&root).unwrap();
+fn second_project_box(length: u32, width: u32, height: u32) -> (PathBuf, Vec<u8>, Temp) {
+    let owner = Temp::new("goal-held");
+    let root = owner.join("project");
     let out = std::process::Command::new("git").current_dir(&root).args(["init", "-qb", "main"]).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let git = Git::open(&root).unwrap();
@@ -1057,7 +1060,7 @@ fn second_project_box(length: u32, width: u32, height: u32) -> (PathBuf, Vec<u8>
     intcad_project::project::attach(&path).unwrap();
     git.text(&["add", "-A"]).unwrap();
     git.text(&["commit", "-qm", "held"]).unwrap();
-    (path, bytes)
+    (path, bytes, owner)
 }
 
 /// The uid of the open session whose file is `path`, or `None` when no tab holds it.
@@ -1336,8 +1339,7 @@ fn a_publication_keeps_its_admitted_root_across_a_project_switch() {
     let mut goal = Goal::new();
     let publish = goal.start_publication();
     // A second project the window switches to while A's publication still runs.
-    let root_b = std::env::temp_dir().join(format!("intcad-goal-b-{}", format::new_id()));
-    std::fs::create_dir(&root_b).unwrap();
+    let root_b = Temp::new("goal-b");
     let out = std::process::Command::new("git").current_dir(&root_b).args(["init", "-qb", "main"]).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let git_b = Git::open(&root_b).unwrap();
@@ -1373,7 +1375,6 @@ fn a_publication_keeps_its_admitted_root_across_a_project_switch() {
         "A's uncertain hold was not keyed by the admitted root");
     assert!(!ui::tickets::test_goal_held_at(&goal.app, &root_b, "goal"),
         "B inherited A's uncertain hold");
-    std::fs::remove_dir_all(root_b).unwrap();
 }
 
 #[test]
@@ -1884,9 +1885,9 @@ fn prepare_notice_change(fixture: &mut Goal, preview: Value) {
 }
 
 /// Open a second real project with `Box.sc` and make it the active tab.
-fn open_second_project(app: &mut SolveApp) -> (PathBuf, u64) {
-    let root = std::env::temp_dir().join(format!("intcad-goal-second-{}", format::new_id()));
-    std::fs::create_dir(&root).unwrap();
+fn open_second_project(app: &mut SolveApp) -> (PathBuf, u64, Temp) {
+    let owner = Temp::new("goal-second");
+    let root = owner.join("project");
     let out = std::process::Command::new("git").current_dir(&root).args(["init", "-qb", "main"]).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let git = Git::open(&root).unwrap();
@@ -1905,7 +1906,7 @@ fn open_second_project(app: &mut SolveApp) -> (PathBuf, u64) {
     ui::documents::open_tab(app, session).unwrap();
     let index = ui::documents::open_sessions(app).len() - 1;
     ui::documents::switch(app, index);
-    (root, uid)
+    (root, uid, owner)
 }
 
 fn snapshot_open(fixture: &mut Goal, history: &Value, request: &str) -> Value {
@@ -2952,7 +2953,7 @@ fn tickets_removed_dirty_design_discard_settles_and_allows_other_saves() {
 #[test]
 fn a_consecutive_install_with_a_mixed_root_load_reopens_the_install2_bytes() {
     let mut goal = Goal::with_branches(&[]);
-    let (b_path, _) = open_second_project(&mut goal.app);
+    let (b_path, _, _owner_b) = open_second_project(&mut goal.app);
     let b_index = ui::documents::open_sessions(&goal.app).into_iter()
         .position(|session| session.path.as_deref() == Some(b_path.join("Box.sc").to_string_lossy().as_ref()))
         .expect("the second project is open");
@@ -3018,7 +3019,7 @@ fn a_pre_install_result_held_across_the_next_install_never_unlocks_a_stale_save(
     assert!(goal.app.file_load.busy_paths().any(|path| path == a_rel),
         "A's held read is not the actual busy path");
     // B is queued through the real loader while A holds its computed result.
-    let (b_path, b_install) = second_project_box(5, 6, 7);
+    let (b_path, b_install, _owner_b) = second_project_box(5, 6, 7);
     let b_rel = b_path.to_string_lossy().into_owned();
     ui::tickets::test_open_design(&mut goal.app, &b_path);
     assert!(goal.app.file_load.busy_paths().any(|path| path == a_rel));
@@ -3099,7 +3100,6 @@ fn a_pre_install_result_held_across_the_next_install_never_unlocks_a_stale_save(
     assert!(ui::save_job::start(&mut goal.app, "file.save_as",
         json!({"path": goal.root.join("Saved.sc").to_string_lossy(), "overwrite": true})));
     ui::save_job::tick(&mut goal.app, true);
-    let _ = std::fs::remove_dir_all(b_path.parent().unwrap());
 }
 
 #[test]
@@ -4020,7 +4020,7 @@ fn tickets_delivery_notice_is_per_project_and_dismisses_without_a_sign_in() {
     let shown = fixture.state()["workItemsNotice"].clone();
     assert_eq!(shown["outcome"], "recorded");
 
-    let (root_b, _) = open_second_project(&mut fixture.app);
+    let (_root_b, _, _owner_b) = open_second_project(&mut fixture.app);
     ui::tickets::tick(&mut fixture.app);
     let other = fixture.state();
     assert!(other["workItemsNotice"].is_null(), "another project showed A's result: {other}");
@@ -4041,7 +4041,6 @@ fn tickets_delivery_notice_is_per_project_and_dismisses_without_a_sign_in() {
     fixture.send(json!({"type":"ticket_work_items_notice_dismiss","context":context,
         "root":shown["root"],"commit":shown["commit"],"at":shown["at"]})).unwrap();
     assert!(fixture.state()["workItemsNotice"].is_null(), "the result could not be dismissed while signed out");
-    std::fs::remove_dir_all(root_b).unwrap();
 }
 
 #[test]
@@ -4260,7 +4259,7 @@ fn a_late_restore_notice_uses_its_own_projects_item_title_and_actor() {
         fixture.web.finish_goal_frame(&mut fixture.app, &fixture.ctx);
         assert!(Instant::now() < until, "restore did not reach publication");
     }
-    let (root_b, _) = open_second_project(&mut fixture.app);
+    let (root_b, _, _owner_b) = open_second_project(&mut fixture.app);
     let b = Git::open(&root_b).unwrap();
     let head = b.resolve("HEAD").unwrap();
     let item = Item::new("goal".into(), "goal", "The other project".into());
@@ -4285,7 +4284,6 @@ fn a_late_restore_notice_uses_its_own_projects_item_title_and_actor() {
     let notice = fixture.state()["workItemsNotice"].clone();
     assert_eq!(notice["itemName"], "Bounded volume");
     assert_eq!(notice["actor"], actor);
-    std::fs::remove_dir_all(root_b).unwrap();
 }
 
 #[test]
@@ -4813,7 +4811,7 @@ fn a_write_admission_for_root_a_is_not_consumed_by_a_scan_of_root_b() {
     let journal = std::fs::read_dir(&journal_dir).unwrap().filter_map(Result::ok)
         .find(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
         .expect("the failed delivery left a journal").path();
-    let (root_b, _) = open_second_project(&mut goal.app);
+    let (_root_b, _, _owner_b) = open_second_project(&mut goal.app);
     ui::tickets::tick(&mut goal.app);
     goal.web.logic(&mut goal.app, &goal.ctx);
     assert!(journal.exists(), "scanning B consumed A's write admission");
@@ -4823,7 +4821,6 @@ fn a_write_admission_for_root_a_is_not_consumed_by_a_scan_of_root_b() {
     ui::documents::switch(&mut goal.app, index);
     for _ in 0..4 { ui::tickets::tick(&mut goal.app); goal.web.logic(&mut goal.app, &goal.ctx); }
     assert!(!journal.exists(), "returning to A did not resolve its admitted journal");
-    std::fs::remove_dir_all(root_b).unwrap();
 }
 
 fn failed_delivery_with_journal() -> Goal {
