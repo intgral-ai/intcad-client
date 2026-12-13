@@ -7,6 +7,11 @@
 //! lift the Work Items write rule (an installed account port and a signed-in account). Headless
 //! egui through the real dialog and rail.
 
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use intcad_entitlement::Refusal;
 use serde_json::json;
 use solidcraft_ui_egui::{
@@ -219,4 +224,112 @@ fn the_visible_entry_does_not_lift_the_work_items_write_rule() {
     assert!(!ui::save_job::panel_write_allowed(&mut h.app), "no account port: no Work Items write");
     h.app.account = ui::account::State::with_port(Box::new(SignedOut));
     assert!(!ui::save_job::panel_write_allowed(&mut h.app), "signed out: the visible entry still grants no Work Items write");
+}
+
+/// A real project with an initialized Work Items repository, so the Tickets page has a live
+/// snapshot and its narrow messages reach the Work Items write rule instead of a stale selection.
+struct PanelProject {
+    base: PathBuf,
+    root: PathBuf,
+    design: PathBuf,
+}
+
+impl Drop for PanelProject {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.base);
+    }
+}
+
+fn panel_project(label: &str) -> PanelProject {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let base = std::env::temp_dir().join(format!(
+        "intcad-prefs-tickets-{label}-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&base).unwrap();
+    let made = intcad_project::project::create(&base, "Bracket", "Bracket").unwrap();
+    let plan = intcad_project::work_items::WorkItems::plan_init(made.project.root()).unwrap();
+    intcad_project::work_items::WorkItems::apply_init_with_identity(&plan, Some(("Prefs Test", "prefs@example.invalid"))).unwrap();
+    PanelProject { base, root: made.project.root().to_path_buf(), design: made.design }
+}
+
+fn git_text(root: &Path, args: &[&str]) -> String {
+    let output = Command::new("git").current_dir(root).args(args).output().unwrap();
+    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// Every file under the project, including `.intcad/`, plus the refs and work-tree status.
+fn project_files(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    fn walk(root: &Path, dir: &Path, files: &mut BTreeMap<String, Vec<u8>>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().collect::<Result<_, _>>().unwrap();
+        entries.sort_by_key(std::fs::DirEntry::file_name);
+        for entry in entries {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if dir == root && name == ".git" {
+                continue;
+            }
+            let path = entry.path();
+            let relative = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+            if path.is_dir() {
+                files.insert(format!("{relative}/"), Vec::new());
+                walk(root, &path, files);
+            } else {
+                files.insert(relative, std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    let mut files = BTreeMap::new();
+    walk(root, root, &mut files);
+    files
+}
+
+#[test]
+fn signed_out_panel_writes_are_refused_and_the_project_is_unchanged() {
+    let project = panel_project("signed-out-writes");
+    let mut h = Harness::new();
+    h.app.session.path = Some(project.design.to_string_lossy().into_owned());
+    h.app.preferences.part_tickets = true;
+    h.app.preferences.right_rail = true;
+    h.app.preferences.right_rail_open = "tickets".into();
+    h.app.home.open = false;
+    h.app.account = ui::account::State::with_port(Box::new(SignedOut));
+    ui::tickets::set_host(&mut h.app, true);
+    let state: serde_json::Value = serde_json::from_str(&ui::tickets::page_state(&mut h.app)).unwrap();
+    let context = state["workItemsContext"].as_str().expect("a live Work Items snapshot").to_string();
+    assert!(!context.is_empty(), "the Tickets page must have a context for the narrow routes");
+
+    let files = project_files(&project.root);
+    let refs = git_text(&project.root, &["for-each-ref", "--format=%(refname) %(objectname)"]);
+    let status = git_text(&project.root, &["status", "--porcelain"]);
+    let head = git_text(&project.root, &["rev-parse", "HEAD"]);
+    for kind in [
+        "ticket_work_items_record_retry",
+        "ticket_work_items_record_now",
+        "ticket_work_items_recovery_run",
+        "ticket_work_items_lock_recover",
+        "ticket_work_items_recovery_force",
+        "ticket_work_items_recovery_restore",
+        "ticket_work_items_recovery_keep",
+        "ticket_work_items_recovery_discard",
+    ] {
+        let action = json!({"type": kind, "context": context, "root": project.root, "action": "synthetic", "confirm": false});
+        let error = ui::tickets::receive(&mut h.app, &h.ctx, &action.to_string())
+            .unwrap_err();
+        assert!(error.contains("sign in to"), "{kind}: {error}");
+    }
+    assert_eq!(
+        ui::save_job::retry_record(&mut h.app).unwrap_err().refusal(),
+        Some(intcad_project::work_items::RefusalReason::SignIn),
+        "retry_record is refused by the Work Items write rule"
+    );
+    assert!(
+        ui::save_job::record_now(&mut h.app).unwrap_err().contains("sign in"),
+        "record_now is refused by the Work Items write rule"
+    );
+    assert_eq!(project_files(&project.root), files, "no panel write changed a file");
+    assert_eq!(git_text(&project.root, &["for-each-ref", "--format=%(refname) %(objectname)"]), refs, "no ref moved");
+    assert_eq!(git_text(&project.root, &["status", "--porcelain"]), status, "the work tree stayed as it was");
+    assert_eq!(git_text(&project.root, &["rev-parse", "HEAD"]), head, "HEAD did not move");
 }
