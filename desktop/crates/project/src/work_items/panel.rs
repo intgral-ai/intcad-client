@@ -1675,7 +1675,7 @@ impl Panel {
 
     fn require_delivery_target_unheld(&self, target: &str) -> Result<(), PageError> {
         if self.checkout_root().is_some_and(|root| self.uncertain_delivery_targets.contains(&(root, target.to_owned()))) {
-            return Err(PageError::interrupted("a delivery change may have been recorded; recover it before starting a new delivery"));
+            return Err(PageError::unverified_record("a delivery change may have been recorded; recover it before starting a new delivery"));
         }
         Ok(())
     }
