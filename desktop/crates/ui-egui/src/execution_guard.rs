@@ -305,12 +305,18 @@ pub(crate) fn unbound_save(app: &SolveApp, req: &ControlRequest) -> bool {
     }).is_some()
 }
 
-/// The assistant writes tickets, goals and Work Items only while someone is signed in to Intcad,
-/// by the Work Items panel's account rule ([`crate::save_job::signed_in_writer`]). Reads and
+/// Dedicated Work Items tools and generic record writes require an Intcad account,
+/// by the Work Items panel's account rule ([`crate::save_job::signed_in_writer`]). Generic reads and
 /// requests without a chat turn (a person's own panel actions, the control channel) pass.
 fn check_assistant_record_write(app: &mut SolveApp, req: &ControlRequest) -> Result<(), GuardRefusal> {
     if req.chat_turn.is_none() {
         return Ok(());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if req.dedicated_window_work && !crate::save_job::signed_in_writer(app) {
+        return Err(GuardRefusal::SignInRequired {
+            command: control::execute_command(&req.params).unwrap_or_default().into(),
+        });
     }
     match first_record_write(&req.method, &req.params, 0) {
         Some(command) if !crate::save_job::signed_in_writer(app) => Err(GuardRefusal::SignInRequired { command }),

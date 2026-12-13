@@ -74,8 +74,8 @@ pub enum RecordAccess {
 /// is missing here is still a write at runtime (deny by default); [`tests::every_record_command_is_classified`]
 /// fails until a new registry command is classified here.
 ///
-/// `work_item.gate` and `work_item.open_decisions` arrive with the Assistant's Work Items branch;
-/// they read only and are listed early so both guards already agree when they land.
+/// The window-only `work_item.save` and `work_item.start_contribution` names are also classified
+/// here so the generic command doors hold them.
 pub const RECORD_COMMANDS: &[(&str, RecordAccess)] = &[
     ("ticket.inspect", RecordAccess::Read),
     ("ticket.list", RecordAccess::Read),
@@ -118,7 +118,9 @@ pub const RECORD_COMMANDS: &[(&str, RecordAccess)] = &[
     ("work_item.recover", RecordAccess::Write),
     ("work_item.restore", RecordAccess::Write),
     ("work_item.revert", RecordAccess::Write),
+    ("work_item.save", RecordAccess::Write),
     ("work_item.set_delivery_target", RecordAccess::Write),
+    ("work_item.start_contribution", RecordAccess::Write),
 ];
 
 /// The canonical id (or, for an id not in the registry, the trimmed ASCII-case-folded spelling
@@ -231,7 +233,7 @@ mod tests {
         }
         for (id, _) in RECORD_COMMANDS {
             assert!(
-                registry().any(|spec| spec.id == *id) || matches!(*id, "work_item.gate" | "work_item.open_decisions"),
+                registry().any(|spec| spec.id == *id) || matches!(*id, "work_item.save" | "work_item.start_contribution"),
                 "RECORD_COMMANDS names an id the registry and the Assistant branch do not: {id}"
             );
         }

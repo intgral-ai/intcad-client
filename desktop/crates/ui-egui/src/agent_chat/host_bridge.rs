@@ -195,10 +195,11 @@ struct ChatBackend {
     helper: Option<String>,
     /// The ACP worker binds each request to the stamp captured by the owning window.
     acp_document: Option<DocumentStamp>,
+    work_ready: bool,
 }
 
 impl ChatBackend {
-    fn raw_call(&mut self, method: &str, mut params: Value) -> Result<Value, String> {
+    fn raw_call(&mut self, method: &str, mut params: Value, work_label: Option<&str>) -> Result<Value, String> {
         let turn = self.state.current()?;
         let mut stamped = false;
         if let Some(stamp) = self.acp_document.as_ref()
@@ -220,11 +221,12 @@ impl ChatBackend {
         }
         let call = self.next_call.fetch_add(1, Ordering::Relaxed).saturating_add(1);
         let id = format!("bridge:{call}");
+        let title = work_label.map(str::to_owned).unwrap_or_else(|| format!("mcp.{method}"));
         push_event(
             &self.events,
             Event::Tool {
                 id: id.clone(),
-                title: Some(format!("mcp.{method}")),
+                title: Some(title.clone()),
                 kind: Some("bridge".into()),
                 status: Some(ToolStatus::InProgress),
                 input: None,
@@ -244,23 +246,24 @@ impl ChatBackend {
                 Some((Some(trusted), deadline, now)) => ControlRequest::trusted_bridge_forwarded(method, params, trusted, deadline, now),
                 // A charged call through an authenticated bridge must have its host context.
                 // Nothing else may quietly mint a substitute operation.
-                Some((None, ..)) | None if self.provenance.is_some() => {
-                    push_event(&self.events, bridge_result(&id, method, false, "not run: this call has no host operation context"));
+                Some((None, ..)) | None if self.provenance.is_some() || work_label.is_some() => {
+                    push_event(&self.events, bridge_result(&id, &title, false, work_label.is_none().then_some("not run: this call has no host operation context")));
                     return Err("not run: this call has no host operation context".into());
                 }
                 _ => ControlRequest::trusted_bridge(method, params),
             }
         };
+        request.dedicated_window_work = work_label.is_some();
         request.chat_turn = Some(turn.active);
         if self.tools.send(request).is_err() {
-            push_event(&self.events, bridge_result(&id, method, false, "the agent chat bridge is closed"));
+            push_event(&self.events, bridge_result(&id, &title, false, work_label.is_none().then_some("the agent chat bridge is closed")));
             return Err("not run: the agent chat bridge is closed".into());
         }
         match reply.recv_timeout(CALL_TIMEOUT) {
             Ok(value) => {
                 let ok = value.get("ok").and_then(Value::as_bool) == Some(true);
-                let text = bounded_json(&value);
-                push_event(&self.events, bridge_result(&id, method, ok, &text));
+                let text = work_label.is_none().then(|| bounded_json(&value));
+                push_event(&self.events, bridge_result(&id, &title, ok, text.as_deref()));
                 // INT-1531: the app admitted this request on the stamp given here and answers with
                 // the design's stamp right after it ran, so the call's next request (the measure
                 // after a write with `expect`) is bound to the state this call left. A change by
@@ -275,7 +278,7 @@ impl ChatBackend {
                 Ok(value)
             }
             Err(_) => {
-                push_event(&self.events, bridge_result(&id, method, false, "the Intcad chat bridge did not answer"));
+                push_event(&self.events, bridge_result(&id, &title, false, work_label.is_none().then_some("the Intcad chat bridge did not answer")));
                 Err("the Intcad chat bridge did not answer".into())
             }
         }
@@ -325,13 +328,13 @@ fn refused_before_work(raw: &Value, error: &str) -> Option<String> {
 
 impl Backend for ChatBackend {
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
-        let raw = self.raw_call(method, params)?;
+        let raw = self.raw_call(method, params, None)?;
         self.legacy(&raw)
     }
 
     fn call_guarded(&mut self, method: &str, params: Value) -> Result<GuardedReply, GuardedCallError> {
         solidcraft_mcp::validate_guarded_request(method, &params)?;
-        let raw = self.raw_call(method, params).map_err(GuardedCallError::CommandFailed)?;
+        let raw = self.raw_call(method, params, None).map_err(GuardedCallError::CommandFailed)?;
         solidcraft_mcp::decode_guarded_reply(&raw)
     }
 
@@ -364,18 +367,42 @@ impl Backend for ChatBackend {
         self.forwarded = None;
         self.helper = None;
     }
+
+    fn host_tools(&self) -> Vec<Value> {
+        if self.work_ready && self.provenance.is_some() {
+            crate::work_items_session::dispatch::tool_catalog().collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn call_host_tool(&mut self, name: &str, args: &Value) -> Option<Value> {
+        if !self.work_ready {
+            return None;
+        }
+        let label = crate::work_items_session::dispatch::tool_label(name)?;
+        let context = self.tool_context(name);
+        self.begin_tool_call(context.as_ref(), None);
+        let result = self.raw_call("engine.execute", json!({"command":name,"params":args}), Some(label));
+        self.end_tool_call();
+        Some(result.unwrap_or_else(|_| json!({
+            "ok":false, "error":"The assistant could not send the request to the window.",
+            "errorDetails":{"code":"WINDOW_UNAVAILABLE"}
+        })))
+    }
 }
 
 #[cfg(feature = "test-support")]
 pub(super) fn test_in_app_server(
     tools: Sender<ControlRequest>, active: Arc<AtomicBool>, scope: AuthenticatedHostScope,
-    _work_ready: bool,
+    work_ready: bool,
 ) -> Server {
     let state = Arc::new(BridgeState { turn: Mutex::new(None), generation: AtomicU64::new(0) });
     state.begin(active);
     Server::with_forwarded_authority(Box::new(ChatBackend {
         tools, state, events: Arc::default(), next_call: Arc::default(),
         provenance: Some(HostProvenance::new(scope)), forwarded: None, helper: None, acp_document: None,
+        work_ready,
     }))
 }
 
@@ -406,6 +433,7 @@ pub(crate) fn serve_acp_cad(
         forwarded: None,
         helper: None,
         acp_document: Some(document),
+        work_ready: false,
     };
     let mut server = if provenance.is_some() { Server::with_forwarded_authority(Box::new(backend)) } else { Server::new(Box::new(backend)) }
         .with_path_scope(Some(solidcraft_mcp::agent_scope([working_dir])));
@@ -440,6 +468,7 @@ pub(crate) fn acp_backend_for_tests(tools: Sender<ControlRequest>, stamp: Docume
         forwarded: None,
         helper: None,
         acp_document: Some(stamp),
+        work_ready: false,
     })
 }
 
@@ -535,6 +564,8 @@ impl HostBridge {
                 forwarded: None,
                 helper: None,
                 acp_document: None,
+                // Plan 3 supplies the native readiness check and human controls.
+                work_ready: false,
             };
             let reported = Arc::clone(&error);
             let close_state = Arc::clone(&state);
@@ -653,14 +684,14 @@ fn push_event(events: &Mutex<VecDeque<Event>>, event: Event) {
     }
 }
 
-fn bridge_result(id: &str, method: &str, ok: bool, output: &str) -> Event {
+fn bridge_result(id: &str, title: &str, ok: bool, output: Option<&str>) -> Event {
     Event::Tool {
         id: id.to_owned(),
-        title: Some(format!("mcp.{method}")),
+        title: Some(title.to_owned()),
         kind: Some("bridge".into()),
         status: Some(if ok { ToolStatus::Completed } else { ToolStatus::Failed }),
         input: None,
-        output: Some(bounded(output)),
+        output: output.map(bounded),
     }
 }
 

@@ -2848,6 +2848,14 @@ fn approve_with(app: &mut SolveApp, id: u64, allow: bool, why: &str) {
     if allow {
         hand_over(app, h.req);
     } else {
+        #[cfg(not(target_arch = "wasm32"))]
+        if h.req.dedicated_window_work && h.req.window_work.is_some() && !crate::control::chat_turn_cancelled(h.req.chat_turn.as_deref()) {
+            let message = trf("ui.window_work_action_unapproved", &[]);
+            let _ = h.req.reply.send(json!({
+                "ok":false, "error":message, "errorDetails":{"code":"APPROVAL_REQUIRED","message":message}
+            }));
+            return;
+        }
         let mut reply = json!({"ok": false, "error": format!("not run: {why}")});
         // The held request owns its trusted revocation flag. Metadata only selects the carrier;
         // declining must neither admit the request nor infer authority from why/the current turn.
@@ -3042,6 +3050,8 @@ pub(crate) fn poll_bridge_admission(app: &mut SolveApp, ctx: &egui::Context) {
                     crate::control::release_unstarted(app, &mut req);
                 } else if let Some(save) = save {
                     crate::control::resume_work_save(app, req, save);
+                } else if req.dedicated_window_work && req.window_work.is_some() {
+                    crate::work_items_session::dispatch::submit(app, req);
                 } else {
                     app.control_held.push_back(req);
                 }
@@ -3220,6 +3230,10 @@ fn pump_tools(app: &mut SolveApp) {
             continue;
         }
         let verdict = match raw {
+            gate::Verdict::Run { change: true }
+                if project_command == Some(true) && req.entry == intcad_entitlement::EntryCategory::GuiBridgeMcp => {
+                    gate::Verdict::Ask(gate::describe(&req.method, &req.params))
+                }
             gate::Verdict::Ask(_) if mode == agents::Mode::All || always => gate::Verdict::Run { change: true },
             gate::Verdict::Run { change: true } if mode == agents::Mode::Ask && !always => {
                 gate::Verdict::Ask(gate::describe(&req.method, &req.params))

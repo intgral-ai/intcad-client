@@ -2873,6 +2873,10 @@ pub(crate) struct WindowWorkCompletion {
 pub(crate) fn admit_window_work(app: &mut SolveApp, mut req: ControlRequest) -> Option<WindowWorkCompletion> {
     // A controlled entry must be carried by its original journal owner.
     if !free_entry(req.entry) && req.bridge_effect.is_none() {
+        if req.entry == EntryCategory::GuiBridgeMcp && req.dedicated_window_work && req.window_work.is_some() {
+            queue_bridge_admission(app, req);
+            return None;
+        }
         release_unstarted(app, &mut req);
         let _ = req.reply.send(admission_refusal_json(&Refusal::new(
             RefusalCode::UnsafeToStart, "This project action does not have a window authorization.",

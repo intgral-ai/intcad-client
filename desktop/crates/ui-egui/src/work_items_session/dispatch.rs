@@ -25,7 +25,7 @@ pub struct WorkFields(Map<String, Value>);
 // Keep the request parser and the native result discriminants on the same list. Read/write
 // authority comes from the project's command table, independently of the allowed fields here.
 macro_rules! work_actions {
-    ($($kind:ident => $id:literal [$($field:literal),*]),+ $(,)?) => {
+    ($($kind:ident => $id:literal [$($required:literal),*] [$($optional:literal),*]),+ $(,)?) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         enum Kind { $($kind),+ }
 
@@ -34,6 +34,8 @@ macro_rules! work_actions {
         pub enum WorkAction { $($kind(WorkFields)),+ }
 
         impl Kind {
+            const ALL: &'static [Self] = &[$(Self::$kind),+];
+
             fn from_command(command: &str) -> Option<Self> {
                 match command.trim().to_ascii_lowercase().as_str() {
                     $(concat!("work_item.", $id) => Some(Self::$kind),)+
@@ -48,9 +50,11 @@ macro_rules! work_actions {
             }
 
             fn parse(self, input: &Value) -> Result<WorkAction, WorkFailure> {
-                match self {
-                    $(Self::$kind => fields(input, &[$($field),*]).map(WorkAction::$kind),)+
-                }
+                match self { $(Self::$kind => fields(input, &[$($required,)* $($optional),*]).map(WorkAction::$kind),)+ }
+            }
+
+            fn fields(self) -> (&'static [&'static str], &'static [&'static str]) {
+                match self { $(Self::$kind => (&[$($required),*], &[$($optional),*]),)+ }
             }
         }
 
@@ -71,24 +75,74 @@ macro_rules! work_actions {
 }
 
 work_actions! {
-    List => "list" [],
-    Inspect => "inspect" ["id"],
-    History => "history" ["item"],
-    Gate => "gate" [],
-    OpenDecisions => "open_decisions" [],
-    Create => "create" ["kind", "title", "key", "description", "links", "requirement", "decision"],
-    Comment => "comment" ["id", "text", "action"],
-    Edit => "edit" ["id", "title", "description", "links", "requirement", "decision", "seen", "why"],
-    LinkRequirement => "link_requirement" ["requirement", "seen"],
-    OpenDecision => "open_decision" ["title", "description", "resolves", "alternatives"],
-    Check => "check" ["item", "inputs", "paths", "revision", "requirements", "result", "measured", "uncovered", "action"],
-    Integrate => "integrate" ["item"],
-    IntegratePublish => "integrate_publish" [],
-    IntegrateCancel => "integrate_cancel" [],
-    CloseGoal => "close_goal" [],
-    DeliverGoal => "deliver_goal" [],
-    Save => "save" [],
-    StartContribution => "start_contribution" ["item"],
+    List => "list" [] [],
+    Inspect => "inspect" ["id"] [],
+    History => "history" [] ["item"],
+    Gate => "gate" [] [],
+    OpenDecisions => "open_decisions" [] [],
+    Create => "create" ["kind", "title"] ["key", "description", "links", "requirement", "decision"],
+    Comment => "comment" ["id", "text"] ["action"],
+    Edit => "edit" ["id", "seen"] ["title", "description", "links", "requirement", "decision", "why"],
+    LinkRequirement => "link_requirement" ["requirement", "seen"] [],
+    OpenDecision => "open_decision" ["title", "resolves", "alternatives"] ["description"],
+    Check => "check" ["item", "result"] ["inputs", "paths", "requirements", "measured", "uncovered", "action"],
+    Integrate => "integrate" [] ["item"],
+    IntegratePublish => "integrate_publish" [] [],
+    IntegrateCancel => "integrate_cancel" [] [],
+    CloseGoal => "close_goal" [] [],
+    DeliverGoal => "deliver_goal" [] [],
+    Save => "save" [] [],
+    StartContribution => "start_contribution" [] ["item"],
+}
+
+#[derive(PartialEq, Eq)]
+enum ToolEffect { Read, ProjectWrite, Save, StartCopy }
+
+impl Kind {
+    fn effect(self) -> ToolEffect {
+        match self {
+            Self::Save => ToolEffect::Save,
+            Self::StartContribution => ToolEffect::StartCopy,
+            _ if command::record_access(self.command()).is_some_and(|(_, access)| access == RecordAccess::Read) => ToolEffect::Read,
+            _ => ToolEffect::ProjectWrite,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self.effect() {
+            ToolEffect::Save => "Save the active design to the project",
+            ToolEffect::StartCopy => "Open a contribution copy in the window",
+            _ => command::find(self.command()).expect("the named tool is a registered project command").label,
+        }
+    }
+
+    fn property(self, field: &str) -> Value {
+        match field {
+            "kind" => json!({"type":"string", "enum":["goal","ticket","requirement","decision"]}),
+            "result" => json!({"type":"string", "enum":["pass","miss","not_checked","manual"]}),
+            "links" | "alternatives" => json!({"type":"array","items":{"type":"object"}}),
+            "paths" | "requirements" | "resolves" | "uncovered" => json!({"type":"array","items":{"type":"string"}}),
+            "requirement" if self != Self::LinkRequirement => json!({"type":"object"}),
+            "decision" | "inputs" => json!({"type":"object"}),
+            "measured" => json!({"type":"number"}),
+            _ => json!({"type":"string"}),
+        }
+    }
+}
+
+pub(crate) fn tool_catalog() -> impl Iterator<Item = Value> {
+    Kind::ALL.iter().copied().map(|kind| {
+        let (required, optional) = kind.fields();
+        let properties: Map<String, Value> = required.iter().chain(optional).map(|field|
+            ((*field).into(), kind.property(field))).collect();
+        json!({"name":kind.command(), "description":kind.label(),
+            "inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},
+            "annotations":{"readOnlyHint":kind.effect() == ToolEffect::Read}})
+    })
+}
+
+pub(crate) fn tool_label(command: &str) -> Option<&'static str> {
+    Kind::from_command(command).filter(|kind| kind.command() == command).map(Kind::label)
 }
 
 fn fields(input: &Value, allowed: &[&str]) -> Result<WorkFields, WorkFailure> {
@@ -109,7 +163,7 @@ impl WorkAction {
     }
 
     fn writes(&self) -> bool {
-        command::record_write(self.kind().command()).is_some()
+        self.kind().effect() != ToolEffect::Read
     }
 }
 
@@ -247,8 +301,7 @@ pub(crate) fn test_ready(app: &mut SolveApp) {
 }
 
 pub(crate) fn recognized(command: &str) -> Option<bool> {
-    Kind::from_command(command)?;
-    Some(command::record_access(command)?.1 == RecordAccess::Write)
+    Kind::from_command(command).map(|kind| kind.effect() != ToolEffect::Read)
 }
 
 /// Capture the lease before an approval can outlive the context that displayed it.
@@ -356,7 +409,7 @@ pub(crate) fn submit(app: &mut SolveApp, mut req: ControlRequest) {
         control::execute_command(&req.params).unwrap_or_default(),
         req.params.get("params").unwrap_or(&Value::Null),
     );
-    let (lease, action, phase_destination) = match captured.and_then(|pending| {
+    let (pending, action) = match captured.and_then(|pending| {
         let action = action?;
         if app.quit_requested || app.docs.quitting.is_some() {
             return Err(WorkFailure::new(Reason::Busy));
@@ -366,7 +419,8 @@ pub(crate) fn submit(app: &mut SolveApp, mut req: ControlRequest) {
         {
             return Err(WorkFailure::new(Reason::Changed));
         }
-        Ok((pending.lease, action, pending.phase_destination))
+        check_save_lease(app, &pending.lease).map_err(|_| WorkFailure::new(Reason::Changed))?;
+        Ok((pending, action))
     }) {
         Ok(parts) => parts,
         Err(error) => {
@@ -377,8 +431,13 @@ pub(crate) fn submit(app: &mut SolveApp, mut req: ControlRequest) {
     };
     if action.kind() == Kind::Save {
         req.params = json!({"command":"file.save","params":{}});
-        control::start_work_save(app, req, lease);
+        control::start_work_save(app, req, pending.lease);
         return;
+    }
+    let lease = pending.lease.clone();
+    let phase_destination = pending.phase_destination.clone();
+    if req.entry() == intcad_entitlement::EntryCategory::GuiBridgeMcp {
+        req.window_work = Some(Ok(pending));
     }
     let turn = req.chat_turn.clone();
     let Some(reply) = control::admit_window_work(app, req) else {
@@ -674,6 +733,10 @@ fn execute(
         }
         Kind::LinkRequirement => {
             params.insert("goal".into(), json!(goal));
+        }
+        Kind::Check if params.contains_key("paths") => {
+            let branch = lease.branch().ok_or_else(|| WorkFailure::new(Reason::Changed))?;
+            params.insert("revision".into(), json!(format!("refs/heads/{branch}")));
         }
         Kind::Create if params.get("kind").and_then(Value::as_str) == Some("goal") => {
             if phase_destination.as_deref() != Some(goal_destination()?.as_str()) {

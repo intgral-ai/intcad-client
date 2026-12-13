@@ -4624,68 +4624,89 @@ fn window_work_tool_matrix() {
     let ready = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope.clone(), true, list);
     assert_eq!(work_tools(ready.recv_timeout(Duration::from_secs(5)).unwrap()), offered);
 
-    // Every named tool reaches the dedicated decoder. Authority fields are never accepted.
-    for (suffix, read) in rows {
-        let id = format!("work_item.{suffix}");
-        let params = if read {
-            match suffix {
-                "inspect" => json!({"id":goal}),
-                "history" => json!({"item":goal}),
-                _ => json!({}),
-            }
-        } else {
-            json!({"project":host.root, "account":"bob", "copy":"elsewhere", "source":"another", "destination":"another"})
-        };
-        let result = ui::agent_chat::test_run_work_command(&mut host.app, &host.ctx, &id, params);
-        if read {
-            assert_eq!(result["ok"], true, "{id}: {result}");
-        } else {
-            assert_eq!(result["errorDetails"]["code"], "INVALID_REQUEST", "{id}: {result}");
-        }
-    }
-    for id in ["work_item.commit", "work_item.confirm_requirement", "work_item.choose_decision",
-        "work_item.set_delivery_target", "work_item.fetch", "work_item.migrate", "work_item.recover",
-        "work_item.revert", "work_item.deliver", "work_item.init_preview", "work_item.unknown"]
+    let call = |id: &str, args: Value| {
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":id,"arguments":args}})
+    };
+    for id in intcad_project::command::RECORD_COMMANDS.iter().map(|(id, _)| *id)
+        .filter(|id| id.starts_with("work_item.") && !offered.contains_key(*id))
+        .chain(["work_item.commit", "work_item.waive", "work_item.unknown"])
     {
-        let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":id,"arguments":{}}});
-        let reply = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope.clone(), true, call);
+        let reply = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope.clone(), true, call(id, json!({})));
         assert_eq!(reply.recv_timeout(Duration::from_secs(5)).unwrap()["error"]["code"], -32602, "{id}");
     }
 
-    let call = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
-        "name":"work_item.comment","arguments":{"id":goal,"text":"Paid and approved once"},
-    }});
     let mut signed_out = Host::signed_out("tool-matrix-signed-out");
-    let refused = ui::agent_chat::test_in_app_tool_request(&mut signed_out.app, scope.clone(), true, call.clone());
-    let refusal = settle_matrix_tool(&mut signed_out, refused, false);
-    assert_eq!(refusal["result"]["structuredContent"]["errorDetails"]["code"], "AUTH_REQUIRED", "{refusal}");
-    assert_eq!(host.git_text(&["show-ref"]), refs);
-
     host.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
-    let paid = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope, true, call);
-    let result = settle_matrix_tool(&mut host, paid, true);
+    for (suffix, read) in rows {
+        let id = format!("work_item.{suffix}");
+        let refused = ui::agent_chat::test_in_app_tool_request(&mut signed_out.app, scope.clone(), true, call(&id, json!({})));
+        let refusal = settle_matrix_tool(&mut signed_out, refused, None);
+        assert_eq!(refusal["result"]["structuredContent"]["errorDetails"]["code"], "AUTH_REQUIRED", "{id}: {refusal}");
+
+        // The window decoder refuses account, checkout and ref selectors before admission.
+        for field in ["project", "account", "copy", "source", "destination"] {
+            let request = ui::agent_chat::test_in_app_tool_request(
+                &mut host.app, scope.clone(), true, call(&id, json!({(field):"elsewhere"})),
+            );
+            let approval = (!read).then_some(true);
+            let result = settle_matrix_tool(&mut host, request, approval);
+            assert_eq!(result["result"]["isError"], true, "{id} {field}: {result}");
+            assert_eq!(result["result"]["structuredContent"]["errorDetails"]["code"], "INVALID_REQUEST", "{id} {field}: {result}");
+        }
+    }
+    assert_eq!(host.git_text(&["show-ref"]), refs);
+    assert!(billing.begun.lock().unwrap().is_empty());
+
+    let comment = call("work_item.comment", json!({"id":goal,"text":"Paid and approved once"}));
+    let declined = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope.clone(), true, comment.clone());
+    assert_eq!(
+        settle_matrix_tool(&mut host, declined, Some(false))["result"]["structuredContent"]["errorDetails"]["code"],
+        "APPROVAL_REQUIRED"
+    );
+    assert!(billing.begun.lock().unwrap().is_empty());
+    let paid = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope.clone(), true, comment);
+    let result = settle_matrix_tool(&mut host, paid, Some(true));
     assert_eq!(result["result"]["structuredContent"]["ok"], true, "{result}");
     let operations = billing.begun.lock().unwrap();
     assert_eq!(operations.len(), 1);
     assert_eq!(*billing.finalized.lock().unwrap(), [BillingResult::Succeeded]);
     assert_eq!(billing.store().settlement_intent(&operations[0]).unwrap(), Some(SettlementIntent::Commit(BillingResult::Succeeded)));
+    drop(operations);
     let events = WorkItems::open(&host.root).unwrap().events(&goal).unwrap();
     assert_eq!(events.iter().filter(|event| serde_json::to_string(event).unwrap().contains("Paid and approved once")).count(), 1);
+
+    // Call every advertised read with its normal arguments through the same lane.
+    for (suffix, _) in rows.into_iter().filter(|(_, read)| *read) {
+        let args = if suffix == "inspect" { json!({"id":goal}) } else { json!({}) };
+        let id = format!("work_item.{suffix}");
+        let request = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope.clone(), true, call(&id, args));
+        let result = settle_matrix_tool(&mut host, request, None);
+        assert_eq!(result["result"]["structuredContent"]["ok"], true, "{id}: {result}");
+    }
+
+    let operations = billing.begun.lock().unwrap();
+    assert_eq!(operations.len(), 6);
+    assert_eq!(operations.iter().map(|op| op.as_str()).collect::<std::collections::BTreeSet<_>>().len(), 6);
+    assert_eq!(*billing.finalized.lock().unwrap(), [BillingResult::Succeeded; 6]);
+    for operation in operations.iter() {
+        assert_eq!(billing.store().settlement_intent(operation).unwrap(), Some(SettlementIntent::Commit(BillingResult::Succeeded)));
+    }
 }
 
-fn settle_matrix_tool(host: &mut Host, reply: std::sync::mpsc::Receiver<Value>, needs_approval: bool) -> Value {
+fn settle_matrix_tool(host: &mut Host, reply: std::sync::mpsc::Receiver<Value>, approval: Option<bool>) -> Value {
     let deadline = Instant::now() + Duration::from_secs(15);
     let mut approved = false;
     loop {
         if let Some(id) = ui::agent_chat::test_pump_in_app_tools(&mut host.app) {
-            assert!(needs_approval && !approved, "unexpected or repeated approval");
+            assert!(!approved, "repeated approval");
+            let allow = approval.expect("unexpected approval");
             assert!(matches!(reply.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
-            ui::agent_chat::approve(&mut host.app, id, true);
+            ui::agent_chat::approve(&mut host.app, id, allow);
             approved = true;
         }
         host.app.logic(&host.ctx);
         if let Ok(result) = reply.try_recv() {
-            assert_eq!(approved, needs_approval, "{result}");
+            assert_eq!(approved, approval.is_some(), "{result}");
             return result;
         }
         assert!(Instant::now() < deadline, "the Assistant tool did not answer");
