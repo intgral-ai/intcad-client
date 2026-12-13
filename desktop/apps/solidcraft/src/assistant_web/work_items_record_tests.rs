@@ -1164,6 +1164,10 @@ fn record_save_destinations_refuse_project_owned_work_items_data() {
             assert!(!path.exists(), "{relative}");
         }
         let path = host.root.join(&event_dir).join("Wrong.sc");
+        assert!(!ui::save_job::start(&mut host.app, "file.save", json!({"path": path, "overwrite": true})),
+            "Save admitted a worker for an explicit path inside the item event directory");
+        assert!(host.app.status.as_ref().is_some_and(|(text, _, error)| *error && text == reason),
+            "{locale} Save with a path: {:?}", host.app.status);
         host.app.session.path = Some(path.to_string_lossy().into_owned());
         assert!(!ui::save_job::start(&mut host.app, "file.save", json!({})));
         assert!(host.app.status.as_ref().is_some_and(|(text, _, error)| *error && text == reason),
