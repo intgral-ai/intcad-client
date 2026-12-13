@@ -401,6 +401,26 @@ pub fn intercept(app: &mut SolveApp, req: &mut crate::control::ControlRequest) -
     true
 }
 
+#[cfg(feature = "test-support")]
+pub(crate) fn test_stage_exit_cursor(app: &mut SolveApp, mut req: crate::control::ControlRequest) {
+    let reissue = crate::control::Reissue::from_request(&mut req);
+    app.agent.job = Some(Job {
+        method: req.method,
+        params: req.params,
+        reply: req.reply,
+        chat_turn: req.chat_turn,
+        guarded: req.guarded,
+        reissue,
+        stops: VecDeque::new(),
+        glide: 0.0,
+        click: 0.0,
+        from: Pos2::ZERO,
+        started: app.now,
+        clicked: false,
+        ahead: None,
+    });
+}
+
 impl SolveApp {
     /// Where the agent pointer starts: where it was, else the middle of the viewport.
     fn cursor_start(&self) -> Pos2 {
