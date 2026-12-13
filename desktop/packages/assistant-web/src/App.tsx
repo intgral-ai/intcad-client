@@ -2618,7 +2618,7 @@ export function App({ state }: { state: AssistantState | null }) {
                   </div>
                 )}
                 {confirmNew}
-                {inbox && boundGoal && <WorkItemsRequestCards inbox={inbox} goal={boundGoal} />}
+                {inbox && boundGoal && <WorkItemsRequestCards inbox={inbox} goal={boundGoal} activation={state.ticketActivation} />}
                 {signIn && <SignIn state={state} />}
                 {turns.length === 0 && state.pending.length === 0 && !signIn && <Welcome state={state} />}
                 {turns.map((turn, index) => {

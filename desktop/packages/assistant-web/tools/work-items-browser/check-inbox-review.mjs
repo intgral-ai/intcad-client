@@ -10,7 +10,8 @@ function inboxFixture(strings) {
     tasks: [{ item: 'ticket', title: 'Make the bracket', integrated: true }] };
   const words = {
     confirm: strings.workItemsInboxConfirm, edit: strings.workItemsRequirementEdit, changed: strings.workItemsInboxChanged,
-    title: strings.workItemsRequirementTitle, type: strings.workItemsInboxCheckType, save: strings.workItemsSave,
+    title: strings.workItemsRequirementTitle, description: strings.workItemsDescription,
+    type: strings.workItemsInboxCheckType, save: strings.workItemsSave,
     cancel: strings.workItemsCancel, design: strings.workItemsHandoffDesign, volume: strings.workItemsInboxVolume,
     units: strings.workItemsInboxUnits, partial: strings.workItemsRequirementCarryNeeded,
     refused: strings.workItemsInboxRefused, carry: strings.workItemsInboxCarry,

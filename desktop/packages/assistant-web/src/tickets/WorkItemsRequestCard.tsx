@@ -1,35 +1,45 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/ds/components/Button';
 import { post } from '../host';
 import type { RequestConstraint, WorkItemsGoalProgress, WorkItemsHumanAnswer, WorkItemsHumanRequest, WorkItemsInbox } from '../host';
+import { workItemRequestId } from './shared';
 
-type Props = { inbox: WorkItemsInbox; goal: WorkItemsGoalProgress; context?: string };
+type Props = { inbox: WorkItemsInbox; goal: WorkItemsGoalProgress; context?: string; activation?: string };
 type Draft = {
   seen: string; title: string; kind: RequestConstraint['kind']; design: string;
   values: [string, string, string]; largerUnits: boolean;
 };
 
 /** The shared request list is a projection, including what remains after an answer. */
-export function WorkItemsRequestCards({ inbox, goal, context }: Props) {
+export function WorkItemsRequestCards({ inbox, goal, context, activation }: Props) {
   const words = inbox.words;
   if (!words || !inbox.humanControlsReady) return null;
   const rows = inbox.requests.filter(row => row.goal === goal.goal && (row.kind !== 'setTarget' || goal.targetChoices?.length));
-  const response = inbox.lastResponse?.goal === goal.goal ? inbox.lastResponse : null;
   return <>
-    {rows.map(row => <WorkItemsRequestCard key={`${row.kind}/${row.item}`} inbox={inbox} goal={goal} row={row} context={context} />)}
-    {response && <p role="status" className="text-sm">
-      {response.error ? words[response.error] : response.skippedGoals?.length ? words.partial : words.recorded}
-    </p>}
+    {rows.map(row => <WorkItemsRequestCard key={`${row.kind}/${row.item}`} inbox={inbox} goal={goal} row={row} context={context} activation={activation} />)}
+    <WorkItemsResponse inbox={inbox} goal={goal.goal} />
   </>;
 }
 
+function WorkItemsResponse({ inbox, goal, item }: { inbox: WorkItemsInbox; goal: string; item?: string }) {
+  const { lastResponse: response, words } = inbox;
+  if (!response || !words || (item ? response.item !== item : response.goal !== goal)) return null;
+  return <p role="status" className="text-sm">
+    {response.error ? words[response.error] : response.skippedGoals?.length ? words.partial : words.recorded}
+  </p>;
+}
+
 /** Same controls and revision pin in the goal panel and in the bound conversation. */
-export function WorkItemsRequestCard({ inbox, goal, row, context, editOnly = false, onClose }: Props & {
+export function WorkItemsRequestCard({ inbox, goal, row, context, activation, editOnly = false, onClose }: Props & {
   row: WorkItemsHumanRequest; editOnly?: boolean; onClose?: () => void;
 }) {
   const words = inbox.words!;
   const designs = inbox.designs ?? [];
   const constraint = row.constraint;
+  const designPath = constraint && 'design' in constraint ? constraint.design : undefined;
+  const designName = designs.find(design => design.path === designPath)?.name
+    ?? designPath?.split('/').at(-1)?.replace(/\.[^.]+$/, '');
+  const submission = useRef<string>();
   const initialDraft = (): Draft => ({
     seen: row.seen ?? '', title: row.title, kind: constraint?.kind ?? 'manual',
     design: constraint && 'design' in constraint ? constraint.design : designs[0]?.path ?? '',
@@ -44,19 +54,23 @@ export function WorkItemsRequestCard({ inbox, goal, row, context, editOnly = fal
   const enabled = !inbox.readOnly && inbox.loaded && row.answerable !== false && !goal.legacy && !goal.readOnly;
   const send = (response?: WorkItemsHumanAnswer) => {
     if (inbox.generation == null || !row.seen) return;
-    const target = { context, generation: inbox.generation, goal: row.goal, item: row.item, seen: row.seen };
+    const target = { context, activation, generation: inbox.generation, goal: row.goal, item: row.item, seen: row.seen };
     if (!response) post({ type: 'ticket_work_items_request_open', ...target });
-    else if (enabled) post({ type: 'ticket_work_items_request_respond', ...target, response });
+    else if (enabled) {
+      const id = workItemRequestId();
+      if (response.kind === 'edit') submission.current = id;
+      post({ type: 'ticket_work_items_request_respond', ...target, response, submission: id });
+    }
   };
   const stale = !!draft && draft.seen !== row.seen;
   const editing = enabled && !stale;
   const response = inbox.lastResponse;
   useEffect(() => {
-    if (stale && response?.goal === row.goal && response.item === row.item && response.operation === 'edit' && !response.error) {
+    if (submission.current && response?.submission === submission.current && response.operation === 'edit' && !response.error) {
+      submission.current = undefined;
       setDraft(null);
-      onClose?.();
     }
-  }, [stale, response, row.goal, row.item, onClose]);
+  }, [response]);
   const validModel = designs.some(design => design.path === draft?.design);
   const values = draft?.values.map(Number) ?? [];
   let bound: RequestConstraint | null = null;
@@ -82,12 +96,18 @@ export function WorkItemsRequestCard({ inbox, goal, row, context, editOnly = fal
   }[row.kind];
   return <section data-work-items-request className="min-w-0 space-y-2 rounded-md border border-border bg-card p-3 text-sm">
     <h3 className="break-words font-semibold"><bdi>{row.title}</bdi></h3>
+    {row.description && <dl>
+      <dt className="text-xs font-medium">{words.description}</dt>
+      <dd className="whitespace-pre-wrap break-words">{row.description}</dd>
+    </dl>}
     {row.edited && <p>{words.edited}</p>}
     {row.source?.quote && <blockquote className="whitespace-pre-wrap break-words border-s-2 border-border ps-2">{row.source.quote}</blockquote>}
     {row.source?.path && <p className="break-words text-xs"><bdi>{row.source.path.split('/').at(-1)}</bdi></p>}
     {constraint && <p>{constraint.kind === 'manual' ? words.manual : words.automatic}</p>}
+    {designName && <p className="break-words">{words.design}: <bdi>{designName}</bdi></p>}
     {constraint?.kind === 'volume' && <p>≤ {constraint.max_mm3} mm³</p>}
     {constraint?.kind === 'envelope' && <p>≤ {constraint.max_mm.join(' × ')} mm</p>}
+    {editOnly && <WorkItemsResponse inbox={inbox} goal={row.goal} item={row.item} />}
     {draft ? <form className="space-y-2" onSubmit={event => {
       event.preventDefault();
       if (!editing || !bound || !draft.title.trim()) return;
@@ -137,7 +157,16 @@ export function WorkItemsRequestCard({ inbox, goal, row, context, editOnly = fal
         <Button size="sm" type="submit" aria-disabled={!editing || !bound || !draft.title.trim()}>{words.save}</Button>
         <Button size="sm" type="button" variant="ghost" onClick={() => { setDraft(null); onClose?.(); }}>{words.cancel}</Button>
       </div>
-    </form> : <>
+    </form> : editOnly ? <>
+      {inbox.requests.filter(retry => retry.kind === 'carry' && retry.item === row.item).map(retry => {
+        const target = inbox.goals.find(candidate => candidate.goal === retry.goal);
+        return target && <div key={target.goal}>
+          <p>{target.title}</p>
+          <WorkItemsRequestCard inbox={inbox} goal={target} row={retry} context={context} activation={activation} />
+        </div>;
+      })}
+      <Button size="sm" variant="ghost" onClick={onClose}>{words.cancel}</Button>
+    </> : <>
       {selector && <label className="block">{action}
         <select className="block w-full rounded border border-border bg-background p-1" aria-disabled={!enabled} aria-label={action}
             value={selected} onChange={event => {

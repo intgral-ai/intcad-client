@@ -135,7 +135,7 @@ await fixture(async function partialConfirmationUpdatesBothSurfaces(page, push, 
   assert.equal(edit.seen, finish.seen);
   const edited = { ...finish, seen: 'finish-edited', title: 'Draft revision', edited: true };
   await push({ ...chat, workItemsInbox: { ...next, generation: 4, requests: [edited],
-    lastResponse: { item: finish.item, goal: goal.goal, operation: 'edit' } } });
+    lastResponse: { item: finish.item, goal: goal.goal, operation: 'edit', submission: edit.submission } } });
   assert.equal(await cards.getByText(words.edited, { exact: true }).count(), 1);
   await cards.getByRole('button', { name: confirm, exact: true }).click();
   const confirmation = await page.evaluate(() => window.messages.filter(message => message.type === 'ticket_work_items_request_respond').at(-1));

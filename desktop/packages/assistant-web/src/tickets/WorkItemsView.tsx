@@ -745,7 +745,8 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
             {standaloneRequirement && showingRequirement && (inbox && linkedGoal && linkedRequirement
               ? <WorkItemsRequestCard editOnly inbox={inbox} goal={linkedGoal} context={context}
                 row={{ goal: linkedGoal.goal, item: linkedRequirement.item, seen: linkedRequirement.seen ?? undefined, kind: 'confirm',
-                  title: linkedRequirement.title, source: linkedRequirement.source, constraint: linkedRequirement.constraint,
+                  title: linkedRequirement.title, description: linkedRequirement.description,
+                  source: linkedRequirement.source, constraint: linkedRequirement.constraint,
                   answerable: canWrite && !owned && !goalBlocks }}
                 onClose={() => setStandaloneRequirement(null)} />
               : <StandaloneRequirementForm editor={standaloneRequirement} context={context}

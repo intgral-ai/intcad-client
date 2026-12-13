@@ -162,7 +162,9 @@ pub struct State {
     #[cfg(not(target_arch = "wasm32"))]
     page_owner: Option<PageOwner>,
     #[cfg(not(target_arch = "wasm32"))]
-    page_activation: u64,
+    page_activation: PageActivation,
+    #[cfg(not(target_arch = "wasm32"))]
+    assistant_page_activation: PageActivation,
     #[cfg(not(target_arch = "wasm32"))]
     write_refusals: Vec<serde_json::Value>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -382,7 +384,7 @@ pub fn root(app: &mut SolveApp) -> Option<PathBuf> {
         };
         if app.tickets.page_owner.as_ref() != Some(&owner) {
             app.tickets.page_owner = Some(owner);
-            app.tickets.page_activation = app.tickets.page_activation.wrapping_add(1);
+            app.tickets.page_activation.advance();
         }
     }
     app.tickets.root.clone()
@@ -391,7 +393,30 @@ pub fn root(app: &mut SolveApp) -> Option<PathBuf> {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn page_activation(app: &mut SolveApp) -> u64 {
     root(app);
-    app.tickets.page_activation
+    app.tickets.page_activation.0
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct PageActivation(u64);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PageActivation {
+    fn advance(&mut self) { self.0 = self.0.wrapping_add(1); }
+
+    fn read(action: &serde_json::Value) -> Option<u64> {
+        action["activation"].as_str()?.parse().ok()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn activate_assistant_page(app: &mut SolveApp) {
+    app.tickets.assistant_page_activation.advance();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn assistant_page_activation(app: &SolveApp) -> String {
+    app.tickets.assistant_page_activation.0.to_string()
 }
 
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
@@ -1277,6 +1302,9 @@ pub(crate) fn inbox_page(app: &mut SolveApp) -> work_items_inbox::InboxSnapshot 
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn receive_work_items_request(app: &mut SolveApp, action: &serde_json::Value, from_chat: bool, open: bool) -> Result<(), String> {
+    if from_chat && PageActivation::read(action) != Some(app.tickets.assistant_page_activation.0) {
+        return Err(crate::i18n::tr_reading("ui.work_items_inbox_changed").into());
+    }
     if !from_chat && action["context"].as_str() != Some(app.tickets.work_items.context().as_str()) {
         return Err(STALE_PAGE.into());
     }
@@ -2840,7 +2868,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "workItemsContext": app.tickets.work_items.context(),
             "workItemsSetupError": app.tickets.work_items_setup_error,
             "ticketPanelReadOnly": read_only,
-            "ticketActivation": app.tickets.page_activation.to_string(),
+            "ticketActivation": app.tickets.page_activation.0.to_string(),
             "ticketWriteRefusals": app.tickets.write_refusals,
             "workItemsCanComment": !read_only && app.tickets.host.enabled && work_items_record::readable_checkout(app).is_some(),
             "workItemsCanReturnToMain": app.tickets.work_items_inbox.has_separate_main(),
@@ -2917,7 +2945,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
         "view": "tickets",
         "workItemsInbox": inbox,
         "ticketPanelReadOnly": read_only,
-        "ticketActivation": tickets.page_activation.to_string(),
+        "ticketActivation": tickets.page_activation.0.to_string(),
         "workItemsAccountEntry": account_entry,
         "workItemsContext": tickets.work_items.context(),
         "workItemsOwned": owner_reason.is_some(),
@@ -3333,7 +3361,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
     }
     let write = access == Some(PageMessageAccess::Write);
     let needs_activation = write || (kind.starts_with("ticket_") && !kind.starts_with("ticket_work_items_"));
-    if needs_activation && !action["activation"].as_str().and_then(|value| value.parse::<u64>().ok()).is_some_and(|activation| {
+    if needs_activation && !PageActivation::read(&action).is_some_and(|activation| {
         if write {
             verify_page_activation(app, activation)
         } else {

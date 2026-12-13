@@ -744,8 +744,16 @@ pub fn state(app: &mut SolveApp) -> String {
         fields.insert("suggestion".into(), super::predict::page(app));
     }
     #[cfg(not(target_arch = "wasm32"))]
-    { page["workItemsInbox"] = json!(inbox); }
+    {
+        page["workItemsInbox"] = json!(inbox);
+        page["ticketActivation"] = json!(crate::tickets::assistant_page_activation(app));
+    }
     page.to_string()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn page_ready(app: &mut SolveApp) {
+    crate::tickets::activate_assistant_page(app);
 }
 
 /// One message from the page, as JSON `{"type": …}`. Only these are acted on, each checked

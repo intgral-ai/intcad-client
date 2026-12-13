@@ -170,6 +170,7 @@ export interface MissingAgent {
 
 export interface AssistantState {
   workItemsInbox?: WorkItemsInbox;
+  ticketActivation?: string;
   items: Item[];
   /** A text file open from a file card: the start of its text; `markdown`: drawn as Markdown. */
   filePreview: { name: string; text: string; markdown: boolean } | null;
@@ -689,13 +690,14 @@ export interface WorkItemsInbox {
   requests: WorkItemsHumanRequest[];
   designs?: WorkItemsDesignChoice[];
   words?: WorkItemsRequestWords;
-  lastResponse?: { item: string; goal?: string; operation?: string; error?: 'signIn' | 'changed' | 'busy' | 'unavailable' | 'refused' | null;
+  lastResponse?: { item: string; goal?: string; operation?: string; submission?: string | null;
+    error?: 'signIn' | 'changed' | 'busy' | 'unavailable' | 'refused' | null;
     skippedGoals?: string[] } | null;
 }
 
 export type WorkItemsRequestWords = Record<
   'confirm' | 'edit' | 'carry' | 'choose' | 'reason' | 'target' | 'open' | 'edited' | 'automatic' | 'manual' |
-  'save' | 'cancel' | 'title' | 'type' | 'design' | 'volume' | 'envelope' | 'units' |
+  'save' | 'cancel' | 'title' | 'description' | 'type' | 'design' | 'volume' | 'envelope' | 'units' |
   'axisX' | 'axisY' | 'axisZ' | 'recorded' | 'partial' | 'changed' | 'signIn' | 'busy' | 'unavailable' | 'refused', string>;
 
 export type RequestConstraint = { kind: 'manual' } | { kind: 'volume'; design: string; max_mm3: number } |
@@ -703,7 +705,7 @@ export type RequestConstraint = { kind: 'manual' } | { kind: 'volume'; design: s
 
 export interface WorkItemsHumanRequest {
   goal: string; item: string; seen?: string; answerable?: boolean;
-  kind: 'confirm' | 'choose' | 'setTarget' | 'carry'; title: string;
+  kind: 'confirm' | 'choose' | 'setTarget' | 'carry'; title: string; description?: string;
   source?: { quote?: string; path?: string; locator?: string } | null;
   constraint?: RequestConstraint | null;
   edited?: boolean;
@@ -731,7 +733,8 @@ export interface WorkItemsGoalProgress {
   editingHere?: boolean;
   legacy?: boolean;
   readOnly?: boolean;
-  scanLayout?: { outcome?: 'closed' | 'delivered' | 'undone' | null; allTasksIntegrated: boolean };
+  scanLayout?: { outcome?: 'closed' | 'delivered' | 'undone' | null; allTasksIntegrated: boolean;
+    passed?: number; waived?: number; integrated?: number };
   unknown?: boolean;
   satisfied: boolean;
   assistantClosureReady: boolean;
@@ -1086,7 +1089,7 @@ type WorkItemsOpenAssistant = { type: 'ticket_work_items_resume_goal'; context: 
 type WorkItemsRequestAction = (
   | { type: 'ticket_work_items_request_open' }
   | { type: 'ticket_work_items_request_respond'; response: WorkItemsHumanAnswer }
-) & { context?: string; generation: number; goal: string; item: string; seen: string };
+) & { context?: string; activation?: string; submission?: string; generation: number; goal: string; item: string; seen: string };
 
 type WorkItemsPanelAction = (
   | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsGoalAction | WorkItemsDeliveryChangeAction | WorkItemsNavigation
@@ -1278,7 +1281,8 @@ export function pictureUrl(key: string) {
 }
 
 export function post(action: Action | TicketAction | WorkItemsPanelAction) {
-  const activation = action.type.startsWith('ticket_') ? latest?.ticketActivation : undefined;
+  const activation = 'activation' in action && action.activation !== undefined ? action.activation
+    : action.type.startsWith('ticket_') ? latest?.ticketActivation : undefined;
   window.ipc?.postMessage(JSON.stringify(activation === undefined ? action : { ...action, activation }));
 }
 

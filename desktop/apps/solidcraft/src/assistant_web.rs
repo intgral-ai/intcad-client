@@ -720,6 +720,8 @@ impl AssistantWeb {
                 self.told.clear();
                 if self.page == Page::Tickets {
                     solidcraft_ui_egui::tickets::goal_page_reset(solve, true);
+                } else {
+                    web::page_ready(solve);
                 }
                 #[cfg(target_os = "linux")]
                 {

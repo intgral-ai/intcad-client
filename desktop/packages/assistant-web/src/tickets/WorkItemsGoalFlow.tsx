@@ -12,9 +12,9 @@ function counts(goal: Goal) {
   const confirmed = goal.requirements.filter(row => row.confirmed === true);
   return {
     total: confirmed.length,
-    passed: confirmed.filter(row => row.verdict === 'pass').length,
-    waived: confirmed.filter(row => row.verdict === 'waived').length,
-    integrated: goal.tasks.filter(task => task.integrated).length,
+    passed: goal.scanLayout?.passed ?? confirmed.filter(row => row.verdict === 'pass').length,
+    waived: goal.scanLayout?.waived ?? confirmed.filter(row => row.verdict === 'waived').length,
+    integrated: goal.scanLayout?.integrated ?? goal.tasks.filter(task => task.integrated).length,
   };
 }
 
@@ -24,7 +24,7 @@ type NextStep = { kind: GoalAction; group: Group; state: string; action: string;
 
 export function goalNextStep(goal: Goal, request: Request | undefined, words: Words): NextStep {
   const next = describeGoal(goal, request, words);
-  return goal.scanLayout ? { ...next, state: words.workItemsGoalProblem, verifying: true } : next;
+  return goal.scanLayout ? { ...next, verifying: true } : next;
 }
 
 function describeGoal(goal: Goal, request: Request | undefined, words: Words): NextStep {
@@ -96,9 +96,11 @@ export function GoalHome({ inbox, otherGoals, words, canCreate, canWrite, open, 
       </h2>
       {goal.editingHere && <p className="text-xs font-medium">{words.workItemsGoalHere}</p>}
       {goal.designName && <p className="break-words text-xs"><bdi>{goal.designName}</bdi></p>}
-      <p className="break-words text-sm">{next.state}</p>
-      {task && !goal.unknown && <p className="break-words text-xs">{task.title}</p>}
-      {!goal.unknown && <p className="text-xs text-muted-foreground">{progressText(goal, words).join(' · ')}</p>}
+      <p className={`break-words text-sm ${next.verifying ? 'text-muted-foreground' : ''}`} aria-busy={next.verifying}>
+        {next.state}{next.verifying && <span className="sr-only"> {words.workItemsGoalProblem}</span>}
+      </p>
+      {task && <p className="break-words text-xs">{task.title}</p>}
+      <p aria-busy={next.verifying} className="text-xs text-muted-foreground">{progressText(goal, words).join(' · ')}</p>
       <WorkItemsRequestCards inbox={inbox} goal={goal} context={context} />
       {!shared && next.action && (!['new', 'setTarget', 'openAssistant'].includes(next.kind) || canWrite) && <Button size="sm" variant={next.secondary ? 'ghost' : 'primary'}
         disabled={next.kind === 'new' && !canCreate}

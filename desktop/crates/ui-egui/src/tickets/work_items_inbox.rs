@@ -71,6 +71,9 @@ pub struct GoalProgress {
 pub struct ScanLayout {
     outcome: Option<OutcomeKind>,
     all_tasks_integrated: bool,
+    passed: usize,
+    waived: usize,
+    integrated: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -145,6 +148,7 @@ pub struct HumanRequest {
     pub seen: String,
     pub goal: String,
     pub title: String,
+    pub description: String,
     pub kind: RequestKind,
     pub alternatives: Vec<kinds::Alternative>,
     pub answerable: bool,
@@ -177,6 +181,19 @@ pub enum HumanAction {
     OpenItem,
 }
 
+impl HumanAction {
+    fn operation(&self) -> &'static str {
+        match self {
+            Self::Confirm => "confirm",
+            Self::Edit { .. } => "edit",
+            Self::Carry => "carry",
+            Self::Choose { .. } => "choose",
+            Self::SetTarget { .. } => "setTarget",
+            Self::OpenItem => "open",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ResponseError { SignIn, Changed, Busy, Unavailable, Refused }
@@ -199,6 +216,7 @@ pub struct ResponseOutcome {
     pub item: String,
     pub goal: String,
     pub operation: &'static str,
+    pub submission: Option<String>,
     pub error: Option<ResponseError>,
     pub skipped_goals: Vec<String>,
 }
@@ -311,6 +329,9 @@ pub(super) fn page(app: &mut SolveApp) -> InboxSnapshot {
                 goal.scan_layout = Some(ScanLayout {
                     outcome: goal.outcome.as_ref().map(|outcome| outcome.kind),
                     all_tasks_integrated: goal.tasks.iter().all(|task| task.integrated),
+                    passed: goal.requirements.iter().filter(|row| row.confirmed == Some(true) && row.verdict == Verdict::Pass).count(),
+                    waived: goal.requirements.iter().filter(|row| row.confirmed == Some(true) && row.verdict == Verdict::Waived).count(),
+                    integrated: goal.tasks.iter().filter(|task| task.integrated).count(),
                 });
             }
         }
@@ -337,6 +358,7 @@ fn request_words() -> BTreeMap<&'static str, String> {
         ("save", "ui.work_items_save"),
         ("cancel", "ui.work_items_requirement_cancel"),
         ("title", "ui.work_items_requirement_title"),
+        ("description", "ui.work_items_description"),
         ("type", "ui.work_items_inbox_check_type"),
         ("design", "ui.work_items_handoff_design"),
         ("volume", "ui.work_items_inbox_volume"),
@@ -410,7 +432,8 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
             result => {
                 if state.scope.as_ref() == Some(owner) {
                     state.snapshot.last_response = Some(result.unwrap_or_else(|_| ResponseOutcome {
-                        item: String::new(), goal: String::new(), operation: "", error: Some(ResponseError::Unavailable), skipped_goals: Vec::new(),
+                        item: String::new(), goal: String::new(), operation: "", submission: None,
+                        error: Some(ResponseError::Unavailable), skipped_goals: Vec::new(),
                     }));
                 }
                 state.writing = None;
@@ -751,7 +774,7 @@ fn check_error(error: CheckError) -> StoreError {
 fn request(goal: &Item, found: &gate::LocalTask, item: &Item, kind: RequestKind, alternatives: Vec<kinds::Alternative>) -> HumanRequest {
     HumanRequest {
         item: item.id.clone(), seen: found.tip.clone(), goal: goal.id.clone(), title: item.title.clone(),
-        kind, alternatives, answerable: true, source: None, constraint: None, edited: false,
+        description: item.description.clone(), kind, alternatives, answerable: true, source: None, constraint: None, edited: false,
     }
 }
 
@@ -805,6 +828,10 @@ fn recorded_outcome(
 /// Accept a response from a trusted native panel. Success means the response was
 /// queued; the owner publishes its recorded outcome only after the worker returns.
 pub fn apply_human(app: &mut SolveApp, response: HumanResponse) -> Result<(), ResponseError> {
+    apply_human_with_submission(app, response, None)
+}
+
+fn apply_human_with_submission(app: &mut SolveApp, response: HumanResponse, submission: Option<String>) -> Result<(), ResponseError> {
     observe(app);
     let state = &mut app.tickets.work_items_inbox;
     let scope = state.scope.clone().ok_or(ResponseError::Unavailable)?;
@@ -849,17 +876,10 @@ pub fn apply_human(app: &mut SolveApp, response: HumanResponse) -> Result<(), Re
     let (send, receive) = mpsc::channel();
     let worker_checkout = checkout.clone();
     std::thread::Builder::new().name("work-items-human-response".into()).spawn(move || {
-        let operation = match response.action {
-            HumanAction::Confirm => "confirm",
-            HumanAction::Edit { .. } => "edit",
-            HumanAction::Carry => "carry",
-            HumanAction::Choose { .. } => "choose",
-            HumanAction::SetTarget { .. } => "setTarget",
-            HumanAction::OpenItem => unreachable!("opened on the owner"),
-        };
+        let operation = response.action.operation();
         let result = write(&root, &worker_checkout, &writer, &actor, &response, &goal, selected.as_ref());
         let (error, skipped_goals) = match result { Ok(skipped) => (None, skipped), Err(error) => (Some(error), Vec::new()) };
-        let _ = send.send(ResponseOutcome { item: response.item, goal: response.goal, operation, error, skipped_goals });
+        let _ = send.send(ResponseOutcome { item: response.item, goal: response.goal, operation, submission, error, skipped_goals });
     }).map_err(|_| ResponseError::Unavailable)?;
     let state = &mut app.tickets.work_items_inbox;
     state.writing = Some((scope, checkout, receive));
@@ -877,6 +897,7 @@ pub(super) fn receive_panel(app: &mut SolveApp, action: &serde_json::Value, from
     let goal = field("goal")?;
     let item = field("item")?;
     let seen = field("seen")?;
+    let submission = action["submission"].as_str().filter(|value| value.len() <= 128).map(str::to_owned);
     let action = if open { HumanAction::OpenItem } else {
         let response = serde_json::from_value(action["response"].clone()).map_err(|_| ResponseError::Refused)?;
         if matches!(response, HumanAction::OpenItem) { return Err(ResponseError::Refused) }
@@ -889,7 +910,17 @@ pub(super) fn receive_panel(app: &mut SolveApp, action: &serde_json::Value, from
     {
         return Err(ResponseError::Changed);
     }
-    apply_human(app, HumanResponse { generation, goal, item, seen, action })?;
+    let operation = action.operation();
+    let response = HumanResponse { generation, goal: goal.clone(), item: item.clone(), seen, action };
+    if let Err(error) = apply_human_with_submission(app, response, submission.clone()) {
+        let state = &mut app.tickets.work_items_inbox;
+        if submission.is_some() && state.writing.is_none() {
+            state.snapshot.last_response = Some(ResponseOutcome {
+                goal, item, operation, submission, error: Some(error), skipped_goals: Vec::new(),
+            });
+        }
+        return Err(error);
+    }
     if open {
         app.preferences.right_rail_open = crate::right_rail::Item::Tickets.id().to_owned();
     }
