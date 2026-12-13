@@ -6520,6 +6520,54 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn keep_releases_a_publication_archive_after_a_later_save_moves_the_target() {
+        let (_owner, root, design) = scratch_project("keep-moved-archive");
+        let git = Git::open(&root).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let payload = b"restored history payload\n";
+        let tree = git.tree_from(Some(&base), &[("model.txt".into(), Some(payload.to_vec()))]).unwrap();
+        let revision = git.commit_object(&tree, &[base.clone()], "restore source").unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "work_items::action::tests::interrupt_publication_child"])
+            .env("INTCAD_TEST_ACTION_ROOT", &root)
+            .env("INTCAD_TEST_PUBLICATION_REVISION", &revision)
+            .env("INTCAD_TEST_ACTION_STOP", "publication-ref")
+            .status().unwrap();
+        assert_eq!(status.code(), Some(77));
+        let landed = git.resolve("HEAD").unwrap();
+        assert_ne!(landed, base);
+        let unrelated = root.join("unrelated.txt");
+        std::fs::write(&unrelated, b"blocks verification").unwrap();
+        let outcomes = recover(&git).unwrap();
+        let [Recovery::Manual { action: archive, directory }] = outcomes.as_slice() else { panic!("{outcomes:?}") };
+        assert_eq!(std::fs::read(archived_label(directory, "new", payload)).unwrap(), payload);
+
+        std::fs::remove_file(unrelated).unwrap();
+        std::fs::write(&design, b"a later saved design\n").unwrap();
+        let snapshot = snapshot_saved(&design).unwrap().unwrap();
+        let RecordOutcome::Recorded { commit, .. } = record_saved(&git, &snapshot, "Later save")
+            else { panic!("the save must advance the target after the archive") };
+        assert_ne!(commit, landed);
+        assert!(recover(&git).unwrap().is_empty(), "recovery cannot verify the advanced target as the archived tip");
+        assert!(matches!(
+            discard_publication_archive(&git, archive, true, || Ok(())),
+            Err(ActionError::Refused { reason: crate::work_items::RefusalReason::DeliveryMoved, .. })
+        ));
+        let target = "refs/heads/main";
+        assert!(matches!(require_no_publication_archive(&git, target),
+            Err(ActionError::Git(GitError::InterruptedAction(_)))));
+
+        let manifest = std::fs::read(directory.join("action.json")).unwrap();
+        without_checkout_writes(&git, || keep_recovery_archive(&git, archive).unwrap());
+        assert!(!directory.exists());
+        let resolved = git.private_read_path("recovery").join("resolved").join(archive);
+        assert_eq!(std::fs::read(resolved.join("action.json")).unwrap(), manifest);
+        assert_eq!(std::fs::read(archived_label(&resolved, "new", payload)).unwrap(), payload);
+        assert_eq!(git.resolve(target).unwrap(), commit);
+        require_no_publication_archive(&git, target).unwrap();
+    }
+
+    #[test]
     fn archived_publication_recovery_rolls_back_a_crlf_checkout_or_completes_a_moved_ref() {
         for move_ref in [false, true] {
             let (_owner, root, git, action, old_bytes, new_bytes) = archived_publication_fixture("archived-crlf", move_ref);
