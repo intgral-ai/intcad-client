@@ -801,9 +801,19 @@ pub(crate) fn work_items_save_block_reason(app: &SolveApp, command: &str, params
     } else {
         app.session.path.as_deref().map(std::path::PathBuf::from)
     };
+    let target = target.as_deref();
+    let reserved = |path: &std::path::Path| {
+        intcad_project::project::Project::locate(path).is_some_and(|root| {
+            path.strip_prefix(root).is_ok_and(intcad_project::work_items::action::is_work_items_data_path)
+        })
+    };
+    if target.is_some_and(|path| {
+        reserved(path) || intcad_project::path::canonical_with_missing(path).as_deref().is_some_and(reserved)
+    }) {
+        return Some("ui.work_items_save_project_records");
+    }
     // The two conditions are independent: another checkout's writer must not mask a reload that
     // still owns this save's destination.
-    let target = target.as_deref();
     if let Some((_, reason)) = work_items_record::paused_recovery_save_holds(app).find(|(checkout, _)| {
         target.is_some_and(|path| intcad_project::path::relative_within(path, checkout).is_some())
     }) {
