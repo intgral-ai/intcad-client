@@ -223,6 +223,13 @@ fn a_failed_recovery_keeps_the_goal_hold_and_a_successful_one_clears_it() {
     let gate = ui::tickets::test_stall_next_recovery_worker();
     ui::tickets::test_fail_next_recovery_worker();
     host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+    assert!(ui::tickets::work_items_recovery_busy(&host.app));
+    // Let a different owner finish recovery while this worker is still parked. It must not
+    // consume the failure armed for this checkout's worker.
+    let mut other = Host::new("interleaved-recovery");
+    let other_context = other.context();
+    other.send(json!({"type":"ticket_work_items_recovery_run","context":other_context})).unwrap();
+    other.wait_recovery();
     gate.send(()).unwrap();
     host.wait_recovery();
     assert!(ui::tickets::test_goal_held(&host.app, "goal"),
@@ -230,6 +237,7 @@ fn a_failed_recovery_keeps_the_goal_hold_and_a_successful_one_clears_it() {
     let state = host.state();
     assert!(state["workItemsUnrecorded"]["error"].is_object(),
         "a failed recovery must show an uncertain notice: {state}");
+    assert!(other.state()["workItemsUnrecorded"]["error"].is_null(), "A's forced failure leaked into B");
     // A later, successful recovery of this checkout clears only its own hold.
     host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
     host.wait_recovery();
@@ -1964,6 +1972,11 @@ fn pending_decisions_are_not_offered_or_acted_on_for_another_root() {
     let git_b = intcad_project::work_items::Git::open(&root_b).unwrap();
     let tip_b = git_b.resolve("HEAD").unwrap();
     let design_b = std::fs::read(root_b.join("Box.sc")).unwrap();
+    for route in ["restore", "discard", "keep"] {
+        let error = host.send(json!({"type":format!("ticket_work_items_recovery_{route}"),
+            "context":context,"action":"crossroot","root":root_b,"confirm":true})).unwrap_err();
+        assert!(error.contains("another project"), "{route} looked up A's decision in B: {error}");
+    }
     let mut results = Vec::new();
     for route in ["restore", "discard", "keep"] {
         let result = host.send(json!({"type":format!("ticket_work_items_recovery_{route}"),
@@ -1982,6 +1995,42 @@ fn pending_decisions_are_not_offered_or_acted_on_for_another_root() {
     assert!(a["workItemsUnrecorded"]["restoreConfirm"].is_array(), "A's prompt was lost");
     host.send(json!({"type":"ticket_work_items_recovery_keep","context":a["workItemsContext"],
         "action":"crossroot","root":host.root.to_string_lossy()})).unwrap();
+    std::fs::remove_dir_all(root_b).unwrap();
+}
+
+#[test]
+fn archive_actions_accept_an_equivalent_checkout_spelling() {
+    let mut host = Host::new("alias-decisions");
+    let bytes = std::fs::read(&host.design).unwrap();
+    let saved = design_bytes(7.0);
+    let base = design_bytes(9.0);
+    for action in ["aliasrestore", "aliaskeep"] {
+        write_adoption_archive(&host.root, action, &[("Box.sc", &saved, &bytes, Some(&base))]);
+    }
+    write_publication_archive(&host.root, "aliasdiscard", false);
+    let a_tip = host.head();
+    let (root_b, _) = open_second_project(&mut host.app);
+    let b_bytes = std::fs::read(root_b.join("Box.sc")).unwrap();
+    let git_b = intcad_project::work_items::Git::open(&root_b).unwrap();
+    let b_tip = git_b.resolve("HEAD").unwrap();
+    host.state();
+    activate_root(&mut host.app, &host.root);
+    let context = host.context();
+    let alternate = host.root.join(".git").join("..");
+    host.send(json!({"type":"ticket_work_items_recovery_discard","context":context,"action":"aliasdiscard","root":alternate})).unwrap();
+    host.send(json!({"type":"ticket_work_items_recovery_discard","context":context,"action":"aliasdiscard","root":alternate,"confirm":true})).unwrap();
+    host.send(json!({"type":"ticket_work_items_recovery_keep","context":context,"action":"aliaskeep","root":alternate})).unwrap();
+    assert_eq!(host.head(), a_tip);
+    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"aliasrestore","root":alternate})).unwrap();
+    let state = host.state();
+    let pin = &state["workItemsUnrecorded"]["restoreConfirm"][0]["currentSha256"];
+    assert!(pin.is_string(), "an alternate spelling did not bind the real decision");
+    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"aliasrestore",
+        "root":alternate,"confirm":true,"currentSha256":{"Box.sc":pin}})).unwrap();
+    assert_eq!(std::fs::read(&host.design).unwrap(), saved);
+    host.wait_record();
+    assert_eq!(git_b.resolve("HEAD").unwrap(), b_tip);
+    assert_eq!(std::fs::read(root_b.join("Box.sc")).unwrap(), b_bytes);
     std::fs::remove_dir_all(root_b).unwrap();
 }
 

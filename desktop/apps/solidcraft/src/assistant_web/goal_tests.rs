@@ -4809,6 +4809,21 @@ fn a_goal_spawn_failure_leaves_no_uncertain_hold() {
 }
 
 #[test]
+fn an_old_account_completion_without_a_notice_cannot_replace_the_new_accounts_result() {
+    let mut goal = Goal::new();
+    let gate = goal.start_publication();
+    ui::tickets::test_account_changed(&mut goal.app);
+    goal.app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
+    ui::tickets::test_write_notice(&mut goal.app, "deliver", "recorded");
+    let newer = goal.state()["workItemsNotice"]["commit"].clone();
+    assert!(newer.is_string());
+    gate.send(()).unwrap();
+    goal.settle_publication();
+    assert_ne!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip, "the old worker actually wrote");
+    assert_eq!(goal.state()["workItemsNotice"]["commit"], newer, "the old worker erased the new receipt");
+}
+
+#[test]
 fn signing_back_into_the_same_account_does_not_restore_its_write_admission() {
     let mut goal = failed_delivery_with_journal();
     let account = goal.app.account.view().account_label.clone().unwrap();
