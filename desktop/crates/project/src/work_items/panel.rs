@@ -1931,6 +1931,15 @@ impl Panel {
     pub fn has_form_receipt(&self, request: &str) -> bool {
         self.definition_receipts.contains_key(request) || self.requirement_receipts.contains_key(request)
             || self.comment_receipts.iter().any(|receipt| receipt.request == request)
+            // A displayed refusal need not be in a replay cache.
+            || self.snapshot.as_ref().is_some_and(|view| {
+                view.comment.as_ref().is_some_and(|receipt| receipt.request == request)
+                    || view.definition_receipt.as_ref().is_some_and(|receipt| receipt.request == request)
+                    || view.requirement_receipt.as_ref().is_some_and(|receipt| receipt.request == request)
+            })
+            || self.uncertain_items.iter().any(|((root, _), receipt)| {
+                self.root.as_ref() == Some(root) && receipt.request == request
+            })
     }
 
     /// Add the one typed volume requirement and its goal link under the same
