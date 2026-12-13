@@ -18,7 +18,7 @@ use super::lock;
 pub enum StoreError {
     /// The folder is not a project or has an ambiguous repository root.
     NotAProject(String),
-    /// Git was unavailable or refused a command.
+    /// Git could not be used, or a Git command failed.
     Git(GitError),
     /// A definition or event is malformed.
     Format(FormatError),
@@ -40,8 +40,6 @@ pub enum StoreError {
     Io(String),
     /// The `git` executable could not be started at all (usually it is not installed).
     GitMissing(String),
-    /// The installed Git is older than the operation requires.
-    GitTooOld { found: Version, required: Version },
 }
 
 impl fmt::Display for StoreError {
@@ -68,7 +66,6 @@ impl fmt::Display for StoreError {
             Self::Lock(error) => write!(f, "{error}"),
             Self::Io(message) => write!(f, "{message}"),
             Self::GitMissing(message) => write!(f, "{message}; install Git to use versioned Work Items"),
-            Self::GitTooOld { found, required } => GitError::TooOld { found: *found, required: *required }.fmt(f),
         }
     }
 }
@@ -88,10 +85,7 @@ impl StoreError {
 
 impl From<GitError> for StoreError {
     fn from(error: GitError) -> Self {
-        match error {
-            GitError::TooOld { found, required } => Self::GitTooOld { found, required },
-            error => Self::Git(error),
-        }
+        Self::Git(error)
     }
 }
 

@@ -1167,7 +1167,6 @@ impl Situation {
             // A store I/O failure may follow a write whose position is unknown.
             StoreError::Io(_) => Self::Incomplete,
             StoreError::GitMissing(_) => Self::GitMissing,
-            StoreError::GitTooOld { .. } => Self::GitTooOld,
         }
     }
 

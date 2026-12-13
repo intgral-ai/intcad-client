@@ -2777,7 +2777,7 @@ mod tests {
         }
         for error in previews.into_iter().chain([applied]) {
             let error = error.expect("initialization refuses Git 2.25.9");
-            assert!(matches!(error, crate::work_items::StoreError::GitTooOld { found: actual, required: floor }
+            assert!(matches!(error, crate::work_items::StoreError::Git(GitError::TooOld { found: actual, required: floor })
                 if (actual, floor) == (found, required)), "{error:?}");
             for notice in [PageError::of_store(&error), PageError::of_store_read(&error)] {
                 assert_eq!(notice.situation().code(), "git_too_old");
