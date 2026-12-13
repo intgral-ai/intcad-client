@@ -666,6 +666,7 @@ pub(crate) fn work_items_publication_busy(_app: &SolveApp) -> bool { false }
 pub(crate) fn publication_worker_pending(app: &SolveApp) -> bool {
     app.tickets.work_items_goal.publication_worker_pending()
         || app.tickets.work_items_inbox.writing_checkout().is_some()
+        || crate::work_items_session::dispatch::writing_checkout(app).is_some()
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -688,6 +689,7 @@ pub fn goal_publishing(app: &SolveApp) -> bool {
 pub(crate) fn poll_record_background(app: &mut SolveApp, ctx: &egui::Context) {
     work_items_record::poll_identities(app, Some(ctx));
     work_items_record::poll_background(app);
+    crate::work_items_session::dispatch::poll(app, ctx);
     if app.docs.quitting.is_some() {
         if app.tickets.work_items_goal.publication_worker_pending() {
             goal::poll_protected(app, ctx);
@@ -697,6 +699,53 @@ pub(crate) fn poll_record_background(app: &mut SolveApp, ctx: &egui::Context) {
         }
     }
     settle_pending_reloads(app);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn window_work_wait(app: &SolveApp) -> bool {
+    work_items_record::owner_wait(app).is_some() || app.file_picker_busy()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn finish_window_write(
+    app: &mut SolveApp, checkout: WorkItemsRootKey, account: work_items_record::AccountEpoch, may_have_written: bool,
+) {
+    work_items_record::write_finished(app, work_items_record::WriteReport::window_action(checkout, account, may_have_written));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct WindowDeliveryNotice {
+    subject: work_items_record::NoticeSubject,
+    target: String,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl WindowDeliveryNotice {
+    pub(crate) fn new(app: &SolveApp, item: &str, target: &str) -> Self {
+        Self {
+            subject: work_items_record::NoticeSubject::capture(
+                &app.tickets, work_items_record::NoticeOperation::Delivered, item.into(), None,
+            ),
+            target: target.into(),
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn finish_window_delivery(
+    app: &mut SolveApp,
+    checkout: WorkItemsRootKey,
+    account: work_items_record::AccountEpoch,
+    delivery: intcad_project::work_items::Delivery,
+    notice: Option<WindowDeliveryNotice>,
+) {
+    let notice = notice.map(|notice| {
+        let designs = delivery.paths.iter().filter(|path| !path.starts_with(".intcad/")
+            && solidcraft_engine::io::is_design_path(path)).cloned().collect();
+        notice.subject.finish(work_items_record::NoticeOutcome::Recorded, notice.target,
+            delivery.commit.clone(), delivery.receipt.clone(), designs, None)
+    });
+    work_items_record::write_finished(app, work_items_record::WriteReport::window_delivery(checkout, account, delivery, notice));
 }
 
 #[cfg(not(target_arch = "wasm32"))]

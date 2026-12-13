@@ -2854,6 +2854,11 @@ fn approve_with(app: &mut SolveApp, id: u64, allow: bool, why: &str) {
 /// Run an admitted request of the agent's: on the turn's copy of the design while its changes are
 /// previewed ([`review`]), otherwise in the window's queue, as the control channel runs requests.
 fn hand_over(app: &mut SolveApp, mut req: ControlRequest) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if req.window_work.is_some() {
+        crate::work_items_session::dispatch::submit(app, req);
+        return;
+    }
     if let Some(reply) = crate::control::hold_record_write(app, &mut req) {
         let _ = req.reply.send(reply);
         return;
@@ -2908,6 +2913,11 @@ fn hand_over(app: &mut SolveApp, mut req: ControlRequest) {
             let _ = req.reply.send(crate::execution_guard::refusal_json(&error));
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn record_sign_in_notice(app: &mut SolveApp) {
+    app.agent_chat.notice(Phrase::theirs(crate::execution_guard::SIGN_IN_TO_CHANGE), true);
 }
 
 /// Host tests: start the turn on a copy of the design and hand one request to the preview route
@@ -3057,9 +3067,12 @@ pub fn test_pump_work_command(
         edit_requested: true,
         label: "Work Items test".into(),
     });
-    let (req, reply) = ControlRequest::trusted_mastra(
+    crate::work_items_session::dispatch::test_ready(app);
+    // The fixture models a ready local window; the pump still attaches its actual chat turn.
+    let (mut req, reply) = ControlRequest::trusted_gui(
         "engine.execute", json!({"command": command, "params": params}),
     );
+    req.dedicated_window_work = true;
     let (send, recv) = std::sync::mpsc::channel();
     send.send(req).ok().unwrap();
     app.agent_chat.tools_rx = Some(recv);
@@ -3098,9 +3111,20 @@ fn pump_tools(app: &mut SolveApp) {
         // One spelling from here on: the id the gate judges, "Always allow" remembers and the
         // engine runs are the registered one, whatever `command`/`id` and casing arrived.
         gate::canonicalize(&req.method, &mut req.params);
+        #[cfg(not(target_arch = "wasm32"))]
+        let project_command = (req.dedicated_window_work && req.method == "engine.execute"
+            && crate::work_items_session::dispatch::ready(app))
+            .then(|| gate::command_of(&req.params))
+            .flatten()
+            .and_then(crate::work_items_session::dispatch::recognized);
+        #[cfg(target_arch = "wasm32")]
+        let project_command: Option<bool> = None;
+        let verdict_for = |method: &str, params: &Value, undo_left| {
+            project_command.map_or_else(|| gate::request(method, params, undo_left), |change| gate::Verdict::Run { change })
+        };
         // Anatomy is read-only for the whole turn: a write request never reaches the gate.
         let skill = app.agent_chat.skill_binding.as_ref().map_or(app.agent_chat.skill, |binding| binding.skill);
-        if skill.read_only() && matches!(gate::request(&req.method, &req.params, 0), gate::Verdict::Run { change: true } | gate::Verdict::Ask(_)) {
+        if skill.read_only() && matches!(verdict_for(&req.method, &req.params, 0), gate::Verdict::Run { change: true } | gate::Verdict::Ask(_)) {
             let reason = Phrase::id("ui.agent_chat_skill_read_only");
             app.agent_chat.notice(reason.clone(), true);
             refuse(req, reason.reading());
@@ -3129,7 +3153,11 @@ fn pump_tools(app: &mut SolveApp) {
         let mode = agents::mode_for(&app.preferences, &app.agent_chat.running_id);
         let tool = gate::tool_key(&req.method, &req.params);
         let always = agents::always_allowed(&app.preferences, &app.agent_chat.running_id, &tool);
-        let raw = gate::request(&req.method, &req.params, undo_left);
+        let raw = verdict_for(&req.method, &req.params, undo_left);
+        if project_command.is_some() && previewing {
+            let _ = req.reply.send(review::refusal());
+            continue;
+        }
         // On a copy, files and new designs would act on the open design or on nothing: refused.
         if matches!(raw, gate::Verdict::Ask(_)) && previewing {
             let _ = req.reply.send(review::refusal());
@@ -3156,9 +3184,17 @@ fn pump_tools(app: &mut SolveApp) {
                     }
                     turn.changes += 1;
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                if project_command.is_some() {
+                    req.window_work = Some(crate::work_items_session::dispatch::capture(app));
+                }
                 hand_over(app, req);
             }
             gate::Verdict::Ask(title) => {
+                #[cfg(not(target_arch = "wasm32"))]
+                if project_command.is_some() {
+                    req.window_work = Some(crate::work_items_session::dispatch::capture(app));
+                }
                 let chat = &mut app.agent_chat;
                 chat.next_approval += 1;
                 let id = chat.next_approval;

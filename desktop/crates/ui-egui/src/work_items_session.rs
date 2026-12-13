@@ -17,6 +17,9 @@ use intcad_project::work_items::{Actor, ContributionStarted};
 
 use crate::SolveApp;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod dispatch;
+
 /// A process-wide counter, never persisted. Each window takes one value for itself and another
 /// every time its identity context changes; a restarted window therefore can never reuse a
 /// binding's generation.
@@ -262,6 +265,8 @@ pub struct WindowWork {
     observed: Option<Identity>,
     sessions: u64,
     active: Option<Binding>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) dispatch: dispatch::State,
 }
 
 impl Default for WindowWork {
@@ -273,7 +278,11 @@ impl Default for WindowWork {
 impl WindowWork {
     fn new() -> Self {
         let window = next_generation();
-        Self { window, generation: window, observed: None, sessions: 0, active: None }
+        Self {
+            window, generation: window, observed: None, sessions: 0, active: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            dispatch: dispatch::State::default(),
+        }
     }
 
     /// Whether this window holds a conversation. A second window is a second [`WindowWork`].
@@ -620,6 +629,29 @@ pub fn tick(app: &mut SolveApp) {
     if app.work_items_session.session_active() {
         let _ = context(app);
     }
+}
+
+/// The owner has opened this exact contribution, after checking the original lease.
+#[cfg(not(target_arch = "wasm32"))]
+fn rebind_opened_contribution(
+    app: &mut SolveApp,
+    lease: &WorkLease,
+    started: &ContributionStarted,
+) -> Result<(), BindError> {
+    let live = context(app);
+    let active = app.work_items_session.active.as_mut().ok_or(BindError::GoalEnded)?;
+    if live.window != lease.window || active.session != lease.session || active.generation != lease.generation {
+        return Err(BindError::ContextChanged);
+    }
+    let copy = confirmed_contribution_copy(active, started)?;
+    let mut expected = active.identity.clone();
+    expected.copy = Some(copy);
+    if live.identity != expected || app.session.path.as_deref() != started.design.to_str() {
+        return Err(BindError::InvalidCopy);
+    }
+    active.identity = expected;
+    active.generation = live.generation;
+    Ok(())
 }
 
 /// The checkout's Git directory, read without spawning Git. A linked worktree's `.git` file

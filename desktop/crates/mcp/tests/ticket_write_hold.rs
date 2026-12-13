@@ -184,6 +184,8 @@ fn remote_holds_fetch_and_unknown_record_command_ids() {
     let mut backend = Remote::new("127.0.0.1:0", None);
     for (id, spelling) in [
         ("work_item.fetch", "work_item.fetch"),
+        ("work_item.save", " WORK_ITEM.Save "),
+        ("work_item.start_contribution", "work_item.start_contribution"),
         ("ticket.archive", " TICKET.Archive "),
         ("goal.archive", "goal.archive"),
         ("work_item.new_write", " Work_Item.New_Write "),

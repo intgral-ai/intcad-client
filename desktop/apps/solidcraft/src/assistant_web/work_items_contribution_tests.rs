@@ -256,6 +256,7 @@ fn window_work_contribution_rebind() {
         &intcad_project::work_items::Actor::human("test").unwrap(),
         CreateDraft { kind: "goal".into(), title: "Bound contribution".into(), ..Default::default() },
     ).unwrap().item.id;
+    ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
     let original = ui::work_items_session::bind(&mut host.app, &goal).unwrap();
 
     let result = ui::agent_chat::test_run_work_command(

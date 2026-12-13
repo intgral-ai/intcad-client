@@ -677,6 +677,9 @@ pub fn history(root: &Path, item: &str, target_ref: &str, tip: &str) -> Result<H
     }
     git.text(&["check-ref-format", target_ref])?;
     let tip = git.resolve(&format!("{tip}^{{commit}}"))?;
+    if git.is_inbox_read() {
+        prepare_history_scan(&git, &tip)?;
+    }
     history_at(&git, item, target_ref, &tip)
 }
 
@@ -792,7 +795,7 @@ fn history_tree_entry(entry: &str) -> Option<(&str, &str)> {
 }
 
 fn history_at(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<History, DeliveryError> {
-    let (receipts, _) = receipts_at(git, item, target_ref, tip, false)?;
+    let (receipts, _) = receipts_at(git, item, target_ref, tip, git.is_inbox_read())?;
     Ok(History { receipts })
 }
 

@@ -1,0 +1,24 @@
+{
+  "en": {
+    "ui.window_work_action_unavailable": "This Work Items action is not available in this window.",
+    "ui.window_work_action_invalid": "This action could not use the information it was given.",
+    "ui.window_work_action_changed": "The goal or the open design changed. Review it and try again.",
+    "ui.window_work_action_busy": "Wait for the current project action to finish.",
+    "ui.window_work_action_incomplete": "The project evidence could not be read in full.",
+    "ui.window_work_action_review_required": "Review the goal's current result first.",
+    "ui.window_work_action_decision_required": "Open a decision for the person before continuing.",
+    "ui.window_work_action_save_or_discard": "Save or discard the open design's changes before delivering.",
+    "ui.window_work_action_unverified": "The result could not be verified. Check Part Tickets before trying again."
+  },
+  "zh": {
+    "ui.window_work_action_unavailable": "此窗口无法执行这项工作事项操作。",
+    "ui.window_work_action_invalid": "这项操作无法使用所提供的信息。",
+    "ui.window_work_action_changed": "目标或打开的设计已更改。请重新查看后再试。",
+    "ui.window_work_action_busy": "请等待当前项目操作完成。",
+    "ui.window_work_action_incomplete": "未能完整读取项目依据。",
+    "ui.window_work_action_review_required": "请先复核目标的当前结果。",
+    "ui.window_work_action_decision_required": "请先创建一项决策，由用户处理后再继续。",
+    "ui.window_work_action_save_or_discard": "交付前，请保存或放弃打开的设计中的更改。",
+    "ui.window_work_action_unverified": "无法确认结果。请先查看零件工单，再重试。"
+  }
+}

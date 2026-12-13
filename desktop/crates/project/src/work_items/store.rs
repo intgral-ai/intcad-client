@@ -664,7 +664,12 @@ impl WorkItems {
     /// Create one definition for an actor: authorize it, base it on the right branch, then
     /// record it with the actor's trailers. The caller cannot choose the base.
     pub fn create_as(&self, actor: &Actor, draft: CreateDraft) -> Result<Created, StoreError> {
-        self.create_as_subject(actor, draft, None)
+        self.create_as_subject(actor, draft, None, None)
+    }
+
+    /// Create a phase goal using the enclosing goal's recorded destination.
+    pub(crate) fn create_phase_goal(&self, actor: &Actor, draft: CreateDraft, enclosing: &str) -> Result<Created, StoreError> {
+        self.create_as_subject(actor, draft, None, Some(enclosing))
     }
 
     /// The one creation path, with an optional exact commit subject. [`Self::create_as`] uses the
@@ -675,6 +680,7 @@ impl WorkItems {
         actor: &Actor,
         draft: CreateDraft,
         subject: Option<&str>,
+        enclosing: Option<&str>,
     ) -> Result<Created, StoreError> {
         if let Some(member) = format::ITEM_MEMBERS
             .iter()
@@ -709,8 +715,27 @@ impl WorkItems {
         };
         // A goal with no explicit person target records the project default once. The app, not
         // the agent, resolves it, and the branch starts from the exact commit that target names.
+        let held = enclosing.map(|_| lock::Lock::acquire(&self.git)).transpose()?;
+        let mut pins = Vec::new();
         let default_base = if item.kind == "goal" && delivery_target.is_none() {
-            let (target, tip) = self.default_branch()?;
+            let (target, tip) = if let Some(enclosing) = enclosing {
+                let parent_ref = task_ref(enclosing);
+                let parent_tip = self.git.ref_target(&parent_ref)?.ok_or_else(|| StoreError::Missing(enclosing.into()))?;
+                let bytes = self.git.blob(&parent_tip, &Item::path(enclosing))?
+                    .ok_or_else(|| StoreError::Missing(enclosing.into()))?;
+                let parent = format::parse_item(&bytes)?;
+                if parent.id != enclosing || parent.kind != "goal" {
+                    return Err(StoreError::Mismatch("the enclosing goal changed".into()));
+                }
+                let target = kinds::goal(&bytes).map_err(|error| StoreError::Refused(error.to_string()))?
+                    .delivery_target.ok_or_else(|| StoreError::Refused("the enclosing goal has no recorded delivery target".into()))?;
+                let tip = self.git.ref_target(&target)?.ok_or_else(|| StoreError::Missing(target.clone()))?;
+                pins.push((parent_ref, parent_tip));
+                pins.push((target.clone(), tip.clone()));
+                (target, tip)
+            } else {
+                self.default_branch()?
+            };
             let spec = kinds::GoalSpec {
                 delivery_target: Some(target.clone()),
             };
@@ -746,14 +771,13 @@ impl WorkItems {
             )
             .map_err(|reason| StoreError::Refused(reason.into()))?,
         };
-        let result = action::commit_on_ref(
-            &self.git,
-            &ref_name,
-            Some(&base),
-            &[(Item::path(&item.id), Some(bytes))],
-            &message,
-            true,
-        )?;
+        let changes = [(Item::path(&item.id), Some(bytes))];
+        let result = if let Some(lock) = held.as_ref() {
+            let pins: Vec<_> = pins.iter().map(|(name, tip)| (name.as_str(), tip.as_str())).collect();
+            action::commit_on_ref_expecting_held(&self.git, lock, &ref_name, Some(&base), None, &changes, &message, true, &pins)?
+        } else {
+            action::commit_on_ref(&self.git, &ref_name, Some(&base), &changes, &message, true)?
+        };
         Ok(Created {
             item,
             branch: ref_name,
@@ -897,7 +921,7 @@ impl WorkItems {
             links,
             extra: typed.extra,
         };
-        self.create_as_subject(actor, draft, Some("Work Items: open decision"))
+        self.create_as_subject(actor, draft, Some("Work Items: open decision"), None)
     }
 
     /// Whether a candidate is a commit reachable from a local task or contribution branch.

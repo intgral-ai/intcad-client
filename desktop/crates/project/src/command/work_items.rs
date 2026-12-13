@@ -565,6 +565,10 @@ fn inspect(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 }
 
 fn create(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    create_in_scope(s, host, p, None)
+}
+
+pub(super) fn create_in_scope(s: &Session, host: &Host, p: &Value, enclosing: Option<&str>) -> Result<Value> {
     const ID: &str = "work_item.create";
     let root = root(s, host, p, ID)?;
     only(
@@ -587,6 +591,13 @@ fn create(s: &Session, host: &Host, p: &Value) -> Result<Value> {
         .to_string();
     let actor = actor_for(host, ID)?;
     let extra = create_typed(p, &kind, &actor, ID)?;
+    let mut links = parse_links_for(p, ID)?;
+    if let Some(enclosing) = enclosing.filter(|_| matches!(kind.as_str(), "ticket" | "goal")) {
+        if links.iter().any(|link| link.rel == "parent") {
+            return Err(bad(ID, "the bound window supplies the enclosing goal"));
+        }
+        links.push(Link { rel: "parent".into(), id: enclosing.to_owned(), extra: Map::new() });
+    }
     let draft = CreateDraft {
         kind,
         title: str_(p, "title")
@@ -594,13 +605,14 @@ fn create(s: &Session, host: &Host, p: &Value) -> Result<Value> {
             .to_string(),
         key: str_(p, "key").map(str::to_string),
         description: str_(p, "description").unwrap_or_default().to_string(),
-        links: parse_links_for(p, ID)?,
+        links,
         extra,
     };
     let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
-    let created = store
-        .create_as(&actor, draft)
-        .map_err(|error| bad(ID, error.to_string()))?;
+    let created = match enclosing.filter(|_| draft.kind == "goal") {
+        Some(enclosing) => store.create_phase_goal(&actor, draft, enclosing),
+        None => store.create_as(&actor, draft),
+    }.map_err(|error| bad(ID, error.to_string()))?;
     reply(
         json!({"item": created.item, "branch": created.branch, "commit": created.commit, "tree": created.tree}),
         ID,
@@ -1125,6 +1137,17 @@ fn close_goal(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 }
 
 fn deliver_goal(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    let (delivery, actor) = native_delivery(s, host, p)?;
+    const ID: &str = "work_item.deliver_goal";
+    let mut value =
+        serde_json::to_value(&delivery).map_err(|error| bad(ID, error.to_string()))?;
+    value["actor"] = json!(actor.label());
+    value["decision"] = json!(if actor.is_agent() { "evidence" } else { "approved" });
+    reply(value, ID)
+}
+
+/// The native window needs the installed paths, which the command response omits.
+pub(super) fn native_delivery(s: &Session, host: &Host, p: &Value) -> Result<(work_items::Delivery, Actor)> {
     const ID: &str = "work_item.deliver_goal";
     let root = root(s, host, p, ID)?;
     only(p, ID, &["goal", "review", "expectedTarget", "path"])?;
@@ -1140,11 +1163,7 @@ fn deliver_goal(s: &Session, host: &Host, p: &Value) -> Result<Value> {
         required("expectedTarget")?,
     )
     .map_err(|error| bad(ID, error.to_string()))?;
-    let mut value =
-        serde_json::to_value(&delivery).map_err(|error| bad(ID, error.to_string()))?;
-    value["actor"] = json!(actor.label());
-    value["decision"] = json!(if actor.is_agent() { "evidence" } else { "approved" });
-    reply(value, ID)
+    Ok((delivery, actor))
 }
 
 fn migrate_preview(s: &Session, host: &Host, p: &Value) -> Result<Value> {

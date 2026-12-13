@@ -164,7 +164,11 @@ pub(super) fn evaluate_at(
     // One enumeration serves every scan below: tickets, decisions, waivers, unreadable items
     // and the requirement provenance checks.
     let tasks = local_tasks(&git)?;
-    evaluate_loaded(&git, goal, (candidate, candidate_tree, &candidate_goal), reviewed_source, &tasks, None)
+    let strict_waivers = git.is_inbox_read().then(|| {
+        waiver_reads_at(&git, &tasks, Some(&candidate_tree), true)
+            .map(|(_, result)| result).collect::<Result<Vec<_>, _>>()
+    }).transpose()?;
+    evaluate_loaded(&git, goal, (candidate, candidate_tree, &candidate_goal), reviewed_source, &tasks, strict_waivers.as_deref())
 }
 
 fn evaluate_loaded(

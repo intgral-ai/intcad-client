@@ -125,6 +125,11 @@ pub struct ControlRequest {
     /// The published free helper or protocol read chosen by the host. It never mints an
     /// operation or consumes credits, and only that tool's exact methods below are allowed.
     pub(crate) helper: Option<String>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) window_work: Option<Result<crate::work_items_session::dispatch::Pending, crate::work_items_session::dispatch::WorkFailure>>,
+    /// A trusted dedicated tool adapter selected this route. JSON never sets it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) dedicated_window_work: bool,
 }
 
 /// Entries whose human host path is free even when it shares command dispatch.
@@ -318,6 +323,10 @@ impl ControlRequest {
             deadline: None,
             now: None,
             helper: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            window_work: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            dedicated_window_work: false,
         };
         (request, rx)
     }
@@ -356,6 +365,8 @@ impl ControlRequest {
         let operation = Some(trusted.operation().clone());
         let (tx, rx) = std::sync::mpsc::channel();
         let request = Self {
+            window_work: None,
+            dedicated_window_work: false,
             method: method.into(),
             params,
             reply: tx,
@@ -389,6 +400,10 @@ impl ControlRequest {
     ) -> (Self, std::sync::mpsc::Receiver<ControlResponse>) {
         let (tx, rx) = std::sync::mpsc::channel();
         let request = Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            window_work: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            dedicated_window_work: false,
             method: method.into(),
             params,
             reply: tx,
@@ -587,6 +602,10 @@ pub(crate) fn reissue(parts: Reissue, method: impl Into<String>, params: Value) 
         deadline,
         now,
         helper,
+        #[cfg(not(target_arch = "wasm32"))]
+        window_work: None,
+        #[cfg(not(target_arch = "wasm32"))]
+        dedicated_window_work: false,
     };
     (request, rx)
 }
@@ -2840,6 +2859,56 @@ pub fn test_forwarded_work_save(scope: &AuthenticatedHostScope) -> (ControlReque
 pub(crate) struct WorkSaveCompletion {
     req: ControlRequest,
     admission: Admission,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct WindowWorkCompletion {
+    req: ControlRequest,
+    admission: Admission,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn admit_window_work(app: &mut SolveApp, mut req: ControlRequest) -> Option<WindowWorkCompletion> {
+    // A controlled entry must be carried by its original journal owner.
+    if !free_entry(req.entry) && req.bridge_effect.is_none() {
+        release_unstarted(app, &mut req);
+        let _ = req.reply.send(admission_refusal_json(&Refusal::new(
+            RefusalCode::UnsafeToStart, "This project action does not have a window authorization.",
+        )));
+        return None;
+    }
+    match admit_once(app, &mut req) {
+        Ok(admission) if may_dispatch(&admission) => Some(WindowWorkCompletion { req, admission }),
+        Ok(_) => {
+            let _ = req.reply.send(admission_refusal_json(&Refusal::new(
+                RefusalCode::OperationConflict, "This project action has already been admitted.",
+            )));
+            None
+        }
+        Err(refusal) => {
+            release_unstarted_with(app, &mut req, refusal.code);
+            let _ = req.reply.send(admission_refusal_json(&refusal));
+            None
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl WindowWorkCompletion {
+    pub(crate) fn started_flag(&self) -> Arc<AtomicBool> {
+        self.req.work_started.clone()
+    }
+
+    pub(crate) fn finish(self, app: &mut SolveApp, reply: Value, may_have_written: bool) {
+        let evidence = if may_have_written {
+            if reply["ok"] == true { ResultEvidence::Effect } else { ResultEvidence::Unknown }
+        } else {
+            ResultEvidence::NoEffect
+        };
+        let Outcome::Done(settled) = finish_request(app, &self.req, &self.admission, Outcome::Done(reply), evidence)
+            else { unreachable!("project completion cannot request a picture") };
+        let _ = self.req.reply.send(settled);
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

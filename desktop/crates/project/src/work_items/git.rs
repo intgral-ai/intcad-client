@@ -429,6 +429,20 @@ pub(super) const UNSAFE_SCRATCH_CONFIG: &str =
     r"^(filter\..*\.(clean|smudge|process)|merge\..*\.driver|core\.fsmonitor)$";
 
 impl Git {
+    /// Apply one outer allowance to the read-only commands of a window request.
+    pub(crate) fn with_window_evidence<T>(run: impl FnOnce() -> T) -> T {
+        let until = Instant::now() + Duration::from_secs(60);
+        let previous = WINDOW_EVIDENCE.replace(Some(new_history_budget(until, 2048, Duration::from_secs(60))));
+        struct Restore(Option<Arc<Mutex<HistoryBudget>>>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                WINDOW_EVIDENCE.replace(self.0.take());
+            }
+        }
+        let _restore = Restore(previous);
+        run()
+    }
+
     /// Open an existing repository whose root is exactly `root`. A design inside a larger
     /// repository is ambiguous for a project and is refused.
     pub fn open(root: &Path) -> Result<Self, GitError> {
@@ -464,7 +478,7 @@ impl Git {
             version,
             index: None,
             exact_local_objects: false,
-            inbox_read: false,
+            inbox_read: WINDOW_EVIDENCE.with(|budget| budget.borrow().is_some()),
             history_budget: None,
             facts: RepoFacts::default(),
         })
@@ -493,7 +507,7 @@ impl Git {
             version,
             index: None,
             exact_local_objects: true,
-            inbox_read: false,
+            inbox_read: WINDOW_EVIDENCE.with(|budget| budget.borrow().is_some()),
             history_budget: Some(budget),
             facts: RepoFacts::default(),
         })
@@ -944,7 +958,7 @@ impl Git {
 
     /// Refuse a repository whose local objects cannot prove complete evidence: a partial clone,
     /// a shallow repository, or a promisor pack (even if its remote setting was removed).
-    pub(super) fn require_complete_local_objects(&self) -> Result<(), GitError> {
+    pub(crate) fn require_complete_local_objects(&self) -> Result<(), GitError> {
         if self.is_partial_clone()? {
             return Err(GitError::Repository(
                 "a partial clone has incomplete local objects; complete local Git evidence is required".into(),
@@ -2032,6 +2046,12 @@ fn run_git_with<S: AsRef<OsStr>>(
     index: Option<&Path>,
     exact_local_objects: bool,
 ) -> Result<Output, GitError> {
+    if WINDOW_EVIDENCE.with(|budget| budget.borrow().is_some()) {
+        return match input {
+            Some(input) => bounded_history_output_stdin(directory, args, input, HISTORY_COMMAND_BYTES, Instant::now() + Duration::from_secs(60)),
+            None => bounded_history_output(directory, args, HISTORY_COMMAND_BYTES, Instant::now() + Duration::from_secs(60)),
+        };
+    }
     let mut command = git_command(directory, index, exact_local_objects)?;
     command.args(args);
     if input.is_some() {
@@ -2055,18 +2075,41 @@ fn run_git_with<S: AsRef<OsStr>>(
         .map_err(|error| GitError::Repository(format!("`git` did not finish: {error}")))
 }
 
+thread_local! {
+    static WINDOW_EVIDENCE: std::cell::RefCell<Option<Arc<Mutex<HistoryBudget>>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn window_evidence_output(
+    cap: usize, until: Instant, input: usize,
+    run: impl FnOnce(usize, Instant) -> Result<Output, GitError>,
+) -> Result<Output, GitError> {
+    let Some(budget) = WINDOW_EVIDENCE.with(|budget| budget.borrow().clone()) else {
+        return run(cap, until);
+    };
+    let mut budget = budget.lock().map_err(|_| GitError::ReadLimited)?;
+    budget.commands = budget.commands.checked_sub(1).ok_or(GitError::ReadLimited)?;
+    budget.bytes = budget.bytes.checked_sub(input).ok_or(GitError::ReadLimited)?;
+    let output = run(cap.min(budget.bytes), until.min(budget.until))?;
+    budget.bytes -= output.stdout.len() + output.stderr.len();
+    Ok(output)
+}
+
 fn bounded_history_output<S: AsRef<OsStr>>(
     directory: &Path, args: &[S], cap: usize, until: Instant,
 ) -> Result<Output, GitError> {
-    let mut command = bounded_history_command(directory, args)?;
-    capture_history_output(&mut command, cap, until)
+    window_evidence_output(cap, until, 0, |cap, until| {
+        let mut command = bounded_history_command(directory, args)?;
+        capture_history_output(&mut command, cap, until)
+    })
 }
 
 fn bounded_history_output_stdin<S: AsRef<OsStr>>(
     directory: &Path, args: &[S], input: &[u8], cap: usize, until: Instant,
 ) -> Result<Output, GitError> {
-    let mut command = bounded_history_command(directory, args)?;
-    capture_history_output_stdin(&mut command, input, cap, until)
+    window_evidence_output(cap, until, input.len(), |cap, until| {
+        let mut command = bounded_history_command(directory, args)?;
+        capture_history_output_stdin(&mut command, input, cap, until)
+    })
 }
 
 fn bounded_history_command<S: AsRef<OsStr>>(directory: &Path, args: &[S]) -> Result<Command, GitError> {

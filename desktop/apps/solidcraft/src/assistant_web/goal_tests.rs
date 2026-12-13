@@ -290,6 +290,7 @@ impl Goal {
 #[test]
 fn window_work_delivery_reconciles() {
     let mut fixture = Goal::new();
+    bind_window_goal(&mut fixture);
     let mut changed = Session::default();
     changed.execute("solid.box", &json!({"length": 1, "width": 3, "height": 4})).unwrap();
     let delivered = solidcraft_engine::io::write_design(&changed.doc);
@@ -297,13 +298,21 @@ fn window_work_delivery_reconciles() {
     let source = fixture.git.commit_object(&tree, &[fixture.tip.clone()], "Passing design change").unwrap();
     fixture.git.text(&["update-ref", GOAL_REF, &source]).unwrap();
     let original = fixture.git.resolve("HEAD").unwrap();
-    ui::work_items_session::bind(&mut fixture.app, "goal").unwrap();
 
     let run = ui::agent_chat::test_run_work_command;
     let review = run(&mut fixture.app, &fixture.ctx, "work_item.integrate", json!({"item":"goal"}));
     assert_eq!(review["ok"], true, "{review}");
     let closed = run(&mut fixture.app, &fixture.ctx, "work_item.close_goal", json!({}));
     assert_eq!(closed["ok"], true, "{closed}");
+
+    let main = "refs/heads/main";
+    let target_tree = fixture.git.commit_tree(&original).unwrap();
+    let moved = fixture.git.commit_object(&target_tree, std::slice::from_ref(&original), "Move the destination").unwrap();
+    fixture.git.text(&["update-ref", main, &moved, &original]).unwrap();
+    let stale = run(&mut fixture.app, &fixture.ctx, "work_item.deliver_goal", json!({}));
+    assert_eq!(stale["errorDetails"]["code"], "WORK_CHANGED", "{stale}");
+    assert_eq!(fixture.git.resolve(main).unwrap(), moved);
+    fixture.git.text(&["update-ref", main, &original, &moved]).unwrap();
 
     fixture.app.run("solid.sphere", json!({"diameter": 1})).unwrap();
     let edited = solidcraft_engine::io::write_design(&fixture.app.session.doc);
@@ -326,9 +335,9 @@ fn window_work_delivery_reconciles() {
 #[test]
 fn window_work_stops_for_decision() {
     let mut fixture = Goal::new();
+    bind_window_goal(&mut fixture);
     change_goal_design(&mut fixture);
     let original = fixture.git.resolve("HEAD").unwrap();
-    ui::work_items_session::bind(&mut fixture.app, "goal").unwrap();
     let run = ui::agent_chat::test_run_work_command;
     let review = run(&mut fixture.app, &fixture.ctx, "work_item.integrate", json!({"item":"goal"}));
     assert_eq!(review["ok"], true, "{review}");
@@ -338,8 +347,8 @@ fn window_work_stops_for_decision() {
     assert_eq!(refused["ok"], false, "{refused}");
     let decision = run(&mut fixture.app, &fixture.ctx, "work_item.open_decision", json!({
         "title":"Review the measured volume", "resolves":["goal","limit"],
-        "alternatives":[{"id":"accept","title":"Accept this version","review":review["review"]},
-            {"id":"revise","title":"Revise the design"}]
+        "alternatives":[{"id":"accept","title":"Accept this version","review":review["review"],"note":"The measured volume is above the limit."},
+            {"id":"revise","title":"Revise the design","note":"Reduce the volume."}]
     }));
     assert_eq!(decision["ok"], true, "{decision}");
     let id = decision["item"]["id"].as_str().expect("a real recorded Decision");
@@ -349,6 +358,41 @@ fn window_work_stops_for_decision() {
     let recorded = intcad_project::work_items::WorkItems::open(&fixture.root).unwrap()
         .load_at(id, &format!("refs/heads/task/{id}")).unwrap();
     assert_eq!(recorded.kind, "decision");
+}
+
+#[test]
+fn window_work_phase_goal_inherits_the_enclosing_goals_destination() {
+    use intcad_project::work_items::{Actor, WorkItems, kinds};
+    let mut fixture = Goal::with_branches(&["release"]);
+    let target = "refs/heads/release";
+    let store = WorkItems::open(&fixture.root).unwrap();
+    store.set_delivery_target(&Actor::human("alice").unwrap(), "goal", &fixture.tip, target).unwrap();
+    ui::tickets::set_host_agent(&mut fixture.app, Some("fixture-agent"));
+    ui::work_items_session::bind(&mut fixture.app, "goal").unwrap();
+    let run = ui::agent_chat::test_run_work_command;
+    let refused = run(&mut fixture.app, &fixture.ctx, "work_item.create", json!({
+        "kind":"goal", "title":"Untrusted target", "goal":{"deliveryTarget":"refs/heads/main"}
+    }));
+    assert_eq!(refused["ok"], false, "{refused}");
+    let result = run(&mut fixture.app, &fixture.ctx, "work_item.create", json!({"kind":"goal","title":"A phase goal"}));
+    assert_eq!(result["ok"], true, "{result}");
+    let id = result["item"]["id"].as_str().unwrap();
+    let task = WorkItems::task_ref_for(id);
+    let child = store.load_at(id, &task).unwrap();
+    assert!(child.links.iter().any(|link| link.rel == "parent" && link.id == "goal"));
+    assert_eq!(kinds::goal(&format::item_bytes(&child).unwrap()).unwrap().delivery_target.as_deref(), Some(target));
+    assert_eq!(fixture.git.parents(&task).unwrap(), [fixture.git.resolve(target).unwrap()]);
+}
+
+fn bind_window_goal(fixture: &mut Goal) {
+    use intcad_project::work_items::{Actor, WorkItems};
+    let store = WorkItems::open(&fixture.root).unwrap();
+    fixture.git.text(&["update-ref", "refs/heads/task/limit", &fixture.tip]).unwrap();
+    fixture.tip = store.set_delivery_target(
+        &Actor::human("alice").unwrap(), "goal", &fixture.tip, "refs/heads/main",
+    ).unwrap().commit;
+    ui::tickets::set_host_agent(&mut fixture.app, Some("fixture-agent"));
+    ui::work_items_session::bind(&mut fixture.app, "goal").unwrap();
 }
 
 #[test]

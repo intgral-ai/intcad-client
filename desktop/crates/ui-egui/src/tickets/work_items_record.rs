@@ -373,6 +373,7 @@ pub struct WriteReport {
 
 enum WriteEffect {
     JournalCapable,
+    WindowDelivery(Vec<String>),
     ResolveJournal,
     NoticeOnly,
     KeptArchive { directory: PathBuf, settled_target: Option<String> },
@@ -381,6 +382,10 @@ enum WriteEffect {
 impl WriteReport {
     fn journal(root: RootKey, may_have_written: bool, account: AccountEpoch, notice: Option<WriteNotice>, operation: OwnerOperation) -> Self {
         Self { root, started: may_have_written, account, notice, effect: WriteEffect::JournalCapable, operation }
+    }
+
+    pub(super) fn window_action(root: RootKey, account: AccountEpoch, may_have_written: bool) -> Self {
+        Self::journal(root, may_have_written, account, None, OwnerOperation::Record)
     }
 
     pub(crate) fn record(root: RootKey, result: Result<&intcad_project::work_items::RecordOutcome, std::sync::mpsc::RecvError>, account: AccountEpoch) -> Self {
@@ -399,6 +404,13 @@ impl WriteReport {
         let wrote = matches!(result, DeliveryChangeOutcome::Recorded { .. } | DeliveryChangeOutcome::Uncertain { .. }
             | DeliveryChangeOutcome::RecordedNeedsRecovery { .. });
         Self::journal(root, wrote, account, notice, OwnerOperation::Delivery)
+    }
+
+    pub(super) fn window_delivery(
+        root: RootKey, account: AccountEpoch, delivery: intcad_project::work_items::Delivery, notice: Option<WriteNotice>,
+    ) -> Self {
+        let paths = if delivery.checked_out { delivery.paths } else { Vec::new() };
+        Self { effect: WriteEffect::WindowDelivery(paths), ..Self::journal(root, true, account, notice, OwnerOperation::Delivery) }
     }
 
     pub(super) fn comparison(
@@ -661,6 +673,9 @@ pub fn write_finished(app: &mut SolveApp, report: WriteReport) {
 
 pub(super) fn apply_write_report(app: &mut SolveApp, report: WriteReport, stamp: CompletionStamp) {
     let WriteReport { root, started, account, notice, effect, .. } = report;
+    if let WriteEffect::WindowDelivery(paths) = &effect && !paths.is_empty() {
+        super::queue_reload_paths(app, &root, paths.clone());
+    }
     if account != account_epoch(app) {
         if started && let Some(notice) = notice {
             let project = app.tickets.work_items_record.notices.entry(root).or_default();
@@ -2146,6 +2161,7 @@ pub(super) fn unsettled_writes(app: &SolveApp) -> impl Iterator<Item = (&RootKey
         .map(|(report, _)| (&report.root, WriteOwner::Report(report.operation)));
     app.tickets.work_items_goal.unsettled_checkouts().map(|(checkout, operation)| (checkout, WriteOwner::Publication(operation)))
         .chain(app.tickets.work_items_inbox.writing_checkout().map(|checkout| (checkout, WriteOwner::Publication(OwnerOperation::Record))))
+        .chain(crate::work_items_session::dispatch::writing_checkout(app).map(|checkout| (checkout, WriteOwner::Publication(OwnerOperation::Record))))
         .chain(recovery.map(|checkout| (checkout, WriteOwner::Recovery)))
         .chain(reports)
         .filter(|(checkout, _)| {

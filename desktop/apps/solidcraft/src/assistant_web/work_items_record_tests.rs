@@ -5226,6 +5226,7 @@ fn window_work_chat_pump_requires_sign_in_and_writes_when_signed_in() {
         output.stdout
     };
     let refs = git(&host.root, &["show-ref"]);
+    let status = git(&host.root, &["status", "--porcelain", "-z"]);
     let item_files = git(&host.root, &["ls-tree", "-rz", &item_ref, "--", ".intcad"]);
     assert!(!item_files.is_empty());
     let params = json!({"id": goal, "text": "The assistant recorded this from the bound window."});
@@ -5234,9 +5235,11 @@ fn window_work_chat_pump_requires_sign_in_and_writes_when_signed_in() {
     assert_eq!(refused["errorDetails"]["code"], "AUTH_REQUIRED", "{refused}");
     assert_eq!(refused["error"], "sign in to change tickets: the Assistant changes tickets, goals and Work Items only while someone is signed in to Intcad; reading them needs no sign-in");
     assert_eq!(git(&host.root, &["show-ref"]), refs);
+    assert_eq!(git(&host.root, &["status", "--porcelain", "-z"]), status);
     assert_eq!(git(&host.root, &["ls-tree", "-rz", &item_ref, "--", ".intcad"]), item_files);
 
     host.app.account = ui::account::State::with_port(Box::new(Account));
+    ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
     ui::work_items_session::bind(&mut host.app, &goal).unwrap();
     let reply = ui::agent_chat::test_pump_work_command(&mut host.app, "work_item.comment", params.clone());
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -5256,6 +5259,7 @@ fn window_work_chat_pump_requires_sign_in_and_writes_when_signed_in() {
 fn window_work_chat_pump_refuses_a_partial_clone_read() {
     let mut host = Host::new("window-work-partial");
     let goal = inbox_goal(&host, "A bound goal");
+    ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
     ui::work_items_session::bind(&mut host.app, &goal).unwrap();
     host.git_text(&["config", "remote.origin.promisor", "true"]);
     let reply = ui::agent_chat::test_run_work_command(

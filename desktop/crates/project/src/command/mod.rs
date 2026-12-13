@@ -148,6 +148,31 @@ pub fn record_write(raw: &str) -> Option<String> {
     (access == RecordAccess::Write).then_some(id)
 }
 
+/// Check local evidence before an Assistant command that could otherwise start a lazy fetch.
+pub fn require_local_record_objects(root: &std::path::Path) -> std::result::Result<(), crate::work_items::GitError> {
+    crate::work_items::Git::open_bounded(root, std::time::Instant::now() + std::time::Duration::from_secs(60), 2048)?
+        .require_complete_local_objects()
+}
+
+/// Classify at the executor too: this strict read scope must never run a write.
+pub fn execute_window_record_read(session: &mut Session, host: &Host, id: &str, params: &Value) -> Option<Result<Value>> {
+    let (_, access) = record_access(id)?;
+    if access != RecordAccess::Read {
+        return None;
+    }
+    crate::work_items::Git::with_window_evidence(|| execute(session, host, id, params))
+}
+
+/// The same goal delivery command, retaining the install information for the native reload.
+pub fn execute_native_goal_delivery(session: &Session, host: &Host, params: &Value) -> Result<crate::work_items::Delivery> {
+    work_items::native_delivery(session, host, params).map(|(delivery, _)| delivery)
+}
+
+/// Create a Work Item under the goal supplied by the native window, not the tool.
+pub fn execute_window_create(session: &Session, host: &Host, params: &Value, enclosing: &str) -> Result<Value> {
+    work_items::create_in_scope(session, host, params, Some(enclosing))
+}
+
 /// Run a recognized private command. `None` leaves dispatch to the caller; a refusal
 /// is a matched command and must not retry through a different route.
 pub fn execute(session: &mut Session, host: &Host, id: &str, params: &Value) -> Option<Result<Value>> {
