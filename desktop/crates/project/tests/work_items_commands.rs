@@ -6336,7 +6336,6 @@ fn window_contract_provenance_requires_candidate_authorship_not_cosmetic_edits()
 
 #[cfg(feature = "test-support")]
 #[test]
-#[cfg(feature = "test-support")]
 fn window_contract_provenance_bounds_history_and_spawns() {
     use intcad_project::work_items::{Actor, Git, Item, attributed_message, format as item_format, kinds};
     use intcad_project::work_items::git::{reset_test_spawn_count, test_spawn_count};

@@ -105,7 +105,10 @@ fn time_left(until: Instant) -> Result<Duration, GitError> {
 /// finite write to a helper, never the live authorization or any retry. Cap
 /// helpers even if a process stuck in kernel I/O delays pipe teardown.
 #[cfg(any(unix, windows))]
-fn write_request(mut stdin: ChildStdin, bytes: &[u8], until: Instant) -> Result<ChildStdin, GitError> {
+fn start_write_request<T: Send + 'static>(
+    mut stdin: ChildStdin, bytes: &[u8], until: Instant,
+    finish: impl FnOnce(ChildStdin) -> T + Send + 'static,
+) -> Result<mpsc::Receiver<io::Result<T>>, GitError> {
     static ACTIVE: AtomicUsize = AtomicUsize::new(0);
     struct Slot;
     impl Drop for Slot {
@@ -128,11 +131,24 @@ fn write_request(mut stdin: ChildStdin, bytes: &[u8], until: Instant) -> Result<
     let (sender, receiver) = mpsc::channel();
     std::thread::Builder::new().name("work-item-git-write".into()).spawn(move || {
         let _slot = slot;
-        let result = time_left(until).and_then(|_| stdin.write_all(&bytes).map_err(ref_io)).map(|()| stdin);
+        let result = if Instant::now() >= until {
+            Err(io::ErrorKind::TimedOut.into())
+        } else {
+            stdin.write_all(&bytes).map(|()| finish(stdin))
+        };
         let _ = sender.send(result);
     }).map_err(ref_io)?;
+    Ok(receiver)
+}
+
+#[cfg(any(unix, windows))]
+fn write_request(stdin: ChildStdin, bytes: &[u8], until: Instant) -> Result<ChildStdin, GitError> {
+    let receiver = start_write_request(stdin, bytes, until, |stdin| stdin)?;
     match receiver.recv_timeout(time_left(until)?) {
-        Ok(result) => result,
+        Ok(result) => result.map_err(|error| match error.kind() {
+            io::ErrorKind::TimedOut => GitError::Repository("Git ref transaction timed out".into()),
+            _ => ref_io(error),
+        }),
         Err(mpsc::RecvTimeoutError::Timeout) => Err(GitError::Repository("Git ref transaction timed out sending a command".into())),
         Err(mpsc::RecvTimeoutError::Disconnected) => Err(GitError::Repository("Git ref transaction writer stopped".into())),
     }
@@ -224,6 +240,7 @@ fn capture_history_io(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = containment.spawn(command).map_err(io_error)?;
+    let mut exited = false;
     let result = (|| {
         let mut out_pipe = platform::prepare_pipe(child.stdout.take().expect("history stdout was piped")).map_err(io_error)?;
         let mut err_pipe = platform::prepare_pipe(child.stderr.take().expect("history stderr was piped")).map_err(io_error)?;
@@ -231,12 +248,17 @@ fn capture_history_io(
             io::ErrorKind::TimedOut => GitError::ReadLimited,
             _ => io_error(error),
         })?;
-        if let Some(input) = input {
+        // Batch commands can emit a response before reading the rest of the
+        // request. Drain both output pipes while the shared writer sends input.
+        let mut writer = if let Some(input) = input {
             let stdin = child.stdin.take().expect("history stdin was piped");
-            drop(write_request(stdin, input, until)?);
-        }
+            Some(start_write_request(stdin, input, until, drop)?)
+        } else {
+            None
+        };
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
+        let mut write_result = Ok(());
         let (mut out_eof, mut err_eof) = (false, false);
         loop {
             let remaining = until.saturating_duration_since(Instant::now());
@@ -248,18 +270,43 @@ fn capture_history_io(
             let out = drain(&mut out_pipe, &mut stdout, &mut out_eof, cap - stderr.len())?;
             let err = drain(&mut err_pipe, &mut stderr, &mut err_eof, cap - stdout.len())?;
             // Keep the Unix leader's process-group ID reserved while a
-            // descendant can still hold either pipe.
-            if out_eof && err_eof
-                && let Some(status) = child.try_wait().map_err(io_error)?
-            {
-                return Ok(Output { status, stdout, stderr });
+            // descendant can still hold a pipe and block this capture.
+            if out_eof && err_eof {
+                if let Some(writer) = writer.take() {
+                    let remaining = until.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Err(GitError::ReadLimited);
+                    }
+                    write_result = match writer.recv_timeout(remaining) {
+                        Ok(result) => result,
+                        Err(mpsc::RecvTimeoutError::Timeout) => return Err(GitError::ReadLimited),
+                        Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            return Err(GitError::Repository("Git history stdin writer stopped".into()));
+                        }
+                    };
+                    if Instant::now() >= until {
+                        return Err(GitError::ReadLimited);
+                    }
+                }
+                if let Some(status) = child.try_wait().map_err(io_error)? {
+                    exited = true;
+                    match write_result {
+                        Ok(()) => {}
+                        // Git can exit on invalid input before reading the
+                        // whole request. Its status and stderr explain why.
+                        Err(error) if error.kind() == io::ErrorKind::BrokenPipe && !status.success() => {}
+                        Err(error) if error.kind() == io::ErrorKind::TimedOut => return Err(GitError::ReadLimited),
+                        Err(error) => return Err(io_error(error)),
+                    }
+                    return Ok(Output { status, stdout, stderr });
+                }
             }
             if !out && !err {
                 std::thread::sleep(remaining.min(Duration::from_millis(2)));
             }
         }
     })();
-    if result.is_err() {
+    if !exited {
         containment.terminate(&mut child);
         reap(child);
     }

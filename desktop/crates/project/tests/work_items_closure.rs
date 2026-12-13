@@ -1355,7 +1355,6 @@ fn an_agent_goal_delivery_review_flows_through_the_integrate_command() {
 
 #[cfg(feature = "test-support")]
 #[test]
-#[cfg(feature = "test-support")]
 fn window_contract_provenance_refuses_a_task_moved_during_delivery() {
     let project = Project::new("moved-task-delivery");
     let (_goal_tip, candidate) = build_passing(&project, "refs/heads/main", false);
