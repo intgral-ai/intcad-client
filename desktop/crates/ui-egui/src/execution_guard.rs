@@ -246,24 +246,54 @@ const MAX_RECORD_DEPTH: usize = 32;
 /// dispatch reads their command ids. Past [`MAX_RECORD_DEPTH`]: `command nesting`, so a deeper
 /// request cannot hide one.
 fn first_record_write(method: &str, envelope: &Value, depth: usize) -> Option<String> {
+    first_matching_command(method, envelope, depth, &|id, _| record_write(id))
+}
+
+fn first_matching_command(
+    method: &str, envelope: &Value, depth: usize, matches: &impl Fn(&str, &Value) -> Option<String>,
+) -> Option<String> {
     if depth > MAX_RECORD_DEPTH {
         return Some("command nesting".into());
     }
-    if let Some(id) = record_write(method) {
+    if let Some(id) = matches(method, envelope) {
         return Some(id);
     }
     match method.trim().to_ascii_lowercase().as_str() {
-        "ui.start" => envelope.get("command").and_then(Value::as_str).and_then(record_write),
+        "ui.start" => matches(envelope.get("command")?.as_str()?, &Value::Null),
         "engine.execute" | "command" | "execute" => {
             let id = control::execute_command(envelope)?;
-            first_record_write(id, envelope.get("params").unwrap_or(&Value::Null), depth + 1)
+            first_matching_command(id, envelope.get("params").unwrap_or(&Value::Null), depth + 1, matches)
         }
         "engine.batch" | "batch" | "engine.script" | "script" => {
             let steps = envelope.as_array().or_else(|| envelope.get("commands")?.as_array())?;
-            steps.iter().find_map(|step| first_record_write(control::batch_step_command(step)?, step.get("params").unwrap_or(&Value::Null), depth + 1))
+            steps.iter().find_map(|step| first_matching_command(control::batch_step_command(step)?, step.get("params").unwrap_or(&Value::Null), depth + 1, matches))
         }
         _ => None,
     }
+}
+
+/// Generic agent/control calls have no approved Work Items save lease. Refuse them before
+/// dispatch (including scripts that otherwise write directly through the Engine).
+pub(crate) fn unbound_save(app: &SolveApp, req: &ControlRequest) -> bool {
+    if req.chat_turn.is_none() && control::free_entry(req.entry) {
+        return false;
+    }
+    let in_project = || app.session.path.as_deref().is_some_and(|path| {
+        let path = std::path::Path::new(path);
+        let locate = intcad_project::project::Project::locate;
+        locate(path).is_some()
+            || intcad_project::path::canonical_with_missing(path).as_deref().and_then(locate).is_some()
+    });
+    if req.method == "ui.documents"
+        && (req.params["answer"] == "save" || matches!(req.params["changed_on_disk"].as_str(), Some("overwrite" | "save_copy")))
+    {
+        return true;
+    }
+    first_matching_command(&req.method, &req.params, 0, &|raw, params| {
+        let id = solidcraft_engine::resolve_command_id(raw).unwrap_or(raw);
+        (id == "file.save_as" || id == "file.save" && (params.get("path").is_some() || in_project()))
+            .then(|| id.to_owned())
+    }).is_some()
 }
 
 /// The assistant writes tickets, goals and Work Items only while someone is signed in to Intcad,

@@ -1016,10 +1016,23 @@ pub(crate) fn release_on_exit(app: &mut SolveApp) {
 }
 
 pub(crate) fn hold_record_write(app: &mut SolveApp, req: &mut ControlRequest) -> Option<ControlResponse> {
-    let refusal = crate::execution_guard::record_dispatch_refusal(app, req)?;
-    req.local_no_effect.store(true, Ordering::Relaxed);
-    release_unstarted_with(app, req, refusal.release_code());
-    Some(crate::execution_guard::refusal_json(&refusal))
+    hold_request_write(app, req, false)
+}
+
+fn hold_request_write(app: &mut SolveApp, req: &mut ControlRequest, bound_save: bool) -> Option<ControlResponse> {
+    if let Some(refusal) = crate::execution_guard::record_dispatch_refusal(app, req) {
+        req.local_no_effect.store(true, Ordering::Relaxed);
+        release_unstarted_with(app, req, refusal.release_code());
+        return Some(crate::execution_guard::refusal_json(&refusal));
+    }
+    if !bound_save && crate::execution_guard::unbound_save(app, req) {
+        req.local_no_effect.store(true, Ordering::Relaxed);
+        release_unstarted(app, req);
+        let reply = work_save_response(app, "notSaved", "ui.window_work_save_unbound");
+        app.set_status(reply["error"].as_str().expect("localized save refusal").to_owned(), true);
+        return Some(reply);
+    }
+    None
 }
 
 /// Host tests: build one in-app Assistant request and, when `admitted`, take exactly the
@@ -1854,6 +1867,7 @@ pub struct SettlementNotice {
 /// the release path is never taken. A result whose commit was dropped keeps its hold: the host no
 /// longer has authority to write or charge it, and it is never rerun. Settlement transport
 /// failures are returned as explicit recovery notices instead of silently succeeding.
+#[cfg(test)]
 fn settle_result(
     app: &mut SolveApp,
     req: &ControlRequest,
@@ -1863,9 +1877,14 @@ fn settle_result(
     host_unknown: bool,
     out: &Outcome,
 ) -> Option<SettlementNotice> {
+    settle_request_evidence(app, req, admission, decision, result_evidence(out, host_no_effect, host_unknown))
+}
+
+fn settle_request_evidence(
+    app: &mut SolveApp, req: &ControlRequest, admission: &Admission, decision: CommitDecision, evidence: ResultEvidence,
+) -> Option<SettlementNotice> {
     let Admission::NewlyAdmitted { operation, grant } = admission else { return None };
     let capability = grant.capability().wire();
-    let evidence = result_evidence(out, host_no_effect, host_unknown);
     let action = settlement_for(evidence);
     if matches!(action, SettlementAction::Release(_))
         && !same_billing_authority(app, req.admission_scope.as_ref(), req.admission_billing.as_ref())
@@ -2600,25 +2619,35 @@ fn camera_rgba(app: &SolveApp, cam: &Camera, w: u32, h: u32) -> Result<Vec<u8>, 
 }
 
 pub fn handle(app: &mut SolveApp, ctx: &egui::Context, req: &mut ControlRequest) -> Outcome {
+    let admission = match prepare_request(app, req, false) {
+        Ok(admission) => admission,
+        Err(out) => return out,
+    };
+    let out = crate::agent_chat::with_tool_request(app, req.chat_turn.as_ref(), |app| handle_request(app, ctx, req, &admission));
+    let evidence = result_evidence(&out, req.local_no_effect.load(Ordering::Relaxed), req.local_unknown_effect.load(Ordering::Relaxed));
+    finish_request(app, req, &admission, out, evidence)
+}
+
+fn prepare_request(app: &mut SolveApp, req: &mut ControlRequest, bound_save: bool) -> Result<Admission, Outcome> {
     req.local_no_effect.store(false, Ordering::Relaxed);
     req.local_unknown_effect.store(false, Ordering::Relaxed);
     // Apply the window's record hold before any classified entry can seek a billing grant.
     if (free_entry(req.entry) || entry_capability(req.entry).is_some())
         && !chat_turn_cancelled(req.chat_turn.as_deref())
-        && let Some(reply) = hold_record_write(app, req)
+        && let Some(reply) = hold_request_write(app, req, bound_save)
     {
-        return Outcome::Done(reply);
+        return Err(Outcome::Done(reply));
     }
     // The trusted entry is classified before any method, parameter or command dispatch. Free
     // human and browser entries pass; an unclassified entry is refused without touching the
     // design, and a controlled entry needs host authority before it can dispatch.
     if let Some(refusal) = predispatch_refusal(req) {
         release_unstarted_with(app, req, refusal.code);
-        return admission_refusal(&refusal);
+        return Err(admission_refusal(&refusal));
     }
     if chat_turn_cancelled(req.chat_turn.as_deref()) {
         release_unstarted_with(app, req, RefusalCode::UnsafeToStart);
-        return Outcome::Done(cancelled_request_response(&req.method, &req.params, req.guarded.is_some()));
+        return Err(Outcome::Done(cancelled_request_response(&req.method, &req.params, req.guarded.is_some())));
     }
     // The Text-to-CAD task narrows the existing gate before a request can reach it. A denial is
     // returned to the agent as an error and executes nothing. It runs before billing admission so
@@ -2626,7 +2655,7 @@ pub fn handle(app: &mut SolveApp, ctx: &egui::Context, req: &mut ControlRequest)
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(reason) = crate::agent_chat::task_runtime::before_tool(app, &req.method, &req.params, req.chat_turn.as_ref()) {
         release_unstarted_with(app, req, RefusalCode::UnsafeToStart);
-        return Outcome::Done(json!({"ok": false, "error": format!("refused by the host task: {reason}")}));
+        return Err(Outcome::Done(json!({"ok": false, "error": format!("refused by the host task: {reason}")})));
     }
     let admission = match req.admission.as_ref() {
         Some(admission) => admission.clone(),
@@ -2637,7 +2666,7 @@ pub fn handle(app: &mut SolveApp, ctx: &egui::Context, req: &mut ControlRequest)
                 {
                     app.account.control_finished(operation);
                 }
-                return admission_refusal(&refusal);
+                return Err(admission_refusal(&refusal));
             }
             let admission = admit_for_app(app, req);
             bind_billing_source(app, req, &admission);
@@ -2645,10 +2674,10 @@ pub fn handle(app: &mut SolveApp, ctx: &egui::Context, req: &mut ControlRequest)
         }
     };
     if let Admission::Refused(refusal) = &admission {
-        return admission_refusal(refusal);
+        return Err(admission_refusal(refusal));
     }
     if !may_dispatch(&admission) {
-        return admission_refusal(&Refusal::new(RefusalCode::OperationConflict, "this operation already exists and will not run again"));
+        return Err(admission_refusal(&Refusal::new(RefusalCode::OperationConflict, "this operation already exists and will not run again")));
     }
     // Scheduling recheck: a revocation, account switch or expiry observed while the request was
     // held must stop it before any command runs. This is the last point that can still prove no
@@ -2660,7 +2689,7 @@ pub fn handle(app: &mut SolveApp, ctx: &egui::Context, req: &mut ControlRequest)
             // This fallback admitted the request here but never stored it; nothing ran.
             release_admission(app, admission, req.admission_scope.take(), req.admission_billing.take(), refusal.code);
         }
-        return admission_refusal(&refusal);
+        return Err(admission_refusal(&refusal));
     }
     if req.admission.is_none() {
         register_control_renewal(app, req, &admission);
@@ -2668,17 +2697,17 @@ pub fn handle(app: &mut SolveApp, ctx: &egui::Context, req: &mut ControlRequest)
     // The host marks the actual dispatch boundary. Pre-dispatch refusals before this point can
     // release an unstarted admission; nothing reads this flag from request parameters.
     req.work_started.store(true, Ordering::Relaxed);
-    let out = crate::agent_chat::with_tool_request(app, req.chat_turn.as_ref(), |app| handle_request(app, ctx, req, &admission));
+    Ok(admission)
+}
+
+fn finish_request(app: &mut SolveApp, req: &ControlRequest, admission: &Admission, out: Outcome, evidence: ResultEvidence) -> Outcome {
     // The actual commit point: re-read the advancing clock, the current account/session and the
     // durable state before writing the result back.
-    let decision = commit_decision(app, req, &admission, &out);
-    if let Admission::NewlyAdmitted { operation, .. } = &admission {
+    let decision = commit_decision(app, req, admission, &out);
+    if let Admission::NewlyAdmitted { operation, .. } = admission {
         app.account.control_finished(operation);
     }
-    let no_effect = req.local_no_effect.load(Ordering::Relaxed);
-    let unknown = req.local_unknown_effect.load(Ordering::Relaxed);
     let notice = if let Some(effect) = &req.bridge_effect {
-        let evidence = result_evidence(&out, no_effect, unknown);
         let action = settlement_for(evidence);
         let disposition = match (decision, action) {
             (CommitDecision::Drop { code: RefusalCode::OperationFinalized }, _) => BridgeDisposition::AlreadyTerminal,
@@ -2690,14 +2719,14 @@ pub fn handle(app: &mut SolveApp, ctx: &egui::Context, req: &mut ControlRequest)
         if let Ok(mut effect) = effect.lock() {
             *effect = Some(disposition);
         }
-        match (&admission, disposition) {
+        match (admission, disposition) {
             (Admission::NewlyAdmitted { operation, .. }, BridgeDisposition::Settle { deferred: true, .. }) => {
                 Some(SettlementNotice { operation: operation.clone(), kind: SettlementNoticeKind::Deferred { evidence } })
             }
             _ => None,
         }
     } else {
-        settle_result(app, req, &admission, decision, no_effect, unknown, &out)
+        settle_request_evidence(app, req, admission, decision, evidence)
     };
     if !decision.allowed() {
         let CommitDecision::Drop { code } = decision else { return out };
@@ -2716,6 +2745,109 @@ pub fn handle(app: &mut SolveApp, ctx: &egui::Context, req: &mut ControlRequest)
         crate::agent_chat::task_runtime::after_tool(app, &req.method, &req.params, reply, req.chat_turn.as_ref());
     }
     out
+}
+
+/// The native, window-approved save seam. Generic execute, batch and script cannot supply
+/// a lease. The eventual result goes to the original reply channel even if chat has closed.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn start_work_save(app: &mut SolveApp, mut req: ControlRequest, lease: crate::work_items_session::WorkLease) {
+    if req.method != "engine.execute"
+        || !is_command(execute_command(&req.params), "file.save")
+        || req.params.get("params").is_some_and(|p| !p.as_object().is_some_and(|p| p.is_empty()))
+    {
+        release_unstarted(app, &mut req);
+        let _ = req.reply.send(work_save_response(app, "notSaved", "ui.window_work_save_active_only"));
+        return;
+    }
+    let admission = match prepare_request(app, &mut req, true) {
+        Ok(admission) => admission,
+        Err(Outcome::Done(reply)) => { let _ = req.reply.send(reply); return; }
+        Err(Outcome::Screenshot { .. }) => unreachable!("save admission cannot request a picture"),
+    };
+    let completion = WorkSaveCompletion { req, admission };
+    if crate::execution_guard::check_application(app, &completion.req).is_err() {
+        completion.finish(app, WorkSaveResult::Refused("ui.window_work_save_context_changed"));
+    } else if let Err(error) = crate::save_job::start_for_work_with_turn(app, lease, completion.req.chat_turn.clone()) {
+        use crate::work_items_session::BindError;
+        let reason = match error {
+            BindError::SignedOut | BindError::NotSignedIn => "ui.tickets_sign_in_to_change",
+            BindError::SaveUnavailable => "ui.window_work_save_unavailable",
+            _ => "ui.window_work_save_context_changed",
+        };
+        completion.finish(app, WorkSaveResult::Refused(reason));
+    } else {
+        crate::save_job::attach_work_completion(app, completion);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct WorkSaveCompletion {
+    req: ControlRequest,
+    admission: Admission,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy)]
+pub(crate) enum WorkSaveResult {
+    Refused(&'static str),
+    SaveUnverified,
+    Recorded,
+    RecordedNeedsRecovery,
+    EarlierVersionRecorded,
+    SavedNotRecorded,
+    RecordUnverified,
+    Unchanged,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl WorkSaveResult {
+    fn response(self, app: &SolveApp) -> ControlResponse {
+        let (status, key) = match self {
+            Self::Refused(key) => ("notSaved", key),
+            Self::SaveUnverified => ("saveUnverified", "ui.window_work_save_unverified"),
+            Self::Recorded => ("recorded", "ui.work_items_record_recorded_plain"),
+            Self::RecordedNeedsRecovery => ("recordedNeedsRecovery", "ui.window_work_save_recorded_check"),
+            Self::EarlierVersionRecorded => ("earlierVersionRecorded", "ui.window_work_save_earlier_recorded"),
+            Self::SavedNotRecorded => ("savedNotRecorded", "ui.window_work_save_not_recorded"),
+            Self::RecordUnverified => ("recordUnverified", "ui.window_work_save_record_unverified"),
+            Self::Unchanged => ("unchanged", "ui.work_items_record_no_change"),
+        };
+        work_save_response(app, status, key)
+    }
+
+    pub(crate) fn show(self, app: &mut SolveApp) {
+        let reply = self.response(app);
+        let message = reply["result"]["message"].as_str().expect("localized save message");
+        app.set_status(message.to_owned(), !matches!(self, Self::Recorded | Self::Unchanged));
+    }
+}
+
+fn work_save_response(app: &SolveApp, status: &str, key: &str) -> ControlResponse {
+    let message = crate::i18n::Locale::for_language(&app.preferences.language).format(key, &[]);
+    let ok = matches!(status, "recorded" | "recordedNeedsRecovery");
+    let mut reply = json!({"ok":ok, "result":{"status":status,"message":message}});
+    if !ok {
+        reply["error"] = message.into();
+    }
+    reply
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl WorkSaveCompletion {
+    pub(crate) fn finish(self, app: &mut SolveApp, result: WorkSaveResult) {
+        result.show(app);
+        // Once disk bytes are known to have been saved the operation had an effect even when
+        // the response must not claim a recorded version.
+        let evidence = match result {
+            WorkSaveResult::Refused(_) => ResultEvidence::NoEffect,
+            WorkSaveResult::SaveUnverified | WorkSaveResult::RecordUnverified => ResultEvidence::Unknown,
+            _ => ResultEvidence::Effect,
+        };
+        let outcome = Outcome::Done(result.response(app));
+        let Outcome::Done(settled) = finish_request(app, &self.req, &self.admission, outcome, evidence)
+            else { unreachable!("save completion cannot request a picture") };
+        let _ = self.req.reply.send(settled);
+    }
 }
 
 fn handle_request(app: &mut SolveApp, ctx: &egui::Context, req: &ControlRequest, admission: &Admission) -> Outcome {
@@ -3029,6 +3161,9 @@ fn dispatch(app: &mut SolveApp, ctx: &egui::Context, method: &str, p: &Value, gu
             let downstream = previous.clone();
             app.session.set_command_check(Some(Arc::new(move |id, params, session| {
                 crate::execution_guard::RequestedCommand(id).checked().map_err(|error| crate::execution_guard::refusal_message(&error))?;
+                if crate::save_job::protected_destination(session, id, params) {
+                    return Err(crate::i18n::format("ui.work_items_save_project_records", &[]));
+                }
                 downstream.as_ref().map_or(Ok(()), |check| check(id, params, session))
             })));
             let r = app

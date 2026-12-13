@@ -1402,6 +1402,17 @@ pub fn is_work_items_data_path(path: &Path) -> bool {
             .iter().any(|name| tree.eq_ignore_ascii_case(name))
 }
 
+/// Reserved metadata is written only by the project and repository operations, never by
+/// application file tools. Check both the supplied path and its existing on-disk ancestors.
+pub fn is_protected_file_destination(path: &Path) -> bool {
+    let reserved = |path: &Path| path.iter().any(|part| {
+        part.to_str().map(trim_component_end).is_some_and(|part| {
+            part.eq_ignore_ascii_case(".intcad") || part.eq_ignore_ascii_case(".git")
+        })
+    });
+    reserved(path) || crate::path::canonical_with_missing(path).as_deref().is_some_and(reserved)
+}
+
 /// Commit a tree change on a named ref without touching the work tree or its index. Used for
 /// item definitions and events on `task/<id>` branches.
 pub fn commit_on_ref(
@@ -2024,6 +2035,15 @@ pub fn record_saved(git: &Git, snapshot: &SavedSnapshot, message: &str) -> Recor
         vec![(snapshot.path.clone(), Some(snapshot.blob.clone()))],
         message,
     )
+}
+
+/// Record an admitted save under its frozen Work Items actor. The normal adoption worker
+/// still verifies the saved blob, checkout, index, and expected branch tip.
+pub fn record_saved_as(git: &Git, snapshot: &SavedSnapshot, message: &str, actor: &super::Actor) -> RecordOutcome {
+    match super::attributed_message(message, actor) {
+        Ok(message) => record_saved(git, snapshot, &message),
+        Err(reason) => not_recorded(reason, false),
+    }
 }
 
 /// Saved changes left in the work tree with no unfinished adoption journal.

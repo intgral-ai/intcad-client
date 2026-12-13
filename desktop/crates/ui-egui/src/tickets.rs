@@ -820,14 +820,7 @@ pub(crate) fn work_items_save_block_reason(app: &SolveApp, command: &str, params
     } else {
         explicit.or(app.session.path.as_deref())
     }.map(std::path::Path::new);
-    let reserved = |path: &std::path::Path| {
-        intcad_project::project::Project::locate(path).is_some_and(|root| {
-            path.strip_prefix(root).is_ok_and(intcad_project::work_items::action::is_work_items_data_path)
-        })
-    };
-    if target.is_some_and(|path| {
-        reserved(path) || intcad_project::path::canonical_with_missing(path).as_deref().is_some_and(reserved)
-    }) {
+    if crate::save_job::protected_destination(&app.session, command, params) {
         return Some("ui.work_items_save_project_records");
     }
     // The two conditions are independent: another checkout's writer must not mask a reload that

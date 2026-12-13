@@ -571,7 +571,11 @@ impl SolveApp {
         // The copy has no history and no file (#9624): an inspection reports the design's own.
         let s = &self.session;
         let own = (id == "document.inspect").then(|| (s.undo.len(), s.redo.len(), s.path.clone()));
+        let protected = crate::i18n::Locale::for_language(&self.preferences.language).format("ui.work_items_save_project_records", &[]);
         let rx = spawn(scope, move || {
+            if crate::save_job::protected_destination(&copy, id, &params) {
+                return Some(json!({"ok":false,"error":protected}));
+            }
             let mut reply = match crate::execution_guard::RequestedCommand(id).execute(&mut copy, &params) {
                 Ok(mut v) => {
                     if let (Some((undo, redo, path)), Some(o)) = (own, v.as_object_mut()) {

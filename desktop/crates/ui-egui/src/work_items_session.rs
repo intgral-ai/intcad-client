@@ -134,6 +134,7 @@ impl Binding {
 /// acts on. A lease is not revoked when the window context changes; it keeps its own work.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkLease {
+    window: u64,
     actor: Actor,
     project: PathBuf,
     copy: PathBuf,
@@ -220,6 +221,8 @@ pub enum BindError {
     ContextChanged,
     /// The copy offered to rebind is not an open project checkout on a branch.
     InvalidCopy,
+    /// This window cannot start another save at the moment.
+    SaveUnavailable,
 }
 
 impl std::fmt::Display for BindError {
@@ -243,6 +246,7 @@ impl std::fmt::Display for BindError {
             Self::StaleBinding => "this binding is no longer the active assistant session",
             Self::ContextChanged => "the window context changed; bind the conversation again",
             Self::InvalidCopy => "the new copy is not an open project checkout on a branch",
+            Self::SaveUnavailable => "the window cannot start a save right now",
         };
         f.write_str(message)
     }
@@ -354,6 +358,7 @@ impl WindowWork {
         let project = live.identity.project.clone().ok_or(BindError::ProjectChanged)?;
         let copy = live.identity.copy.clone().ok_or(BindError::CopyChanged)?;
         Ok(WorkLease {
+            window: live.window,
             actor,
             project,
             copy: copy.root,
@@ -532,6 +537,37 @@ pub fn bind(app: &mut SolveApp, goal: impl Into<String>) -> Result<Binding, Bind
 pub fn admit(app: &mut SolveApp, binding: &Binding) -> Result<WorkLease, BindError> {
     let live = context(app);
     app.work_items_session.admit(binding, &live)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn check_save_lease(app: &mut SolveApp, lease: &WorkLease) -> Result<(), BindError> {
+    let live = context(app);
+    if live.window != lease.window {
+        return Err(BindError::WrongWindow);
+    }
+    if !live.identity.enabled {
+        return Err(BindError::TicketsOff);
+    }
+    let account = app.account.record_writer_account().ok_or(BindError::SignedOut)?;
+    if account != lease.actor.account {
+        return Err(BindError::AccountChanged);
+    }
+    if live.generation != lease.generation
+        || !app.work_items_session.active.as_ref().is_some_and(|binding| binding.session == lease.session)
+    {
+        return Err(BindError::ContextChanged);
+    }
+    if live.project() != Some(lease.project()) || !live.copy().is_some_and(|copy| {
+        copy.root() == lease.copy() && copy.branch() == lease.branch() && copy.branch().is_some()
+    }) {
+        return Err(BindError::CopyChanged);
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn save_branch_matches(root: &Path, branch: &str) -> bool {
+    read_git_dir(root).as_deref().and_then(branch_of).as_deref() == Some(branch)
 }
 
 /// Admit work against the window context the caller captured when an approval began. This

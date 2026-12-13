@@ -1555,6 +1555,9 @@ impl SolveApp {
         }
         let save = matches!(id, "file.save" | "file.save_as");
         let navigation = matches!(id, "doc.open" | "doc.close");
+        if !save && save_job::protected_destination(&self.session, id, &params) {
+            return Err(crate::i18n::format("ui.work_items_save_project_records", &[]));
+        }
         if save {
             if let Some(reason) = crate::tickets::work_items_save_block_reason(self, id, &params) {
                 return Err(crate::i18n::format(reason, &[]));

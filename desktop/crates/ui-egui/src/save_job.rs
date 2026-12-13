@@ -15,6 +15,24 @@ use solidcraft_engine::Session;
 
 use crate::SolveApp;
 
+/// Shared destination check for app saves and exports, including copies used by workers.
+pub(crate) fn protected_destination(session: &Session, command: &str, params: &Value) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    { let _ = (session, command, params); false }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if !matches!(command, "file.save" | "file.save_as" | "file.save_mesh")
+            && !command.starts_with("file.export")
+            && !matches!(command, "view.export_dxf" | "sketch.export_dxf" | "library.export")
+        {
+            return false;
+        }
+        let explicit = params.get("path").and_then(Value::as_str).filter(|path| !path.trim().is_empty());
+        explicit.or_else(|| if command == "file.save" { session.path.as_deref() } else { None })
+            .map(Path::new).is_some_and(intcad_project::work_items::action::is_protected_file_destination)
+    }
+}
+
 /// What a finished save captured for Work Items adoption: a snapshot, why one could not be
 /// taken, or nothing when the save is not in a Work Items project.
 pub type SavedCapture = Option<Result<intcad_project::work_items::SavedSnapshot, intcad_project::work_items::ActionError>>;
@@ -50,11 +68,39 @@ pub struct Saving {
     /// The project root at save start, for an unsaved design with no path yet.
     root: Option<PathBuf>,
     done: std::sync::mpsc::Receiver<(Session, Result<Value, SaveError>, SavedCapture)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    work: Option<WorkSave>,
 }
 
 enum SaveError {
     Engine(String),
     WriterGone,
+    #[cfg(not(target_arch = "wasm32"))]
+    CopyChanged,
+    #[cfg(not(target_arch = "wasm32"))]
+    Cancelled,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
+struct WorkSaveTarget {
+    checkout: crate::tickets::WorkItemsRootKey,
+    branch: String,
+    path: PathBuf,
+    turn: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+}
+
+struct WorkSave {
+    #[cfg(not(target_arch = "wasm32"))]
+    target: WorkSaveTarget,
+    #[cfg(not(target_arch = "wasm32"))]
+    actor: intcad_project::work_items::Actor,
+    #[cfg(not(target_arch = "wasm32"))]
+    account: crate::tickets::AccountEpoch,
+    #[cfg(not(target_arch = "wasm32"))]
+    session_uid: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    completion: Option<crate::control::WorkSaveCompletion>,
 }
 
 /// Whether a save still writing belongs to an open design in this checkout. A save in another
@@ -80,14 +126,20 @@ pub fn begin_test_save(app: &mut SolveApp, session_uid: u64) {
         .find(|session| session.uid == session_uid)
         .and_then(|session| session.path.clone());
     let root = if path.is_none() { crate::tickets::root(app) } else { None };
-    app.saving = Some(Saving { command: "file.save", session_uid, path, root, done });
+    app.saving = Some(Saving { command: "file.save", session_uid, path, root, done,
+        #[cfg(not(target_arch = "wasm32"))]
+        work: None,
+    });
 }
 
 #[cfg(feature = "test-support")]
 pub fn begin_test_save_unsaved(app: &mut SolveApp, root: std::path::PathBuf) {
     let (send, done) = std::sync::mpsc::channel();
     std::mem::forget(send);
-    app.saving = Some(Saving { command: "file.save", session_uid: app.session.uid, path: None, root: Some(root), done });
+    app.saving = Some(Saving { command: "file.save", session_uid: app.session.uid, path: None, root: Some(root), done,
+        #[cfg(not(target_arch = "wasm32"))]
+        work: None,
+    });
 }
 
 #[cfg(feature = "test-support")]
@@ -98,7 +150,7 @@ pub fn end_test_save(app: &mut SolveApp) {
 /// One unit of background record work. A newer save replaces a queued older one.
 #[derive(Clone)]
 enum RecordTask {
-    Snapshot(intcad_project::work_items::SavedSnapshot),
+    Snapshot { snapshot: intcad_project::work_items::SavedSnapshot, actor: Option<intcad_project::work_items::Actor> },
     Resnapshot { root: PathBuf, path: PathBuf, writer: crate::account::RecordWriter },
     Current { root: PathBuf, writer: Option<crate::account::RecordWriter> },
 }
@@ -106,7 +158,7 @@ enum RecordTask {
 impl RecordTask {
     fn root(&self) -> PathBuf {
         match self {
-            Self::Snapshot(snapshot) => snapshot.root.clone(),
+            Self::Snapshot { snapshot, .. } => snapshot.root.clone(),
             Self::Resnapshot { root, .. } => root.clone(),
             Self::Current { root, .. } => root.clone(),
         }
@@ -114,7 +166,7 @@ impl RecordTask {
 
     fn path(&self) -> Option<String> {
         match self {
-            Self::Snapshot(snapshot) => Some(snapshot.path.clone()),
+            Self::Snapshot { snapshot, .. } => Some(snapshot.path.clone()),
             Self::Resnapshot { path, .. } => Some(path.to_string_lossy().into_owned()),
             Self::Current { .. } => None,
         }
@@ -135,6 +187,7 @@ struct RunningRecord {
     path: Option<String>,
     generation: u64,
     account: crate::tickets::AccountEpoch,
+    work: Option<WorkSave>,
 }
 
 /// The saved design being recorded, and the last outcome.
@@ -187,12 +240,54 @@ impl RecordState {
 /// taken up by [`tick`] (true: it is under way); in the browser, or when no thread can start, it
 /// runs here and is finished on return (false).
 pub fn start(app: &mut SolveApp, command: &'static str, params: Value) -> bool {
-    start_with_writer(app, command, params, None)
+    start_with_writer(app, command, params, None, None)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn start_for_ticket_closure(app: &mut SolveApp, writer: crate::account::RecordWriter) {
-    start_with_writer(app, "file.save", serde_json::json!({}), Some(writer));
+    start_with_writer(app, "file.save", serde_json::json!({}), Some(writer), None);
+}
+
+/// Save the admitted active design through the same disk worker and adoption path as Ctrl+S.
+/// An agent save never falls back to a synchronous or unrecorded command.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn start_for_work(
+    app: &mut SolveApp, lease: crate::work_items_session::WorkLease,
+) -> Result<(), crate::work_items_session::BindError> {
+    start_for_work_with_turn(app, lease, None)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn start_for_work_with_turn(
+    app: &mut SolveApp, lease: crate::work_items_session::WorkLease,
+    turn: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+) -> Result<(), crate::work_items_session::BindError> {
+    use crate::work_items_session::{BindError, check_save_lease};
+    check_save_lease(app, &lease)?;
+    let writer = app.account.record_writer().ok_or(BindError::SignedOut)?;
+    let path = PathBuf::from(app.session.path.as_deref().ok_or(BindError::NoCopy)?);
+    let checkout = crate::tickets::WorkItemsRootKey::new(lease.copy());
+    if app.save_record.busy() || app.work_item_editor.is_some()
+        || !checkout.verifies_opened(lease.copy())
+        || intcad_project::path::relative_within(&path, checkout.as_path()).is_none()
+    {
+        return Err(BindError::SaveUnavailable);
+    }
+    let work = WorkSave {
+        target: WorkSaveTarget { checkout, branch: lease.branch().ok_or(BindError::InvalidCopy)?.into(), path, turn },
+        actor: lease.actor().clone(),
+        account: crate::tickets::work_items_account_epoch(app),
+        session_uid: app.session.uid,
+        completion: None,
+    };
+    start_with_writer(app, "file.save", serde_json::json!({}), Some(writer), Some(work))
+        .then_some(()).ok_or(BindError::SaveUnavailable)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn attach_work_completion(app: &mut SolveApp, completion: crate::control::WorkSaveCompletion) {
+    let work = app.saving.as_mut().and_then(|save| save.work.as_mut()).expect("a bound save was just started");
+    work.completion = Some(completion);
 }
 
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
@@ -201,7 +296,10 @@ pub fn test_start_for_ticket_closure(app: &mut SolveApp) {
     start_for_ticket_closure(app, writer);
 }
 
-fn start_with_writer(app: &mut SolveApp, command: &'static str, mut params: Value, writer: Option<crate::account::RecordWriter>) -> bool {
+fn start_with_writer(
+    app: &mut SolveApp, command: &'static str, mut params: Value,
+    writer: Option<crate::account::RecordWriter>, work: Option<WorkSave>,
+) -> bool {
     if let Err(error) = app.guard_work_item_save(command, &mut params) {
         app.set_status(error, true);
         return false;
@@ -234,12 +332,27 @@ fn start_with_writer(app: &mut SolveApp, command: &'static str, mut params: Valu
         #[cfg(feature = "test-support")]
         let after_check = TEST_AFTER_WRITER_CHECK.with(|hook| hook.take());
         let worker_writer = writer.clone();
+        let target = work.as_ref().map(|save| save.target.clone());
         let job = std::thread::Builder::new().name("save".into()).spawn(move || {
             #[cfg(feature = "test-support")]
             if let Some(before) = before {
                 before();
             }
             let r = solidcraft_engine::io::vfs::scoped(scope, || {
+                if protected_destination(&copy, command, &given) {
+                    return Err(SaveError::Engine(crate::i18n::format("ui.work_items_save_project_records", &[])));
+                }
+                if target.as_ref().is_some_and(|target| {
+                    !target.checkout.verifies_opened(target.checkout.as_path())
+                        || !crate::work_items_session::save_branch_matches(target.checkout.as_path(), &target.branch)
+                        || copy.path.as_deref().map(Path::new) != Some(target.path.as_path())
+                        || intcad_project::path::relative_within(&target.path, target.checkout.as_path()).is_none()
+                }) {
+                    return Err(SaveError::CopyChanged);
+                }
+                if target.as_ref().is_some_and(|target| crate::control::chat_turn_cancelled(target.turn.as_deref())) {
+                    return Err(SaveError::Cancelled);
+                }
                 if worker_writer.as_ref().is_some_and(|writer| !writer.may_start()) {
                     return Err(SaveError::WriterGone);
                 }
@@ -249,7 +362,20 @@ fn start_with_writer(app: &mut SolveApp, command: &'static str, mut params: Valu
                 }
                 copy.execute(command, &given).map_err(|error| SaveError::Engine(error.to_string()))
             });
-            let capture = if record && r.is_ok() { snapshot_after_save(&copy.path) } else { None };
+            let capture = if record && r.is_ok() {
+                let same_disk_save = || copy.path.as_deref().is_some_and(|path| {
+                    copy.disk.is_some()
+                        && solidcraft_engine::io::design_lock::stamp(path) == copy.disk
+                });
+                if target.is_none() || same_disk_save() {
+                    let capture = snapshot_after_save(&copy.path);
+                    if target.is_none() || same_disk_save() { capture } else { None }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             let _ = tx.send((copy, r, capture));
         });
         if job.is_ok() {
@@ -259,10 +385,13 @@ fn start_with_writer(app: &mut SolveApp, command: &'static str, mut params: Valu
                 app.session.path.clone()
             };
             let root = if path.is_none() { crate::tickets::root(app) } else { None };
-            app.saving = Some(Saving { command, session_uid: app.session.uid, path, root, done: rx });
+            app.saving = Some(Saving { command, session_uid: app.session.uid, path, root, done: rx, work });
             return true;
         }
         // No thread to write on: save here, as before.
+    }
+    if work.is_some() {
+        return false;
     }
     #[cfg(not(target_arch = "wasm32"))]
     if writer.is_some_and(|writer| !writer.may_start()) {
@@ -322,7 +451,26 @@ pub fn tick(app: &mut SolveApp, wait: bool) {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
         }
     };
-    let Some(Saving { command, session_uid, .. }) = app.saving.take() else { return };
+    let Some(saving) = app.saving.take() else { return };
+    let (command, session_uid) = (saving.command, saving.session_uid);
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(work) = saving.work {
+        use crate::control::WorkSaveResult;
+        match outcome {
+            Some((copy, Ok(_), capture)) => {
+                adopt_saved_copy(app, session_uid, &copy);
+                if session_uid == app.session.uid {
+                    crate::documents::saved_for_close(app);
+                }
+                after_work_save(app, capture, work);
+            }
+            Some((_, Err(SaveError::WriterGone), _)) => work.finish(app, WorkSaveResult::Refused("ui.tickets_sign_in_to_change")),
+            Some((_, Err(SaveError::CopyChanged), _)) => work.finish(app, WorkSaveResult::Refused("ui.window_work_save_context_changed")),
+            Some((_, Err(SaveError::Cancelled), _)) => work.finish(app, WorkSaveResult::Refused("ui.window_work_save_cancelled")),
+            Some((_, Err(SaveError::Engine(_)), _)) | None => work.finish(app, WorkSaveResult::SaveUnverified),
+        }
+        return;
+    }
     if !crate::documents::open_sessions(app).iter().any(|session| session.uid == session_uid) {
         // A delivery or file reload closed the design while the save worker was still writing.
         // Its result belongs to the closed design, never to the replacement.
@@ -339,19 +487,12 @@ pub fn tick(app: &mut SolveApp, wait: bool) {
             let message = crate::i18n::format_reading("ui.tickets_sign_in_to_change", &[]);
             (Err(message), None, None)
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        Some((_, Err(SaveError::CopyChanged | SaveError::Cancelled), _)) => unreachable!("only bound saves check their authority"),
         None => (Err(format!("{command}: the save stopped")), None, None),
     };
     if let Some(copy) = &copy {
-        let mut opened = None;
-        if let Some(session) = crate::documents::session_by_uid_mut(app, session_uid) {
-            session.adopt_save(copy);
-            opened = session.path.clone();
-        }
-        // The save gave this open session a path, perhaps one whose tab was closed earlier: the
-        // close marker was for that absence, not for this design now holding the file.
-        if let Some(path) = opened {
-            crate::file_tree::reload_opened(app, &path);
-        }
+        adopt_saved_copy(app, session_uid, copy);
     }
     if session_uid == app.session.uid {
         app.finish_command(command, &r);
@@ -361,6 +502,17 @@ pub fn tick(app: &mut SolveApp, wait: bool) {
     }
     if r.is_ok() {
         after_save(app, capture);
+    }
+}
+
+fn adopt_saved_copy(app: &mut SolveApp, session_uid: u64, copy: &Session) {
+    let opened = crate::documents::session_by_uid_mut(app, session_uid).and_then(|session| {
+        session.adopt_save(copy);
+        session.path.clone()
+    });
+    // The save gave this open session a path, perhaps one whose tab was closed earlier.
+    if let Some(path) = opened {
+        crate::file_tree::reload_opened(app, &path);
     }
 }
 
@@ -399,7 +551,7 @@ pub fn after_save(app: &mut SolveApp, capture: SavedCapture) {
     match capture {
         None => {}
         Some(Ok(snapshot)) => {
-            start_record(app, RecordTask::Snapshot(snapshot));
+            start_record(app, RecordTask::Snapshot { snapshot, actor: None });
         }
         Some(Err(error)) => {
             let Some(root) = current_root(app) else { return };
@@ -413,6 +565,61 @@ pub fn after_save(app: &mut SolveApp, capture: SavedCapture) {
                 },
             };
             report(app, status);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn after_work_save(app: &mut SolveApp, capture: SavedCapture, work: WorkSave) {
+    use crate::control::WorkSaveResult;
+    use intcad_project::work_items::Situation;
+    match capture {
+        Some(Ok(snapshot)) if work.target.checkout.verifies_opened(&snapshot.root)
+            && snapshot.branch_ref.strip_prefix("refs/heads/") == Some(work.target.branch.as_str())
+            && crate::documents::same_path(&snapshot.root.join(&snapshot.path).to_string_lossy(), &work.target.path.to_string_lossy())
+            && app.save_record.running.is_none() && app.save_record.queued.is_none() =>
+        {
+            app.save_record.identity_retry = None;
+            let task = RecordTask::Snapshot { snapshot, actor: Some(work.actor.clone()) };
+            let checkout = work.target.checkout.clone();
+            work.report(app, RecordStateView::Recording);
+            let message = crate::i18n::Locale::for_language(&app.preferences.language).format("ui.window_work_save_recording", &[]);
+            app.set_status(message, false);
+            spawn_record(app, task, checkout, Some(work));
+        }
+        Some(Err(error)) if matches!(
+            record_outcome_view(&capture_failure(&error)), RecordStateView::Unverified { .. }
+        ) => {
+            work.report(app, RecordStateView::Unverified { reason: error.to_string() });
+            work.finish(app, WorkSaveResult::RecordUnverified);
+        }
+        _ => {
+            work.report(app, RecordStateView::NotRecorded {
+                reason: "the admitted design could not be recorded".into(),
+                situation: Situation::NotRecorded, retryable: false, identity: false,
+            });
+            work.finish(app, WorkSaveResult::SavedNotRecorded);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl WorkSave {
+    fn report(&self, app: &mut SolveApp, view: RecordStateView) {
+        if self.account == crate::tickets::work_items_account_epoch(app)
+            && app.account.record_writer_account() == Some(&self.actor.account)
+        {
+            let root = self.target.checkout.as_path().to_owned();
+            let path = self.target.path.to_string_lossy().into_owned();
+            report_for_checkout(app, RecordStatus { root, path: Some(path), view }, self.target.checkout.clone());
+        }
+    }
+
+    fn finish(self, app: &mut SolveApp, result: crate::control::WorkSaveResult) {
+        if let Some(completion) = self.completion {
+            completion.finish(app, result);
+        } else {
+            result.show(app);
         }
     }
 }
@@ -450,18 +657,29 @@ fn start_record(app: &mut SolveApp, task: RecordTask) {
             app.save_record.queued = Some((task, checkout));
             return;
         }
-        spawn_record(app, task, checkout);
+        spawn_record(app, task, checkout, None);
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn spawn_record(app: &mut SolveApp, task: RecordTask, captured: crate::tickets::WorkItemsRootKey) {
+fn spawn_record(app: &mut SolveApp, task: RecordTask, captured: crate::tickets::WorkItemsRootKey, work: Option<WorkSave>) {
+    use crate::control::WorkSaveResult;
     let (tx, rx) = std::sync::mpsc::channel();
     let generation = app.save_record.generation;
     let account = crate::tickets::work_items_account_epoch(app);
     let root = task.root();
     let path = task.path();
-    if let Some(reason) = crate::tickets::work_items_checkout_owner_reason(app, &captured) {
+    let blocked = crate::tickets::work_items_checkout_owner_reason(app, &captured);
+    let verified = blocked.is_none() && crate::tickets::work_items_verify_checkout(app, &captured);
+    if !verified && let Some(work) = work {
+        work.report(app, RecordStateView::NotRecorded {
+            reason: blocked.unwrap_or_else(|| "the editing copy changed".into()),
+            situation: intcad_project::work_items::Situation::NotRecorded, retryable: false, identity: false,
+        });
+        work.finish(app, WorkSaveResult::SavedNotRecorded);
+        return;
+    }
+    if let Some(reason) = blocked {
         report_for_checkout(app, RecordStatus {
             root, path, view: RecordStateView::NotRecorded {
                 reason,
@@ -472,7 +690,7 @@ fn spawn_record(app: &mut SolveApp, task: RecordTask, captured: crate::tickets::
         }, captured);
         return;
     }
-    if !crate::tickets::work_items_verify_checkout(app, &captured) {
+    if !verified {
         report_for_checkout(app, RecordStatus {
             root, path, view: RecordStateView::NotRecorded {
                 reason: "the project checkout could not be verified".into(),
@@ -507,10 +725,18 @@ fn spawn_record(app: &mut SolveApp, task: RecordTask, captured: crate::tickets::
     let spawned = spawn();
     match spawned {
         Ok(_) => {
-            app.save_record.running = Some(RunningRecord { result: rx, root: captured, path, generation, account });
+            app.save_record.running = Some(RunningRecord { result: rx, root: captured, path, generation, account, work });
         }
         Err(error) => {
             crate::tickets::work_items_record_read_again(app);
+            if let Some(work) = work {
+                work.report(app, RecordStateView::NotRecorded {
+                    reason: error.to_string(),
+                    situation: intcad_project::work_items::Situation::NotRecorded, retryable: false, identity: false,
+                });
+                work.finish(app, WorkSaveResult::SavedNotRecorded);
+                return;
+            }
             report(
                 app,
                 RecordStatus {
@@ -576,7 +802,7 @@ fn tick_record_until(app: &mut SolveApp, wait: bool, deadline: Option<std::time:
             let Some(run) = app.save_record.running.as_ref() else {
                 // Nothing runs; start the latest queued job, if any.
                 if let Some((task, checkout)) = app.save_record.queued.take() {
-                    spawn_record(app, task, checkout);
+                    spawn_record(app, task, checkout, None);
                     if wait {
                         continue;
                     }
@@ -600,6 +826,10 @@ fn tick_record_until(app: &mut SolveApp, wait: bool, deadline: Option<std::time:
             }
         };
         let run = app.save_record.running.take().expect("polled a running record");
+        if let Some(work) = run.work {
+            complete_work_record(app, reply, work);
+            continue;
+        }
         if run.generation != app.save_record.generation {
             continue;
         }
@@ -639,7 +869,7 @@ fn run_record_task(
 ) -> Result<intcad_project::work_items::RecordOutcome, intcad_project::work_items::PageError> {
     use intcad_project::work_items::{Git, RecordOutcome, record_current_changes, snapshot_saved};
     let outcome = match task {
-        RecordTask::Snapshot(snapshot) => run_snapshot(snapshot, checkout)?,
+        RecordTask::Snapshot { snapshot, actor } => run_snapshot(snapshot, checkout, actor.as_ref())?,
         RecordTask::Resnapshot { root, path, writer } => {
             if !checkout.verifies_opened(root) {
                 return Err(crate::tickets::work_items_checkout_changed_error());
@@ -649,7 +879,7 @@ fn run_record_task(
                 return Err(record_writer_gone());
             }
             match snapshot_saved(path) {
-                Ok(Some(snapshot)) if same_checkout(&snapshot.root, root) => run_snapshot(&snapshot, checkout)?,
+                Ok(Some(snapshot)) if same_checkout(&snapshot.root, root) => run_snapshot(&snapshot, checkout, None)?,
                 Ok(Some(_)) => RecordOutcome::Superseded,
                 Ok(None) => RecordOutcome::NotRecorded {
                     published: false,
@@ -695,6 +925,7 @@ fn run_record_task(
 #[cfg(not(target_arch = "wasm32"))]
 fn run_snapshot(
     snapshot: &intcad_project::work_items::SavedSnapshot, checkout: &crate::tickets::WorkItemsRootKey,
+    actor: Option<&intcad_project::work_items::Actor>,
 ) -> Result<intcad_project::work_items::RecordOutcome, intcad_project::work_items::PageError> {
     use intcad_project::work_items::{Git, RecordOutcome, record_saved, snapshot_saved};
     let Ok(git) = Git::open(&snapshot.root) else {
@@ -710,7 +941,13 @@ fn run_snapshot(
         return Err(crate::tickets::work_items_checkout_changed_error());
     }
     let message = format!("Save {}", snapshot.path);
-    let outcome = record_saved(&git, snapshot, &message);
+    let outcome = if let Some(actor) = actor {
+        // An admitted capture records its exact bytes once. A new snapshot would require
+        // a new admission; neither an account change nor a moving tip can transfer this one.
+        return Ok(intcad_project::work_items::action::record_saved_as(&git, snapshot, &message, actor));
+    } else {
+        record_saved(&git, snapshot, &message)
+    };
     let RecordOutcome::NotRecorded { retryable: true, .. } = outcome else { return Ok(outcome) };
     let same_branch = git.branch().ok()
         .is_some_and(|branch| format!("refs/heads/{branch}") == snapshot.branch_ref);
@@ -754,7 +991,49 @@ fn complete_record(app: &mut SolveApp, reply: RecordReply, root: crate::tickets:
     report_for_checkout(app, status, root);
     crate::tickets::work_items_record_write_finished(app, write);
     if let Some((task, checkout)) = app.save_record.queued.take() {
-        spawn_record(app, task, checkout);
+        spawn_record(app, task, checkout, None);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn complete_work_record(app: &mut SolveApp, reply: Result<RecordReply, std::sync::mpsc::RecvError>, work: WorkSave) {
+    use crate::control::WorkSaveResult;
+    use intcad_project::work_items::RecordOutcome;
+    let root = work.target.checkout.clone();
+    let (view, result, write) = match reply {
+        Ok(RecordReply { outcome: Ok(outcome), .. }) => {
+            let mut view = record_outcome_view(&outcome);
+            if let RecordStateView::NotRecorded { retryable, identity, .. } = &mut view {
+                *retryable = false;
+                *identity = false;
+            }
+            let result = match &outcome {
+                RecordOutcome::Recorded { warning: Some(_), .. } => WorkSaveResult::RecordedNeedsRecovery,
+                RecordOutcome::Recorded { .. } if crate::documents::open_sessions(app).iter()
+                    .any(|session| session.uid == work.session_uid && !session.is_dirty()) => WorkSaveResult::Recorded,
+                RecordOutcome::Recorded { .. } => WorkSaveResult::EarlierVersionRecorded,
+                RecordOutcome::NoChange => WorkSaveResult::Unchanged,
+                _ if matches!(view, RecordStateView::Unverified { .. }) => WorkSaveResult::RecordUnverified,
+                _ => WorkSaveResult::SavedNotRecorded,
+            };
+            let write = crate::tickets::WriteReport::record(root, Ok(&outcome), work.account);
+            (view, result, Some(write))
+        }
+        Ok(RecordReply { outcome: Err(error), .. }) => (RecordStateView::Refused(error), WorkSaveResult::SavedNotRecorded, None),
+        Err(error) => {
+            let view = RecordStateView::Unverified { reason: "the record worker stopped".into() };
+            let write = crate::tickets::WriteReport::record(root, Err(error), work.account);
+            (view, WorkSaveResult::RecordUnverified, Some(write))
+        }
+    };
+    if !crate::tickets::work_items_checkout_was_replaced(app, &work.target.checkout) {
+        work.report(app, view);
+        if let Some(write) = write {
+            crate::tickets::work_items_record_write_finished(app, write);
+        }
+        work.finish(app, result);
+    } else {
+        work.finish(app, WorkSaveResult::RecordUnverified);
     }
 }
 
@@ -945,6 +1224,10 @@ pub fn retry_record(app: &mut SolveApp) -> Result<(), intcad_project::work_items
     if !panel_write_allowed(app) {
         return Err(record_writer_gone());
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if bound_save_active(app) {
+        return Err(PageError::refused(RefusalReason::WaitForSave, "wait for the admitted save to finish"));
+    }
     let root = current_root(app).ok_or_else(|| PageError::refused(
         RefusalReason::ProjectUnavailable,
         "the open design is not in a project",
@@ -993,10 +1276,20 @@ pub fn record_now(app: &mut SolveApp) -> Result<(), String> {
     if !panel_write_allowed(app) {
         return Err("sign in to record saved Work Items changes".into());
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if bound_save_active(app) {
+        return Err(crate::i18n::format("ui.window_work_save_recording", &[]));
+    }
     let root = crate::tickets::root(app).or_else(|| current_root(app)).ok_or("the open design is not in a project")?;
     let writer = app.account.record_writer().ok_or_else(|| record_writer_gone().details().to_string())?;
     start_record(app, RecordTask::Current { root, writer: Some(writer) });
     Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn bound_save_active(app: &SolveApp) -> bool {
+    app.saving.as_ref().is_some_and(|save| save.work.is_some())
+        || app.save_record.running.as_ref().is_some_and(|record| record.work.is_some())
 }
 
 fn record_writer_gone() -> intcad_project::work_items::PageError {
