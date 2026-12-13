@@ -13,10 +13,12 @@ fn window_work_requires_human_over_mcp() {
     for name in ["work_item.confirm_requirement", "work_item.choose_decision", "work_item.set_delivery_target", "ticket_work_items_human_response"] {
         let reply = server.handle(json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
             "params":{"name":name,"arguments":{}}})).unwrap();
-        assert!(reply.get("error").is_some() || reply["result"]["isError"] == true, "{reply}");
+        assert_eq!(reply["error"]["code"], -32602, "{reply}");
+        assert_eq!(reply["error"]["message"], format!("unknown tool `{name}`"), "{reply}");
     }
     let mut backend = Headless::default();
-    assert!(backend.call("command", json!({"id":"work_item.choose_decision","params":{}})).is_err());
+    let error = backend.call("command", json!({"command":"work_item.choose_decision","params":{}})).unwrap_err();
+    assert!(error.starts_with("unknown command `work_item.choose_decision`") || error.contains("not supported"), "{error}");
 }
 
 #[test]

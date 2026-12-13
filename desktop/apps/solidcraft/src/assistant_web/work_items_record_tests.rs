@@ -4540,7 +4540,7 @@ fn window_work_inbox_shared_revision() {
 
 #[test]
 fn window_work_requires_human() {
-    use ui::control::{ControlRequest, Outcome};
+    use ui::control::ControlRequest;
     let mut host = Host::new("human-inbox");
     let (goal, requirements, decision) = inbox_records(&host);
     let before = host.git_text(&["for-each-ref", "refs/heads"]);
@@ -4549,13 +4549,16 @@ fn window_work_requires_human() {
     assert!(ui::agent_chat::web::act(&mut host.app, &host.ctx, &action.to_string()).is_err(), "Assistant wire message invoked the native response");
     let store = WorkItems::open(&host.root).unwrap();
     let seen = store.load(&decision).unwrap().tip;
-    let params = json!({"command":"work_item.choose_decision","params":{"id":decision,"seen":seen,"alternative":"one","reason":"reviewed"}});
-    let turn = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-    for chat in [true, false] {
-        let (req, _) = ControlRequest::trusted_gui("engine.execute", params.clone());
-        let mut req = if chat { req.in_chat_turn(turn.clone()) } else { req };
-        let Outcome::Done(reply) = ui::control::handle(&mut host.app, &host.ctx, &mut req) else { panic!("expected a refusal") };
-        assert_eq!(reply["ok"], false, "{reply}");
+    for (command, params) in [
+        ("work_item.confirm_requirement", json!({"id":requirements[0],"seen":store.load(&requirements[0]).unwrap().tip})),
+        ("work_item.choose_decision", json!({"id":decision,"seen":seen,"alternative":"one","reason":"reviewed"})),
+        ("work_item.set_delivery_target", json!({"goal":goal,"seen":store.load(&goal).unwrap().tip,"target":"refs/heads/main"})),
+    ] {
+        let (request, reply) = ControlRequest::trusted_gui("engine.execute", json!({"command":command,"params":params}));
+        ui::agent_chat::test_preview_hand_over(&mut host.app, request);
+        let reply = reply.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(reply["errorDetails"]["code"], "UNSUPPORTED_CAPABILITY", "{reply}");
+        assert_eq!(reply["errorDetails"]["details"]["capability"], command, "{reply}");
     }
     assert_eq!(host.git_text(&["for-each-ref", "refs/heads"]), before);
 
@@ -4606,6 +4609,7 @@ fn inbox_goal(host: &Host, title: &str) -> String {
 
 #[test]
 fn window_work_inbox_budget_12_and_50() {
+    let mut spawns = Vec::new();
     for size in [12, 50] {
         let mut host = Host::new(&format!("inbox-budget-{size}"));
         for index in 0..size {
@@ -4614,10 +4618,10 @@ fn window_work_inbox_budget_12_and_50() {
         let inbox = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
         assert_eq!(inbox["goals"].as_array().unwrap().len(), size, "{inbox}");
         assert_eq!(inbox["unknown"], false);
-        let spawns = inbox["testSpawnCount"].as_u64().expect("inbox worker must report measured Git spawns in tests");
-        eprintln!("{size} goals: {spawns} Git spawns");
-        assert!(spawns <= 250, "{size} goals required {spawns} Git spawns");
+        spawns.push((size, inbox["testSpawnCount"].as_u64()));
     }
+    eprintln!("Measured inbox Git spawns: {spawns:?}");
+    assert!(spawns.iter().all(|(_, count)| count.is_some_and(|count| count <= 250)), "{spawns:?}");
 }
 
 #[test]
@@ -4670,6 +4674,7 @@ fn window_work_inbox_records_outcome_after_redirect() {
     host.git_text(&["branch", "next"]);
     let mut integration = Integration::start(&host.root, &WorkItems::task_ref_for(&goal), "refs/heads/main").unwrap();
     let review = integration.finish_review(Some(&goal), &actor, "Review goal").unwrap();
+    drop(integration);
     panel::close_goal(&host.root, &actor, &goal, &review.review).unwrap();
     let closed = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
     let seen = store.load(&goal).unwrap().tip;
@@ -4679,6 +4684,56 @@ fn window_work_inbox_records_outcome_after_redirect() {
     assert_eq!(closed["goals"][0]["outcome"]["kind"], "closed", "{closed}");
     assert_eq!(redirected["goals"][0]["outcome"]["kind"], "delivered", "{redirected}");
     assert_eq!(redirected["goals"][0]["outcome"]["actor"], "alice");
+}
+
+#[test]
+fn window_work_inbox_scopes_reviewed_waiver_and_refuses_moved_choice() {
+    use intcad_project::work_items::{integrate::Integration, kinds};
+    use ui::tickets::work_items_inbox::{HumanAction, HumanResponse, apply_human};
+
+    let mut host = Host::new("inbox-reviewed-waiver");
+    let (goal, requirements, _) = inbox_records(&host);
+    let store = WorkItems::open(&host.root).unwrap();
+    let actor = Actor::human("alice").unwrap();
+    let requirement = &requirements[0];
+    store.confirm_requirement(&actor, requirement, &store.load(requirement).unwrap().tip).unwrap();
+    std::fs::write(host.root.join("notes.txt"), "part of the reviewed destination").unwrap();
+    host.git_text(&["commit", "-qam", "change reviewed tree"]);
+    let main = host.git_text(&["rev-parse", "main"]);
+    let mut integration = Integration::start(&host.root, &WorkItems::task_ref_for(&goal), "refs/heads/main").unwrap();
+    let review = integration.finish_review(Some(&goal), &actor, "Review goal").unwrap();
+    drop(integration);
+    let decision = store.open_decision(&actor, "Waive a requirement", "", &[goal.clone(), requirement.clone()], vec![
+        kinds::Alternative {
+            id: "reviewed".into(), title: "Reviewed result".into(),
+            candidate: Some(review.commit.clone()), review: Some(review.review.clone()), note: String::new(),
+        },
+    ]).unwrap().item.id;
+    let respond = |inbox: &Value| HumanResponse {
+        generation: inbox["generation"].as_u64().unwrap(), item: decision.clone(), goal: goal.clone(),
+        seen: store.load(&decision).unwrap().tip,
+        action: HumanAction::Choose {
+            alternative: "reviewed".into(), reason: "Accept this result only".into(),
+            waive: Some(kinds::Waiver { candidate_tree: review.tree.clone(), requirements: vec![requirement.clone()] }),
+        },
+    };
+    let first = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
+    host.git_text(&["commit", "--allow-empty", "-qm", "move destination after review"]);
+    let changed = host.git_text(&["rev-parse", "main"]);
+    let before = store.load(&decision).unwrap().tip;
+    apply_human(&mut host.app, respond(&first)).unwrap();
+    let moved = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["lastResponse"]["error"] == "changed");
+    assert_eq!(store.load(&decision).unwrap().tip, before);
+    host.git_text(&["update-ref", "refs/heads/main", &main, &changed]);
+    let ready = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["generation"] != moved["generation"]);
+    apply_human(&mut host.app, respond(&ready)).unwrap();
+    let chosen = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["lastResponse"]["item"] == decision && inbox["lastResponse"]["error"].is_null());
+    let goal = &chosen["goals"][0];
+    assert_eq!(goal["reviewedWaivers"][0]["candidateTree"], review.tree, "{goal}");
+    assert_eq!(goal["reviewedWaivers"][0]["review"], review.review);
+    assert_eq!(goal["reviewedWaivers"][0]["requirements"][0], *requirement);
+    assert_ne!(goal["requirements"][0]["verdict"], "waived");
+    assert_eq!(goal["satisfied"], false);
 }
 
 #[test]

@@ -1753,6 +1753,46 @@ mod tests {
     // Valid authenticated JSON with an overlong whitespace tail must be rejected by the real
     // reader before auth/dispatch, not just by the no-LF flood or invalid-token branches.
     #[test]
+    fn window_work_requires_human_over_control_transport() {
+        use solidcraft_ui_egui::{SolveApp, scenario::Harness};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = channel::<ControlRequest>();
+        let mut host = Harness::new();
+        let ctx = host.ctx.clone();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            serve(stream, "inbox-transport-test", tx, ctx, false);
+        });
+        host.app = std::mem::replace(&mut host.app, SolveApp::new(Default::default(), Default::default())).with_control(rx);
+        crate::assistant_ticket_writes_tests::sign_in_fixture(&mut host.app);
+        let (done, replies) = channel();
+        let client = std::thread::spawn(move || {
+            let mut socket = TcpStream::connect(addr).unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let mut reader = BufReader::new(socket.try_clone().unwrap());
+            for (id, command) in ["work_item.confirm_requirement", "work_item.choose_decision", "work_item.set_delivery_target"].into_iter().enumerate() {
+                let request = json!({"token":"inbox-transport-test","id":id,"method":"engine.execute","params":{"command":command,"params":{"id":"goal","seen":"reviewed"}}});
+                writeln!(socket, "{request}").unwrap();
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let reply: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(reply["errorDetails"]["code"], "UNSUPPORTED_CAPABILITY", "{reply}");
+                assert_eq!(reply["errorDetails"]["details"]["capability"], command, "{reply}");
+            }
+            done.send(()).unwrap();
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while let Err(std::sync::mpsc::TryRecvError::Empty) = replies.try_recv() {
+            assert!(std::time::Instant::now() < deadline, "control requests did not settle");
+            host.frames(1);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        client.join().unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
     fn serve_refuses_overlong_valid_json_with_lf_before_ui_queue() {
         use std::io::Read;
         static RUNNING: Running = Running::new();
