@@ -151,7 +151,7 @@ impl State {
 
     pub(super) fn clear_checkout_holds(&mut self, checkout: &RootKey) {
         self.clear_delivery_holds(checkout);
-        self.cancelled_delivery.retain(|(root, _), _| root != checkout);
+        self.cancelled_delivery.retain(|(key, _), _| key != checkout);
         self.uncertain.retain(|(held, _), _| held != checkout);
         self.deferred_publications.retain(|result| &result.checkout != checkout);
     }
