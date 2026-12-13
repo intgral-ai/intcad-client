@@ -152,6 +152,9 @@ export function WorkItemsGoalFlow({ goal, request, words, language, nextAction }
   const when = outcome?.at ? new Date(outcome.at) : null;
   const at = when && Number.isFinite(when.valueOf())
     ? new Intl.DateTimeFormat(language === 'zh' ? 'zh' : 'en', { dateStyle: 'medium', timeStyle: 'short' }).format(when) : null;
+  const rechecking = !!goal.scanLayout;
+  const showChecks = rechecking || !goal.unknown;
+  const ready = goal.scanLayout?.assistantClosureReady ?? (!goal.unknown && goal.assistantClosureReady);
   const steps = [
     { id: 'requirements', title: words.workItemsGoalRequirementsStep, later: words.workItemsGoalRequirementsLater, content:
       <ul className="space-y-2">{goal.requirements.map(row => <li key={row.item}>
@@ -167,13 +170,14 @@ export function WorkItemsGoalFlow({ goal, request, words, language, nextAction }
         {goal.tasks.map(task => <li key={task.item} className="break-words">{task.title}</li>)}
       </ul></> },
     { id: 'checks', title: words.workItemsGoalChecksStep, later: words.workItemsGoalChecksLater, content:
-      <><p>{goal.unknown ? words.workItemsGoalProblem : progressText(goal, words).slice(0, -1).join(' · ')}</p>
-        {!goal.unknown && goal.assistantClosureReady && <p>{words.workItemsGoalReadyToClose}</p>}
+      <div className={rechecking ? 'text-muted-foreground' : undefined} aria-busy={rechecking}>
+        <p>{showChecks ? progressText(goal, words).slice(0, -1).join(' · ') : words.workItemsGoalProblem}</p>
+        {ready && <p>{words.workItemsGoalReadyToClose}</p>}
         <ul className="space-y-1">{goal.requirements.map(row => <li key={row.item} className="break-words">
           {row.title ? `${row.title}: ` : ''}{verdict[row.verdict]}
           {row.measured != null && ` · ${number.format(row.measured)} mm³`}
           {row.extentsMm?.length && ` · ${row.extentsMm.map(value => number.format(value)).join(' × ')} mm`}
-        </li>)}</ul></> },
+        </li>)}</ul></div> },
     { id: 'delivery', title: words.workItemsGoalDeliveryStep, later: words.workItemsGoalDeliveryLater, content:
       <>{fact && <p>{[outcome?.actor, at, fact].filter(Boolean).join(' · ')}</p>}
         {!goal.target && next.kind !== 'setTarget' && next.kind !== 'noTarget' && <p>{words.workItemsGoalNoDestination}</p>}</> },

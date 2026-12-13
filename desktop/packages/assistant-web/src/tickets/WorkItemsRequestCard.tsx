@@ -40,6 +40,7 @@ export function WorkItemsRequestCard({ inbox, goal, row, context, activation, ed
   const designName = designs.find(design => design.path === designPath)?.name
     ?? designPath?.split('/').at(-1)?.replace(/\.[^.]+$/, '');
   const submission = useRef<string>();
+  const [submitting, setSubmitting] = useState(false);
   const initialDraft = (): Draft => ({
     seen: row.seen ?? '', title: row.title, kind: constraint?.kind ?? 'manual',
     design: constraint && 'design' in constraint ? constraint.design : designs[0]?.path ?? '',
@@ -57,17 +58,22 @@ export function WorkItemsRequestCard({ inbox, goal, row, context, activation, ed
     if (!response) post({ type: 'ticket_work_items_request_open', ...target });
     else if (enabled) {
       const id = workItemRequestId();
-      if (response.kind === 'edit') submission.current = id;
+      if (response.kind === 'edit') {
+        if (submission.current) return;
+        submission.current = id;
+        setSubmitting(true);
+      }
       post({ type: 'ticket_work_items_request_respond', ...target, response, submission: id });
     }
   };
   const stale = !!draft && draft.seen !== row.seen;
-  const editing = enabled && !stale;
+  const editing = enabled && !stale && !submitting;
   const response = inbox.lastResponse;
   useEffect(() => {
-    if (submission.current && response?.submission === submission.current && response.operation === 'edit' && !response.error) {
+    if (submission.current && response?.submission === submission.current && response.operation === 'edit') {
       submission.current = undefined;
-      setDraft(null);
+      setSubmitting(false);
+      if (!response.error) setDraft(null);
     }
   }, [response]);
   const validModel = designs.some(design => design.path === draft?.design);
@@ -152,7 +158,7 @@ export function WorkItemsRequestCard({ inbox, goal, row, context, activation, ed
       {stale && <p role="status">{words.changed}</p>}
       <div className="flex flex-wrap gap-2">
         <Button size="sm" type="submit" aria-disabled={!editing || !bound || !draft.title.trim()}>{words.save}</Button>
-        <Button size="sm" type="button" variant="ghost" onClick={() => { setDraft(null); onClose?.(); }}>{words.cancel}</Button>
+        <Button size="sm" type="button" variant="ghost" disabled={submitting} onClick={() => { setDraft(null); onClose?.(); }}>{words.cancel}</Button>
       </div>
     </form> : editOnly ? <>
       {inbox.requests.filter(retry => retry.kind === 'carry' && retry.item === row.item).map(retry => {

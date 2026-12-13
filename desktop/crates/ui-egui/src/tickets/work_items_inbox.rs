@@ -74,6 +74,7 @@ pub struct ScanLayout {
     passed: usize,
     waived: usize,
     integrated: usize,
+    assistant_closure_ready: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -340,6 +341,7 @@ pub(super) fn page(app: &mut SolveApp) -> InboxSnapshot {
                     passed: goal.requirements.iter().filter(|row| row.confirmed == Some(true) && row.verdict == Verdict::Pass).count(),
                     waived: goal.requirements.iter().filter(|row| row.confirmed == Some(true) && row.verdict == Verdict::Waived).count(),
                     integrated: goal.tasks.iter().filter(|task| task.integrated).count(),
+                    assistant_closure_ready: goal.assistant_closure_ready,
                 });
             }
         }
@@ -401,6 +403,9 @@ fn suppress_goal_success(goal: &mut GoalProgress) {
     for task in &mut goal.tasks {
         task.integrated = false;
     }
+    // A routine scan keeps the last displayed measurements marked unverified.
+    // A completed failed read has no scan layout and clears them.
+    if goal.scan_layout.is_some() { return; }
     for requirement in &mut goal.requirements {
         if requirement.verdict != Verdict::Pending {
             requirement.verdict = Verdict::Unknown;
