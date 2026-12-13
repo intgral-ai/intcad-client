@@ -1615,7 +1615,7 @@ fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<()
                         crate::save_job::after_save(app, Some(Ok(snapshot)));
                     }
                 }
-                crate::tickets::queue_reload_paths(app, &root, paths);
+                super::queue_archive_reload_paths(app, &root, paths);
             }
         }
     } else if kind == "ticket_work_items_recovery_discard" {

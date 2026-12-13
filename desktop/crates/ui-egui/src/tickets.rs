@@ -747,16 +747,31 @@ impl State {
 /// open sessions predate the install and which reads were already running before it.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn queue_reload_paths(app: &mut SolveApp, root: &std::path::Path, paths: Vec<String>) {
+    queue_installed_reload(app, root, paths, true);
+}
+
+/// An archived save replaces only the listed files, unlike a checkout-wide publication.
+#[cfg(not(target_arch = "wasm32"))]
+fn queue_archive_reload_paths(app: &mut SolveApp, root: &std::path::Path, paths: Vec<String>) {
+    queue_installed_reload(app, root, paths, false);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn queue_installed_reload(app: &mut SolveApp, root: &std::path::Path, paths: Vec<String>, include_siblings: bool) {
     if paths.is_empty() {
         return;
     }
     let key = canonical_root(root);
     let previous = app.tickets.pending_reloads.get(&key).cloned();
+    let installed: Vec<_> = paths.iter().map(|path| root.join(path)).collect();
+    let installed_at = |path: &str| {
+        installed.iter().any(|file| crate::documents::same_path(&file.to_string_lossy(), path))
+    };
     let mut sessions: BTreeMap<String, u64> = crate::documents::open_sessions(app).into_iter()
         .filter_map(|session| {
             let path = session.path.clone()?;
-            intcad_project::path::relative_within(std::path::Path::new(&path), root)
-                .map(|_| (path, session.uid))
+            (intcad_project::path::relative_within(std::path::Path::new(&path), root).is_some()
+                && (include_siblings || installed_at(&path))).then_some((path, session.uid))
         })
         .collect();
     if let Some(entry) = previous {
@@ -767,13 +782,9 @@ pub(crate) fn queue_reload_paths(app: &mut SolveApp, root: &std::path::Path, pat
     }
     // Only a read that could reopen a design this install owns is stale. An unrelated read (or
     // an insert or export) must neither be marked stale nor cancelled by the admission.
-    let installed: Vec<std::path::PathBuf> = paths.iter().map(|path| {
-        let path = std::path::Path::new(path);
-        if path.is_absolute() { path.to_path_buf() } else { root.join(path) }
-    }).collect();
     let owned = |path: &str| {
         sessions.keys().any(|open| crate::documents::same_path(open, path))
-            || installed.iter().any(|file| crate::documents::same_path(&file.to_string_lossy(), path))
+            || installed_at(path)
     };
     let reloads: std::collections::BTreeSet<String> = app.file_load.reload_paths().map(str::to_string).collect();
     let busy: Vec<String> = app.file_load.busy_paths()
