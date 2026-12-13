@@ -5161,7 +5161,7 @@ fn a_goal_publication_from_a_symlinked_design_admits_its_canonical_checkout() {
     let gate = goal.start_publication();
     goal_pending_decisions(&mut goal, "symlinkdecision");
     std::fs::write(goal.root.join("Box.sc"), &bytes).unwrap();
-    let (other, _) = open_second_project(&mut goal.app);
+    let (other, _, _owner_b) = open_second_project(&mut goal.app);
     let other_bytes = std::fs::read(other.join("Box.sc")).unwrap();
     goal.state();
     gate.send(()).unwrap();
@@ -5194,7 +5194,7 @@ fn a_moved_checkout_does_not_offer_its_notice_on_another_project() {
     let moved = goal.root.with_extension("moved");
     std::fs::rename(&goal.root, &moved).unwrap();
     wait_for_checkout_state(&mut goal, |page| page["workItemsNotice"].is_null());
-    let (other, _) = open_second_project(&mut goal.app);
+    let (other, _, _owner_b) = open_second_project(&mut goal.app);
     assert!(goal.state()["workItemsNotice"].is_null());
     std::fs::rename(moved, &goal.root).unwrap();
     let original = ui::documents::open_sessions(&goal.app).iter()
