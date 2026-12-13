@@ -92,10 +92,13 @@ fn panel_delegate_opens_the_design_from_the_project_inventory() {
 
 #[test]
 fn panel_delegate_retry_does_not_duplicate_goal() {
+    use intcad_project::work_items::{Actor, WorkItems};
     let mut fixture = Goal::bare();
     let unrelated = ui::work_items_session::bind(&mut fixture.app, "unrelated").unwrap();
     let first = delegate(&mut fixture);
     assert_eq!(first["status"], "recorded", "{first}");
+    WorkItems::open(&fixture.root).unwrap()
+        .comment(first["goal"].as_str().unwrap(), &Actor::human("bob").unwrap(), "I can review the finish.", None).unwrap();
     let refs = fixture.git.text(&["show-ref"]).unwrap();
     assert!(!fixture.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })));
     ui::work_items_session::end(&mut fixture.app, &unrelated).unwrap();
