@@ -65,6 +65,13 @@ pub enum ComparisonDeliveryOutcome {
     Replayed,
 }
 
+/// A fresh write reconciled by its panel route, rather than a replay or a refusal.
+pub struct CompletedPanelWrite(PathBuf);
+
+impl CompletedPanelWrite {
+    pub fn root(&self) -> &Path { &self.0 }
+}
+
 impl ComparisonFailure {
     pub fn from_page(error: PageError) -> Self {
         Self { error, identity: false, delivery_attempt: None }
@@ -1677,11 +1684,11 @@ impl Panel {
         self.publish_comparison_outcome(host, context, id, shown_commit).map(|_| ())
     }
 
-    pub fn publish_comparison_outcome(&mut self, host: &Host, context: &str, id: &str, shown_commit: &str) -> Result<Option<PathBuf>, ComparisonFailure> {
+    pub fn publish_comparison_outcome(&mut self, host: &Host, context: &str, id: &str, shown_commit: &str) -> Result<Option<CompletedPanelWrite>, ComparisonFailure> {
         comparison_authorized(host).map_err(|message| ComparisonFailure::message(super::RefusalReason::SignIn, message))?;
         let root = self.root.clone().ok_or_else(|| ComparisonFailure::message(super::RefusalReason::ProjectUnavailable, "the project closed"))?;
         self.active_comparison(context, id).map_err(|message| ComparisonFailure::from_string(super::RefusalReason::ComparisonClosed, message))?
-            .publish(&root, shown_commit).map(|published| published.then_some(root))
+            .publish(&root, shown_commit).map(|published| published.then_some(CompletedPanelWrite(root)))
             .map_err(ComparisonFailure::from_integration)
     }
 
@@ -1815,7 +1822,7 @@ impl Panel {
         self.submit_create_outcome(host, context, request, draft);
     }
 
-    pub fn submit_create_outcome(&mut self, host: &Host, context: &str, request: &str, draft: CreateDefinition) -> Option<PathBuf> {
+    pub fn submit_create_outcome(&mut self, host: &Host, context: &str, request: &str, draft: CreateDefinition) -> Option<CompletedPanelWrite> {
         self.submit_definition(host, context, request, DefinitionRequest::Create(draft))
     }
 
@@ -1825,11 +1832,11 @@ impl Panel {
         self.submit_edit_outcome(host, context, request, draft);
     }
 
-    pub fn submit_edit_outcome(&mut self, host: &Host, context: &str, request: &str, draft: EditDefinition) -> Option<PathBuf> {
+    pub fn submit_edit_outcome(&mut self, host: &Host, context: &str, request: &str, draft: EditDefinition) -> Option<CompletedPanelWrite> {
         self.submit_definition(host, context, request, DefinitionRequest::Edit(draft))
     }
 
-    fn submit_definition(&mut self, host: &Host, context: &str, request: &str, draft: DefinitionRequest) -> Option<PathBuf> {
+    fn submit_definition(&mut self, host: &Host, context: &str, request: &str, draft: DefinitionRequest) -> Option<CompletedPanelWrite> {
         let view = self.snapshot.as_ref().filter(|view| view.context == context)?;
         if request.len() > 128 || format::safe_id(request).is_err() {
             return None;
@@ -1877,7 +1884,7 @@ impl Panel {
         if let Some(view) = self.snapshot.as_mut() {
             view.definition_receipt = Some(receipt);
         }
-        wrote
+        wrote.map(CompletedPanelWrite)
     }
 
     /// Add the one typed volume requirement and its goal link under the same
@@ -1886,7 +1893,7 @@ impl Panel {
         self.submit_requirement_outcome(host, context, request, draft);
     }
 
-    pub fn submit_requirement_outcome(&mut self, host: &Host, context: &str, request: &str, draft: AddVolumeRequirement) -> Option<PathBuf> {
+    pub fn submit_requirement_outcome(&mut self, host: &Host, context: &str, request: &str, draft: AddVolumeRequirement) -> Option<CompletedPanelWrite> {
         let view = self.snapshot.as_ref().filter(|view| view.context == context)?;
         if request.len() > 128 || format::safe_id(request).is_err() {
             return None;
@@ -1929,7 +1936,7 @@ impl Panel {
         if let Some(view) = self.snapshot.as_mut() {
             view.requirement_receipt = Some(receipt);
         }
-        wrote
+        wrote.map(CompletedPanelWrite)
     }
 
     /// This port is for the trusted native Tickets host only. The request
@@ -1938,7 +1945,7 @@ impl Panel {
         self.submit_comment_outcome(host, context, id, seen, request, text);
     }
 
-    pub fn submit_comment_outcome(&mut self, host: &Host, context: &str, id: &str, seen: &str, request: &str, text: &str) -> Option<PathBuf> {
+    pub fn submit_comment_outcome(&mut self, host: &Host, context: &str, id: &str, seen: &str, request: &str, text: &str) -> Option<CompletedPanelWrite> {
         let root = self.checkout_root();
         let view = self.snapshot.as_mut().filter(|view| view.context == context)?;
         if format::safe_id(request).is_err() || format::safe_id(id).is_err() {
@@ -1999,7 +2006,7 @@ impl Panel {
         if let Some(view) = self.snapshot.as_mut() {
             view.comment = Some(reply);
         }
-        wrote
+        wrote.map(CompletedPanelWrite)
     }
 
     pub fn observe(&mut self, root: Option<&Path>) {

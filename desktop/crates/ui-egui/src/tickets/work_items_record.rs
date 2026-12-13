@@ -551,9 +551,11 @@ pub fn write_finished(app: &mut SolveApp, report: WriteReport) {
     state.pending_recovery.insert(root);
 }
 
-pub(super) fn report_new_notice_only_write(app: &mut SolveApp, root: Option<PathBuf>, account: AccountEpoch) {
-    if let Some(root) = root {
-        write_finished(app, WriteReport::notice_only(RootKey::new(&root), true, account));
+pub(super) fn report_new_notice_only_write(
+    app: &mut SolveApp, completion: Option<intcad_project::work_items::panel::CompletedPanelWrite>, account: AccountEpoch,
+) {
+    if let Some(completion) = completion {
+        write_finished(app, WriteReport::notice_only(RootKey::new(completion.root()), true, account));
     }
 }
 

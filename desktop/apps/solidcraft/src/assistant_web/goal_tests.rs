@@ -4832,17 +4832,19 @@ fn a_goal_publication_from_a_symlinked_design_admits_its_canonical_checkout() {
     goal.app.session.path = Some(alias.join("Box.sc").to_string_lossy().into_owned());
     ui::tickets::project_changed(&mut goal.app);
     open_goal_page(&mut goal);
+    let bytes = std::fs::read(goal.root.join("Box.sc")).unwrap();
     let gate = goal.start_publication();
     goal_pending_decisions(&mut goal, "symlinkdecision");
-    let bytes = std::fs::read(goal.root.join("Box.sc")).unwrap();
-    goal_adoption_journal(&mut goal, "symlinkjournal", &bytes);
-    let journal = goal.root.join(".git/intcad-work-items/journal/symlinkjournal.json");
+    std::fs::write(goal.root.join("Box.sc"), &bytes).unwrap();
     let (other, _) = open_second_project(&mut goal.app);
     let other_bytes = std::fs::read(other.join("Box.sc")).unwrap();
     goal.state();
     gate.send(()).unwrap();
     goal.settle_publication();
     assert_ne!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip);
+    goal_adoption_journal(&mut goal, "symlinkjournal", &bytes);
+    let journal = goal.root.join(".git/intcad-work-items/journal/symlinkjournal.json");
+    goal.state();
     assert!(journal.exists(), "B consumed A's admission");
     let index = ui::documents::open_sessions(&goal.app).iter()
         .position(|session| session.path.as_deref().is_some_and(|path| std::path::Path::new(path).starts_with(&alias)))
