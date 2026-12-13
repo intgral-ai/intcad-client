@@ -5662,9 +5662,14 @@ fn quick_measure_readout(app: &mut SolveApp, ui: &egui::Ui, viewport: Rect) -> O
 pub(crate) fn transient_messages(app: &mut SolveApp, ui: &egui::Ui, viewport: Rect, readout: Option<Rect>) -> Vec<Rect> {
     let placement_hint =
         app.tool.as_ref().filter(|tool| matches!(tool.cmd, "canvas.insert" | "canvas.decal")).map(|tool| crate::tools::hint(tool.cmd));
+    #[cfg(not(target_arch = "wasm32"))]
+    let cancelled_delivery = crate::tickets::cancelled_delivery_message(app);
+    #[cfg(target_arch = "wasm32")]
+    let cancelled_delivery: Option<&str> = None;
     // Nothing to show or time: an idle window skips the layout. The offer is checked too, as its clock
     // runs from the frames `due` sees.
     if placement_hint.is_none()
+        && cancelled_delivery.is_none()
         && app.status.is_none()
         && app.computing_since().is_none()
         && app.agent_computing().is_none()
@@ -5755,7 +5760,7 @@ pub(crate) fn transient_messages(app: &mut SolveApp, ui: &egui::Ui, viewport: Re
         free.max.y = r.top() - t.space_8;
     }
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(message) = crate::tickets::cancelled_delivery_message(app)
+    if let Some(message) = cancelled_delivery
         && let Some(toast) = paint_toast_ext(
             ui, free, crate::i18n::format(message, &[]), ToastLead::Dot(true), &[],
             ToastExtras { close: Some("toast:cancelled_delivery:close"), ..Default::default() },
