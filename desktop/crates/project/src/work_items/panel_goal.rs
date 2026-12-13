@@ -1301,6 +1301,59 @@ mod tests {
         assert!(page.details().contains("save or recover checkout changes"), "{page:?}");
         assert!(page.details().contains("Bracket.sc"), "{page:?}");
         assert_eq!(git.resolve("HEAD").unwrap(), head, "the refusal wrote nothing");
+        let recorded = super::super::action::record_current(&git, &["Bracket.sc".to_string()]);
+        assert!(
+            matches!(recorded, super::super::action::RecordOutcome::Recorded { .. }),
+            "Record now did not record the saved design: {recorded:?}"
+        );
+        write_admission(&git, goal).expect("the same write is admitted after Record now");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn goal_closure_admission_does_not_offer_record_now_for_other_or_unfinished_changes() {
+        // An untracked file is not a saved design; Record now cannot resolve it.
+        let root = super::super::test_support::scratch_repo();
+        std::fs::write(root.join("Bracket.sc"), b"design bytes").unwrap();
+        let git = Git::open(&root).unwrap();
+        git.text(&["add", "Bracket.sc"]).unwrap();
+        git.text(&["commit", "-qm", "design"]).unwrap();
+        let head = git.resolve("HEAD").unwrap();
+        let goal = "refs/heads/task/goal";
+        git.text(&["update-ref", goal, &head]).unwrap();
+        std::fs::write(root.join("notes.txt"), b"not a design").unwrap();
+        let page = super::super::PageError::of_git(&write_admission(&git, goal).unwrap_err());
+        assert_eq!(page.situation().code(), "other_project_changes", "{page:?}");
+        assert_eq!(page.action(), super::super::Action::None);
+        let (summary, next) = page.localized(false);
+        assert_eq!(summary, "The project folder has changes IntCAD did not make or cannot record from here.");
+        assert_eq!(next, "Finish or put back those changes in the folder, then try again.");
+        assert!(page.details().contains("notes.txt"), "{page:?}");
+        std::fs::remove_dir_all(root).unwrap();
+
+        // A conflicted merge is an unfinished state from outside IntCAD, not a saved change.
+        let root = super::super::test_support::scratch_repo();
+        std::fs::write(root.join("Bracket.sc"), b"design bytes").unwrap();
+        let git = Git::open(&root).unwrap();
+        git.text(&["add", "Bracket.sc"]).unwrap();
+        git.text(&["commit", "-qm", "design"]).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let main_tree = git.tree_from(Some(&base), &[("Bracket.sc".into(), Some(b"main design".to_vec()))]).unwrap();
+        let main_commit = git.commit_object(&main_tree, &[base.clone()], "main change").unwrap();
+        git.text(&["update-ref", "refs/heads/main", &main_commit]).unwrap();
+        git.text(&["reset", "--hard", "refs/heads/main"]).unwrap();
+        let side_tree = git.tree_from(Some(&base), &[("Bracket.sc".into(), Some(b"side design".to_vec()))]).unwrap();
+        let side = git.commit_object(&side_tree, &[base], "side change").unwrap();
+        git.text(&["update-ref", "refs/heads/side", &side]).unwrap();
+        let merge = git.output(&["merge", "--no-edit", "side"]).unwrap();
+        assert!(!merge.status.success(), "the sides did not conflict");
+        let page = super::super::PageError::of_git(&write_admission(&git, goal).unwrap_err());
+        assert_eq!(page.situation().code(), "unfinished_project", "{page:?}");
+        assert_eq!(page.action(), super::super::Action::None);
+        let (summary, next) = page.localized(false);
+        assert_eq!(summary, "The project folder is in an unfinished state from outside IntCAD.");
+        assert_eq!(next, "Ask whoever manages the folder to finish or undo that operation, then try again.");
+        assert!(page.details().contains("UU Bracket.sc"), "{page:?}");
         std::fs::remove_dir_all(root).unwrap();
     }
 

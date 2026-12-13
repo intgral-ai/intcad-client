@@ -1595,7 +1595,7 @@ fn tickets_goal_confirm_with_saved_changes_names_recording_them_first() {
         let mut confirm = goal.request("confirm", "confirm");
         confirm["review"] = reply["id"].clone();
         confirm["tree"] = reply["tree"].clone();
-        goal.post(confirm);
+        goal.post(confirm.clone());
         goal.settle();
         let state = goal.state();
         let failure = &state["workItemsGoal"]["publication"];
@@ -1615,6 +1615,115 @@ fn tickets_goal_confirm_with_saved_changes_names_recording_them_first() {
             "{language}: the Record now control is offered for the saved design: {state}"
         );
         assert_eq!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip, "{language}: the refused confirmation wrote nothing");
+
+        // Pressing the named control records the saved design, and the same write is then admitted.
+        let mut close = confirm.clone();
+        close["type"] = "ticket_work_items_goal_close".into();
+        goal.post(close);
+        let context = goal.state()["workItemsContext"].as_str().unwrap().to_string();
+        goal.send(json!({"type": "ticket_work_items_record_now", "context": context})).unwrap();
+        ui::save_job::tick_record(&mut goal.app, true);
+        ui::tickets::tick(&mut goal.app);
+        assert!(goal.git.status().unwrap().is_empty(), "{language}: Record now left the saved change unrecorded");
+
+        let review = goal.request("review", "after-record");
+        goal.post(review);
+        goal.settle();
+        let reply = goal.state()["workItemsGoal"]["review"].clone();
+        assert_eq!(reply["canConfirm"], true, "{language}: {reply}");
+        let mut confirm = goal.request("confirm", "after-record-confirm");
+        confirm["review"] = reply["id"].clone();
+        confirm["tree"] = reply["tree"].clone();
+        goal.post(confirm);
+        goal.settle();
+        let state = goal.state();
+        assert_eq!(state["workItemsGoal"]["publication"]["status"], "recorded", "{language}: {state}");
+        assert_ne!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip, "{language}: the admitted confirmation wrote the goal");
+    }
+}
+
+#[test]
+fn tickets_goal_confirm_with_other_changes_offers_no_record_now() {
+    for language in ["en", "zh"] {
+        let (summary, next) = if language == "zh" {
+            (
+                "项目文件夹中有 IntCAD 未做或无法从这里记录的更改。",
+                "请在文件夹中完成或放回这些更改，然后重试。",
+            )
+        } else {
+            (
+                "The project folder has changes IntCAD did not make or cannot record from here.",
+                "Finish or put back those changes in the folder, then try again.",
+            )
+        };
+        let mut goal = Goal::new();
+        goal.app.preferences.language = language.into();
+        goal.prepare_confirmation();
+        // An untracked note is not a saved design: Record now cannot record it.
+        std::fs::write(goal.root.join("notes.txt"), b"not a design\n").unwrap();
+        goal.settle();
+        let state = goal.state();
+        let failure = &state["workItemsGoal"]["publication"];
+        assert_eq!(failure["status"], "refused", "{language}: {state}");
+        let error = &failure["error"];
+        assert_eq!(error["situation"], "other_project_changes", "{language}: {state}");
+        assert_eq!(error["action"], "none", "{language}: {state}");
+        assert_eq!(error["summary"], summary, "{language}: {state}");
+        assert_eq!(error["next"], next, "{language}: {state}");
+        let details = error["details"].as_str().unwrap_or_else(|| panic!("{language}: {state}"));
+        assert!(details.contains("notes.txt"), "{language}: {details}");
+        assert!(state["workItemsUnrecorded"]["paths"].as_array().is_some_and(|paths| paths.is_empty()),
+            "{language}: an untracked note was offered for recording: {state}");
+        assert_eq!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip, "{language}: the refused confirmation wrote nothing");
+    }
+}
+
+#[test]
+fn tickets_goal_confirm_with_an_unfinished_merge_offers_no_record_now() {
+    for language in ["en", "zh"] {
+        let (summary, next) = if language == "zh" {
+            (
+                "项目文件夹处于由外部操作留下的未完成状态。",
+                "请让管理此文件夹的人完成或撤销该操作，然后重试。",
+            )
+        } else {
+            (
+                "The project folder is in an unfinished state from outside IntCAD.",
+                "Ask whoever manages the folder to finish or undo that operation, then try again.",
+            )
+        };
+        let mut goal = Goal::new();
+        goal.app.preferences.language = language.into();
+        let base = goal.git.resolve("refs/heads/main").unwrap();
+        let mut main_design = Session::default();
+        main_design.execute("solid.box", &json!({"length": 7, "width": 5, "height": 2})).unwrap();
+        let main_tree = goal.git.tree_from(Some(&base), &[("Box.sc".into(), Some(solidcraft_engine::io::write_design(&main_design.doc)))]).unwrap();
+        let main_commit = goal.git.commit_object(&main_tree, &[base.clone()], "save on main\n").unwrap();
+        goal.git.text(&["update-ref", "refs/heads/main", &main_commit]).unwrap();
+        goal.git.text(&["reset", "--hard", "refs/heads/main"]).unwrap();
+        let mut side_design = Session::default();
+        side_design.execute("solid.box", &json!({"length": 11, "width": 3, "height": 4})).unwrap();
+        let side_tree = goal.git.tree_from(Some(&base), &[("Box.sc".into(), Some(solidcraft_engine::io::write_design(&side_design.doc)))]).unwrap();
+        let side = goal.git.commit_object(&side_tree, &[base], "change on the side\n").unwrap();
+        goal.git.text(&["update-ref", "refs/heads/side", &side]).unwrap();
+
+        goal.prepare_confirmation();
+        let merge = goal.git.output(&["merge", "--no-edit", "side"]).unwrap();
+        assert!(!merge.status.success(), "{language}: the side change did not conflict");
+        assert!(goal.git.status().unwrap().iter().any(|entry| entry.code == "UU"), "{language}: no conflicted entry");
+        goal.settle();
+        let state = goal.state();
+        let failure = &state["workItemsGoal"]["publication"];
+        assert_eq!(failure["status"], "refused", "{language}: {state}");
+        let error = &failure["error"];
+        assert_eq!(error["situation"], "unfinished_project", "{language}: {state}");
+        assert_eq!(error["action"], "none", "{language}: {state}");
+        assert_eq!(error["summary"], summary, "{language}: {state}");
+        assert_eq!(error["next"], next, "{language}: {state}");
+        let details = error["details"].as_str().unwrap_or_else(|| panic!("{language}: {state}"));
+        assert!(details.contains("UU Box.sc"), "{language}: {details}");
+        assert_eq!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip, "{language}: the refused confirmation wrote nothing");
+        let _ = goal.git.output(&["merge", "--abort"]);
     }
 }
 
