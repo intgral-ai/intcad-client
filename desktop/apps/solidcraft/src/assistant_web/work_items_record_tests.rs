@@ -722,11 +722,11 @@ fn save_during_an_outside_operation_does_not_capture_or_record() {
     std::fs::write(&marker, format!("{head}\n")).unwrap();
     host.change_design();
     let bytes = solidcraft_engine::io::write_design(&host.app.session.doc);
-    let object = git.hash_blob(&bytes).unwrap();
     host.save("file.save", json!({}));
     assert_eq!(std::fs::read(&host.design).unwrap(), bytes);
     assert!(!host.app.session.is_dirty());
     assert_eq!(host.head(), head);
+    let object = git.text(&["hash-object", "--", &host.relative()]).unwrap();
     assert_eq!(git.object_kind(&object).unwrap(), None, "capture must not write an object");
     let state = host.state();
     let error = &state["workItemsRecord"]["reason"];
@@ -818,6 +818,10 @@ fn all_write_messages_wait_for_recovery_in_another_open_project() {
         json!({"type":"ticket_work_items_contribution_start","context":context,"item":"item","label":"person","folder":"/another","tip":"tip","request":"1","page":"1","plan":"1"}),
         json!({"type":"ticket_work_items_delivery_confirm","context":context,"comparison":"1","targetTip":"tip","tree":"tree"}),
         json!({"type":"ticket_work_items_compare_publish","context":context,"comparison":"1","candidate":"candidate"}),
+        json!({"type":"ticket_work_items_compare_prepare","context":context,"comparison":"1"}),
+        json!({"type":"ticket_work_items_compare_choose","context":context,"comparison":"1","path":"Box.sc","choice":"incoming"}),
+        json!({"type":"ticket_work_items_third_open","context":context,"comparison":"1","path":"Box.sc","stage":2}),
+        json!({"type":"ticket_work_items_third_import","context":context,"comparison":"1"}),
         json!({"type":"ticket_work_items_goal_confirm","context":context,"page":page,"item":"item","request":"1","tip":"tip","tree":"tree","review":"1"}),
         json!({"type":"ticket_work_items_delivery_change_confirm","context":context,"page":page,"item":"item","request":"1","tip":"tip","review":"1","generation":"1","target":"refs/heads/main","exclusive":true}),
     ] {
