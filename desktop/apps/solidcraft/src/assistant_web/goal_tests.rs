@@ -139,11 +139,13 @@ impl Goal {
     }
 
     fn post(&mut self, payload: Value) {
-        self.web.receive(&mut self.app, &self.ctx, &payload.to_string());
+        let message = crate::assistant_ticket_writes_tests::stamp_tickets_message(&mut self.app, payload);
+        self.web.receive(&mut self.app, &self.ctx, &message);
     }
 
     fn send(&mut self, payload: Value) -> Result<(), String> {
-        ui::tickets::receive(&mut self.app, &self.ctx, &payload.to_string())
+        let message = crate::assistant_ticket_writes_tests::stamp_tickets_message(&mut self.app, payload);
+        ui::tickets::receive(&mut self.app, &self.ctx, &message)
     }
 
     fn request(&mut self, operation: &str, id: &str) -> Value {
@@ -1460,7 +1462,7 @@ fn a_publication_completes_on_the_always_run_path_on_the_assistant_page() {
     assert_eq!(state["workItemsOwnerReason"], "Wait for the delivery recording to finish.");
     for route in ["ticket_work_items_recovery_run", "ticket_work_items_record_retry", "ticket_work_items_record_now"] {
         let result = ui::tickets::receive(&mut fixture.app, &fixture.ctx,
-            &json!({"type": route, "context": state["workItemsContext"]}).to_string());
+            &json!({"type": route, "context": state["workItemsContext"], "activation": state["ticketActivation"]}).to_string());
         assert!(result.unwrap_err().contains("Wait"), "{route}");
     }
     fixture.web.page = super::Page::Assistant;
