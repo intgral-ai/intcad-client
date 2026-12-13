@@ -3759,6 +3759,10 @@ impl SolveApp {
                 control::release_unstarted(self, &mut req);
                 continue;
             }
+            if let Some(reply) = control::hold_record_write(self, &mut req) {
+                let _ = req.reply.send(reply);
+                continue;
+            }
             if let Err(error) = execution_guard::admit(self, &mut req) {
                 let _ = req.reply.send(execution_guard::refusal_json(&error));
                 control::release_unstarted_with(self, &mut req, error.release_code());
