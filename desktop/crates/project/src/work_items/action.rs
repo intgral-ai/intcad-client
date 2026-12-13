@@ -5342,14 +5342,20 @@ pub(super) mod tests {
         assert_eq!(git.ref_target("refs/heads/main").unwrap(), head);
 
         // The other interruption point is after the index is installed, before advancing HEAD.
+        let index_before = git.text(&["ls-files", "--stage"]).unwrap();
         super::super::git::set_test_fail_command_after("update-ref", 0);
         assert!(WorkItems::apply_init(&retry).is_err());
         assert_eq!(git.ref_target("refs/heads/main").unwrap(), head);
+        let index_after = git.text(&["ls-files", "--stage"]).unwrap();
+        let newer = b"a newer save before retrying setup\n";
+        std::fs::write(&design, newer).unwrap();
         let retry = WorkItems::plan_init(&root).unwrap();
         assert!(retry.create_baseline);
         WorkItems::apply_init(&retry).unwrap();
+        assert_eq!(index_after, index_before, "setup left its own staged entries behind");
 
         let baseline = git.resolve("HEAD").unwrap();
+        assert_eq!(git.blob(&baseline, "Box.sc").unwrap().unwrap(), newer);
         assert_eq!(git.parents(&baseline).unwrap(), head.into_iter().collect::<Vec<_>>());
         assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&baseline).unwrap());
         assert!(!WorkItems::plan_init(&root).unwrap().create_baseline);
