@@ -676,6 +676,23 @@ pub fn history_for_tip(git: &Git, item: &str, target_ref: &str, tip: &str) -> Re
     history_at(&git, item, target_ref, tip)
 }
 
+/// Index event paths once per destination tip. The index only skips empty histories;
+/// the receipt reader still verifies the original event and any undo.
+pub fn inbox_history_items(git: &Git, tip: &str) -> Result<BTreeSet<String>, DeliveryError> {
+    prepare_history_scan(git, tip)?;
+    let directory = format!(".intcad/{}", format::ROOT);
+    let paths = git.text(&[
+        "log", "--first-parent", "--full-history", "--diff-merges=first-parent", "--format=",
+        "--name-only", "-z", tip, "--", &directory,
+    ])?;
+    let prefix = format!("{directory}/");
+    Ok(paths.split('\0').filter_map(|path| {
+        let path = path.trim_start_matches('\n');
+        let (item, _) = path.strip_prefix(&prefix)?.split_once('/')?;
+        format::event_id(path, item).map(|_| item.to_owned())
+    }).collect())
+}
+
 pub(super) enum PanelHistoryResult {
     Verified(History),
     Stale,

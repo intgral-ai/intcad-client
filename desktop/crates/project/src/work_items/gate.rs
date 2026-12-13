@@ -72,15 +72,15 @@ pub struct GateReport {
 }
 
 /// One local task ref and the definition read from its tip in the single enumeration.
-struct LocalTask {
-    id: String,
-    tip: String,
+pub struct LocalTask {
+    pub id: String,
+    pub tip: String,
     /// The tip blob, or `None` when the item file is missing or not a regular file.
     blob: Option<String>,
     /// The tip bytes, when the item file is a readable regular file.
-    bytes: Option<Vec<u8>>,
+    pub bytes: Option<Vec<u8>>,
     /// The parsed definition, when it parses and its id matches the ref.
-    item: Option<Item>,
+    pub item: Option<Item>,
 }
 
 impl LocalTask {
@@ -164,6 +164,17 @@ pub(super) fn evaluate_at(
     // One enumeration serves every scan below: tickets, decisions, waivers, unreadable items
     // and the requirement provenance checks.
     let tasks = local_tasks(&git)?;
+    evaluate_loaded(&git, goal, (candidate, candidate_tree, &candidate_goal), reviewed_source, &tasks, None)
+}
+
+fn evaluate_loaded(
+    git: &Git,
+    goal: &str,
+    (candidate, candidate_tree, candidate_goal): (String, String, &Item),
+    reviewed_source: Option<&str>,
+    tasks: &[LocalTask],
+    reviewed_waivers: Option<&[ReviewedWaiver]>,
+) -> Result<GateReport, CheckError> {
     let Some(goal_task) = tasks.iter().find(|task| task.id == goal) else {
         return Err(CheckError::Missing(format!(
             "`refs/heads/task/{goal}` does not exist; the goal has no branch to verify"
@@ -189,40 +200,52 @@ pub(super) fn evaluate_at(
     };
     if !goal_task.unreadable() {
         if let Some(source) = reviewed_source
-            && !is_ancestor(&git, source, &goal_task.tip)?
+            && !is_ancestor(git, source, &goal_task.tip)?
         {
             return Err(CheckError::Format(
                 "the candidate is not on the goal branch".into(),
             ));
         }
         let anchor = reviewed_source.unwrap_or(goal_task.tip.as_str());
-        if !is_ancestor(&git, anchor, &candidate)? {
+        if anchor != candidate && !is_ancestor(git, anchor, &candidate)? {
             return Err(CheckError::Format(
                 "the candidate is not on the goal branch".into(),
             ));
         }
     }
 
-    let candidate_requires = requires(&candidate_goal);
+    let candidate_requires = requires(candidate_goal);
     let unreadable_items: Vec<String> = tasks
         .iter()
         .filter(|task| task.unreadable())
         .map(|task| task.id.clone())
         .collect();
 
-    let (ticket_ids, unintegrated_tickets) = child_tickets(&git, &tasks, goal, &candidate)?;
+    let (ticket_ids, unintegrated_tickets) = child_tickets(git, tasks, goal, &candidate)?;
     let mut decision_ids = BTreeSet::from([goal.to_string()]);
     decision_ids.extend(ticket_ids);
     decision_ids.extend(candidate_requires.iter().cloned());
     decision_ids.extend(tip_requires.iter().cloned());
-    let open_decisions = open_decisions(&tasks, &decision_ids);
-    let waivers = candidate_waivers(&git, &tasks, &candidate_tree)?;
+    let open_decisions = open_decisions(tasks, &decision_ids);
+    let mut waivers = BTreeMap::new();
+    let read;
+    let verified = if let Some(verified) = reviewed_waivers {
+        verified
+    } else {
+        read = recorded_waivers(git, tasks, Some(&candidate_tree))?;
+        &read
+    };
+    for waiver in verified.iter().filter(|waiver| waiver.candidate_tree == candidate_tree) {
+        for requirement in &waiver.requirements {
+            waivers.entry(requirement.clone()).or_insert_with(|| waiver.decision.clone());
+        }
+    }
 
     let mut requirements = Vec::new();
     let present: BTreeSet<&str> = candidate_requires.iter().map(String::as_str).collect();
     for requirement in &candidate_requires {
         let (verdict, check) =
-            requirement_verdict(&git, &candidate, goal, requirement, &tasks, &waivers)?;
+            requirement_verdict(git, &candidate, goal, requirement, tasks, &waivers)?;
         requirements.push((requirement.clone(), verdict, check));
     }
     for dropped in tip_requires
@@ -353,16 +376,24 @@ fn read_goal(git: &Git, revision: &str, goal: &str) -> Result<(Item, Vec<u8>), C
 /// non-commit tip or a missing/non-regular item file is kept as an unreadable entry rather than
 /// silently skipped or returned as an error.
 fn local_tasks(git: &Git) -> Result<Vec<LocalTask>, CheckError> {
+    read_task_refs(git, task_refs(&git.refs(&["refs/heads/task"])?))
+}
+
+fn task_refs(ref_list: &[(String, String)]) -> Vec<(String, String)> {
     let mut refs = Vec::new();
-    for (ref_name, tip) in git.refs(&["refs/heads/task"])? {
-        let Some((store::Source::Local, id)) = store::task_ref_parts(&ref_name) else {
+    for (ref_name, tip) in ref_list {
+        let Some((store::Source::Local, id)) = store::task_ref_parts(ref_name) else {
             continue;
         };
         if id.is_empty() || id.contains('/') || format::safe_id(&id).is_err() {
             continue;
         }
-        refs.push((id, tip));
+        refs.push((id, tip.clone()));
     }
+    refs
+}
+
+fn read_task_refs(git: &Git, refs: Vec<(String, String)>) -> Result<Vec<LocalTask>, CheckError> {
     let tips = refs.iter().map(|(_, tip)| tip.clone()).collect::<Vec<_>>();
     let kinds = git.batch_kinds(&tips)?;
     let mut tasks = Vec::with_capacity(refs.len());
@@ -385,6 +416,32 @@ fn local_tasks(git: &Git) -> Result<Vec<LocalTask>, CheckError> {
         task.bytes = Some(bytes);
     }
     Ok(tasks)
+}
+
+/// A bounded inventory shared by every goal in the window projection.
+pub fn inbox_tasks(git: &Git, refs: &[(String, String)]) -> Result<(Vec<LocalTask>, bool), CheckError> {
+    check::require_local_evidence(git)?;
+    let refs = task_refs(refs);
+    let mut limited = false;
+    let mut tasks = Vec::new();
+    for chunk in refs.chunks(32) {
+        match read_task_refs(git, chunk.to_vec()) {
+            Ok(batch) => tasks.extend(batch),
+            Err(CheckError::Git(GitError::ReadLimited)) => { limited = true; break; }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok((tasks, limited))
+}
+
+/// Evaluate an already enumerated local goal tip, without another inventory.
+pub fn evaluate_inbox_tip(
+    git: &Git, task: &LocalTask, tasks: &[LocalTask], waivers: &[ReviewedWaiver],
+) -> Result<GateReport, CheckError> {
+    let item = task.item.as_ref().filter(|item| item.kind == "goal")
+        .ok_or_else(|| CheckError::Format("the goal branch definition cannot be read".into()))?;
+    let tree = git.commit_tree(&task.tip)?;
+    evaluate_loaded(git, &item.id, (task.tip.clone(), tree, item), None, tasks, Some(waivers))
 }
 
 fn requires(item: &Item) -> Vec<String> {
@@ -462,7 +519,7 @@ fn child_tickets(
 /// Every local unresolved decision that names one of `ids`, plus a local ref whose item bytes
 /// cannot be read as that ref's definition but mention one of them. The latter is fail-closed: an
 /// unreadable or mismatched decision must not silently disappear.
-fn open_decisions(tasks: &[LocalTask], ids: &BTreeSet<String>) -> Vec<String> {
+pub fn open_decisions(tasks: &[LocalTask], ids: &BTreeSet<String>) -> Vec<String> {
     let mut open = BTreeSet::new();
     for task in tasks {
         let Some(bytes) = &task.bytes else {
@@ -499,12 +556,22 @@ fn open_decisions(tasks: &[LocalTask], ids: &BTreeSet<String>) -> Vec<String> {
 /// A decision only counts when it parses, is resolved, names the candidate's exact tree, lists
 /// the requirement, resolves it, and the commit that introduced the current choice is not
 /// agent-written.
-fn candidate_waivers(
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewedWaiver {
+    pub decision: String,
+    pub review: Option<String>,
+    pub candidate: Option<String>,
+    pub candidate_tree: String,
+    pub requirements: Vec<String>,
+}
+
+pub fn recorded_waivers(
     git: &Git,
     tasks: &[LocalTask],
-    candidate_tree: &str,
-) -> Result<BTreeMap<String, String>, CheckError> {
-    let mut waivers = BTreeMap::new();
+    candidate_tree: Option<&str>,
+) -> Result<Vec<ReviewedWaiver>, CheckError> {
+    let mut waivers = Vec::new();
     for task in tasks {
         let (Some(item), Some(bytes)) = (&task.item, &task.bytes) else {
             continue;
@@ -521,24 +588,25 @@ fn candidate_waivers(
         let Some(waiver) = choice.waiver.as_ref() else {
             continue;
         };
-        if waiver.candidate_tree != candidate_tree {
+        if candidate_tree.is_some_and(|tree| waiver.candidate_tree != tree) {
             continue;
         }
         let path = Item::path(&task.id);
         if !choice_is_person_made(git, &task.tip, &path, &task.id, &choice, MAX_HISTORY)? {
             continue;
         }
-        for requirement in &waiver.requirements {
-            if !item
-                .links
-                .iter()
-                .any(|link| link.rel == "resolves" && link.id == *requirement)
-            {
-                continue;
-            }
-            waivers
-                .entry(requirement.clone())
-                .or_insert_with(|| task.id.clone());
+        let requirements: Vec<_> = waiver.requirements.iter().filter(|requirement|
+            item.links.iter().any(|link| link.rel == "resolves" && &link.id == *requirement)
+        ).cloned().collect();
+        if !requirements.is_empty() {
+            let alternative = spec.alternatives.iter().find(|alternative| alternative.id == choice.alternative);
+            waivers.push(ReviewedWaiver {
+                decision: task.id.clone(),
+                review: alternative.and_then(|alternative| alternative.review.clone()),
+                candidate: alternative.and_then(|alternative| alternative.candidate.clone()),
+                candidate_tree: waiver.candidate_tree.clone(),
+                requirements,
+            });
         }
     }
     Ok(waivers)

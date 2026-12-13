@@ -1,9 +1,9 @@
 //! One window-owned projection. The two views get the same snapshot; neither wire
 //! handler is a caller of the native response contract.
 
-use std::{collections::BTreeMap, path::Path, sync::{atomic::{AtomicU64, Ordering}, mpsc}, time::{Duration, Instant}};
+use std::{collections::{BTreeMap, BTreeSet}, path::Path, sync::{atomic::{AtomicU64, Ordering}, mpsc}, time::{Duration, Instant}};
 
-use intcad_project::work_items::{Actor, Found, Git, Item, StoreError, WorkItems, deliver, gate, kinds, panel};
+use intcad_project::work_items::{Actor, Git, GitError, Item, StoreError, WorkItems, check::CheckError, deliver, gate, kinds, panel};
 use serde::Serialize;
 
 use crate::{SolveApp, account::RecordWriter, work_items_session::{self, WindowContext}};
@@ -20,6 +20,11 @@ pub struct InboxSnapshot {
     pub human_controls_ready: bool,
     pub loaded: bool,
     pub unknown: bool,
+    pub refreshing: bool,
+    pub read_limited: bool,
+    pub read_notice: Option<String>,
+    #[cfg(feature = "test-support")]
+    pub test_spawn_count: usize,
     pub last_response: Option<ResponseOutcome>,
 }
 
@@ -37,6 +42,7 @@ pub struct GoalProgress {
     pub satisfied: bool,
     pub unknown: bool,
     pub candidate_tree: Option<String>,
+    pub reviewed_waivers: Vec<gate::ReviewedWaiver>,
     pub target: Option<DeliveryTarget>,
     pub target_choices: Vec<DeliveryTarget>,
     pub outcome: Option<RecordedOutcome>,
@@ -82,9 +88,10 @@ pub struct RecordedOutcome {
     pub kind: OutcomeKind,
     pub actor: Option<String>,
     pub at: Option<String>,
+    pub destination: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum OutcomeKind { Closed, Delivered, Undone }
 
@@ -174,6 +181,9 @@ struct Projection {
     goals: Vec<GoalProgress>,
     requests: Vec<HumanRequest>,
     unknown: bool,
+    limited: bool,
+    #[cfg(feature = "test-support")]
+    spawn_count: usize,
 }
 
 fn scope(app: &mut SolveApp) -> Scope {
@@ -203,7 +213,37 @@ fn observe(app: &mut SolveApp) {
 pub(super) fn page(app: &mut SolveApp) -> InboxSnapshot {
     observe(app);
     app.tickets.work_items_inbox.requested = true;
-    app.tickets.work_items_inbox.snapshot.clone()
+    let state = &app.tickets.work_items_inbox;
+    let mut snapshot = state.snapshot.clone();
+    if state.reading.is_some() {
+        snapshot.refreshing = true;
+        snapshot.loaded = false;
+        suppress_success(&mut snapshot);
+    }
+    snapshot
+}
+
+fn suppress_success(snapshot: &mut InboxSnapshot) {
+    snapshot.unknown = true;
+    for goal in &mut snapshot.goals {
+        goal.unknown = true;
+        goal.satisfied = false;
+        for requirement in &mut goal.requirements {
+            if matches!(requirement.verdict, Verdict::Pass | Verdict::Waived) {
+                requirement.verdict = Verdict::Unknown;
+                requirement.waiver = None;
+            }
+        }
+    }
+}
+
+fn read_failed(state: &mut State, limited: bool) {
+    state.snapshot.generation = generation();
+    state.snapshot.loaded = true;
+    state.snapshot.read_limited = limited;
+    state.snapshot.read_notice = Some(crate::i18n::tr_reading("ui.work_items_inbox_incomplete").into());
+    suppress_success(&mut state.snapshot);
+    state.refs = None;
 }
 
 pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
@@ -241,26 +281,37 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
         }
         if *requested == state.snapshot.generation {
             match result {
-                Ok(Ok(Some(data))) => {
+                Ok(Ok(Some(mut data))) => {
                     state.snapshot.generation = generation();
+                    if data.limited {
+                        for previous in &state.snapshot.goals {
+                            if !data.goals.iter().any(|goal| goal.goal == previous.goal)
+                                && data.refs.iter().any(|(name, _)| name == &WorkItems::task_ref_for(&previous.goal))
+                            {
+                                data.goals.push(previous.clone());
+                                data.requests.extend(state.snapshot.requests.iter().filter(|request| request.goal == previous.goal).cloned());
+                            }
+                        }
+                    }
                     state.snapshot.goals = data.goals;
                     state.snapshot.requests = data.requests;
                     state.snapshot.unknown = data.unknown;
                     state.snapshot.loaded = true;
+                    state.snapshot.read_limited = data.limited;
+                    state.snapshot.read_notice = data.limited.then(|| crate::i18n::tr_reading("ui.work_items_inbox_incomplete").into());
+                    #[cfg(feature = "test-support")]
+                    { state.snapshot.test_spawn_count = data.spawn_count; }
+                    if data.limited {
+                        suppress_success(&mut state.snapshot);
+                    }
                     state.refs = Some(data.refs);
                 }
                 Ok(Ok(None)) => {}
-                _ => {
-                    state.snapshot.generation = generation();
-                    state.snapshot.goals.clear();
-                    state.snapshot.requests.clear();
-                    state.snapshot.unknown = true;
-                    state.snapshot.loaded = true;
-                    state.refs = None;
-                }
+                result => read_failed(state, matches!(result, Ok(Err(StoreError::Git(GitError::ReadLimited))))),
             }
         }
         state.reading = None;
+        state.next = Some(Instant::now() + RECHECK);
     }
     let Some(scope) = state.scope.clone().filter(|scope| scope.live.copy().is_some()) else { return };
     let now = Instant::now();
@@ -273,18 +324,15 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
         }).is_ok() {
             state.reading = Some((state.snapshot.generation, read));
         } else {
-            state.snapshot.generation = generation();
-            state.snapshot.goals.clear();
-            state.snapshot.requests.clear();
-            state.snapshot.loaded = true;
-            state.snapshot.unknown = true;
-            state.refs = None;
+            read_failed(state, false);
         }
     }
     ctx.request_repaint_after(if state.reading.is_some() { Duration::from_millis(50) } else { RECHECK });
 }
 
 fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, StoreError> {
+    #[cfg(feature = "test-support")]
+    intcad_project::work_items::git::reset_test_spawn_count();
     let copy = scope.live.copy().expect("inbox read has a copy");
     let store = WorkItems::open_evidence_read(copy.root())?;
     let git = store.git();
@@ -293,36 +341,68 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
     if known == Some(&refs) {
         return Ok(None);
     }
-    let targets: Vec<_> = git.direct_history_branches("refs/heads")?.into_iter()
+    let (tasks, mut limited) = gate::inbox_tasks(git, &refs).map_err(check_error)?;
+    let branches = match git.direct_history_branches("refs/heads") {
+        Ok(branches) => branches,
+        Err(GitError::ReadLimited) => { limited = true; Vec::new() }
+        Err(error) => return Err(error.into()),
+    };
+    let targets: Vec<_> = branches.into_iter()
         .filter(|(reference, _)| kinds::valid_delivery_target(reference))
         .map(|(reference, tip)| DeliveryTarget {
             name: reference.trim_start_matches("refs/heads/").into(), reference, tip,
         }).collect();
-    let items: BTreeMap<_, _> = store.discover_local()?.into_iter().flat_map(|item| item.found)
-        .filter_map(|found| found.item.as_ref().map(|item| (item.id.clone(), found.clone()))).collect();
+    let items: BTreeMap<_, _> = tasks.iter().map(|task| (task.id.as_str(), task)).collect();
+    let mut history = BTreeMap::new();
+    let mut incomplete_history = false;
+    for target in &targets {
+        if history.contains_key(&target.tip) { continue; }
+        match deliver::inbox_history_items(git, &target.tip) {
+            Ok(ids) => { history.insert(target.tip.clone(), ids); }
+            Err(error) => {
+                incomplete_history = true;
+                limited |= matches!(error, deliver::DeliveryError::Git(GitError::ReadLimited));
+            }
+        }
+    }
+    let (waivers, unknown_waivers) = match gate::recorded_waivers(git, &tasks, None) {
+        Ok(waivers) => (waivers, false),
+        Err(error) => {
+            limited |= matches!(error, CheckError::Git(GitError::ReadLimited));
+            (Vec::new(), true)
+        }
+    };
     let mut goals = Vec::new();
     let mut requests = Vec::new();
     let mut unknown = false;
-    for found in items.values().filter(|found| found.item.as_ref().is_some_and(|item| item.kind == "goal")) {
+    for found in tasks.iter().filter(|found| found.item.as_ref().is_some_and(|item| item.kind == "goal")) {
         let item = found.item.as_ref().expect("local goal");
-        let goal_spec = store.definition_bytes(found)?.and_then(|bytes| kinds::goal(&bytes).ok());
+        let goal_spec = found.bytes.as_deref().and_then(|bytes| kinds::goal(bytes).ok());
         let target = goal_spec.as_ref().and_then(|spec| spec.delivery_target.as_deref())
             .and_then(|reference| targets.iter().find(|target| target.reference == reference)).cloned();
-        let gate = gate::evaluate(git, &item.id, &found.tip).ok();
-        let mut goal_unknown = goal_spec.is_none() || gate.as_ref().is_none_or(|gate| !gate.current || !gate.unreadable_items.is_empty());
+        let gate = if limited || unknown_waivers { None } else {
+            match gate::evaluate_inbox_tip(git, found, &tasks, &waivers) {
+                Ok(report) => Some(report),
+                Err(error) => {
+                    limited |= matches!(error, CheckError::Git(GitError::ReadLimited));
+                    None
+                }
+            }
+        };
+        let mut goal_unknown = incomplete_history || goal_spec.is_none() || gate.as_ref().is_none_or(|gate| !gate.current || !gate.unreadable_items.is_empty());
         let mut outstanding = false;
-        let linked: Vec<_> = items.values().filter_map(|found| found.item.as_ref())
+        let linked: Vec<_> = tasks.iter().filter_map(|found| found.item.as_ref())
             .filter(|child| child.kind == "ticket" && child.links.iter().any(|link| link.rel == "parent" && link.id == item.id))
             .map(|child| child.id.clone()).collect();
-        let mut related = linked.clone();
-        related.push(item.id.clone());
+        let mut related: BTreeSet<_> = linked.iter().cloned().collect();
+        related.insert(item.id.clone());
         let mut requirements = Vec::new();
         for link in item.links.iter().filter(|link| link.rel == "requires") {
-            related.push(link.id.clone());
-            let definition = items.get(&link.id).and_then(|found| {
+            related.insert(link.id.clone());
+            let definition = items.get(link.id.as_str()).and_then(|found| {
                 let item = found.item.as_ref()?;
                 if item.kind != "requirement" { return None }
-                let spec = kinds::requirement(&store.definition_bytes(found).ok()??).ok()?;
+                let spec = kinds::requirement(found.bytes.as_deref()?).ok()?;
                 Some((found, item, spec))
             });
             let evidence = gate.as_ref().and_then(|gate| gate.requirements.iter().find(|(id, _, _)| id == &link.id));
@@ -357,22 +437,28 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
                 confirmed, constraint,
             });
         }
-        for decision in store.open_decisions_for(&related)? {
+        let decisions = gate.as_ref().map_or_else(|| gate::open_decisions(&tasks, &related), |report| report.open_decisions.clone());
+        for decision in decisions {
             outstanding = true;
-            if let Some(decision_item) = &decision.item
-                && let Some(spec) = store.definition_bytes(&decision)?.and_then(|bytes| kinds::decision(&bytes).ok())
+            if let Some(decision) = items.get(decision.as_str())
+                && let Some(decision_item) = &decision.item
+                && let Some(spec) = decision.bytes.as_deref().and_then(|bytes| kinds::decision(bytes).ok())
             {
-                requests.push(request(item, &decision, decision_item, RequestKind::Choose, spec.alternatives));
+                requests.push(request(item, decision, decision_item, RequestKind::Choose, spec.alternatives));
             } else {
                 goal_unknown = true;
             }
         }
-        if goal_spec.is_some() && target.is_none() {
+        if goal_spec.is_some() && target.is_none() && !limited {
             requests.push(request(item, found, item, RequestKind::SetTarget, Vec::new()));
         }
-        let outcome = match recorded_outcome(git, &item.id, &found.tip, target.as_ref()) {
+        let outcome = match recorded_outcome(git, &item.id, &found.tip, &targets, &history) {
             Ok(outcome) => outcome,
-            Err(()) => { goal_unknown = true; None }
+            Err(error) => {
+                limited |= matches!(error, CheckError::Git(GitError::ReadLimited));
+                goal_unknown = true;
+                None
+            }
         };
         let session = scope.session.as_ref().filter(|(goal, _)| goal == &item.id).map(|(_, session)| *session);
         let current_ticket = session.and_then(|_| copy.branch())
@@ -381,46 +467,74 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
             .filter(|id| linked.iter().any(|ticket| ticket == id)).map(str::to_owned);
         let satisfied = !outstanding && !goal_unknown && target.is_some() && gate.as_ref().is_some_and(|gate| gate.satisfied);
         let candidate_tree = gate.as_ref().filter(|gate| gate.current).map(|gate| gate.candidate_tree.clone());
+        let reviewed_waivers = waivers.iter().filter(|waiver| {
+            requirements.iter().any(|requirement| waiver.requirements.contains(&requirement.item))
+        }).cloned().collect();
         unknown |= goal_unknown;
         goals.push(GoalProgress {
             goal: item.id.clone(), seen: found.tip.clone(), title: item.title.clone(), description: item.description.clone(),
             session, current_ticket, requirements, open_tickets: gate.map_or(linked, |gate| gate.unintegrated_tickets),
-            satisfied, unknown: goal_unknown, candidate_tree, target, target_choices: targets.clone(), outcome,
+            satisfied, unknown: goal_unknown, candidate_tree, reviewed_waivers, target, target_choices: targets.clone(), outcome,
         });
     }
-    if git.refs(&patterns)? != refs {
-        return Err(StoreError::Refused("the inbox records changed while being read".into()));
+    match git.refs(&patterns) {
+        Ok(current) if current == refs => {}
+        Ok(_) => return Err(StoreError::Refused("the inbox records changed while being read".into())),
+        Err(GitError::ReadLimited) => limited = true,
+        Err(error) => return Err(error.into()),
     }
-    Ok(Some(Projection { refs, goals, requests, unknown }))
+    Ok(Some(Projection {
+        refs, goals, requests, unknown, limited,
+        #[cfg(feature = "test-support")]
+        spawn_count: intcad_project::work_items::git::test_spawn_count(),
+    }))
 }
 
-fn request(goal: &Item, found: &Found, item: &Item, kind: RequestKind, alternatives: Vec<kinds::Alternative>) -> HumanRequest {
+fn check_error(error: CheckError) -> StoreError {
+    match error {
+        CheckError::Git(error) => StoreError::Git(error),
+        _ => StoreError::Refused(error.to_string()),
+    }
+}
+
+fn request(goal: &Item, found: &gate::LocalTask, item: &Item, kind: RequestKind, alternatives: Vec<kinds::Alternative>) -> HumanRequest {
     HumanRequest {
         item: item.id.clone(), seen: found.tip.clone(), goal: goal.id.clone(), title: item.title.clone(),
         kind, alternatives, answerable: false,
     }
 }
 
-fn recorded_outcome(git: &Git, goal: &str, tip: &str, target: Option<&DeliveryTarget>) -> Result<Option<RecordedOutcome>, ()> {
-    let at = |commit: &str| git.text(&["log", "-1", "--format=%cI", commit]).ok();
-    if let Some(target) = target {
-        let history = deliver::history_for_tip(git, goal, &target.reference, &target.tip).map_err(|_| ())?;
-        if let Some(receipt) = history.receipts.into_iter().rev().find(|receipt| receipt.present || receipt.undone) {
-            if receipt.undone {
-                let commit = receipt.undo_change.as_deref().ok_or(())?;
-                let message = git.text(&["log", "-1", "--format=%B", commit]).map_err(|_| ())?;
+fn recorded_outcome(
+    git: &Git, goal: &str, tip: &str, targets: &[DeliveryTarget], histories: &BTreeMap<String, BTreeSet<String>>,
+) -> Result<Option<RecordedOutcome>, CheckError> {
+    let mut records: Vec<_> = panel::inbox_closures(git, goal, tip)?.into_iter()
+        .map(|(commit, actor)| (commit, OutcomeKind::Closed, Some(actor), None)).collect();
+    for target in targets.iter().filter(|target| histories.get(&target.tip).is_some_and(|items| items.contains(goal))) {
+        let history = deliver::history_for_tip(git, goal, &target.reference, &target.tip).map_err(|error| match error {
+            deliver::DeliveryError::Git(error) => CheckError::Git(error),
+            _ => CheckError::Format(error.to_string()),
+        })?;
+        for receipt in history.receipts {
+            if let Some(commit) = receipt.undo_change {
+                let message = git.text(&["log", "-1", "--format=%B", &commit])?;
                 let actor = intcad_project::work_items::actor::actor_of_commit(&message).map(|actor| actor.account);
-                return Ok(Some(RecordedOutcome { kind: OutcomeKind::Undone, actor, at: at(commit) }));
+                let kind = if receipt.undone { OutcomeKind::Undone } else { OutcomeKind::Delivered };
+                records.push((commit, kind, actor, Some(target.name.clone())));
+            } else {
+                records.push((receipt.commit, OutcomeKind::Delivered, Some(receipt.event.actor), Some(target.name.clone())));
             }
-            return Ok(Some(RecordedOutcome {
-                kind: OutcomeKind::Delivered, actor: Some(receipt.event.actor), at: at(&receipt.commit),
-            }));
         }
     }
-    let history = panel::read_goal_history_for_tip(git, goal, tip).map_err(|_| ())?;
-    Ok(history.into_iter().find(|closure| closure.present && closure.applicable).map(|closure| RecordedOutcome {
-        kind: OutcomeKind::Closed, actor: Some(closure.actor), at: at(&closure.commit),
-    }))
+    let mut latest = None;
+    for (commit, kind, actor, destination) in records {
+        let timestamp = git.text(&["log", "-1", "--format=%ct %cI", &commit])?;
+        let (epoch, at) = timestamp.split_once(' ').ok_or_else(|| CheckError::Format("invalid record time".into()))?;
+        let epoch: i64 = epoch.parse().map_err(|_| CheckError::Format("invalid record time".into()))?;
+        if latest.as_ref().is_none_or(|(order, _)| (epoch, kind) >= *order) {
+            latest = Some(((epoch, kind), RecordedOutcome { kind, actor, at: Some(at.into()), destination }));
+        }
+    }
+    Ok(latest.map(|(_, outcome)| outcome))
 }
 
 /// Accept a response from a trusted native panel. Success means the response was
@@ -432,6 +546,9 @@ pub fn apply_human(app: &mut SolveApp, response: HumanResponse) -> Result<(), Re
     let open = matches!(response.action, HumanAction::OpenItem);
     if !open && scope.writer.is_none() { return Err(ResponseError::SignIn) }
     if state.writing.is_some() { return Err(ResponseError::Busy) }
+    if !open && (state.reading.is_some() || state.snapshot.read_notice.is_some()) {
+        return Err(ResponseError::Unavailable);
+    }
     if state.snapshot.generation != response.generation { return Err(ResponseError::Changed) }
     let goal = state.snapshot.goals.iter().find(|goal| goal.goal == response.goal).ok_or(ResponseError::Changed)?.clone();
     let request = state.snapshot.requests.iter().find(|request| {

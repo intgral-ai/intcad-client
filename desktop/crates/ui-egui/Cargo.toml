@@ -11,7 +11,7 @@ workspace = true
 
 [features]
 # Test-only hooks for the desktop host's integration tests.
-test-support = []
+test-support = ["intcad-project/test-support"]
 
 [dependencies]
 solidcore-record = { workspace = true }

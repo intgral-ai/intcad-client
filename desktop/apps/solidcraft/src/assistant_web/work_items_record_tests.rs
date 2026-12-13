@@ -4678,12 +4678,20 @@ fn window_work_inbox_records_outcome_after_redirect() {
     panel::close_goal(&host.root, &actor, &goal, &review.review).unwrap();
     let closed = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
     let seen = store.load(&goal).unwrap().tip;
-    deliver::deliver_goal(&host.root, &actor, &goal, &review.review, &main).unwrap();
+    let delivery = deliver::deliver_goal(&host.root, &actor, &goal, &review.review, &main).unwrap();
+    assert_eq!(host.git_text(&["rev-parse", "main"]), delivery.commit);
+    let receipts = deliver::history(&host.root, &goal, "refs/heads/main", &delivery.commit).unwrap();
+    assert_eq!(receipts.receipts.len(), 1, "raw receipt: {}", host.git_text(&["show", &format!("{}:{}", delivery.commit, delivery.receipt)]));
     store.set_delivery_target(&actor, &goal, &seen, "refs/heads/next").unwrap();
     let redirected = inbox_snapshot(&mut host, |inbox| inbox["goals"][0]["target"]["name"] == "next");
     assert_eq!(closed["goals"][0]["outcome"]["kind"], "closed", "{closed}");
     assert_eq!(redirected["goals"][0]["outcome"]["kind"], "delivered", "{redirected}");
     assert_eq!(redirected["goals"][0]["outcome"]["actor"], "alice");
+    assert_eq!(redirected["goals"][0]["outcome"]["destination"], "main");
+    deliver::revert(&host.root, &Actor::human("bob").unwrap(), "refs/heads/main", &delivery.commit, Some(1)).unwrap();
+    let undo = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["generation"] != redirected["generation"]);
+    assert_eq!(undo["goals"][0]["outcome"]["kind"], "undone", "{undo}");
+    assert_eq!(undo["goals"][0]["outcome"]["actor"], "bob");
 }
 
 #[test]

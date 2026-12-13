@@ -1356,6 +1356,25 @@ pub fn read_closure_evidence(
     read().map_err(|error| error.to_string())
 }
 
+/// Recorded closures in the captured goal tip's history, in history order. Unlike the
+/// applicability view, this also reports valid historical closures after a redirect.
+pub fn inbox_closures(git: &Git, item: &str, tip: &str) -> Result<Vec<(String, String)>, CheckError> {
+    let mut records = Vec::new();
+    closure_claims(git, tip, item, |commit, path, event| {
+        if event.extra.get("review").is_some_and(Value::is_object) {
+            if let Some(closure) = read_closure(git, tip, item, commit, path, event)? {
+                records.push((closure.commit, closure.actor));
+            }
+        } else if let Some(closure) = read_gated_closure(git, item, commit, path, event)?
+            && closure.status == ClosureEvidenceStatus::Verified
+        {
+            records.push((closure.commit, closure.actor));
+        }
+        Ok(false)
+    })?;
+    Ok(records)
+}
+
 fn read_gated_closure(
     git: &Git,
     item: &str,

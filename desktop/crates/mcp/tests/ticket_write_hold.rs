@@ -18,7 +18,7 @@ fn window_work_requires_human_over_mcp() {
     }
     let mut backend = Headless::default();
     let error = backend.call("command", json!({"command":"work_item.choose_decision","params":{}})).unwrap_err();
-    assert!(error.starts_with("unknown command `work_item.choose_decision`") || error.contains("not supported"), "{error}");
+    assert_eq!(error, "ticket writes are not available in this Client candidate (work_item.choose_decision)");
 }
 
 #[test]
