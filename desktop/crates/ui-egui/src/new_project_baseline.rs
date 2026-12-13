@@ -103,6 +103,8 @@ pub struct Baseline {
     /// This form was opened as "Set Git name and email" and may never create a repository or
     /// commit project files, even when the preview finds pending files.
     pub identity_mode: bool,
+    /// A Tickets page form must still have a signed-in writer at confirmation.
+    from_tickets: bool,
     // The refreshed preview cannot tell whether the failed action was an identity save.
     attempted_identity: bool,
 }
@@ -129,6 +131,7 @@ impl Baseline {
             identity_saved_pending: false,
             scroll_to_confirm_error: false,
             identity_mode: false,
+            from_tickets: false,
             attempted_identity: false,
         };
         baseline.reload();
@@ -446,6 +449,17 @@ pub fn open_identity(app: &mut SolveApp, root: &Path) {
     app.new_project_baseline = Some(Baseline::new_identity(root));
 }
 
+pub fn open_from_tickets(app: &mut SolveApp, root: &Path, identity: bool) {
+    if identity {
+        open_identity(app, root);
+    } else {
+        open(app, root);
+    }
+    if let Some(baseline) = app.new_project_baseline.as_mut() {
+        baseline.from_tickets = true;
+    }
+}
+
 #[derive(Clone, Copy)]
 enum ReadAction {
     CheckWrite,
@@ -632,7 +646,11 @@ fn dialog_step(baseline: &Baseline, windows: bool) -> DialogStep {
 /// Draw the step when it is open. Called once per frame.
 pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     let Some(mut baseline) = app.new_project_baseline.take() else { return };
-    let step = dialog_step(&baseline, ctx.os() == egui::os::OperatingSystem::Windows);
+    let mut step = dialog_step(&baseline, ctx.os() == egui::os::OperatingSystem::Windows);
+    if baseline.from_tickets && !crate::save_job::signed_in_writer(app) {
+        step.primary_enabled = false;
+        step.next = Some(("baseline_sign_in", tr("ui.tickets_sign_in_to_change").to_owned()));
+    }
     let title = if baseline.identity_mode {
         crate::i18n::tr("ui.work_items_baseline_identity_title")
     } else {

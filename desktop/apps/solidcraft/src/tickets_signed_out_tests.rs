@@ -135,7 +135,8 @@ fn page_handler_and_message_classification_stay_in_sync() {
     ] {
         names.extend(messages(subhandler));
     }
-    names.retain(|name| !matches!(*name, "ticket_close_help" | "ticket_start_help"));
+    // `ticket_show` is an Assistant-page message; Tickets uses `ticket_show_parts`.
+    names.remove("ticket_show");
     let classified = messages(table);
     assert_eq!(classified, names);
     let (_, writes) = table.split_once("Some(PageMessageAccess::Read),").unwrap();
