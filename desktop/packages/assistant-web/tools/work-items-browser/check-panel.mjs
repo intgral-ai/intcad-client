@@ -219,3 +219,32 @@ const reviewFollowup = await Promise.allSettled([
 ]);
 for (const result of reviewFollowup) if (result.status === 'rejected') console.error(result.reason);
 assert.ok(reviewFollowup.every(result => result.status === 'fulfilled'));
+
+await fixture(async function acceptAndDeliverOnce(page, push, language, strings) {
+  await page.setViewportSize({ width: 1024, height: 720 });
+  const goal = { goal: 'bracket', seen: 'goal-tip', title: 'Finish the bracket', requirements: [], tasks: [],
+    outcome: { kind: 'closed' }, target: { name: 'Main design' }, designPath: 'Bracket.sc' };
+  const pin = { reference: 'refs/heads/task/bracket', tip: goal.seen };
+  const workItems = { context: '1', items: [], detail: { id: goal.goal, definition: { kind: 'goal', title: goal.title },
+    locations: [pin], editTarget: pin, events: [] } };
+  const inbox = { loaded: true, generation: 9, goals: [goal], requests: [] };
+  await push({ workItems, workItemsInbox: inbox, workItemsGoalPage: 'page' });
+  const entry = page.getByRole('button', { name: language === 'zh' ? '去验收' : 'Review delivery', exact: true });
+  assert.equal(await entry.count(), 1, 'acceptAndDeliverOnce: a ready goal has one delivery review entry');
+  await entry.click();
+  const sent = await page.evaluate(() => window.messages.find(message => message.type === 'ticket_work_items_goal_accept_review'));
+  const review = { id: 'frozen', checkout: '1', item: goal.goal, title: goal.title, destination: 'Main design',
+    canAccept: true, rows: [{ id: 'measured', title: 'Maximum width', verdict: 'pass', manual: false },
+      { id: 'manual', title: 'Inspect finish', verdict: 'uncovered', manual: true }] };
+  await push({ workItems, workItemsInbox: inbox, workItemsGoalPage: 'page',
+    workItemsGoal: { ...sent, operation: 'accept_review', status: 'acceptance_ready', review } });
+  const shell = page.locator('[data-work-items-review]');
+  const submit = shell.getByRole('button', { name: strings.workItemsAcceptDeliver, exact: true });
+  assert.equal(await submit.isDisabled(), true);
+  await shell.getByRole('checkbox', { name: 'Inspect finish', exact: true }).check();
+  assert.equal(await submit.isDisabled(), false);
+  await submit.click();
+  const action = await page.evaluate(() => window.messages.find(message => message.type === 'ticket_work_items_accept_deliver'));
+  assert.deepEqual(action.checked, ['manual']);
+  assert.equal(action.review, review.id);
+});

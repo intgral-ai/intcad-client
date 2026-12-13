@@ -329,6 +329,34 @@ fn build_passing(
     (goal_tip, candidate)
 }
 
+#[test]
+fn panel_accept_delivery_binds_checks_to_review() {
+    let project = Project::new("panel-accept");
+    let (_, candidate) = build_passing(&project, "refs/heads/main", false);
+    let actor = Actor::human("alice").unwrap();
+    // Exercise the existing goal writer until the explicit acceptance entry exists.
+    let accepted = deliver_goal(&project.root, &actor, GOAL, &candidate.review, &project.base).unwrap();
+    let receipt = project.receipt(&accepted);
+    assert_eq!(receipt.extra.get("acceptance").and_then(|value| value["review"].as_str()), Some(candidate.review.as_str()),
+        "panel_accept_delivery: the delivery receipt names the exact human review");
+    assert_eq!(receipt.extra["acceptance"]["candidate_tree"], candidate.tree);
+    assert_eq!(receipt.extra["acceptance"]["reviewer"], actor.label());
+    assert_eq!(receipt.extra["acceptance"]["checked"], json!([]));
+    assert!(receipt.extra["acceptance"]["verdicts"].as_array().unwrap().iter()
+        .any(|row| row["id"] == VOLUME && row["verdict"] == "pass"));
+    assert_eq!(project.git.tree_from(Some(&accepted.commit), &[(accepted.receipt, None)]).unwrap(), candidate.tree);
+}
+
+#[test]
+fn panel_accept_delivery_refuses_a_warning_in_the_locked_task_ref_scan() {
+    let project = Project::new("panel-accept-strict-refs");
+    let (_, candidate) = build_passing(&project, "refs/heads/main", false);
+    std::fs::write(project.root.join(".git/refs/heads/task/unreadable"), "a broken ref\n").unwrap();
+    let result = deliver_goal(&project.root, &Actor::human("alice").unwrap(), GOAL, &candidate.review, &project.base);
+    assert!(result.is_err(), "panel_accept_delivery: an incomplete task ref list cannot authorize delivery");
+    assert_eq!(project.git.resolve("main").unwrap(), project.base);
+}
+
 fn verdict<'a>(closure: &'a Event, id: &str) -> &'a Value {
     closure.extra["gate"]["requirements"]
         .as_array()

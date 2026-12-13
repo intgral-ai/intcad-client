@@ -107,6 +107,18 @@ fn panel_decision_returns_to_goal_and_resumes_once() {
 }
 
 #[test]
+fn panel_accept_delivery_reconciles_interruption() {
+    let mut fixture = Goal::new();
+    let main = fixture.git.resolve("main").unwrap();
+    let request = fixture.request("accept_review", "acceptance");
+    let result = fixture.send(request);
+    assert!(result.is_ok(), "panel_accept_delivery: the host opens a review for exact acceptance: {result:?}");
+    fixture.settle();
+    assert_eq!(fixture.state()["workItemsGoal"]["status"], "acceptance_ready");
+    assert_eq!(fixture.git.resolve("main").unwrap(), main, "review alone must not publish");
+}
+
+#[test]
 fn panel_decision_refuses_an_older_requirement_definition() {
     use intcad_project::work_items::WorkItems;
     let mut fixture = Goal::bare();
