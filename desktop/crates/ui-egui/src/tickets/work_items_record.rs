@@ -158,16 +158,14 @@ fn take_test_gate() -> Option<std::sync::mpsc::Receiver<()>> {
 #[cfg(feature = "test-support")]
 pub fn test_set_pending_archive_decisions(app: &mut SolveApp, action: &str) {
     use intcad_project::work_items::{DiscardConfirmation, RestoreConflict};
-    let root = crate::tickets::root(app);
-    app.tickets.work_items_record.restore_confirm = Some(vec![RestoreConflict {
+    let root = crate::tickets::root(app).expect("a test decision has a project");
+    app.tickets.work_items_record.restore_confirm.insert(root.clone(), vec![RestoreConflict {
         action: action.into(), path: "Box.sc".into(), current_size: Some(1),
         current_sha256: Some("0".repeat(64)), saved_size: 1, saved_sha256: "1".repeat(64),
     }]);
-    app.tickets.work_items_record.discard_confirm = Some(DiscardConfirmation {
+    app.tickets.work_items_record.discard_confirm.insert(root, DiscardConfirmation {
         action: action.into(), paths: vec!["Box.sc".into()],
     });
-    app.tickets.work_items_record.restore_confirm_root = root.clone();
-    app.tickets.work_items_record.discard_confirm_root = root;
 }
 
 /// The saved changes banner, read once per project open or panel refresh.
@@ -180,13 +178,9 @@ pub struct State {
     /// Adoption archives a person can restore or keep from the banner.
     pub archives: Vec<RecoveryArchive>,
     /// A differing current file waiting for the person's explicit replacement confirmation.
-    restore_confirm: Option<Vec<RestoreConflict>>,
-    /// The root the restore decision belongs to.
-    restore_confirm_root: Option<PathBuf>,
+    restore_confirm: BTreeMap<PathBuf, Vec<RestoreConflict>>,
     /// An unfinished delivery waiting for the person's explicit discard confirmation.
-    discard_confirm: Option<DiscardConfirmation>,
-    /// The root the discard decision belongs to.
-    discard_confirm_root: Option<PathBuf>,
+    discard_confirm: BTreeMap<PathBuf, DiscardConfirmation>,
     pub inspect: Option<Vec<InspectEntry>>,
     pub error: Option<PageError>,
     /// Late worker errors kept with the checkout that admitted the work, never shown on another.
@@ -352,14 +346,8 @@ pub fn write_finished(app: &mut SolveApp, report: WriteReport) {
         return;
     }
     let state = &mut app.tickets.work_items_record;
-    if state.restore_confirm_root.as_deref() == Some(root.as_path()) {
-        state.restore_confirm = None;
-        state.restore_confirm_root = None;
-    }
-    if state.discard_confirm_root.as_deref() == Some(root.as_path()) {
-        state.discard_confirm = None;
-        state.discard_confirm_root = None;
-    }
+    state.restore_confirm.remove(&root);
+    state.discard_confirm.remove(&root);
     state.pending_recovery.insert(root);
 }
 
@@ -418,14 +406,8 @@ pub fn project_closed(app: &mut SolveApp, root: &std::path::Path) {
     state.open_roots.remove(root);
     state.project_open.remove(root);
     state.pending_recovery.remove(root);
-    if state.restore_confirm_root.as_deref() == Some(root) {
-        state.restore_confirm = None;
-        state.restore_confirm_root = None;
-    }
-    if state.discard_confirm_root.as_deref() == Some(root) {
-        state.discard_confirm = None;
-        state.discard_confirm_root = None;
-    }
+    state.restore_confirm.remove(root);
+    state.discard_confirm.remove(root);
 }
 
 /// Track designs open in this window by project root. A tab/project switch, a hidden panel and a
@@ -625,21 +607,17 @@ pub fn tick(app: &mut SolveApp) {
         Ok(archives) => {
             state.archives = archives;
             // A decision belongs to its root: a scan of another root cannot prove it stale.
-            if state.restore_confirm_root.as_deref() == Some(root.as_path())
-                && state.restore_confirm.as_ref().is_some_and(|files| {
-                    files.iter().any(|file| !state.archives.iter().any(|archive| archive.action == file.action))
-                })
+            if state.restore_confirm.get(&root).is_some_and(|files| {
+                files.iter().any(|file| !state.archives.iter().any(|archive| archive.action == file.action))
+            })
             {
-                state.restore_confirm = None;
-                state.restore_confirm_root = None;
+                state.restore_confirm.remove(&root);
             }
-            if state.discard_confirm_root.as_deref() == Some(root.as_path())
-                && state.discard_confirm.as_ref().is_some_and(|confirm| {
-                    !state.archives.iter().any(|archive| archive.action == confirm.action)
-                })
+            if state.discard_confirm.get(&root).is_some_and(|confirm| {
+                !state.archives.iter().any(|archive| archive.action == confirm.action)
+            })
             {
-                state.discard_confirm = None;
-                state.discard_confirm_root = None;
+                state.discard_confirm.remove(&root);
             }
         }
         Err(error) => {
@@ -751,10 +729,8 @@ pub fn page(app: &SolveApp) -> Value {
         app.tickets.root.as_ref().and_then(|root| state.owner_errors.get(root).cloned())
     });
     let shown = app.tickets.root.as_deref();
-    let restore = state.restore_confirm.as_ref()
-        .filter(|_| state.restore_confirm_root.as_deref() == shown);
-    let discard = state.discard_confirm.as_ref()
-        .filter(|_| state.discard_confirm_root.as_deref() == shown);
+    let restore = shown.and_then(|root| state.restore_confirm.get(root));
+    let discard = shown.and_then(|root| state.discard_confirm.get(root));
     json!({
         "paths": state.paths,
         "manual": state.manual,
@@ -838,37 +814,28 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, kind: &str, action: &Val
 /// Restore a saved adoption archive, keep the work-tree bytes, or discard an unfinished delivery.
 /// A design open with unsaved edits refuses every write through the same window guard as delivery.
 fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<(), PageError> {
-    let shown = crate::tickets::root(app);
-    let sent_root = action.get("root").and_then(Value::as_str).map(PathBuf::from);
-    let decision_root = match kind {
-        "ticket_work_items_recovery_restore" => app.tickets.work_items_record.restore_confirm_root.clone(),
-        "ticket_work_items_recovery_discard" => app.tickets.work_items_record.discard_confirm_root.clone(),
-        _ => None,
-    };
-    let root = if let Some(decision_root) = decision_root {
-        if sent_root.as_ref().is_some_and(|root| root != &decision_root)
-            || sent_root.is_none() && shown.as_ref() != Some(&decision_root)
-        {
-            return Err(PageError::refused(
-                RefusalReason::CheckoutChanged,
-                "that saved decision belongs to another project checkout; open it before acting",
-            ));
-        }
-        decision_root
-    } else {
-        let root = shown.ok_or_else(|| PageError::refused(
-            RefusalReason::ProjectUnavailable, "the open design is not in a project",
-        ))?;
-        if sent_root.as_ref().is_some_and(|sent| sent != &root) {
-            return Err(PageError::refused(
-                RefusalReason::CheckoutChanged,
-                "that recovery archive belongs to another project checkout; open it before acting",
-            ));
-        }
-        root
-    };
+    let shown = crate::tickets::root(app).ok_or_else(|| PageError::refused(
+        RefusalReason::ProjectUnavailable, "the open design is not in a project",
+    ))?;
+    let sent = action.get("root").and_then(Value::as_str).map(std::path::Path::new);
+    if sent != Some(shown.as_path()) {
+        return Err(PageError::refused(
+            RefusalReason::CheckoutChanged,
+            "that recovery archive belongs to another project checkout; open it before acting",
+        ));
+    }
     let id = action.get("action").and_then(Value::as_str)
         .ok_or_else(|| PageError::refused(RefusalReason::NothingToRecover, "no recovery archive"))?;
+    let state = &app.tickets.work_items_record;
+    // A pending decision is looked up by checkout and action, including Keep on a restore
+    // prompt. Without a prompt, this is an action on the shown checkout's archive list.
+    let decision_root = match kind {
+        "ticket_work_items_recovery_discard" => state.discard_confirm.get_key_value(&shown)
+            .filter(|(_, decision)| decision.action == id).map(|(root, _)| root),
+        _ => state.restore_confirm.get_key_value(&shown)
+            .filter(|(_, files)| files.iter().any(|file| file.action == id)).map(|(root, _)| root),
+    };
+    let root = decision_root.cloned().unwrap_or(shown);
     let git = Git::open(&root).map_err(|error| PageError::of_git(&error))?;
     let live_guard = || -> Result<(), (RefusalReason, String)> {
         if crate::save_job::save_in_progress_within(app, &root)
@@ -912,8 +879,7 @@ fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<()
         let outcome = finish_archive_write(app, outcome)?;
         match outcome {
             RestoreOutcome::ConfirmationRequired { files } => {
-                app.tickets.work_items_record.restore_confirm = Some(files);
-                app.tickets.work_items_record.restore_confirm_root = Some(root.clone());
+                app.tickets.work_items_record.restore_confirm.insert(root.clone(), files);
                 let error = PageError::refused(
                     RefusalReason::ConfirmReplacement,
                     "The current file differs from the archive's base. Confirm replacing it with the saved version.",
@@ -922,8 +888,6 @@ fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<()
                 return Ok(());
             }
             RestoreOutcome::Restored { paths } => {
-                app.tickets.work_items_record.restore_confirm = None;
-                app.tickets.work_items_record.restore_confirm_root = None;
                 for path in paths {
                     if let Ok(Some(snapshot)) = snapshot_saved(&root.join(&path)) {
                         crate::save_job::after_save(app, Some(Ok(snapshot)));
@@ -939,14 +903,10 @@ fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<()
         let outcome = finish_archive_write(app, outcome)?;
         match outcome {
             DiscardOutcome::ConfirmationRequired { action, paths } => {
-                app.tickets.work_items_record.discard_confirm = Some(DiscardConfirmation { action, paths });
-                app.tickets.work_items_record.discard_confirm_root = Some(root.clone());
+                app.tickets.work_items_record.discard_confirm.insert(root.clone(), DiscardConfirmation { action, paths });
                 return Ok(());
             }
-            DiscardOutcome::Discarded { .. } => {
-                app.tickets.work_items_record.discard_confirm = None;
-                app.tickets.work_items_record.discard_confirm_root = None;
-            }
+            DiscardOutcome::Discarded { .. } => {}
         }
     } else {
         let outcome = run_archive_write(account_epoch(app), &root, |begin| {

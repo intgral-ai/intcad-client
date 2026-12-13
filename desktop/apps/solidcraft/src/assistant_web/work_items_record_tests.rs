@@ -192,6 +192,12 @@ impl Host {
         ui::tickets::receive(&mut self.app, &self.ctx, &payload.to_string())
     }
 
+    /// A message from an archive control on this fixture's project.
+    fn send_archive(&mut self, mut payload: Value) -> Result<(), String> {
+        payload["root"] = json!(self.root);
+        self.send(payload)
+    }
+
     fn change_design(&mut self) {
         self.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
     }
@@ -953,7 +959,7 @@ fn a_read_retry_does_not_recover_a_journal_or_dismiss_a_pending_decision() {
     let base = design_bytes(9.0);
     adoption_archive(&mut host, "retryconfirm", &[("Box.sc", &saved, &worktree, Some(&base))]);
     let context = host.context();
-    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"retryconfirm"})).unwrap();
+    host.send_archive(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"retryconfirm"})).unwrap();
     assert!(host.state()["workItemsUnrecorded"]["restoreConfirm"].is_array(), "the fixture pins a decision");
     ui::tickets::test_mark_goal_uncertain(&mut host.app, "goal");
 
@@ -1011,7 +1017,7 @@ fn a_rejected_read_retry_changes_nothing_and_keeps_pending_decisions() {
     let base = design_bytes(9.0);
     adoption_archive(&mut host, "staleconfirm", &[("Box.sc", &saved, &worktree, Some(&base))]);
     let context = host.context();
-    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"staleconfirm"})).unwrap();
+    host.send_archive(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"staleconfirm"})).unwrap();
     assert!(host.state()["workItemsUnrecorded"]["restoreConfirm"].is_array());
     ui::tickets::test_mark_goal_uncertain(&mut host.app, "goal");
     let journal_bytes = design_bytes(6.0);
@@ -1441,12 +1447,12 @@ fn publication_archive_can_be_discarded_only_after_confirmation() {
     let mut host = Host::new("discard-publication");
     let path = publication_archive(&mut host, "pubstuck");
     let context = host.context();
-    host.send(json!({"type":"ticket_work_items_recovery_discard","context":context,"action":"pubstuck"})).unwrap();
+    host.send_archive(json!({"type":"ticket_work_items_recovery_discard","context":context,"action":"pubstuck"})).unwrap();
     let state = host.state();
     assert_eq!(state["workItemsUnrecorded"]["discardConfirm"]["action"], "pubstuck", "{state}");
     assert!(state["workItemsUnrecorded"]["discardConfirm"]["paths"].as_array().unwrap()
         .iter().any(|entry| entry == &json!(path)), "{state}");
-    host.send(json!({"type":"ticket_work_items_recovery_discard","context":context,"action":"pubstuck","confirm":true})).unwrap();
+    host.send_archive(json!({"type":"ticket_work_items_recovery_discard","context":context,"action":"pubstuck","confirm":true})).unwrap();
     let state = host.state();
     assert!(!state["workItemsUnrecorded"]["recoveryArchives"].as_array().unwrap().iter()
         .any(|archive| archive["action"] == "pubstuck"), "{state}");
@@ -1467,7 +1473,7 @@ fn publication_archive_discard_refuses_a_staged_edit_hidden_by_the_old_bytes() {
     std::fs::remove_file(host.root.join(&path)).unwrap();
     let staged = host.git_text(&["rev-parse", &format!(":{}", path)]);
     let context = host.context();
-    let error = host.send(json!({"type":"ticket_work_items_recovery_discard","context":context,"action":"pubstaged","confirm":true})).unwrap_err();
+    let error = host.send_archive(json!({"type":"ticket_work_items_recovery_discard","context":context,"action":"pubstaged","confirm":true})).unwrap_err();
     assert!(error.contains("neither the unfinished delivery's old nor new version"), "{error}");
     assert!(host.root.join(".git/intcad-work-items/recovery/pubstaged").is_dir(), "the archive was retired after a refusal");
     assert_eq!(host.git_text(&["rev-parse", &format!(":{}", path)]), staged, "the staged edit did not survive");
@@ -1480,7 +1486,7 @@ fn publication_archive_discard_refuses_bytes_that_are_neither_version() {
     let path = publication_archive(&mut host, "pubexternal");
     std::fs::write(host.root.join(&path), b"someone else's bytes\n").unwrap();
     let context = host.context();
-    let error = host.send(json!({"type":"ticket_work_items_recovery_discard","context":context,"action":"pubexternal","confirm":true})).unwrap_err();
+    let error = host.send_archive(json!({"type":"ticket_work_items_recovery_discard","context":context,"action":"pubexternal","confirm":true})).unwrap_err();
     assert!(error.contains(&path), "{error}");
     assert!(host.root.join(".git/intcad-work-items/recovery/pubexternal").is_dir(), "the archive was retired after a refusal");
     assert_eq!(std::fs::read(host.root.join(&path)).unwrap(), b"someone else's bytes\n");
@@ -1550,7 +1556,7 @@ fn recovery_archive_refuses_non_design_paths() {
     assert_eq!(archive["manualOnly"], true, "{state}");
     assert_eq!(std::fs::read(host.root.join(".intcad/project.toml")).unwrap(), worktree);
     let context = host.context();
-    let error = host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"nondesign","confirm":true})).unwrap_err();
+    let error = host.send_archive(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"nondesign","confirm":true})).unwrap_err();
     assert!(error.contains("design") || error.contains("safe"), "{error}");
     assert_eq!(std::fs::read(host.root.join(".intcad/project.toml")).unwrap(), worktree);
 
@@ -1564,9 +1570,9 @@ fn recovery_archive_refuses_non_design_paths() {
         .find(|archive| archive["action"] == "sourcefile").unwrap().clone();
     assert_eq!(archive["manualOnly"], true, "{state}");
     let source_context = source_host.context();
-    let error = source_host.send(json!({"type":"ticket_work_items_recovery_restore","context":source_context,"action":"sourcefile","confirm":true})).unwrap_err();
+    let error = source_host.send_archive(json!({"type":"ticket_work_items_recovery_restore","context":source_context,"action":"sourcefile","confirm":true})).unwrap_err();
     assert!(error.contains("design") || error.contains("safe"), "{error}");
-    let error = source_host.send(json!({"type":"ticket_work_items_recovery_keep","context":source_context,"action":"sourcefile"})).unwrap_err();
+    let error = source_host.send_archive(json!({"type":"ticket_work_items_recovery_keep","context":source_context,"action":"sourcefile"})).unwrap_err();
     assert!(error.contains("manual only"), "{error}");
     assert_eq!(std::fs::read(source_host.root.join("src/main.rs")).unwrap(), b"old source\n");
 }
@@ -1580,12 +1586,12 @@ fn recovery_archive_restore_refuses_a_save_in_progress_and_a_held_lock() {
     let uid = host.app.session.uid;
     ui::save_job::begin_test_save(&mut host.app, uid);
     let context = host.context();
-    let error = host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"guardtest","confirm":true})).unwrap_err();
+    let error = host.send_archive(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"guardtest","confirm":true})).unwrap_err();
     assert!(error.contains("Wait for the current save"), "{error}");
     ui::save_job::end_test_save(&mut host.app);
     let git = intcad_project::work_items::Git::open(&host.root).unwrap();
     let held = intcad_project::work_items::Lock::acquire(&git).unwrap();
-    let error = host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"guardtest","confirm":true})).unwrap_err();
+    let error = host.send_archive(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"guardtest","confirm":true})).unwrap_err();
     assert!(error.contains("lock") || error.contains("writer"), "{error}");
     drop(held);
 }
@@ -2155,7 +2161,7 @@ fn recovery_archive_restores_directly_when_current_matches_base() {
     let base = design_bytes(9.0);
     adoption_archive(&mut host, "basetest", &[("Box.sc", &saved, &base, Some(&base))]);
     let context = host.context();
-    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"basetest"})).unwrap();
+    host.send_archive(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"basetest"})).unwrap();
     assert_eq!(std::fs::read(host.root.join("Box.sc")).unwrap(), saved, "a base match restores directly");
     assert!(host.state()["workItemsUnrecorded"]["restoreConfirm"].is_null());
 }
@@ -2177,7 +2183,7 @@ fn recovery_archive_rolls_back_the_first_file_when_the_second_replacement_fails(
     }
     intcad_project::work_items::set_test_replace_failure(1);
     let context = host.context();
-    let error = host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"rollbacktest","confirm":true})).unwrap_err();
+    let error = host.send_archive(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"rollbacktest","confirm":true})).unwrap_err();
     intcad_project::work_items::set_test_replace_failure(usize::MAX);
     assert!(error.contains("injected replacement failure"), "{error}");
     assert_eq!(std::fs::read(host.root.join("A.sc")).unwrap(), base);
@@ -2202,7 +2208,7 @@ fn recovery_archive_multi_file_failure_writes_nothing() {
     std::fs::remove_dir_all(host.root.join("missing")).unwrap();
     let before = std::fs::read(host.root.join("A.sc")).unwrap();
     let context = host.context();
-    let error = host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"atomictest","confirm":true})).unwrap_err();
+    let error = host.send_archive(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"atomictest","confirm":true})).unwrap_err();
     assert!(error.contains("stage") || error.contains("could not"), "{error}");
     assert_eq!(std::fs::read(host.root.join("A.sc")).unwrap(), before, "the first file is unchanged");
     assert!(!host.root.join("missing/B.sc").exists());
@@ -2219,7 +2225,7 @@ fn recovery_archive_refuses_an_oversize_current_file() {
     file.set_len(limit + 1).unwrap();
     drop(file);
     let context = host.context();
-    let error = host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"oversizetest","confirm":true})).unwrap_err();
+    let error = host.send_archive(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"oversizetest","confirm":true})).unwrap_err();
     assert!(error.contains("size limit") || error.contains("exceeds"), "{error}");
     assert_eq!(std::fs::metadata(host.root.join("Box.sc")).unwrap().len(), limit + 1);
 }
@@ -2237,7 +2243,7 @@ fn recovery_archive_multi_file_confirmation_uses_every_digest() {
         ("B.sc", &saved_b, &current_b, Some(&base)),
     ]);
     let context = host.context();
-    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"multiconfirm"})).unwrap();
+    host.send_archive(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"multiconfirm"})).unwrap();
     let state = host.state();
     let files = state["workItemsUnrecorded"]["restoreConfirm"].as_array().unwrap();
     assert_eq!(files.len(), 2, "{state}");
@@ -2245,7 +2251,7 @@ fn recovery_archive_multi_file_confirmation_uses_every_digest() {
     for file in files {
         pins.insert(file["path"].as_str().unwrap().to_string(), file["currentSha256"].clone());
     }
-    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"multiconfirm","confirm":true,"currentSha256":pins})).unwrap();
+    host.send_archive(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"multiconfirm","confirm":true,"currentSha256":pins})).unwrap();
     assert_eq!(std::fs::read(host.root.join("A.sc")).unwrap(), saved_a);
     assert_eq!(std::fs::read(host.root.join("B.sc")).unwrap(), saved_b);
 }
@@ -2257,7 +2263,7 @@ fn recovery_archive_restore_requires_confirmation_for_a_differing_file() {
     let worktree = b"current design";
     adoption_archive(&mut host, "confirmtest", &[("Box.sc", saved, worktree, Some(b"base design"))]);
     let context = host.context();
-    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"confirmtest"})).unwrap();
+    host.send_archive(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"confirmtest"})).unwrap();
     let state = host.state();
     assert_eq!(std::fs::read(host.root.join("Box.sc")).unwrap(), worktree, "nothing written before confirmation");
     let files = state["workItemsUnrecorded"]["restoreConfirm"].as_array().unwrap();
@@ -2266,11 +2272,11 @@ fn recovery_archive_restore_requires_confirmation_for_a_differing_file() {
         .map(|file| (file["path"].as_str().unwrap().to_string(), file["currentSha256"].clone())).collect();
     let mut stale = pins.clone();
     stale.insert("Box.sc".into(), json!("0".repeat(64)));
-    let error = host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"confirmtest","confirm":true,"currentSha256":stale})).unwrap_err();
+    let error = host.send_archive(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"confirmtest","confirm":true,"currentSha256":stale})).unwrap_err();
     assert!(error.contains("the file changed since you looked; review it again"), "{error}");
     let mut missing = pins.clone();
     missing.remove("Box.sc");
-    let error = host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"confirmtest","confirm":true,"currentSha256":missing})).unwrap_err();
+    let error = host.send_archive(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"confirmtest","confirm":true,"currentSha256":missing})).unwrap_err();
     assert!(error.contains("the file changed since you looked; review it again"), "{error}");
     // A read-only retry keeps a pending decision; the confirmation is revalidated, not discarded.
     host.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
@@ -2278,7 +2284,7 @@ fn recovery_archive_restore_requires_confirmation_for_a_differing_file() {
         .expect("a read retry keeps the pending confirmation").clone();
     let pins: serde_json::Map<String, serde_json::Value> = files.iter()
         .map(|file| (file["path"].as_str().unwrap().to_string(), file["currentSha256"].clone())).collect();
-    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"confirmtest","confirm":true,"currentSha256":pins})).unwrap();
+    host.send_archive(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"confirmtest","confirm":true,"currentSha256":pins})).unwrap();
     assert_eq!(std::fs::read(host.root.join("Box.sc")).unwrap(), saved);
 }
 
@@ -2294,12 +2300,12 @@ fn recovery_archive_restores_saved_bytes_and_records_them() {
     manual_adoption(&mut host, "restoretest", &saved, &worktree);
     assert_eq!(std::fs::read(&host.design).unwrap(), worktree);
     let context = host.context();
-    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"restoretest"})).unwrap();
+    host.send_archive(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"restoretest"})).unwrap();
     assert_eq!(std::fs::read(&host.design).unwrap(), worktree, "nothing written before confirmation");
     let files = host.state()["workItemsUnrecorded"]["restoreConfirm"].as_array().unwrap().clone();
     let pins: serde_json::Map<String, serde_json::Value> = files.iter()
         .map(|file| (file["path"].as_str().unwrap().to_string(), file["currentSha256"].clone())).collect();
-    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"restoretest","confirm":true,"currentSha256":pins})).unwrap();
+    host.send_archive(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"restoretest","confirm":true,"currentSha256":pins})).unwrap();
     assert_eq!(std::fs::read(&host.design).unwrap(), saved, "the saved version is back");
     host.wait_record();
     let committed = host.git_text(&["show", &format!("HEAD:{}", host.relative())]);
@@ -2321,7 +2327,7 @@ fn recovery_archive_keep_leaves_the_file_and_resolves_it() {
     let worktree = solidcraft_engine::io::write_design(&worktree.doc);
     manual_adoption(&mut host, "keeptest", &saved, &worktree);
     let context = host.context();
-    host.send(json!({"type":"ticket_work_items_recovery_keep","context":context,"action":"keeptest"})).unwrap();
+    host.send_archive(json!({"type":"ticket_work_items_recovery_keep","context":context,"action":"keeptest"})).unwrap();
     assert_eq!(std::fs::read(&host.design).unwrap(), worktree, "Keep leaves the file");
     let state = host.state();
     assert!(!state["workItemsUnrecorded"]["recoveryArchives"].as_array().unwrap().iter()
@@ -2342,7 +2348,7 @@ fn recovery_archive_restore_refuses_a_dirty_design() {
     host.change_design();
     assert!(host.app.session.is_dirty());
     let context = host.context();
-    let error = host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"dirtytest"})).unwrap_err();
+    let error = host.send_archive(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"dirtytest"})).unwrap_err();
     assert!(error.contains("Save or discard"), "{error}");
     assert_eq!(std::fs::read(&host.design).unwrap(), worktree, "the dirty file is untouched");
     let state = host.state();
