@@ -1647,7 +1647,7 @@ fn window_budget_12_and_50() {
             let open = run("open decisions", "work_item.open_decisions", json!({"ids": linked}), &agent_host);
             assert_eq!(open["decisions"][0]["id"], decision.item.id);
             run("close", "work_item.close_goal", json!({"goal": GOAL, "review": candidate.review}), &agent_host);
-            run("deliver", "work_item.deliver_goal", json!({"goal": GOAL, "review": candidate.review, "expectedTarget": candidate.target}), &agent_host);
+            run("deliver", "work_item.deliver_goal", json!({"goal": GOAL, "review": candidate.review, "expectedTarget": project.base}), &agent_host);
             let confirmed = run("confirm", "work_item.confirm_requirement", json!({"id": proposed_id, "seen": proposal}), &human_host);
             assert_eq!(confirmed["carried"].as_array().unwrap().len(), linked.len());
             assert!(confirmed["skipped"].as_array().unwrap().is_empty(), "{confirmed}");
