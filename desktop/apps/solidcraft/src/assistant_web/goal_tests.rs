@@ -204,6 +204,34 @@ fn acceptance_goal() -> Goal {
 }
 
 #[test]
+fn panel_delivery_result_reads_evidence_and_undoes() {
+    use intcad_project::work_items::{Actor, Integration, deliver::accept_and_deliver_goal};
+    let mut fixture = acceptance_goal();
+    let actor = Actor::human("alice").unwrap();
+    let parent = fixture.git.resolve("main").unwrap();
+    let mut integration = Integration::start(&fixture.root, GOAL_REF, DELIVERY_REF).unwrap();
+    let review = integration.finish_review(Some("goal"), &actor, "Reviewed box").unwrap();
+    drop(integration);
+    let delivery = accept_and_deliver_goal(&fixture.root, &actor, "goal", &review.review, &parent, &[]).unwrap();
+    let outcome = |inbox: &Value| inbox["goals"].as_array().unwrap().iter().find(|row| row["goal"] == "goal")
+        .map_or(Value::Null, |goal| goal["outcome"].clone());
+    let delivered = outcome(&fixture.inbox(|inbox| outcome(inbox)["kind"] == "delivered"));
+    assert_eq!(delivered["delivery"]["commit"], delivery.commit,
+        "panel_delivery_result: the goal must explain the exact recorded delivery");
+    assert_eq!(delivered["delivery"]["evidence"]["reviewer"], "alice");
+    assert_eq!(delivered["delivery"]["evidence"]["rows"], json!([]));
+    let history = open_goal_history(&mut fixture, &delivery.commit);
+    let page = fixture.state()["workItemsGoalPage"].clone();
+    let request = json!({"type":"ticket_work_items_delivery_change_preview", "page":page, "context":history["context"],
+        "generation":history["generation"], "item":"goal","target":DELIVERY_REF,"tip":history["tip"],"request":"undo-explained-delivery",
+        "commit":delivery.commit,"receiptPath":delivery.receipt,"change":{"operation":"undo"}});
+    confirm_delivery_change(&mut fixture, request);
+    assert_eq!(fixture.state()["workItemsDeliveryChange"]["result"]["status"], "recorded");
+    let undone = outcome(&fixture.inbox(|inbox| outcome(inbox)["kind"] == "undone"));
+    assert_eq!(undone["delivery"]["commit"], delivery.commit, "undo still refers to the same delivery");
+}
+
+#[test]
 fn panel_decision_refuses_an_older_requirement_definition() {
     use intcad_project::work_items::WorkItems;
     let mut fixture = Goal::bare();

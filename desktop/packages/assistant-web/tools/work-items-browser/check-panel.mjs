@@ -310,3 +310,31 @@ await fixture(async function acceptAndDeliverOnce(page, push, language, strings)
   assert.equal(action.review, 'renewed');
   assert.equal(await page.evaluate(() => window.messages.filter(message => message.type === 'ticket_work_items_accept_deliver').length), 1);
 });
+
+await fixture(async function deliveryWhyAndUndo(page, push, language) {
+  const zh = language === 'zh';
+  const goal = { goal: 'delivered-goal', title: 'Ship the bracket', target: { name: 'main' }, requirements: [], tasks: [],
+    outcome: { kind: 'delivered', actor: 'Alice', at: '2026-12-13T00:00:00Z', delivery: {
+      commit: 'private-commit', path: 'private/receipt', target: 'refs/heads/main', tip: 'private-tip',
+      designName: 'Bracket', evidence: { reviewer: 'Alice', rows: [
+        { title: 'Keep it light', kind: 'measured', measured: 42 },
+        { title: 'Mounting face', kind: 'waived', actor: 'Bea', reason: 'The wider face fits.' },
+        { title: 'Paint colour', kind: 'unchecked' },
+      ] },
+    } }};
+  const workItems = { context: '1', items: [], detail: {
+    id: goal.goal, definition: { id: goal.goal, title: goal.title, kind: 'goal' }, locations: [], events: [],
+  } };
+  const input = { workItems, workItemsGoalPage: 'page', workItemsInbox: { loaded: true, goals: [goal], requests: [] } };
+  await push(input);
+  const delivery = page.locator('[data-goal-step="delivery"]');
+  assert.match(await delivery.innerText(), /42 mm³/, 'deliveryWhyAndUndo: display the recorded measurement beside the result');
+  assert.match(await delivery.innerText(), /Bea.*The wider face fits\./s);
+  assert.match(await delivery.innerText(), zh ? /未检查/ : /Not checked/);
+  assert.doesNotMatch(await delivery.innerText(), /private-|refs\/heads/);
+  assert.equal(await delivery.getByRole('button', { name: zh ? '查看交付的模型' : 'View delivered model' }).count(), 1);
+  assert.equal(await delivery.getByRole('button', { name: zh ? '撤销这次交付' : 'Undo this delivery' }).count(), 1);
+  await push({ ...input, workItemsCanComment: false });
+  assert.match(await delivery.innerText(), /42 mm³/);
+  assert.equal(await delivery.getByRole('button', { name: zh ? '撤销这次交付' : 'Undo this delivery' }).count(), 0);
+});
