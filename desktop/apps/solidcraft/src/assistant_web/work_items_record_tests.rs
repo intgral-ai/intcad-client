@@ -1374,26 +1374,29 @@ fn record_save_destinations_refuse_project_owned_work_items_data() {
 
 #[test]
 #[cfg(unix)]
-fn record_a_saved_design_with_a_nonportable_name_offers_rename_in_en_and_zh() {
-    let mut host = Host::new("record-name");
-    let path = host.root.join("a:b.sc");
-    let base = host.head();
-    host.change_design();
-    host.save("file.save_as", json!({"path": path, "overwrite": true}));
-    assert!(path.is_file(), "the design was not saved");
-    assert_eq!(host.head(), base);
-    for (language, summary) in [
-        ("en", "The design was saved, but its name cannot be kept in version history because it would not open on every computer; save it under another name."),
-        ("zh", "设计已保存，但这个名称无法在所有电脑上打开，因此不能记入版本历史；请换个名称保存。"),
-    ] {
-        host.app.preferences.language = language.into();
-        let state = host.state();
-        let record = &state["workItemsRecord"];
-        assert_eq!(record["status"], "notRecorded", "{record}");
-        assert_eq!(record["reason"]["summary"], summary);
-        assert_eq!(record["reason"]["action"], "none");
-        assert_eq!(record["retryable"], false);
-        assert!(!state["workItemsUnrecorded"]["paths"].as_array().unwrap().iter().any(|path| path == "a:b.sc"));
+fn record_a_saved_design_with_a_nonportable_file_or_folder_name_in_en_and_zh() {
+    for relative in ["a:b/Box.sc", "a:b.sc"] {
+        let mut host = Host::new("record-name");
+        let path = host.root.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let base = host.head();
+        host.change_design();
+        host.save("file.save_as", json!({"path": path, "overwrite": true}));
+        assert!(path.is_file(), "the design was not saved: {relative}");
+        assert_eq!(host.head(), base);
+        for (language, summary) in [
+            ("en", "The design was saved, but its name or a folder name in its location cannot be kept in version history because the design would not open on every computer; save it under another name or in another folder."),
+            ("zh", "设计已保存，但设计名称或所在位置的文件夹名称会导致设计无法在所有电脑上打开，因此不能记入版本历史；请换个名称或保存到其他文件夹。"),
+        ] {
+            host.app.preferences.language = language.into();
+            let state = host.state();
+            let record = &state["workItemsRecord"];
+            assert_eq!(record["status"], "notRecorded", "{relative}: {record}");
+            assert_eq!(record["reason"]["summary"], summary, "{relative}");
+            assert_eq!(record["reason"]["action"], "none");
+            assert_eq!(record["retryable"], false);
+            assert!(!state["workItemsUnrecorded"]["paths"].as_array().unwrap().iter().any(|path| path == relative));
+        }
     }
 }
 
