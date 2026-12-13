@@ -1185,6 +1185,15 @@ export function ask(action: TicketAction | WorkItemsHistoryAsk | WorkItemsCompar
 /** The tickets view's state as the host last pushed it. */
 export const lastTickets = () => latest;
 
+/** Bind a deferred page callback before it can look up state or post in another activation. */
+export function withinTicketActivation<Args extends unknown[]>(run: (...args: Args) => void, stale?: () => void) {
+  const activation = latest?.ticketActivation;
+  return (...args: Args) => {
+    if (latest?.ticketActivation === activation) run(...args);
+    else stale?.();
+  };
+}
+
 /** Each state the host pushes: kept, and each request it answers that still waits is told how it went. */
 export function hear(state: TicketsState) {
   latest = state;

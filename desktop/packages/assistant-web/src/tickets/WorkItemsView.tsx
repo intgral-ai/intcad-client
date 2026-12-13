@@ -68,10 +68,11 @@ export function WorkItemsUnavailable({ state }: { state: TicketsState }) {
 export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotice, setupError, historyBusy: scanBusy, answers, thirdEditor, thirdBusy, thirdRetained,
   goalPage, goalBusy, goalReply, goalUncertain, deliveryReply, deliveryHold, snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy,
   contributionPage, contributionPlan, contribution, contributionOpenError, record, unrecorded,
-  notice, additionalNotices, recordedNotice, language, writeRefusals }: {
+  notice, additionalNotices, recordedNotice, language, writeRefusals, activation }: {
   view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean; setupError?: WorkItemsError | null;
   readOnly: boolean; readOnlyNotice?: React.ReactNode;
   writeRefusals?: TicketsState['ticketWriteRefusals'];
+  activation?: string;
   historyBusy: boolean;
   answers: TicketsState['answered'];
   thirdEditor?: WorkItemsThirdEditor | null; thirdBusy?: boolean; thirdRetained?: string | null;
@@ -360,7 +361,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
     {readOnlyNotice}
     {unrecorded?.waitingForWriter && <p role="status" className="shrink-0 border-b border-border px-3 py-2 text-sm">{words.workItemsRecoverySignInWait}</p>}
   </>;
-  if (view.comparison && !editor) return <WorkItemsComparisonView accessNotices={accessNotices} view={view.comparison} checkout={view.checkout} context={context} words={words}
+  if (view.comparison && !editor) return <WorkItemsComparisonView activation={activation} accessNotices={accessNotices} view={view.comparison} checkout={view.checkout} context={context} words={words}
     canChoose={canComment && !owned} error={view.comparisonError} identity={view.comparisonIdentity}
     checkoutPending={view.checkoutPending} checkoutError={view.checkoutError}
     thirdEditor={thirdEditor} thirdBusy={thirdBusy} thirdRetained={thirdRetained} />;

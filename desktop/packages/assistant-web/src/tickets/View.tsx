@@ -126,6 +126,7 @@ function TicketsContent({ state }: { state: TicketsState }) {
     <WorkItemsCanWrite.Provider value={state.workItemsCanComment === true}>
     <WorkItemsOwned.Provider value={state.workItemsOwned === true}>
     <WorkItemsView key={state.workItems.context} view={state.workItems} words={state.strings} canComment={state.workItemsCanComment === true}
+      activation={state.ticketActivation}
       readOnly={state.ticketPanelReadOnly === true} readOnlyNotice={<ReadOnlyNotice state={state} />}
       writeRefusals={state.ticketWriteRefusals}
       setupError={state.workItemsSetupError}
