@@ -825,7 +825,11 @@ impl Git {
         {
             return Ok(answer);
         }
-        let answer = self.text(&["rev-parse", "--is-shallow-repository"])? == "true";
+        let answer = match self.text(&["rev-parse", "--is-shallow-repository"])?.as_str() {
+            "true" => true,
+            "false" => false,
+            _ => return Err(GitError::Repository("could not verify whether local Git history is shallow".into())),
+        };
         if !test_facts_disabled() {
             *self.facts.shallow.lock()
                 .map_err(|_| GitError::Repository("the repository facts cache is unavailable".into()))? = Some(answer);
@@ -841,7 +845,7 @@ impl Git {
                 "a partial clone has incomplete local objects; complete local Git evidence is required".into(),
             ));
         }
-        if self.text(&["rev-parse", "--is-shallow-repository"])? != "false" {
+        if self.is_shallow()? {
             return Err(GitError::Repository(
                 "a shallow repository has incomplete local history; complete local Git evidence is required".into(),
             ));
@@ -1803,37 +1807,9 @@ fn run_definition_protocol(
     expect("commit: ok").map_err(PossiblyCommitted)
 }
 
-// Git commands spawned by the current thread, used by tests that bound an operation's cost.
-// Compiled only for the crate's unit tests and the `test-support` feature; an ordinary build
-// has no counter, no public test API and no per-spawn work.
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    static GIT_SPAWN_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// The number of Git commands this thread spawned since the last reset.
-#[cfg(any(test, feature = "test-support"))]
-pub fn git_spawn_count() -> usize {
-    GIT_SPAWN_COUNT.with(std::cell::Cell::get)
-}
-
-/// Reset this thread's Git command counter.
-#[cfg(any(test, feature = "test-support"))]
-pub fn reset_git_spawn_count() {
-    GIT_SPAWN_COUNT.with(|count| count.set(0));
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn count_git_spawn() {
-    GIT_SPAWN_COUNT.with(|count| count.set(count.get() + 1));
-}
-
-#[cfg(not(any(test, feature = "test-support")))]
-fn count_git_spawn() {}
-
 /// The installed Git version.
 pub fn version() -> Result<Version, GitError> {
-    count_git_spawn();
+    note_spawn();
     let output = crate::path::git_program()
         .arg("version")
         .env_remove("GIT_DIR")
@@ -1919,7 +1895,6 @@ fn run_git_with<S: AsRef<OsStr>>(
         command.stdin(Stdio::piped());
     }
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    count_git_spawn();
     let mut child = command
         .spawn()
         .map_err(|error| GitError::Unavailable(format!("could not run `git`: {error}")))?;

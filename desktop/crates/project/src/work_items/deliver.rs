@@ -700,26 +700,10 @@ fn at_history_pin(
 
 fn prepare_history_scan(git: &Git, tip: &str) -> Result<(), DeliveryError> {
     let incomplete = || DeliveryError::Invalid("delivery history requires complete local Git objects".into());
-    if git.is_partial_clone()? || git.is_shallow()? {
-        return Err(incomplete());
-    }
-    // Detect promisor packs even if a remote's promisor config was removed.
-    let packs = git.root().join(git.text(&["rev-parse", "--git-path", "objects/pack"])?);
-    match std::fs::read_dir(packs) {
-        Ok(entries) => {
-            for (index, entry) in entries.enumerate() {
-                if index == 4096 {
-                    return Err(GitError::ReadLimited.into());
-                }
-                let entry = entry.map_err(|_| incomplete())?;
-                if Path::new(&entry.file_name()).extension().is_some_and(|ext| ext == "promisor") {
-                    return Err(incomplete());
-                }
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return Err(incomplete()),
-    }
+    git.require_complete_local_objects().map_err(|error| match error {
+        GitError::Repository(_) => incomplete(),
+        other => other.into(),
+    })?;
     if git.text(&["cat-file", "-t", tip])? != "commit" {
         return Err(incomplete());
     }
