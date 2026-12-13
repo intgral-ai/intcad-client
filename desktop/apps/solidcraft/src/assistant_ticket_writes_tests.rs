@@ -389,15 +389,11 @@ fn project_evidence(project: &ProjectFixture) -> ProjectEvidence {
     }
 }
 
-fn assert_unchanged(project: &ProjectFixture, before: &ProjectEvidence) {
-    assert_eq!(project_evidence(project), *before, "a refused request changed the project");
-}
-
 #[track_caller]
 fn without_project_changes<T>(project: &ProjectFixture, request: impl FnOnce() -> T) -> T {
     let before = project_evidence(project);
     let result = request();
-    assert_unchanged(project, &before);
+    assert_eq!(project_evidence(project), before, "a command request changed the project");
     result
 }
 
@@ -653,14 +649,56 @@ fn unmarked_control_and_mcp_forwarded_writes_are_held_at_dispatch() {
             }
         }
     }
-    let read = json!({"command":"ticket.list"});
-    let (control, _) = ControlRequest::trusted_control("engine.execute", read.clone());
-    let (mcp, _) = ControlRequest::trusted_bridge("engine.execute", read);
-    for req in [control, mcp] {
-        assert_eq!(without_project_changes(&project, || dispatch(&mut h, req)), json!({
-            "ok":false,"error":"this controlled entry has no verified safe-stop bound",
-            "errorDetails":{"code":"UnsafeToStart","retry":"never"}
-        }));
+}
+
+#[test]
+fn a_record_read_keeps_its_dispatch_reply_across_origins_and_wrappers() {
+    let project = project_fixture("read-origins");
+    let mut signed_out = project_app(Who::SignedOut, &project);
+    let mut signed_in = project_app(Who::SignedIn, &project);
+    for h in [&mut signed_out, &mut signed_in] {
+        let stamp = stamp(h);
+        for (what, method, envelope) in shapes("ticket.list", &json!({}), &stamp) {
+            // The Engine is still the endpoint for an Assistant read; no desktop project
+            // executor exists. Compare the full reply with the Engine's independent outcome.
+            let mut engine = solidcraft_engine::Session::default();
+            let expected = match method {
+                "engine.execute" | "command" => {
+                    let id = envelope["command"].as_str().or_else(|| envelope["id"].as_str()).unwrap();
+                    let error = engine.execute(id, &envelope["params"]).unwrap_err().to_string();
+                    json!({"ok":false,"error":error})
+                }
+                "engine.batch" => {
+                    let steps = envelope["commands"].as_array().unwrap();
+                    let refusal = solidcraft_engine::batch_preflight::check(steps, engine.param_check, &["view.pick"]).unwrap();
+                    let mut expected = json!({"ok":true,"result":refusal.reply(steps.len())});
+                    if envelope.get("expectedDocument").is_some() {
+                        expected["documentStamp"] = stamp.clone();
+                    }
+                    expected
+                }
+                "engine.script" => json!({"ok":false,"error":engine.run_script(&envelope).unwrap_err().to_string()}),
+                _ => unreachable!("{method}"),
+            };
+            let reply = without_project_changes(&project, || send(h, method, envelope.clone(), true));
+            assert_eq!(reply, expected, "Assistant, {what}");
+
+            let (control, _) = ControlRequest::trusted_control(method, envelope.clone());
+            let (mcp, _) = ControlRequest::trusted_bridge(method, envelope);
+            let error = if method == "engine.script" || what == "execute of a batch" {
+                "controlled script execution has no enforced safe-stop yet; run the steps separately"
+            } else {
+                "this controlled entry has no verified safe-stop bound"
+            };
+            for req in [control, mcp] {
+                let origin = req.entry_category();
+                assert_eq!(
+                    without_project_changes(&project, || dispatch(h, req)),
+                    json!({"ok":false,"error":error,"errorDetails":{"code":"UnsafeToStart","retry":"never"}}),
+                    "{origin:?}, {what}",
+                );
+            }
+        }
     }
 }
 
