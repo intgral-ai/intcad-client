@@ -50,8 +50,12 @@ pub enum ActionError {
     Lock(LockError),
     /// The repository configuration would rewrite or merge content implicitly.
     UnsafeConfiguration(Vec<String>),
-    /// The work tree or index was already dirty.
+    /// The work tree has only saved changes Record now can record.
     Dirty(Vec<StatusEntry>),
+    /// The work tree has changes IntCAD did not make or cannot record from here.
+    OtherChanges(Vec<StatusEntry>),
+    /// The work tree is in an unfinished merge, rebase or conflict state from outside IntCAD.
+    UnfinishedChanges(Vec<StatusEntry>),
     /// Git has no identity to author a commit.
     Identity(String),
     /// A path is not a safe repository-relative path.
@@ -82,18 +86,21 @@ impl fmt::Display for ActionError {
                     found.join("; ")
                 )
             }
-            Self::Dirty(entries) => {
-                let list: Vec<String> = entries
-                    .iter()
-                    .take(8)
-                    .map(|entry| format!("{} {}", entry.code, entry.path))
-                    .collect();
-                write!(
-                    f,
-                    "the project already has changes that are not committed ({}); inspect, adopt or recover them before recording new work",
-                    list.join(", ")
-                )
-            }
+            Self::Dirty(entries) => write!(
+                f,
+                "the project has saved changes that are not recorded ({}); record them before recording new work",
+                status_list(entries)
+            ),
+            Self::OtherChanges(entries) => write!(
+                f,
+                "the project folder has changes IntCAD did not make or cannot record from here ({}); finish or put them back before recording new work",
+                status_list(entries)
+            ),
+            Self::UnfinishedChanges(entries) => write!(
+                f,
+                "the project folder is in an unfinished merge, rebase or conflict state ({}); finish or undo it outside IntCAD before recording new work",
+                status_list(entries)
+            ),
             Self::Identity(message) => write!(f, "Git has no author identity: {message}"),
             Self::Path(path) => write!(f, "`{path}` is not a safe repository-relative path"),
             Self::UnsafeFile(message) => write!(f, "{message}"),
@@ -107,6 +114,54 @@ impl fmt::Display for ActionError {
 }
 
 impl std::error::Error for ActionError {}
+
+pub(super) fn status_list(entries: &[StatusEntry]) -> String {
+    entries
+        .iter()
+        .take(8)
+        .map(|entry| format!("{} {}", entry.code, entry.path))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// What a dirty checkout can offer the person. `Recordable` is exactly the set
+/// `record_current` accepts; `Unfinished` is an outside merge/rebase/conflict state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DirtyKind {
+    Recordable,
+    Other,
+    Unfinished,
+}
+
+fn unmerged_status(code: &str) -> bool {
+    matches!(code, "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU")
+}
+
+/// Classify the typed status entries with the same eligibility predicate Record now uses
+/// (`try_unrecorded_changes`), never by matching a message. A mixed checkout is `Other`.
+pub(super) fn classify_dirty(git: &Git, entries: &[StatusEntry]) -> DirtyKind {
+    if entries.iter().any(|entry| unmerged_status(&entry.code))
+        || checkout_operation_active(git).unwrap_or(false)
+    {
+        return DirtyKind::Unfinished;
+    }
+    let recordable: std::collections::BTreeSet<String> = try_unrecorded_changes(git)
+        .map(|paths| paths.into_iter().collect())
+        .unwrap_or_default();
+    if !recordable.is_empty() && entries.iter().all(|entry| recordable.contains(&entry.path)) {
+        DirtyKind::Recordable
+    } else {
+        DirtyKind::Other
+    }
+}
+
+pub(super) fn dirty_action(git: &Git, entries: Vec<StatusEntry>) -> ActionError {
+    match classify_dirty(git, &entries) {
+        DirtyKind::Recordable => ActionError::Dirty(entries),
+        DirtyKind::Other => ActionError::OtherChanges(entries),
+        DirtyKind::Unfinished => ActionError::UnfinishedChanges(entries),
+    }
+}
 
 impl ActionError {
     /// A refusal with its closed-set person-facing summary.
@@ -330,7 +385,7 @@ impl<'a> Writer<'a> {
         }
         let dirty: Vec<StatusEntry> = git.blocking_status()?;
         if !dirty.is_empty() {
-            return Err(ActionError::Dirty(dirty));
+            return Err(dirty_action(git, dirty));
         }
         let (branch, base) = git.branch_tip()?;
         git.require_identity()?;
@@ -441,7 +496,7 @@ impl<'a> Writer<'a> {
         let outcome = (|| -> Result<ActionResult, ActionError> {
             let dirty: Vec<_> = self.git.blocking_status()?;
             if !dirty.is_empty() {
-                return Err(ActionError::Dirty(dirty));
+                return Err(dirty_action(self.git, dirty));
             }
             if !original_is_intact(self.git, &journal, &backups)? {
                 return Err(ActionError::Verification(
@@ -1021,7 +1076,7 @@ pub(super) fn require_publication_base(git: &Git, reference: &str, commit: &str)
     }
     let dirty: Vec<_> = git.blocking_status()?;
     if !dirty.is_empty() {
-        return Err(ActionError::Dirty(dirty));
+        return Err(dirty_action(git, dirty));
     }
     if git.text(&["symbolic-ref", "--quiet", "HEAD"])? != reference
         || git.resolve("HEAD")? != commit

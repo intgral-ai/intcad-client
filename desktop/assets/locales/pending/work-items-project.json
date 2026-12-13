@@ -16,7 +16,6 @@
     "ui.work_items_baseline_identity_intro": "Set the name and email shown with changes in this project’s version history.",
     "ui.work_items_baseline_identity_needs_history": "This project does not have a place to save your name and email yet.",
     "ui.work_items_baseline_identity_applied": "Name and email saved.",
-    "ui.work_items_baseline_earlier_version": "This folder is showing an earlier saved version, not the latest version. Version history cannot be started here. Ask whoever set up this folder's version history to return it to the latest version, then choose “{check}” to check again.",
     "ui.work_items_baseline_files": "Baseline files",
     "ui.work_items_baseline_no_files": "No files will be added to the baseline",
     "ui.work_items_baseline_pending": "Changes that must be reviewed first",
@@ -45,7 +44,8 @@
     "ui.work_items_baseline_close_next": "Choose “{cancel}”.",
     "ui.work_items_baseline_set_up_history_next": "Choose “{cancel}”, then set up version history for this project.",
     "ui.work_items_setup_action": "Set up version history",
-    "ui.work_items_setup_hint": "This project has no version history yet. Set it up to record Work Items and design changes."
+    "ui.work_items_setup_hint": "This project has no version history yet. Set it up to record Work Items and design changes.",
+    "ui.work_items_baseline_not_on_normal_line": "This folder is not on the project's normal line of work, so version history cannot be started or continued here. Ask whoever set up this folder to put it back on that line, then choose “{check}” to check again."
   },
   "zh": {
     "ui.work_items_baseline_title": "版本历史",
@@ -64,7 +64,6 @@
     "ui.work_items_baseline_identity_intro": "设置此项目的版本历史中随更改显示的姓名和邮箱。",
     "ui.work_items_baseline_identity_needs_history": "此项目还没有保存姓名和邮箱的位置。",
     "ui.work_items_baseline_identity_applied": "姓名和邮箱已保存。",
-    "ui.work_items_baseline_earlier_version": "此文件夹当前显示的是较早保存的版本，而不是最新版本。无法在此开始版本历史。请让设置此文件夹版本历史的人将其放回最新版本，然后选择“{check}”再次检查。",
     "ui.work_items_baseline_files": "基线文件",
     "ui.work_items_baseline_no_files": "不会向基线添加文件",
     "ui.work_items_baseline_pending": "需要先检查的更改",
@@ -93,6 +92,7 @@
     "ui.work_items_baseline_close_next": "请选择“{cancel}”。",
     "ui.work_items_baseline_set_up_history_next": "请选择“{cancel}”，然后为此项目设置版本历史。",
     "ui.work_items_setup_action": "设置版本历史",
-    "ui.work_items_setup_hint": "此项目还没有版本历史。设置后即可记录工作项和设计更改。"
+    "ui.work_items_setup_hint": "此项目还没有版本历史。设置后即可记录工作项和设计更改。",
+    "ui.work_items_baseline_not_on_normal_line": "此文件夹不在项目的正常工作线上，因此无法在此开始或继续版本历史。请让设置此文件夹的人将其放回该工作线，然后选择“{check}”再次检查。"
   }
 }

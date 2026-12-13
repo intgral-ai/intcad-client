@@ -34,8 +34,12 @@ pub enum GitError {
     /// Git has no author or committer identity to create a commit.
     Identity(String),
     /// The checkout has saved changes that are not recorded; a write admission refused before
-    /// anything was written.
+    /// anything was written. Record now can record them.
     UnrecordedChanges(String),
+    /// The checkout has changes IntCAD did not make or cannot record from here.
+    OtherChanges(String),
+    /// The checkout is in an unfinished merge, rebase or conflict state from outside IntCAD.
+    UnfinishedChanges(String),
     /// The repository does not have the shape Work Items requires.
     Repository(String),
     /// The requested path is not inside this repository.
@@ -70,7 +74,9 @@ impl fmt::Display for GitError {
                 }
             }
             Self::Identity(message) => write!(f, "Git has no author identity: {message}"),
-            Self::UnrecordedChanges(message) => write!(f, "{message}"),
+            Self::UnrecordedChanges(message)
+            | Self::OtherChanges(message)
+            | Self::UnfinishedChanges(message) => write!(f, "{message}"),
             Self::Repository(message) | Self::OutsideRepository(message) => write!(f, "{message}"),
             Self::ReadLimited => write!(f, "reading the project history took too long; try again"),
         }

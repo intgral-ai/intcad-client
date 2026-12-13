@@ -36,8 +36,13 @@ pub enum Situation {
     GitMissing,
     /// The design was saved but not recorded as a version.
     NotRecorded,
-    /// The checkout has saved changes that would not be part of this write.
+    /// The checkout has saved changes that would not be part of this write, and Record now
+    /// can record all of them.
     UnrecordedChanges,
+    /// The checkout has changes IntCAD did not make or cannot record from here.
+    OtherProjectChanges,
+    /// The checkout is in an unfinished merge, rebase or conflict state from outside IntCAD.
+    UnfinishedProject,
     /// This task's delivery was undone and the task has not changed since.
     DeliveryUndone,
     /// Something changed since the page looked.
@@ -68,6 +73,8 @@ impl Situation {
             Self::GitMissing => "git_missing",
             Self::NotRecorded => "not_recorded",
             Self::UnrecordedChanges => "unrecorded_changes",
+            Self::OtherProjectChanges => "other_project_changes",
+            Self::UnfinishedProject => "unfinished_project",
             Self::DeliveryUndone => "delivery_undone",
             Self::Changed => "changed",
             Self::ProjectUnusable => "project_unusable",
@@ -88,6 +95,8 @@ impl Situation {
             "git_missing" => Self::GitMissing,
             "not_recorded" => Self::NotRecorded,
             "unrecorded_changes" => Self::UnrecordedChanges,
+            "other_project_changes" => Self::OtherProjectChanges,
+            "unfinished_project" => Self::UnfinishedProject,
             "delivery_undone" => Self::DeliveryUndone,
             "changed" => Self::Changed,
             "project_unusable" => Self::ProjectUnusable,
@@ -123,6 +132,14 @@ impl Situation {
             Self::UnrecordedChanges => (
                 "The project has saved changes that are not recorded yet.",
                 "项目中存在已保存但尚未记录的更改。",
+            ),
+            Self::OtherProjectChanges => (
+                "The project folder has changes IntCAD did not make or cannot record from here.",
+                "项目文件夹中有 IntCAD 未做或无法从这里记录的更改。",
+            ),
+            Self::UnfinishedProject => (
+                "The project folder is in an unfinished state from outside IntCAD.",
+                "项目文件夹处于由外部操作留下的未完成状态。",
             ),
             Self::DeliveryUndone => (
                 "This task's delivery was undone and the task has not changed since.",
@@ -185,6 +202,14 @@ impl Situation {
             Self::UnrecordedChanges => (
                 "Use Record now to record the saved changes, then try again.",
                 "请使用“立即记录”记录这些已保存的更改，然后重试。",
+            ),
+            Self::OtherProjectChanges => (
+                "Finish or put back those changes in the folder, then try again.",
+                "请在文件夹中完成或放回这些更改，然后重试。",
+            ),
+            Self::UnfinishedProject => (
+                "Ask whoever manages the folder to finish or undo that operation, then try again.",
+                "请让管理此文件夹的人完成或撤销该操作，然后重试。",
             ),
             Self::DeliveryUndone => (
                 "Change the task and review it again, or restore the delivered files from the task's history.",
@@ -627,8 +652,8 @@ impl RefusalReason {
                 "请使用“重试”来记录。",
             ),
             Self::SavedNotRecordedForeignChanges => (
-                "Review or commit those changes, then use Retry.",
-                "请检查或提交这些更改，然后使用“重试”。",
+                "Review or put back those changes, then use Retry.",
+                "请检查或放回这些更改，然后使用“重试”。",
             ),
             Self::SavedNotRecordedBusy => (
                 "Wait a moment, then use Retry to record it.",
@@ -699,9 +724,9 @@ impl RefusalReason {
 }
 
 impl Situation {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 16] = [
         Self::Busy, Self::ForeignChanges, Self::GitMissing, Self::NotRecorded, Self::UnrecordedChanges,
-        Self::DeliveryUndone, Self::Changed,
+        Self::OtherProjectChanges, Self::UnfinishedProject, Self::DeliveryUndone, Self::Changed,
         Self::ProjectUnusable, Self::Identity, Self::Slow, Self::Interrupted, Self::Incomplete,
         Self::Refused, Self::Unknown,
     ];
@@ -712,7 +737,7 @@ impl Situation {
             Self::ForeignChanges => Action::Recover,
             Self::GitMissing => Action::None,
             Self::NotRecorded | Self::UnrecordedChanges => Action::RecordNow,
-            Self::DeliveryUndone => Action::None,
+            Self::OtherProjectChanges | Self::UnfinishedProject | Self::DeliveryUndone => Action::None,
             Self::Changed => Action::Refresh,
             Self::ProjectUnusable => Action::Refresh,
             Self::Identity => Action::Identity,
@@ -961,7 +986,7 @@ impl PageError {
             // not recorded, never possibly published.
             ActionError::Lock(LockError::Io { .. }) => Situation::NotRecorded,
             ActionError::Identity(_) | ActionError::Git(GitError::Identity(_)) => Situation::Identity,
-            ActionError::Dirty(_) => Situation::ForeignChanges,
+            ActionError::Dirty(_) | ActionError::OtherChanges(_) | ActionError::UnfinishedChanges(_) => Situation::ForeignChanges,
             ActionError::UnsafeConfiguration(_) | ActionError::Format(_) => Situation::ProjectUnusable,
             ActionError::Refused { .. } => Situation::Refused,
             _ => Situation::NotRecorded,
@@ -1093,6 +1118,8 @@ impl Situation {
             GitError::Failed { .. } => Self::Incomplete,
             GitError::Identity(_) => Self::Identity,
             GitError::UnrecordedChanges(_) => Self::UnrecordedChanges,
+            GitError::OtherChanges(_) => Self::OtherProjectChanges,
+            GitError::UnfinishedChanges(_) => Self::UnfinishedProject,
             GitError::Repository(_) | GitError::OutsideRepository(_) => Self::ProjectUnusable,
             GitError::ReadLimited => Self::Slow,
         }
@@ -1182,6 +1209,8 @@ impl Situation {
             ActionError::UnsafeConfiguration(_) => Self::ProjectUnusable,
             ActionError::UnsupportedCheckout(_) => Self::ProjectUnusable,
             ActionError::Dirty(_) => Self::UnrecordedChanges,
+            ActionError::OtherChanges(_) => Self::OtherProjectChanges,
+            ActionError::UnfinishedChanges(_) => Self::UnfinishedProject,
             ActionError::Identity(_) => Self::Identity,
             // Path validation happens before a write.
             ActionError::Path(_) => Self::Unknown,
@@ -1315,6 +1344,8 @@ mod tests {
             Situation::GitMissing,
             Situation::NotRecorded,
             Situation::UnrecordedChanges,
+            Situation::OtherProjectChanges,
+            Situation::UnfinishedProject,
             Situation::DeliveryUndone,
             Situation::Changed,
             Situation::ProjectUnusable,
