@@ -1164,7 +1164,6 @@ mod tests {
             matches!(outcome, DeliveryChangeOutcome::RecordedNeedsRecovery { .. }),
             "a checked-out publication skipped its checkout verification: {outcome:?}"
         );
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1183,7 +1182,6 @@ mod tests {
         }).expect("the interrupted checkout reports installed paths");
         assert_eq!(installed, vec![path.clone()], "recovery reports the relative installed path");
         assert_eq!(std::fs::read(root.join(&path)).unwrap(), b"new\n");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1327,6 +1325,5 @@ mod tests {
         assert!(matches!(outcome, DeliveryChangeOutcome::Recorded { .. }), "{outcome:?}");
         assert!(prepare_spawns > 0 && prepare_spawns <= 48, "undo prepare spawn count grew: {prepare_spawns}");
         assert!(publish_spawns > 0 && publish_spawns <= 51, "undo publish spawn count grew: {publish_spawns}");
-        std::fs::remove_dir_all(root).unwrap();
     }
 }
