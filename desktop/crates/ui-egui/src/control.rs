@@ -4392,19 +4392,23 @@ mod tests {
     #[test]
     fn a_ticket_command_alone_on_the_control_port_is_free() {
         let mut billing = CountingBilling::default();
-        for command in ["ticket.list", "ticket.inspect", "ticket.create", "ticket.edit", "ticket.update", "goal.create", "goal.update"] {
+        for command in ["ticket.list", "ticket.inspect"] {
             let (req, _rx) = ControlRequest::trusted_control("engine.execute", json!({"command": command, "params": {}}));
             assert!(matches!(admit_control_request(&req, &verified_budget(), &mut billing), Admission::Allowed), "{command}");
             let (req, _rx) = ControlRequest::trusted_external_ui("engine.execute", json!({"command": command, "params": {}}));
             assert!(matches!(admit_control_request(&req, &verified_budget(), &mut billing), Admission::Allowed), "{command}");
         }
         assert_eq!(billing.admits, 0);
-        let batch = json!({"steps": [{"command": "ticket.list", "params": {}}]});
-        for (method, params) in [("engine.batch", batch), ("engine.execute", json!({"command": "solid.box", "params": {}}))] {
+        let batch = json!({"commands": [{"command": "ticket.list", "params": {}}]});
+        for (method, params) in [
+            ("engine.batch", batch),
+            ("engine.execute", json!({"command": "solid.box", "params": {}})),
+            ("engine.execute", json!({"command": "ticket.update", "params": {}})),
+        ] {
             let (req, _rx) = ControlRequest::trusted_control(method, params);
             assert!(matches!(admit_control_request(&req, &verified_budget(), &mut billing), Admission::NewlyAdmitted { .. }), "{method}");
         }
-        assert_eq!(billing.admits, 2);
+        assert_eq!(billing.admits, 3);
     }
 
     #[test]
