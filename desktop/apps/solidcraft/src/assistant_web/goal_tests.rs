@@ -5271,22 +5271,22 @@ fn revoked_writer_refuses_parked_goal_preparation() {
 }
 
 fn check_revoked_goal_phase(publishing: bool) {
-        let mut goal = Goal::new();
-        let (release, entered) = park_before_change_lock(&goal, publishing);
-        if publishing {
-            goal.prepare_confirmation();
-            goal.admit_publication();
-        } else {
-            let review = goal.request("review", "review");
-            goal.post(review);
-            goal.settle();
-            goal.submit_confirmation("confirm");
-        }
-        entered.recv_timeout(Duration::from_secs(15)).expect("goal worker never reached the project lock");
-        assert_revoked_publication(&mut goal, release, false);
-        goal.prepare_confirmation_with_ids("review-again", "confirm-again");
+    let mut goal = Goal::new();
+    let (release, entered) = park_before_change_lock(&goal, publishing);
+    if publishing {
+        goal.prepare_confirmation();
+        goal.admit_publication();
+    } else {
+        let review = goal.request("review", "review");
+        goal.post(review);
         goal.settle();
-        assert_ne!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip);
+        goal.submit_confirmation("confirm");
+    }
+    entered.recv_timeout(Duration::from_secs(15)).expect("goal worker never reached the project lock");
+    assert_revoked_publication(&mut goal, release, false);
+    goal.prepare_confirmation_with_ids("review-again", "confirm-again");
+    goal.settle();
+    assert_ne!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip);
 }
 
 #[test]
@@ -5331,6 +5331,8 @@ fn check_revoked_delivery_phase(restore: bool, publishing: bool) {
 }
 
 fn park_before_change_lock(goal: &Goal, publishing: bool) -> (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>) {
+    // A first acquisition initializes lock bookkeeping even if its transaction is refused.
+    drop(intcad_project::work_items::Lock::acquire(&goal.git).unwrap());
     let (release, parked) = std::sync::mpsc::channel();
     let (entered, at_lock) = std::sync::mpsc::channel();
     intcad_project::work_items::panel::test_before_change_lock(goal.git.root().to_owned(), publishing, move || {

@@ -942,7 +942,8 @@ fn scratch_io(error: std::io::Error) -> GitError {
     invalid(format!("could not use private delivery scratch: {error}"))
 }
 
-pub(super) fn publish(git: &Git, prepared: Prepared) -> DeliveryChangeOutcome {
+#[cfg(test)]
+fn publish(git: &Git, prepared: Prepared) -> DeliveryChangeOutcome {
     publish_checked(git, prepared, || Ok(()))
 }
 
