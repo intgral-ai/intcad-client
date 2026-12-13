@@ -1036,9 +1036,13 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
                 Value::Number(value) if value.as_u64() == Some(1) => Some(1),
                 _ => return Err("invalid delivery mainline".into()),
             };
-            if let (Some(root), Some(design)) = (state.work_items_goal.checkout.clone(), app.session.path.clone()) {
-                state.work_items_goal.design_notices.retain(|(checkout, path, _), notice|
-                    checkout != &root || path != &design || !notice.is_panel_confirmation());
+            if let (Some(checkout), Some(design), Some(account)) = (
+                state.work_items_goal.checkout.clone(), app.session.path.clone(), app.account.record_writer_account(),
+            ) && let std::collections::btree_map::Entry::Occupied(notice) =
+                state.work_items_goal.design_notices.entry((checkout, design, account.to_owned()))
+                && notice.get().is_panel_confirmation()
+            {
+                notice.remove();
             }
             match state.work_items.begin_delivery_change_confirmation(
                 &host, &request.context, field("review"), mainline, action["exclusive"].as_bool() == Some(true),
