@@ -308,15 +308,15 @@ enum StartupLogout {
     /// A marker is readable and present. No prior identity or authority may be restored; the UI
     /// offers a recovery action that finishes the durable cleanup.
     ReadableTombstone,
-    /// The marker or the secure store could not be read. Nothing is offered and every account
-    /// action stays closed.
+    /// The marker or the secure store could not be read. Every account action stays closed.
     Unreadable,
 }
 
 /// Account facts read once before the window exists.
 #[derive(Clone, Debug)]
 pub struct AccountStartup {
-    identity_configured: bool,
+    identity_setup_error: Option<IdentityError>,
+    identity_initialized: bool,
     secure_store: bool,
     /// A readable durable sign-out marker, or an unreadable safety state. Either way startup
     /// refuses to restore or admit anything until cleanup or a reviewed sign-in clears it.
@@ -941,6 +941,8 @@ fn desktop_budget() -> BudgetTable {
 pub struct AccountRuntime {
     credentials: CredentialSession,
     identity: Option<IdentityLifecycle>,
+    /// A rejected domain and an inaccessible identity journal both leave `identity` absent.
+    identity_setup_error: Option<IdentityError>,
     identity_root: Option<std::path::PathBuf>,
     /// Admission gate for services that have already been handed to the host. Pausing new work
     /// does not revoke the stable scope or retire an operation that still has a valid grant.
@@ -1013,9 +1015,11 @@ impl AccountRuntime {
             }
         };
         let mut runtime = Self::new(credentials, ledger, config);
-        if let Some((config, directory)) = runtime.config.as_ref().zip(keyring_lock.as_ref().and(directory)) {
-            runtime.identity_root = Some(directory.to_owned());
-            runtime.identity = IdentityDomain::new("desktop", config.client.client_id(), config.product.base_url()).and_then(|domain| {
+        if let Some(config) = &runtime.config {
+            let domain = IdentityDomain::new("desktop", config.client.client_id(), config.product.base_url());
+            let identity = domain.ok_or(IdentityError::NotConfigured).and_then(|domain| {
+                let directory = keyring_lock.as_ref().and(directory).ok_or(IdentityError::Storage)?;
+                runtime.identity_root = Some(directory.to_owned());
                 IdentityLifecycle::new(
                     domain,
                     open_store(&crate::keyring_store::account_keyring_service(&config.product)),
@@ -1027,12 +1031,16 @@ impl AccountRuntime {
                     Box::new(SystemIdentityClock::new()),
                     directory.to_owned(),
                 )
-                .ok()
             });
-            if let Some(identity) = runtime.identity.as_mut() {
-                identity.set_refresh_preserves_binding(true);
-            } else {
-                solidcraft_engine::note!("account: the identity lifecycle could not be opened; sign-in and controlled work stay unavailable");
+            match identity {
+                Ok(mut identity) => {
+                    identity.set_refresh_preserves_binding(true);
+                    runtime.identity = Some(identity);
+                }
+                Err(error) => {
+                    runtime.identity_setup_error = Some(error);
+                    solidcraft_engine::note!("account: the identity lifecycle could not be opened; sign-in and controlled work stay unavailable");
+                }
             }
         }
         runtime._keyring_lock = keyring_lock;
@@ -1071,6 +1079,7 @@ impl AccountRuntime {
         Self {
             credentials,
             identity: None,
+            identity_setup_error: None,
             identity_root: None,
             identity_ready: Arc::new(AtomicBool::new(false)),
             ledger,
@@ -1150,7 +1159,15 @@ impl AccountRuntime {
         };
         let restart = (logout == StartupLogout::Clear).then(|| self.restart_binding(secure_store)).flatten();
         let candidate = restart.as_ref().map(|binding| binding.scope.clone());
-        AccountStartup { secure_store, logout, candidate, restart, restored: None, identity_configured: self.identity.is_some() }
+        AccountStartup {
+            identity_setup_error: self.identity_setup_error,
+            identity_initialized: self.identity.is_some(),
+            secure_store,
+            logout,
+            candidate,
+            restart,
+            restored: None,
+        }
     }
 
     /// Capture the complete persisted pair and its revocation generation. A missing installation
@@ -2515,22 +2532,21 @@ fn signed_in_view(account: String, email: Option<String>) -> AccountView {
 }
 
 fn current_view(startup: &AccountStartup) -> AccountView {
-    if !startup.secure_store {
+    let store_unreadable = !startup.secure_store || startup.logout == StartupLogout::Unreadable;
+    if startup.identity_setup_error == Some(IdentityError::Storage) || (startup.identity_initialized && store_unreadable) {
+        return AccountView { sign_in_state: SignInState::StorageUnavailable, ..AccountView::unavailable() };
+    }
+    if startup.identity_setup_error.is_some() || store_unreadable {
         return AccountView::unavailable();
     }
-    match startup.logout {
-        // An unreadable store or marker cannot prove that recovery is possible: no action at all.
-        StartupLogout::Unreadable => return AccountView::unavailable(),
+    if startup.logout == StartupLogout::ReadableTombstone {
         // A readable marker is recoverable, but the previous identity and authority stay gone.
-        StartupLogout::ReadableTombstone => {
-            return AccountView { sign_out_recovery: true, ..AccountView::unavailable() };
-        }
-        StartupLogout::Clear => {}
+        return AccountView { sign_out_recovery: true, ..AccountView::unavailable() };
     }
     if let Some(scope) = startup.restored.as_ref() {
         return signed_in_view(scope.account().as_str().to_owned(), None);
     }
-    if startup.identity_configured { AccountView::signed_out() } else { AccountView::unavailable() }
+    if startup.identity_initialized { AccountView::signed_out() } else { AccountView::unavailable() }
 }
 
 /// While a provider attempt or a durable sign-out cleanup is pending, an idle window cannot rely
@@ -2706,7 +2722,10 @@ impl AccountPort for DesktopAccountPort {
     fn cancel_sign_in(&mut self) -> Result<(), Refusal> {
         // A cancel press withdraws permission to open the browser even if promotion refuses it.
         self.open_when_ready = None;
-        if self.view.sign_out_pending || self.view.sign_out_error.is_some() {
+        if !self.secure_store || self.runtime.identity.is_none() {
+            return Err(account_unavailable("no secure credential store is available"));
+        }
+        if self.logout != StartupLogout::Clear || self.view.sign_out_pending || self.view.sign_out_error.is_some() {
             return Err(account_unavailable("sign-out cleanup has not been confirmed"));
         }
         let gate_holder = Arc::clone(&self.persist_gate);
@@ -2725,7 +2744,7 @@ impl AccountPort for DesktopAccountPort {
             return Err(account_unavailable("the sign-in has completed; sign out instead"));
         }
         self.invalidate_login(Some(&mut status));
-        self.view = if self.secure_store { AccountView::signed_out() } else { AccountView::unavailable() };
+        self.view = AccountView::signed_out();
         drop(gate);
         Ok(())
     }
@@ -4375,10 +4394,88 @@ mod tests {
         let lock_dir = std::env::temp_dir().join(format!("intcad-no-origin-{}", std::process::id()));
         let no_origin = AccountRuntime::desktop_with_store(None, Some(&lock_dir), open_store);
         assert!(!no_origin.startup().secure_store);
+        assert_eq!(current_view(&no_origin.startup()), AccountView::unavailable());
         assert!(!lock_dir.exists(), "no reviewed origin need not reserve the keyring");
         let config = DesktopAccountConfig::new("client_test", "https://api.example", "https://auth.example").unwrap();
         let no_lock = AccountRuntime::desktop_with_store(Some(config), None, open_store);
         assert!(!no_lock.startup().secure_store);
+        assert_storage_closed(no_lock);
+    }
+
+    fn assert_storage_closed(runtime: AccountRuntime) {
+        let startup = runtime.startup();
+        assert_eq!(current_view(&startup).sign_in_state, SignInState::StorageUnavailable);
+        assert_account_closed(runtime, startup);
+    }
+
+    fn assert_account_closed(runtime: AccountRuntime, startup: AccountStartup) {
+        assert!(startup.candidate.is_none() && startup.restored.is_none());
+        let view = current_view(&startup);
+        assert_eq!(poll_repaint_after(&view), None);
+        assert!(!view.signed_in && !view.sign_in_visible && !view.product_sign_in_required());
+        assert!(!view.sign_out_pending && !view.sign_out_recovery && view.sign_out_error.is_none());
+        assert!(!view.chat_available && view.available.is_none());
+        assert_eq!(view.tool_blocked, Some(RefusalCode::AuthUnavailable));
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+        assert!(port.sign_in().is_err());
+        assert!(port.sign_in_with_browser(Instant::now()).is_err());
+        assert!(port.retry_sign_in(None).is_err());
+        assert!(port.open_sign_in_browser().is_err());
+        assert!(port.cancel_sign_in().is_err());
+        assert!(port.switch_account().is_err());
+        assert!(port.sign_out().is_err());
+        assert!(!port.startup_waiting());
+        assert!(port.take_commit_authority().is_none());
+        assert_eq!(port.view(), view);
+    }
+
+    #[test]
+    fn rejected_identity_domain_does_not_suggest_unlocking_a_readable_store() {
+        let root = IdentityScratch::new();
+        let config = DesktopAccountConfig::new("client\u{a0}test", "https://api.example", "https://auth.example").unwrap();
+        let runtime = AccountRuntime::desktop_with_store(Some(config), Some(&root.0), |_| Box::new(TestStore::default()));
+        let startup = runtime.startup();
+        assert!(startup.secure_store);
+        assert_eq!(startup.logout, StartupLogout::Clear);
+        assert!(runtime.identity.is_none());
+        assert_eq!(current_view(&startup), AccountView::unavailable(), "a rejected domain has no account entry or storage advice");
+        assert_account_closed(runtime, startup);
+    }
+
+    #[test]
+    fn configured_desktop_distinguishes_unreadable_storage_from_cleanup() {
+        let root = IdentityScratch::new();
+        let store = TestStore::default();
+        let session = activate_session(&store);
+        store.fail_delete.store(true, Ordering::SeqCst);
+        assert!(session.sign_out().is_err());
+        let runtime = AccountRuntime::desktop_with_store(Some(test_config()), Some(&root.0), |_| Box::new(store.clone()));
+        let cleanup = runtime.startup();
+        assert_eq!(cleanup.logout, StartupLogout::ReadableTombstone);
+        assert_eq!(current_view(&cleanup), AccountView { sign_out_recovery: true, ..AccountView::unavailable() });
+        assert!(cleanup.candidate.is_none() && cleanup.restored.is_none());
+        store.fail_get.store(true, Ordering::SeqCst);
+        assert_eq!(runtime.startup().logout, StartupLogout::Unreadable);
+        assert_storage_closed(runtime);
+    }
+
+    #[test]
+    fn configured_desktop_explains_account_lock_contention_without_opening_the_store() {
+        let root = IdentityScratch::new();
+        let _owner = crate::keyring_store::try_lock_account_namespace(&root.0).unwrap().unwrap();
+        let runtime = AccountRuntime::desktop_with_store(Some(test_config()), Some(&root.0), |_| panic!("must respect the lock"));
+        assert!(!runtime.startup().secure_store);
+        assert_storage_closed(runtime);
+    }
+
+    #[test]
+    fn configured_desktop_explains_an_inaccessible_identity_directory() {
+        let root = IdentityScratch::new();
+        std::fs::write(root.0.join("identity"), b"not a directory").unwrap();
+        let runtime = AccountRuntime::desktop_with_store(Some(test_config()), Some(&root.0), |_| Box::new(TestStore::default()));
+        assert!(runtime.startup().secure_store);
+        assert!(runtime.identity.is_none());
+        assert_storage_closed(runtime);
     }
 
     #[test]
@@ -5711,19 +5808,33 @@ mod tests {
         });
         let opener = RecordingOpener::default();
         let store = TestStore::default();
-        let runtime = restart_runtime(activate_session(&store), product.clone(), &opener);
+        let mut runtime = restart_runtime(activate_session(&store), product.clone(), &opener);
+        // Keep the new login's credit fetch separate from the gated restart request.
+        runtime.restart_transport = Some(Arc::new(|| Box::new(ScriptedProduct::default())));
         let startup = runtime.startup();
         let mut port = DesktopAccountPort::new(runtime, &startup);
+        (port.runner, _) = test_runner(ScriptedDeviceTransport::default(), ScriptedExchange::accepting());
 
         wait_for_counter(&entered, 1);
         assert!(!port.view().signed_in);
         port.switch_account().unwrap();
         wait_for_cleanup(&port);
+        wait_for_login(&mut port, true);
+        let next = port.runtime.authenticated_scope().unwrap();
+        assert_ne!(Some(&next), startup.candidate.as_ref());
         gate_tx.send(()).unwrap();
-        port.shutdown();
+        wait_until("the retired restart reply", || {
+            port.reap_workers();
+            port.workers.is_empty()
+        });
+        let _ = port.poll();
+        assert_eq!(port.view().account_label.as_deref(), Some(next.account().as_str()));
+        assert_eq!(port.runtime.authenticated_scope().as_ref(), Some(&next));
+        assert_eq!(port.take_commit_authority().map(|authority| authority.0), Some(next));
         assert!(port.verified_restart_account().is_none(), "a reply for the switched-away pair is discarded");
         assert_eq!(product.requests().len(), 1, "the in-flight request is never replayed");
         assert!(opener.urls().is_empty());
+        port.shutdown();
     }
 
     #[test]
@@ -5813,6 +5924,8 @@ mod tests {
         assert!(!view.sign_out_recovery, "unreadable storage must not expose recovery");
         assert!(!view.sign_in_visible, "unreadable storage must stay closed");
         assert!(port.sign_out().is_err(), "no write may be attempted when storage is unreadable");
+        assert!(port.cancel_sign_in().is_err(), "a stray cancellation must not reveal sign-in");
+        assert_eq!(port.view(), view);
     }
 
     #[test]
