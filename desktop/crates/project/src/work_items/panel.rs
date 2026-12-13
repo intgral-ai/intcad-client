@@ -2347,7 +2347,7 @@ impl Panel {
         if self.started_contribution.as_ref().is_some_and(|started| started.item != id) {
             self.started_contribution = None;
         }
-        let mut next = detail(store, item, panel_definition::available(store.git()).is_ok());
+        let mut next = detail(store, item, panel_definition::available(store.git()).is_ok(), false);
         next.contributions = previous;
         next.contributions_pending = true;
         let git = store.git().operation();
@@ -2519,7 +2519,7 @@ impl Panel {
                         }
                         view.items = items.iter().map(Row::from).collect();
                         if let Some(detail) = id.and_then(|id| items.iter().find(|item| item.id == id))
-                            .map(|item| detail(&store, item, writable))
+                            .map(|item| detail(&store, item, writable, true))
                         {
                             let mut detail = detail;
                             if let Some(rows) = &previous_rows {
@@ -2797,7 +2797,7 @@ impl From<&Discovery> for Row {
     }
 }
 
-fn detail(store: &WorkItems, discovery: &Discovery, writable: bool) -> Detail {
+fn detail(store: &WorkItems, discovery: &Discovery, writable: bool, check_delivery_membership: bool) -> Detail {
     let mut view = Detail {
         id: discovery.id.clone(), definition: None, edit_target: None,
         requirement_models: Vec::new(), requirement_error: None, volume_requirement: None,
@@ -2858,19 +2858,25 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool) -> Detail {
         // These remain owner probes: each is one command under its own 1 s/1 budget.
         let checked_out = store.git().final_probe().text(&["symbolic-ref", "--quiet", "HEAD"]).ok();
         let main = store.git().final_probe().main_worktree_ref().ok().flatten();
-        match store.git().final_probe().refs(&["refs/heads"]) {
-            Ok(refs) => {
-                view.delivery_targets = refs.into_iter()
-                    .filter(|(reference, _)| is_panel_destination(reference))
-                    .map(|(reference, tip)| DeliveryTarget {
-                        open: checked_out.as_deref() == Some(reference.as_str()),
-                        main: main.as_deref() == Some(reference.as_str()),
-                        reference,
-                        tip,
-                    }).collect();
-            }
-            Err(error) => {
-                view.probe_error.get_or_insert_with(|| PageError::of_git_read(&error));
+        let may_deliver = found.item.as_ref().is_some_and(|item| {
+            !item.links.iter().any(|link| link.rel == "parent") || check_delivery_membership
+                && matches!(super::deliver::delivery_goal_ancestor(&store.git().evidence_reads(), &found.tip, item), Ok(None))
+        });
+        if may_deliver {
+            match store.git().final_probe().refs(&["refs/heads"]) {
+                Ok(refs) => {
+                    view.delivery_targets = refs.into_iter()
+                        .filter(|(reference, _)| is_panel_destination(reference))
+                        .map(|(reference, tip)| DeliveryTarget {
+                            open: checked_out.as_deref() == Some(reference.as_str()),
+                            main: main.as_deref() == Some(reference.as_str()),
+                            reference,
+                            tip,
+                        }).collect();
+                }
+                Err(error) => {
+                    view.probe_error.get_or_insert_with(|| PageError::of_git_read(&error));
+                }
             }
         }
         let events = if goal { store.panel_events_at(&discovery.id, &found.tip) } else { store.events_at(&discovery.id, &found.tip) };
@@ -3543,7 +3549,7 @@ mod tests {
         let store = WorkItems::open(&root).unwrap();
         let discovery = store.discover().unwrap().into_iter().find(|item| item.id == "t01").unwrap();
         crate::work_items::git::set_test_fail_command_after("for-each-ref", 0);
-        let view = detail(&store, &discovery, true);
+        let view = detail(&store, &discovery, true, true);
         assert!(view.error.is_none(), "an optional probe hid the definition");
         assert_eq!(view.probe_error.as_ref().map(PageError::situation), Some(Situation::Unknown));
         assert_eq!(view.probe_error.as_ref().map(PageError::action), Some(Action::RetryRead));
@@ -3567,7 +3573,7 @@ mod tests {
         let store = WorkItems::open(&root).unwrap();
         let discovery = store.discover().unwrap().into_iter().find(|item| item.id == "goal").unwrap();
         crate::work_items::git::set_test_fail_command_after("ls-tree", 0);
-        let view = detail(&store, &discovery, true);
+        let view = detail(&store, &discovery, true, true);
         assert!(view.requirement_models.is_empty());
         assert_eq!(view.requirement_error.as_ref().map(PageError::situation), Some(Situation::Unknown));
         assert_eq!(view.requirement_error.as_ref().map(PageError::action), Some(Action::RetryRead));
@@ -3590,7 +3596,7 @@ mod tests {
         let store = WorkItems::open(&root).unwrap();
         let discovery = store.discover().unwrap().into_iter().find(|item| item.id == "goal").unwrap();
         crate::work_items::git::set_test_fail_command_after("for-each-ref", 0);
-        let view = detail(&store, &discovery, true);
+        let view = detail(&store, &discovery, true, true);
         assert!(view.error.is_none(), "an optional probe hides the goal view");
         assert_eq!(view.definition.as_ref().map(|item| item.id.as_str()), Some("goal"));
         assert!(view.edit_target.is_some(), "the goal pin was lost");
@@ -3606,7 +3612,7 @@ mod tests {
         let store = WorkItems::open(&root).unwrap();
         let discovery = store.discover().unwrap().into_iter().find(|item| item.id == "t01").unwrap();
         crate::work_items::git::set_test_fail_command_after("symbolic-ref", 0);
-        let view = detail(&store, &discovery, true);
+        let view = detail(&store, &discovery, true, true);
         assert!(view.edit_target.is_none());
         assert!(view.error.is_none(), "an optional probe hid the definition");
         assert_eq!(view.probe_error.as_ref().map(PageError::situation), Some(Situation::Unknown));

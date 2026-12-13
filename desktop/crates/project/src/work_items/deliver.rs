@@ -319,11 +319,20 @@ fn deliver_with_review_held(
         });
     }
     let frozen = read_review(git, confirm, &target_ref)?;
-    if shown.is_some() && goal_pins.is_none()
-        && (check::read_definition_at(git, &frozen.source, &confirm.item).map_err(delivery_check)?.0.kind == "goal"
-            || check::read_definition_at(git, &frozen.commit, &confirm.item).map_err(delivery_check)?.0.kind == "goal")
-    {
-        return Err(invalid("open the goal's acceptance review to deliver it"));
+    let reads = git.evidence_reads();
+    for (revision, required) in [(&frozen.source, shown.is_some()), (&frozen.commit, true)] {
+        let (item, _) = match check::read_definition_at(&reads, revision, &confirm.item) {
+            Ok(definition) => definition,
+            Err(CheckError::Missing(_)) if !required => continue,
+            Err(error) => return Err(delivery_check(error)),
+        };
+        if item.kind == "goal" && shown.is_some() && goal_pins.is_none() {
+            return Err(invalid("open the goal's acceptance review to deliver it"));
+        }
+        if let Some(title) = delivery_goal_ancestor(&reads, revision, &item).map_err(delivery_check)? {
+            let kind = if item.kind == "ticket" { "ticket" } else { "Work Item" };
+            return Err(invalid(format!("This {kind} is part of the goal ‘{title}’. Merge it into the goal, then accept the goal.")));
+        }
     }
     for path in super::action::checkout_write_set(git, &target_tip, &frozen.tree)? {
         safe_path(&path)?;
@@ -473,6 +482,33 @@ fn delivery_check(error: CheckError) -> DeliveryError {
 
 fn invalid(message: impl Into<String>) -> DeliveryError {
     DeliveryError::Invalid(message.into())
+}
+
+/// Follow the reviewed item's parent links, using a local task definition only when
+/// a parent is not carried in the reviewed version. An unreadable parent cannot
+/// establish that the item is standalone.
+pub(super) fn delivery_goal_ancestor(
+    git: &Git, revision: &str, item: &format::Item,
+) -> Result<Option<String>, CheckError> {
+    let mut pending: Vec<_> = item.links.iter().filter(|link| link.rel == "parent").map(|link| link.id.clone()).collect();
+    let mut seen = BTreeSet::from([item.id.clone()]);
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id.clone()) { continue; }
+        let parent = match check::read_definition_at(git, revision, &id) {
+            Ok((parent, _)) => parent,
+            Err(CheckError::Missing(_)) => {
+                let reference = super::WorkItems::task_ref_for(&id);
+                let Some(tip) = git.ref_target(&reference)? else {
+                    return Err(CheckError::Missing("a parent work item cannot be read".into()));
+                };
+                check::read_definition_at(git, &tip, &id)?.0
+            }
+            Err(error) => return Err(error),
+        };
+        if parent.kind == "goal" { return Ok(Some(parent.title)); }
+        pending.extend(parent.links.into_iter().filter(|link| link.rel == "parent").map(|link| link.id));
+    }
+    Ok(None)
 }
 
 /// Deliver one goal's frozen review, but only to the delivery target a person set.
