@@ -15,19 +15,21 @@ const GOAL_REF: &str = "refs/heads/task/goal";
 fn delegate(fixture: &mut Goal) -> Value {
     let state = fixture.state();
     let context = &state["workItemsContext"];
-    if state["workItemsDelegationDesigns"].is_null() {
-        fixture.send(json!({"type":"ticket_work_items_create","context":context,"request":"delegate",
-            "draft":{"base":state["workItems"]["createBase"],"kind":"goal","title":"Improve the bracket"}})).unwrap();
-        return fixture.state()["workItems"]["definitionReceipt"].clone();
-    }
     fixture.send(json!({"type":"ticket_work_items_delegate_goal","context":context,"request":"delegate",
-        "description":"Improve the bracket","design":"Box.sc","requirements":["Keep the mounting holes","Check the finish"],"extract":true})).unwrap();
+        "description":"Improve the bracket","design":"Box.sc","requirements":["Keep the mounting holes","Check the finish"],"extract":true}))
+        .expect("the native handoff admits a goal with requirements");
+    settle_delegation(fixture)
+}
+
+fn settle_delegation(fixture: &mut Goal) -> Value {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         fixture.app.logic(&fixture.ctx);
         ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
         let receipt = fixture.state()["workItemsDelegation"].clone();
-        if receipt["request"] == "delegate" && receipt["status"] != "recording" { return receipt; }
+        if receipt["request"] == "delegate" && !matches!(receipt["status"].as_str(), Some("recording" | "opening")) {
+            return receipt;
+        }
         assert!(Instant::now() < deadline, "{receipt}");
         std::thread::yield_now();
     }
@@ -38,13 +40,16 @@ fn panel_delegate_records_two_requirements_before_chat() {
     use intcad_project::work_items::{WorkItems, kinds};
     let mut fixture = Goal::bare();
     let receipt = delegate(&mut fixture);
-    let id = receipt["goal"].as_str().or_else(|| receipt["item"].as_str()).unwrap();
+    assert_eq!(receipt["status"], "started", "{receipt}");
+    let id = receipt["goal"].as_str().unwrap();
     let store = WorkItems::open(&fixture.root).unwrap();
     let found = store.load(id).unwrap();
     let item = found.item.unwrap();
     assert_eq!(item.links.len(), 2, "{item:?}");
     let goal = store.git().blob(&found.tip, &Item::path(id)).unwrap().unwrap();
-    assert_eq!(kinds::goal(&goal).unwrap().delivery_target.as_deref(), Some("refs/heads/main"));
+    let spec = kinds::goal(&goal).unwrap();
+    assert_eq!(spec.delivery_target.as_deref(), Some("refs/heads/main"));
+    assert_eq!(item.extra["design_path"], "Box.sc");
     for link in item.links {
         let requirement = store.load(&link.id).unwrap();
         let path = Item::path(&link.id);
@@ -52,8 +57,12 @@ fn panel_delegate_records_two_requirements_before_chat() {
         assert_eq!(store.git().blob(&requirement.tip, &path).unwrap().unwrap(), carried);
         assert_eq!(kinds::requirement(&carried).unwrap().state, kinds::RequirementState::Confirmed);
     }
-    assert_eq!(fixture.app.agent_chat.items.iter().filter(|item| matches!(item, ui::agent_chat::Item::User { .. })).count(), 1);
-    assert_eq!(receipt["status"], "started");
+    let prompts: Vec<_> = fixture.app.agent_chat.items.iter().filter_map(|item| match item {
+        ui::agent_chat::Item::User { text, .. } => Some(text),
+        _ => None,
+    }).collect();
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains("documents") && prompts[0].contains("aren’t available"), "{prompts:?}");
 }
 
 #[test]
@@ -63,12 +72,35 @@ fn panel_delegate_retry_does_not_duplicate_goal() {
     let first = delegate(&mut fixture);
     assert_eq!(first["status"], "recorded", "{first}");
     let refs = fixture.git.text(&["show-ref"]).unwrap();
+    assert!(!fixture.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })));
     ui::work_items_session::end(&mut fixture.app, &unrelated).unwrap();
-    let second = delegate(&mut fixture);
+    let state = fixture.state();
+    fixture.send(json!({"type":"ticket_work_items_resume_goal","context":state["workItemsContext"],
+        "request":"delegate","goal":first["goal"]})).unwrap();
+    let second = settle_delegation(&mut fixture);
     assert_eq!(second["goal"], first["goal"]);
     assert_eq!(second["status"], "started");
     assert_eq!(delegate(&mut fixture)["status"], "started");
+    assert_eq!(fixture.app.agent_chat.items.iter().filter(|item| matches!(item, ui::agent_chat::Item::User { .. })).count(), 1);
     assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), refs);
+}
+
+#[test]
+fn panel_delegate_changed_account_cannot_retry_the_recorded_goal() {
+    let mut fixture = Goal::bare();
+    let unrelated = ui::work_items_session::bind(&mut fixture.app, "unrelated").unwrap();
+    let first = delegate(&mut fixture);
+    assert_eq!(first["status"], "recorded", "{first}");
+    ui::work_items_session::end(&mut fixture.app, &unrelated).unwrap();
+    let refs = fixture.git.text(&["show-ref"]).unwrap();
+    fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
+    let state = fixture.state();
+    assert!(fixture.send(json!({"type":"ticket_work_items_resume_goal","context":state["workItemsContext"],
+        "request":"delegate","goal":first["goal"]})).is_err());
+    assert!(fixture.send(json!({"type":"ticket_work_items_delegate_goal","context":state["workItemsContext"],
+        "request":"delegate","description":"Improve the bracket","design":"Box.sc","requirements":[]})).is_err());
+    assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), refs);
+    assert!(!fixture.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })));
 }
 
 #[test]
