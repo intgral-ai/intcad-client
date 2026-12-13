@@ -5228,6 +5228,9 @@ fn window_work_inbox_records_outcome_after_redirect() {
     let undo = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["generation"] != redirected["generation"]);
     assert_eq!(undo["goals"][0]["outcome"]["kind"], "undone", "{undo}");
     assert_eq!(undo["goals"][0]["outcome"]["actor"], "bob");
+    ui::tickets::work_items_inbox::test_final_probe_timeout(&mut host.app, &host.ctx);
+    let incomplete = host.state();
+    assert!(incomplete["workItemsInbox"]["goals"][0]["outcome"].is_null(), "{incomplete}");
 }
 
 #[test]

@@ -138,6 +138,18 @@ impl Goal {
         serde_json::from_str(&ui::tickets::page_state(&mut self.app)).unwrap()
     }
 
+    fn inbox(&mut self, ready: impl Fn(&Value) -> bool) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            self.app.logic(&self.ctx);
+            ui::tickets::poll_background(&mut self.app, &self.ctx);
+            let inbox = self.state()["workItemsInbox"].clone();
+            if inbox["loaded"] == true && ready(&inbox) { return inbox; }
+            assert!(Instant::now() < deadline, "waiting for inbox: {inbox}");
+            std::thread::yield_now();
+        }
+    }
+
     fn post(&mut self, payload: Value) {
         let message = crate::assistant_ticket_writes_tests::stamp_tickets_message(&mut self.app, payload);
         self.web.receive(&mut self.app, &self.ctx, &message);
@@ -496,16 +508,7 @@ impl WindowJourney {
     }
 
     fn inbox(&mut self, ready: impl Fn(&Value) -> bool) -> Value {
-        let deadline = Instant::now() + Duration::from_secs(15);
-        loop {
-            let fixture = &mut self.fixture;
-            fixture.app.logic(&fixture.ctx);
-            ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
-            let inbox = fixture.state()["workItemsInbox"].clone();
-            if inbox["loaded"] == true && ready(&inbox) { return inbox; }
-            assert!(Instant::now() < deadline, "waiting for inbox: {inbox}");
-            std::thread::yield_now();
-        }
+        self.fixture.inbox(ready)
     }
 
     fn respond(&mut self, item: &str, action: ui::tickets::work_items_inbox::HumanAction) {
@@ -598,6 +601,41 @@ fn window_work_end_to_end_measured_pass() {
         let actor = intcad_project::work_items::actor::actor_of_commit(&message).unwrap();
         assert_eq!(actor.agent.as_deref(), Some("fixture-agent"), "{commit}: {message}");
     }
+}
+
+#[test]
+fn panel_goal_projection_is_derived() {
+    let mut old = Goal::new();
+    let seen = old.git.text(&["show-ref"]).unwrap();
+    let inbox = old.inbox(|inbox| !inbox["goals"].as_array().unwrap().is_empty());
+    let legacy = &inbox["goals"][0];
+    assert_eq!(legacy["legacy"], true, "{legacy}");
+    assert_eq!(legacy["title"], "Bounded volume");
+    assert_eq!(legacy["requirements"][0]["title"], "Volume limit");
+    assert!(legacy["target"].is_null());
+    assert!(inbox["requests"].as_array().unwrap().is_empty(), "{inbox}");
+    assert_eq!(old.git.text(&["show-ref"]).unwrap(), seen);
+
+    let mut modern = Goal::bare();
+    let mut goal = format::parse_item(&modern.git.blob(&modern.tip, &Item::path("goal")).unwrap().unwrap()).unwrap();
+    goal.extra.insert("delivery_target".into(), json!("refs/heads/main"));
+    let tree = modern.git.tree_from(Some(&modern.tip), &[(Item::path("goal"), Some(format::item_bytes(&goal).unwrap()))]).unwrap();
+    let tip = modern.git.commit_object(&tree, &[modern.tip.clone()], "Set delivery destination").unwrap();
+    modern.git.text(&["update-ref", GOAL_REF, &tip]).unwrap();
+    let inbox = modern.inbox(|inbox| inbox["goals"][0]["seen"] == tip);
+    let stopped = &inbox["goals"][0];
+    assert!(stopped["session"].is_null(), "{stopped}");
+    assert_eq!(stopped["satisfied"], true, "{stopped}");
+    assert_eq!(stopped["assistantClosureReady"], false, "{stopped}");
+}
+
+#[test]
+fn panel_goal_projection_distinguishes_uncovered_from_unreadable() {
+    let mut journey = WindowJourney::new(goal_with_extra_requirement("manual", None));
+    let inbox = journey.inbox(|inbox| inbox["goals"][0]["requirements"].is_array());
+    let rows = inbox["goals"][0]["requirements"].as_array().unwrap();
+    let manual = rows.iter().find(|row| row["item"] == "manual").unwrap();
+    assert_eq!(manual["verdict"], "uncovered", "{inbox}");
 }
 
 #[test]
