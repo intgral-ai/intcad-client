@@ -91,42 +91,46 @@ fn spawn(app: &mut SolveApp, ctx: &egui::Context, job: WorkItemsReadJob, request
 }
 
 #[cfg(any(test, feature = "test-support"))]
-static TEST_STARTS: std::sync::Mutex<Vec<(std::path::PathBuf, usize)>> = std::sync::Mutex::new(Vec::new());
+static TEST_STARTS: std::sync::Mutex<Vec<(super::WorkItemsRootKey, usize)>> = std::sync::Mutex::new(Vec::new());
 
 #[cfg(any(test, feature = "test-support"))]
 pub(super) fn test_reset_starts(root: &std::path::Path) {
     let mut starts = TEST_STARTS.lock().unwrap();
-    starts.retain(|(known, _)| known != root);
+    let key = super::WorkItemsRootKey::new(root);
+    starts.retain(|(known, _)| known != &key);
 }
 
 #[cfg(any(test, feature = "test-support"))]
 pub(super) fn test_starts(root: &std::path::Path) -> usize {
-    TEST_STARTS.lock().unwrap().iter().find(|(known, _)| known == root).map_or(0, |(_, count)| *count)
+    let key = super::WorkItemsRootKey::new(root);
+    TEST_STARTS.lock().unwrap().iter().find(|(known, _)| known == &key).map_or(0, |(_, count)| *count)
 }
 
 #[cfg(any(test, feature = "test-support"))]
 fn note_start(root: &std::path::Path) {
     let mut starts = TEST_STARTS.lock().unwrap();
-    if let Some((_, count)) = starts.iter_mut().find(|(known, _)| known == root) {
+    let key = super::WorkItemsRootKey::new(root);
+    if let Some((_, count)) = starts.iter_mut().find(|(known, _)| known == &key) {
         *count += 1;
     } else {
-        starts.push((root.to_path_buf(), 1));
+        starts.push((key, 1));
     }
 }
 
 #[cfg(any(test, feature = "test-support"))]
-static TEST_GATES: std::sync::Mutex<Vec<(std::path::PathBuf, mpsc::Receiver<()>)>> = std::sync::Mutex::new(Vec::new());
+static TEST_GATES: std::sync::Mutex<Vec<(super::WorkItemsRootKey, mpsc::Receiver<()>)>> = std::sync::Mutex::new(Vec::new());
 
 /// Host tests: pause the next read of this checkout before it runs.
 #[cfg(any(test, feature = "test-support"))]
 pub(super) fn test_gate(root: &std::path::Path) -> mpsc::Sender<()> {
     let (send, receive) = mpsc::channel();
-    TEST_GATES.lock().unwrap().push((root.to_path_buf(), receive));
+    TEST_GATES.lock().unwrap().push((super::WorkItemsRootKey::new(root), receive));
     send
 }
 
 #[cfg(any(test, feature = "test-support"))]
 fn take_test_gate(root: &std::path::Path) -> Option<mpsc::Receiver<()>> {
     let mut gates = TEST_GATES.lock().unwrap();
-    gates.iter().position(|(gate_root, _)| gate_root == root).map(|index| gates.remove(index).1)
+    let key = super::WorkItemsRootKey::new(root);
+    gates.iter().position(|(gate_root, _)| gate_root == &key).map(|index| gates.remove(index).1)
 }

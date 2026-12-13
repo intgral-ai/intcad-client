@@ -30,12 +30,20 @@ fn only_the_record_entry_point_admits_recovery_or_clears_decisions() {
     let mut violations = Vec::new();
     for file in source_files() {
         let relative = relative(&file);
+        let source = std::fs::read_to_string(&file).unwrap();
         if relative == owner {
+            for field in exposed_owner_fields(&source) {
+                violations.push(format!("{relative}: public admission field {field}"));
+            }
             continue;
         }
-        let source = std::fs::read_to_string(&file).unwrap();
         for pattern in bypasses(&source) {
             violations.push(format!("{relative}: {pattern}"));
+        }
+        if (relative.starts_with("src/tickets/") || matches!(relative.as_str(), "src/tickets.rs" | "src/save_job.rs"))
+            && compares_raw_root(&source)
+        {
+            violations.push(format!("{relative}: raw root comparison"));
         }
     }
     assert!(violations.is_empty(), "recovery state must go through the typed entry point:\n{}", violations.join("\n"));
@@ -61,16 +69,42 @@ fn bypasses(source: &str) -> Vec<&'static str> {
         found.push("legacy write entry point");
     }
     if source.match_indices("WriteReport").any(|(index, _)| {
-        source[index + "WriteReport".len()..].trim_start().strip_prefix('{')
-            .and_then(|fields| fields.split('}').next())
-            .is_some_and(|fields| {
-                let fields: String = fields.chars().filter(|c| !c.is_whitespace()).collect();
-                fields.contains("started:true") || fields.contains("started:false")
-            })
+        source[index + "WriteReport".len()..].trim_start().starts_with('{')
     }) {
         found.push("literal write report");
     }
+    if words.windows(2).any(|pair| pair[0] == "WriteReport"
+        && matches!(pair[1], "from_outcome" | "disconnected" | "recorded" | "notice_only" | "journal"))
+    {
+        found.push("untyped write constructor");
+    }
+    let compact: String = source.chars().filter(|c| !c.is_whitespace()).collect();
+    if compact.contains("report.started=") {
+        found.push("write report assignment");
+    }
     found
+}
+
+fn exposed_owner_fields(source: &str) -> Vec<&str> {
+    source.lines().filter_map(|line| {
+        let (declaration, _) = line.split_once(':')?;
+        let (visibility, field) = declaration.trim().rsplit_once(' ')?;
+        (visibility.starts_with("pub") && matches!(field,
+            "pending_recovery" | "project_open" | "open_roots" | "restore_confirm" | "restore_confirm_root"
+            | "discard_confirm" | "discard_confirm_root" | "notices" | "shown_root" | "account_epoch"
+            | "owner_errors" | "deferred_root" | "deferred_since" | "started" | "notice"))
+            .then_some(field)
+    }).collect()
+}
+
+fn compares_raw_root(source: &str) -> bool {
+    let separated = source.replace("==", " == ").replace("!=", " != ");
+    let tokens: Vec<_> = separated.split_whitespace().collect();
+    tokens.windows(3).any(|triple| {
+        let root_field = |token: &str| token.trim_matches(|c: char| matches!(c, '&' | '(' | ')' | ';' | '{' | '}'))
+            .rsplit('.').next() == Some("root");
+        matches!(triple[1], "==" | "!=") && (root_field(triple[0]) || root_field(triple[2]))
+    })
 }
 
 #[test]
@@ -85,8 +119,18 @@ fn the_guard_catches_each_bypass_form() {
         ("state.discard_confirm.clear();", "discard_confirm"),
         ("state.discard_confirm_root = None;", "discard_confirm_root"),
         ("WriteReport { root, started :\n true, account, notice }", "literal write report"),
-        ("WriteReport { started:false, root, account, notice }", "literal write report"),
+        ("WriteReport { root, started: guessed, account, notice }", "literal write report"),
+        ("WriteReport :: from_outcome(root, may_write, account, notice)", "untyped write constructor"),
+        ("WriteReport::recorded(root, account, notice)", "untyped write constructor"),
+        ("WriteReport::disconnected(root, account, None)", "untyped write constructor"),
+        ("report.started = true;", "write report assignment"),
     ] {
         assert!(bypasses(source).contains(&expected), "missed {source}");
+    }
+    for declaration in ["pub(crate) pending_recovery: SomeSet,", "pub(super) notices: SomeMap,", "pub restore_confirm: Prompt,"] {
+        assert_eq!(exposed_owner_fields(declaration).len(), 1, "missed {declaration}");
+    }
+    for comparison in ["root == shown", "worker.root != shown", "shown != root", "shown == root"] {
+        assert!(compares_raw_root(comparison), "missed {comparison}");
     }
 }

@@ -123,7 +123,7 @@ struct RecordReply {
 #[cfg(not(target_arch = "wasm32"))]
 struct RunningRecord {
     result: std::sync::mpsc::Receiver<RecordReply>,
-    root: PathBuf,
+    root: crate::tickets::WorkItemsRootKey,
     path: Option<String>,
     generation: u64,
     account: crate::tickets::AccountEpoch,
@@ -338,6 +338,13 @@ fn current_root(app: &SolveApp) -> Option<PathBuf> {
         .and_then(|path| intcad_project::project::Project::locate(Path::new(path)))
 }
 
+fn same_checkout(a: &Path, b: &Path) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    { crate::tickets::WorkItemsRootKey::new(a) == crate::tickets::WorkItemsRootKey::new(b) }
+    #[cfg(target_arch = "wasm32")]
+    { a == b }
+}
+
 /// Start one record job, or queue it behind the running one.
 fn start_record(app: &mut SolveApp, task: RecordTask) {
     #[cfg(not(target_arch = "wasm32"))]
@@ -374,6 +381,7 @@ fn spawn_record(app: &mut SolveApp, task: RecordTask) {
     let generation = app.save_record.generation;
     let account = crate::tickets::work_items_account_epoch(app);
     let root = task.root();
+    let captured = crate::tickets::WorkItemsRootKey::new(&root);
     let path = task.path();
     #[cfg(feature = "test-support")]
     let hooks = TEST_RECORD_HOOKS.take();
@@ -390,7 +398,7 @@ fn spawn_record(app: &mut SolveApp, task: RecordTask) {
     });
     match spawned {
         Ok(_) => {
-            app.save_record.running = Some(RunningRecord { result: rx, root, path, generation, account });
+            app.save_record.running = Some(RunningRecord { result: rx, root: captured, path, generation, account });
         }
         Err(error) => {
             crate::tickets::work_items_record_read_again(app);
@@ -446,12 +454,12 @@ pub fn tick_record(app: &mut SolveApp, wait: bool) {
                 return;
             };
             if wait {
-                run.result.recv().ok()
+                run.result.recv()
             } else {
                 match run.result.try_recv() {
-                    Ok(reply) => Some(reply),
+                    Ok(reply) => Ok(reply),
                     Err(std::sync::mpsc::TryRecvError::Empty) => return,
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(std::sync::mpsc::RecvError),
                 }
             }
         };
@@ -459,15 +467,17 @@ pub fn tick_record(app: &mut SolveApp, wait: bool) {
         if run.generation != app.save_record.generation {
             continue;
         }
-        let Some(reply) = reply else {
+        let reply = match reply {
+          Ok(reply) => reply,
+          Err(error) => {
             let RunningRecord { root, path, account, .. } = run;
             crate::tickets::work_items_record_write_finished(
-                app, crate::tickets::WriteReport::disconnected(root.clone(), account, None),
+                app, crate::tickets::WriteReport::record(root.clone(), Err(error), account),
             );
             report(
                 app,
                 RecordStatus {
-                    root,
+                    root: root.as_path().to_owned(),
                     path,
                     view: RecordStateView::NotRecorded {
                         reason: "the record worker stopped".into(),
@@ -478,8 +488,9 @@ pub fn tick_record(app: &mut SolveApp, wait: bool) {
                 },
             );
             continue;
+          }
         };
-        complete_record(app, reply, run.account);
+        complete_record(app, reply, run.root, run.account);
         if !wait {
             return;
         }
@@ -494,7 +505,7 @@ fn run_record_task(task: RecordTask) -> RecordReply {
     let outcome = match task.clone() {
         RecordTask::Snapshot(snapshot) => run_snapshot(&snapshot),
         RecordTask::Resnapshot { root, path } => match snapshot_saved(&path) {
-            Ok(Some(snapshot)) if snapshot.root == root => run_snapshot(&snapshot),
+            Ok(Some(snapshot)) if same_checkout(&snapshot.root, &root) => run_snapshot(&snapshot),
             Ok(Some(_)) => RecordOutcome::Superseded,
             Ok(None) => RecordOutcome::NotRecorded {
                 published: false,
@@ -579,7 +590,7 @@ fn run_snapshot(snapshot: &intcad_project::work_items::SavedSnapshot) -> intcad_
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn complete_record(app: &mut SolveApp, reply: RecordReply, account: crate::tickets::AccountEpoch) {
+fn complete_record(app: &mut SolveApp, reply: RecordReply, root: crate::tickets::WorkItemsRootKey, account: crate::tickets::AccountEpoch) {
     let identity = matches!(
         &reply.outcome,
         intcad_project::work_items::RecordOutcome::NotRecorded { identity: true, .. }
@@ -602,16 +613,10 @@ fn complete_record(app: &mut SolveApp, reply: RecordReply, account: crate::ticke
             }
         }
     };
-    let may_have_written = matches!(
-        &reply.outcome,
-        intcad_project::work_items::RecordOutcome::Recorded { .. }
-            | intcad_project::work_items::RecordOutcome::NotRecorded { published: true, .. }
-    );
+    let write = crate::tickets::WriteReport::record(root, Ok(&reply.outcome), account);
     let status = RecordStatus { root: reply.root.clone(), path: reply.path, view };
     report(app, status);
-    crate::tickets::work_items_record_write_finished(
-        app, crate::tickets::WriteReport::from_outcome(reply.root, may_have_written, account, None),
-    );
+    crate::tickets::work_items_record_write_finished(app, write);
     if let Some(task) = app.save_record.queued.take() {
         spawn_record(app, task);
     }
@@ -665,7 +670,7 @@ pub fn retry_record(app: &mut SolveApp) -> Result<(), intcad_project::work_items
     let Some(status) = app.save_record.last.as_ref() else {
         return Err(PageError::refused(RefusalReason::NothingToRecord, "there is no failed save to retry"));
     };
-    if status.root != root {
+    if !same_checkout(&status.root, &root) {
         return Err(PageError::refused(RefusalReason::CheckoutChanged, "the failed save belongs to another project"));
     }
     let Some(path) = status.path.clone() else {
@@ -675,7 +680,7 @@ pub fn retry_record(app: &mut SolveApp) -> Result<(), intcad_project::work_items
         let path = Path::new(&path);
         if path.is_absolute() { path.to_path_buf() } else { status.root.join(path) }
     };
-    if recorded != Path::new(&open) {
+    if !crate::documents::same_path(&recorded.to_string_lossy(), &open) {
         return Err(PageError::refused(RefusalReason::CheckoutChanged, "the failed save belongs to another open design"));
     }
     match &status.view {
@@ -751,13 +756,13 @@ pub(crate) fn panel_write_available(app: &SolveApp) -> bool {
 pub fn record_page(app: &SolveApp) -> Option<serde_json::Value> {
     let status = app.save_record.last.as_ref()?;
     let root = current_root(app)?;
-    if status.root != root {
+    if !same_checkout(&status.root, &root) {
         return None;
     }
     if let (Some(status_path), Some(open)) = (status.path.as_deref(), app.session.path.as_deref()) {
         let status_path = Path::new(status_path);
         let absolute = if status_path.is_absolute() { status_path.to_path_buf() } else { status.root.join(status_path) };
-        if absolute != Path::new(open) {
+        if !crate::documents::same_path(&absolute.to_string_lossy(), open) {
             return None;
         }
     }
@@ -930,7 +935,7 @@ mod tests {
         super::complete_record(&mut h.app, reply(intcad_project::work_items::RecordOutcome::Recorded {
             commit: "abcdef1234567".into(), tree: "tree".into(), paths: vec!["Box.sc".into()],
             warning: Some("the commit landed but its journal could not be removed; run recover before recording again".into()),
-        }), crate::tickets::AccountEpoch::default());
+        }), crate::tickets::WorkItemsRootKey::new(&std::env::temp_dir()), crate::tickets::AccountEpoch::default());
         match &h.app.save_record.last.as_ref().expect("the last outcome").view {
             super::RecordStateView::Recorded { commit, warning } => {
                 assert_eq!(commit, "abcdef1234567");
@@ -952,7 +957,7 @@ mod tests {
             situation: intcad_project::work_items::Situation::Identity,
             retryable: false,
             identity: true,
-        }), crate::tickets::AccountEpoch::default());
+        }), crate::tickets::WorkItemsRootKey::new(&std::env::temp_dir()), crate::tickets::AccountEpoch::default());
         match &h.app.save_record.last.as_ref().expect("the last outcome").view {
             super::RecordStateView::NotRecorded { retryable, identity, .. } => {
                 assert!(!retryable);

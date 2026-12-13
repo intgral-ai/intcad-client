@@ -4823,6 +4823,55 @@ fn an_old_account_completion_without_a_notice_cannot_replace_the_new_accounts_re
     assert_eq!(goal.state()["workItemsNotice"]["commit"], newer, "the old worker erased the new receipt");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_goal_publication_from_a_symlinked_design_admits_its_canonical_checkout() {
+    let mut goal = Goal::new();
+    let alias = goal.root.with_extension("alias");
+    std::os::unix::fs::symlink(&goal.root, &alias).unwrap();
+    goal.app.session.path = Some(alias.join("Box.sc").to_string_lossy().into_owned());
+    ui::tickets::project_changed(&mut goal.app);
+    open_goal_page(&mut goal);
+    let gate = goal.start_publication();
+    goal_pending_decisions(&mut goal, "symlinkdecision");
+    let bytes = std::fs::read(goal.root.join("Box.sc")).unwrap();
+    goal_adoption_journal(&mut goal, "symlinkjournal", &bytes);
+    let journal = goal.root.join(".git/intcad-work-items/journal/symlinkjournal.json");
+    let (other, _) = open_second_project(&mut goal.app);
+    let other_bytes = std::fs::read(other.join("Box.sc")).unwrap();
+    goal.state();
+    gate.send(()).unwrap();
+    goal.settle_publication();
+    assert_ne!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip);
+    assert!(journal.exists(), "B consumed A's admission");
+    let index = ui::documents::open_sessions(&goal.app).iter()
+        .position(|session| session.path.as_deref().is_some_and(|path| std::path::Path::new(path).starts_with(&alias)))
+        .unwrap();
+    ui::documents::switch(&mut goal.app, index);
+    let state = goal.state();
+    assert!(!journal.exists(), "the canonical worker's admission did not reach the aliased checkout");
+    assert!(state["workItemsUnrecorded"]["restoreConfirm"].is_null());
+    assert!(state["workItemsUnrecorded"]["discardConfirm"].is_null());
+    assert_eq!(std::fs::read(goal.root.join("Box.sc")).unwrap(), bytes);
+    assert_eq!(std::fs::read(other.join("Box.sc")).unwrap(), other_bytes);
+    std::fs::remove_file(alias).unwrap();
+    std::fs::remove_dir_all(other).unwrap();
+}
+
+#[test]
+fn a_moved_checkout_does_not_offer_its_notice_on_another_project() {
+    let mut goal = Goal::new();
+    ui::tickets::test_write_notice(&mut goal.app, "deliver", "recorded");
+    assert!(goal.state()["workItemsNotice"].is_object());
+    let moved = goal.root.with_extension("moved");
+    std::fs::rename(&goal.root, &moved).unwrap();
+    assert!(goal.state()["workItemsNotice"].is_null());
+    let (other, _) = open_second_project(&mut goal.app);
+    assert!(goal.state()["workItemsNotice"].is_null());
+    std::fs::rename(moved, &goal.root).unwrap();
+    std::fs::remove_dir_all(other).unwrap();
+}
+
 #[test]
 fn signing_back_into_the_same_account_does_not_restore_its_write_admission() {
     let mut goal = failed_delivery_with_journal();

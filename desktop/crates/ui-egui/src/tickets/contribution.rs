@@ -6,7 +6,6 @@
 
 use std::{
     collections::BTreeSet,
-    path::PathBuf,
     sync::mpsc,
     thread,
     time::Duration,
@@ -22,6 +21,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::{SolveApp, pass_host, root, tickets};
+use super::work_items_record::{AccountEpoch, RootKey};
 
 const MAX_REQUESTS_PER_GENERATION: usize = 512;
 
@@ -69,7 +69,7 @@ struct Worker {
     result: mpsc::Receiver<Completion>,
     epoch: u64,
     request: Request,
-    write: Option<(PathBuf, super::work_items_record::AccountEpoch)>,
+    write: Option<(RootKey, AccountEpoch)>,
 }
 
 /// The plan the page is waiting for, or the last one it may show.
@@ -252,12 +252,12 @@ fn complete(app: &mut SolveApp, worker: Worker) {
     let result = worker.result.try_recv();
     if let Some((root, account)) = worker.write {
         use super::work_items_record::{WriteReport, write_finished};
-        let may_have_written = match &result {
-            Ok(Completion::Start(completion)) => completion.may_have_written(),
-            Err(mpsc::TryRecvError::Disconnected) => true,
-            _ => false,
+        let reply = match &result {
+            Ok(Completion::Start(completion)) => Ok(completion),
+            Err(error) => Err(*error),
+            Ok(Completion::Plan(_)) => unreachable!("start worker returned a plan"),
         };
-        write_finished(app, WriteReport::notice_only(root, may_have_written, account));
+        write_finished(app, WriteReport::contribution(root, reply, account));
     }
     let state = &mut app.tickets;
     let current = state.work_items_contribution.ready
@@ -312,7 +312,7 @@ fn spawn(
     request: Request,
     ctx: &egui::Context,
     run: impl FnOnce() -> Completion + Send + 'static,
-    write: Option<(PathBuf, super::work_items_record::AccountEpoch)>,
+    write: Option<(RootKey, AccountEpoch)>,
 ) {
     let (send, result) = mpsc::channel();
     let repaint = ctx.clone();
@@ -458,7 +458,7 @@ pub(super) fn receive(
             let request = Request {
                 context: context.into(), item: item.into(), request: request.into(), kind: Kind::Start,
             };
-            let write = (job.root().to_owned(), super::work_items_record::account_epoch(app));
+            let write = (RootKey::new(job.root()), super::work_items_record::account_epoch(app));
             spawn(&mut app.tickets, request, ctx, move || Completion::Start(job.run()), Some(write));
             Ok(())
         }

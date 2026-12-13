@@ -12,6 +12,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::{SolveApp, pass_host, root, snapshot, tickets};
+use super::work_items_record::{RootKey, WriteReport, write_finished};
 
 // An accepted ID may be replayed after its reply is gone. Never evict a live
 // generation's IDs; a new page generation revokes their entire IPC scope.
@@ -69,14 +70,14 @@ pub(super) struct State {
     ready: bool,
     visible: bool,
     live: Option<Live>,
-    checkout: Option<PathBuf>,
+    checkout: Option<RootKey>,
     worker: Option<Worker>,
     accepted: BTreeSet<String>,
     reply: Option<Reply>,
     // Keep a hold even if the person leaves this checkout and returns in the
     // same desktop session. History is read-only and never lifts the hold.
-    uncertain: BTreeMap<(PathBuf, String), Uncertain>,
-    delivery_holds: BTreeMap<(PathBuf, String), DeliveryChangeOutcome>,
+    uncertain: BTreeMap<(RootKey, String), Uncertain>,
+    delivery_holds: BTreeMap<(RootKey, String), DeliveryChangeOutcome>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -112,7 +113,8 @@ impl State {
 
     /// The checkout an owner-admitted publication owns, fixed at admission.
     pub(super) fn publishing_root(&self) -> Option<PathBuf> {
-        self.worker.as_ref().filter(|worker| worker.protected).and_then(|worker| worker.root.clone())
+        self.worker.as_ref().filter(|worker| worker.protected)
+            .and_then(|worker| worker.root.as_ref()).map(|key| key.as_path().to_owned())
     }
 
     pub(super) fn uncertain(&self, snapshot: &Value) -> Option<&Uncertain> {
@@ -138,8 +140,8 @@ impl State {
         self.delivery_holds.get(&(self.checkout.as_ref()?.clone(), target.to_owned()))
     }
 
-    pub(super) fn clear_delivery_holds(&mut self, root: &std::path::Path) {
-        self.delivery_holds.retain(|(held, _), _| held != root);
+    pub(super) fn clear_delivery_holds(&mut self, checkout: &RootKey) {
+        self.delivery_holds.retain(|(held, _), _| held != checkout);
     }
 
     fn hold(&self, item: &str) -> Option<&Uncertain> {
@@ -203,7 +205,7 @@ struct Worker {
     /// An admitted publication runs to completion and is reconciled even if the view is gone.
     protected: bool,
     /// The checkout admitted with a protected publication; later observation cannot change it.
-    root: Option<PathBuf>,
+    root: Option<RootKey>,
     unavailable: Option<Completion>,
     notice: Option<PublicationNotice>,
 }
@@ -315,12 +317,7 @@ pub(super) fn observe(app: &mut SolveApp) {
             invalidate(&mut app.tickets);
         }
         app.tickets.work_items_goal.live = Some(live);
-        app.tickets.work_items_goal.checkout = checkout.map(|path| {
-            path.canonicalize()
-                .ok()
-                .and_then(|real| intcad_project::path::plain_path(&real).ok())
-                .unwrap_or(path)
-        });
+        app.tickets.work_items_goal.checkout = checkout.as_deref().map(RootKey::new);
     }
 }
 
@@ -523,12 +520,12 @@ fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
             super::work_items_record::read_again(app);
         }
         Admitted::Goal(job) => {
-            let root = job.root().to_owned();
+            let root = RootKey::new(job.root());
             let unavailable = Completion::Publish(job.unavailable());
             spawn_publication(app, ctx, worker.request, root, move || Completion::Publish(job.run()), unavailable, None);
         }
         Admitted::Delivery(job) => {
-            let root = job.root().to_owned();
+            let root = RootKey::new(job.root());
             let unavailable = Completion::DeliveryPublish(job.unavailable());
             let notice = publication_notice(&app.tickets, job.write());
             spawn_publication(app, ctx, worker.request, root, move || Completion::DeliveryPublish(job.run()), unavailable, Some(notice));
@@ -540,46 +537,42 @@ fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
 /// page left the view: an uncertain result keeps its hold, and a checked-out delivery queues its
 /// guarded reload. The page text is set only while its own pending reply is still current.
 fn complete_publication(app: &mut SolveApp, mut worker: Worker) {
-    let (completion, disconnected) = match worker.result.try_recv() {
-        Ok(completion) => (completion, false),
-        Err(_) => (worker.unavailable.take().expect("an admitted publication has an unavailable result"), true),
-    };
+    // The typed unavailable outcome of an admitted publication is Uncertain.
+    let completion = worker.result.try_recv().unwrap_or_else(|_| {
+        worker.unavailable.take().expect("an admitted publication has an unavailable result")
+    });
     let root = worker.root.expect("an admitted publication has a checkout");
-    apply_publication(app, worker.request, completion, root, disconnected, worker.account, worker.notice);
+    apply_publication(app, worker.request, completion, root, worker.account, worker.notice);
 }
 
 /// The owner takes one admitted publication result. `request` is the page's corroborating
 /// request; reconciliation does not depend on the view still showing it.
 fn apply_publication(
-    app: &mut SolveApp, request: Request, completion: Completion, root: PathBuf,
-    disconnected: bool, account: super::work_items_record::AccountEpoch,
+    app: &mut SolveApp, request: Request, completion: Completion, root: RootKey,
+    account: super::work_items_record::AccountEpoch,
     publication_notice: Option<PublicationNotice>,
 ) {
     pass_host(app);
     let state = &mut app.tickets;
     let mut reload = None;
-    let mut notice = None;
-    let (outcome, may_have_written) = match completion {
+    let (outcome, report) = match completion {
         Completion::Publish(result) => {
-            debug_assert_eq!(root, result.root());
             let publication = state.work_items.complete_goal_publication(result);
             record_goal_publication(state, &request.item, &publication, &root);
-            let may_have_written = matches!(publication, GoalPublication::Recorded { .. } | GoalPublication::Uncertain { .. });
-            (Outcome::Publication { publication }, may_have_written)
+            let report = WriteReport::goal(root.clone(), &publication, account);
+            (Outcome::Publication { publication }, report)
         }
         Completion::DeliveryPublish(result) => {
-            debug_assert_eq!(root, result.root());
             let result = state.work_items.complete_delivery_change_publication(result);
-            notice = publication_notice.and_then(|notice| delivery_change_notice(notice, &result));
+            let notice = publication_notice.and_then(|notice| delivery_change_notice(notice, &result));
             if let DeliveryChangeOutcome::Recorded { paths, .. } = &result
                 && !paths.is_empty()
             {
                 reload = Some((root.clone(), paths.clone()));
             }
             record_delivery_publication(state, &result, &root);
-            let may_have_written = matches!(result, DeliveryChangeOutcome::Recorded { .. }
-                | DeliveryChangeOutcome::Uncertain { .. } | DeliveryChangeOutcome::RecordedNeedsRecovery { .. });
-            (Outcome::DeliveryResult { result }, may_have_written)
+            let report = WriteReport::delivery(root.clone(), &result, account, notice);
+            (Outcome::DeliveryResult { result }, report)
         }
         Completion::Review(_) | Completion::Confirm(_) | Completion::History(_)
         | Completion::DeliveryPreview(_) | Completion::DeliveryConfirm(_) => return,
@@ -591,12 +584,6 @@ fn apply_publication(
         crate::tickets::queue_reload_paths(app, &root, paths);
     }
     // A revoked page reply loses only its text; the hold and reload above remain recorded.
-    use super::work_items_record::{WriteReport, write_finished};
-    let report = if disconnected {
-        WriteReport::disconnected(root, account, notice)
-    } else {
-        WriteReport::from_outcome(root, may_have_written, account, notice)
-    };
     write_finished(app, report);
 }
 
@@ -648,20 +635,20 @@ fn delivery_change_notice(
     Some(notice.subject.finish(notice_outcome, target, commit, notice.receipt_path, paths, error))
 }
 
-fn record_goal_publication(state: &mut super::State, item: &str, publication: &GoalPublication, root: &std::path::Path) {
+fn record_goal_publication(state: &mut super::State, item: &str, publication: &GoalPublication, root: &RootKey) {
     if let GoalPublication::Uncertain { receipt, error } = publication {
-        state.work_items_goal.uncertain.insert((root.to_owned(), item.to_owned()), Uncertain {
+        state.work_items_goal.uncertain.insert((root.clone(), item.to_owned()), Uncertain {
             receipt: receipt.clone(), error: error.clone(),
         });
     }
 }
 
-fn record_delivery_publication(state: &mut super::State, result: &DeliveryChangeOutcome, root: &std::path::Path) {
+fn record_delivery_publication(state: &mut super::State, result: &DeliveryChangeOutcome, root: &RootKey) {
     match result {
         DeliveryChangeOutcome::Recorded { .. } => {}
         DeliveryChangeOutcome::Uncertain { target, .. }
         | DeliveryChangeOutcome::RecordedNeedsRecovery { target, .. } => {
-            state.work_items_goal.delivery_holds.insert((root.to_owned(), target.clone()), result.clone());
+            state.work_items_goal.delivery_holds.insert((root.clone(), target.clone()), result.clone());
         }
         _ => {}
     }
@@ -699,12 +686,12 @@ fn spawn(
 /// Start the owner-admitted publication. Its result is reconciled on a later frame even when the
 /// page is hidden; a thread that cannot start is reported through the same reconciliation.
 fn spawn_publication(
-    app: &mut SolveApp, ctx: &egui::Context, request: Request, root: PathBuf,
+    app: &mut SolveApp, ctx: &egui::Context, request: Request, root: RootKey,
     run: impl FnOnce() -> Completion + Send + 'static, unavailable: Completion,
     notice: Option<PublicationNotice>,
 ) {
     #[cfg(feature = "test-support")]
-    if take_test_fail_publication_spawn(&root) {
+    if take_test_fail_publication_spawn(&root.as_path().to_owned()) {
         // The worker never started: no write may be admitted.
         publication_did_not_start(app, request);
         return;
@@ -714,7 +701,7 @@ fn spawn_publication(
     #[cfg(feature = "test-support")]
     let gate = take_test_gate();
     #[cfg(feature = "test-support")]
-    let panic_root = root.clone();
+    let panic_root = root.as_path().to_owned();
     let thread = thread::Builder::new().name("work-item-publication".into()).spawn(move || {
         #[cfg(feature = "test-support")]
         if let Some(gate) = gate { let _ = gate.recv(); }

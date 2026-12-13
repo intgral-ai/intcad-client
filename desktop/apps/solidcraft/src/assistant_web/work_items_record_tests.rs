@@ -2035,6 +2035,40 @@ fn archive_actions_accept_an_equivalent_checkout_spelling() {
 }
 
 #[test]
+fn a_colliding_archive_decision_applies_only_to_the_shown_checkout() {
+    let mut host = Host::new("collision-a");
+    let saved = design_bytes(7.0);
+    let bytes = std::fs::read(&host.design).unwrap();
+    let base = design_bytes(9.0);
+    adoption_archive(&mut host, "sharedid", &[("Box.sc", &saved, &bytes, Some(&base))]);
+    let context = host.context();
+    host.send_archive(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"sharedid"})).unwrap();
+    let (checkout_b, _) = open_second_project(&mut host.app);
+    let b_bytes = std::fs::read(checkout_b.join("Box.sc")).unwrap();
+    write_adoption_archive(&checkout_b, "sharedid", &[("Box.sc", &saved, &b_bytes, Some(&base))]);
+    let context = host.context();
+    assert!(host.state()["workItemsUnrecorded"]["recoveryArchives"].as_array().unwrap().iter()
+        .any(|archive| archive["action"] == "sharedid"));
+    ui::tickets::test_set_pending_archive_decisions(&mut host.app, "sharedid");
+    host.send(json!({"type":"ticket_work_items_recovery_keep","context":context,"action":"sharedid","root":checkout_b})).unwrap();
+    assert_eq!(std::fs::read(checkout_b.join("Box.sc")).unwrap(), b_bytes);
+    assert!(checkout_b.join(".git/intcad-work-items/recovery/resolved/sharedid").is_dir());
+    activate_root(&mut host.app, &host.root);
+    assert!(host.state()["workItemsUnrecorded"]["restoreConfirm"].is_array());
+    assert!(host.root.join(".git/intcad-work-items/recovery/sharedid").is_dir());
+    assert_eq!(std::fs::read(&host.design).unwrap(), bytes);
+    std::fs::remove_dir_all(checkout_b).unwrap();
+}
+
+#[test]
+fn reporting_an_unopened_checkout_does_not_admit_recovery() {
+    let mut host = Host::new("genuine-open");
+    let other = Host::new("unopened");
+    assert!(!ui::tickets::test_request_project_open(&mut host.app, &other.root));
+    assert!(ui::tickets::test_request_project_open(&mut host.app, &host.root));
+}
+
+#[test]
 fn a_record_in_root_b_does_not_drop_root_as_decisions() {
     let mut host = Host::new("record-cross-root");
     let saved = design_bytes(7.0);

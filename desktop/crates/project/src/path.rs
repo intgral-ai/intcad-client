@@ -319,7 +319,7 @@ pub fn relative_within(candidate: &Path, root: &Path) -> Option<PathBuf> {
 
 /// The ordinary spelling of `path` with every existing ancestor resolved through symlinks.
 /// Components below the deepest existing ancestor stay as written.
-fn canonical_with_missing(path: &Path) -> Option<PathBuf> {
+pub fn canonical_with_missing(path: &Path) -> Option<PathBuf> {
     let mut suffix = Vec::new();
     let mut current = path.to_path_buf();
     loop {

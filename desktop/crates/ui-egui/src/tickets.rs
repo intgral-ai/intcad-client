@@ -331,7 +331,11 @@ pub fn root(app: &mut SolveApp) -> Option<PathBuf> {
         app.tickets.path = app.session.path.clone();
         app.tickets.root = app.session.path.as_deref().and_then(|path| intcad_project::project::Project::locate(std::path::Path::new(path)));
         #[cfg(not(target_arch = "wasm32"))]
-        work_items_record::observe_notice_root(&mut app.tickets.work_items_record, app.tickets.root.as_deref());
+        {
+            let key = app.tickets.root.as_deref().map(work_items_record::RootKey::new);
+            app.tickets.root = key.as_ref().map(|key| key.as_path().to_owned());
+            work_items_record::observe_checkout(&mut app.tickets.work_items_record, key);
+        }
         app.tickets.seen = None;
         app.tickets.last_states = None;
         app.tickets.started_bodies.clear();
@@ -345,7 +349,7 @@ pub fn project_changed(app: &mut SolveApp) {
     app.tickets.path = None;
     app.tickets.root = None;
     #[cfg(not(target_arch = "wasm32"))]
-    work_items_record::observe_notice_root(&mut app.tickets.work_items_record, None);
+    work_items_record::observe_checkout(&mut app.tickets.work_items_record, None);
     app.tickets.seen = None;
     app.tickets.last_states = None;
     app.tickets.started_bodies.clear();
@@ -384,6 +388,8 @@ pub fn work_items_record_read_again(app: &mut SolveApp) {
 pub use work_items_record::{AccountEpoch, WriteReport};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use work_items_record::account_epoch as work_items_account_epoch;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use work_items_record::RootKey as WorkItemsRootKey;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn work_items_record_write_finished(app: &mut SolveApp, report: WriteReport) {
@@ -407,14 +413,18 @@ pub fn test_write_notice(app: &mut SolveApp, operation: &str, outcome: &str) {
         _ => unreachable!("test notice outcome"),
     };
     let root = root(app).unwrap();
-    let account = work_items_record::account_epoch(app);
     let notice = WriteNotice {
         operation, outcome, item: "goal".into(), item_name: Some("Example item".into()),
         paths: Vec::new(), file: Some("models/Box.sc".into()), actor: Some("Alice".into()),
         at: 1, commit: "test-commit".into(), receipt_path: "receipt".into(),
         target: "refs/heads/main".into(), error: None,
     };
-    work_items_record::write_finished(app, WriteReport::recorded(root, account, Some(notice)));
+    work_items_record::test_submit_notice(app, &root, notice);
+}
+
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_request_project_open(app: &mut SolveApp, root: &Path) -> bool {
+    work_items_record::test_request_project_open(app, root)
 }
 
 /// Read the saved-changes banner again for host tests without clearing pending decisions.
@@ -2461,7 +2471,10 @@ pub fn page_state(app: &mut SolveApp) -> String {
         .filter(|editor| app.tickets.work_items.comparison_matches(editor.context(), Some(editor.comparison())))
         .map(|editor| editor.status().unwrap_or(intcad_project::work_items::panel::ThirdEditorStatus::Running));
     if let Some(work_items) = app.tickets.work_items.snapshot() {
-        let work_items = serde_json::to_value(work_items).expect("serializable Work Items snapshot");
+        let mut work_items = serde_json::to_value(work_items).expect("serializable Work Items snapshot");
+        if work_items["checkout"].is_object() {
+            work_items["checkout"]["root"] = serde_json::json!(work_items_record::checkout_path(app));
+        }
         let goal = &app.tickets.work_items_goal;
         let contribution = &app.tickets.work_items_contribution;
         let state = serde_json::json!({
@@ -2924,7 +2937,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             let opening = kind == "ticket_work_items_delivery_open";
             let id = field("comparison");
             let account = work_items_record::account_epoch(app);
-            let attempt_root = app.tickets.work_items.comparison_root(context, id).map(Path::to_owned);
+            let attempt_root = app.tickets.work_items.comparison_root(context, id).map(WorkItemsRootKey::new);
             let target = if opening {
                 field("target").to_string()
             } else {
@@ -2940,6 +2953,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             let mut blocked_error = None;
             let mut recorded_root = None;
             let mut subject = None;
+            let mut completed = None;
             let result = if let Some(blocker) = blocked {
                 let details = blocker.details().to_string();
                 blocked_error = Some(blocker);
@@ -2963,23 +2977,25 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                         }
                     }
                 } else {
-                    match panel.confirm_delivery_outcome(host, context, id, field("targetTip"), field("tree")) {
+                    let outcome = panel.confirm_delivery_outcome(host, context, id, field("targetTip"), field("tree"));
+                    let result = match &outcome {
                         Ok(ComparisonDeliveryOutcome::Recorded { root }) => {
-                            recorded_root = Some(root);
+                            recorded_root = Some(root.clone());
                             Ok(())
                         }
                         Ok(ComparisonDeliveryOutcome::Replayed) => Ok(()),
                         Err(refused) => {
                             let details = refused.error.details().to_string();
-                            failure = Some(refused);
+                            failure = Some(refused.clone());
                             Err(details)
                         }
-                    }
+                    };
+                    completed = Some(outcome);
+                    result
                 }
             } else {
                 Err("sign in to review a formal delivery".into())
             };
-            let may_have_written = failure.as_ref().is_some_and(ComparisonFailure::may_have_written);
             let notice = if let Some(subject) = subject {
                 if recorded_root.is_some() {
                     app.tickets.work_items.comparison_delivery(context, id).map(|delivery| {
@@ -3008,16 +3024,15 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                     }));
                 }
             }
-            if let Some(root) = recorded_root {
-                if let Some(paths) = app.tickets.work_items.delivered_paths_in_window(context, id) {
-                    queue_reload_paths(app, &root, paths);
-                }
-                write_finished(app, WriteReport::recorded(root, account, notice));
+            if let Some(root) = recorded_root
+                && let Some(paths) = app.tickets.work_items.delivered_paths_in_window(context, id)
+            {
+                queue_reload_paths(app, &root, paths);
+            }
+            if let (Some(root), Some(outcome)) = (attempt_root, completed) {
+                write_finished(app, WriteReport::comparison(root, &outcome, account, notice));
             } else if !opening {
-                match attempt_root {
-                    Some(root) => write_finished(app, WriteReport::from_outcome(root, may_have_written, account, notice)),
-                    None => work_items_record::read_again(app),
-                }
+                work_items_record::read_again(app);
             }
             result
         }
