@@ -753,6 +753,11 @@ pub(crate) fn work_items_save_block_reason(app: &SolveApp, command: &str, params
     // The two conditions are independent: another checkout's writer must not mask a reload that
     // still owns this save's destination.
     let target = target.as_deref();
+    if work_items_record::recovery_waiting_for_writer(app).any(|checkout| {
+        target.is_some_and(|path| intcad_project::path::relative_within(path, checkout).is_some())
+    }) {
+        return Some("ui.work_items_recovery_sign_in_wait");
+    }
     let owners = || work_items_record::unsettled_writes(app).filter(|(checkout, _)| {
         let active_destination = target.is_none()
             || target == app.session.path.as_deref().map(std::path::Path::new);
@@ -3877,6 +3882,7 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
     [
         ("ticketsSignInToChange", "ui.tickets_sign_in_to_change"),
         ("ticketsSignInAction", "account.prompt_sign_in"),
+        ("workItemsRecoverySignInWait", "ui.work_items_recovery_sign_in_wait"),
         ("workItemsTitle", "ui.work_items_title"),
         ("workItemsNoticeTitle", "ui.work_items_notice_title"),
         ("workItemsNoticeDelivered", "ui.work_items_notice_delivered"),

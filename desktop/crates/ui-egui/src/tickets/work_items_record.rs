@@ -304,6 +304,8 @@ pub struct State {
     project_open: BTreeSet<RootKey>,
     /// Roots whose admitted write or explicit recovery waits for the first real scan.
     pending_recovery: BTreeSet<RootKey>,
+    /// Interrupted operations observed with a live admission but no writer.
+    waiting_for_writer: BTreeSet<RootKey>,
     account_epoch: AccountEpoch,
     /// The page's Recover action after an incomplete publication, running on a worker.
     recovering: Option<RecoveryRun>,
@@ -838,6 +840,7 @@ fn project_closed(state: &mut State, root: &RootKey, roots: &BTreeSet<RootKey>) 
     state.open_roots.remove(root);
     state.project_open.remove(root);
     state.pending_recovery.remove(root);
+    state.waiting_for_writer.remove(root);
     state.restore_confirm.remove(root);
     state.discard_confirm.remove(root);
 }
@@ -1099,6 +1102,7 @@ pub fn tick(app: &mut SolveApp) {
         clear(&mut app.tickets.work_items_record);
         return;
     };
+    let writer = crate::save_job::signed_in_writer(app);
     let key = format!(
         "{}|{}",
         root.display(),
@@ -1111,7 +1115,8 @@ pub fn tick(app: &mut SolveApp) {
             state.deferred_root = Some(root.clone());
         }
         // A normal save on the already-scanned checkout must not show a wait at all.
-        if state.scanned.as_deref() == Some(key.as_str()) {
+        let can_resume = writer && (state.project_open.contains(&root) || state.pending_recovery.contains(&root));
+        if state.scanned.as_deref() == Some(key.as_str()) && !can_resume {
             state.wait = None;
             return;
         }
@@ -1153,7 +1158,7 @@ pub fn tick(app: &mut SolveApp) {
     }
     // This is a real scan attempt: the automatic project-open admission is consumed even if the
     // store cannot be opened. A write admission survives until a successful scan of its root.
-    let project_open = app.tickets.work_items_record.project_open.remove(&root);
+    let project_open = writer && app.tickets.work_items_record.project_open.remove(&root);
     let pending_recovery = app.tickets.work_items_record.pending_recovery.contains(&root);
     app.tickets.work_items_record.scanned = Some(key);
     // A read rescan keeps pending restore/discard decisions. They are cleared only when the
@@ -1171,8 +1176,10 @@ pub fn tick(app: &mut SolveApp) {
             return;
         }
     };
-    state.pending_recovery.remove(&root);
-    let admitted = project_open || pending_recovery;
+    if writer {
+        state.pending_recovery.remove(&root);
+    }
+    let admitted = writer && (project_open || pending_recovery);
     let git = store.git();
     let (journals, journal_error) = match journal_exists(git) {
         Ok(found) => (found, None),
@@ -1189,7 +1196,14 @@ pub fn tick(app: &mut SolveApp) {
     // A marker without a journal is a writer that exited after taking the lock and before it
     // wrote anything: automatic recovery is safe only when no process holds the guard. That is
     // certain for `Stale`; `Live` and every unverifiable state wait for the page's Recover action.
-    let mut lock = match Lock::presence(git) {
+    let presence = Lock::presence(git);
+    let interrupted = journals || journal_error.is_some() || matches!(&presence, Ok(Presence::Stale { .. }));
+    if !writer && interrupted && (state.project_open.contains(&root) || pending_recovery) {
+        state.waiting_for_writer.insert(root.clone());
+    } else {
+        state.waiting_for_writer.remove(&root);
+    }
+    let mut lock = match presence {
         Ok(Presence::None) => None,
         Ok(Presence::Live { pid }) => Some(LockNotice { pid, error: None }),
         Ok(Presence::Stale { pid }) => {
@@ -1224,7 +1238,7 @@ pub fn tick(app: &mut SolveApp) {
         lock = Some(LockNotice { pid: None, error: None });
     }
     #[cfg(feature = "test-support")]
-    let injected = state.test_recovery.take();
+    let injected = writer.then(|| state.test_recovery.take()).flatten();
     #[cfg(not(feature = "test-support"))]
     let injected: Option<Vec<Recovery>> = None;
     let journals = journals || injected.is_some();
@@ -1397,6 +1411,7 @@ pub fn page(app: &SolveApp) -> Value {
         "lock": state.lock,
         "recovered": state.recovered,
         "recoveryWait": state.wait,
+        "waitingForWriter": shown.is_some_and(|root| state.waiting_for_writer.contains(root)),
         "recoveryRunning": recovery_busy(app) || state.inspecting.is_some(),
         "recoveryArchives": state.archives,
         "restoreConfirm": restore,
@@ -2060,6 +2075,10 @@ pub(super) fn owner_reason(app: &SolveApp) -> Option<String> {
 
 pub(super) fn checkout_owner_reason(app: &SolveApp, target: &RootKey) -> Option<String> {
     unsettled_writes(app).find(|(checkout, _)| *checkout == target).map(|(_, kind)| kind.operation().reason(false))
+}
+
+pub(super) fn recovery_waiting_for_writer(app: &SolveApp) -> impl Iterator<Item = &RootKey> {
+    app.tickets.work_items_record.waiting_for_writer.iter()
 }
 
 #[cfg(feature = "test-support")]
