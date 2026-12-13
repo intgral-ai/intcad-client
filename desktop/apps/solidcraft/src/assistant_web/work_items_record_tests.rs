@@ -1327,24 +1327,17 @@ fn record_missing_identity_child() {
     assert_eq!(new_design.count(), new_base + 1, "the new untracked design records after identity");
     assert!(new_design.commit_paths("HEAD").contains(&"New.sc".to_string()), "{:?}", new_design.commit_paths("HEAD"));
 
-    // A signed-out person may still set the repository-local identity and record a save whose
-    // snapshot was already taken: neither needs the account.
+    // Saving a design is independent of the panel. Setting Git identity from the panel is not.
     let mut signed_out = Host::with_identity("identity-signed-out", false, false);
     let signed_out_base = signed_out.count();
     signed_out.change_design();
     signed_out.save("file.save", json!({}));
     assert_eq!(signed_out.state()["workItemsRecord"]["identity"], true);
     let context = signed_out.context();
-    signed_out.send(json!({"type":"ticket_work_items_identity","context":context})).unwrap();
-    {
-        let baseline = signed_out.app.new_project_baseline.as_mut().expect("the identity form opens signed out");
-        baseline.name = "Signed Out Person".into();
-        baseline.email = "signed-out@example.invalid".into();
-    }
-    signed_out.click_dialog_ok();
-    signed_out.wait_record();
-    assert_eq!(signed_out.count(), signed_out_base + 1, "the snapshot's record retries signed out");
-    assert_eq!(signed_out.state()["workItemsRecord"]["status"], "recorded");
+    assert_eq!(signed_out.send(json!({"type":"ticket_work_items_identity","context":context})).unwrap_err(), "Sign in to make changes");
+    assert!(signed_out.app.new_project_baseline.is_none());
+    assert_eq!(signed_out.count(), signed_out_base);
+    assert_eq!(signed_out.state()["refusal"], json!({"kind":"sign_in_to_make_changes"}));
 }
 
 #[test]
@@ -1645,9 +1638,9 @@ fn record_page_ipc_requires_a_signed_in_host_and_record_now_records() {
     let context = signed_out.context();
     let base = signed_out.count();
     let error = signed_out.send(json!({"type":"ticket_work_items_record_now","context":context})).unwrap_err();
-    assert!(error.contains("sign in"), "{error}");
+    assert_eq!(error, "Sign in to make changes");
     let error = signed_out.send(json!({"type":"ticket_work_items_record_retry","context":context})).unwrap_err();
-    assert!(error.contains("sign in"), "{error}");
+    assert_eq!(error, "Sign in to make changes");
     signed_out.wait_record();
     assert_eq!(signed_out.count(), base, "a signed-out page cannot record");
 
@@ -1805,7 +1798,7 @@ fn recovery_force_is_signed_in_and_has_no_assistant_or_control_route() {
     let mut signed_out = Host::signed_out("force-out");
     let context = signed_out.context();
     let error = signed_out.send(json!({"type":"ticket_work_items_recovery_force","context":context})).unwrap_err();
-    assert!(error.contains("sign in"), "{error}");
+    assert_eq!(error, "Sign in to make changes");
 
     let mut host = Host::new("force-routes");
     let message = json!({"type":"ticket_work_items_recovery_force","context":"1"}).to_string();
@@ -1815,7 +1808,7 @@ fn recovery_force_is_signed_in_and_has_no_assistant_or_control_route() {
     let signed_out_context = signed_out.context();
     for route in ["ticket_work_items_recovery_restore", "ticket_work_items_recovery_keep", "ticket_work_items_recovery_discard"] {
         let error = signed_out.send(json!({"type":route,"context":signed_out_context,"action":"test"})).unwrap_err();
-        assert!(error.contains("sign in"), "{route}: {error}");
+        assert_eq!(error, "Sign in to make changes", "{route}");
         let message = json!({"type":route,"context":"1","action":"test"}).to_string();
         assert!(ui::agent_chat::web::act(&mut host.app, &host.ctx, &message).is_err(), "{route}");
         assert!(intcad_project::command::find(route).is_none(), "{route}");
@@ -3099,7 +3092,7 @@ fn lock_recovery_is_signed_in_and_has_no_assistant_or_control_route() {
     let mut signed_out = Host::signed_out("lock-out");
     let context = signed_out.context();
     let error = signed_out.send(json!({"type":"ticket_work_items_lock_recover","context":context})).unwrap_err();
-    assert!(error.contains("sign in"), "{error}");
+    assert_eq!(error, "Sign in to make changes");
 
     let mut host = Host::new("lock-routes");
     let message = json!({"type":"ticket_work_items_lock_recover","context":"1"}).to_string();
@@ -3272,9 +3265,9 @@ fn tickets_identity_child() {
     if std::env::var_os("INTCAD_RECORD_IDENTITY_IPC_CHILD").is_none() {
         return;
     }
-    let mut host = Host::with_identity("identity-action", false, false);
+    let mut host = Host::with_identity("identity-action", false, true);
     let context = host.context();
-    // It only writes the repository's local Git configuration, so the signed-out page may ask.
+    // The signed-in page can open the repository-local identity form.
     host.send(json!({"type":"ticket_work_items_identity","context":context})).unwrap();
     let baseline = host.app.new_project_baseline.as_ref().expect("the identity form is open");
     let available = intcad_project::work_items::WorkItems::identity_available(&host.root);
