@@ -16,7 +16,7 @@ use std::sync::{
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use intcad_entitlement::{
-    AccountId, AccountService, AuthenticatedHostScope, Availability, BillingPort, BudgetTable, Capability, EntryCategory, Grant, GrantId,
+    AccountId, AccountService, Admission, AuthenticatedHostScope, Availability, BillingPort, BudgetTable, Capability, EntryCategory, Grant, GrantId,
     HostSessionBinding, InstallationId, MonotonicClock, MonotonicInstant, OperationId, OperationStatus, Refusal, RefusalCode,
 };
 use serde_json::{Value, json};
@@ -112,6 +112,18 @@ impl BillingPort for CountingBilling {
         self.0.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
+}
+
+#[test]
+fn the_control_port_classifies_only_ticket_reads_as_no_credit() {
+    let mut budget = BudgetTable::unverified_default();
+    budget.set_verified(Capability::Control, EntryCategory::DirectControl, Duration::from_secs(30));
+    let mut billing = CountingBilling(Arc::new(AtomicUsize::new(0)));
+
+    let (read, _) = ControlRequest::trusted_control("engine.execute", json!({"command":"ticket.list"}));
+    assert!(matches!(ui::control::admit_control_request(&read, &budget, &mut billing), Admission::Allowed));
+    let (write, _) = ControlRequest::trusted_control("engine.execute", json!({"command":"ticket.update"}));
+    assert!(matches!(ui::control::admit_control_request(&write, &budget, &mut billing), Admission::NewlyAdmitted { .. }));
 }
 
 struct TestClock;
