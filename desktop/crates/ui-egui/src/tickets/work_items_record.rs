@@ -743,7 +743,7 @@ pub(super) fn checkout_path(app: &SolveApp) -> Option<&std::path::Path> {
 
 #[cfg(feature = "test-support")]
 pub(super) fn test_submit_notice(app: &mut SolveApp, root: &std::path::Path, notice: WriteNotice) {
-    let report = WriteReport::journal(RootKey::new(root), true, account_epoch(app), Some(notice));
+    let report = WriteReport::journal(RootKey::new(root), true, account_epoch(app), Some(notice), OwnerOperation::Delivery);
     write_finished(app, report);
 }
 
@@ -786,12 +786,13 @@ pub(super) fn notice_page(app: &SolveApp) -> NoticePage {
     let Some(root) = readable_checkout(app) else { return NoticePage::default() };
     let Some(project) = state.notices.get(root) else { return NoticePage::default() };
     if let Some((warning, more)) = project.warnings.split_first() {
-        let can_recover = app.tickets.work_items.snapshot().is_some()
-            && crate::save_job::panel_write_available(app)
-            && !owner_operation_busy(app)
-            && save_or_edit_busy(app, root).is_none();
+        // Supply the intended action so the notice can replace it with sign-in or disable
+        // it for the shared slot. A save or edit outside that slot still withholds recovery.
+        let show_primary = app.tickets.work_items.snapshot().is_some()
+            && (!crate::save_job::panel_write_available(app) || slot_owner(app).is_some()
+                || save_or_edit_busy(app, root).is_none());
         let mut additional: Vec<_> = more.iter().map(|notice| notice.page(root, None)).collect();
-        let mut first = warning.page(root, can_recover.then_some("recover"));
+        let mut first = warning.page(root, show_primary.then_some("recover"));
         if project.warnings_overflow {
             let last = additional.last_mut().unwrap_or(&mut first);
             last["moreUnverified"] = json!(crate::i18n::tr_reading("ui.work_items_notice_more_unverified"));
@@ -1577,7 +1578,7 @@ fn run_archive_write<T>(
 ) -> (WriteReport, Result<T, PageError>) {
     let mut may_have_written = false;
     let result = run(&mut || may_have_written = true).map_err(|error| PageError::of_action(&error));
-    (WriteReport::journal(root.clone(), may_have_written, account, None), result)
+    (WriteReport::journal(root.clone(), may_have_written, account, None, OwnerOperation::Recovery), result)
 }
 
 fn finish_archive_write<T>(app: &mut SolveApp, (report, result): (WriteReport, Result<T, PageError>)) -> Result<T, PageError> {
@@ -1990,10 +1991,6 @@ pub(super) fn owner_gated(kind: &str) -> bool {
         | "ticket_work_items_contribution_start" | "ticket_work_items_create" | "ticket_work_items_edit"
         | "ticket_work_items_comment" | "ticket_work_items_requirement_add"
         | "ticket_work_items_setup" | "ticket_work_items_identity")
-}
-
-pub(crate) fn owner_operation_busy(app: &SolveApp) -> bool {
-    slot_owner(app).is_some()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

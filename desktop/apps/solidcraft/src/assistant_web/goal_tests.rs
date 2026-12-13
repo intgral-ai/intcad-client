@@ -4329,7 +4329,10 @@ fn an_unverified_notice_and_its_hold_outlive_a_newer_delivery() {
     fixture.app.drain_account_lifecycle();
     let signed_out = fixture.state();
     assert_eq!(signed_out["workItemsNotice"]["commit"], warning["commit"]);
-    assert!(signed_out["workItemsNotice"]["primaryAction"].is_null());
+    assert_eq!(signed_out["workItemsCanComment"], false);
+    assert_eq!(signed_out["workItemsNotice"]["primaryAction"], "recover",
+        "the terminal notice needs the recovery intent to offer sign-in");
+    assert_eq!(signed_out["workItemsNotice"]["summary"], warning["summary"]);
     assert!(ui::tickets::test_delivery_change_held(&fixture.app, &fixture.root, DELIVERY_REF));
     fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("alice")));
     ui::tickets::pass_host(&mut fixture.app);
