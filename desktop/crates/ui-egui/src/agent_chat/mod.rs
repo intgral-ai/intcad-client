@@ -2853,8 +2853,7 @@ fn approve_with(app: &mut SolveApp, id: u64, allow: bool, why: &str) {
 
 /// Run an admitted request of the agent's: on the turn's copy of the design while its changes are
 /// previewed ([`review`]), otherwise in the window's queue, as the control channel runs requests.
-fn hand_over(app: &mut SolveApp, mut req: ControlRequest) {
-    if review::running(&app.agent_chat) {
+fn hand_over(app: &mut SolveApp, mut req: ControlRequest) {    if review::running(&app.agent_chat) {
         match review::route(&req.method, &req.params) {
             Some(true) => {
                 // The copy skips `execution_guard::admit`. It runs no Client command today, but
@@ -2906,6 +2905,19 @@ fn hand_over(app: &mut SolveApp, mut req: ControlRequest) {
             let _ = req.reply.send(crate::execution_guard::refusal_json(&error));
         }
     }
+}
+
+/// Host tests: start the turn on a copy of the design and hand one request to the preview route
+/// exactly as [`hand_over`] does while the preview runs.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn test_preview_hand_over(app: &mut SolveApp, mut req: ControlRequest) {
+    if req.chat_turn.is_none() {
+        req.chat_turn = Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)));
+    }
+    app.agent_chat.force_preview = true;
+    review::begin(app);
+    hand_over(app, req);
 }
 
 /// Recognise only explicit English edit requests; informational questions stay quiet.

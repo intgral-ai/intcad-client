@@ -875,6 +875,29 @@ pub(crate) fn release_reissue_unstarted(app: &mut SolveApp, reissue: &mut Reissu
     }
 }
 
+/// Host tests: build one in-app Assistant request and, when `admitted`, take exactly the
+/// admission `agent_chat::hand_over` takes after an approval; then hold it in the window's
+/// queue as a file operation does.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn test_hold_chat_request(
+    app: &mut SolveApp,
+    method: impl Into<String>,
+    params: Value,
+    admitted: bool,
+) -> (std::sync::mpsc::Receiver<ControlResponse>, std::sync::Arc<AtomicBool>) {
+    let (mut req, rx) = ControlRequest::trusted_mastra(method, params);
+    let turn = std::sync::Arc::new(AtomicBool::new(true));
+    req.chat_turn = Some(std::sync::Arc::clone(&turn));
+    if admitted {
+        crate::execution_guard::admit(app, &mut req)
+            .unwrap_or_else(|error| panic!("the held request must be admitted: {}", crate::execution_guard::refusal_json(&error)));
+        admit_once(app, &mut req).unwrap_or_else(|refusal| panic!("the held request must take its admission: {}", refusal.message));
+    }
+    app.control_held.push_back(req);
+    (rx, turn)
+}
+
 /// A path that answers a controlled entry from an async worker has no typed admission carried
 /// into a durable commit gate yet. Refuse it before any work or grant, pending Task 8/9; free
 /// human and browser entries stay on this path unchanged.

@@ -6,9 +6,16 @@
 //! without `expectedDocument`. Reads, requests without a chat turn and signed-in turns are
 //! unchanged. Headless egui through `control::handle` and the window's request queue.
 
-use std::sync::{Arc, atomic::AtomicBool};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use intcad_entitlement::Refusal;
+use intcad_entitlement::{
+    AccountId, AccountService, AuthenticatedHostScope, Availability, BillingPort, BudgetTable, Capability, EntryCategory, Grant, GrantId,
+    HostSessionBinding, InstallationId, MonotonicClock, MonotonicInstant, OperationId, OperationStatus, Refusal, RefusalCode,
+};
 use serde_json::{Value, json};
 use solidcraft_ui_egui::{
     self as ui, ControlRequest,
@@ -86,6 +93,174 @@ fn app(who: Who) -> Harness {
 
 fn turn() -> Arc<AtomicBool> {
     Arc::new(AtomicBool::new(true))
+}
+
+/// A billing port that grants inside this test and counts releases.
+struct CountingBilling(Arc<AtomicUsize>);
+
+impl BillingPort for CountingBilling {
+    fn admit(&mut self, operation: &OperationId, capability: Capability, _entry: EntryCategory) -> Result<Grant, Refusal> {
+        Ok(Grant::from_server(GrantId::new(format!("grant_{}", operation.as_str())), capability, MonotonicInstant::from_millis(60_000)))
+    }
+    fn commit(&mut self, _operation: &OperationId, result: intcad_entitlement::BillingResult) -> Result<intcad_entitlement::BillingResult, Refusal> {
+        Ok(result)
+    }
+    fn release(&mut self, _operation: &OperationId, _reason: RefusalCode) -> Result<(), Refusal> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+struct TestClock;
+
+impl MonotonicClock for TestClock {
+    fn now(&self) -> MonotonicInstant {
+        MonotonicInstant::from_millis(0)
+    }
+    fn wall_now(&self) -> SystemTime {
+        UNIX_EPOCH
+    }
+}
+
+/// The operation journal seen by the admission: every operation stays held (non-terminal).
+struct HeldOperations;
+
+impl AccountService for HeldOperations {
+    fn status(&self) -> Result<Availability, Refusal> {
+        Ok(Availability { online: true, version_supported: true, model_available: true, balance: 100, held: 0, reasons: Vec::new() })
+    }
+    fn authorize(&mut self, _scope: &AuthenticatedHostScope, _capability: Capability) -> Result<Grant, Refusal> {
+        Err(Refusal::new(RefusalCode::AuthUnavailable, "the fixture does not authorize"))
+    }
+    fn begin(
+        &mut self,
+        _scope: &AuthenticatedHostScope,
+        _operation: &OperationId,
+        _capability: Capability,
+        _entry: EntryCategory,
+    ) -> Result<intcad_entitlement::Admission, Refusal> {
+        Err(Refusal::new(RefusalCode::AuthUnavailable, "the fixture does not admit"))
+    }
+    fn finalize(
+        &mut self,
+        _scope: &AuthenticatedHostScope,
+        _operation: &OperationId,
+        _result: intcad_entitlement::BillingResult,
+    ) -> Result<OperationStatus, Refusal> {
+        Err(Refusal::new(RefusalCode::AuthUnavailable, "the fixture does not finalize"))
+    }
+    fn operation(&self, _scope: &AuthenticatedHostScope, _operation: &OperationId) -> Result<OperationStatus, Refusal> {
+        Ok(OperationStatus::Held)
+    }
+}
+
+/// Install one held-operation admission for the in-app Assistant entry (`Mastra`), and return
+/// the count of releases the billing port sees.
+fn install_admission(app: &mut ui::SolveApp) -> Arc<AtomicUsize> {
+    let releases = Arc::new(AtomicUsize::new(0));
+    let mut budget = BudgetTable::unverified_default();
+    budget.set_verified(Capability::Harness, EntryCategory::Mastra, Duration::from_secs(30));
+    app.install_billing(Box::new(CountingBilling(Arc::clone(&releases))), budget);
+    app.install_commit_authority(
+        AuthenticatedHostScope::new(
+            AccountId::new("held-account"),
+            InstallationId::new("held-installation"),
+            HostSessionBinding::new("held-session"),
+        ),
+        Box::new(HeldOperations),
+        Box::new(TestClock),
+    );
+    releases
+}
+
+/// An installed account port whose answer follows a shared flag.
+struct FlaggedAccount(Arc<AtomicBool>);
+
+impl AccountPort for FlaggedAccount {
+    fn view(&self) -> AccountView {
+        if self.0.load(Ordering::Relaxed) {
+            AccountView { signed_in: true, account_label: Some("synthetic-account".into()), ..AccountView::signed_out() }
+        } else {
+            AccountView::signed_out()
+        }
+    }
+    fn refresh_status(&mut self) -> Result<AccountView, Refusal> {
+        Ok(self.view())
+    }
+    fn delete_account_guide(&self) -> DeleteAccountGuide {
+        DeleteAccountGuide { help_url: "", steps: &[] }
+    }
+    fn own_model_view(&self) -> Option<OwnModelView> {
+        None
+    }
+    fn begin_device_code(&self) -> Result<DeviceCode, Refusal> {
+        unreachable!()
+    }
+    fn sign_in(&mut self) -> Result<(), Refusal> {
+        unreachable!()
+    }
+    fn sign_out(&mut self) -> Result<(), Refusal> {
+        unreachable!()
+    }
+    fn switch_account(&mut self) -> Result<(), Refusal> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn a_cancelled_held_request_releases_its_admission_once() {
+    let mut h = Harness::new();
+    let releases = install_admission(&mut h.app);
+    h.app.account = ui::account::State::with_port(Box::new(FlaggedAccount(Arc::new(AtomicBool::new(true)))));
+    let expected = stamp(&mut h);
+    let (reply, turn) = ui::control::test_hold_chat_request(
+        &mut h.app,
+        "engine.execute",
+        json!({"command":"ticket.list","params":{},"expectedDocument":expected}),
+        true,
+    );
+    turn.store(false, Ordering::Relaxed);
+    h.frames(1);
+    let reply = reply.try_recv().expect("the queue answers the cancelled request");
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["errorDetails"]["code"], "CANCELLED", "{reply}");
+    assert_eq!(releases.load(Ordering::Relaxed), 1, "the refused request released its held admission");
+    h.frames(1);
+    assert_eq!(releases.load(Ordering::Relaxed), 1, "nothing is released twice");
+}
+
+#[test]
+fn a_sign_out_before_the_held_pop_releases_the_admission_once() {
+    let mut h = Harness::new();
+    let releases = install_admission(&mut h.app);
+    let signed_in = Arc::new(AtomicBool::new(true));
+    h.app.account = ui::account::State::with_port(Box::new(FlaggedAccount(Arc::clone(&signed_in))));
+    let (reply, _turn) = ui::control::test_hold_chat_request(
+        &mut h.app,
+        "engine.execute",
+        json!({"command":"ticket.update","params":{"id":"T-1","action":"comment","text":"held"}}),
+        true,
+    );
+    signed_in.store(false, Ordering::Relaxed);
+    h.app.account.process_actions();
+    h.frames(1);
+    let reply = reply.try_recv().expect("the queue answers the refused request");
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["errorDetails"]["code"], "AUTH_REQUIRED", "{reply}");
+    assert_eq!(releases.load(Ordering::Relaxed), 1, "the refused request released its held admission");
+    h.frames(1);
+    assert_eq!(releases.load(Ordering::Relaxed), 1, "nothing is released twice");
+
+    // A request that never took an admission is unaffected by the release.
+    let (plain, _turn) = ui::control::test_hold_chat_request(
+        &mut h.app,
+        "engine.execute",
+        json!({"command":"ticket.update","params":{"id":"T-1","action":"comment","text":"held"}}),
+        false,
+    );
+    h.frames(1);
+    assert_eq!(plain.try_recv().unwrap()["errorDetails"]["code"], "AUTH_REQUIRED");
+    assert_eq!(releases.load(Ordering::Relaxed), 1, "a request that was never admitted is not released");
 }
 
 /// Run one request at the window's dispatch seam, from a chat turn or not.
