@@ -69,3 +69,56 @@ fn engine_execute_work_item_commit_is_still_refused() {
         .unwrap_err();
     assert!(reply.contains("ticket writes are not available") && reply.contains("work_item.commit"), "{reply}");
 }
+
+#[test]
+fn remote_holds_fetch_and_unknown_record_command_ids() {
+    let mut backend = Remote::new("127.0.0.1:0", None);
+    for (id, spelling) in [
+        ("work_item.fetch", "work_item.fetch"),
+        ("ticket.archive", " TICKET.Archive "),
+        ("goal.archive", "goal.archive"),
+        ("work_item.new_write", " Work_Item.New_Write "),
+    ] {
+        let step = json!({"command": spelling, "params": {}});
+        for (method, params) in [
+            ("engine.execute", step.clone()),
+            ("command", json!({"id": spelling, "params": {}})),
+            ("engine.batch", json!({"commands": [step.clone()]})),
+            ("engine.script", json!([step.clone()])),
+        ] {
+            let reply = backend.call(method, params).unwrap_err();
+            assert!(reply.contains("ticket writes are not available") && reply.contains(id), "{method} {spelling}: {reply}");
+        }
+    }
+}
+
+#[test]
+fn bare_script_wrappers_are_held() {
+    let mut backend = Remote::new("127.0.0.1:0", None);
+    let step = json!({"command": "ticket.update", "params": {"id":"T1","action":"comment","text":"x"}});
+    let script = json!({"commands": [step.clone()]});
+    for (method, params) in [
+        ("command", json!({"id":"script","params":script.clone()})),
+        ("engine.execute", json!({"command":"script","params":script.clone()})),
+        ("engine.batch", json!({"commands":[{"command":"script","params":script.clone()}]})),
+        ("engine.script", json!({"commands":[{"command":"script","params":script.clone()}]})),
+        ("engine.batch", json!({"commands":[{"command":"execute","params":{"command":"script","params":script.clone()}}]})),
+    ] {
+        let reply = backend.call(method, params).unwrap_err();
+        assert!(reply.contains("ticket writes are not available") && reply.contains("ticket.update"), "{method}: {reply}");
+    }
+}
+
+#[test]
+fn reads_and_non_record_prefixes_are_not_held() {
+    let mut backend = Headless::default();
+    for (method, params) in [
+        ("command", json!({"id":"ticket.list","params":{}})),
+        ("engine.execute", json!({"command":"work_item.history","params":{"item":"item"}})),
+        ("command", json!({"id":"project.archive","params":{}})),
+        ("command", json!({"id":"tickets.archive","params":{}})),
+    ] {
+        let reply = backend.call(method, params.clone()).unwrap_err();
+        assert!(!reply.contains("ticket writes are not available"), "{method} {params}: {reply}");
+    }
+}
