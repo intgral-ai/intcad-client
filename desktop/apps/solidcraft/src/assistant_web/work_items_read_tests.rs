@@ -409,6 +409,32 @@ fn tickets_read_version_advances_for_a_fresh_item_list_not_a_state_push() {
 }
 
 #[test]
+fn tickets_read_version_waits_for_every_definition_in_the_list() {
+    let mut host = ReadHost::new();
+    let context = host.context();
+    host.send(json!({"type":"ticket_work_items_close", "context":context})).unwrap();
+    host.settle_read();
+    let state = host.state();
+    assert!(state["workItems"]["detail"].is_null());
+    let before = state["workItems"]["readVersion"].as_u64().unwrap();
+    let task = format!("refs/heads/task/{}", host.item);
+    let main = host.git.resolve("HEAD").unwrap();
+    // The ref still exists, but the commit it points to has no definition for it.
+    host.git.text(&["update-ref", &task, &main]).unwrap();
+    host.refresh();
+    let partial = host.state();
+    assert!(partial["workItems"]["error"].is_null(), "discovery itself should succeed");
+    assert!(partial["workItems"]["items"][0]["locations"][0]["error"].is_object(), "{partial}");
+    assert_eq!(partial["workItems"]["readVersion"], before);
+
+    host.git.text(&["update-ref", &task, &host.task_tip]).unwrap();
+    host.refresh();
+    let complete = host.state();
+    assert!(complete["workItems"]["items"][0]["locations"][0]["error"].is_null());
+    assert_eq!(complete["workItems"]["readVersion"], before + 1);
+}
+
+#[test]
 fn tickets_a_comparison_keeps_its_review_while_the_header_retries() {
     let mut host = ReadHost::new();
     let reference = host.add_contribution("Alice");
