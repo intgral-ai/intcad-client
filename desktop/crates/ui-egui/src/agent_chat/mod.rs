@@ -3035,6 +3035,38 @@ pub(crate) fn poll_bridge_admission(app: &mut SolveApp, ctx: &egui::Context) {
     }
 }
 
+/// Feed one backend request into the real chat pump without starting an external agent.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_pump_work_command(
+    app: &mut SolveApp,
+    command: &str,
+    params: Value,
+) -> std::sync::mpsc::Receiver<crate::control::ControlResponse> {
+    app.agent_chat.turn = Some(Turn {
+        id: 1,
+        active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        start_doc: app.session.doc.clone(),
+        start_undo: app.session.undo.len(),
+        changes: 0,
+        requests: 0,
+        limit_told: false,
+        tools_available: true,
+        tool_called: false,
+        replied: false,
+        edit_requested: true,
+        label: "Work Items test".into(),
+    });
+    let (req, reply) = ControlRequest::trusted_mastra(
+        "engine.execute", json!({"command": command, "params": params}),
+    );
+    let (send, recv) = std::sync::mpsc::channel();
+    send.send(req).ok().unwrap();
+    app.agent_chat.tools_rx = Some(recv);
+    pump_tools(app);
+    reply
+}
+
 /// The requests the agent's tools sent through the chat's endpoint: each one passes the gate.
 fn pump_tools(app: &mut SolveApp) {
     let Some(rx) = app.agent_chat.tools_rx.take() else { return };

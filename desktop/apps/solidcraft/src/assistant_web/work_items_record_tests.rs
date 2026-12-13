@@ -5215,6 +5215,44 @@ fn window_work_inbox_native_responses() {
 }
 
 #[test]
+fn window_work_chat_pump_requires_sign_in_and_writes_when_signed_in() {
+    let mut host = Host::signed_out("window-work-chat-pump");
+    host.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
+    let goal = inbox_goal(&host, "A bound goal");
+    let item_ref = WorkItems::task_ref_for(&goal);
+    let git = |root: &std::path::Path, args: &[&str]| {
+        let output = std::process::Command::new("git").current_dir(root).args(args).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        output.stdout
+    };
+    let refs = git(&host.root, &["show-ref"]);
+    let item_files = git(&host.root, &["ls-tree", "-rz", &item_ref, "--", ".intcad"]);
+    assert!(!item_files.is_empty());
+    let params = json!({"id": goal, "text": "The assistant recorded this from the bound window."});
+    let refused = ui::agent_chat::test_pump_work_command(&mut host.app, "work_item.comment", params.clone())
+        .try_recv().expect("the signed-out tool receives a refusal");
+    assert_eq!(refused["errorDetails"]["code"], "AUTH_REQUIRED", "{refused}");
+    assert_eq!(refused["error"], "sign in to change tickets: the Assistant changes tickets, goals and Work Items only while someone is signed in to Intcad; reading them needs no sign-in");
+    assert_eq!(git(&host.root, &["show-ref"]), refs);
+    assert_eq!(git(&host.root, &["ls-tree", "-rz", &item_ref, "--", ".intcad"]), item_files);
+
+    host.app.account = ui::account::State::with_port(Box::new(Account));
+    ui::work_items_session::bind(&mut host.app, &goal).unwrap();
+    let reply = ui::agent_chat::test_pump_work_command(&mut host.app, "work_item.comment", params.clone());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let recorded = loop {
+        host.app.logic(&host.ctx);
+        if let Ok(result) = reply.try_recv() { break result }
+        assert!(Instant::now() < deadline, "the admitted comment did not finish");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(recorded["ok"], true, "{recorded}");
+    assert_ne!(git(&host.root, &["show-ref"]), refs);
+    let events = WorkItems::open(&host.root).unwrap().events(&goal).unwrap();
+    assert!(serde_json::to_value(events).unwrap().to_string().contains(params["text"].as_str().unwrap()));
+}
+
+#[test]
 fn window_work_one_session() {
     let mut host = Host::new("window-one-session");
     let binding = ui::work_items_session::bind(&mut host.app, "g01")
