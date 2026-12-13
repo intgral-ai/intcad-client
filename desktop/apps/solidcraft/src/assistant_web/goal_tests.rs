@@ -1046,6 +1046,7 @@ fn manual_reopen_history(app: &SolveApp) -> usize {
 fn second_project_box(length: u32, width: u32, height: u32) -> (PathBuf, Vec<u8>, Temp) {
     let owner = Temp::new("goal-held");
     let root = owner.join("project");
+    std::fs::create_dir(&root).unwrap();
     let out = std::process::Command::new("git").current_dir(&root).args(["init", "-qb", "main"]).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let git = Git::open(&root).unwrap();
@@ -1888,6 +1889,7 @@ fn prepare_notice_change(fixture: &mut Goal, preview: Value) {
 fn open_second_project(app: &mut SolveApp) -> (PathBuf, u64, Temp) {
     let owner = Temp::new("goal-second");
     let root = owner.join("project");
+    std::fs::create_dir(&root).unwrap();
     let out = std::process::Command::new("git").current_dir(&root).args(["init", "-qb", "main"]).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let git = Git::open(&root).unwrap();
