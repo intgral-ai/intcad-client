@@ -835,33 +835,22 @@ pub(crate) fn settle_recovered_record(
             reason: "recovery confirmed the saved changes were not recorded".into(),
             situation: Situation::NotRecorded, retryable: path.is_some(), identity: false,
         }
-    } else if outcomes.iter().any(|outcome| matches!(outcome, Recovery::Cleaned(_))) {
-        let Ok(git) = intcad_project::work_items::Git::open_bounded(
-            git.root(), std::time::Instant::now() + std::time::Duration::from_secs(2), 32,
-        ) else { return };
-        if !checkout.verifies_opened(git.root()) {
-            return;
+    } else if let Some(path) = path.as_deref() {
+        match intcad_project::work_items::action::saved_design_version(git, path) {
+            Ok(Some(commit)) => RecordStateView::Recorded { commit, warning: None },
+            Ok(None) => RecordStateView::NotRecorded {
+                reason: "the saved design differs from the current version".into(),
+                situation: Situation::NotRecorded, retryable: true, identity: false,
+            },
+            Err(error) => RecordStateView::Unverified { reason: error.to_string() },
         }
+    } else if outcomes.iter().any(|outcome| matches!(outcome, Recovery::Cleaned(_))) {
         let Ok(head) = git.resolve("HEAD") else { return };
         let Ok(entries) = git.blocking_status() else { return };
-        let commit = if let Some(path) = path.as_deref() {
-            if entries.iter().any(|entry| entry.path == path)
-                || !std::fs::symlink_metadata(git.root().join(path)).is_ok_and(|metadata| metadata.is_file())
-                || !git.text(&["cat-file", "-t", &format!("{head}:{path}")]).is_ok_and(|kind| kind == "blob")
-            {
-                return;
-            }
-            git.text(&["log", "-1", "--format=%H", &head, "--", path]).ok()
-        } else if entries.is_empty() {
-            Some(head.clone())
-        } else {
-            None
-        };
-        let Some(commit) = commit.filter(|commit| !commit.is_empty()) else { return };
-        if git.resolve("HEAD").ok().as_ref() != Some(&head) {
+        if !entries.is_empty() || git.resolve("HEAD").ok().as_ref() != Some(&head) {
             return;
         }
-        RecordStateView::Recorded { commit, warning: None }
+        RecordStateView::Recorded { commit: head, warning: None }
     } else {
         return;
     };

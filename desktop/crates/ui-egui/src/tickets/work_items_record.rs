@@ -1795,7 +1795,7 @@ fn settle_recovery(app: &mut SolveApp, settlement: RecoverySettlement) {
     match reply.result {
         Ok(outcomes) => {
             if current_account
-                && let Ok(git) = Git::open_bounded(&root, Instant::now() + Duration::from_secs(2), 32)
+                && let Ok(git) = Git::open(&root)
                 && root.verifies_opened(git.root())
             {
                 settle_verified_recovery(app, &root, &git, &outcomes);

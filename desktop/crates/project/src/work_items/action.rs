@@ -1796,6 +1796,29 @@ fn read_regular_worktree_file(git: &Git, path: &str) -> Result<Vec<u8>, ActionEr
     read_contained_worktree_file(git.root(), &git.root().join(path), Some(limit))
 }
 
+/// Read the saved design and the exact current tree entry without creating an object.
+/// A matching entry returns the version that last changed the design.
+pub fn saved_design_version(git: &Git, path: &str) -> Result<Option<String>, ActionError> {
+    safe_path(path)?;
+    let head = git.resolve("HEAD")?;
+    let bytes = read_regular_worktree_file(git, path)?;
+    let saved = git.hash_blob(&bytes)?;
+    let version = match git.tree_entry(&head, path)? {
+        Some((mode, object)) if matches!(mode.as_str(), "100644" | "100755") && object == saved => {
+            let version = git.text(&["--literal-pathspecs", "log", "-1", "--format=%H", &head, "--", path])?;
+            if version.is_empty() {
+                return Err(ActionError::Verification("could not identify the saved design's version".into()));
+            }
+            Some(version)
+        }
+        _ => None,
+    };
+    if git.resolve("HEAD")? != head {
+        return Err(ActionError::Verification("the current version changed while checking the saved design".into()));
+    }
+    Ok(version)
+}
+
 /// Read a work-tree path for recovery: `None` when it is absent, an error when it is not a
 /// regular file or cannot be read safely. Recovery must not follow a replaced link or block on
 /// a FIFO either.
