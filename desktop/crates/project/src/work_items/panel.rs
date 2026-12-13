@@ -1651,7 +1651,7 @@ impl Panel {
 
     /// The checkout owned by this panel's current comparison.
     pub fn comparison_root(&self, context: &str, id: &str) -> Option<&Path> {
-        self.comparison_matches(context, Some(id)).then(|| self.root.as_deref()).flatten()
+        self.comparison_matches(context, Some(id)).then_some(self.root.as_deref()).flatten()
     }
 
     /// Explicit native Tickets action: advance only the unchecked-out local task.
