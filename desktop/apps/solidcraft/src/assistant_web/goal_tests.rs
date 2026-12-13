@@ -462,21 +462,69 @@ fn window_work_tab_switch_keeps_the_cancelled_approval_in_its_original_design() 
     bind_window_goal(&mut fixture);
     fixture.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::Ask;
     let refs = fixture.git.text(&["show-ref"]).unwrap();
-    let reply = ui::agent_chat::test_pump_work_command(&mut fixture.app, "work_item.deliver_goal", json!({}));
+    let reply = ui::agent_chat::test_pump_work_command(
+        &mut fixture.app, "work_item.comment", json!({"id":"goal","text":"An unapproved comment"}),
+    );
     assert!(matches!(reply.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+    open_other_work_design(&mut fixture);
+    assert_eq!(reply.try_recv().unwrap()["ok"], false);
+    let notice = "The assistant's request was not carried out because you switched designs. Nothing changed. Ask again if you still want it.";
+    assert!(!shows_design_notice(&mut fixture, notice), "B displayed A's cancellation");
+    ui::documents::switch(&mut fixture.app, 0);
+    assert!(shows_design_notice(&mut fixture, notice), "A did not display its cancellation");
+    assert!(!shows_cancelled_restore(&mut fixture), "An unapproved comment was described as confirmed");
+    fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
+    assert!(!shows_design_notice(&mut fixture, notice), "Bob saw Alice's cancellation");
+    assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), refs);
+}
+
+#[test]
+fn window_work_tab_switch_keeps_the_created_contribution_in_its_original_design() {
+    let mut fixture = Goal::new();
+    bind_window_goal(&mut fixture);
+    fixture.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
+    let reply = ui::agent_chat::test_pump_work_command(&mut fixture.app, "work_item.start_contribution", json!({}));
+    assert!(matches!(reply.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+    // The pump admitted the worker, but its result has not run on the owner yet.
+    open_other_work_design(&mut fixture);
+    let result = settle_work_reply(&mut fixture, reply);
+    let created = fixture.git.text(&["for-each-ref", "--format=%(worktreepath)", "refs/heads/work/goal/"]).unwrap();
+    assert_eq!(created.lines().count(), 1, "{created}");
+    fixture.worktrees.push(PathBuf::from(created));
+    assert_eq!(result["status"], "created_not_opened", "{result}");
+    let notice = "open the copy from the contribution list in Tickets";
+    assert!(!shows_design_notice(&mut fixture, notice), "B displayed A's contribution result");
+    ui::documents::switch(&mut fixture.app, 0);
+    assert!(shows_design_notice(&mut fixture, notice), "A did not display how to open its contribution");
+    fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
+    assert!(!shows_design_notice(&mut fixture, notice), "Bob saw Alice's contribution result");
+}
+
+#[test]
+fn window_work_requires_a_confirmed_requirement_before_closure_or_delivery() {
+    let mut fixture = Goal::bare();
+    bind_window_goal(&mut fixture);
+    let run = ui::agent_chat::test_run_work_command;
+    let review = run(&mut fixture.app, &fixture.ctx, "work_item.integrate", json!({}));
+    assert_eq!(review["ok"], true, "{review}");
+    let gate = run(&mut fixture.app, &fixture.ctx, "work_item.gate", json!({}));
+    assert_eq!(gate["satisfied"], true, "{gate}");
+    let refs = fixture.git.text(&["show-ref"]).unwrap();
+    for command in ["work_item.close_goal", "work_item.deliver_goal"] {
+        let result = run(&mut fixture.app, &fixture.ctx, command, json!({}));
+        assert_eq!(result["errorDetails"]["code"], "REQUIREMENT_CONFIRMATION_REQUIRED", "{result}");
+        assert!(result["error"].as_str().unwrap().contains("confirm at least one requirement in the Tickets panel"));
+    }
+    assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), refs);
+}
+
+fn open_other_work_design(fixture: &mut Goal) {
     let other_path = fixture.root.join("Other.sc");
     std::fs::copy(fixture.root.join("Box.sc"), &other_path).unwrap();
     let mut other = Session::default();
     other.path = Some(other_path.to_string_lossy().into_owned());
     other.mark_saved();
     ui::documents::open_tab(&mut fixture.app, other).unwrap();
-    assert_eq!(reply.try_recv().unwrap()["ok"], false);
-    assert!(!shows_cancelled_restore(&mut fixture), "B displayed A's cancellation");
-    ui::documents::switch(&mut fixture.app, 0);
-    assert!(shows_cancelled_restore(&mut fixture), "A did not display its cancellation");
-    fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
-    assert!(!shows_cancelled_restore(&mut fixture), "Bob saw Alice's cancellation");
-    assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), refs);
 }
 
 fn settle_work_reply(fixture: &mut Goal, reply: std::sync::mpsc::Receiver<Value>) -> Value {
@@ -494,7 +542,9 @@ fn settle_work_reply(fixture: &mut Goal, reply: std::sync::mpsc::Receiver<Value>
 fn bind_window_goal(fixture: &mut Goal) {
     use intcad_project::work_items::{Actor, WorkItems};
     let store = WorkItems::open(&fixture.root).unwrap();
-    fixture.git.text(&["update-ref", "refs/heads/task/limit", &fixture.tip]).unwrap();
+    if fixture.git.blob(&fixture.tip, &Item::path("limit")).unwrap().is_some() {
+        fixture.git.text(&["update-ref", "refs/heads/task/limit", &fixture.tip]).unwrap();
+    }
     fixture.tip = store.set_delivery_target(
         &Actor::human("alice").unwrap(), "goal", &fixture.tip, "refs/heads/main",
     ).unwrap().commit;
@@ -4269,16 +4319,20 @@ fn cancelled_restore() -> (Goal, usize, usize, Temp, String) {
 }
 
 fn shows_cancelled_restore(fixture: &mut Goal) -> bool {
-    fn contains_notice(shape: &egui::Shape) -> bool {
+    shows_design_notice(fixture, "Switching designs stopped the confirmed change.")
+}
+
+fn shows_design_notice(fixture: &mut Goal, message: &str) -> bool {
+    fn contains_notice(shape: &egui::Shape, message: &str) -> bool {
         match shape {
-            egui::Shape::Text(text) => text.galley.text().contains("Switching designs stopped the confirmed change."),
-            egui::Shape::Vec(shapes) => shapes.iter().any(contains_notice),
+            egui::Shape::Text(text) => text.galley.text().contains(message),
+            egui::Shape::Vec(shapes) => shapes.iter().any(|shape| contains_notice(shape, message)),
             _ => false,
         }
     }
     ui::scenario::clear_handles();
     fixture.app.logic(&fixture.ctx);
-    fixture.frame(vec![], false, |_| {}).shapes.iter().any(|shape| contains_notice(&shape.shape))
+    fixture.frame(vec![], false, |_| {}).shapes.iter().any(|shape| contains_notice(&shape.shape, message))
 }
 
 #[test]
