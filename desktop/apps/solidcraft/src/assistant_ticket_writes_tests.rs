@@ -340,7 +340,7 @@ fn git_text(root: &Path, args: &[&str]) -> String {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct ProjectEvidence {
+pub(super) struct ProjectEvidence {
     files: BTreeMap<String, Vec<u8>>,
     private_hashes: BTreeMap<String, String>,
     refs: String,
@@ -349,7 +349,7 @@ struct ProjectEvidence {
     symbolic_head: String,
 }
 
-fn project_evidence(root: &Path) -> ProjectEvidence {
+pub(super) fn project_evidence(root: &Path) -> ProjectEvidence {
     fn walk(root: &Path, dir: &Path, files: &mut BTreeMap<String, Vec<u8>>) {
         let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().collect::<Result<_, _>>().unwrap();
         entries.sort_by_key(std::fs::DirEntry::file_name);

@@ -1777,6 +1777,42 @@ fn design_bytes(diameter: f64) -> Vec<u8> {
     solidcraft_engine::io::write_design_container(&session.doc).unwrap()
 }
 
+#[test]
+fn recovery_on_open_waits_for_a_writer_without_spending_the_open_admission() {
+    use crate::assistant_ticket_writes_tests::{project_evidence, sign_in_fixture};
+    for marker_only in [false, true] {
+        let mut host = Host::signed_out(if marker_only { "wait-stale-lock" } else { "wait-adoption" });
+        let interrupted = if marker_only {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "assistant_web::work_items_record_tests::lock_marker_crash_child", "--test-threads=1"])
+                .env("INTCAD_RECORD_LOCK_ROOT", &host.root).status().unwrap();
+            assert_eq!(status.code(), Some(77));
+            host.root.join(".git/intcad-work-items/lock/writer.lock")
+        } else {
+            adoption_journal(&host, "waitforwriter", &design_bytes(6.0))
+        };
+        let before = project_evidence(&host.root);
+        for _ in 0..6 {
+            host.app.logic(&host.ctx);
+            let state = host.state();
+            assert!(interrupted.exists(), "signed-out open changed the project (marker_only={marker_only})");
+            assert_eq!(state["workItemsUnrecorded"]["waitingForWriter"], true, "{state}");
+            assert!(state["workItems"].is_object(), "reading did not stop");
+            assert_eq!(project_evidence(&host.root), before);
+        }
+        assert!(host.app.run("file.save", json!({})).is_err(), "the paused recovery still guards the save destination");
+        assert_eq!(project_evidence(&host.root), before);
+        // The project-open admission belongs to the window/checkout, not the old account.
+        sign_in_fixture(&mut host.app); // synthetic-account, distinct from the record fixture's alice
+        assert_eq!(host.state()["workItemsUnrecorded"]["waitingForWriter"], false);
+        assert!(!interrupted.exists(), "sign-in did not spend the pending open admission");
+        let subsequent = adoption_journal(&host, "secondjournal", &design_bytes(7.0));
+        ui::tickets::work_items_record_refreshed(&mut host.app);
+        host.state();
+        assert!(subsequent.exists(), "the same open admission was spent twice");
+    }
+}
+
 /// Make Git root discovery fail for this checkout: `.git` is present but not a repository.
 /// Returns the moved real repository so the test can restore it.
 fn break_git_root(root: &PathBuf) -> PathBuf {
