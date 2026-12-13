@@ -7,6 +7,8 @@ use std::{path::PathBuf, sync::{Arc, Mutex}, time::{Duration, Instant}};
 use intcad_entitlement::Refusal;
 use intcad_project::work_items::{CreateDraft, Git, WorkItems, format};
 use serde_json::{Value, json};
+
+use super::test_support::Temp;
 use solidcraft_engine::Session;
 use solidcraft_ui_egui::{self as ui, account::{AccountPort, AccountView, DeleteAccountGuide, DeviceCode, OwnModelView}};
 
@@ -44,6 +46,9 @@ struct Contribution {
     task_tip: String,
     worktrees: Vec<PathBuf>,
     launched: Arc<Mutex<Option<ui::tickets::ContributionLaunch>>>,
+    // Fields drop after Drop::drop in declaration order; the owned folder goes last.
+    #[allow(dead_code)] // owned for its Drop, never otherwise read
+    root_owner: Temp,
 }
 
 impl Drop for Contribution {
@@ -53,14 +58,13 @@ impl Drop for Contribution {
             let _ = std::fs::remove_dir_all(worktree);
         }
         let _ = self.git.text(&["worktree", "prune"]);
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 
 impl Contribution {
     fn new(signed_in: bool) -> Self {
-        let root = std::env::temp_dir().join(format!("intcad-contribution-host-{}", format::new_id()));
-        std::fs::create_dir(&root).unwrap();
+        let root_owner = Temp::new("contribution-host");
+        let root = root_owner.to_path_buf();
         let output = std::process::Command::new("git").current_dir(&root).args(["init", "-qb", "main"]).output().unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let git = Git::open(&root).unwrap();
@@ -106,7 +110,7 @@ impl Contribution {
         web.receive(&mut app, &ctx, r#"{"type":"ready"}"#);
         let mut fixture = Self {
             app, web, ctx, root, git, item, task_tip,
-            worktrees: Vec::new(), launched,
+            worktrees: Vec::new(), launched, root_owner,
         };
         let snapshot = fixture.state();
         let context = snapshot["workItemsContext"].as_str().unwrap().to_string();
@@ -182,8 +186,8 @@ impl Contribution {
 #[test]
 fn contribution_plan_carries_the_edited_label_and_folder() {
     let mut host = Contribution::new(true);
-    let custom = host.root.parent().unwrap().join(format!("intcad-contribution-custom-{}", format::new_id()));
-    std::fs::create_dir(&custom).unwrap();
+    let custom_owner = Temp::new("contribution-custom");
+    let custom = custom_owner.to_path_buf();
     let (_context, _page, _tip) = host.plan_in("Bob", "plan-custom", Some(&custom));
     let state = host.state();
     let plan = &state["workItemsContributionPlan"];
@@ -191,7 +195,6 @@ fn contribution_plan_carries_the_edited_label_and_folder() {
     assert_eq!(plan["plan"]["label"], "Bob");
     assert_eq!(plan["plan"]["directory"].as_str().unwrap(), std::fs::canonicalize(&custom).unwrap().to_string_lossy(),
         "the plan uses the folder the page showed, not a new default");
-    let _ = std::fs::remove_dir_all(&custom);
 }
 
 #[test]
