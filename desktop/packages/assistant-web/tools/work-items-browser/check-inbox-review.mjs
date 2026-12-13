@@ -60,6 +60,22 @@ const findings = await Promise.allSettled([
     assert.equal(await draft.inputValue(), 'Unsaved sidebar draft');
     assert.equal(await card.getByRole('button', { name: inbox.words.save, exact: true }).isDisabled(), true);
   }),
+  fixture(async function scanningKeepsTheGoalDetailChecks(page, push, _language, strings) {
+    const inbox = inboxFixture(strings);
+    const goal = { ...inbox.goal, requirements: [{ ...inbox.goal.requirements[0], measured: 42 }] };
+    const decision = { ...inbox.row, item: 'decision', kind: 'choose', title: 'Review the bracket' };
+    const workItems = { context: '1', items: [], detail: {
+      id: goal.goal, definition: { id: goal.goal, kind: 'goal', title: goal.title }, locations: [], events: [],
+    } };
+    await push({ workItems, workItemsInbox: { ...inbox, goals: [goal], requests: [decision] } });
+    const checks = page.locator('[data-goal-step="checks"]');
+    assert.match(await checks.innerText(), /42 mm³/);
+    const before = await checks.innerText();
+    await push({ workItems, workItemsInbox: { ...inbox, loaded: false, refreshing: true, requests: [decision],
+      goals: [{ ...goal, unknown: true, scanLayout: { allTasksIntegrated: true, passed: 1 } }] } });
+    assert.equal(await checks.innerText(), before,
+      'scanningKeepsTheGoalDetailChecks: a routine scan preserves the visible check summary and measurement');
+  }),
   fixture(async function requirementEditShowsRefusalAndCarryRetry(page, push, _language, strings) {
     const inbox = inboxFixture(strings);
     const pin = { reference: 'refs/heads/task/requirement', tip: inbox.row.seen };
@@ -82,6 +98,10 @@ const findings = await Promise.allSettled([
     assert.equal(await card.getByText(inbox.words.refused, { exact: true }).count(), 1,
       'requirementEditShowsRefusalAndCarryRetry: the in-force editor shows a refused save');
     sent = await submit();
+    const count = await page.evaluate(() => window.messages.length);
+    await save.evaluate(button => button.form.requestSubmit(button));
+    assert.equal(await page.evaluate(() => window.messages.length), count,
+      'requirementEditShowsRefusalAndCarryRetry: a second submit must not replace the pending submission');
     const carried = { ...inbox.row, seen: 'edited', kind: 'carry' };
     const goal = { ...inbox.goal, requirements: [{ ...inbox.goal.requirements[0], seen: carried.seen }] };
     await push({ workItems, workItemsInbox: { ...inbox, generation: 4, goals: [goal], requests: [carried],
