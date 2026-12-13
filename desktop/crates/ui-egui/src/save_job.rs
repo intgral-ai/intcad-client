@@ -188,11 +188,7 @@ pub fn start(app: &mut SolveApp, command: &'static str, params: Value) -> bool {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn start_for_ticket_closure(app: &mut SolveApp) {
-    let Some(writer) = app.account.record_writer() else {
-        crate::tickets::page_sign_in_refusal(app);
-        return;
-    };
+pub(crate) fn start_for_ticket_closure(app: &mut SolveApp, writer: crate::account::RecordWriter) {
     start_with_writer(app, "file.save", serde_json::json!({}), Some(writer));
 }
 
