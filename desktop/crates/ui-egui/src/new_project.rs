@@ -114,20 +114,19 @@ fn attach(app: &mut SolveApp, design: &str) -> Result<String, ProjectError> {
 /// The short explanation and next action for a refusal. No Git term appears: a folder that keeps
 /// version history is described by what it means for the person choosing a place.
 fn explanation(refusal: &Refusal, beside: bool) -> String {
-    let folder = |id: &str, folder: &str| crate::i18n::format(id, &[("folder", folder)]);
     match (refusal, beside) {
         (Refusal::FolderExists, false) => crate::i18n::tr("ui.work_items_new_project_folder_exists").to_owned(),
         (Refusal::FolderExists, true) => crate::i18n::tr("ui.work_items_new_project_folder_exists_beside").to_owned(),
-        (Refusal::AlreadyInProject { folder: root }, _) => {
-            folder("ui.work_items_new_project_inside_project_beside", root)
+        (Refusal::AlreadyInProject { .. }, _) => {
+            crate::i18n::tr("ui.work_items_new_project_inside_project_beside").to_owned()
         }
         // Only Create reaches this refusal; beside a design finds the project and says so.
-        (Refusal::InsideProject { folder: root }, _) => folder("ui.work_items_new_project_inside_project", root),
-        (Refusal::InsideVersionHistory { folder: root }, false) => {
-            folder("ui.work_items_new_project_inside_version_history", root)
+        (Refusal::InsideProject { .. }, _) => crate::i18n::tr("ui.work_items_new_project_inside_project").to_owned(),
+        (Refusal::InsideVersionHistory { .. }, false) => {
+            crate::i18n::tr("ui.work_items_new_project_inside_version_history").to_owned()
         }
-        (Refusal::InsideVersionHistory { folder: root }, true) => {
-            folder("ui.work_items_new_project_inside_version_history_beside", root)
+        (Refusal::InsideVersionHistory { .. }, true) => {
+            crate::i18n::tr("ui.work_items_new_project_inside_version_history_beside").to_owned()
         }
         (Refusal::Name { rule: NameRule::TooLong { max } }, _) => {
             crate::i18n::format("ui.work_items_new_project_name_too_long", &[("max", &max.to_string())])
