@@ -534,6 +534,7 @@ impl WriteNotice {
         use NoticeOperation::*;
         use NoticeOutcome::*;
         let headline = match (self.operation, self.outcome) {
+            (Delivered, Recorded) if !self.paths.is_empty() => "ui.work_items_notice_delivered_designs",
             (Delivered, Recorded) => "ui.work_items_notice_delivered",
             (DeliveryUndone, Recorded) => "ui.work_items_notice_undone",
             (FileRestored, Recorded) => "ui.work_items_notice_restored",
@@ -592,6 +593,7 @@ impl NoticeEntry {
                 .and_then(|name| name.to_str()).map(str::to_owned);
             let file = self.notice.file.as_deref().and_then(filename);
             let item = self.notice.item_name.clone().or_else(|| self.notice.paths.first().and_then(|path| filename(path)));
+            let designs = self.notice.paths.iter().filter_map(|path| filename(path)).collect::<Vec<_>>().join(", ");
             let project = crate::i18n::tr_reading("ui.work_items_notice_project");
             let mut page = serde_json::to_value(&self.notice).expect("serializable write notice");
             page["root"] = json!(root);
@@ -604,6 +606,7 @@ impl NoticeEntry {
             page["headline"] = json!(crate::i18n::format_reading(headline, &[
                 ("item", item.as_deref().unwrap_or(project)),
                 ("file", file.as_deref().unwrap_or(project)),
+                ("designs", &designs),
             ]));
             page["summary"] = json!(crate::i18n::tr_reading(summary));
             *cached = Some((language, page));
@@ -1460,8 +1463,10 @@ fn recovery_directories(git: &Git) -> std::io::Result<Vec<String>> {
 /// The banner and the last record status, as `TicketsState` in host.ts reads them.
 pub fn page(app: &SolveApp) -> Value {
     let state = &app.tickets.work_items_record;
-    let active_error = state.error.clone().or_else(|| {
-        state.shown_root.as_ref().and_then(|root| state.owner_errors.get(root).cloned())
+    let active_error = state.error.as_ref().or_else(|| {
+        state.shown_root.as_ref().and_then(|root| {
+            state.owner_errors.get(root).or_else(|| app.tickets.work_items_goal.cancelled_delivery(root))
+        })
     });
     let shown = readable_checkout(app);
     let restore = shown.and_then(|root| state.restore_confirm.get(root));

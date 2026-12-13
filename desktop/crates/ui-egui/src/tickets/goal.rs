@@ -76,6 +76,7 @@ pub(super) struct State {
     // same desktop session. History is read-only and never lifts the hold.
     uncertain: BTreeMap<(RootKey, String), Uncertain>,
     delivery_holds: BTreeMap<(RootKey, String), DeliveryChangeOutcome>,
+    cancelled_delivery: BTreeMap<RootKey, PageError>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -145,8 +146,13 @@ impl State {
 
     pub(super) fn clear_checkout_holds(&mut self, checkout: &RootKey) {
         self.clear_delivery_holds(checkout);
+        self.cancelled_delivery.remove(checkout);
         self.uncertain.retain(|(held, _), _| held != checkout);
         self.deferred_publications.retain(|result| &result.checkout != checkout);
+    }
+
+    pub(super) fn cancelled_delivery(&self, checkout: &RootKey) -> Option<&PageError> {
+        self.cancelled_delivery.get(checkout)
     }
 
     pub(super) fn deferred_checkouts(&self) -> impl Iterator<Item = &RootKey> {
@@ -247,6 +253,18 @@ fn dismiss(state: &mut super::State) {
 }
 
 pub(super) fn invalidate(state: &mut super::State) {
+    let goal = &mut state.work_items_goal;
+    // The page may go away between confirmation and admission. Revoke the
+    // decision as before, but keep the no-write result with its own checkout.
+    if let Some(worker) = goal.worker.as_ref()
+        && !worker.protected
+        && worker.request.operation == Operation::DeliveryConfirm
+        && goal.reply.as_ref().is_some_and(|reply|
+            reply.request == worker.request && matches!(reply.outcome, Outcome::Pending))
+        && let Some(root) = worker.root.clone()
+    {
+        goal.cancelled_delivery.insert(root, PageError::unknown("The delivery confirmation lost its view before publication."));
+    }
     dismiss(state);
     snapshot::invalidate(state);
     state.work_items_goal.epoch = state.work_items_goal.epoch.checked_add(1).expect("Tickets page generations exhausted");
@@ -292,6 +310,9 @@ pub(super) fn account_changed(state: &mut super::State) {
 /// Refresh is allowed with a displayed review. Keep its old evidence but
 /// permanently revoke confirmation when Refresh observes a different pin.
 pub(super) fn after_refresh(state: &mut super::State) {
+    if let Some(root) = &state.work_items_goal.checkout {
+        state.work_items_goal.cancelled_delivery.remove(root);
+    }
     let Some(reply) = &state.work_items_goal.reply else { return };
     if reply.request.delivery() {
         invalidate(state);
@@ -959,6 +980,9 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
                 &host, &request.context, field("review"), mainline, action["exclusive"].as_bool() == Some(true),
             ) {
                 Ok(job) => {
+                    if let Some(root) = &state.work_items_goal.checkout {
+                        state.work_items_goal.cancelled_delivery.remove(root);
+                    }
                     spawn(state, request, ctx, || checked_write(writer, || {}, |check| Completion::DeliveryConfirm(job.run_checked(check))));
                     return Ok(());
                 }

@@ -3316,6 +3316,7 @@ impl SolveApp {
         file_load::tick(self, ctx);
         save_job::tick(self, false);
         save_job::tick_record(self, false);
+        documents::quit_step(self);
         #[cfg(not(target_arch = "wasm32"))]
         crate::tickets::poll_record_background(self, ctx);
         edit_in_place::tick(self);

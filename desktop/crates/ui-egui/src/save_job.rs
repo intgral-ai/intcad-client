@@ -355,12 +355,14 @@ pub fn tick(app: &mut SolveApp, wait: bool) {
     }
     if session_uid == app.session.uid {
         app.finish_command(command, &r);
-        crate::documents::saved_for_close(app);
     } else {
         finish_background_save(app, session_uid, command, &r);
     }
     if r.is_ok() {
         after_save(app, capture);
+    }
+    if session_uid == app.session.uid {
+        crate::documents::saved_for_close(app);
     }
 }
 

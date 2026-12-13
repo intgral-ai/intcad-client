@@ -843,9 +843,6 @@ fn batch_step(app: &mut SolveApp) {
 pub fn request_quit(app: &mut SolveApp) {
     #[cfg(not(target_arch = "wasm32"))]
     crate::tickets::goal_quit_intent(app);
-    if app.file_picker_busy() {
-        return;
-    }
     if app.docs.quitting.is_none() {
         app.docs.quitting = Some(Vec::new());
     }
@@ -853,9 +850,9 @@ pub fn request_quit(app: &mut SolveApp) {
 }
 
 /// Ask about the next design with unsaved changes, or quit when none is left.
-fn quit_step(app: &mut SolveApp) {
+pub(crate) fn quit_step(app: &mut SolveApp) {
     let Some(skip) = app.docs.quitting.clone() else { return };
-    if app.docs.closing.is_some() {
+    if app.docs.closing.is_some() || app.file_picker_busy() || crate::save_job::record_busy(app) {
         return;
     }
     match (0..app.docs.count()).find(|i| !skip.contains(i) && dirty(app, *i)) {
