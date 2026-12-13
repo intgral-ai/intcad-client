@@ -156,8 +156,15 @@ impl State {
         self.deferred_publications.retain(|result| &result.checkout != checkout);
     }
 
-    pub(super) fn publication_worker_pending(&self) -> bool {
-        self.worker.as_ref().is_some_and(|worker| worker.protected)
+    /// A confirmed undo or restore owns its checkout during preparation as well as publication.
+    /// An already-admitted goal publication also keeps its existing ownership until reaped.
+    pub(super) fn confirmed_change_checkout(&self) -> Option<&RootKey> {
+        let worker = self.worker.as_ref()?;
+        (worker.protected || (worker.request.operation == Operation::DeliveryConfirm
+            && worker.epoch == self.epoch
+            && self.reply.as_ref().is_some_and(|reply|
+                reply.request == worker.request && matches!(reply.outcome, Outcome::Pending))))
+            .then_some(worker.root.as_ref()).flatten()
     }
 
     pub(super) fn deferred_checkouts(&self) -> impl Iterator<Item = &RootKey> {
@@ -265,12 +272,8 @@ fn invalidate_from_design(state: &mut super::State, current: Option<&str>) {
     let goal = &mut state.work_items_goal;
     // The page may go away between confirmation and admission. Revoke the
     // decision as before, but keep the result with the design that was shown.
-    if let Some(worker) = goal.worker.as_ref()
-        && !worker.protected
-        && worker.request.operation == Operation::DeliveryConfirm
-        && goal.reply.as_ref().is_some_and(|reply|
-            reply.request == worker.request && matches!(reply.outcome, Outcome::Pending))
-        && let Some(root) = worker.root.clone()
+    if let Some(root) = goal.confirmed_change_checkout().cloned()
+        && goal.worker.as_ref().is_some_and(|worker| !worker.protected)
         && let Some(live) = goal.live.as_ref()
         && let (Some(design), Some(account)) = (live.design.clone(), live.actor.clone())
     {
@@ -430,9 +433,13 @@ fn pin_is_selected(state: &super::State, request: &Request) -> bool {
 
 pub(super) fn visibility(app: &mut SolveApp, shown: bool) {
     let was_visible = std::mem::replace(&mut app.tickets.work_items_goal.visible, shown);
-    if was_visible && !visible(app) {
+    if was_visible && !visible(app) && !finishing_confirmed_change_on_quit(app) {
         invalidate_from_design(&mut app.tickets, app.session.path.as_deref());
     }
+}
+
+fn finishing_confirmed_change_on_quit(app: &SolveApp) -> bool {
+    app.docs.quitting.is_some() && !app.quit_requested && super::confirmed_change_pending(app)
 }
 
 /// Reap exactly one finished, owner-admitted publication on the always-run path. Unadmitted
@@ -474,13 +481,14 @@ pub(super) fn poll_protected(app: &mut SolveApp, ctx: &egui::Context) {
 
 pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context, frame_settled: bool) {
     let shown = visible(app) && !closing(app, ctx);
-    if !shown && app.tickets.work_items_goal.reply.is_some() {
+    if !shown && !finishing_confirmed_change_on_quit(app) && app.tickets.work_items_goal.reply.is_some() {
         invalidate_from_design(&mut app.tickets, app.session.path.as_deref());
     }
     if shown || app.tickets.work_items_goal.busy() || app.tickets.work_items_snapshot.busy() {
         observe(app);
     }
     snapshot::poll(app, ctx, shown, frame_settled);
+    let finishing_on_quit = finishing_confirmed_change_on_quit(app);
     let goal = &mut app.tickets.work_items_goal;
     if !goal.busy() {
         return;
@@ -496,15 +504,15 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context, frame_settled: bool)
         poll_protected(app, ctx);
         return;
     }
-    if !shown {
+    if !shown && !finishing_on_quit {
         // An unadmitted preparation belongs to the revoked view; dropping it publishes nothing.
         goal.worker.take();
         ctx.request_repaint();
         return;
     }
-    // Logic does not know the result of this turn's rail controls or layout.
-    // Keep a ready worker in the slot until the visible frame resolves that.
-    if !frame_settled {
+    // Keep a ready worker until layout settles, unless Quit already owns the window and is
+    // waiting for this confirmation. Then logic can finish it even without a painted frame.
+    if !frame_settled && !finishing_on_quit {
         ctx.request_repaint();
         return;
     }
