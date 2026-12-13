@@ -2526,7 +2526,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
         }
         let goal = &app.tickets.work_items_goal;
         let contribution = &app.tickets.work_items_contribution;
-        let state = serde_json::json!({
+        let mut state = serde_json::json!({
             "view": "tickets", "project": true, "dark": crate::theme::is_dark(),
             "language": app.preferences.language, "strings": page_strings(),
             "workItemsContext": app.tickets.work_items.context(),
@@ -2534,7 +2534,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "workItemsCanComment": work_items_record::readable_checkout(app).is_some()
                 && app.account.is_installed() && app.tickets.host.enabled && app.tickets.host.account.is_some(),
             "workItemsAccountEntry": crate::account::account_entry_shown(app),
-            "workItemsRecord": crate::save_job::record_page(app),
+            "workItemsOwned": work_items_record::shown_project_owned(app),
             "workItemsUnrecorded": work_items_record::page(app),
             "workItemsNotice": notice.first,
             "workItemsAdditionalNotices": notice.additional,
@@ -2560,7 +2560,10 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "answered": app.tickets.answered.iter().map(|(n, ask, ok)| serde_json::json!({"n": n, "ask": ask, "ok": ok})).collect::<Vec<_>>(),
             "workItems": work_items, "tickets": [], "selected": null, "record": [], "error": null,
         });
-        return page_json(state, &app.preferences.language);
+        localize_page_errors(&mut state, &app.preferences.language);
+        // Record actions depend on the open design as well as the error classification.
+        state["workItemsRecord"] = serde_json::json!(crate::save_job::record_page(app));
+        return state.to_string();
     }
     let project = root(app).is_some();
     let work_items_setup = setup_available(app);
@@ -2596,6 +2599,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
     let state = serde_json::json!({
         "view": "tickets",
         "workItemsContext": tickets.work_items.context(),
+        "workItemsOwned": work_items_record::shown_project_owned(app),
         "workItemsNotice": notice.first,
         "workItemsAdditionalNotices": notice.additional,
         "workItemsRecordedNotice": notice.recorded,
@@ -2947,7 +2951,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
         | "ticket_work_items_contribution_start" | "ticket_work_items_create" | "ticket_work_items_edit"
         | "ticket_work_items_comment" | "ticket_work_items_requirement_add"
         | "ticket_work_items_setup" | "ticket_work_items_identity")
-        && work_items_record::shown_write_unsettled(app)
+        && work_items_record::shown_project_owned(app)
     {
         answer(app, (n, ask, false));
         ctx.request_repaint();

@@ -12,7 +12,7 @@ import { StateMark } from './icons';
 import { full, lines, MAX_TEXT, MAX_TITLE, refusalText } from './shared';
 import type { Full } from './shared';
 import { TicketView } from './TicketView';
-import { AccountEntry, LegacyErrorNotice, RecoveryRunning, WorkItemsCanWrite } from './ErrorNotice';
+import { AccountEntry, LegacyErrorNotice, WorkItemsOwned, WorkItemsCanWrite } from './ErrorNotice';
 import { WorkItemsUnavailable, WorkItemsView } from './WorkItemsView';
 import { WorkItemsNotices } from './WorkItemsNotice';
 import { Button } from '@/ds/components/Button';
@@ -114,7 +114,7 @@ export function Tickets({ state }: { state: TicketsState }) {
   useLayoutEffect(() => hear(state), [state]);
   if (state.workItems) return <AccountEntry.Provider value={state.workItemsAccountEntry !== false}>
     <WorkItemsCanWrite.Provider value={state.workItemsCanComment === true}>
-    <RecoveryRunning.Provider value={state.workItemsUnrecorded?.recoveryRunning === true}>
+    <WorkItemsOwned.Provider value={state.workItemsOwned === true}>
     <WorkItemsView key={state.workItems.context} view={state.workItems} words={state.strings} canComment={state.workItemsCanComment === true}
       setupError={state.workItemsSetupError}
       historyBusy={state.workItemsHistoryBusy === true} answers={state.answered}
@@ -130,14 +130,17 @@ export function Tickets({ state }: { state: TicketsState }) {
       notice={state.workItemsNotice} additionalNotices={state.workItemsAdditionalNotices}
       recordedNotice={state.workItemsRecordedNotice} language={state.language}
       thirdEditor={state.workItemsThirdEditor} thirdBusy={state.workItemsThirdBusy} thirdRetained={state.workItemsThirdRetained} />
-    </RecoveryRunning.Provider>
+    </WorkItemsOwned.Provider>
     </WorkItemsCanWrite.Provider>
   </AccountEntry.Provider>;
   // The legacy board remains for records it alone can show; otherwise the Work
   // Items surface keeps its own words even before a project or snapshot exists.
   const legacy = state.tickets.length > 0 || (state.goals?.length ?? 0) > 0;
-  if (!legacy) return <WorkItemsUnavailable state={state} />;
-  return <LegacyTickets key={state.workItemsContext} state={state} />;
+  return <WorkItemsOwned.Provider value={state.workItemsOwned === true}>
+    <WorkItemsCanWrite.Provider value={state.workItemsCanComment === true}>
+      {legacy ? <LegacyTickets key={state.workItemsContext} state={state} /> : <WorkItemsUnavailable state={state} />}
+    </WorkItemsCanWrite.Provider>
+  </WorkItemsOwned.Provider>;
 }
 
 function LegacyTickets({ state }: { state: TicketsState }) {
@@ -158,7 +161,7 @@ function LegacyTickets({ state }: { state: TicketsState }) {
       {state.workItemsSetup && (
         <div role="status" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-2">
           <p className="min-w-0 flex-1 text-xs text-muted-foreground">{state.strings.workItemsSetupHint}</p>
-          <Button size="sm" onClick={() => ask({ type: 'ticket_work_items_setup' })}>
+          <Button size="sm" disabled={state.workItemsOwned} onClick={() => ask({ type: 'ticket_work_items_setup' })}>
             {state.strings.workItemsSetupAction}
           </Button>
         </div>

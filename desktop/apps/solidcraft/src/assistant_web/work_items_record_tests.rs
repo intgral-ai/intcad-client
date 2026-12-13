@@ -633,17 +633,18 @@ fn record_status_controls_match_the_route_that_can_succeed() {
 fn uncertain_record_outcomes_never_offer_to_save_again() {
     use intcad_project::work_items::{RecordOutcome, Situation};
     for language in ["en", "zh"] {
-        for (published, situation, path) in [
-            (true, Situation::NotRecorded, true),
-            (false, Situation::Incomplete, false),
-            (false, Situation::Interrupted, true),
+        for (published, situation, path, retryable, identity) in [
+            (true, Situation::NotRecorded, true, false, false),
+            (true, Situation::NotRecorded, false, true, true),
+            (false, Situation::Incomplete, false, true, false),
+            (false, Situation::Interrupted, true, true, false),
         ] {
             let mut host = Host::new("record-outcome");
             host.app.preferences.language = language.into();
             let _language = ui::i18n::scope(language);
             let path = path.then(|| host.relative());
             ui::save_job::test_complete_record_outcome(&mut host.app, host.root.clone(), path,
-                RecordOutcome::NotRecorded { reason: "internal detail".into(), published, situation, retryable: true, identity: false });
+                RecordOutcome::NotRecorded { reason: "internal detail".into(), published, situation, retryable, identity });
             let state = host.state();
             let reason = &state["workItemsRecord"]["reason"];
             assert_eq!(state["workItemsRecord"]["status"], "unverified", "{state}");
@@ -656,6 +657,24 @@ fn uncertain_record_outcomes_never_offer_to_save_again() {
             } else { "请先使用“恢复”检查，再重试。" });
             assert_eq!(host.app.status.as_ref().unwrap().0, reason["summary"].as_str().unwrap());
         }
+        let mut host = Host::new("record-incomplete-files");
+        host.app.preferences.language = language.into();
+        let _language = ui::i18n::scope(language);
+        let commit = host.head();
+        ui::save_job::test_complete_record_outcome(&mut host.app, host.root.clone(), None, RecordOutcome::Recorded {
+            commit, tree: "tree-id".into(), paths: Vec::new(), warning: Some("raw journal error".into()),
+        });
+        let state = host.state();
+        let warning = &state["workItemsRecord"]["warning"];
+        let summary = if language == "en" {
+            "Your change was recorded, but some project files may be incomplete."
+        } else {
+            "你的更改已记录，但部分项目文件可能不完整。"
+        };
+        assert_eq!(state["workItemsRecord"]["status"], "recordedIncomplete");
+        assert_eq!(warning["summary"], summary);
+        assert_eq!(warning["action"], "recover");
+        assert_eq!(host.app.status.as_ref().unwrap().0, summary);
     }
 }
 
@@ -674,6 +693,25 @@ fn record_controls_share_the_project_ownership_gate() {
     gate.send(()).unwrap();
     host.wait_recovery();
     assert_eq!(host.state()["workItemsOwned"], false);
+
+    let gate = ui::tickets::test_stall_next_inspect_worker();
+    let context = host.context();
+    host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap();
+    assert_eq!(host.state()["workItemsOwned"], true);
+    for route in ["ticket_work_items_recovery_run", "ticket_work_items_record_retry", "ticket_work_items_record_now"] {
+        assert!(host.send(json!({"type":route,"context":context})).unwrap_err().contains("Wait"));
+    }
+    gate.send(()).unwrap();
+
+    let mut host = Host::new("record-worker-owned");
+    let context = host.context();
+    host.send(json!({"type":"ticket_work_items_record_now","context":context})).unwrap();
+    assert_eq!(host.state()["workItemsOwned"], true);
+    for route in ["ticket_work_items_recovery_run", "ticket_work_items_record_retry", "ticket_work_items_record_now"] {
+        assert!(host.send(json!({"type":route,"context":context})).unwrap_err().contains("Wait"));
+    }
+    host.wait_record();
+    assert_eq!(host.state()["workItemsOwned"], false);
 }
 
 #[test]
@@ -683,6 +721,56 @@ fn tickets_notice_actions_reach_the_native_recovery_and_sign_in_routes() {
     host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
     host.wait_recovery();
     assert!(host.state()["workItemsUnrecorded"].is_object(), "recovery ran and the banner was reread");
+}
+
+#[test]
+fn record_notice_action_matrix_matches_the_frontend_and_native_dispatch() {
+    use intcad_project::work_items::{Action, PageError, RefusalReason, Situation};
+    let frontend = include_str!("../../../../packages/assistant-web/src/tickets/ErrorNotice.tsx");
+    for action in Action::ALL {
+        let mut host = Host::new(action.code());
+        let (error, route) = match action {
+            Action::Recover => (PageError::interrupted("journal"), Some("ticket_work_items_recovery_run")),
+            Action::Retry => (PageError::refused(RefusalReason::SavedNotRecorded, "saved"), Some("ticket_work_items_record_retry")),
+            Action::RetryRead => (PageError::unknown("read"), Some("ticket_work_items_refresh")),
+            Action::Refresh => (PageError::new(Situation::Changed, "changed"), Some("ticket_work_items_refresh")),
+            Action::RecordNow => (PageError::new(Situation::UnrecordedChanges, "saved"), Some("ticket_work_items_record_now")),
+            Action::SignIn => (PageError::refused(RefusalReason::SignIn, "account"), Some("ticket_work_items_sign_in")),
+            Action::Identity => (PageError::new(Situation::Identity, "author"), Some("ticket_work_items_identity")),
+            Action::None => (PageError::new(Situation::OtherProjectChanges, "other"), None),
+        };
+        let context = host.context();
+        if action == Action::Retry {
+            let path = host.relative();
+            ui::save_job::test_set_record_status(&mut host.app, host.root.clone(), Some(path),
+                ui::save_job::RecordStateView::NotRecorded {
+                    situation: Situation::NotRecorded, reason: "saved".into(), retryable: true, identity: false,
+                });
+        }
+        ui::tickets::test_set_record_error(&mut host.app, error);
+        let state = host.state();
+        assert_eq!(state["workItemsUnrecorded"]["error"]["action"], action.code(), "{state}");
+        let Some(route) = route else {
+            assert!(frontend.contains("case 'none': return null;"));
+            continue;
+        };
+        let case = format!("case '{}':", action.code());
+        let source = frontend.split_once(&case).unwrap().1.split("\n    case ").next().unwrap();
+        let message = if action == Action::SignIn {
+            assert!(source.contains(&format!("post({{ type: '{route}' }})")));
+            json!({ "type": route })
+        } else {
+            assert!(source.contains(&format!("post({{ type: '{route}', context }})")));
+            json!({ "type": route, "context": context })
+        };
+        host.send(message).unwrap_or_else(|error| panic!("{action:?}: {error}"));
+        if action == Action::Recover {
+            host.wait_recovery();
+        }
+        if matches!(action, Action::Retry | Action::RecordNow) {
+            host.wait_record();
+        }
+    }
 }
 
 /// A signed-out build that still offers the title-bar account entry and its sign-in panel.
@@ -863,12 +951,15 @@ fn record_status_and_banner_follow_the_open_design_in_one_project() {
     assert!(state["workItemsUnrecorded"]["paths"].as_array().unwrap()
         .iter().any(|path| path == &relative), "the banner rescans for the new open design: {state}");
 
-    // A record status belongs to the design whose save produced it, not to the whole project.
+    // A successful status belongs to its saved design. Establish the other file as part of
+    // the project so it cannot turn the following save into a retryable refusal.
+    host.git_text(&["add", "--", "Other.sc"]);
+    host.git_text(&["commit", "-m", "Add another design"]);
     host.app.session.path = Some(host.design.to_string_lossy().into_owned());
     host.change_design();
     host.save("file.save", json!({}));
     assert!(ui::save_job::record_status(&host.app).is_some(), "the save recorded a status");
-    assert!(ui::save_job::record_page(&host.app).is_some());
+    assert_eq!(ui::save_job::record_page(&host.app).unwrap()["status"], "recorded");
     host.app.session.path = Some(host.root.join("Other.sc").to_string_lossy().into_owned());
     assert!(ui::save_job::record_page(&host.app).is_none(), "another design in the project does not inherit the save status");
 }
@@ -2956,14 +3047,11 @@ fn record_recovery_refusal_keeps_inspect_read_only_until_explicit_recovery() {
     host.send(json!({"type":"ticket_work_items_record_now","context":context})).unwrap();
     host.wait_record();
     let status = ui::save_job::record_status(&host.app).expect("a record attempt ran");
-    match &status.view {
-        ui::save_job::RecordStateView::NotRecorded { reason, retryable, identity, .. } => {
-            assert!(!retryable, "a fresh retry cannot succeed: {reason}");
-            assert!(!identity, "{reason}");
-            assert!(reason.contains("recover"), "the refusal names recovery: {reason}");
-        }
-        other => panic!("expected a refused record, got {other:?}"),
-    }
+    assert!(matches!(status.view, ui::save_job::RecordStateView::Unverified { .. }), "{status:?}");
+    let page = host.state();
+    assert_eq!(page["workItemsRecord"]["status"], "unverified");
+    assert_eq!(page["workItemsRecord"]["reason"]["action"], "recover");
+    assert!(page["workItemsRecord"]["reason"]["next"].as_str().unwrap().contains("Recover"));
     assert_eq!(host.count(), base, "nothing is committed by the refused record");
 
     // Inspect is a read. Only the explicit Recover route may resolve the journal.

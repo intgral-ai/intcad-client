@@ -122,26 +122,6 @@ const REQUIRED: &[&str] = &["en", "ar", "he", "ja", "vi", "zh"];
 
 type Catalog = BTreeMap<String, String>;
 
-/// Failure, waiting and next-step words that must stay plain. Static labels and evidence rows
-/// of the normal views are listed separately as deferred to the new panel.
-const PLAIN_FAILURE_KEYS: &[&str] = &[
-    "ui.work_items_def_exclusive_plain", "ui.work_items_def_uncertain_plain", "ui.work_items_def_missing_receipt_plain",
-    "ui.work_items_goal_uncertain_plain", "ui.work_items_goal_history_reading_plain", "ui.work_items_goal_history_empty_plain",
-    "ui.work_items_goal_history_stale_plain", "ui.work_items_goal_procedure_plain",
-    "ui.work_items_history_targets_pending_plain", "ui.work_items_history_targets_limited_plain",
-    "ui.work_items_history_targets_unavailable_plain", "ui.work_items_history_targets_empty_plain",
-    "ui.work_items_history_stale_plain", "ui.work_items_history_empty_plain",
-    "ui.work_items_change_stale_plain", "ui.work_items_change_uncertain_plain", "ui.work_items_change_recorded_plain",
-    "ui.work_items_change_undo_scope_plain", "ui.work_items_change_window_update_plain",
-    "ui.work_items_change_restore_write_scope_plain", "ui.work_items_change_exclusive_plain", "ui.work_items_change_detached_plain",
-    "ui.work_items_comment_uncertain_plain", "ui.work_items_candidate_plain", "ui.work_items_publish_scope_plain",
-    "ui.work_items_task_published_plain", "ui.work_items_delivery_source_plain", "ui.work_items_delivery_window_update_plain",
-    "ui.work_items_delivery_scope_plain", "ui.work_items_delivery_recorded_plain",
-    "ui.work_items_record_recorded_plain", "ui.work_items_record_unrecorded_hint_plain",
-    "ui.work_items_preview_unavailable_plain", "ui.work_items_result_definition_absent_plain",
-    "ui.work_items_result_definition_absent_restore_plain",
-];
-
 /// Static labels and evidence fields of the normal views, deferred to the new panel. They are
 /// not failure, refusal, waiting or next-step messages.
 const DEFERRED_KEYS: &[&str] = &[
@@ -162,6 +142,19 @@ const DEFERRED_KEYS: &[&str] = &[
     "ui.work_items_snapshot_scope", "ui.work_items_snapshot_commit", "ui.work_items_result_scope",
     "ui.work_items_result_commit", "ui.work_items_result_definition", "ui.work_items_result_activity",
     "ui.work_items_result_no_activity", "ui.work_items_result_model", "ui.work_items_result_path",
+    "ui.work_items_delivery_models", "ui.work_items_delivery_no_changes", "ui.work_items_delivery_validated",
+    // “对象” means the measured selection here.
+    "ui.work_items_goal_selection",
+];
+
+// These diagnose installation and compatibility for the program the person must install.
+const INSTALLATION_KEYS: &[&str] = &[
+    "ui.work_items_baseline_git_absent", "ui.work_items_baseline_git_install_system",
+    "ui.work_items_baseline_git_install_windows", "ui.work_items_baseline_git_upgrade_cause",
+    "ui.work_items_baseline_git_version_unknown", "ui.work_items_baseline_git_versions",
+    "ui.work_items_baseline_install_link",
+    "GitMissing.summary", "GitMissing.next", "GitTooOld.summary", "GitTooOld.next",
+    "GitVersionUnknown.summary", "GitVersionUnknown.next",
 ];
 
 /// Words that name Git or its data outside the folded Technical details.
@@ -172,7 +165,7 @@ fn git_word(text: &str) -> Option<&'static str> {
             return Some(word);
         }
     }
-    for word in ["分支", "引用", "顶端", "检出", "工作树", "分离头", "仓库", "哈希", "父提交", "合并", "变基", "暂存", "对象"] {
+    for word in ["分支", "引用", "顶端", "检出", "工作树", "分离头", "仓库", "哈希", "父提交", "合并", "变基", "暂存", "对象", "目标树", "固定版本"] {
         if text.contains(word) {
             return Some(word);
         }
@@ -194,7 +187,8 @@ fn failure_words_stay_plain_and_deferred_keys_are_explicit() {
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         for (language, catalog) in overlay {
             for (key, value) in catalog {
-                if !DEFERRED_KEYS.contains(&key.as_str()) && let Some(word) = git_word(&value) {
+                if !DEFERRED_KEYS.contains(&key.as_str()) && !INSTALLATION_KEYS.contains(&key.as_str())
+                    && let Some(word) = git_word(&value) {
                     violations.push(format!("{language}: {key} contains {word:?}: {value}"));
                 }
             }
@@ -206,7 +200,7 @@ fn failure_words_stay_plain_and_deferred_keys_are_explicit() {
         (format!("{state:?}.summary"), state.summary()), (format!("{state:?}.next"), state.next()),
     ])) {
         for (language, value) in [("en", en), ("zh", zh)] {
-            if !DEFERRED_KEYS.contains(&key.as_str()) && let Some(word) = git_word(value) {
+            if !INSTALLATION_KEYS.contains(&key.as_str()) && let Some(word) = git_word(value) {
                 violations.push(format!("{language}: {key} contains {word:?}: {value}"));
             }
         }
@@ -215,6 +209,7 @@ fn failure_words_stay_plain_and_deferred_keys_are_explicit() {
         assert!(!PLAIN_FAILURE_KEYS.contains(key), "{key} is both in scope and deferred");
         eprintln!("deferred to the new panel: {key}");
     }
+    eprintln!("Application installation vocabulary allowed: {}", INSTALLATION_KEYS.join(", "));
     violations.sort();
     assert!(violations.is_empty(), "{}", violations.join("\n"));
 }

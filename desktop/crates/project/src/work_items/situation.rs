@@ -57,6 +57,8 @@ pub enum Situation {
     Identity,
     /// Reading the project history took too long.
     Slow,
+    /// Admission could not read the project folder before starting a write.
+    CheckoutRead,
     /// An earlier write did not finish; the outcome must be checked before retrying.
     Interrupted,
     /// A write may have been only partly done; the page offers Recover.
@@ -86,6 +88,7 @@ impl Situation {
             Self::ProjectUnusable => "project_unusable",
             Self::Identity => "identity",
             Self::Slow => "slow",
+            Self::CheckoutRead => "checkout_read",
             Self::Interrupted => "interrupted",
             Self::Incomplete => "incomplete",
             Self::Refused => "refused",
@@ -110,6 +113,7 @@ impl Situation {
             "project_unusable" => Self::ProjectUnusable,
             "identity" => Self::Identity,
             "slow" => Self::Slow,
+            "checkout_read" => Self::CheckoutRead,
             "interrupted" => Self::Interrupted,
             "incomplete" => Self::Incomplete,
             "refused" => Self::Refused,
@@ -177,9 +181,13 @@ impl Situation {
                 "Reading the project history took too long.",
                 "读取项目历史耗时过长。",
             ),
+            Self::CheckoutRead => (
+                "The project folder could not be checked.",
+                "无法检查项目文件夹。",
+            ),
             Self::Interrupted => (
-                "The last operation did not finish.",
-                "上一次操作未完成。",
+                "An earlier IntCAD change did not finish.",
+                "之前的一次 IntCAD 更改未完成。",
             ),
             Self::Incomplete => (
                 "This may have been only partly done.",
@@ -263,7 +271,7 @@ impl Situation {
                 "Open Technical details for the original message.",
                 "请打开“技术详情”查看原始信息。",
             ),
-            Self::Unknown => (
+            Self::CheckoutRead | Self::Unknown => (
                 "Try again. If it keeps happening, copy the technical details for support.",
                 "请重试。如果问题持续出现，请复制技术详情以便报告。",
             ),
@@ -325,6 +333,9 @@ pub enum RefusalReason {
     /// An explicit Record now did not record the project changes and cannot be retried as a
     /// saved design.
     RecordNowNoRetry,
+    RecordUnverified,
+    RecordFilesIncomplete,
+    RecordOpenDesign,
     /// The contribution name is empty, too long, or contains forbidden characters.
     ContributionLabel,
     /// The requested name is already used.
@@ -385,6 +396,9 @@ impl RefusalReason {
             Self::SavedNotRecordedBusy => "saved_not_recorded_busy",
             Self::SavedNotRecordedNoRetry => "saved_not_recorded_no_retry",
             Self::RecordNowNoRetry => "record_now_no_retry",
+            Self::RecordUnverified => "record_unverified",
+            Self::RecordFilesIncomplete => "record_files_incomplete",
+            Self::RecordOpenDesign => "record_open_design",
             Self::ContributionLabel => "contribution_label",
             Self::NameTaken => "name_taken",
             Self::ChooseEachFile => "choose_each_file",
@@ -429,6 +443,9 @@ impl RefusalReason {
             "saved_not_recorded_busy" => Self::SavedNotRecordedBusy,
             "saved_not_recorded_no_retry" => Self::SavedNotRecordedNoRetry,
             "record_now_no_retry" => Self::RecordNowNoRetry,
+            "record_unverified" => Self::RecordUnverified,
+            "record_files_incomplete" => Self::RecordFilesIncomplete,
+            "record_open_design" => Self::RecordOpenDesign,
             "contribution_label" => Self::ContributionLabel,
             "name_taken" => Self::NameTaken,
             "choose_each_file" => Self::ChooseEachFile,
@@ -542,6 +559,18 @@ impl RefusalReason {
             Self::SavedNotRecordedNoRetry => (
                 "Your change was saved but could not be recorded.",
                 "更改已保存，但无法记录。",
+            ),
+            Self::RecordUnverified => (
+                "The app could not check whether your change was recorded.",
+                "应用无法确认你的更改是否已记录。",
+            ),
+            Self::RecordFilesIncomplete => (
+                "Your change was recorded, but some project files may be incomplete.",
+                "你的更改已记录，但部分项目文件可能不完整。",
+            ),
+            Self::RecordOpenDesign => (
+                "Your saved design was not recorded.",
+                "已保存的设计尚未记录。",
             ),
             Self::RecordNowNoRetry => (
                 "Record now did not record the project changes.",
@@ -700,6 +729,14 @@ impl RefusalReason {
                 "Save the design again, then try recording it.",
                 "请重新保存设计，然后再次尝试记录。",
             ),
+            Self::RecordUnverified | Self::RecordFilesIncomplete => (
+                "Use Recover to check before trying again.",
+                "请先使用“恢复”检查，再重试。",
+            ),
+            Self::RecordOpenDesign => (
+                "Open the design you saved, then use Retry.",
+                "请打开之前保存的设计，再选择“重试”。",
+            ),
             Self::RecordNowNoRetry => (
                 "Refresh to check the project, then try again.",
                 "请刷新以检查项目，然后重试。",
@@ -769,11 +806,11 @@ impl RefusalReason {
 }
 
 impl Situation {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::Busy, Self::ForeignChanges, Self::GitMissing, Self::GitTooOld, Self::GitVersionUnknown, Self::NotRecorded, Self::UnrecordedChanges,
         Self::OtherProjectChanges, Self::UnfinishedProject, Self::DeliveryUndone, Self::Changed,
         Self::ProjectUnusable, Self::Identity, Self::Slow, Self::Interrupted, Self::Incomplete,
-        Self::Refused, Self::Unknown,
+        Self::Refused, Self::Unknown, Self::CheckoutRead,
     ];
 
     pub fn action(self) -> Action {
@@ -790,19 +827,20 @@ impl Situation {
             Self::Interrupted => Action::Recover,
             Self::Incomplete => Action::Recover,
             Self::Refused => Action::Refresh,
-            Self::Unknown => Action::RetryRead,
+            Self::Unknown | Self::CheckoutRead => Action::RetryRead,
         }
     }
 }
 
 impl RefusalReason {
-    pub const ALL: [Self; 39] = [
+    pub const ALL: [Self; 42] = [
         Self::SaveOrDiscardChanges, Self::FinishEditing, Self::WaitForSave, Self::SignIn,
         Self::AlreadyDone, Self::Folder, Self::FileChanged, Self::LineEndings, Self::PersonOnly,
         Self::CloseComparison, Self::SelectItem, Self::ProjectUnavailable, Self::CheckoutChanged,
         Self::WaitForOperation, Self::ItemUnavailable, Self::RecoveryManual, Self::RecoveryNotDelivery,
         Self::DeliveryMoved, Self::CheckoutMoved, Self::SavedNotRecorded, Self::SavedNotRecordedForeignChanges,
         Self::SavedNotRecordedBusy, Self::SavedNotRecordedNoRetry, Self::RecordNowNoRetry, Self::ContributionLabel,
+        Self::RecordUnverified, Self::RecordFilesIncomplete, Self::RecordOpenDesign,
         Self::NameTaken, Self::ChooseEachFile, Self::NothingToRecord, Self::NothingToRecover,
         Self::ItemNoLongerListed, Self::ComparisonClosed, Self::SelectVersion, Self::CannotUndo,
         Self::NotReady, Self::TryAgain, Self::ConfirmReplacement, Self::SelectMainline,
@@ -817,7 +855,8 @@ impl RefusalReason {
             | Self::ChooseEachFile | Self::SelectVersion | Self::CannotUndo
             | Self::ConfirmReplacement | Self::SelectMainline | Self::InvalidInput
             | Self::ContributionLabel | Self::NameTaken
-            | Self::SavedNotRecordedNoRetry | Self::RecordNowNoRetry => Action::None,
+            | Self::SavedNotRecordedNoRetry | Self::RecordNowNoRetry | Self::RecordOpenDesign => Action::None,
+            Self::RecordUnverified | Self::RecordFilesIncomplete => Action::Recover,
             Self::WaitForSave | Self::WaitForOperation | Self::NotReady | Self::TryAgain => Action::RetryRead,
             Self::SavedNotRecorded | Self::SavedNotRecordedForeignChanges | Self::SavedNotRecordedBusy => Action::Retry,
             Self::SignIn => Action::SignIn,
@@ -986,6 +1025,14 @@ impl PageError {
         Self::new(Situation::Incomplete, details)
     }
 
+    pub fn unverified_record(details: impl Into<String>) -> Self {
+        Self::incomplete(details).with_refusal(RefusalReason::RecordUnverified)
+    }
+
+    pub fn incomplete_record_files(details: impl Into<String>) -> Self {
+        Self::incomplete(details).with_refusal(RefusalReason::RecordFilesIncomplete)
+    }
+
     /// A provably read-only operation failed; the notice offers Retry.
     pub fn unknown(details: impl Into<String>) -> Self {
         Self::new(Situation::Unknown, details)
@@ -1081,12 +1128,18 @@ impl PageError {
         identity: bool,
         details: impl Into<String>,
     ) -> Self {
+        if matches!(situation, Situation::Incomplete | Situation::Interrupted) {
+            return Self::unverified_record(details);
+        }
         if identity {
             let mut error = Self::new(Situation::Identity, details);
             error.action = Action::Identity;
             return error;
         }
         if !saved_design {
+            if matches!(situation, Situation::Unknown | Situation::Slow | Situation::CheckoutRead) {
+                return Self::new(situation, details);
+            }
             let mut error = match situation {
                 Situation::NotRecorded => {
                     Self::new(situation, details).with_refusal(RefusalReason::RecordNowNoRetry)
@@ -1194,6 +1247,8 @@ impl Situation {
             GitError::UnrecordedChanges(_) => Self::UnrecordedChanges,
             GitError::OtherChanges(_) => Self::OtherProjectChanges,
             GitError::UnfinishedChanges(_) => Self::UnfinishedProject,
+            GitError::InterruptedAction(_) => Self::Interrupted,
+            GitError::CheckoutRead(_) => Self::CheckoutRead,
             GitError::Repository(_) | GitError::OutsideRepository(_) => Self::ProjectUnusable,
             GitError::ReadLimited => Self::Slow,
         }

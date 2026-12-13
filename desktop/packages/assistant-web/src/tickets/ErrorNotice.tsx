@@ -9,8 +9,8 @@ export const AccountEntry = createContext(true);
  * the same `workItemsCanComment` gate. */
 export const WorkItemsCanWrite = createContext(true);
 
-/** Whether a recovery worker already owns the native slot; Recover must not be submitted twice. */
-export const RecoveryRunning = createContext(false);
+/** Whether a native operation owns the shown project. */
+export const WorkItemsOwned = createContext(false);
 
 /** A view's own read retry, for a notice whose read can be repeated exactly. */
 export type ErrorRetry = { label?: string; run: () => void };
@@ -18,19 +18,19 @@ export type ErrorRetry = { label?: string; run: () => void };
 /** `retry`: customize a read retry, or `null` to offer no button when the view cannot repeat
  * its read. The record Retry route is never reachable from a read-only notice. */
 const actionButton = (action: WorkItemsError['action'], words: TicketsState['strings'], context: string | undefined,
-  retry: ErrorRetry | null | undefined, recoveryRunning: boolean) => {
+  retry: ErrorRetry | null | undefined, owned: boolean) => {
   switch (action) {
-    case 'recover': return { label: words.workItemsRecordInspect, disabled: recoveryRunning,
+    case 'recover': return { label: words.workItemsRecordInspect, disabled: owned,
       run: () => post({ type: 'ticket_work_items_recovery_run', context }) };
-    case 'retry': return { label: words.workItemsRecordRetry, disabled: false,
+    case 'retry': return { label: words.workItemsRecordRetry, disabled: owned,
       run: () => post({ type: 'ticket_work_items_record_retry', context }) };
     case 'retry_read': return retry === null ? null
       : retry ? { label: retry.label ?? words.workItemsRetryRead, disabled: false, run: retry.run }
       : { label: words.workItemsRetryRead, disabled: false, run: () => post({ type: 'ticket_work_items_refresh', context }) };
     case 'refresh': return { label: words.workItemsRefresh, disabled: false, run: () => post({ type: 'ticket_work_items_refresh', context }) };
-    case 'record_now': return { label: words.workItemsRecordNow, disabled: false, run: () => post({ type: 'ticket_work_items_record_now', context }) };
+    case 'record_now': return { label: words.workItemsRecordNow, disabled: owned, run: () => post({ type: 'ticket_work_items_record_now', context }) };
     case 'sign_in': return { label: words.workItemsRecordSignIn, disabled: false, run: () => post({ type: 'ticket_work_items_sign_in' }) };
-    case 'identity': return { label: words.workItemsRecordIdentity, disabled: false, run: () => post({ type: 'ticket_work_items_identity', context }) };
+    case 'identity': return { label: words.workItemsRecordIdentity, disabled: owned, run: () => post({ type: 'ticket_work_items_identity', context }) };
     case 'none': return null;
   }
 };
@@ -48,20 +48,21 @@ export function ErrorNotice({ error, words, role = 'alert', context, retry }: {
   const details = useId();
   const accountEntry = useContext(AccountEntry);
   const canWrite = useContext(WorkItemsCanWrite);
-  const recoveryRunning = useContext(RecoveryRunning);
+  const owned = useContext(WorkItemsOwned);
   // Signed out, the banner replaces every write route with the sign-in route; the notice uses
   // the same gate, so it never offers a write control the host would refuse.
   const writeAction = error.action === 'record_now' || error.action === 'retry' || error.action === 'recover';
   const visible = writeAction && !canWrite
     ? { ...error, action: 'sign_in' as const,
-        summary: words.workItemsRecordSignInSummary, next: words.workItemsRecordSignInNext }
+        next: words.workItemsRecordSignInNext }
     : error;
   const action = visible.action === 'sign_in' && !accountEntry
-    ? null : actionButton(visible.action, words, context, retry, recoveryRunning);
+    ? null : actionButton(visible.action, words, context, retry, owned);
   return (
     <div className="w-full break-words text-xs">
       <div role={role}>
         <p>{visible.summary}</p>
+        {writeAction && !canWrite && <p>{words.workItemsRecordSignInSummary}</p>}
         {visible.next && <p className="mt-0.5 text-muted-foreground">{visible.next}</p>}
         {visible.action === 'sign_in' && !accountEntry
           ? <p className="mt-0.5 text-muted-foreground">{words.workItemsSignInUnavailable}</p>

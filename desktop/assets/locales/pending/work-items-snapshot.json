@@ -114,7 +114,7 @@
     "ui.work_items_result_partial": "恢复单个文件（部分恢复）",
     "ui.work_items_result_restore_path": "恢复的文件路径",
     "ui.work_items_result_restore_version": "恢复的版本",
-    "ui.work_items_result_version_delivery": "交付提交",
+    "ui.work_items_result_version_delivery": "交付版本",
     "ui.work_items_result_version_parent": "交付目标版本",
     "ui.work_items_result_parent": "版本",
     "ui.work_items_result_commit": "结果提交",

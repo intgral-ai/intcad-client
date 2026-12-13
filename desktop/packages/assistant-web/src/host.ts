@@ -580,7 +580,7 @@ export type WorkItemsThirdEditor = 'running' | 'ready' | 'failed';
  * original technical text behind the disclosure. */
 export interface WorkItemsError {
   situation: 'busy' | 'foreign_changes' | 'git_missing' | 'git_too_old' | 'git_version_unknown' | 'not_recorded' | 'unrecorded_changes'
-    | 'other_project_changes' | 'unfinished_project' | 'delivery_undone' | 'changed'
+    | 'other_project_changes' | 'unfinished_project' | 'delivery_undone' | 'changed' | 'checkout_read'
     | 'project_unusable' | 'identity' | 'slow' | 'interrupted' | 'incomplete' | 'refused' | 'unknown';
   action: 'recover' | 'retry' | 'retry_read' | 'refresh' | 'record_now' | 'sign_in' | 'identity' | 'none';
   summary: string;
@@ -592,6 +592,8 @@ export interface WorkItemsError {
 export type WorkItemsRecord =
   | { status: 'recording'; path?: string | null }
   | { status: 'recorded'; path?: string | null; commit: string; shortCommit: string; warning?: WorkItemsError | null }
+  | { status: 'recordedIncomplete'; path?: string | null; warning: WorkItemsError }
+  | { status: 'unverified'; path?: string | null; reason: WorkItemsError }
   | { status: 'noChange' | 'superseded'; path?: string | null }
   | { status: 'notRecorded'; path?: string | null; reason: WorkItemsError; retryable: boolean; identity: boolean };
 
@@ -619,7 +621,9 @@ export interface WorkItemsWriteNotice {
 }
 
 /** The saved-changes banner: tracked modifications `record_current` may adopt, plus recovery notes. */
-export interface WorkItemsUnrecorded {  paths: string[];
+export interface WorkItemsUnrecorded {
+  paths: string[];
+  canRecord?: boolean;
   manual: string[];
   inspect?: { path: string; base: string | null; current: string | null }[] | null;
   error?: WorkItemsError | null;
@@ -993,6 +997,7 @@ export interface TicketsState {
   workItems?: WorkItemsSnapshot;
   workItemsContext?: string;
   workItemsCanComment?: boolean;
+  workItemsOwned?: boolean;
   /** This build shows the title-bar account entry, so a page Sign in action can lead there. */
   workItemsAccountEntry?: boolean;
   /** The last saved-design record job, when it belongs to the open checkout. */

@@ -359,19 +359,34 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
         GitError::Unavailable(text.clone()), GitError::Busy { command: text.clone(), status: Some(1), stderr: text.clone() },
         GitError::TooOld { found, required },
         GitError::VersionUnknown(text.clone()),
+        GitError::InterruptedAction(text.clone()), GitError::CheckoutRead(text.clone()),
         GitError::Failed { command: text.clone(), status: Some(1), stderr: text.clone() },
         GitError::Identity(text.clone()), GitError::UnrecordedChanges(text.clone()),
         GitError::OtherChanges(text.clone()), GitError::UnfinishedChanges(text.clone()),
         GitError::Repository(text.clone()), GitError::OutsideRepository(text.clone()),
     ];
-    for error in &git_all { assert_closed(&PageError::of_git(error), "git"); }
+    for error in &git_all {
+        let notice = PageError::of_git(error);
+        match error {
+            GitError::TooOld { .. } => {
+                assert_words_closed(&notice, "git-version-floor");
+                assert_eq!(notice.details(), "Work Items needs Git 2.26.0 or later; this computer has Git 2.25.9");
+            }
+            GitError::VersionUnknown(probe) => {
+                assert_closed(&notice, "git-version-probe");
+                assert_eq!(notice.details(), probe);
+            }
+            _ => assert_closed(&notice, "git"),
+        }
+    }
     assert_closed_empty(&PageError::of_git(&GitError::ReadLimited), "git-read-limited");
     fn git_exhaustive(error: &GitError) {
         match error {
             GitError::Unavailable(_) | GitError::Busy { .. } | GitError::Failed { .. }
             | GitError::Identity(_) | GitError::UnrecordedChanges(_) | GitError::OtherChanges(_)
             | GitError::UnfinishedChanges(_) | GitError::Repository(_) | GitError::OutsideRepository(_)
-            | GitError::ReadLimited | GitError::TooOld { .. } | GitError::VersionUnknown(_) => {}
+            | GitError::ReadLimited | GitError::TooOld { .. } | GitError::VersionUnknown(_)
+            | GitError::InterruptedAction(_) | GitError::CheckoutRead(_) => {}
         }
     }
     for error in &git_all { git_exhaustive(error); }

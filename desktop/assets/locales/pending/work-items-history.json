@@ -50,7 +50,7 @@
     "ui.work_items_change_choose_mainline": "Choose the first version to keep the current side",
     "ui.work_items_change_exclusive_plain": "I have exclusive editing access to this local project.",
     "ui.work_items_change_reading": "Reading a preview. Nothing is being recorded…",
-    "ui.work_items_change_ready": "Preview ready. Review the pinned evidence before confirming.",
+    "ui.work_items_change_ready": "Preview ready. Review the selected evidence before confirming.",
     "ui.work_items_change_preparing": "Recording the confirmed change…",
     "ui.work_items_change_recorded_plain": "The change was recorded in the project. Reload the versions to inspect the new one.",
     "ui.work_items_change_commit": "Delivery change commit",

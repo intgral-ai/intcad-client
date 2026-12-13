@@ -19,7 +19,7 @@ use intcad_project::work_items::{RefusalReason, PageError,
     DiscardConfirmation, DiscardOutcome, Git, Lock, Presence, Recovery, RecoveryArchive,
     RestoreConflict, RestoreOutcome, Situation, WorkItems, discard_publication_archive_tracked,
     keep_recovery_archive_tracked, recovery_archives, restore_recovery_archive_tracked, snapshot_saved,
-    try_unrecorded_changes,
+    record_banner,
 };
 
 use crate::SolveApp;
@@ -182,6 +182,7 @@ pub struct InspectRun {
 
 struct InspectReply {
     paths: Vec<String>,
+    can_record: bool,
     result: Result<Vec<InspectEntry>, PageError>,
 }
 
@@ -274,6 +275,7 @@ pub fn test_set_pending_archive_decisions(app: &mut SolveApp, action: &str) {
 pub struct State {
     scanned: Option<String>,
     pub paths: Vec<String>,
+    can_record: bool,
     /// Directories `recover` preserved because neither the old nor the new state could be proven.
     pub manual: Vec<String>,
     /// Adoption archives a person can restore or keep from the banner.
@@ -1280,12 +1282,12 @@ pub fn tick(app: &mut SolveApp) {
             state.error.get_or_insert_with(|| PageError::of_action_read(&error));
         }
     }
-    state.paths = match try_unrecorded_changes(git) {
-        Ok(paths) => paths,
+    (state.paths, state.can_record) = match record_banner(git) {
+        Ok(scan) => scan,
         Err(error) => {
             // A failed status or HEAD read is a typed read failure, never an empty banner.
             state.error.get_or_insert_with(|| PageError::of_git_read(&error));
-            Vec::new()
+            (Vec::new(), false)
         }
     };
     if !reload_paths.is_empty() {
@@ -1386,6 +1388,7 @@ pub fn page(app: &SolveApp) -> Value {
     let discard = shown.and_then(|root| state.discard_confirm.get(root));
     json!({
         "paths": state.paths,
+        "canRecord": state.can_record,
         "manual": state.manual,
         "inspect": state.inspect,
         "error": active_error,
@@ -1427,7 +1430,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, kind: &str, action: &Val
             | "ticket_work_items_recovery_restore" | "ticket_work_items_recovery_keep"
             | "ticket_work_items_recovery_discard"
     );
-    if owner_gated && owner_operation_busy(app) {
+    if owner_gated && (owner_operation_busy(app) || shown_project_owned(app)) {
         let error = owner_wait();
         app.tickets.work_items_record.error = Some(error.clone());
         return Err(error.details().to_string());
@@ -1858,7 +1861,7 @@ const BACKGROUND_READ_SECONDS: u64 = 60;
 /// One worker's read-only Inspect: list what is still unrecorded and show each path's base and
 /// current blob. An unfinished journal is refused, never resolved by this read-only action.
 fn inspect_paths(root: &std::path::Path, _paths: Vec<String>) -> InspectReply {
-    let work = || -> Result<(Vec<String>, Vec<InspectEntry>), PageError> {
+    let work = || -> Result<InspectReply, PageError> {
         let store = WorkItems::open_bounded(
             root,
             std::time::Instant::now() + std::time::Duration::from_secs(BACKGROUND_READ_SECONDS),
@@ -1877,9 +1880,9 @@ fn inspect_paths(root: &std::path::Path, _paths: Vec<String>) -> InspectReply {
                 format!("the saved-changes journal could not be read: {error}"),
             )),
         }
-        let paths = try_unrecorded_changes(git).map_err(|error| PageError::of_git_read(&error))?;
+        let (paths, can_record) = record_banner(git).map_err(|error| PageError::of_git_read(&error))?;
         if paths.is_empty() {
-            return Ok((paths, Vec::new()));
+            return Ok(InspectReply { paths, can_record, result: Ok(Vec::new()) });
         }
         let branch = git.branch().map_err(|error| PageError::of_git_read(&error))?;
         let base = git
@@ -1901,11 +1904,11 @@ fn inspect_paths(root: &std::path::Path, _paths: Vec<String>) -> InspectReply {
             };
             entries.push(InspectEntry { path: path.clone(), base, current });
         }
-        Ok((paths, entries))
+        Ok(InspectReply { paths, can_record, result: Ok(entries) })
     };
     match work() {
-        Ok((paths, entries)) => InspectReply { paths, result: Ok(entries) },
-        Err(error) => InspectReply { paths: Vec::new(), result: Err(error) },
+        Ok(reply) => reply,
+        Err(error) => InspectReply { paths: Vec::new(), can_record: false, result: Err(error) },
     }
 }
 
@@ -1935,6 +1938,7 @@ fn poll_inspect(app: &mut SolveApp) {
         }
         Err(TryRecvError::Disconnected) => InspectReply {
             paths: Vec::new(),
+            can_record: false,
             result: Err(PageError::incomplete("the inspect worker stopped")),
         },
     };
@@ -1948,6 +1952,7 @@ fn poll_inspect(app: &mut SolveApp) {
             let state = &mut app.tickets.work_items_record;
             state.error = None;
             state.paths = reply.paths;
+            state.can_record = reply.can_record;
             state.inspect = shown;
             // The worker already reread this checkout; do not rescan it on the next frame.
             state.scanned = Some(key);
@@ -2007,9 +2012,13 @@ pub(super) fn unsettled_writes(app: &SolveApp) -> impl Iterator<Item = (&RootKey
         })
 }
 
-pub(super) fn shown_write_unsettled(app: &SolveApp) -> bool {
-    let shown = app.tickets.work_items_record.shown_root.as_ref();
-    unsettled_writes(app).any(|(checkout, _)| Some(checkout) == shown)
+pub(super) fn shown_project_owned(app: &SolveApp) -> bool {
+    let state = &app.tickets.work_items_record;
+    let Some(shown) = state.shown_root.as_ref() else { return false };
+    unsettled_writes(app).any(|(checkout, _)| checkout == shown)
+        || state.inspecting.as_ref().is_some_and(|inspect| &inspect.root == shown)
+        || crate::save_job::recording_checkout(app, shown)
+        || super::pending_reload_owns(app, None)
 }
 
 #[cfg(feature = "test-support")]

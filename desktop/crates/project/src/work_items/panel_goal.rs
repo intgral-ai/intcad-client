@@ -864,8 +864,8 @@ fn publish_inner(
     // merge/rebase is retyped here only when that check refuses, so a clean publication keeps
     // its Git spawn budget.
     if let Err(error) = panel_definition::available(&read) {
-        if action::checkout_operation_active(&read).unwrap_or(false) {
-            let dirty = read.blocking_status().unwrap_or_default();
+        if action::checkout_operation_active(&read).map_err(|error| GitError::CheckoutRead(error.to_string()))? {
+            let dirty = read.blocking_status().map_err(|error| GitError::CheckoutRead(error.to_string()))?;
             return Err(GitError::UnfinishedChanges(format!(
                 "the project folder is in an unfinished merge, rebase or conflict state ({}); finish or undo it outside IntCAD",
                 action::status_list(&dirty)
@@ -915,27 +915,31 @@ fn publish_inner(
 fn write_admission(git: &Git, reference: &str) -> Result<(), GitError> {
     // Classify the checkout before the other admission reads. A conflict is already visible in
     // the status entries, and this keeps the clean path's Git spawn count unchanged.
-    let dirty = git.blocking_status()?;
+    let dirty = git.blocking_status().map_err(|error| GitError::CheckoutRead(error.to_string()))?;
     if !dirty.is_empty() {
         let details = format!(
             "save or recover checkout changes before confirming goal closure ({})",
             action::status_list(&dirty)
         );
-        return Err(match action::classify_dirty(git, &dirty) {
+        return Err(match action::classify_dirty(git, &dirty)? {
             action::DirtyKind::Recordable => GitError::UnrecordedChanges(details),
             action::DirtyKind::Other => GitError::OtherChanges(details),
             action::DirtyKind::Unfinished => GitError::UnfinishedChanges(details),
+            action::DirtyKind::Interrupted => GitError::InterruptedAction(details),
         });
     }
     if let Err(error) = panel_definition::available(git) {
-        if action::checkout_operation_active(git).unwrap_or(false) {
+        if action::checkout_operation_active(git).map_err(|error| GitError::CheckoutRead(error.to_string()))? {
             return Err(GitError::UnfinishedChanges(
                 "the project folder is in an unfinished state from outside IntCAD".into(),
             ));
         }
         return Err(invalid(error.to_string()));
     }
-    action::require_no_unfinished_action(git).map_err(|error| invalid(error.to_string()))?;
+    action::require_no_unfinished_action(git).map_err(|error| match error {
+        action::ActionError::Git(error) => error,
+        other => GitError::CheckoutRead(other.to_string()),
+    })?;
     require_unchecked(git, reference)?;
     Ok(())
 }

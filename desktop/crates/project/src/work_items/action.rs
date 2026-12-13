@@ -131,35 +131,51 @@ pub(super) enum DirtyKind {
     Recordable,
     Other,
     Unfinished,
+    Interrupted,
 }
 
 fn unmerged_status(code: &str) -> bool {
     matches!(code, "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU")
 }
 
-/// Classify the typed status entries with the same eligibility predicate Record now uses
-/// (`try_unrecorded_changes`), never by matching a message. A mixed checkout is `Other`.
-pub(super) fn classify_dirty(git: &Git, entries: &[StatusEntry]) -> DirtyKind {
-    if entries.iter().any(|entry| unmerged_status(&entry.code))
-        || checkout_operation_active(git).unwrap_or(false)
-    {
-        return DirtyKind::Unfinished;
-    }
-    let recordable: std::collections::BTreeSet<String> = try_unrecorded_changes(git)
-        .map(|paths| paths.into_iter().collect())
-        .unwrap_or_default();
-    if !recordable.is_empty() && entries.iter().all(|entry| recordable.contains(&entry.path)) {
-        DirtyKind::Recordable
+/// Reuse the caller's status and budget. Unbounded writer routes get a small read budget
+/// for this classification, independent of their write transaction.
+pub(super) fn classify_dirty(git: &Git, entries: &[StatusEntry]) -> Result<DirtyKind, GitError> {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let bounded;
+    let git = if git.has_history_budget() {
+        git
     } else {
-        DirtyKind::Other
+        bounded = git.bounded_reads(until, 64);
+        &bounded
+    };
+    if journal_pending(git, until)? {
+        return Ok(DirtyKind::Interrupted);
+    }
+    if entries.iter().any(|entry| unmerged_status(&entry.code)) || checkout_operation_active(git)
+        .map_err(|error| GitError::CheckoutRead(error.to_string()))?
+    {
+        return Ok(DirtyKind::Unfinished);
+    }
+    if entries.is_empty() || entries.iter().any(|entry| entry.code != " M") {
+        return Ok(DirtyKind::Other);
+    }
+    let recordable = recordable_entries(git, entries.iter().cloned())
+        .map_err(|error| GitError::CheckoutRead(error.to_string()))?;
+    if recordable.len() == entries.len() {
+        Ok(DirtyKind::Recordable)
+    } else {
+        Ok(DirtyKind::Other)
     }
 }
 
 pub(super) fn dirty_action(git: &Git, entries: Vec<StatusEntry>) -> ActionError {
     match classify_dirty(git, &entries) {
-        DirtyKind::Recordable => ActionError::Dirty(entries),
-        DirtyKind::Other => ActionError::OtherChanges(entries),
-        DirtyKind::Unfinished => ActionError::UnfinishedChanges(entries),
+        Ok(DirtyKind::Recordable) => ActionError::Dirty(entries),
+        Ok(DirtyKind::Other) => ActionError::OtherChanges(entries),
+        Ok(DirtyKind::Unfinished) => ActionError::UnfinishedChanges(entries),
+        Ok(DirtyKind::Interrupted) => GitError::InterruptedAction("an earlier Work Items action still has a journal".into()).into(),
+        Err(error) => error.into(),
     }
 }
 
@@ -648,9 +664,9 @@ fn inspect_journal(git: &Git, until: Option<std::time::Instant>) -> Result<(), A
         }
         let entry = entry.map_err(|error| ActionError::Io(error.to_string()))?;
         if entry.path().extension().is_some_and(|extension| extension == "json") {
-            return Err(ActionError::Verification(
+            return Err(GitError::InterruptedAction(
                 "an unfinished action needs recovery before recording more work".into(),
-            ));
+            ).into());
         }
     }
     check_time()
@@ -862,9 +878,11 @@ pub(super) fn publish_import(
 }
 
 pub(super) fn checkout_operation_active(git: &Git) -> Result<bool, ActionError> {
+    // These markers belong to the individual checkout, including a linked worktree.
+    // Git already reported that checkout's absolute metadata directory when it opened.
     for marker in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD",
         "rebase-merge", "rebase-apply", "sequencer", "BISECT_START"] {
-        let path = git.root().join(git.text(&["rev-parse", "--git-path", marker])?);
+        let path = git.git_dir().join(marker);
         match std::fs::symlink_metadata(path) {
             Ok(_) => return Ok(true),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -1815,10 +1833,38 @@ pub fn try_unrecorded_changes(git: &Git) -> Result<Vec<String>, GitError> {
 }
 
 fn unrecorded_changes_inner(git: &Git) -> Result<Vec<String>, GitError> {
-    if active_journal_exists(git) {
+    if journal_pending(git, std::time::Instant::now() + std::time::Duration::from_secs(2))? {
         return Ok(Vec::new());
     }
-    let entries = git.blocking_status()?;
+    recordable_entries(git, git.blocking_status()?)
+}
+
+/// Banner eligibility uses the same read as Record now's admission. The paths can still be
+/// inspected when the entire checkout cannot be recorded from the banner.
+pub fn record_banner(git: &Git) -> Result<(Vec<String>, bool), GitError> {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    if journal_pending(git, until)? {
+        return Ok((Vec::new(), false));
+    }
+    let bounded;
+    let git = if git.has_history_budget() {
+        git
+    } else {
+        bounded = git.bounded_reads(until, 64);
+        &bounded
+    };
+    let entries = git.blocking_status().map_err(|error| GitError::CheckoutRead(error.to_string()))?;
+    if entries.is_empty() {
+        return Ok((Vec::new(), false));
+    }
+    let paths = recordable_entries(git, entries.iter().cloned())
+        .map_err(|error| GitError::CheckoutRead(error.to_string()))?;
+    let active = checkout_operation_active(git).map_err(|error| GitError::CheckoutRead(error.to_string()))?;
+    let can_record = !active && !paths.is_empty() && paths.len() == entries.len();
+    Ok((paths, can_record))
+}
+
+fn recordable_entries(git: &Git, entries: impl IntoIterator<Item = StatusEntry>) -> Result<Vec<String>, GitError> {
     let head = git.resolve("HEAD")?;
     let manifest_json = head_manifest_json_designs(git, &head)?;
     let limit = solidcraft_io::limits::Kind::Design.limit();
@@ -1917,15 +1963,40 @@ fn head_manifest_json_designs(git: &Git, head: &str) -> Result<std::collections:
 /// concurrent later save turns the attempt into [`RecordOutcome::Superseded`] rather than
 /// recording the wrong bytes.
 pub fn record_current(git: &Git, paths: &[String]) -> RecordOutcome {
-    // An unfinished journal is the first thing the caller must resolve; without this, the
-    // empty `unrecorded_changes` list would turn the real reason into "not a saved change".
-    if let Err(error) = require_no_unfinished_action(git) {
-        return not_recorded(format!("{error}; run recovery before recording again"), false);
+    record_current_selection(git, Some(paths))
+}
+
+/// Record now selects from a fresh checkout read rather than from the page's banner.
+pub fn record_current_changes(git: &Git) -> RecordOutcome {
+    record_current_selection(git, None)
+}
+
+fn record_current_selection(git: &Git, paths: Option<&[String]>) -> RecordOutcome {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let read = git.bounded_reads(until, 64);
+    let entries = match read.blocking_status() {
+        Ok(entries) => entries,
+        Err(error) => return not_recorded_situation(error.to_string(), super::Situation::CheckoutRead, false),
+    };
+    match classify_dirty(&read, &entries) {
+        Ok(DirtyKind::Interrupted) => return not_recorded_situation("an earlier Work Items action still has a journal", super::Situation::Interrupted, false),
+        Ok(DirtyKind::Unfinished) => return not_recorded_situation("an outside operation is still active", super::Situation::UnfinishedProject, false),
+        Ok(DirtyKind::Other) if entries.is_empty() && paths.is_none() => return RecordOutcome::NoChange,
+        Ok(DirtyKind::Other) if paths.is_none() => return not_recorded_situation("other project changes are present", super::Situation::OtherProjectChanges, false),
+        Ok(_) => {}
+        Err(error) => return not_recorded_situation(error.to_string(), super::Situation::of_git_read(&error), false),
     }
+    let allowed = match paths {
+        Some(_) => match recordable_entries(&read, entries) {
+            Ok(paths) => paths,
+            Err(error) => return not_recorded_situation(error.to_string(), super::Situation::CheckoutRead, false),
+        },
+        None => entries.into_iter().map(|entry| entry.path).collect(),
+    };
+    let paths = paths.unwrap_or(&allowed);
     if paths.is_empty() {
         return not_recorded("there are no saved project files to record", false);
     }
-    let allowed: std::collections::BTreeSet<String> = unrecorded_changes(git).into_iter().collect();
     let mut seen = std::collections::BTreeSet::new();
     let mut requests = Vec::with_capacity(paths.len());
     for path in paths {
@@ -2048,7 +2119,14 @@ fn record_adoption(
     if let Err(error) = require_no_unfinished_action(git) {
         // A fresh retry cannot succeed: the unfinished journal is still there. The caller must
         // run `recover` first; reporting this as retryable would loop the save job forever.
-        return not_recorded(error.to_string(), false);
+        return not_recorded_situation(error.to_string(), super::PageError::of_action_read(&error).situation(), false);
+    }
+    if expected.is_none() {
+        match checkout_operation_active(git) {
+            Ok(false) => {}
+            Ok(true) => return not_recorded_situation("an outside operation is still active", super::Situation::UnfinishedProject, false),
+            Err(error) => return not_recorded_situation(error.to_string(), super::Situation::CheckoutRead, false),
+        }
     }
     if !matches!(git.has_head(), Ok(true)) {
         return not_recorded(
@@ -2745,23 +2823,30 @@ pub fn unfinished_action(git: &Git) -> bool {
 }
 
 fn active_journal_exists(git: &Git) -> bool {
+    journal_pending(git, std::time::Instant::now() + std::time::Duration::from_secs(2)).unwrap_or(true)
+}
+
+fn journal_pending(git: &Git, until: std::time::Instant) -> Result<bool, GitError> {
     let directory = git.private_read_path("journal");
     let entries = match std::fs::read_dir(directory) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
-        Err(_) => return true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(GitError::CheckoutRead(error.to_string())),
     };
-    for entry in entries {
-        let Ok(entry) = entry else { return true };
+    for (index, entry) in entries.enumerate() {
+        if index >= 1024 || std::time::Instant::now() >= until {
+            return Err(GitError::ReadLimited);
+        }
+        let entry = entry.map_err(|error| GitError::CheckoutRead(error.to_string()))?;
         if entry
             .path()
             .extension()
             .is_some_and(|extension| extension == "json")
         {
-            return true;
+            return Ok(true);
         }
     }
-    false
+    Ok(false)
 }
 
 /// What a checked-out publication leaves after its ref update.
@@ -5306,6 +5391,52 @@ pub(super) mod tests {
         let page = super::super::PageError::of_action(&dirty_action(&git, entries));
         assert_eq!(page.action(), super::super::Action::Recover);
         assert!(page.localized(false).0.contains("did not finish"));
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn dirty_checkout_classification_and_record_admission_agree() {
+        use super::super::{Action, PageError};
+        let (parent, root, _) = scratch_project("classify-status");
+        let git = Git::open(&root).unwrap();
+        let entry = |code: &str, path: &str| StatusEntry {
+            code: code.into(), path: path.into(), original: (code == "R ").then(|| "Before.sc".into()),
+        };
+        let cases = [
+            (vec![entry(" M", "Box.sc")], DirtyKind::Recordable, Action::RecordNow),
+            (vec![entry(" M", ".intcad/project.toml")], DirtyKind::Other, Action::None),
+            (vec![entry("??", "new.txt")], DirtyKind::Other, Action::None),
+            (vec![entry("??", "New.sc")], DirtyKind::Other, Action::None),
+            (vec![entry("M ", "Box.sc")], DirtyKind::Other, Action::None),
+            (vec![entry("MM", "Box.sc")], DirtyKind::Other, Action::None),
+            (vec![entry(" D", "Box.sc")], DirtyKind::Other, Action::None),
+            (vec![entry("R ", "Box.sc")], DirtyKind::Other, Action::None),
+            (vec![entry(" M", "Box.sc"), entry("??", "new.txt")], DirtyKind::Other, Action::None),
+        ];
+        for (entries, kind, action) in cases.into_iter().chain(
+            ["DD", "AU", "UD", "UA", "DU", "AA", "UU"].map(|code|
+                (vec![entry(code, "Box.sc")], DirtyKind::Unfinished, Action::None)),
+        ) {
+            assert_eq!(classify_dirty(&git, &entries).unwrap(), kind, "{entries:?}");
+            assert_eq!(PageError::of_action(&dirty_action(&git, entries)).action(), action);
+        }
+        for marker in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD",
+            "rebase-merge", "rebase-apply", "sequencer", "BISECT_START"]
+        {
+            let path = git.git_dir().join(marker);
+            // A directory suffices for admission and does not manufacture a conflicted index.
+            std::fs::create_dir(&path).unwrap();
+            assert_eq!(classify_dirty(&git, &[]).unwrap(), DirtyKind::Unfinished, "{marker}");
+            assert!(matches!(record_current_changes(&git),
+                RecordOutcome::NotRecorded { situation: super::super::Situation::UnfinishedProject, published: false, .. }
+            ), "{marker}");
+            std::fs::remove_dir(path).unwrap();
+        }
+        let journal = git.private("journal").unwrap();
+        std::fs::remove_dir(&journal).unwrap();
+        std::fs::write(&journal, b"not a directory").unwrap();
+        assert!(matches!(classify_dirty(&git, &[]), Err(GitError::CheckoutRead(_))));
+        assert_eq!(PageError::of_action(&dirty_action(&git, Vec::new())).action(), Action::RetryRead);
         std::fs::remove_dir_all(parent).unwrap();
     }
 
