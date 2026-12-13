@@ -1,6 +1,24 @@
 import assert from 'node:assert/strict';
 import { fixture } from './fixture.mjs';
 
+await fixture(async function manualActionsRemainAvailable(page, push, language, words) {
+  const pin = { reference: 'refs/heads/task/private-goal', tip: 'private-tip' };
+  const goal = { goal: 'private-goal', seen: pin.tip, title: 'Finish the bracket', description: 'Keep these notes.',
+    requirements: [], tasks: [], target: { name: 'main' }, targetChoices: [{ name: 'main', main: true }] };
+  await push({ workItemsGoalPage: 'page', workItemsInbox: { goals: [goal], requests: [], loaded: true, generation: 3 },
+    workItems: { context: '1', items: [], detail: { id: goal.goal, editTarget: pin, locations: [pin], events: [],
+      definition: { id: goal.goal, kind: 'goal', title: goal.title, description: goal.description } } } });
+  const manual = page.locator('details').filter({ has: page.getByText(words.workItemsGoalManual, { exact: true }) });
+  await manual.locator('summary').click();
+  const description = language === 'zh' ? '修改目标描述' : 'Edit goal description';
+  assert.equal(await manual.getByRole('button', { name: description }).count(), 1,
+    'manualActionsRemainAvailable: the goal menu must offer its description as a named action');
+  await manual.getByRole('button', { name: description }).click();
+  assert.equal(await page.locator('[data-work-items-review]').getByRole('textbox').count(), 1,
+    'manualActionsRemainAvailable: edit the description in the main-area review');
+  assert.equal(await page.locator('#work-item-delivery-target').count(), 0);
+});
+
 await fixture(async function decisionFromEitherSurface(page, push, language, strings) {
   await page.setViewportSize({ width: 1024, height: 720 });
   const goal = { goal: 'bracket', title: 'Bracket', session: 1, requirements: [], tasks: [] };

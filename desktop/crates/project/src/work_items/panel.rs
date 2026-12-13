@@ -3699,6 +3699,46 @@ mod tests {
     }
 
     #[test]
+    fn panel_manual_actions_remain_distinct_after_reopening_an_assistant_conflict() {
+        let (_owner, root, git, task) = work_items_repo();
+        let (reference, copy) = contribution_branch(&git, &task, &format::new_id(), Some("Alice"));
+        let change = |base: &str, text: &[u8]| {
+            let tree = git.tree_from(Some(base), &[("notes.txt".into(), Some(text.into()))]).unwrap();
+            git.commit_object(&tree, &[base.into()], "Edit notes").unwrap()
+        };
+        let target = "refs/heads/task/t01";
+        let task_tip = change(&task, b"task\n");
+        let copy_tip = change(&copy, b"copy\n");
+        git.text(&["update-ref", target, &task_tip, &task]).unwrap();
+        git.text(&["update-ref", &reference, &copy_tip, &copy]).unwrap();
+        // The assistant prepares a comparison and releases its per-turn handle.
+        let mut integration = crate::work_items::Integration::start_pinned(
+            &root, (&reference, &copy_tip), (target, &task_tip),
+        ).unwrap();
+        integration.bind_review_item(Some("t01")).unwrap();
+        assert_eq!(integration.conflicts().unwrap().len(), 1);
+        let checkpoint = integration.checkpoint().unwrap();
+        let path = git.git_dir().join("intcad-work-items/worktrees").join(format!("{checkpoint}.json"));
+        assert!(path.is_file());
+
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        assert!(panel.open(&context, "t01"));
+        panel.test_read_now();
+        let host = Host { enabled: true, account: Some(crate::project::tickets::Person {
+            account: "native-account".into(), name: "Pat".into(),
+        }), ..Default::default() };
+        panel.start_comparison(&host, &context, &reference, &copy_tip).unwrap();
+        let snapshot = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+        let id = snapshot["comparison"]["id"].as_str().unwrap();
+        assert_eq!(snapshot["comparison"]["formalDelivery"], false);
+        panel.cancel_comparison(&context, id).unwrap();
+        assert!(!path.exists(), "panel_manual_actions_remain_distinct: abandoning the reopened comparison must retire the assistant's exact checkpoint");
+        assert_eq!(git.resolve(target).unwrap(), task_tip, "abandoning does not publish");
+    }
+
+    #[test]
     fn panel_retained_contribution_actions_refuse_while_the_list_is_pending() {
         let (_owner, root, git, task) = work_items_repo();
         let uuid = format::new_id();
