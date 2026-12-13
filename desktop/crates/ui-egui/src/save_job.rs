@@ -880,6 +880,17 @@ pub fn test_set_record_status(app: &mut SolveApp, root: PathBuf, path: Option<St
     app.save_record.last = Some(RecordStatus { root, path, view });
 }
 
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_complete_record_outcome(
+    app: &mut SolveApp, root: PathBuf, path: Option<String>, outcome: intcad_project::work_items::RecordOutcome,
+) {
+    let checkout = crate::tickets::WorkItemsRootKey::new(&root);
+    let account = crate::tickets::work_items_account_epoch(app);
+    complete_record(app, RecordReply {
+        task: RecordTask::Current(root.clone()), root, path, outcome: Ok(outcome),
+    }, checkout, account);
+}
+
 /// Whether a record job is running or queued, for host tests and diagnostics.
 pub fn record_busy(app: &SolveApp) -> bool {
     app.save_record.busy()

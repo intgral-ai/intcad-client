@@ -5297,6 +5297,19 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn dirty_checkout_with_an_active_journal_names_recovery() {
+        let (parent, root, design) = scratch_project("classify-journal");
+        let git = Git::open(&root).unwrap();
+        std::fs::write(design, b"saved local bytes").unwrap();
+        let entries = git.blocking_status().unwrap();
+        std::fs::write(git.private("journal").unwrap().join("active.json"), b"{}").unwrap();
+        let page = super::super::PageError::of_action(&dirty_action(&git, entries));
+        assert_eq!(page.action(), super::super::Action::Recover);
+        assert!(page.localized(false).0.contains("did not finish"));
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
     fn adoption_records_a_new_untracked_design_as_an_addition() {
         let (parent, root, design) = scratch_project("adopt-new-design");
         let git = Git::open(&root).unwrap();

@@ -167,7 +167,7 @@ const DEFERRED_KEYS: &[&str] = &[
 /// Words that name Git or its data outside the folded Technical details.
 fn git_word(text: &str) -> Option<&'static str> {
     let lower = text.to_ascii_lowercase();
-    for word in ["branch", "commit", "checkout", "worktree", "detached", "repository", "hash", "parent", "merge", "rebase", "index", "stage", "blob"] {
+    for word in ["git", "tree", "pinned", "branch", "commit", "checkout", "worktree", "detached", "repository", "hash", "parent", "merge", "rebase", "index", "stage", "blob"] {
         if lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|part| part == word) {
             return Some(word);
         }
@@ -185,12 +185,29 @@ fn git_word(text: &str) -> Option<&'static str> {
 
 #[test]
 fn failure_words_stay_plain_and_deferred_keys_are_explicit() {
-    let catalogs = [("en", merged("en")), ("zh", merged("zh"))];
-    for key in PLAIN_FAILURE_KEYS {
-        for (language, catalog) in &catalogs {
-            let value = catalog.get(*key).unwrap_or_else(|| panic!("{language}: missing {key}"));
-            if let Some(word) = git_word(value) {
-                panic!("{language}: {key} names Git as {word:?}: {value}");
+    let mut violations = Vec::new();
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/locales/pending");
+    for entry in std::fs::read_dir(directory).unwrap() {
+        let path = entry.unwrap().path();
+        if !path.file_name().unwrap().to_string_lossy().starts_with("work-items-") { continue; }
+        let overlay: std::collections::BTreeMap<String, Catalog> =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        for (language, catalog) in overlay {
+            for (key, value) in catalog {
+                if !DEFERRED_KEYS.contains(&key.as_str()) && let Some(word) = git_word(&value) {
+                    violations.push(format!("{language}: {key} contains {word:?}: {value}"));
+                }
+            }
+        }
+    }
+    for (key, (en, zh)) in intcad_project::work_items::Situation::ALL.into_iter().flat_map(|state| [
+        (format!("{state:?}.summary"), state.summary()), (format!("{state:?}.next"), state.next()),
+    ]).chain(intcad_project::work_items::RefusalReason::ALL.into_iter().flat_map(|state| [
+        (format!("{state:?}.summary"), state.summary()), (format!("{state:?}.next"), state.next()),
+    ])) {
+        for (language, value) in [("en", en), ("zh", zh)] {
+            if !DEFERRED_KEYS.contains(&key.as_str()) && let Some(word) = git_word(value) {
+                violations.push(format!("{language}: {key} contains {word:?}: {value}"));
             }
         }
     }
@@ -198,6 +215,8 @@ fn failure_words_stay_plain_and_deferred_keys_are_explicit() {
         assert!(!PLAIN_FAILURE_KEYS.contains(key), "{key} is both in scope and deferred");
         eprintln!("deferred to the new panel: {key}");
     }
+    violations.sort();
+    assert!(violations.is_empty(), "{}", violations.join("\n"));
 }
 
 /// The catalogs as the build merged them: each `assets/locales/<id>.json` plus every

@@ -592,6 +592,22 @@ fn record_status_controls_match_the_route_that_can_succeed() {
     ui::save_job::test_set_record_status(&mut host.app, root.clone(), Some(saved.clone()), failure(true, false));
     let reason = host.state()["workItemsRecord"]["reason"].clone();
     assert_eq!(reason["action"], "retry", "{reason}");
+    let context = host.context();
+    host.send(json!({"type":"ticket_work_items_record_retry","context":context})).unwrap();
+    host.wait_record();
+    ui::save_job::test_set_record_status(&mut host.app, root.clone(), Some(saved.clone()), failure(true, false));
+    let second = root.join("Another.sc");
+    std::fs::copy(&host.design, &second).unwrap();
+    let mut other = Session::default();
+    other.path = Some(second.to_string_lossy().into_owned());
+    ui::documents::open_tab(&mut host.app, other).unwrap();
+    let index = ui::documents::open_sessions(&host.app).len() - 1;
+    ui::documents::switch(&mut host.app, index);
+    let state = host.state();
+    assert_eq!(state["workItemsRecord"]["reason"]["action"], "none", "{state}");
+    assert!(state["workItemsRecord"]["reason"]["next"].as_str().unwrap().contains("Open"));
+    assert!(host.send(json!({"type":"ticket_work_items_record_retry","context":state["workItemsContext"]})).is_err());
+    ui::documents::switch(&mut host.app, 0);
 
     // A failed Record now is not a saved design: Retry would be refused natively.
     ui::save_job::test_set_record_status(&mut host.app, root.clone(), None, failure(true, false));
@@ -611,6 +627,53 @@ fn record_status_controls_match_the_route_that_can_succeed() {
     ui::save_job::test_set_record_status(&mut host.app, root, None, failure(true, true));
     let reason = host.state()["workItemsRecord"]["reason"].clone();
     assert_eq!(reason["action"], "identity", "{reason}");
+}
+
+#[test]
+fn uncertain_record_outcomes_never_offer_to_save_again() {
+    use intcad_project::work_items::{RecordOutcome, Situation};
+    for language in ["en", "zh"] {
+        for (published, situation, path) in [
+            (true, Situation::NotRecorded, true),
+            (false, Situation::Incomplete, false),
+            (false, Situation::Interrupted, true),
+        ] {
+            let mut host = Host::new("record-outcome");
+            host.app.preferences.language = language.into();
+            let _language = ui::i18n::scope(language);
+            let path = path.then(|| host.relative());
+            ui::save_job::test_complete_record_outcome(&mut host.app, host.root.clone(), path,
+                RecordOutcome::NotRecorded { reason: "internal detail".into(), published, situation, retryable: true, identity: false });
+            let state = host.state();
+            let reason = &state["workItemsRecord"]["reason"];
+            assert_eq!(state["workItemsRecord"]["status"], "unverified", "{state}");
+            assert_eq!(reason["action"], "recover");
+            assert_eq!(reason["summary"], if language == "en" {
+                "The app could not check whether your change was recorded."
+            } else { "应用无法确认你的更改是否已记录。" });
+            assert_eq!(reason["next"], if language == "en" {
+                "Use Recover to check before trying again."
+            } else { "请先使用“恢复”检查，再重试。" });
+            assert_eq!(host.app.status.as_ref().unwrap().0, reason["summary"].as_str().unwrap());
+        }
+    }
+}
+
+#[test]
+fn record_controls_share_the_project_ownership_gate() {
+    let mut host = Host::new("record-owned");
+    let context = host.context();
+    let gate = ui::tickets::test_stall_next_recovery_worker();
+    host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+    let page = host.state();
+    assert_eq!(page["workItemsOwned"], true);
+    assert!(ui::tickets::test_save_blocked(&host.app, "file.save", &json!({})));
+    for route in ["ticket_work_items_recovery_run", "ticket_work_items_record_retry", "ticket_work_items_record_now"] {
+        assert!(host.send(json!({"type":route,"context":context})).unwrap_err().contains("Wait"));
+    }
+    gate.send(()).unwrap();
+    host.wait_recovery();
+    assert_eq!(host.state()["workItemsOwned"], false);
 }
 
 #[test]
