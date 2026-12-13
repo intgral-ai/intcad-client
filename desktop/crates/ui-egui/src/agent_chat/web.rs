@@ -370,7 +370,8 @@ pub fn state(app: &mut SolveApp) -> String {
                 "answered": answer.as_ref().map(|option| trf("ui.agent_chat_answered", &[("option", &option.words())])),
                 "options": options.iter().map(|option| json!({"id": option.id, "name": option.name, "kind": option.kind})).collect::<Vec<_>>(),
             }),
-            Item::Approval { id, title, answer, .. } => json!({"kind": "approval", "id": id, "title": title, "answer": answer}),
+            Item::Approval { id, title, allow_always, answer, .. } =>
+                json!({"kind": "approval", "id": id, "title": title, "allowAlways": allow_always, "answer": answer}),
             Item::Changes { steps, doc, undone } => {
                 json!({
                     "kind": "changes", "index": index, "label": trf("ui.agent_chat_changes", &[("n", &steps.to_string())]),

@@ -176,9 +176,11 @@ function ApprovalChoices({ approval, strings }: { approval: Approval; strings: S
       <Button type="button" size="sm" variant="primary" onClick={() => post({ type: 'approve', id: approval.id, allow: true })}>
         {strings.allowOnce}
       </Button>
-      <Button type="button" size="sm" onClick={() => post({ type: 'approve', id: approval.id, allow: 'always' })}>
-        {strings.alwaysAllow}
-      </Button>
+      {approval.allowAlways !== false && (
+        <Button type="button" size="sm" onClick={() => post({ type: 'approve', id: approval.id, allow: 'always' })}>
+          {strings.alwaysAllow}
+        </Button>
+      )}
       <Button type="button" size="sm" variant="ghost" onClick={() => post({ type: 'approve', id: approval.id, allow: false })}>
         {strings.deny}
       </Button>

@@ -336,6 +336,7 @@ pub enum Item {
         id: u64,
         title: String,
         tool: String,
+        allow_always: bool,
         answer: Option<bool>,
     },
     /// A message's changes, merged into one undo step; `doc`: the design right after it.
@@ -2775,7 +2776,7 @@ pub fn approve(app: &mut SolveApp, id: u64, allow: bool) {
 /// Allow a held request and remember to allow its tool for this agent from now on.
 pub fn approve_always(app: &mut SolveApp, id: u64) {
     let tool = app.agent_chat.items.iter().find_map(|i| match i {
-        Item::Approval { id: x, tool, .. } if *x == id => Some(tool.clone()),
+        Item::Approval { id: x, tool, allow_always: true, .. } if *x == id => Some(tool.clone()),
         _ => None,
     });
     if let Some(tool) = tool {
@@ -3264,12 +3265,12 @@ fn pump_tools(app: &mut SolveApp) {
                 #[cfg(not(target_arch = "wasm32"))]
                 let title = if project_command.is_some() {
                     req.window_work = Some(crate::work_items_session::dispatch::capture(app, &req.params));
-                    trf("ui.window_work_action_approval", &[])
+                    crate::work_items_session::dispatch::approval_title(app, &tool)
                 } else { title };
                 let chat = &mut app.agent_chat;
                 chat.next_approval += 1;
                 let id = chat.next_approval;
-                chat.push(Item::Approval { id, title, tool, answer: None });
+                chat.push(Item::Approval { id, title, tool, allow_always: project_command.is_none(), answer: None });
                 chat.held.push(Held { id, req, since: crate::now_ms() });
             }
             gate::Verdict::Refuse(e) => {

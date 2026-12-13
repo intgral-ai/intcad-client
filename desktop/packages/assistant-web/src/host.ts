@@ -110,7 +110,7 @@ export type Item =
   | { kind: 'plan'; steps: { text: string; status: string }[] }
   | { kind: 'skill'; line: string; warnings: string[]; terminal: string | null; revalidate: boolean }
   | { kind: 'permission'; index: number; heading: string; answered: string | null; options: PermissionOption[] }
-  | { kind: 'approval'; id: number; title: string; answer: boolean | null }
+  | { kind: 'approval'; id: number; title: string; allowAlways?: boolean; answer: boolean | null }
   | { kind: 'changes'; index: number; label: string; undone: boolean; undoable: boolean }
   /** A part ticket the agent drafted in this turn; it waits in the tickets view's 待接受 group. Ahead of the host. */
   | { kind: 'ticket'; id: string; title: string; state: TicketStateName }

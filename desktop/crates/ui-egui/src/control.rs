@@ -294,6 +294,11 @@ pub(crate) fn mint_operation() -> Option<OperationId> {
 }
 
 impl ControlRequest {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn bridge_admitted(&self) -> bool {
+        self.bridge_effect.is_some()
+    }
+
     /// Where the host constructed this request. The value is set only by a named constructor and
     /// is never read from wire parameters, so a diagnostic or test needs no mutable access.
     pub fn entry_category(&self) -> EntryCategory {
@@ -2810,7 +2815,10 @@ pub fn start_work_save(app: &mut SolveApp, mut req: ControlRequest, lease: crate
         Err(Outcome::Done(reply)) => { let _ = req.reply.send(reply); return; }
         Err(Outcome::Screenshot { .. }) => unreachable!("save admission cannot request a picture"),
     };
-    let completion = WorkSaveCompletion { req, admission };
+    let origin = app.session.path.clone().map(|design| (
+        crate::tickets::WorkItemsRootKey::new(lease.copy()), design, lease.actor().account.clone(),
+    ));
+    let completion = WorkSaveCompletion { req, admission, origin };
     if crate::execution_guard::check_application(app, &completion.req).is_err() {
         completion.finish(app, WorkSaveResult::Refused("ui.window_work_save_context_changed"));
     } else if let Err(error) = crate::save_job::start_for_work_with_turn(app, lease, completion.req.chat_turn.clone()) {
@@ -2861,6 +2869,7 @@ pub fn test_forwarded_work_save(scope: &AuthenticatedHostScope) -> (ControlReque
 pub(crate) struct WorkSaveCompletion {
     req: ControlRequest,
     admission: Admission,
+    origin: Option<(crate::tickets::WorkItemsRootKey, String, String)>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2873,10 +2882,6 @@ pub(crate) struct WindowWorkCompletion {
 pub(crate) fn admit_window_work(app: &mut SolveApp, mut req: ControlRequest) -> Option<WindowWorkCompletion> {
     // A controlled entry must be carried by its original journal owner.
     if !free_entry(req.entry) && req.bridge_effect.is_none() {
-        if req.entry == EntryCategory::GuiBridgeMcp && req.dedicated_window_work && req.window_work.is_some() {
-            queue_bridge_admission(app, req);
-            return None;
-        }
         release_unstarted(app, &mut req);
         let _ = req.reply.send(admission_refusal_json(&Refusal::new(
             RefusalCode::UnsafeToStart, "This project action does not have a window authorization.",
@@ -2897,6 +2902,11 @@ pub(crate) fn admit_window_work(app: &mut SolveApp, mut req: ControlRequest) -> 
             None
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn window_work_needs_bridge(req: &ControlRequest) -> bool {
+    req.entry == EntryCategory::GuiBridgeMcp && req.dedicated_window_work && req.bridge_effect.is_none()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2969,6 +2979,11 @@ fn work_save_response(app: &SolveApp, status: &str, key: &str) -> ControlRespons
 impl WorkSaveCompletion {
     pub(crate) fn finish(self, app: &mut SolveApp, result: WorkSaveResult) {
         result.show(app);
+        if matches!(result, WorkSaveResult::Recorded | WorkSaveResult::RecordedNeedsRecovery | WorkSaveResult::Unchanged)
+            && let Some((checkout, design, account)) = self.origin
+        {
+            crate::tickets::clear_unapproved_notice(app, checkout, design, account);
+        }
         // Once disk bytes are known to have been saved the operation had an effect even when
         // the response must not claim a recorded version.
         let evidence = match result {

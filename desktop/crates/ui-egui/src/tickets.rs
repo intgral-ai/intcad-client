@@ -749,7 +749,7 @@ pub(crate) fn finish_window_delivery(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use goal::{DesignNotice, design_notice_message, dismiss_design_notice, record_design_notice};
+pub(crate) use goal::{DesignNotice, clear_unapproved_notice, design_notice_message, dismiss_design_notice, record_design_notice};
 
 /// Whether the page's Recover action is running on a worker, for the host and tests.
 #[cfg(not(target_arch = "wasm32"))]

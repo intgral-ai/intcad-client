@@ -50,7 +50,8 @@ macro_rules! work_actions {
             }
 
             fn parse(self, input: &Value) -> Result<WorkAction, WorkFailure> {
-                match self { $(Self::$kind => fields(input, &[$($required,)* $($optional),*]).map(WorkAction::$kind),)+ }
+                let fields = self.decode(input)?;
+                Ok(match self { $(Self::$kind => WorkAction::$kind(fields),)+ })
             }
 
             fn fields(self) -> (&'static [&'static str], &'static [&'static str]) {
@@ -96,14 +97,23 @@ work_actions! {
 }
 
 #[derive(PartialEq, Eq)]
-enum ToolEffect { Read, ProjectWrite, Save, StartCopy }
+enum ToolEffect {
+    Read,
+    ProjectWrite,
+    Save,
+    StartCopy,
+}
 
 impl Kind {
     fn effect(self) -> ToolEffect {
         match self {
             Self::Save => ToolEffect::Save,
             Self::StartContribution => ToolEffect::StartCopy,
-            _ if command::record_access(self.command()).is_some_and(|(_, access)| access == RecordAccess::Read) => ToolEffect::Read,
+            _ if command::record_access(self.command())
+                .is_some_and(|(_, access)| access == RecordAccess::Read) =>
+            {
+                ToolEffect::Read
+            }
             _ => ToolEffect::ProjectWrite,
         }
     }
@@ -112,7 +122,11 @@ impl Kind {
         match self.effect() {
             ToolEffect::Save => "Save the active design to the project",
             ToolEffect::StartCopy => "Open a contribution copy in the window",
-            _ => command::find(self.command()).expect("the named tool is a registered project command").label,
+            _ => {
+                command::find(self.command())
+                    .expect("the named tool is a registered project command")
+                    .label
+            }
         }
     }
 
@@ -121,12 +135,34 @@ impl Kind {
             "kind" => json!({"type":"string", "enum":["goal","ticket","requirement","decision"]}),
             "result" => json!({"type":"string", "enum":["pass","miss","not_checked","manual"]}),
             "links" | "alternatives" => json!({"type":"array","items":{"type":"object"}}),
-            "paths" | "requirements" | "resolves" | "uncovered" => json!({"type":"array","items":{"type":"string"}}),
+            "paths" | "requirements" | "resolves" | "uncovered" => {
+                json!({"type":"array","items":{"type":"string"}})
+            }
             "requirement" if self != Self::LinkRequirement => json!({"type":"object"}),
             "decision" | "inputs" => json!({"type":"object"}),
             "measured" => json!({"type":"number"}),
             _ => json!({"type":"string"}),
         }
+    }
+
+    fn decode(self, input: &Value) -> Result<WorkFields, WorkFailure> {
+        let invalid = || WorkFailure::new(Reason::Invalid);
+        let (required, optional) = self.fields();
+        if input.is_null() && required.is_empty() {
+            return Ok(WorkFields(Map::new()));
+        }
+        let params = input.as_object().ok_or_else(invalid)?;
+        if required.iter().any(|field| !params.contains_key(*field)) {
+            return Err(invalid());
+        }
+        for (name, value) in params {
+            if !(required.contains(&name.as_str()) || optional.contains(&name.as_str()))
+                || !matches_property(value, &self.property(name))
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(WorkFields(params.clone()))
     }
 }
 
@@ -142,16 +178,35 @@ pub(crate) fn tool_catalog() -> impl Iterator<Item = Value> {
 }
 
 pub(crate) fn tool_label(command: &str) -> Option<&'static str> {
-    Kind::from_command(command).filter(|kind| kind.command() == command).map(Kind::label)
+    Kind::from_command(command)
+        .filter(|kind| kind.command() == command)
+        .map(Kind::label)
 }
 
-fn fields(input: &Value, allowed: &[&str]) -> Result<WorkFields, WorkFailure> {
-    match input {
-        Value::Null => Ok(WorkFields(Map::new())),
-        Value::Object(params) if params.keys().all(|field| allowed.contains(&field.as_str())) => {
-            Ok(WorkFields(params.clone()))
+pub(crate) fn approval_title(app: &SolveApp, command: &str) -> String {
+    let key = Kind::from_command(command)
+        .map(|kind| kind.command().trim_start_matches("work_item."))
+        .unwrap_or_default();
+    crate::i18n::Locale::for_language(&app.preferences.language)
+        .format(&format!("ui.window_work_approve_{key}"), &[])
+}
+
+fn matches_property(value: &Value, property: &Value) -> bool {
+    match property["type"].as_str() {
+        Some("string") => {
+            value.is_string()
+                && property["enum"]
+                    .as_array()
+                    .is_none_or(|choices| choices.contains(value))
         }
-        _ => Err(WorkFailure::new(Reason::Invalid)),
+        Some("number") => value.is_number(),
+        Some("object") => value.is_object(),
+        Some("array") => value.as_array().is_some_and(|items| {
+            items
+                .iter()
+                .all(|item| matches_property(item, &property["items"]))
+        }),
+        _ => false,
     }
 }
 
@@ -306,6 +361,7 @@ pub(crate) fn recognized(command: &str) -> Option<bool> {
 
 /// Capture the lease before an approval can outlive the context that displayed it.
 pub(crate) struct Pending {
+    action: WorkAction,
     lease: WorkLease,
     document: solidcraft_engine::DocumentStamp,
     pin: SelectionPin,
@@ -314,6 +370,18 @@ pub(crate) struct Pending {
 }
 
 impl Pending {
+    fn check(&self, app: &mut SolveApp) -> Result<(), WorkFailure> {
+        if app.quit_requested || app.docs.quitting.is_some() {
+            return Err(WorkFailure::new(Reason::Busy));
+        }
+        if self.document != app.session.document_stamp()
+            || self.pin != selection_pin(app, &self.lease, self.action.kind())
+        {
+            return Err(WorkFailure::new(Reason::Changed));
+        }
+        check_save_lease(app, &self.lease).map_err(|_| WorkFailure::new(Reason::Changed))
+    }
+
     pub(crate) fn cancellation_at(
         &self,
         design: Option<&str>,
@@ -364,9 +432,11 @@ pub(crate) fn capture(app: &mut SolveApp, params: &Value) -> Result<Pending, Wor
         .clone()
         .ok_or_else(|| WorkFailure::new(Reason::Unavailable))?;
     let lease = super::admit(app, &binding).map_err(|_| WorkFailure::new(Reason::Changed))?;
-    let kind = control::execute_command(params)
-        .and_then(Kind::from_command)
-        .ok_or_else(|| WorkFailure::new(Reason::Unavailable))?;
+    let action = WorkAction::parse(
+        control::execute_command(params).unwrap_or_default(),
+        params.get("params").unwrap_or(&Value::Null),
+    )?;
+    let kind = action.kind();
     let phase_destination = if kind == Kind::Create && params["params"]["kind"] == "goal" {
         Some(WorkItems::phase_destination(lease.project(), lease.goal()).map_err(read_failure)?)
     } else {
@@ -380,13 +450,15 @@ pub(crate) fn capture(app: &mut SolveApp, params: &Value) -> Result<Pending, Wor
             .map(|design| (crate::tickets::WorkItemsRootKey::new(lease.copy()), design)),
         phase_destination,
         pin: selection_pin(app, &lease, kind),
+        action,
         lease,
         document: app.session.document_stamp(),
     })
 }
 
 pub(crate) fn submit(app: &mut SolveApp, mut req: ControlRequest) {
-    if let Some(Ok(pending)) = &req.window_work
+    if !req.bridge_admitted()
+        && let Some(Ok(pending)) = &req.window_work
         && let Some((checkout, design)) = &pending.origin
         && app.session.path.as_deref() != Some(design.as_str())
     {
@@ -402,27 +474,25 @@ pub(crate) fn submit(app: &mut SolveApp, mut req: ControlRequest) {
         refuse_guard(app, &mut req, error);
         return;
     }
-    let Some(captured) = req.window_work.take() else {
+    if let Some(Ok(pending)) = req.window_work.as_ref() {
+        if let Err(error) = pending.check(app) {
+            req.window_work = Some(Err(error));
+        } else if pending.action.kind() != Kind::Save && control::window_work_needs_bridge(&req) {
+            // The bridge returns this same request. Its parsed action and pins stay together.
+            control::queue_bridge_admission(app, req);
+            return;
+        }
+    }
+    let Some(pending) = req.window_work.take() else {
         return;
     };
-    let action = WorkAction::parse(
-        control::execute_command(&req.params).unwrap_or_default(),
-        req.params.get("params").unwrap_or(&Value::Null),
-    );
-    let (pending, action) = match captured.and_then(|pending| {
-        let action = action?;
-        if app.quit_requested || app.docs.quitting.is_some() {
-            return Err(WorkFailure::new(Reason::Busy));
-        }
-        if pending.document != app.session.document_stamp()
-            || pending.pin != selection_pin(app, &pending.lease, action.kind())
-        {
-            return Err(WorkFailure::new(Reason::Changed));
-        }
-        check_save_lease(app, &pending.lease).map_err(|_| WorkFailure::new(Reason::Changed))?;
-        Ok((pending, action))
-    }) {
-        Ok(parts) => parts,
+    let Pending {
+        action,
+        lease,
+        phase_destination,
+        ..
+    } = match pending {
+        Ok(pending) => pending,
         Err(error) => {
             control::release_unstarted(app, &mut req);
             let _ = req.reply.send(error.response(app));
@@ -431,13 +501,8 @@ pub(crate) fn submit(app: &mut SolveApp, mut req: ControlRequest) {
     };
     if action.kind() == Kind::Save {
         req.params = json!({"command":"file.save","params":{}});
-        control::start_work_save(app, req, pending.lease);
+        control::start_work_save(app, req, lease);
         return;
-    }
-    let lease = pending.lease.clone();
-    let phase_destination = pending.phase_destination.clone();
-    if req.entry() == intcad_entitlement::EntryCategory::GuiBridgeMcp {
-        req.window_work = Some(Ok(pending));
     }
     let turn = req.chat_turn.clone();
     let Some(reply) = control::admit_window_work(app, req) else {
@@ -735,7 +800,9 @@ fn execute(
             params.insert("goal".into(), json!(goal));
         }
         Kind::Check if params.contains_key("paths") => {
-            let branch = lease.branch().ok_or_else(|| WorkFailure::new(Reason::Changed))?;
+            let branch = lease
+                .branch()
+                .ok_or_else(|| WorkFailure::new(Reason::Changed))?;
             params.insert("revision".into(), json!(format!("refs/heads/{branch}")));
         }
         Kind::Create if params.get("kind").and_then(Value::as_str) == Some("goal") => {
@@ -996,6 +1063,18 @@ pub(crate) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
         && app.session.document_stamp() == worker.document;
     let effect =
         worker.writes && !matches!(&result, Err(error) if error.reason != Reason::Unverified);
+    if current
+        && worker.writes
+        && result.is_ok()
+        && let Some(design) = app.session.path.clone()
+    {
+        crate::tickets::clear_unapproved_notice(
+            app,
+            crate::tickets::WorkItemsRootKey::new(worker.lease.copy()),
+            design,
+            worker.lease.actor().account.clone(),
+        );
+    }
     let delivered = matches!(&result, Ok(Outcome::Delivered(_)));
     let result = match result {
         Ok(Outcome::Delivered(delivery)) => {
@@ -1028,10 +1107,15 @@ pub(crate) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
                         crate::documents::open_tab(app, session)
                     })
                     .is_ok()
-                        && rebind_opened_contribution(app, &worker.lease, &started).is_ok()
                 });
             if opened {
-                Ok(json!({}))
+                if rebind_opened_contribution(app, &worker.lease, &started).is_ok() {
+                    Ok(json!({}))
+                } else {
+                    let message = crate::i18n::Locale::for_language(&app.preferences.language)
+                        .format("ui.window_work_contribution_opened_not_bound", &[]);
+                    Ok(json!({"status":"opened_not_bound", "message":message}))
+                }
             } else {
                 if let Some((checkout, design)) = worker.contribution_origin {
                     crate::tickets::record_design_notice(
