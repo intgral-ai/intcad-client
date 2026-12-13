@@ -179,6 +179,7 @@ fn git_word(text: &str) -> Option<&'static str> {
 #[test]
 fn failure_words_stay_plain_and_deferred_keys_are_explicit() {
     let mut violations = Vec::new();
+    let mut checked_keys = BTreeSet::new();
     let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/locales/pending");
     for entry in std::fs::read_dir(directory).unwrap() {
         let path = entry.unwrap().path();
@@ -191,6 +192,7 @@ fn failure_words_stay_plain_and_deferred_keys_are_explicit() {
                     && let Some(word) = git_word(&value) {
                     violations.push(format!("{language}: {key} contains {word:?}: {value}"));
                 }
+                checked_keys.insert(key);
             }
         }
     }
@@ -206,7 +208,8 @@ fn failure_words_stay_plain_and_deferred_keys_are_explicit() {
         }
     }
     for key in DEFERRED_KEYS {
-        assert!(!PLAIN_FAILURE_KEYS.contains(key), "{key} is both in scope and deferred");
+        assert!(checked_keys.contains(*key), "deferred key no longer exists: {key}");
+        assert!(!INSTALLATION_KEYS.contains(key), "{key} has two vocabulary exceptions");
         eprintln!("deferred to the new panel: {key}");
     }
     eprintln!("Application installation vocabulary allowed: {}", INSTALLATION_KEYS.join(", "));
