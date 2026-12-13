@@ -341,6 +341,7 @@ mod viewport_status_fixture;
 pub mod workspace;
 
 use std::sync::mpsc::Receiver;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -842,7 +843,7 @@ pub struct SolveApp {
     /// Intcad product account and available-credit UI; no port is installed by default.
     pub account: account::State,
     /// Host-injected billing authority for controlled entries; `None` fails closed.
-    pub(crate) billing: Option<Box<dyn intcad_entitlement::BillingPort + Send>>,
+    pub(crate) billing: Option<(Arc<()>, Box<dyn intcad_entitlement::BillingPort + Send>)>,
     /// Host-injected durable operation journal shared by Review and Control. The desktop
     /// composition root installs the real ledger.
     pub(crate) review_store: Option<Box<dyn intcad_entitlement::OperationStore + Send>>,
@@ -853,6 +854,8 @@ pub struct SolveApp {
     pub(crate) commit_scope: Option<intcad_entitlement::AuthenticatedHostScope>,
     /// The host's current account status for revocation checks at scheduling and commit.
     pub(crate) commit_account: Option<Box<dyn intcad_entitlement::AccountService + Send>>,
+    /// Instance identity for the account-backed billing adapter.
+    commit_billing_identity: Arc<()>,
     /// The host's monotonic clock, re-read at the actual commit point (never a request's creation
     /// time). `None` keeps controlled commits closed.
     pub(crate) commit_clock: Option<Box<dyn intcad_entitlement::MonotonicClock + Send>>,
@@ -1060,6 +1063,7 @@ impl SolveApp {
             budget: intcad_entitlement::BudgetTable::unverified_default(),
             commit_scope: None,
             commit_account: None,
+            commit_billing_identity: Arc::new(()),
             commit_clock: None,
             pending_settlements: Vec::new(),
             new_project: None,
@@ -1091,7 +1095,7 @@ impl SolveApp {
         billing: Box<dyn intcad_entitlement::BillingPort + Send>,
         budget: intcad_entitlement::BudgetTable,
     ) {
-        self.billing = Some(billing);
+        self.billing = Some((Arc::new(()), billing));
         self.install_budget(budget);
     }
 
@@ -1133,7 +1137,14 @@ impl SolveApp {
                 scope, clock, account,
             )));
         }
-        self.billing.as_mut().map(|billing| crate::billing_adapter::BillingSource::Installed(billing.as_mut()))
+        self.billing.as_mut().map(|(_, billing)| crate::billing_adapter::BillingSource::Installed(billing.as_mut()))
+    }
+
+    pub(crate) fn billing_source_identity(&self) -> Option<&Arc<()>> {
+        if let Some((identity, _)) = &self.billing {
+            return Some(identity);
+        }
+        self.has_commit_authority().then_some(&self.commit_billing_identity)
     }
 
     /// Install the host's current authenticated identity, account status and monotonic clock for
@@ -1148,6 +1159,7 @@ impl SolveApp {
     ) {
         self.commit_scope = Some(scope);
         self.commit_account = Some(account);
+        self.commit_billing_identity = Arc::new(());
         self.commit_clock = Some(clock);
     }
 
@@ -3779,15 +3791,8 @@ impl SolveApp {
                 control::release_unstarted_with(self, &mut req, error.release_code());
                 continue;
             }
-            if shot_waits {
-                if self.control_held.len() < MAX_HELD {
-                    self.control_held.push_back(req);
-                } else {
-                    let _ = req.reply.send(json!({"ok": false, "error": "a file operation is in progress"}));
-                }
-                continue;
-            }
-            if (waits && control_job::changes_the_design(&req.method))
+            if shot_waits
+                || (waits && control_job::changes_the_design(&req.method))
                 || (self.file_picker_busy() && matches!(req.method.as_str(), "ui.file" | "ui.home"))
                 // A screenshot shows the whole design: it waits until an opened one is meshed.
                 || (open_meshing::active(self) && req.method == "ui.screenshot")
@@ -3795,6 +3800,7 @@ impl SolveApp {
                 if self.control_held.len() < MAX_HELD {
                     self.control_held.push_back(req);
                 } else {
+                    control::release_unstarted(self, &mut req);
                     let _ = req.reply.send(json!({"ok": false, "error": "a file operation is in progress"}));
                 }
                 continue;

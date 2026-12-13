@@ -445,10 +445,12 @@ impl SolveApp {
     /// notes). Returns it when it should simply run here now.
     pub(crate) fn offload_control(&mut self, ctx: &egui::Context, mut req: ControlRequest) -> Option<ControlRequest> {
         if req.refuse_cancelled_chat() {
+            crate::control::release_unstarted(self, &mut req);
             return None;
         }
         // Normally admitted by the queue; direct callers must pin the same live source too.
         if let Err(error) = crate::execution_guard::admit(self, &mut req) {
+            crate::control::release_unstarted_with(self, &mut req, error.release_code());
             let _ = req.reply.send(crate::execution_guard::refusal_json(&error));
             return None;
         }
