@@ -568,7 +568,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
         baseline.identity_saved_pending = false;
         crate::tickets::work_items_identity_saved(app, &baseline.root);
         crate::save_job::after_identity(app);
-        crate::tickets::work_items_record_changed(app);
+        crate::tickets::work_items_record_read_again(app);
     }
     if read.is_none() && action == ui_kit::Action::Ok && step.primary_enabled && baseline.ready() {
         match baseline.confirm() {
