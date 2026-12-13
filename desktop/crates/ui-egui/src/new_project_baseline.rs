@@ -694,6 +694,12 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
         crate::tickets::work_items_record_read_again(app);
     }
     if read.is_none() && action == ui_kit::Action::Ok && step.primary_enabled && baseline.ready() {
+        #[cfg(not(target_arch = "wasm32"))]
+        if baseline.ticket_activation.is_some_and(|activation| !crate::tickets::verify_page_activation(app, activation)) {
+            app.new_project_baseline = Some(baseline);
+            ctx.request_repaint();
+            return;
+        }
         match baseline.confirm() {
             Ok(applied) => {
                 if applied.identity_saved {
