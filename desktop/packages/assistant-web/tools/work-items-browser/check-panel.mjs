@@ -1,6 +1,68 @@
 import assert from 'node:assert/strict';
 import { fixture } from './fixture.mjs';
 
+await fixture(async function decisionFromEitherSurface(page, push, _language, strings) {
+  await page.setViewportSize({ width: 1024, height: 720 });
+  const goal = { goal: 'bracket', title: 'Bracket', session: 1, requirements: [], tasks: [] };
+  const row = { kind: 'choose', goal: goal.goal, item: 'shape', seen: 'decision-tip', title: 'Choose a shape',
+    answerable: true, alternatives: [{ id: 'wide', title: 'Wide' }, { id: 'narrow', title: 'Narrow' }] };
+  const words = { choose: strings.workItemsGoalDecide, review: strings.workItemsDecisionReview ?? 'Review options' };
+  const inbox = { loaded: true, generation: 3, humanControlsReady: true, goals: [goal], requests: [row], words };
+  const workItems = { context: '1', items: [], detail: null };
+  const sidebar = { workItems, workItemsInbox: inbox };
+  const chat = { view: 'assistant', workItemsInbox: inbox, state: 'ready', items: [], attachments: [], loading: [],
+    picked: { groups: [], omitted: null }, selection: { groups: [], omitted: null }, agents: [], missing: [],
+    dfm: { display: 'off', selected: null }, permissions: 'ask', radius: 0 };
+  await push(sidebar);
+  const card = page.locator('[data-work-items-request]');
+  const open = () => card.getByRole('button', { name: words.review, exact: true });
+  assert.equal(await open().count(), 1, 'decisionFromEitherSurface: the sidebar decision card opens the main review');
+  await open().click();
+  const last = type => page.evaluate(type => window.messages.filter(message => message.type === type).at(-1), type);
+  const sidebarRequest = await last('ticket_work_items_request_open');
+  await push(chat);
+  await open().click();
+  const chatRequest = await last('ticket_work_items_request_open');
+  for (const key of ['goal', 'item', 'seen', 'generation']) assert.equal(chatRequest[key], sidebarRequest[key]);
+  const ready = {
+    id: 'reviewed', goal: goal.goal, item: row.item, title: row.title, description: 'The shape affects the size.',
+    options: [
+      { id: 'wide', title: 'Wide', ready: true, canPreview: true,
+        picture: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jvZ8AAAAASUVORK5CYII=',
+        checks: [{ title: 'Maximum width', verdict: 'miss', waiver: true }] },
+      { id: 'narrow', title: 'Narrow', ready: false, canPreview: false, checks: [] },
+    ],
+  };
+  const state = { ...sidebar, workItemsDecision: ready };
+  await push(state);
+  const review = page.locator('[data-work-items-review]');
+  const options = review.locator('[data-work-items-option]');
+  assert.equal(await options.count(), 2);
+  assert.equal(await options.first().getByText('Maximum width', { exact: false }).count(), 1);
+  assert.equal(await options.first().locator('img').count(), 1);
+  assert.equal(await options.last().getByText(strings.workItemsDecisionNoPicture, { exact: true }).count(), 1);
+  await options.first().getByRole('radio').check();
+  const reason = review.getByRole('textbox');
+  await reason.fill('Keep the wider mounting feet.');
+  await push({ ...state, workItemsInbox: { ...inbox, loaded: false, refreshing: true } });
+  assert.equal(await reason.inputValue(), 'Keep the wider mounting feet.');
+  assert.equal(await reason.evaluate(node => node === document.activeElement), true);
+  await push(state);
+  const choose = review.getByRole('button', { name: strings.workItemsDecisionChoose, exact: true });
+  const bounds = await choose.boundingBox();
+  assert.ok(bounds.y >= 0 && bounds.y + bounds.height <= 720);
+  await choose.focus();
+  await page.keyboard.press('Enter');
+  const chosen = await last('ticket_work_items_decision_choose');
+  assert.equal(chosen.option, 'wide');
+  assert.equal(chosen.review, ready.id);
+  assert.equal(chosen.reason, 'Keep the wider mounting feet.');
+  await review.getByRole('button', { name: strings.workItemsDecisionLater, exact: true }).click();
+  assert.equal((await last('ticket_work_items_decision_close')).review, ready.id);
+  assert.equal(await page.evaluate(() => window.messages.filter(action => action.type === 'ticket_work_items_decision_choose').length), 1);
+});
+
+
 await fixture(async function goalHomeAndFlow(page, push, language) {
   const zh = language === 'zh';
   const progress = (goal, title, extra = {}) => ({

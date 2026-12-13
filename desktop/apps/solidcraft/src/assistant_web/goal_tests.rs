@@ -12,6 +12,116 @@ use super::{AssistantWeb, SolveApp};
 
 const GOAL_REF: &str = "refs/heads/task/goal";
 
+fn decision_review_fixture(fixture: &mut Goal) -> (String, String, String) {
+    use intcad_project::work_items::{Actor, WorkItems, integrate::Integration, kinds::Alternative};
+    let receipt = delegate(fixture);
+    let goal = receipt["item"].as_str().unwrap().to_owned();
+    let store = WorkItems::open(&fixture.root).unwrap();
+    let person = Actor::human("alice").unwrap();
+    let requirement = store.load(&goal).unwrap().item.unwrap().links[0].id.clone();
+    let mut integration = Integration::start(&fixture.root, &WorkItems::task_ref_for(&goal), "refs/heads/main").unwrap();
+    let review = integration.finish_review(Some(&goal), &person, "Review this model").unwrap();
+    drop(integration);
+    let decision = store.open_decision(&person, "Choose the shape", "The bracket can be made two ways.",
+        &[goal.clone(), requirement], vec![
+            Alternative { id: "reviewed".into(), title: "Reviewed shape".into(), candidate: Some(review.commit),
+                review: Some(review.review), note: "Use the wide feet".into() },
+            Alternative { id: "unchecked".into(), title: "Unreviewed shape".into(), candidate: None,
+                review: None, note: String::new() },
+        ]).unwrap();
+    let context = fixture.state()["workItemsContext"].clone();
+    fixture.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
+    fixture.settle_read();
+    ui::work_items_session::bind(&mut fixture.app, &goal).unwrap();
+    (goal, decision.item.id, decision.commit)
+}
+
+fn open_decision_review(fixture: &mut Goal, goal: &str, decision: &str, seen: &str) -> Value {
+    let inbox = fixture.inbox(|inbox| inbox["requests"].as_array().unwrap().iter().any(|row| row["item"] == decision));
+    let context = fixture.state()["workItemsContext"].clone();
+    fixture.send(json!({"type":"ticket_work_items_request_open","context":context,
+        "generation":inbox["generation"],"goal":goal,"item":decision,"seen":seen})).unwrap();
+    assert!(fixture.state()["workItemsDecision"].is_object(),
+        "panel_decision: the main area needs a native review of this exact request");
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        fixture.app.logic(&fixture.ctx);
+        ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+        let state = fixture.state();
+        let review = &state["workItemsDecision"];
+        if review["options"].as_array().is_some_and(|options| !options.is_empty()) {
+            assert_eq!(review["item"], decision);
+            return review.clone();
+        }
+        assert!(Instant::now() < deadline, "panel_decision: the main area needs a native review of this exact request");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn panel_decision_returns_to_goal_and_resumes_once() {
+    use intcad_project::work_items::WorkItems;
+    let mut fixture = Goal::bare();
+    let (goal, decision, seen) = decision_review_fixture(&mut fixture);
+    let original = fixture.git.text(&["show-ref"]).unwrap();
+    let review = open_decision_review(&mut fixture, &goal, &decision, &seen);
+    let context = fixture.state()["workItemsContext"].clone();
+    let close = json!({"type":"ticket_work_items_decision_close","context":context,"review":review["id"]});
+    fixture.send(close).unwrap();
+    assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), original);
+    assert_eq!(fixture.state()["workItems"]["detail"]["id"], goal);
+    let review = open_decision_review(&mut fixture, &goal, &decision, &seen);
+    let mut choice = json!({"type":"ticket_work_items_decision_choose","context":context,"review":review["id"],
+        "option":"unchecked","reason":"The reviewed bracket is acceptable."});
+    assert!(fixture.send(choice.clone()).is_err());
+    assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), original);
+    choice["option"] = json!("reviewed");
+    fixture.send(choice.clone()).unwrap();
+    let saved = fixture.inbox(|inbox| inbox["lastResponse"]["item"] == decision && inbox["lastResponse"]["error"].is_null());
+    assert_eq!(saved["lastResponse"]["operation"], "choose");
+    assert!(fixture.send(choice).is_err());
+    let store = WorkItems::open(&fixture.root).unwrap();
+    assert_ne!(store.load(&decision).unwrap().tip, seen);
+    assert_eq!(fixture.state()["workItems"]["detail"]["id"], goal);
+    assert_eq!(fixture.app.agent_chat.items.iter().filter(|item| matches!(item, ui::agent_chat::Item::Notice { .. })).count(), 1);
+    assert!(!fixture.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })));
+}
+
+#[test]
+fn panel_preview_keeps_dirty_document_and_binding() {
+    let mut fixture = Goal::bare();
+    let (goal, decision, seen) = decision_review_fixture(&mut fixture);
+    fixture.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+    assert!(fixture.app.session.is_dirty());
+    let design = solidcraft_engine::io::write_design(&fixture.app.session.design());
+    let uid = fixture.app.session.uid;
+    let camera = fixture.app.cam;
+    let path = fixture.app.session.path.clone().unwrap();
+    let saved = std::fs::read(&path).unwrap();
+    let bound = fixture.inbox(|inbox| inbox["goals"].as_array().unwrap().iter()
+        .any(|row| row["goal"] == goal && row["session"].is_number()));
+    let session = bound["goals"].as_array().unwrap().iter().find(|row| row["goal"] == goal).unwrap()["session"].clone();
+    let review = open_decision_review(&mut fixture, &goal, &decision, &seen);
+    let context = fixture.state()["workItemsContext"].clone();
+    let pin = json!({"type":"ticket_work_items_preview_open","context":context,"review":review["id"],"option":"reviewed"});
+    fixture.send(pin).unwrap();
+    let first = fixture.state()["workItemsDecision"]["preview"]["pose"].clone();
+    fixture.send(json!({"type":"ticket_work_items_preview_orbit","context":context,"review":review["id"],
+        "option":"reviewed","dx":35,"dy":17})).unwrap();
+    assert_ne!(fixture.state()["workItemsDecision"]["preview"]["pose"], first);
+    fixture.send(json!({"type":"ticket_work_items_preview_close","context":context,"review":review["id"],"option":"reviewed"})).unwrap();
+    assert_eq!(fixture.state()["workItemsDecision"]["id"], review["id"]);
+    assert_eq!(fixture.app.session.uid, uid);
+    assert_eq!(fixture.app.cam, camera);
+    assert!(fixture.app.session.is_dirty());
+    assert_eq!(solidcraft_engine::io::write_design(&fixture.app.session.design()), design);
+    assert_eq!(fixture.app.session.path.as_deref(), Some(path.as_str()));
+    assert_eq!(std::fs::read(&path).unwrap(), saved);
+    let after = fixture.state();
+    assert_eq!(after["workItemsInbox"]["goals"].as_array().unwrap().iter().find(|row| row["goal"] == goal).unwrap()["session"], session);
+}
+
+
 #[test]
 fn panel_partial_confirmation_refuses_the_previous_assistant_page_activation() {
     use intcad_project::work_items::{Actor, CreateDraft, WorkItems};
