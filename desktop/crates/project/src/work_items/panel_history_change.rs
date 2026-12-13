@@ -613,14 +613,16 @@ pub(super) fn delta(git: &Git, from: &str, to: &str) -> Result<Vec<DeliveryPathC
 }
 
 fn write_admission(git: &Git, target: &str, until: Instant) -> Result<(), GitError> {
-    if action::checkout_operation_active(git).map_err(|error| invalid(error.to_string()))? {
-        let dirty = git.blocking_status().unwrap_or_default();
-        return Err(GitError::UnfinishedChanges(format!(
-            "the project folder is in an unfinished merge, rebase or conflict state ({}); finish or undo it outside IntCAD",
-            action::status_list(&dirty)
-        )));
+    if let Err(error) = panel_definition::available(git) {
+        if action::checkout_operation_active(git).unwrap_or(false) {
+            let dirty = git.blocking_status().unwrap_or_default();
+            return Err(GitError::UnfinishedChanges(format!(
+                "the project folder is in an unfinished merge, rebase or conflict state ({}); finish or undo it outside IntCAD",
+                action::status_list(&dirty)
+            )));
+        }
+        return Err(invalid(error.to_string()));
     }
-    panel_definition::available(git).map_err(|error| invalid(error.to_string()))?;
     action::require_no_unfinished_action_bounded(git, until).map_err(|error| match error {
         action::ActionError::Git(error) => error,
         other => invalid(other.to_string()),

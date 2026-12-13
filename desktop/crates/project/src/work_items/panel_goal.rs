@@ -859,18 +859,20 @@ fn publish_inner(
     }
     let _lock = Lock::acquire(&read).map_err(|error| invalid(error.to_string()))?;
     complete_local(&read)?;
-    // An outside merge/rebase owns this checkout; do not turn its typed state into the generic
-    // "project unusable" refusal on the way to the dirty check.
-    if action::checkout_operation_active(&read).map_err(|error| invalid(error.to_string()))? {
-        let dirty = read.blocking_status().unwrap_or_default();
-        return Err(GitError::UnfinishedChanges(format!(
-            "the project folder is in an unfinished merge, rebase or conflict state ({}); finish or undo it outside IntCAD",
-            action::status_list(&dirty)
-        )));
-    }
     // Check the Git transaction floor and hook configuration before prepare;
-    // the full workspace check runs once, while the relevant refs are locked.
-    panel_definition::available(&read).map_err(|error| invalid(error.to_string()))?;
+    // the full workspace check runs once, while the relevant refs are locked. An outside
+    // merge/rebase is retyped here only when that check refuses, so a clean publication keeps
+    // its Git spawn budget.
+    if let Err(error) = panel_definition::available(&read) {
+        if action::checkout_operation_active(&read).unwrap_or(false) {
+            let dirty = read.blocking_status().unwrap_or_default();
+            return Err(GitError::UnfinishedChanges(format!(
+                "the project folder is in an unfinished merge, rebase or conflict state ({}); finish or undo it outside IntCAD",
+                action::status_list(&dirty)
+            )));
+        }
+        return Err(invalid(error.to_string()));
+    }
     let update = RefUpdate {
         name: reference.clone(),
         new: receipt.commit.clone(),
@@ -911,16 +913,8 @@ fn publish_inner(
 }
 
 fn write_admission(git: &Git, reference: &str) -> Result<(), GitError> {
-    if action::checkout_operation_active(git).map_err(|error| invalid(error.to_string()))? {
-        let dirty = git.blocking_status().unwrap_or_default();
-        return Err(GitError::UnfinishedChanges(format!(
-            "the project folder is in an unfinished merge, rebase or conflict state ({}); finish or undo it outside IntCAD",
-            action::status_list(&dirty)
-        )));
-    }
-    panel_definition::available(git).map_err(|error| invalid(error.to_string()))?;
-    action::require_no_unfinished_action(git).map_err(|error| invalid(error.to_string()))?;
-    require_unchecked(git, reference)?;
+    // Classify the checkout before the other admission reads. A conflict is already visible in
+    // the status entries, and this keeps the clean path's Git spawn count unchanged.
     let dirty = git.blocking_status()?;
     if !dirty.is_empty() {
         let details = format!(
@@ -933,6 +927,16 @@ fn write_admission(git: &Git, reference: &str) -> Result<(), GitError> {
             action::DirtyKind::Unfinished => GitError::UnfinishedChanges(details),
         });
     }
+    if let Err(error) = panel_definition::available(git) {
+        if action::checkout_operation_active(git).unwrap_or(false) {
+            return Err(GitError::UnfinishedChanges(
+                "the project folder is in an unfinished state from outside IntCAD".into(),
+            ));
+        }
+        return Err(invalid(error.to_string()));
+    }
+    action::require_no_unfinished_action(git).map_err(|error| invalid(error.to_string()))?;
+    require_unchecked(git, reference)?;
     Ok(())
 }
 
