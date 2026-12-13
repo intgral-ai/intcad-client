@@ -12,7 +12,7 @@ export function WorkItemsDecisionView({ decision, context, words, refreshing }: 
   const [reason, setReason] = useState('');
   const [sending, setSending] = useState(false);
   const [refused, setRefused] = useState(false);
-  const previewButton = useRef<HTMLElement>();
+  const previewButton = useRef<HTMLElement | undefined>(undefined);
   const preview = decision.preview;
   const pin = { context, review: decision.id };
   const selected = decision.options.find(row => row.id === option);
@@ -67,7 +67,7 @@ export function WorkItemsDecisionView({ decision, context, words, refreshing }: 
           </label>
           {row.picture ? <img draggable={false} alt={row.title} className="max-h-48 w-full object-contain"
             src={`data:image/png;base64,${row.picture}`} /> : <p className="text-sm">{words.workItemsDecisionNoPicture}</p>}
-          {row.canPreview && <Button type="button" size="sm" variant="secondary" onClick={event => {
+          {row.canPreview && <Button type="button" size="sm" variant="subtle" onClick={event => {
             previewButton.current = event.currentTarget;
             ask({ type: 'ticket_work_items_preview_open', ...pin, option: row.id }, ok => setRefused(!ok));
           }}>{words.workItemsDecisionPreview}</Button>}

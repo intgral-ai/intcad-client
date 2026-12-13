@@ -372,4 +372,31 @@ await fixture(async function deliveryWhyAndUndo(page, push, language, words) {
   await push({ ...input, workItemsCanComment: false });
   assert.match(await delivery.innerText(), /42 mm³/);
   assert.equal(await delivery.getByRole('button', { name: zh ? '撤销这次交付' : 'Undo this delivery' }).count(), 0);
+  await page.evaluate(() => { window.messages = []; });
+  await delivery.getByRole('button', { name: words.workItemsDeliveryViewModel, exact: true }).click();
+  const snapshotTargets = await message('ticket_work_items_history_targets');
+  const signedOut = { ...input, workItemsCanComment: false };
+  await push({ ...signedOut, workItems: listed, answered: [{ ask: snapshotTargets.ask, n: 3, ok: true }] });
+  const snapshotRead = await message('ticket_work_items_history_read');
+  const snapshotHistory = { ...ready, workItemsCanComment: false, answered: [{ ask: snapshotRead.ask, n: 4, ok: true }] };
+  await push(snapshotHistory);
+  const open = await message('ticket_work_items_snapshot_open');
+  assert.equal(open.commit, pinned.commit);
+  assert.equal(open.receiptPath, pinned.path);
+  const snapshotPin = { id: 'model-inventory', context: open.context, generation: open.generation,
+    item: goal.goal, commit: open.commit, receiptPath: open.receiptPath };
+  const deliveredModel = { path: 'private/Bracket.sc', mode: '100644', object: 'private-object' };
+  const inventory = { page: open.page, request: open.request, status: 'ready',
+    view: { request: snapshotPin, models: [deliveredModel], activity: [], notices: [] } };
+  await push({ ...snapshotHistory, workItemsSnapshot: inventory });
+  const model = await message('ticket_work_items_snapshot_model');
+  assert.equal(model.snapshot, snapshotPin.id);
+  await push({ ...snapshotHistory, workItemsSnapshot: { ...inventory, model: { status: 'ready',
+    request: model.request, pin: { id: 'native-model', snapshot: snapshotPin, model: deliveredModel }, png: 'iVBORw0KGgo' } } });
+  await page.getByRole('region', { name: words.workItemsDecisionCamera }).press('ArrowRight');
+  const turn = await message('ticket_work_items_snapshot_camera');
+  assert.equal(turn.snapshot, snapshotPin.id);
+  assert.equal(turn.model, model.request);
+  assert.deepEqual(turn.motion, { mode: 'orbit', dx: 24, dy: 0 });
+  assert.doesNotMatch(await page.locator('body').innerText(), /private-|private\//);
 });

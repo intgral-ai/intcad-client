@@ -153,15 +153,15 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
       <div ref={status} role="status" tabIndex={-1}>
         {pending && <p>{attempt?.operation === 'delivery_confirm' ? words.workItemsChangePreparing : words.workItemsChangeReading}</p>}
         {failed && <ErrorNotice error={failed} words={words} context={context} />}
-        {result?.status === 'conflict' && <p>{words.workItemsChangeConflict}</p>}
-        {(failed === '' || result?.status === 'stale' || result?.status === 'limited' || result?.status === 'conflict') &&
+        {result?.status === 'conflict' && <><p>{words.workItemsChangeConflict}</p><p>{words.workItemsDeliveryReviewLaterWork}</p></>}
+        {(failed === '' || result?.status === 'stale' || result?.status === 'limited') &&
           <p>{words.workItemsDeliveryReviewAgain}</p>}
         {result && !['stale', 'limited', 'conflict', 'recorded'].includes(result.status) &&
           <DeliveryResult result={result} words={words} context={context} />}
         {result?.status === 'recorded' && !assistantAvailable && <p>{words.workItemsGoalStopped}</p>}
       </div>
       {recordedCommit && <>
-        <Button ref={inspectButton} size="sm" type="button" variant="secondary" disabled={snapshotBusy || !!inspectionRetired} onClick={inspect}>
+        <Button ref={inspectButton} size="sm" type="button" variant="subtle" disabled={snapshotBusy || !!inspectionRetired} onClick={inspect}>
           {words.workItemsResultInspect}
         </Button>
         {inspectionRetired && <p role="status">{words.workItemsDeliveryReviewAgain}</p>}
@@ -209,7 +209,7 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
         </div>
       </div>
       {recordedCommit && <div className="space-y-1">
-        <Button ref={inspectButton} size="sm" variant="secondary" disabled={snapshotBusy || !!inspectionRetired} onClick={inspect}>
+        <Button ref={inspectButton} size="sm" variant="subtle" disabled={snapshotBusy || !!inspectionRetired} onClick={inspect}>
           {words.workItemsResultInspect}
         </Button>
         {snapshotBusy && <p role="status" className="text-sm">{words.workItemsResultBusy}</p>}

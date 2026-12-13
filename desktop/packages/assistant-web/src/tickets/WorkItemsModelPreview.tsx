@@ -12,9 +12,9 @@ export function WorkItemsModelPreview({ picture, title, words, onMotion }: {
   onMotion: (motion: WorkItemsCameraMotion) => void;
 }) {
   const surface = useRef<HTMLDivElement>(null);
-  const drag = useRef<{ pointer: number; x: number; y: number; mode: 'orbit' | 'pan' }>();
-  const pending = useRef<WorkItemsCameraMotion>();
-  const timer = useRef<number>();
+  const drag = useRef<{ pointer: number; x: number; y: number; mode: 'orbit' | 'pan' } | undefined>(undefined);
+  const pending = useRef<WorkItemsCameraMotion | undefined>(undefined);
+  const timer = useRef<number | undefined>(undefined);
   const hint = useId();
   const send = useRef(onMotion);
   useLayoutEffect(() => { send.current = onMotion; }, [onMotion]);
@@ -102,6 +102,6 @@ export function WorkItemsModelPreview({ picture, title, words, onMotion }: {
     {picture ? <img draggable={false} alt={title} className="min-h-0 w-full flex-1 object-contain"
       src={`data:image/png;base64,${picture}`} /> : <p>{words.workItemsDecisionNoPicture}</p>}
     <p id={hint} className="shrink-0 text-sm text-muted-foreground">{words.workItemsDecisionOrbit}</p>
-    <Button className="shrink-0" type="button" size="sm" variant="secondary" onClick={reset}>{words.workItemsDecisionResetView}</Button>
+    <Button className="shrink-0" type="button" size="sm" variant="subtle" onClick={reset}>{words.workItemsDecisionResetView}</Button>
   </div>;
 }

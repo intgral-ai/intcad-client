@@ -4811,6 +4811,7 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsDeliveryWaiverUnavailable", "ui.work_items_delivery_waiver_unavailable"),
         ("workItemsDeliveryContinue", "ui.work_items_delivery_continue"),
         ("workItemsDeliveryReviewAgain", "ui.work_items_delivery_review_again"),
+        ("workItemsDeliveryReviewLaterWork", "ui.work_items_delivery_review_later_work"),
         ("workItemsDeliveryPreviousVersion", "ui.work_items_delivery_previous_version"),
         ("workItemsGoalConfirm", "ui.work_items_goal_confirm"),
         ("workItemsGoalHistory", "ui.work_items_goal_history"),
