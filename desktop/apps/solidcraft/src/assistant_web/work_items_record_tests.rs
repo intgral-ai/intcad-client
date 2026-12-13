@@ -4648,6 +4648,49 @@ fn window_work_inbox_budget_retains_read_goals() {
 }
 
 #[test]
+fn window_work_inbox_budget_only_blocks_the_incomplete_goal() {
+    use std::{io::Write, process::{Command, Stdio}};
+    use ui::tickets::work_items_inbox::{HumanAction, HumanResponse, ResponseError, apply_human};
+
+    let mut host = Host::new("inbox-unrelated-history");
+    let (ready_goal, ready_requirements, _) = inbox_records(&host);
+    let (limited_goal, limited_requirements, _) = inbox_records(&host);
+    let mut import = Command::new("git").args(["fast-import", "--quiet"])
+        .current_dir(&host.root).stdin(Stdio::piped()).spawn().unwrap();
+    {
+        let mut input = import.stdin.take().unwrap();
+        for _ in 0..2049 {
+            writeln!(input, "commit refs/heads/long-history\ncommitter Fixture <fixture@example.invalid> 1735689600 +0000\ndata 1\nx").unwrap();
+        }
+    }
+    assert!(import.wait().unwrap().success());
+    let store = WorkItems::open(&host.root).unwrap();
+    let actor = Actor::human("alice").unwrap();
+    let seen = store.load(&limited_goal).unwrap().tip;
+    store.set_delivery_target(&actor, &limited_goal, &seen, "refs/heads/long-history").unwrap();
+    let snapshot = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
+    assert_eq!(snapshot["readLimited"], true);
+    let response = |goal: &str, item: &str| {
+        let row = snapshot["requests"].as_array().unwrap().iter()
+            .find(|row| row["item"] == item && row["goal"] == goal).unwrap();
+        HumanResponse {
+            generation: snapshot["generation"].as_u64().unwrap(), item: item.into(), goal: goal.into(),
+            seen: row["seen"].as_str().unwrap().into(), action: HumanAction::Confirm,
+        }
+    };
+    let blocked = response(&limited_goal, &limited_requirements[0]);
+    let blocked_tip = blocked.seen.clone();
+    assert_eq!(apply_human(&mut host.app, blocked), Err(ResponseError::Unavailable));
+    assert_eq!(store.load(&limited_requirements[0]).unwrap().tip, blocked_tip);
+    let ready = response(&ready_goal, &ready_requirements[0]);
+    let ready_tip = ready.seen.clone();
+    apply_human(&mut host.app, ready).expect("unrelated destination history must not disable a complete request");
+    let completed = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["lastResponse"]["item"] == ready_requirements[0]);
+    assert!(completed["lastResponse"]["error"].is_null(), "{completed}");
+    assert_ne!(store.load(&ready_requirements[0]).unwrap().tip, ready_tip);
+}
+
+#[test]
 fn window_work_inbox_refresh_hides_old_success() {
     let mut host = Host::new("inbox-refresh");
     let goal = inbox_goal(&host, "Previously satisfied");
@@ -4692,6 +4735,57 @@ fn window_work_inbox_records_outcome_after_redirect() {
     let undo = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["generation"] != redirected["generation"]);
     assert_eq!(undo["goals"][0]["outcome"]["kind"], "undone", "{undo}");
     assert_eq!(undo["goals"][0]["outcome"]["actor"], "bob");
+}
+
+#[test]
+fn window_work_inbox_orders_same_second_delivery_undo_and_delivery() {
+    use intcad_project::work_items::{deliver, format::{self, Event, Item}};
+    let mut host = Host::new("inbox-outcome-order");
+    let goal = inbox_goal(&host, "Deliver twice");
+    let store = WorkItems::open(&host.root).unwrap();
+    let git = store.git();
+    let base = host.git_text(&["rev-parse", "main"]);
+    let base_tree = git.commit_tree(&base).unwrap();
+    let source = store.load(&goal).unwrap().tip;
+    // A fixed clock makes all three verified events tie on their displayed time.
+    let commit = |tree: &str, parents: &[&str], message: &str| {
+        let mut command = std::process::Command::new("git");
+        command.current_dir(&host.root).args(["commit-tree", tree, "-m", message])
+            .env("GIT_AUTHOR_DATE", "2025-01-01T00:00:00Z")
+            .env("GIT_COMMITTER_DATE", "2025-01-01T00:00:00Z");
+        for parent in parents { command.args(["-p", parent]); }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let delivery = |parent: &str, source: &str, id: &str, actor: &str| {
+        let tree = git.commit_tree(source).unwrap();
+        let mut receipt = Event::new("delivery", actor.into(), None);
+        receipt.extra = serde_json::from_value(json!({
+            "target":parent,"target_ref":"refs/heads/main","item":goal,"source":source,"candidate":tree,
+        })).unwrap();
+        let path = Item::event_path(&goal, id);
+        let delivered_tree = git.tree_from(Some(&tree), &[(path, Some(format::event_bytes(&receipt).unwrap()))]).unwrap();
+        commit(&delivered_tree, &[parent, source], "Verified delivery fixture")
+    };
+    let first = delivery(&base, &source, "first", "alice");
+    let undo = commit(&base_tree, &[&first], &format!("Undo first\n\nWork-Items-Reverts: {first}\nWork-Items-Actor: bob"));
+    let revised_source = commit(&git.commit_tree(&source).unwrap(), &[&source], "New revision");
+    let final_delivery = delivery(&undo, &revised_source, "second", "carol");
+    host.git_text(&["update-ref", "refs/heads/main", &first, &base]);
+    let delivered = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
+    assert_eq!(delivered["goals"][0]["outcome"]["actor"], "alice");
+    host.git_text(&["update-ref", "refs/heads/main", &undo, &first]);
+    let undone = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["generation"] != delivered["generation"]);
+    assert_eq!(undone["goals"][0]["outcome"]["kind"], "undone");
+    host.git_text(&["update-ref", "refs/heads/main", &final_delivery, &undo]);
+    let history = deliver::history(&host.root, &goal, "refs/heads/main", &final_delivery).unwrap();
+    assert_eq!(history.receipts.len(), 2);
+    assert!(history.receipts[0].undone);
+    let final_state = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["generation"] != undone["generation"]);
+    assert_eq!(final_state["goals"][0]["outcome"]["at"], undone["goals"][0]["outcome"]["at"]);
+    assert_eq!(final_state["goals"][0]["outcome"]["kind"], "delivered", "{final_state}");
+    assert_eq!(final_state["goals"][0]["outcome"]["actor"], "carol");
 }
 
 #[test]

@@ -693,6 +693,22 @@ pub fn inbox_history_items(git: &Git, tip: &str) -> Result<BTreeSet<String>, Del
     }).collect())
 }
 
+#[cfg(test)]
+#[test]
+fn delivery_history_index_accepts_the_git_2_26_option_set() {
+    use super::{format::Item, git::set_test_fail_command_after, test_support::scratch_repo};
+    let root = scratch_repo();
+    let git = Git::open(&root).unwrap().evidence_reads();
+    let parent = git.resolve("HEAD").unwrap();
+    let side = git.commit_object(&git.commit_tree(&parent).unwrap(), std::slice::from_ref(&parent), "Side branch").unwrap();
+    let path = Item::event_path("indexed-goal", "receipt");
+    let tree = git.tree_from(Some(&parent), &[(path, Some(b"{}".to_vec()))]).unwrap();
+    let tip = git.commit_object(&tree, &[parent, side], "Indexed merge").unwrap();
+    // The floor has -m and --first-parent, but none of the --diff-merges forms.
+    set_test_fail_command_after("--diff-merges=first-parent", 0);
+    assert!(inbox_history_items(&git, &tip).unwrap().contains("indexed-goal"));
+}
+
 pub(super) enum PanelHistoryResult {
     Verified(History),
     Stale,
