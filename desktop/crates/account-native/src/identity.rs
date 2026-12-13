@@ -138,6 +138,7 @@ pub struct VerifiedSession {
 pub enum VerifyError {
     Transient,
     RetryAfter(Duration),
+    TokenRejected,
     Rejected,
     VersionUnsupported,
     Protocol,
@@ -241,7 +242,7 @@ impl From<VerifyError> for IdentityError {
     fn from(error: VerifyError) -> Self {
         match error {
             VerifyError::Transient | VerifyError::RetryAfter(_) => Self::Transient,
-            VerifyError::Rejected => Self::Rejected,
+            VerifyError::TokenRejected | VerifyError::Rejected => Self::Rejected,
             VerifyError::VersionUnsupported => Self::VersionUnsupported,
             VerifyError::Protocol => Self::Protocol,
         }
@@ -1028,6 +1029,11 @@ impl IdentityLifecycle {
         let current = self.snapshot(self.store()?.as_ref())?;
         Self::check_unchanged(snapshot, &current)?;
         self.check_readiness_epoch(epoch)?;
+        if matches!(verification, Err(VerifyError::TokenRejected)) {
+            // Fall through to the single fenced refresh in ensure_with_recovery. A rejection
+            // of the replacement in verify_pending cannot recurse into another refresh.
+            return Ok(None);
+        }
         // This is the unchanged, previously bound bearer; a new binding is not required.
         let verified = verification?;
         if current.record.verified_account_id.as_ref().is_some_and(|account| account != &verified.account_id)
@@ -1151,8 +1157,13 @@ impl IdentityLifecycle {
         }
         let result = self.verifier.verify(&Secret::new(snapshot.record.access_token.clone()));
         let now = self.clock.now_unix_seconds();
-        let failed =
-            result.as_ref().map_or(true, |verified| snapshot.record.pending && self.check_pending_verification(&snapshot.record, verified).is_err());
+        // Count the rejected active bearer against the batch, but allow the replacement
+        // to be verified immediately if the batch still has room.
+        let failed = match &result {
+            Err(VerifyError::TokenRejected) if !snapshot.record.pending => false,
+            Err(_) => true,
+            Ok(verified) => snapshot.record.pending && self.check_pending_verification(&snapshot.record, verified).is_err(),
+        };
         let retry_after = if let Err(VerifyError::RetryAfter(delay)) = result { delay.as_secs() } else { 0 };
         let retry = retry_delay(attempt.sends).max(retry_after);
         // The refresh locks already serialize all status reservations and completions.
