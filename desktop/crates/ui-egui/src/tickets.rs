@@ -2961,6 +2961,7 @@ fn page_message_access(kind: &str) -> Option<PageMessageAccess> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn page_sign_in_refusal(app: &mut SolveApp) -> String {
+    app.tickets.error = None;
     app.tickets.refusal = Some(serde_json::json!({"kind": "sign_in_to_make_changes"}));
     crate::i18n::format_reading("ui.tickets_sign_in_to_change", &[])
 }
