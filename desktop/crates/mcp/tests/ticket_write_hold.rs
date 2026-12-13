@@ -115,6 +115,8 @@ fn reads_and_non_record_prefixes_are_not_held() {
     for (method, params) in [
         ("command", json!({"id":"ticket.list","params":{}})),
         ("engine.execute", json!({"command":"work_item.history","params":{"item":"item"}})),
+        ("engine.execute", json!({"command":"work_item.gate","params":{"goal":"G-1"}})),
+        ("engine.execute", json!({"command":"work_item.open_decisions","params":{}})),
         ("command", json!({"id":"project.archive","params":{}})),
         ("command", json!({"id":"tickets.archive","params":{}})),
     ] {
