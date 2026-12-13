@@ -1,16 +1,27 @@
 // What the tickets view's parts share: the words for a state, dates in the person's own form, a
 // ticket with its optional fields filled in, the order a person walks the tickets in, and why a
 // step cannot be taken now. The host and the store decide; this only words and orders.
-import type { GoalStateName, Ticket, TicketStateName, TicketsState } from '../host';
+import type { GoalStateName, Ticket, TicketStateName, TicketsState, WorkItemsDestination } from '../host';
 import { GROUPS } from './icons';
 
 export type Words = TicketsState['strings'];
 
-export function destinationName(words: Pick<Words, 'workItemsAcceptMain' | 'workItemsAcceptRedirected'>,
-  main: boolean | undefined, design?: string, position?: number) {
-  if (main) return words.workItemsAcceptMain;
-  const label = words.workItemsAcceptRedirected;
-  return [design, position == null ? label : `${label} ${position}`].filter(Boolean).join(' · ');
+type DestinationWords = Pick<Words, 'workItemsAcceptMain' | 'workItemsAcceptRedirected'>;
+
+export function destinationName(words: DestinationWords, destination: WorkItemsDestination = {}) {
+  const date = destination.updatedAt ? new Date(destination.updatedAt) : null;
+  const updated = date && Number.isFinite(date.valueOf())
+    ? new Intl.DateTimeFormat(document.documentElement.lang || undefined, { dateStyle: 'medium', timeStyle: 'long' }).format(date)
+    : null;
+  return [destination.main ? words.workItemsAcceptMain : words.workItemsAcceptRedirected,
+    destination.designName, updated, destination.updatedBy].filter(Boolean).join(' · ');
+}
+
+export function destinationChoices(words: DestinationWords, targets: { name: string; main?: boolean; destination?: WorkItemsDestination }[]) {
+  const choices = targets.map(target => ({ name: target.name, label: destinationName(words, target.destination ?? { main: target.main }) }));
+  return choices.map(choice => ({
+    ...choice, ambiguous: choices.some(other => other.name !== choice.name && other.label === choice.label),
+  }));
 }
 
 /** A request stays unique across reloads, including in WebViews without a secure context. */

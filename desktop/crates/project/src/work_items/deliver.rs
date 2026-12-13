@@ -319,6 +319,12 @@ fn deliver_with_review_held(
         });
     }
     let frozen = read_review(git, confirm, &target_ref)?;
+    if shown.is_some() && goal_pins.is_none()
+        && (check::read_definition_at(git, &frozen.source, &confirm.item).map_err(delivery_check)?.0.kind == "goal"
+            || check::read_definition_at(git, &frozen.commit, &confirm.item).map_err(delivery_check)?.0.kind == "goal")
+    {
+        return Err(invalid("open the goal's acceptance review to deliver it"));
+    }
     for path in super::action::checkout_write_set(git, &target_tip, &frozen.tree)? {
         safe_path(&path)?;
     }

@@ -4786,6 +4786,8 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsAcceptManualChecks", "ui.work_items_accept_manual_checks"),
         ("workItemsAcceptMain", "ui.work_items_accept_main"),
         ("workItemsAcceptRedirected", "ui.work_items_accept_redirected"),
+        ("workItemsAcceptDestinationAmbiguous", "ui.work_items_accept_destination_ambiguous"),
+        ("workItemsAcceptFeedbackRecorded", "ui.work_items_accept_feedback_recorded"),
         ("workItemsAcceptUpdate", "ui.work_items_accept_update"),
         ("workItemsAcceptBlocked", "ui.work_items_accept_blocked"),
         ("workItemsAcceptReason", "ui.work_items_accept_reason"),

@@ -50,6 +50,8 @@ function describeGoal(goal: Goal, request: Request | undefined, words: Words): N
     ? { kind: 'openAssistant', group: 'active', action: words.workItemsHandoffOpen } as const
     : { kind: 'progress', group: 'active', action: words.workItemsGoalProgress } as const;
   if (outcome === 'undone') return { ...stopped, state: words.workItemsGoalUndone, step: 3 };
+  if (outcome === 'returned') return { ...stopped,
+    state: goal.session && goal.assistantAvailable ? words.workItemsAcceptFeedbackRecorded : words.workItemsAcceptStopped, step: 3 };
   if (outcome === 'closed' || (!goal.session && goal.tasks.length > 0 && integrated
     && goal.requirements.every(row => row.verdict === 'pass' || row.verdict === 'waived'
       || (row.confirmed && row.constraint?.kind === 'manual')))) {
@@ -149,6 +151,7 @@ export function WorkItemsGoalFlow({ goal, request, words, language, nextAction }
   const outcome = goal.unknown ? null : goal.outcome;
   const fact = outcome ? {
     closed: words.workItemsGoalRecordedClosure, delivered: words.workItemsGoalDelivered, undone: words.workItemsGoalUndone,
+    returned: words.workItemsAcceptFeedbackRecorded,
   }[outcome.kind] : null;
   const when = outcome?.at ? new Date(outcome.at) : null;
   const at = when && Number.isFinite(when.valueOf())

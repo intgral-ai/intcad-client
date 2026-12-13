@@ -6,7 +6,7 @@ import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
 import { Notice } from '@/ds/components/Notice';
 import { Textarea } from '@/ds/components/Textarea';
-import { destinationName, fill, workItemRequestId } from './shared';
+import { destinationChoices, destinationName, fill, workItemRequestId } from './shared';
 import { WorkItemsComparisonView } from './WorkItemsComparisonView';
 import { WorkItemsHistoryView } from './WorkItemsHistoryView';
 import { WorkItemsGoalView } from './WorkItemsGoalView';
@@ -451,7 +451,8 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
       }} />
   </div>;
   if (view.comparison && !editor) return <WorkItemsComparisonView activation={activation} accessNotices={accessNotices} view={view.comparison} checkout={view.checkout} context={context} words={words}
-    canChoose={canComment && !owned} error={view.comparisonError} identity={view.comparisonIdentity}
+    canChoose={canComment && !owned && !(view.comparison.formalDelivery && detail?.definition?.kind === 'goal')}
+    error={view.comparisonError} identity={view.comparisonIdentity}
     checkoutPending={view.checkoutPending} checkoutError={view.checkoutError}
     thirdEditor={thirdEditor} thirdBusy={thirdBusy} thirdRetained={thirdRetained} goalDesign={flowGoal?.designPath} />;
   if (inHistory) return <WorkItemsHistoryView accessNotices={accessNotices} view={view} item={historyItem} busy={scanBusy} words={words} answers={answers}
@@ -472,6 +473,13 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   const otherGoals = inbox ? items.filter(row => row.kind === 'goal' && !inbox.goals.some(goal => goal.goal === row.id))
     .map(row => ({ id: row.id, title: row.title, fetched: fetched(row) })) : [];
   const next = flowGoal && goalNextStep(flowGoal, flowRequest, words);
+  const acceptanceBlocked = goalBlocks || owned || waiting || refreshing || !!inbox?.refreshing || !!flowGoal?.unknown;
+  const openAcceptance = () => {
+    if (!goalPage || !goalPin || !flowGoal || !canComment || goalReadOnly || acceptanceBlocked) return;
+    const request = { page: goalPage, context, item: flowGoal.goal, tip: goalPin.tip, request: workItemRequestId() };
+    setAcceptanceRequest(request);
+    post({ type: 'ticket_work_items_goal_accept_review', ...request });
+  };
   const review = goalItem && goalPage && <WorkItemsGoalView
     key={`${goalPage}/${goalItem}`} page={goalPage} context={context} item={goalItem} pin={goalPin || undefined}
     words={words} signedIn={canComment && !goalReadOnly} busy={goalBusy}
@@ -483,12 +491,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
     if (inbox?.humanControlsReady && inbox.words && ['confirm', 'choose', 'setTarget', 'carry'].includes(next.kind)) return null;
     switch (next.kind) {
       case 'review': return canComment && !goalReadOnly && goalPage && goalPin && <Button ref={acceptanceButton} size="sm" variant="primary"
-        disabled={goalBlocks || owned || waiting || refreshing || !!inbox?.refreshing || !!flowGoal.unknown}
-        onClick={() => {
-          const request = { page: goalPage, context, item: flowGoal.goal, tip: goalPin.tip, request: workItemRequestId() };
-          setAcceptanceRequest(request);
-          post({ type: 'ticket_work_items_goal_accept_review', ...request });
-        }}>{words.workItemsAcceptReview}</Button>;
+        disabled={acceptanceBlocked} onClick={openAcceptance}>{words.workItemsAcceptReview}</Button>;
       case 'new': return canWrite && <Button size="sm" variant="primary" disabled={!view.createBase || owned || !designs.length}
         onClick={() => createGoal(flowGoal)}>{next.action}</Button>;
       case 'retry': return <Button size="sm" onClick={refresh}>{next.action}</Button>;
@@ -854,14 +857,20 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
               <p role="status" className="text-sm">{words.workItemsContributionReading}</p>
             )}
             {detail.contributionsError && <ErrorNotice error={detail.contributionsError} words={words} context={context} />}
-            {canComment && !!detail.deliveryTargets?.length && (
+            {canComment && !goalReadOnly && flowGoal?.target && goalPage && goalPin && next?.kind !== 'result'
+              && !['returned', 'undone'].includes(flowGoal.outcome?.kind ?? flowGoal.scanLayout?.outcome ?? '') && (
+              <Button size="sm" variant="ghost" disabled={acceptanceBlocked} onClick={openAcceptance}>
+                {words.workItemsAcceptReview}
+              </Button>
+            )}
+            {canComment && detail.definition?.kind !== 'goal' && !!detail.deliveryTargets?.length && (
               <div className="space-y-2 rounded-md border border-border p-2">
                 <label htmlFor="work-item-delivery-target" className="block text-xs font-medium">{words.workItemsDeliveryTarget}</label>
                 <select id="work-item-delivery-target" value={deliveryRef} disabled={goalBlocks} onChange={event => setDeliveryRef(event.target.value)}
                   className="w-full rounded border border-border bg-background px-2 py-1 text-sm">
                   <option value="">—</option>
-                  {detail.deliveryTargets.map((branch, index) => (
-                    <option value={branch.reference} key={branch.reference}>{destinationName(words, branch.reference === mainDeliveryTarget, flowGoal?.designName, index + 1)}{branch.open ? ` (${words.workItemsDeliveryOpenInWindow})` : ''}</option>
+                  {detail.deliveryTargets.map(branch => (
+                    <option value={branch.reference} key={branch.reference}>{destinationName(words, { main: branch.reference === mainDeliveryTarget })}{branch.open ? ` (${words.workItemsDeliveryOpenInWindow})` : ''}</option>
                   ))}
                 </select>
                 {deliveryTarget && <TechnicalDetails text={`${deliveryTarget.reference}\n${deliveryTarget.tip}`} words={words} />}
@@ -979,13 +988,13 @@ function MissingDestination({ goal, request, inbox, context, blocked, words }: {
   const [name, setName] = useState('');
   const [sending, setSending] = useState(false);
   const [refused, setRefused] = useState(false);
-  const choices = goal.targetChoices ?? [];
+  const choices = destinationChoices(words, goal.targetChoices ?? []);
   const unavailable = blocked || sending || !inbox.loaded || request.answerable === false;
   const generation = inbox.generation;
   const seen = request.seen;
   return <form className="space-y-2 pt-2" onSubmit={event => {
     event.preventDefault();
-    if (unavailable || generation == null || !seen || !choices.some(choice => choice.name === name)) return;
+    if (unavailable || generation == null || !seen || !choices.some(choice => choice.name === name && !choice.ambiguous)) return;
     setSending(true);
     setRefused(false);
     ask({ type: 'ticket_work_items_set_destination', context, generation, goal: goal.goal, seen, name }, ok => {
@@ -997,8 +1006,9 @@ function MissingDestination({ goal, request, inbox, context, blocked, words }: {
     <select id="work-item-missing-destination" value={name} disabled={unavailable} onChange={event => setName(event.target.value)}
       className="w-full rounded border border-border bg-background px-2 py-1 text-sm">
       <option value="">—</option>
-      {choices.map((choice, index) => <option key={choice.name} value={choice.name}>{destinationName(words, choice.main, goal.designName, index + 1)}</option>)}
+      {choices.map(choice => <option key={choice.name} value={choice.name} disabled={choice.ambiguous}>{choice.label}</option>)}
     </select>
+    {choices.some(choice => choice.ambiguous) && <p>{words.workItemsAcceptDestinationAmbiguous}</p>}
     <Button type="submit" size="sm" disabled={unavailable || !name}>{words.workItemsGoalChooseDestination}</Button>
     {(refused || (inbox.lastResponse?.item === goal.goal && inbox.lastResponse.error)) &&
       <p role="alert" className="text-sm">{words.workItemsGoalDestinationUnverified}</p>}

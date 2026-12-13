@@ -1070,7 +1070,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
     } else {
         None
     };
-    let writer = if matches!(operation, Confirm | DeliveryConfirm) { app.account.record_writer() } else { None };
+    let writer = if matches!(operation, Confirm | DeliveryConfirm | AcceptReview) { app.account.record_writer() } else { None };
     let state = &mut app.tickets;
     let request = Request {
         context: field("context").into(), item: field("item").into(), tip: field("tip").into(), request: field("request").into(), operation,
@@ -1130,7 +1130,8 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
             let (item, tip) = (request.item.clone(), request.tip.clone());
             dismiss(state);
             spawn(state, request, WorkerPhase::Read, ctx, move || {
-                Completion::AcceptanceReview(AcceptanceReview::open(&root, actor, &item, &tip).map(Box::new))
+                Completion::AcceptanceReview(AcceptanceReview::open(&root, actor, &item, &tip,
+                    || writer.as_ref().is_some_and(crate::account::RecordWriter::may_start)).map(Box::new))
             });
             return Ok(());
         }
@@ -1254,7 +1255,7 @@ fn publish_acceptance(app: &mut SolveApp, ctx: &egui::Context, request: Request,
         .or_else(|| app.tickets.work_items.require_delivery_target_unheld(&target).err())
         .or_else(|| app.tickets.work_items_goal.delivery_holds.contains_key(&(root.clone(), target.clone()))
             .then(|| PageError::interrupted("the destination already has an unverified delivery")))
-        .or_else(|| if request.operation == Operation::AcceptDeliver {
+        .or_else(|| if matches!(request.operation, Operation::AcceptDeliver | Operation::AcceptLater) {
             super::session_update_blocker_error(app, root.as_path(), &target)
         } else {
             super::work_items_record::save_or_edit_busy(app, root.as_path())
@@ -1292,17 +1293,10 @@ fn publish_acceptance(app: &mut SolveApp, ctx: &egui::Context, request: Request,
             let (outcome, receipt) = review.publish(&path, &checked, check);
             return Completion::AcceptancePublish(outcome, receipt, None);
         }
-        let result = if let Some(reason) = reason {
-            review.decline(&path, &reason, check).map(|()| String::new())
+        let outcome = if let Some(reason) = reason {
+            review.decline(&path, &reason, check)
         } else {
-            review.accept_later(&path, &checked, check).map(|closed| closed.commit)
-        };
-        let outcome = match result {
-            Ok(commit) => DeliveryChangeOutcome::Recorded { target, commit, paths: Vec::new() },
-            Err(error) => DeliveryChangeOutcome::Refused {
-                error: PageError::of_work_items(&error),
-                identity: false,
-            },
+            review.accept_later(&path, &checked, check)
         };
         Completion::AcceptancePublish(outcome, String::new(), hand_back)
     }, unavailable, notice);

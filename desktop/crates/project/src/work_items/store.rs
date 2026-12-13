@@ -1053,7 +1053,7 @@ impl WorkItems {
         }
         let result = if let Some(lock) = held.as_ref() {
             let pins: Vec<_> = pins.iter().map(|(name, tip)| (name.as_str(), tip.as_str())).collect();
-            action::commit_on_ref_expecting_held(&self.git, lock, &ref_name, Some(&base), None, &changes, &message, true, &pins)?
+            action::commit_on_ref_expecting_held(&self.git, lock, &ref_name, Some(&base), None, &changes, &message, true, &pins, |_| {})?
         } else {
             action::commit_on_ref(&self.git, &ref_name, Some(&base), &changes, &message, true)?
         };
@@ -2634,7 +2634,7 @@ fn commit_reviewed_pinned(
             distinct.insert(reference, expected);
         }
     }
-    commit_reviewed_with_lock(git, &lock, ref_name, reviewed_tip, changes, message, &distinct.into_iter().collect::<Vec<_>>())
+    commit_reviewed_with_lock(git, &lock, ref_name, reviewed_tip, changes, message, &distinct.into_iter().collect::<Vec<_>>(), |_| {})
 }
 
 /// The same reviewed-tip commit while the caller already holds the project writer lock.
@@ -2646,12 +2646,14 @@ pub(super) fn commit_reviewed_locked(
     changes: &[(String, Option<Vec<u8>>)],
     message: &str,
 ) -> Result<Commit, StoreError> {
-    commit_reviewed_with_lock(git, lock, ref_name, reviewed_tip, changes, message, &[])
+    commit_reviewed_with_lock(git, lock, ref_name, reviewed_tip, changes, message, &[], |_| {})
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn commit_reviewed_with_lock(
     git: &Git, lock: &super::lock::Lock, ref_name: &str, reviewed_tip: &str,
     changes: &[(String, Option<Vec<u8>>)], message: &str, pins: &[(&str, &str)],
+    began: impl FnOnce(&str),
 ) -> Result<Commit, StoreError> {
     let result = match action::commit_on_ref_expecting_held(
         git,
@@ -2663,6 +2665,7 @@ pub(super) fn commit_reviewed_with_lock(
         message,
         false,
         pins,
+        began,
     ) {
         Ok(result) => result,
         Err(ActionError::RefMoved {

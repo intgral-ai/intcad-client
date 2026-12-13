@@ -87,7 +87,7 @@ pub struct TaskProgress {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DeliveryTarget {
     pub name: String,
-    pub main: bool,
+    pub destination: panel::DeliveryDestination,
     #[serde(skip)]
     reference: String,
     tip: String,
@@ -140,7 +140,7 @@ pub struct RecordedOutcome {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub enum OutcomeKind { Closed, Delivered, Undone }
+pub enum OutcomeKind { Closed, Delivered, Undone, Returned }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -365,6 +365,7 @@ fn request_words() -> BTreeMap<&'static str, String> {
         ("target", "ui.work_items_goal_choose_destination"),
         ("workItemsAcceptMain", "ui.work_items_accept_main"),
         ("workItemsAcceptRedirected", "ui.work_items_accept_redirected"),
+        ("workItemsAcceptDestinationAmbiguous", "ui.work_items_accept_destination_ambiguous"),
         ("open", "ui.work_items_inbox_open"),
         ("edited", "ui.work_items_inbox_edited"),
         ("automatic", "ui.work_items_inbox_automatic"),
@@ -592,7 +593,7 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
     let targets: Vec<_> = branches.into_iter()
         .filter(|(reference, _)| kinds::valid_delivery_target(reference))
         .map(|(reference, tip)| DeliveryTarget {
-            main: main.as_deref() == Some(reference.as_str()),
+            destination: panel::DeliveryDestination::read(git, &reference, &tip, main.as_deref()),
             name: reference.trim_start_matches("refs/heads/").into(), reference, tip,
         }).collect();
     let items: BTreeMap<_, _> = tasks.iter().map(|task| (task.id.as_str(), task)).collect();
@@ -844,8 +845,12 @@ fn recorded_outcome(
     git: &Git, goal: &str, tip: &str, current: Option<&DeliveryTarget>,
     targets: &[DeliveryTarget], histories: &BTreeMap<String, BTreeSet<String>>,
 ) -> Result<Option<RecordedOutcome>, CheckError> {
-    let mut records: Vec<_> = panel::inbox_closures(git, goal, tip)?.into_iter().rev().take(1)
-        .map(|(commit, actor)| (commit, OutcomeKind::Closed, Some(actor), None)).collect();
+    let mut records: Vec<_> = panel::inbox_goal_outcomes(git, goal, tip)?.into_iter().rev().take(1)
+        .map(|(commit, actor, returned)| if returned {
+            (commit, OutcomeKind::Returned, Some(actor), current.map(|destination| destination.name.clone()))
+        } else {
+            (commit, OutcomeKind::Closed, Some(actor), None)
+        }).collect();
     for target in targets.iter().filter(|target| histories.get(&target.tip).is_some_and(|items| items.contains(goal))) {
         let receipt = deliver::latest_receipt_for_tip(git, goal, &target.reference, &target.tip).map_err(|error| match error {
             deliver::DeliveryError::Git(error) => CheckError::Git(error),

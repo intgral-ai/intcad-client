@@ -200,10 +200,7 @@ await fixture(async function goalHomeAndFlow(page, push, language) {
     deliveryTargets: [{ reference: 'refs/heads/main', tip: 'main-tip' }, { reference: 'refs/heads/private-release', tip: 'release-tip' }] } };
   await push({ workItems: reviewView, workItemsInbox: reviewInbox, workItemsGoalPage: 'review-page',
     workItemsMainDeliveryTarget: 'refs/heads/main' });
-  const deliveryOptions = page.locator('#work-item-delivery-target option');
-  const labels = await deliveryOptions.allTextContents();
-  assert.ok(labels.includes(zh ? '主设计' : 'Main design'));
-  assert.doesNotMatch(labels.join(' '), /private-release|refs\/heads/);
+  assert.equal(await page.locator('#work-item-delivery-target').count(), 0, 'a goal has no comparison delivery picker');
   await page.getByRole('button', { name: zh ? '去验收' : 'Review delivery', exact: true }).click();
   const closeReview = page.getByRole('button', { name: zh ? '关闭目标检查' : 'Close goal review', exact: true });
   await closeReview.focus();

@@ -4,6 +4,7 @@ import { ask, post } from '../host';
 import type { TicketsState, WorkItemDefinitionPin, WorkItemsAcceptanceReview } from '../host';
 import { ErrorNotice } from './ErrorNotice';
 import { WorkItemsReview } from './WorkItemsReview';
+import { RequirementText } from './WorkItemsRequestCard';
 import { destinationName, workItemRequestId } from './shared';
 
 type Words = TicketsState['strings'];
@@ -69,7 +70,7 @@ function AcceptanceChecks({ review, words, moved, blocked, onClose, onSubmit }: 
   const measured = review.rows.filter(row => !row.manual);
   const disabled = moved || blocked;
   const canAccept = !disabled && review.canAccept && manual.every(row => checked.includes(row.id));
-  const destination = destinationName(words, review.mainDestination, review.designName);
+  const destination = destinationName(words, review.destination ?? { main: review.mainDestination, designName: review.designName });
   const verdicts: Record<string, string> = {
     pass: words.workItemsGoalCheckPass, miss: words.workItemsGoalCheckMiss, waived: words.workItemsGoalCheckWaived,
     uncovered: words.workItemsGoalCheckUncovered, pending: words.workItemsGoalCheckPending,
@@ -97,12 +98,15 @@ function AcceptanceChecks({ review, words, moved, blocked, onClose, onSubmit }: 
         </section>
         <fieldset className="space-y-1" disabled={disabled || declining}>
           <legend className="font-medium">{words.workItemsAcceptManualChecks}</legend>
-          {manual.map(row => <label key={row.id} className="flex items-start gap-2">
-            <input type="checkbox" checked={checked.includes(row.id)} onChange={event => {
-              setChecked(event.target.checked ? [...checked, row.id] : checked.filter(id => id !== row.id));
-            }} />
-            <bdi>{row.title}</bdi>
-          </label>)}
+          {manual.map(row => <div key={row.id} className="space-y-2 border-b border-border pb-2">
+            <RequirementText description={row.description} quote={row.sourceQuote} descriptionLabel={words.workItemsDescription} />
+            <label className="flex items-start gap-2">
+              <input type="checkbox" checked={checked.includes(row.id)} onChange={event => {
+                setChecked(event.target.checked ? [...checked, row.id] : checked.filter(id => id !== row.id));
+              }} />
+              <bdi>{row.title}</bdi>
+            </label>
+          </div>)}
         </fieldset>
         {moved ? <p role="alert">{words.workItemsGoalStale}</p>
           : !review.canAccept && <p role="status">{words.workItemsAcceptBlocked}</p>}

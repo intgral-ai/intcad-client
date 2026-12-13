@@ -1466,6 +1466,7 @@ pub fn commit_on_ref_expecting(
         message,
         expect_absent,
         &[],
+        |_| {},
     )
 }
 
@@ -1482,6 +1483,7 @@ pub(super) fn commit_on_ref_expecting_held(
     message: &str,
     expect_absent: bool,
     pins: &[(&str, &str)],
+    began: impl FnOnce(&str),
 ) -> Result<ActionResult, ActionError> {
     for (path, _) in changes {
         safe_path(path)?;
@@ -1545,6 +1547,7 @@ pub(super) fn commit_on_ref_expecting_held(
         new: commit.clone(),
         old: base.unwrap_or_else(|| "0".repeat(40)),
     };
+    began(&commit);
     let publication = if pins.is_empty() {
         git.update_ref(&update)
     } else {

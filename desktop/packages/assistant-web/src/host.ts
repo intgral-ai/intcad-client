@@ -520,6 +520,7 @@ export type TicketStringKey =
   | 'workItemsAcceptAppChecks' | 'workItemsAcceptManualChecks' | 'workItemsAcceptMain'
   | 'workItemsAcceptRedirected' | 'workItemsAcceptUpdate' | 'workItemsAcceptBlocked' | 'workItemsAcceptReason'
   | 'workItemsAcceptReturn' | 'workItemsAcceptStopped' | 'workItemsAcceptSent' | 'workItemsAcceptLaterRecorded' | 'workItemsAcceptMenu'
+  | 'workItemsAcceptDestinationAmbiguous' | 'workItemsAcceptFeedbackRecorded'
   | 'workItemsGoalUndone' | 'workItemsGoalProblem' | 'workItemsGoalReviewReady' | 'workItemsGoalReadyToClose'
   | 'workItemsGoalFetched' | 'workItemsGoalDestinationMissing' | 'workItemsGoalChooseDestination' | 'workItemsGoalDestinationUnverified'
   | 'workItemsGoalNoAvailableDestination' | 'workItemsInboxIncomplete'
@@ -703,7 +704,7 @@ export type WorkItemsRequestWords = Record<
   'confirm' | 'edit' | 'carry' | 'review' | 'target' | 'open' | 'edited' | 'automatic' | 'manual' |
   'save' | 'cancel' | 'title' | 'description' | 'type' | 'design' | 'volume' | 'envelope' | 'units' |
   'axisX' | 'axisY' | 'axisZ' | 'recorded' | 'partial' | 'changed' | 'signIn' | 'busy' | 'unavailable' | 'refused' | 'uncertain' |
-  'workItemsAcceptMain' | 'workItemsAcceptRedirected', string>;
+  'workItemsAcceptMain' | 'workItemsAcceptRedirected' | 'workItemsAcceptDestinationAmbiguous', string>;
 
 export type RequestConstraint = { kind: 'manual' } | { kind: 'volume'; design: string; max_mm3: number } |
   { kind: 'envelope'; design: string; max_mm: [number, number, number] };
@@ -749,6 +750,10 @@ export type WorkItemsHumanAnswer =
 
 type GoalVerdict = 'pending' | 'pass' | 'miss' | 'waived' | 'uncovered' | 'unknown';
 
+export type WorkItemsDestination = {
+  main?: boolean; designName?: string | null; updatedAt?: string | null; updatedBy?: string | null;
+};
+
 export interface WorkItemsGoalProgress {
   goal: string;
   seen?: string;
@@ -762,7 +767,7 @@ export interface WorkItemsGoalProgress {
   editingHere?: boolean;
   legacy?: boolean;
   readOnly?: boolean;
-  scanLayout?: { outcome?: 'closed' | 'delivered' | 'undone' | null; allTasksIntegrated: boolean;
+  scanLayout?: { outcome?: 'closed' | 'delivered' | 'undone' | 'returned' | null; allTasksIntegrated: boolean;
     passed?: number; waived?: number; integrated?: number; assistantClosureReady?: boolean };
   unknown?: boolean;
   satisfied: boolean;
@@ -774,9 +779,9 @@ export interface WorkItemsGoalProgress {
     source?: { quote?: string } | null;
   }[];
   tasks: { item: string; title: string; integrated: boolean }[];
-  target?: { name: string; tip?: string } | null;
-  targetChoices?: { name: string; main?: boolean }[];
-  outcome?: { kind: 'closed' | 'delivered' | 'undone'; actor?: string | null; at?: string | null; destination?: string | null } | null;
+  target?: { name: string; tip?: string; destination?: WorkItemsDestination } | null;
+  targetChoices?: { name: string; main?: boolean; destination?: WorkItemsDestination }[];
+  outcome?: { kind: 'closed' | 'delivered' | 'undone' | 'returned'; actor?: string | null; at?: string | null; destination?: string | null } | null;
 }
 
 interface WorkItemLocation { reference: string; tip: string; error: WorkItemsError | null }
@@ -802,8 +807,10 @@ export interface WorkItemsGoalClosure extends Omit<WorkItemsGoalReceipt, 'refere
 type WorkItemsGoalRequest = { request: string; context: string; item: string; tip: string };
 export type WorkItemsAcceptanceReview = {
   id: string; item: string; tip: string; title: string; designName?: string; mainDestination?: boolean;
+  destination?: WorkItemsDestination;
   destinationTip?: string; picture?: string; canAccept: boolean;
-  rows: { id: string; title: string; verdict: string; manual: boolean; measured?: number; units?: string; extents?: number[] }[];
+  rows: { id: string; title: string; description?: string; sourceQuote?: string; verdict: string; manual: boolean;
+    measured?: number; units?: string; extents?: number[] }[];
 };
 export type WorkItemsGoalReply = WorkItemsGoalRequest & {
   operation: 'review' | 'confirm' | 'history' | 'accept_review' | 'accept_deliver' | 'accept_later' | 'accept_decline';

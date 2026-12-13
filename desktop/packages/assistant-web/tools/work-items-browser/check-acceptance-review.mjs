@@ -11,7 +11,7 @@ await fixture(async function reviewShowsTheRequirementAndDestination(page, push,
   }};
   const state = { workItems, workItemsGoalPage: 'page', workItemsInbox: { loaded: true, goals: [goal], requests: [] } };
   await push(state);
-  assert.equal(await page.getByText(words.workItemsDeliveryOpen, { exact: true }).count(), 0,
+  assert.equal(await page.locator('#work-item-delivery-target').count(), 0,
     'a goal must not offer formal delivery from a comparison');
   await page.getByRole('button', { name: words.workItemsAcceptReview, exact: true }).first().click();
   const request = await page.evaluate(() => window.messages.find(message => message.type === 'ticket_work_items_goal_accept_review'));

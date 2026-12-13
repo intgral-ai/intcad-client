@@ -189,7 +189,7 @@ fn panel_accept_delivery_records_only_the_action_the_person_chose() {
 fn panel_accept_delivery_is_the_only_goal_publication() {
     let mut fixture = acceptance_goal();
     let main = fixture.git.resolve("main").unwrap();
-    let confirm = prepare_notice_comparison(&mut fixture, DELIVERY_REF);
+    let confirm = prepare_formal_comparison(&mut fixture, DELIVERY_REF);
     let result = fixture.send(confirm);
     assert!(result.is_err(), "panel_accept_delivery: a goal comparison may not publish");
     assert_eq!(fixture.git.resolve("main").unwrap(), main);
@@ -3538,6 +3538,26 @@ fn deliver_checked_out_change(fixture: &mut Goal) -> (String, String, Vec<u8>, V
 }
 
 fn prepare_notice_comparison(fixture: &mut Goal, target: &str) -> Value {
+    use_non_goal_delivery_item(fixture);
+    prepare_formal_comparison(fixture, target)
+}
+
+fn use_non_goal_delivery_item(fixture: &mut Goal) {
+    // Exercise the foundation comparison writer with a non-goal Work Item.
+    let tip = fixture.git.resolve(GOAL_REF).unwrap();
+    let path = Item::path("goal");
+    let mut item = format::parse_item(&fixture.git.blob(&tip, &path).unwrap().unwrap()).unwrap();
+    if item.kind == "ticket" { return; }
+    item.kind = "ticket".into();
+    item.links.clear();
+    item.extra.clear();
+    let tree = fixture.git.tree_from(Some(&tip), &[(path, Some(format::item_bytes(&item).unwrap()))]).unwrap();
+    let commit = fixture.git.commit_object(&tree, &[tip.clone()], "Use a ticket for the comparison fixture").unwrap();
+    fixture.git.text(&["update-ref", GOAL_REF, &commit, &tip]).unwrap();
+    fixture.tip = commit;
+}
+
+fn prepare_formal_comparison(fixture: &mut Goal, target: &str) -> Value {
     open_goal_page(fixture);
     let state = fixture.state();
     let context = state["workItemsContext"].as_str().unwrap().to_string();
@@ -4578,6 +4598,7 @@ fn tickets_page_detail_lists_each_local_delivery_target_and_opens_the_exact_one(
 #[test]
 fn tickets_delivery_removing_the_open_design_closes_its_tab() {
     let mut goal = Goal::with_branches(&[]);
+    use_non_goal_delivery_item(&mut goal);
     let task = format!("refs/heads/task/{}", "goal");
     let task_tip = goal.git.resolve(&task).unwrap();
     let mut changed = Session::default();
@@ -5464,6 +5485,7 @@ fn tickets_delivery_and_undo_refuse_unsaved_edits_in_the_checked_out_target() {
 #[test]
 fn a_failed_delivery_rescans_recovery_without_refresh() {
     let mut goal = Goal::with_branches(&[]);
+    use_non_goal_delivery_item(&mut goal);
     let task = format!("refs/heads/task/{}", "goal");
     let task_tip = goal.git.resolve(&task).unwrap();
     let mut changed = Session::default();
@@ -5494,6 +5516,7 @@ fn a_failed_delivery_rescans_recovery_without_refresh() {
 #[test]
 fn a_deferred_failed_delivery_rescan_keeps_its_recovery_admission() {
     let mut goal = Goal::with_branches(&[]);
+    use_non_goal_delivery_item(&mut goal);
     let task = format!("refs/heads/task/{}", "goal");
     let task_tip = goal.git.resolve(&task).unwrap();
     let mut changed = Session::default();
@@ -5532,6 +5555,7 @@ fn a_deferred_failed_delivery_rescan_keeps_its_recovery_admission() {
 #[test]
 fn tickets_delivery_into_the_open_main_reloads_the_design_session() {
     let mut goal = Goal::with_branches(&[]);
+    use_non_goal_delivery_item(&mut goal);
     let task = format!("refs/heads/task/{}", "goal");
     let task_tip = goal.git.resolve(&task).unwrap();
     let mut changed = Session::default();
@@ -7149,6 +7173,7 @@ fn stale_goal_history_reply_is_a_read_for_the_saved_changes_banner() {
 #[test]
 fn a_write_admission_for_root_a_is_not_consumed_by_a_scan_of_root_b() {
     let mut goal = Goal::with_branches(&[]);
+    use_non_goal_delivery_item(&mut goal);
     let task = format!("refs/heads/task/{}", "goal");
     let task_tip = goal.git.resolve(&task).unwrap();
     let mut changed = Session::default();
@@ -7187,6 +7212,7 @@ fn a_write_admission_for_root_a_is_not_consumed_by_a_scan_of_root_b() {
 
 fn failed_delivery_with_journal() -> Goal {
     let mut goal = Goal::with_branches(&[]);
+    use_non_goal_delivery_item(&mut goal);
     let task = format!("refs/heads/task/{}", "goal");
     let task_tip = goal.git.resolve(&task).unwrap();
     let mut changed = Session::default();

@@ -736,6 +736,12 @@ impl Integration {
 
     /// Freeze a delivery review for one particular item. A generic candidate cannot be delivered.
     pub fn finish_review(&mut self, item: Option<&str>, actor: &Actor, message: &str) -> Result<Candidate, IntegrationError> {
+        self.finish_review_authorized(item, actor, message, || true)
+    }
+
+    pub(super) fn finish_review_authorized(
+        &mut self, item: Option<&str>, actor: &Actor, message: &str, authorized: impl FnOnce() -> bool,
+    ) -> Result<Candidate, IntegrationError> {
         super::policy::authorize(actor, &super::policy::Change::Integrate)
             .map_err(|refusal| IntegrationError::Invalid(refusal.to_string()))?;
         self.bind_review_item(item)?;
@@ -787,6 +793,12 @@ impl Integration {
         self.git.require_identity()?;
         let message = super::actor::attributed_message(message, actor)
             .map_err(|error| IntegrationError::Invalid(error.into()))?;
+        if !authorized() {
+            return Err(IntegrationError::Refused {
+                reason: super::RefusalReason::SignIn,
+                message: "sign in again before preparing this delivery review".into(),
+            });
+        }
         let commit = self.git.commit_object(&tree, &parents, &message)?;
         let review = format::new_id();
         let candidate_ref = format!("refs/intcad/candidates/{review}");

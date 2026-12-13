@@ -2,13 +2,25 @@ import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/ds/components/Button';
 import { post } from '../host';
 import type { RequestConstraint, WorkItemsGoalProgress, WorkItemsHumanAnswer, WorkItemsHumanRequest, WorkItemsInbox } from '../host';
-import { destinationName, workItemRequestId } from './shared';
+import { destinationChoices, workItemRequestId } from './shared';
 
 type Props = { inbox: WorkItemsInbox; goal: WorkItemsGoalProgress; context?: string; activation?: string };
 type Draft = {
   seen: string; title: string; kind: RequestConstraint['kind']; design: string;
   values: [string, string, string]; largerUnits: boolean;
 };
+
+export function RequirementText({ description, quote, descriptionLabel }: {
+  description?: string | null; quote?: string | null; descriptionLabel: string;
+}) {
+  return <>
+    {description && <dl>
+      <dt className="text-xs font-medium">{descriptionLabel}</dt>
+      <dd className="whitespace-pre-wrap break-words">{description}</dd>
+    </dl>}
+    {quote && <blockquote className="whitespace-pre-wrap break-words border-s-2 border-border ps-2">{quote}</blockquote>}
+  </>;
+}
 
 /** The shared request list is a projection, including what remains after an answer. */
 export function WorkItemsRequestCards({ inbox, goal, context, activation }: Props) {
@@ -92,19 +104,15 @@ export function WorkItemsRequestCard({ inbox, goal, row, context, activation, ed
       }
     }
   }
-  const targets = goal.targetChoices ?? [];
+  const targets = destinationChoices(words, goal.targetChoices ?? []);
   const selector = row.kind === 'setTarget';
   const action = {
     confirm: words.confirm, carry: words.carry, choose: words.review, setTarget: words.target,
   }[row.kind];
   return <section data-work-items-request className="min-w-0 space-y-2 rounded-md border border-border bg-card p-3 text-sm">
     <h3 className="break-words font-semibold"><bdi>{row.title}</bdi></h3>
-    {row.description && <dl>
-      <dt className="text-xs font-medium">{words.description}</dt>
-      <dd className="whitespace-pre-wrap break-words">{row.description}</dd>
-    </dl>}
+    <RequirementText description={row.description} quote={row.source?.quote} descriptionLabel={words.description} />
     {row.edited && <p>{words.edited}</p>}
-    {row.source?.quote && <blockquote className="whitespace-pre-wrap break-words border-s-2 border-border ps-2">{row.source.quote}</blockquote>}
     {row.source?.path && <p className="break-words text-xs"><bdi>{row.source.path.split('/').at(-1)}</bdi></p>}
     {constraint && <p>{constraint.kind === 'manual' ? words.manual : words.automatic}</p>}
     {designName && <p className="break-words">{words.design}: <bdi>{designName}</bdi></p>}
@@ -174,11 +182,10 @@ export function WorkItemsRequestCard({ inbox, goal, row, context, activation, ed
         <select className="block w-full rounded border border-border bg-background p-1" aria-disabled={!enabled} aria-label={action}
             value={selected} onChange={event => { if (enabled) setChoice({ seen: row.seen, value: event.target.value }); }}>
           <option value="">—</option>
-          {targets.map((target, index) => <option key={target.name} value={target.name}>
-            {destinationName(words, target.main, goal.designName, index + 1)}
-          </option>)}
+          {targets.map(target => <option key={target.name} value={target.name} disabled={target.ambiguous}>{target.label}</option>)}
         </select>
       </label>}
+      {selector && targets.some(target => target.ambiguous) && <p>{words.workItemsAcceptDestinationAmbiguous}</p>}
       <div className="flex flex-wrap gap-2">
         <Button size="sm" aria-disabled={row.kind !== 'choose' && (!enabled || (selector && !selected))} onClick={() => {
           if (row.kind === 'choose') send();
