@@ -384,6 +384,7 @@ fn the_scan_finds_the_ids_the_surfaces_request() {
         "account.title",
         "account.sign_in",
         "account.sign_in_compare",
+        "account.identity_recovery_failed",
         "account.sign_in_enter",
         "account.use_another_device",
         "account.page_address",

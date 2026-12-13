@@ -46,6 +46,7 @@ impl AccountPort for ScriptPort {
     }
 
     fn refresh_status(&mut self) -> Result<AccountView, Refusal> {
+        self.record("refresh_status");
         match self.refresh_refusal {
             Some(code) => Err(Refusal::new(code, "scripted status refusal")),
             None => Ok(self.view()),
@@ -376,6 +377,46 @@ fn painted_rect(h: &Harness, text: &str) -> Option<egui::Rect> {
         egui::Shape::Text(drawn) if drawn.galley.text() == text => Some(drawn.galley.rect.translate(drawn.pos.to_vec2())),
         _ => None,
     })
+}
+
+#[test]
+fn inaccessible_storage_keeps_a_read_only_account_entry() {
+    for language in ["en", "zh", "ar", "he", "ja", "vi"] {
+        let view = AccountView { sign_in_state: SignInState::StorageUnavailable, ..AccountView::unavailable() };
+        let (mut h, _, calls) = harness(view, 700.0);
+        h.app.preferences.language = language.into();
+        tick(&mut h, 3);
+        open_panel(&mut h);
+        let locale = Locale::for_language(language);
+        let message = locale.reading("account.storage_unavailable");
+        assert_ne!(message, "account.storage_unavailable");
+        match language {
+            "en" => assert!(message.contains("Unlock") && message.contains("other Intcad") && message.contains("restart")),
+            "zh" => assert!(message.contains("解锁") && message.contains("其他 Intcad") && message.contains("重启")),
+            _ => assert_ne!(message, Locale::for_language("en").reading("account.storage_unavailable")),
+        }
+        assert!(h.widget(message).is_some(), "{language}: the panel explains how to restore access");
+        if matches!(language, "en" | "zh") {
+            assert!(painted(&h, message), "{language}: the recovery guidance is visible");
+        }
+        assert!(!painted(&h, locale.text("account.unavailable")));
+        assert!(scenario::handles("account:").is_empty(), "{language}: no account controls");
+        assert!(calls.lock().unwrap().is_empty(), "opening the explanation must not request account work");
+    }
+}
+
+#[test]
+fn unconfigured_and_unfinished_sign_out_remain_distinct_from_inaccessible_storage() {
+    let (mut h, _, _) = harness(AccountView::unavailable(), 800.0);
+    tick(&mut h, 3);
+    assert!(scenario::handle_at("titlebar:account").is_none());
+
+    let view = AccountView { sign_out_recovery: true, ..AccountView::unavailable() };
+    let (mut h, _, _) = harness(view, 800.0);
+    open_panel(&mut h);
+    assert!(scenario::handle_at("account:finish_sign_out").is_some());
+    assert!(scenario::handle_at("account:sign_in").is_none());
+    assert!(painted(&h, Locale::for_language("en").text("account.sign_out_recovery")));
 }
 
 #[test]
@@ -1649,6 +1690,47 @@ fn hebrew_waiting_rows_mirror() {
             browser.right() >= cancel.right() - 1.0 && browser.left() <= cancel.left(),
             "the wrapped compare row still starts at the right: {browser:?} {cancel:?}"
         );
+    }
+}
+
+#[test]
+fn recovery_failed_keeps_an_attention_entry_and_offers_only_retry_and_sign_out() {
+    for width in [700.0, 800.0, 1100.0, 1600.0] {
+        let view = AccountView { sign_in_state: SignInState::RecoveryFailed, ..AccountView::unavailable() };
+        let (mut h, _, calls) = harness(view, width);
+        tick(&mut h, 3);
+        assert!(h.widget("Account: Needs attention").is_some(), "{width}: no attention entry");
+        let entry = scenario::rect_of("titlebar:account").unwrap();
+        assert!(entry.right() <= width - titlebar::WIDTH);
+        open_panel(&mut h);
+        assert!(painted(&h, "We couldn’t confirm your saved sign-in."));
+        assert_eq!(scenario::handles("account:").len(), 2);
+        assert!(scenario::handle_at("account:identity_retry").is_some());
+        assert!(scenario::handle_at("account:sign_out").is_some());
+        let (handle, action) = if width < 1000.0 { ("account:identity_retry", "refresh_status") } else { ("account:sign_out", "sign_out") };
+        click(&mut h, handle);
+        tick(&mut h, 2);
+        assert_eq!(calls.lock().unwrap().as_slice(), ["panel_opened", action]);
+    }
+}
+
+#[test]
+fn version_denial_keeps_upgrade_and_sign_out_instead_of_retry() {
+    for state in [SignInState::RecoveryFailed, SignInState::Idle] {
+        let view = AccountView {
+            account_label: (state == SignInState::Idle).then(|| "acct_saved".to_owned()),
+            sign_in_state: state,
+            tool_blocked: Some(RefusalCode::VersionUnsupported),
+            ..AccountView::unavailable()
+        };
+        let (mut h, _, calls) = harness(view, 700.0);
+        open_panel(&mut h);
+        assert!(scenario::handle_at("account:upgrade").is_some());
+        assert!(scenario::handle_at("account:identity_retry").is_none());
+        assert!(scenario::handle_at("account:sign_out").is_some());
+        click(&mut h, "account:sign_out");
+        tick(&mut h, 2);
+        assert_eq!(calls.lock().unwrap().as_slice(), ["panel_opened", "sign_out"]);
     }
 }
 
