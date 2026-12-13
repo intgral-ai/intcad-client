@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use intcad_project::work_items::{
-    MIN_TRANSACTION_GIT, PageError, StoreError, WorkItems,
+    GitError, MIN_TRANSACTION_GIT, PageError, Situation, StoreError, WorkItems,
     git::{Version, WORK_ITEMS_GIT}, store::InitPlan,
 };
 
@@ -17,6 +17,12 @@ use crate::{SolveApp, ui_kit};
 use crate::i18n::{format as localize, tr};
 
 const GIT_FOR_WINDOWS_URL: &str = "https://gitforwindows.org/";
+
+// Only these store errors prove the version check failed before any write was attempted.
+fn git_version_block(error: &StoreError) -> bool {
+    matches!(error, StoreError::GitMissing(_) | StoreError::GitTooOld { .. }
+        | StoreError::Git(GitError::VersionUnknown(_)))
+}
 
 /// How far a confirmation attempt got before it failed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -148,7 +154,14 @@ impl Baseline {
                 // Offer the identity form whenever Git has no author, even when the repository
                 // already has a baseline: a missing identity later blocks every Work Items write
                 // and the desktop needs one place to set it.
-                self.needs_identity = !WorkItems::identity_available(&self.root).unwrap_or(false);
+                self.needs_identity = match WorkItems::identity_available(&self.root) {
+                    Ok(available) => !available,
+                    Err(error) if git_version_block(&error) => {
+                        self.set_preview_error(&error);
+                        return;
+                    }
+                    Err(_) => true,
+                };
                 self.plan = Some(plan);
                 self.error = None;
             }
@@ -161,13 +174,13 @@ impl Baseline {
     fn set_preview_error(&mut self, error: &StoreError) -> PageError {
         self.plan = None;
         self.needs_identity = false;
-        self.git_missing = matches!(error, StoreError::GitMissing(_));
         self.git_too_old = match error {
             StoreError::GitTooOld { found, .. } => Some(*found),
             _ => None,
         };
         self.preview_details_open = false;
         let error = PageError::of_store_read(error);
+        self.git_missing = error.situation() == Situation::GitMissing;
         self.error = Some(error.clone());
         error
     }
@@ -258,8 +271,8 @@ impl Baseline {
                     "this project has no Git repository yet; set up version history first",
                 ));
             }
-            if let Err(error @ (StoreError::GitMissing(_) | StoreError::GitTooOld { .. })) =
-                WorkItems::identity_available(&self.root)
+            if let Err(error) = WorkItems::identity_available(&self.root)
+                && git_version_block(&error)
             {
                 return Err(self.set_preview_error(&error));
             }
@@ -269,7 +282,7 @@ impl Baseline {
             let email = self.email.trim().to_string();
             WorkItems::set_local_identity(&self.root, &name, &email).map_err(|error| {
                 // The store checks Git in open, before it can acquire the lock or set identity.
-                if matches!(error, StoreError::GitTooOld { .. }) {
+                if git_version_block(&error) {
                     return self.set_preview_error(&error);
                 }
                 self.confirm_state = ConfirmState::MayHaveWritten;
@@ -320,7 +333,7 @@ impl Baseline {
         )
         .map_err(|error| {
             // These variants are produced by the version check/revalidation, before a write.
-            if matches!(error, StoreError::GitMissing(_) | StoreError::GitTooOld { .. }) {
+            if git_version_block(&error) {
                 return self.set_preview_error(&error);
             }
             // The repository may now exist with no baseline; show its current state so a retry
@@ -395,9 +408,15 @@ impl Baseline {
             self.setup_success_pending = true;
             return;
         }
-        let Ok(store) = WorkItems::open(&self.root) else {
-            self.check_outcome = CheckOutcome::Unreadable;
-            return;
+        let store = match WorkItems::open(&self.root) {
+            Ok(store) => store,
+            Err(error) => {
+                if git_version_block(&error) || matches!(error, StoreError::Git(GitError::Unavailable(_))) {
+                    self.set_preview_error(&error);
+                }
+                self.check_outcome = CheckOutcome::Unreadable;
+                return;
+            }
         };
         let (Ok(branch), Ok(commit)) = (store.git().branch(), store.git().resolve("HEAD")) else {
             self.check_outcome = CheckOutcome::Unreadable;
@@ -460,8 +479,8 @@ struct DialogStep {
     email: &'static str,
 }
 
-/// Select the one instruction and all its controls from the same snapshot. An unresolved
-/// write owns the step, then missing Git, then too-old Git, then the preview/branch and fields.
+/// Select the one instruction and all its controls from the same snapshot. Git installation
+/// failures always need a restart; the summary still puts an unresolved write first.
 fn dialog_step(baseline: &Baseline, windows: bool) -> DialogStep {
     let unresolved = baseline.confirm_state != ConfirmState::None;
     let identity_without_history = baseline.identity_mode
@@ -478,6 +497,48 @@ fn dialog_step(baseline: &Baseline, windows: bool) -> DialogStep {
         name: tr("ui.work_items_baseline_name"),
         email: tr("ui.work_items_baseline_email"),
     };
+    let cause = if baseline.git_missing {
+        Some(tr("ui.work_items_baseline_git_absent").to_owned())
+    } else if let Some(found) = baseline.git_too_old {
+        Some(localize("ui.work_items_baseline_git_upgrade_cause", &[("version", &found.to_string())]))
+    } else if baseline.error.as_ref().is_some_and(|error| error.situation() == Situation::GitVersionUnknown) {
+        Some(tr("ui.work_items_baseline_git_version_unknown").to_owned())
+    } else {
+        None
+    };
+    if let Some(cause) = cause {
+        let install = tr(if windows {
+            "ui.work_items_baseline_git_install_windows"
+        } else {
+            "ui.work_items_baseline_git_install_system"
+        });
+        let (summary, next) = if unresolved {
+            (
+                localize("ui.work_items_baseline_git_write_unverified", &[("cause", &cause)]),
+                localize("ui.work_items_baseline_git_install_reopen_setup", &[("install", install)]),
+            )
+        } else {
+            let summary = if baseline.git_missing {
+                cause
+            } else {
+                localize("ui.work_items_baseline_git_write_refused", &[("cause", &cause)])
+            };
+            (summary, install.to_owned())
+        };
+        let floor = |version: Version| {
+            let text = version.to_string();
+            text.strip_suffix(".0").unwrap_or(&text).to_owned()
+        };
+        let key = if unresolved { "baseline_confirm_error" } else { "baseline_error" };
+        step.summary = Some((key, summary));
+        step.next = Some(("baseline_install", next));
+        step.git_versions = Some(localize("ui.work_items_baseline_git_versions", &[
+            ("history", &floor(WORK_ITEMS_GIT)),
+            ("recording", &floor(MIN_TRANSACTION_GIT)),
+        ]));
+        step.git_website = windows.then(|| tr("ui.work_items_baseline_install_link"));
+        return step;
+    }
     if baseline.applied.is_none() && !identity_without_history
         && (unresolved || baseline.has_work() || baseline.needs_identity)
     {
@@ -498,11 +559,7 @@ fn dialog_step(baseline: &Baseline, windows: bool) -> DialogStep {
         };
         let read = ReadAction::CheckWrite;
         let check = read.label();
-        let next = if baseline.git_missing {
-            localize("ui.work_items_baseline_still_unreadable_git", &[("check", check)])
-        } else if let Some(found) = baseline.git_too_old {
-            localize("ui.work_items_baseline_still_unreadable_git_version", &[("check", check), ("version", &found.to_string())])
-        } else if baseline.check_outcome == CheckOutcome::Unreadable {
+        let next = if baseline.check_outcome == CheckOutcome::Unreadable {
             localize("ui.work_items_baseline_still_unreadable", &[("check", check)])
         } else if baseline.confirm_state == ConfirmState::AppliedUnread {
             localize("ui.work_items_baseline_applied_unread_next", &[("check", check)])
@@ -512,27 +569,6 @@ fn dialog_step(baseline: &Baseline, windows: bool) -> DialogStep {
         step.summary = Some(("baseline_confirm_error", summary));
         step.next = Some(("baseline_confirm_error_next", next));
         step.read = Some(read);
-    } else if baseline.git_missing || baseline.git_too_old.is_some() {
-        let summary = match (baseline.git_missing, baseline.git_too_old) {
-            (false, Some(found)) => localize("ui.work_items_baseline_git_upgrade_summary", &[("version", &found.to_string())]),
-            _ => tr("ui.work_items_baseline_git_missing_summary").to_owned(),
-        };
-        let key = if windows {
-            "ui.work_items_baseline_git_install_windows"
-        } else {
-            "ui.work_items_baseline_git_install_system"
-        };
-        let floor = |version: Version| {
-            let text = version.to_string();
-            text.strip_suffix(".0").unwrap_or(&text).to_owned()
-        };
-        step.summary = Some(("baseline_error", summary));
-        step.next = Some(("baseline_install", tr(key).to_owned()));
-        step.git_versions = Some(localize("ui.work_items_baseline_git_versions", &[
-            ("history", &floor(WORK_ITEMS_GIT)),
-            ("recording", &floor(MIN_TRANSACTION_GIT)),
-        ]));
-        step.git_website = windows.then(|| tr("ui.work_items_baseline_install_link"));
     } else if let Some(error) = &baseline.error {
         step.summary = Some(("baseline_error", error.localized(language_is_zh()).0));
         step.next = Some(("baseline_error_next", localize("ui.work_items_baseline_preview_next", &[("cancel", step.cancel)])));
@@ -547,6 +583,14 @@ fn dialog_step(baseline: &Baseline, windows: bool) -> DialogStep {
     } else if identity_without_history {
         step.summary = Some(("identity_needs_history", tr("ui.work_items_baseline_identity_needs_history").to_owned()));
         step.next = Some(("baseline_next", localize("ui.work_items_baseline_set_up_history_next", &[("cancel", step.cancel)])));
+    } else if baseline.plan.is_some() && !baseline.has_work() && !baseline.needs_identity {
+        let (key, label) = if baseline.identity_mode {
+            ("baseline_identity_applied", "ui.work_items_baseline_identity_already_set")
+        } else {
+            ("baseline_applied", "ui.work_items_baseline_applied")
+        };
+        step.summary = Some((key, tr(label).to_owned()));
+        step.next = Some(("baseline_next", localize("ui.work_items_baseline_close_next", &[("cancel", step.cancel)])));
     } else {
         let not_found = match baseline.check_outcome {
             CheckOutcome::NotFoundBaseline => Some(if baseline.plan.as_ref().is_some_and(InitPlan::project_files_commit) {
@@ -568,6 +612,14 @@ fn dialog_step(baseline: &Baseline, windows: bool) -> DialogStep {
         } else if let Some((_, next)) = not_found.filter(|_| step.primary_enabled) {
             step.next = Some(("baseline_check_result", localize(next, &[("action", step.primary)])));
             return step;
+        } else if step.primary_enabled
+            && !baseline.identity_mode
+            && baseline.plan.as_ref().is_some_and(|plan| {
+                plan.create_baseline && !plan.create_repository && !plan.project_files_commit()
+            })
+        {
+            step.summary = Some(("baseline_started", tr("ui.work_items_baseline_started_summary").to_owned()));
+            step.next = Some(("baseline_next", localize("ui.work_items_baseline_finish_next", &[("action", step.primary)])));
         }
         if let Some((summary, _)) = not_found {
             step.summary = Some(("baseline_check_summary", tr(summary).to_owned()));
