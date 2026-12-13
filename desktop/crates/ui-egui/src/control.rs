@@ -962,6 +962,19 @@ pub mod disposal_test {
         assert!(app.offload_control(&egui::Context::default(), req).is_none());
     }
 
+    pub fn copy_or_load(app: &mut SolveApp, req: ControlRequest, copy: bool) {
+        if copy {
+            app.apply_off_thread = Some(Duration::from_secs(1));
+            offload(app, req);
+        } else {
+            assert!(crate::file_load::control(app, req).is_none());
+        }
+    }
+
+    pub fn poll_ahead(app: &mut SolveApp, req: ControlRequest) {
+        crate::control_job::test_poll_ahead(app, req);
+    }
+
     pub fn queued(app: &mut SolveApp, req: ControlRequest) {
         app.control_held.push_back(req);
         app.drain_control(&egui::Context::default());

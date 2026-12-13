@@ -1097,6 +1097,37 @@ mod disposal {
         each_disposal(|h, req, _| seam::cancel_reissue(&mut h.app, req));
     }
 
+    #[test]
+    fn a_rejected_native_loader_or_worker_copy_releases_only_unstarted_work() {
+        for copy in [false, true] {
+            each_disposal(|h, mut req, reply| {
+                if copy {
+                    req.method = "document.inspect".into();
+                    req.params = json!({});
+                } else {
+                    req.params = json!({"command":"doc.open","params":{"path":"unused.sc"}});
+                }
+                seam::copy_or_load(&mut h.app, req, copy);
+                assert_eq!(reply.try_recv().unwrap()["errorDetails"]["code"], "UnsafeToStart");
+            });
+        }
+    }
+
+    #[test]
+    fn an_ahead_job_refusal_consumes_only_its_unstarted_admission() {
+        for cancelled in [false, true] {
+            each_disposal(|h, mut req, reply| {
+                if cancelled {
+                    req = req.in_chat_turn(Arc::new(AtomicBool::new(false)));
+                } else {
+                    req.params["expectedDocument"] = json!("invalid document stamp");
+                }
+                seam::poll_ahead(&mut h.app, req);
+                assert_cancel_or_invalid(reply.try_recv().unwrap(), cancelled);
+            });
+        }
+    }
+
     fn assert_cancel_or_invalid(reply: Value, cancelled: bool) {
         if cancelled {
             assert_eq!(reply, json!({"ok":false,"error":"not run: the agent chat turn ended or its document tab was left"}));
