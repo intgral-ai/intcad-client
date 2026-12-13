@@ -364,6 +364,7 @@ pub(crate) fn windows_relative_text(candidate: &str, root: &str) -> Option<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::work_items::test_support::Temp;
 
     fn plain(text: &str) -> Result<String, UnsupportedFolderPath> {
         plain_path_text(text)
@@ -404,11 +405,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn relative_within_resolves_symlinks_and_relative_spellings() {
-        let root = std::env::temp_dir().join(format!(
-            "intcad-path-within-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-        ));
+        let root = Temp::new("path-within");
         std::fs::create_dir_all(root.join("real")).unwrap();
         std::fs::write(root.join("real").join("Box.sc"), b"x").unwrap();
         std::os::unix::fs::symlink(root.join("real"), root.join("link")).unwrap();
@@ -427,7 +424,6 @@ mod tests {
             Some(PathBuf::from("Box.sc")),
             "a relative spelling is taken below the root"
         );
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
