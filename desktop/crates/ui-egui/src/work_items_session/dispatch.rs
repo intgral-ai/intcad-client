@@ -536,13 +536,7 @@ pub(crate) fn submit(app: &mut SolveApp, mut req: ControlRequest) {
     let Some(reply) = control::admit_window_work(app, req) else {
         return;
     };
-    match start_with_effect(
-        app,
-        lease,
-        action,
-        phase_destination,
-        Some(reply.started_flag()),
-    ) {
+    match start_with_effect(app, lease, action, phase_destination, reply.started_flag()) {
         Ok(()) => {
             let worker = app
                 .work_items_session
@@ -574,7 +568,7 @@ fn start_with_effect(
     lease: WorkLease,
     action: WorkAction,
     phase_destination: Option<String>,
-    started: Option<Arc<AtomicBool>>,
+    started: Arc<AtomicBool>,
 ) -> Result<(), WorkFailure> {
     if !ready(app) {
         return Err(WorkFailure::new(Reason::Unavailable));
@@ -771,7 +765,7 @@ fn execute(
     writer: Option<crate::account::RecordWriter>,
     checkout: crate::tickets::WorkItemsRootKey,
     copy: crate::tickets::WorkItemsRootKey,
-    started: Option<Arc<AtomicBool>>,
+    started: Arc<AtomicBool>,
 ) -> Result<Outcome, WorkFailure> {
     let root = lease.project();
     if intcad_project::project::Project::locate(root).as_deref() != Some(root) {
@@ -789,7 +783,7 @@ fn execute(
         {
             Err(WorkFailure::new(Reason::Changed))
         } else {
-            if writes && let Some(started) = &started {
+            if writes {
                 started.store(true, Ordering::Release);
             }
             Ok(())
@@ -802,6 +796,13 @@ fn execute(
             .filter(|review| review.item == goal)
             .ok_or_else(|| WorkFailure::new(Reason::NoReview))?;
         let authorized = || check_writer().is_ok();
+        let git_failure = || {
+            WorkFailure::new(if started.load(Ordering::Acquire) {
+                Reason::Unverified
+            } else {
+                Reason::Incomplete
+            })
+        };
         if kind == Kind::CloseGoal {
             use work_items::{StoreError, WorkItemsError};
             return work_items::close_goal_checked(
@@ -817,7 +818,7 @@ fn execute(
                 WorkItemsError::WriterRevoked | WorkItemsError::Store(StoreError::Refused(_)) => {
                     WorkFailure::new(Reason::Changed)
                 }
-                WorkItemsError::Git(_) => WorkFailure::new(Reason::Incomplete),
+                WorkItemsError::Git(_) => git_failure(),
                 _ => WorkFailure::new(Reason::Unverified),
             });
         }
@@ -836,7 +837,7 @@ fn execute(
             DeliveryError::WriterRevoked
             | DeliveryError::Stale { .. }
             | DeliveryError::Invalid(_) => WorkFailure::new(Reason::Changed),
-            DeliveryError::Git(_) => WorkFailure::new(Reason::Incomplete),
+            DeliveryError::Git(_) => git_failure(),
             _ => WorkFailure::new(Reason::Unverified),
         });
     }
