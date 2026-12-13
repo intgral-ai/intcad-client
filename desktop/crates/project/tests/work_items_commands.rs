@@ -3993,7 +3993,6 @@ fn remote_only_item_inspect_reads_events_from_the_fetched_tip() {
     assert_eq!(events[0]["type"], "comment");
     assert_eq!(events[0]["text"], "Only the fetched tip holds this.");
     assert_eq!(inspected["tips"][0]["ref"], fetched.as_str());
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -4044,7 +4043,8 @@ fn task_mutations_refuse_a_checked_out_task_branch() {
     assert!(store.events_at(&item, &tip).unwrap().is_empty(), "a refused mutation records no event");
 
     git.text(&["checkout", "-q", "main"]).unwrap();
-    let linked = path.with_extension("linked");
+    let owner = Temp::new("linked");
+    let linked = owner.join("checkout");
     git.text(&["worktree", "add", "-q", linked.to_str().unwrap(), &format!("task/{item}")]).unwrap();
     let error = command::execute(
         &mut session, &host, "work_item.comment",
@@ -4054,5 +4054,4 @@ fn task_mutations_refuse_a_checked_out_task_branch() {
     assert_eq!(git.ref_target(&reference).unwrap(), Some(tip));
     assert!(Git::open(&linked).unwrap().status().unwrap().is_empty());
     git.text(&["worktree", "remove", "--force", linked.to_str().unwrap()]).unwrap();
-    std::fs::remove_dir_all(path).unwrap();
 }
