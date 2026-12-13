@@ -2251,6 +2251,31 @@ fn write_publication_archive(root: &std::path::Path, action: &str, installed: bo
 }
 
 #[test]
+fn record_keeps_a_moved_publication_and_settles_only_its_warning() {
+    let mut host = Host::new("keep-moved-publication");
+    write_publication_archive(&host.root, "moved", false);
+    host.git_text(&["commit", "--allow-empty", "-qm", "A later version"]);
+    ui::tickets::test_write_notice_for_target(&mut host.app, "deliver", "uncertain", "refs/heads/main");
+    ui::tickets::test_write_notice_for_target(&mut host.app, "undo", "uncertain", "refs/heads/other");
+    ui::tickets::work_items_record_refreshed(&mut host.app);
+    let state = host.state();
+    let context = state["workItemsContext"].clone();
+    let archive = &state["workItemsUnrecorded"]["recoveryArchives"][0];
+    assert_eq!(archive["decisions"], json!(["keep"]), "{archive}");
+    let tip = host.head();
+    let file = std::fs::read(&host.design).unwrap();
+    let archive_dir = host.root.join(".git/intcad-work-items/recovery");
+    let manifest = std::fs::read(archive_dir.join("moved/action.json")).unwrap();
+    host.send_archive(json!({"type":"ticket_work_items_recovery_keep","context":context,"action":"moved"})).unwrap();
+    let settled = host.state();
+    assert_eq!(settled["workItemsNotice"]["target"], "refs/heads/other");
+    assert_eq!(settled["workItemsUnrecorded"]["keptArchive"], archive_dir.join("resolved/moved").to_string_lossy().as_ref());
+    assert_eq!(host.head(), tip);
+    assert_eq!(std::fs::read(&host.design).unwrap(), file);
+    assert_eq!(std::fs::read(archive_dir.join("resolved/moved/action.json")).unwrap(), manifest);
+}
+
+#[test]
 fn publication_archive_can_be_discarded_only_after_confirmation() {
     let mut host = Host::new("discard-publication");
     let path = publication_archive(&mut host, "pubstuck");
