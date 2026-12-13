@@ -590,25 +590,25 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
     };
     let mut limited = inventory_limited || destinations_limited;
     let main = git.main_worktree_ref()?;
-    let targets: Vec<_> = branches.into_iter()
-        .filter(|(reference, _)| kinds::valid_delivery_target(reference))
-        .map(|(reference, tip)| DeliveryTarget {
-            destination: panel::DeliveryDestination::read(git, &reference, &tip, main.as_deref()),
-            name: reference.trim_start_matches("refs/heads/").into(), reference, tip,
-        }).collect();
+    let branches: Vec<_> = branches.into_iter()
+        .filter(|(reference, _)| kinds::valid_delivery_target(reference)).collect();
     let items: BTreeMap<_, _> = tasks.iter().map(|task| (task.id.as_str(), task)).collect();
     let mut history = BTreeMap::new();
     let mut incomplete_history = BTreeSet::new();
-    for target in &targets {
-        if history.contains_key(&target.tip) || incomplete_history.contains(&target.tip) { continue; }
-        match deliver::inbox_history_items(git, &target.tip) {
-            Ok(ids) => { history.insert(target.tip.clone(), ids); }
+    for (_, tip) in &branches {
+        if history.contains_key(tip) || incomplete_history.contains(tip) { continue; }
+        match deliver::inbox_history_items(git, tip) {
+            Ok(ids) => { history.insert(tip.clone(), ids); }
             Err(error) => {
-                incomplete_history.insert(target.tip.clone());
+                incomplete_history.insert(tip.clone());
                 limited |= matches!(error, deliver::DeliveryError::Git(GitError::ReadLimited));
             }
         }
     }
+    let targets: Vec<_> = branches.into_iter().map(|(reference, tip)| DeliveryTarget {
+        destination: panel::DeliveryDestination::read(git, &reference, &tip, main.as_deref()),
+        name: reference.trim_start_matches("refs/heads/").into(), reference, tip,
+    }).collect();
     let mut waivers = Vec::new();
     let mut incomplete_waivers = BTreeSet::new();
     for (decision, result) in gate::waiver_reads(git, &tasks) {

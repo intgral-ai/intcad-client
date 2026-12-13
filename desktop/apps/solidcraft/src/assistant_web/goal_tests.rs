@@ -6211,6 +6211,7 @@ fn an_unverified_notice_and_its_hold_outlive_a_newer_delivery() {
 
     const OTHER_TARGET: &str = "refs/heads/release";
     let mut fixture = Goal::with_branches(&["release"]);
+    use_non_goal_delivery_item(&mut fixture);
     fixture.app.preferences.language = "en".into();
     // The checkout already contains this item independently of the delivery. Undoing the
     // delivery reverses its design change; it does not delete the item from the target.
