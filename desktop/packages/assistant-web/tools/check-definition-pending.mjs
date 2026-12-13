@@ -10,6 +10,8 @@ const { chromium } = createRequire(resolve(process.argv[3], 'package.json'))('pl
 const strings = {
   workItemsTitle: 'Work Items', workItemsNew: 'New item', workItemsEdit: 'Edit item',
   workItemsCreate: 'Create', workItemsSave: 'Save', workItemsCancel: 'Cancel',
+  workItemsDefRetainedDraft: 'Retained draft',
+  workItemsDefMissingReceipt: 'The app could not check the result.',
 };
 const types = { html: 'text/html', js: 'text/javascript', css: 'text/css' };
 const server = createServer(async (request, response) => {
@@ -68,10 +70,22 @@ try {
     await submit.click();
     const [pending] = await sent();
     assert.ok(pending?.request);
-    assert.equal(await back.count(), 0, `${operation} can leave through Back while its receipt is outstanding`);
+    assert.equal(await back.count(), 1, `${operation} must have Back while its receipt is outstanding`);
+    await back.click();
+    const list = { ...workItems, detail: null };
+    if (operation === 'edit') await push(list);
+    await title.waitFor({ state: 'hidden' });
+    assert.equal(await button(strings.workItemsNew).count(), 0, 'a second definition could be created from the list');
 
-    await push(workItems, { dark: true });
-    assert.equal(await back.count(), 0, `${operation} unlocked on a reread with no verified advance`);
+    // A partial reread does not advance the counter, even if it arrives while the form is hidden.
+    await push(list, { dark: true });
+    if (operation === 'create') await page.clock.runFor(10_001);
+    await button(strings.workItemsDefRetainedDraft).click();
+    if (operation === 'edit') await push(workItems);
+    await title.waitFor();
+    if (operation === 'create') {
+      await page.getByText(strings.workItemsDefMissingReceipt, { exact: true }).waitFor();
+    }
     assert.equal(await submit.isDisabled(), true);
     assert.equal(await title.inputValue(), 'Retained definition');
     const refused = {
@@ -79,7 +93,7 @@ try {
       error: { situation: 'unknown', summary: 'Could not record.', next: '', action: 'none', details: '' },
     };
     await push({ ...workItems, definitionReceipt: { ...refused, request: 'other-request' } });
-    assert.equal(await back.count(), 0, 'an unrelated receipt unlocked Back');
+    assert.equal(await submit.isDisabled(), true, 'an unrelated receipt unlocked Submit');
     assert.equal((await sent()).length, 1, 'a second write escaped while the first was outstanding');
     await push({ ...workItems, definitionReceipt: { ...refused, request: pending.request } });
     await back.waitFor();
@@ -88,7 +102,7 @@ try {
     await back.click();
     await title.waitFor({ state: 'detached' });
     await page.close();
-    console.log(`PASS pending ${operation}: Back withheld until the matching receipt`);
+    console.log(`PASS pending ${operation}: can leave and resume; only the matching receipt unlocked Submit`);
   }
 } finally {
   await browser?.close();
