@@ -233,6 +233,22 @@ fn messages_and_open_pickers_do_not_follow_the_active_project() {
 }
 
 #[test]
+fn a_door_refusal_identifies_the_exact_definition_or_requirement_request() {
+    let (project, mut h) = setup(false);
+    let context = page(&mut h)["workItemsContext"].clone();
+    let writes = ["ticket_work_items_create", "ticket_work_items_edit", "ticket_work_items_requirement_add"];
+    for kind in writes {
+        let action = json!({"type":kind,"request":"same-operation-id","context":context});
+        assert_eq!(without_project_changes(&project, || receive(&mut h, action)).unwrap_err(), SIGN_IN);
+    }
+    let state = page(&mut h);
+    let exact: Vec<_> = writes.into_iter().map(|kind| json!({
+        "type":kind,"request":"same-operation-id","context":context,"code":"sign_in_to_make_changes",
+    })).collect();
+    assert_eq!(state["ticketWriteRefusals"], json!(exact));
+}
+
+#[test]
 fn page_handler_and_message_classification_stay_in_sync() {
     let source = include_str!("../../../crates/ui-egui/src/tickets.rs");
     let (before, table) = source.split_once("fn page_message_access(").expect("a single page-message classification");
