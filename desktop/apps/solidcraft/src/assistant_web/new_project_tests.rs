@@ -466,11 +466,6 @@ fn init_repository(root: &Path) {
     assert!(git(root, &["commit", "-qm", "prior history"]).status.success());
 }
 
-impl Drop for Host {
-    fn drop(&mut self) {
-        }
-}
-
 /// Git's identity comes from this machine's configuration for most tests; the missing-identity
 /// case runs this test executable again with an empty global configuration.
 fn enter_identity(baseline: &mut ui::new_project_baseline::Baseline) {

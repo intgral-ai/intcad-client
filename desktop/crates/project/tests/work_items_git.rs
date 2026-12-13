@@ -24,7 +24,6 @@ impl Repo {
         repo.run(&["init", "-q", "-b", "main", "."]);
         repo.run(&["config", "user.name", "IntCAD Test"]);
         repo.run(&["config", "user.email", "test@example.invalid"]);
-        // Before the first commit, so no detached automatic maintenance races `Drop`'s removal.
         repo.run(&["config", "gc.auto", "0"]);
         repo.run(&["config", "maintenance.auto", "false"]);
         std::fs::write(repo.path.join("README.md"), b"# Synthetic project\n").unwrap();
@@ -1971,4 +1970,42 @@ fn an_edit_rechecks_the_seen_tip_under_the_writer_lock() {
     let tip = competing_tip.borrow().clone().expect("the competing writer committed");
     assert_eq!(git.ref_target(&reference).unwrap(), Some(tip));
     assert_eq!(store.load(&id).unwrap().item.unwrap().title, "Competing writer");
+}
+
+/// A directory guard is only useful while it is bound. `Temp::new(..)` inherits `Path` through
+/// `Deref`, so a one-line `Temp::new(..).join(..)` would remove the folder before the test uses
+/// the path. Keep guards in a local (or a struct field) and check the whole test tree here.
+#[test]
+fn scratch_directory_guards_are_bound_before_their_paths_are_used() {
+    fn rust_files(dir: &Path, files: &mut Vec<PathBuf>) {
+        let entries = std::fs::read_dir(dir).unwrap_or_else(|error| panic!("read {}: {error}", dir.display()));
+        for entry in entries {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                rust_files(&path, files);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                files.push(path);
+            }
+        }
+    }
+
+    let desktop = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    rust_files(&desktop.join("crates/project"), &mut files);
+    rust_files(&desktop.join("apps/solidcraft/src"), &mut files);
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap();
+        for (index, line) in text.lines().enumerate() {
+            if line.trim_start().starts_with("//") { continue; }
+            let Some(at) = line.find("Temp::new(") else { continue };
+            let tail = &line[at..];
+            let end = tail.find(';').unwrap_or(tail.len());
+            let expression = &tail[..end];
+            assert!(
+                !expression.contains(".join(") && !expression.contains(".to_path_buf()"),
+                "{}:{} creates a scratch directory without binding its guard: {}",
+                file.display(), index + 1, line.trim()
+            );
+        }
+    }
 }
