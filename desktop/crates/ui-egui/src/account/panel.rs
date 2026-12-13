@@ -446,9 +446,19 @@ fn account_panel(app: &mut SolveApp, ui: &mut Ui, focus: Option<FocusRequest>) -
         panel_paragraph(ui, crate::i18n::tr_reading("account.storage_unavailable"), Text::Hint("account_panel_storage_unavailable"));
         return false;
     }
-    if upgrade_required && view.sign_in_state != SignInState::RecoveryFailed {
+    if upgrade_required {
         ui.add_space(t.space_16);
         upgrade_controls(app, ui, focus_on_open);
+        let saved_login = view.account_label.is_some() || view.sign_in_state.recovering() || view.sign_in_state == SignInState::RecoveryFailed;
+        if saved_login && !needs_sign_out_attention(&view) {
+            ui.add_space(t.space_8);
+            let sign_out = ui.add_enabled_ui(pending.is_none(), |ui| button(ui, app.tr("account.sign_out"), Button::Small)).inner;
+            publish("account:sign_out", &sign_out);
+            if sign_out.clicked() {
+                app.account.request(Action::SignOut);
+                action = true;
+            }
+        }
     } else if view.sign_in_state.recovering() || view.sign_in_state == SignInState::RecoveryFailed {
         ui.add_space(t.space_16);
         let (retry, sign_out) = identity_recovery_controls(app, ui, &view, focus_on_open);

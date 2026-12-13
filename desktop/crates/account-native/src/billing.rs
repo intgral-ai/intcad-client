@@ -191,6 +191,7 @@ impl SessionBilling {
                 }
                 IdentityError::VersionUnsupported => RefusalCode::VersionUnsupported,
                 IdentityError::Transient
+                | IdentityError::Throttled(_)
                 | IdentityError::VerificationPending
                 | IdentityError::Storage
                 | IdentityError::Busy
