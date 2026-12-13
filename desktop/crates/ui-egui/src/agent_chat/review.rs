@@ -229,7 +229,11 @@ impl Copy {
     }
 
     fn record(&mut self, id: &str, params: &Value, result: Option<&Value>) {
-        self.steps.push(Step::new(id, params.clone(), result.cloned()));
+        self.record_step(Step::new(id, params.clone(), result.cloned()));
+    }
+
+    fn record_step(&mut self, step: Step) {
+        self.steps.push(step);
         self.after = None;
         self.changes += 1;
     }
@@ -416,11 +420,16 @@ fn err(e: impl std::fmt::Display) -> Value {
 struct Counting<'a> {
     session: &'a mut Session,
     now: &'a AtomicUsize,
+    ran: &'a mut Vec<Step>,
 }
 
 fn execute_counting(c: &mut Counting<'_>, id: &str, params: Value) -> Result<Value, String> {
     c.now.fetch_add(1, Ordering::Relaxed);
-    c.session.execute(id, &params).map_err(|e| e.to_string())
+    let value = crate::execution_guard::RequestedCommand(id).execute(c.session, &params)?;
+    if changes_the_design(id, &params) {
+        c.ran.push(Step::new(id, params, Some(value.clone())));
+    }
+    Ok(value)
 }
 
 fn execute_history(c: &mut Counting<'_>, id: &str, params: Value) -> Result<Value, String> {
@@ -433,7 +442,7 @@ fn run(copy: &mut Copy, method: &str, p: &Value, now: &AtomicUsize) -> Value {
             let Some(id) = crate::control::execute_command(p) else { return err("missing `command`") };
             let params = p.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}));
             now.store(1, Ordering::Relaxed);
-            match copy.session.execute(id, &params) {
+            match crate::execution_guard::RequestedCommand(id).execute(&mut copy.session, &params) {
                 Ok(v) => {
                     if changes_the_design(id, &params) {
                         copy.record(id, &params, Some(&v));
@@ -453,27 +462,20 @@ fn run(copy: &mut Copy, method: &str, p: &Value, now: &AtomicUsize) -> Value {
             if let Some(refusal) = solidcraft_engine::batch_preflight::check(steps, copy.session.param_check, &[]) {
                 return ok(refusal.reply(steps.len()));
             }
+            let mut ran = Vec::new();
             let reply = solidcraft_engine::batch::run_document_steps(
-                &mut Counting { session: &mut copy.session, now },
+                &mut Counting { session: &mut copy.session, now, ran: &mut ran },
                 steps,
                 p,
                 execute_counting,
                 execute_history,
                 solidcraft_engine::batch::CheckpointPolicy::Required,
             );
-            // What stayed on the copy: every step, none (rolled back), or the steps before the
-            // one that failed (`rollback: false`).
-            let kept = match reply.get("failed") {
-                None => steps.len(),
-                Some(_) if reply.get("rolled_back") == Some(&Value::Bool(true)) => 0,
-                Some(_) => reply.get("completed").and_then(Value::as_u64).map_or(0, |n| usize::try_from(n).unwrap_or(0)),
-            };
-            let results = reply.get("results").and_then(Value::as_array).cloned().unwrap_or_default();
-            for (i, step) in steps.iter().take(kept).enumerate() {
-                let Some(id) = crate::control::batch_step_command(step) else { continue };
-                let params = step.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}));
-                if changes_the_design(id, &params) {
-                    copy.record(id, &params, results.get(i));
+            // Accept replays the checked ids and arguments that actually ran, including the
+            // engine's coalesced parameter steps, rather than parsing the request again.
+            if reply.get("rolled_back") != Some(&Value::Bool(true)) {
+                for step in ran {
+                    copy.record_step(step);
                 }
             }
             ok(reply)
@@ -897,7 +899,7 @@ pub fn accept(app: &mut SolveApp, id: u64) -> Result<(), Phrase> {
     });
     let checkpoint = app.session.checkpoint();
     for (i, (command, params)) in steps.iter().enumerate() {
-        if let Err(e) = app.run(command, params.clone()) {
+        if let Err(e) = app.run_requested(crate::execution_guard::RequestedCommand(command), params.clone()) {
             let _ = app.session.restore_checkpoint(checkpoint);
             let why = Phrase::format("ui.agent_chat_review_failed", &[("n", &(i + 1).to_string()), ("error", &e)]);
             app.agent_chat.notice(why.clone(), true);

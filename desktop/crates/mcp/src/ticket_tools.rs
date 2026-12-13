@@ -5,6 +5,7 @@
 //! changed and the ticket ready next, not the whole ticket and its record.
 
 use serde_json::{Map, Value, json};
+use intcad_project::command::{RecordAccess, record_access};
 use intcad_project::project::tickets::{goal_number, number};
 
 use crate::backend::Backend;
@@ -13,18 +14,31 @@ use crate::tools::{Effect, obj, string, tool};
 /// A ticket's states, as `ticket_move` takes them.
 const STATES: &[&str] = &["draft", "confirmed", "in_progress", "waiting", "done", "blocked", "void"];
 
-/// The tools, in the order the agent reads them.
-pub(crate) const NAMES: &[&str] = &["ticket_list", "ticket_get", "ticket_save", "ticket_move", "ticket_comment", "goal_close", "goal_round"];
+/// Every command each named tool can select, including its goal variants.
+pub(crate) fn tool_access(name: &str) -> Option<RecordAccess> {
+    let commands: &[_] = match name {
+        "ticket_list" => &["ticket.list"],
+        "ticket_get" => &["ticket.inspect"],
+        "ticket_save" => &["ticket.create", "ticket.edit", "goal.create", "goal.update"],
+        "ticket_move" | "ticket_comment" => &["ticket.update", "goal.update"],
+        "goal_close" | "goal_round" => &["goal.update"],
+        _ => return None,
+    };
+    Some(if commands.iter().all(|id| matches!(record_access(id), Some((_, RecordAccess::Read)))) {
+        RecordAccess::Read
+    } else {
+        RecordAccess::Write
+    })
+}
 
 /// Whether `name` is one of these tools.
 pub(crate) fn is_ticket_tool(name: &str) -> bool {
-    NAMES.contains(&name)
+    tool_access(name).is_some()
 }
 
-/// Whether `name` is one of these tools that writes the project's tickets or goals: free like the
-/// others, but a turn that ran one has changed something and is not run again by itself.
+/// Whether this named tool can write a project record.
 pub fn ticket_tool_writes(name: &str) -> bool {
-    is_ticket_tool(name) && !matches!(name, "ticket_list" | "ticket_get")
+    tool_access(name) == Some(RecordAccess::Write)
 }
 
 /// Record lines `ticket_get` shows, newest last.
