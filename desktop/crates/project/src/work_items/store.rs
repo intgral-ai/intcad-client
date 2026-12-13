@@ -531,7 +531,7 @@ impl WorkItems {
                     .cloned()
                     .collect();
                 if !unexpected.is_empty() {
-                    return Err(StoreError::Action(ActionError::Dirty(unexpected)));
+                    return Err(StoreError::Action(super::action::dirty_action(&git, unexpected)));
                 }
                 let tree = git.tree_with_base(parent, &selected)?;
                 let commit = git.commit_object(&tree, &[parent.to_string()], "Commit the project files\n")?;
@@ -561,7 +561,7 @@ impl WorkItems {
             // missing name and email, so writing the identity does not demand a clean tree.
             let dirty: Vec<_> = git.blocking_status()?;
             if !dirty.is_empty() {
-                return Err(StoreError::Action(ActionError::Dirty(dirty)));
+                return Err(StoreError::Action(super::action::dirty_action(&git, dirty)));
             }
         }
         Ok(Self { git })

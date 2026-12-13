@@ -88,9 +88,16 @@ impl From<LockError> for DeliveryError {
 }
 impl From<ActionError> for DeliveryError {
     fn from(error: ActionError) -> Self {
-        // A checkout with saved changes is a refusal before any write, not an I/O failure.
-        if matches!(error, ActionError::Dirty(_)) {
-            return Self::Git(GitError::UnrecordedChanges(error.to_string()));
+        // A dirty checkout is a refusal before any write, not an I/O failure. Keep the typed
+        // class so the page can name only a control that resolves it.
+        let carrier = match &error {
+            ActionError::Dirty(_) => Some(GitError::UnrecordedChanges(error.to_string())),
+            ActionError::OtherChanges(_) => Some(GitError::OtherChanges(error.to_string())),
+            ActionError::UnfinishedChanges(_) => Some(GitError::UnfinishedChanges(error.to_string())),
+            _ => None,
+        };
+        if let Some(error) = carrier {
+            return Self::Git(error);
         }
         match error {
             ActionError::Git(error) => Self::Git(error),

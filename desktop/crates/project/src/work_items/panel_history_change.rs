@@ -620,6 +620,13 @@ pub(super) fn delta(git: &Git, from: &str, to: &str) -> Result<Vec<DeliveryPathC
 }
 
 fn write_admission(git: &Git, target: &str, until: Instant) -> Result<(), GitError> {
+    if action::checkout_operation_active(git).map_err(|error| invalid(error.to_string()))? {
+        let dirty = git.blocking_status().unwrap_or_default();
+        return Err(GitError::UnfinishedChanges(format!(
+            "the project folder is in an unfinished merge, rebase or conflict state ({}); finish or undo it outside IntCAD",
+            action::status_list(&dirty)
+        )));
+    }
     panel_definition::available(git).map_err(|error| invalid(error.to_string()))?;
     action::require_no_unfinished_action_bounded(git, until).map_err(|error| match error {
         action::ActionError::Git(error) => error,
@@ -1010,14 +1017,16 @@ fn publish_with_ack(
         match action::publish_target_tracked(git, update.clone(), &[], || may_have_written = true) {
             Ok(publication) => (receive(Ok(())), publication.paths),
             Err(error) => {
-                let error = if matches!(error, action::ActionError::Dirty(_)) {
-                    GitError::UnrecordedChanges(error.to_string())
-                } else {
-                    match error {
-                        action::ActionError::Git(error) => error,
-                        other => GitError::Repository(other.to_string()),
-                    }
+                let dirty = match &error {
+                    action::ActionError::Dirty(_) => Some(GitError::UnrecordedChanges(error.to_string())),
+                    action::ActionError::OtherChanges(_) => Some(GitError::OtherChanges(error.to_string())),
+                    action::ActionError::UnfinishedChanges(_) => Some(GitError::UnfinishedChanges(error.to_string())),
+                    _ => None,
                 };
+                let error = dirty.unwrap_or_else(|| match error {
+                    action::ActionError::Git(error) => error,
+                    other => GitError::Repository(other.to_string()),
+                });
                 let error = if may_have_written {
                     DefinitionRefError::PossiblyCommitted(error)
                 } else {

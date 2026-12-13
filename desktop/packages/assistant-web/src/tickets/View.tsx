@@ -12,7 +12,7 @@ import { StateMark } from './icons';
 import { full, lines, MAX_TEXT, MAX_TITLE, refusalText } from './shared';
 import type { Full } from './shared';
 import { TicketView } from './TicketView';
-import { AccountEntry, LegacyErrorNotice } from './ErrorNotice';
+import { AccountEntry, LegacyErrorNotice, WorkItemsCanWrite } from './ErrorNotice';
 import { WorkItemsUnavailable, WorkItemsView } from './WorkItemsView';
 import { WorkItemsNotices } from './WorkItemsNotice';
 import { Button } from '@/ds/components/Button';
@@ -113,6 +113,7 @@ export function Tickets({ state }: { state: TicketsState }) {
   // Record the host's answer sequence before child effects can send requests.
   useLayoutEffect(() => hear(state), [state]);
   if (state.workItems) return <AccountEntry.Provider value={state.workItemsAccountEntry !== false}>
+    <WorkItemsCanWrite.Provider value={state.workItemsCanComment === true}>
     <WorkItemsView key={state.workItems.context} view={state.workItems} words={state.strings} canComment={state.workItemsCanComment === true}
       setupError={state.workItemsSetupError}
       historyBusy={state.workItemsHistoryBusy === true} answers={state.answered}
@@ -128,6 +129,7 @@ export function Tickets({ state }: { state: TicketsState }) {
       notice={state.workItemsNotice} additionalNotices={state.workItemsAdditionalNotices}
       recordedNotice={state.workItemsRecordedNotice} language={state.language}
       thirdEditor={state.workItemsThirdEditor} thirdBusy={state.workItemsThirdBusy} thirdRetained={state.workItemsThirdRetained} />
+    </WorkItemsCanWrite.Provider>
   </AccountEntry.Provider>;
   // The legacy board remains for records it alone can show; otherwise the Work
   // Items surface keeps its own words even before a project or snapshot exists.

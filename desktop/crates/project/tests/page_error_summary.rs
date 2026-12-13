@@ -320,13 +320,15 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
         GitError::VersionUnknown(text.clone()),
         GitError::Failed { command: text.clone(), status: Some(1), stderr: text.clone() },
         GitError::Identity(text.clone()), GitError::UnrecordedChanges(text.clone()),
+        GitError::OtherChanges(text.clone()), GitError::UnfinishedChanges(text.clone()),
         GitError::Repository(text.clone()), GitError::OutsideRepository(text.clone()), GitError::ReadLimited,
     ];
     for error in &git_all { assert_closed(&PageError::of_git(error), "git"); }
     fn git_exhaustive(error: &GitError) {
         match error {
             GitError::Unavailable(_) | GitError::Busy { .. } | GitError::Failed { .. }
-            | GitError::Identity(_) | GitError::UnrecordedChanges(_) | GitError::Repository(_) | GitError::OutsideRepository(_)
+            | GitError::Identity(_) | GitError::UnrecordedChanges(_) | GitError::OtherChanges(_)
+            | GitError::UnfinishedChanges(_) | GitError::Repository(_) | GitError::OutsideRepository(_)
             | GitError::ReadLimited | GitError::TooOld { .. } | GitError::VersionUnknown(_) => {}
         }
     }
@@ -406,6 +408,7 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
         ActionError::Git(GitError::Failed { command: text.clone(), status: Some(1), stderr: text.clone() }),
         ActionError::Lock(LockError::Busy { pid: None, path: text.clone().into() }),
         ActionError::UnsafeConfiguration(vec![text.clone()]), ActionError::Dirty(Vec::new()),
+        ActionError::OtherChanges(Vec::new()), ActionError::UnfinishedChanges(Vec::new()),
         ActionError::Identity(text.clone()), ActionError::Path(text.clone()), ActionError::UnsafeFile(text.clone()),
         ActionError::UnsupportedCheckout(text.clone()), ActionError::Io(text.clone()),
         ActionError::Verification(text.clone()),
@@ -416,6 +419,7 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
     fn action_exhaustive(error: &ActionError) {
         match error {
             ActionError::Git(_) | ActionError::Lock(_) | ActionError::UnsafeConfiguration(_) | ActionError::Dirty(_)
+            | ActionError::OtherChanges(_) | ActionError::UnfinishedChanges(_)
             | ActionError::Identity(_) | ActionError::Path(_) | ActionError::UnsafeFile(_)
             | ActionError::UnsupportedCheckout(_) | ActionError::Io(_) | ActionError::Verification(_)
             | ActionError::Refused { .. } | ActionError::Format(_) => {}

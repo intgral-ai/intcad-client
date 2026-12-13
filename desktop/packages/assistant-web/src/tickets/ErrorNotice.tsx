@@ -5,6 +5,10 @@ import type { TicketsState, WorkItemsError } from '../host';
 /** Whether this build has the title-bar account entry a page Sign in action can open. */
 export const AccountEntry = createContext(true);
 
+/** Whether the signed-in native host may record a saved change right now; the banner uses
+ * the same `workItemsCanComment` gate. */
+export const WorkItemsCanWrite = createContext(true);
+
 /** A view's own read retry, for a notice whose read can be repeated exactly. */
 export type ErrorRetry = { label?: string; run: () => void };
 
@@ -37,13 +41,20 @@ export function ErrorNotice({ error, words, role = 'alert', context, retry }: {
   const [open, setOpen] = useState(false);
   const details = useId();
   const accountEntry = useContext(AccountEntry);
-  const action = error.action === 'sign_in' && !accountEntry ? null : actionButton(error.action, words, context, retry);
+  const canWrite = useContext(WorkItemsCanWrite);
+  // Signed out, the banner already replaces Record now with the sign-in route; the notice
+  // uses the same gate and never offers a record button the host would refuse.
+  const visible = error.action === 'record_now' && !canWrite
+    ? { ...error, action: 'sign_in' as const,
+        summary: words.workItemsRecordSignInSummary, next: words.workItemsRecordSignInNext }
+    : error;
+  const action = visible.action === 'sign_in' && !accountEntry ? null : actionButton(visible.action, words, context, retry);
   return (
     <div className="w-full break-words text-xs">
       <div role={role}>
-        <p>{error.summary}</p>
-        {error.next && <p className="mt-0.5 text-muted-foreground">{error.next}</p>}
-        {error.action === 'sign_in' && !accountEntry
+        <p>{visible.summary}</p>
+        {visible.next && <p className="mt-0.5 text-muted-foreground">{visible.next}</p>}
+        {visible.action === 'sign_in' && !accountEntry
           ? <p className="mt-0.5 text-muted-foreground">{words.workItemsSignInUnavailable}</p>
           : action && <button
             type="button"
