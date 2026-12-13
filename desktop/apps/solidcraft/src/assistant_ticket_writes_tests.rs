@@ -6,6 +6,9 @@
 //! without `expectedDocument`. Reads, requests without a chat turn and signed-in turns are
 //! unchanged. Headless egui through `control::handle` and the window's request queue.
 
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -279,23 +282,136 @@ fn stamp(h: &mut Harness) -> Value {
     json!({"documentId": stamp.document_id, "revision": stamp.revision.to_string()})
 }
 
-/// Every guarded write, with parameters it could run with: (canonical id, spelling sent, params).
+/// A real project with legacy tickets, an initialized Work Items repository, one Work Item and
+/// its comment history. The whole folder is compared before and after a refused request.
+struct ProjectFixture {
+    base: PathBuf,
+    root: PathBuf,
+    design: PathBuf,
+}
+
+impl Drop for ProjectFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.base);
+    }
+}
+
+fn project_fixture(label: &str) -> ProjectFixture {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let base = std::env::temp_dir().join(format!(
+        "intcad-r22-{label}-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&base).unwrap();
+    let made = intcad_project::project::create(&base, "Bracket", "Bracket").unwrap();
+    let plan = intcad_project::work_items::WorkItems::plan_init(made.project.root()).unwrap();
+    let store = intcad_project::work_items::WorkItems::apply_init_with_identity(&plan, Some(("R22 Fixture", "r22@example.invalid"))).unwrap();
+    let created = store
+        .create(intcad_project::work_items::CreateDraft { kind: "goal".into(), title: "Goal".into(), ..Default::default() })
+        .unwrap();
+    store.comment(&created.item.id, "R22 Fixture", "opened", None).unwrap();
+    let person = intcad_project::project::tickets::Person { account: "r22".into(), name: "R22 Fixture".into() };
+    let by = intcad_project::project::tickets::Who::of(intcad_project::project::tickets::Actor::Person, Some(&person));
+    let limit = intcad_project::project::tickets::Limit::default();
+    for title in ["Bracket", "Plate"] {
+        intcad_project::project::tickets::create(
+            made.project.root(),
+            intcad_project::project::tickets::Draft { title: title.into(), ..Default::default() },
+            &by,
+            &limit,
+        )
+        .unwrap();
+    }
+    ProjectFixture { base, root: made.project.root().to_path_buf(), design: made.design }
+}
+
+fn project_app(who: Who, project: &ProjectFixture) -> Harness {
+    let mut h = app(who);
+    h.app.session.path = Some(project.design.to_string_lossy().into_owned());
+    h.app.preferences.part_tickets = true;
+    h.app.home.open = false;
+    h.frames(1);
+    h
+}
+
+fn git_text(root: &Path, args: &[&str]) -> String {
+    let output = Command::new("git").current_dir(root).args(args).output().unwrap();
+    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// Every file under the project (including `.intcad/`; `.git/` is covered by the ref and status
+/// readings instead), directories as markers, plus the refs and work-tree status.
+#[derive(Debug, PartialEq, Eq)]
+struct ProjectEvidence {
+    files: BTreeMap<String, Vec<u8>>,
+    refs: String,
+    status: String,
+    head: String,
+}
+
+fn project_evidence(project: &ProjectFixture) -> ProjectEvidence {
+    fn walk(root: &Path, dir: &Path, files: &mut BTreeMap<String, Vec<u8>>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().collect::<Result<_, _>>().unwrap();
+        entries.sort_by_key(std::fs::DirEntry::file_name);
+        for entry in entries {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if dir == root && name == ".git" {
+                continue;
+            }
+            let path = entry.path();
+            let relative = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+            if path.is_dir() {
+                files.insert(format!("{relative}/"), Vec::new());
+                walk(root, &path, files);
+            } else {
+                files.insert(relative, std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    let mut files = BTreeMap::new();
+    walk(&project.root, &project.root, &mut files);
+    ProjectEvidence {
+        files,
+        refs: git_text(&project.root, &["for-each-ref", "--format=%(refname) %(objectname)"]),
+        status: git_text(&project.root, &["status", "--porcelain"]),
+        head: git_text(&project.root, &["rev-parse", "HEAD"]).trim().to_string(),
+    }
+}
+
+fn assert_unchanged(project: &ProjectFixture, before: &ProjectEvidence) {
+    assert_eq!(project_evidence(project), *before, "a refused request changed the project");
+}
+
+/// Every record write the project's command registry classifies as one, with parameters it
+/// could run with: (canonical id, spelling sent, params).
 fn writes() -> Vec<(&'static str, &'static str, Value)> {
     vec![
-        ("ticket.update", "ticket.update", json!({"id":"T1","action":"state","to":"done","text":"built and measured"})),
-        ("ticket.update", "ticket.update", json!({"id":"T1","action":"comment","text":"a note"})),
-        ("ticket.update", "ticket.update", json!({"id":"T1","action":"void","text":"not needed"})),
-        ("ticket.update", "ticket.update", json!({"id":"T1","action":"restore"})),
-        ("ticket.update", " TICKET.Update ", json!({"id":"T1","action":"comment","text":"respelled"})),
-        ("ticket.edit", "ticket.edit", json!({"id":"T1","title":"Bracket","why":"clearer"})),
         ("ticket.create", "ticket.create", json!({"title":"Bracket"})),
         ("ticket.draft", "ticket.draft", json!({"title":"Bracket"})),
+        ("ticket.edit", "ticket.edit", json!({"id":"T-1","title":"Bracket","why":"clearer"})),
+        ("ticket.update", "ticket.update", json!({"id":"T-1","action":"comment","text":"a note"})),
+        ("ticket.update", " TICKET.Update ", json!({"id":"T-1","action":"state","to":"done","text":"built and measured"})),
         ("goal.create", "goal.create", json!({"title":"Bracket","request":"make a bracket"})),
-        ("goal.update", "goal.update", json!({"id":"G1","action":"comment","text":"a note"})),
-        ("work_item.commit", "work_item.commit", json!({"message":"Record","changes":[]})),
-        ("work_item.comment", "work_item.comment", json!({"id":"item","text":"a note"})),
+        ("goal.update", "goal.update", json!({"id":"G-1","action":"comment","text":"a note"})),
+        ("work_item.create", "work_item.create", json!({"kind":"ticket","title":"Bracket"})),
+        ("work_item.comment", "work_item.comment", json!({"id":"item","actor":"a","text":"a note"})),
+        ("work_item.edit", "work_item.edit", json!({"id":"item","title":"Bracket"})),
+        ("work_item.check", "work_item.check", json!({"item":"item","actor":"a","result":"pass"})),
+        ("work_item.measure_volume", "work_item.measure_volume", json!({"item":"item","candidate":"c","requirement":"r"})),
+        ("work_item.init", "work_item.init", json!({"confirmation":"c"})),
+        ("work_item.migrate", "work_item.migrate", json!({"confirmation":"c"})),
+        ("work_item.integrate", "work_item.integrate", json!({"source":"a","target":"b"})),
+        ("work_item.integrate_cancel", "work_item.integrate_cancel", json!({"integrationId":"i"})),
+        ("work_item.integrate_publish", "work_item.integrate_publish", json!({"item":"item","review":"r","expectedTarget":"t"})),
+        ("work_item.deliver", "work_item.deliver", json!({"review":"r","item":"item","source":"s","target":"t","expectedTarget":"e","candidate":"c","actor":"a","decision":"approved"})),
+        ("work_item.revert", "work_item.revert", json!({"ref":"r","commit":"c"})),
+        ("work_item.restore", "work_item.restore", json!({"ref":"r","revision":"c","paths":["p"],"message":"m"})),
         ("work_item.fetch", "work_item.fetch", json!({"remote":"origin"})),
         ("work_item.publish", "work_item.publish", json!({"remote":"origin","refspecs":[],"dryRun":true})),
+        ("work_item.commit", "work_item.commit", json!({"message":"Record","changes":[]})),
+        ("work_item.recover", "work_item.recover", json!({})),
     ]
 }
 
@@ -316,7 +432,10 @@ fn shapes(sent: &str, params: &Value, stamp: &Value) -> Vec<(&'static str, &'sta
             json!({"commands":[{"command":"engine.execute","params":{"command":"batch","params":{"commands":[step.clone()]}}}]}),
         ),
         ("script", "engine.script", json!({"commands": [step.clone()]})),
-        ("script as a list", "engine.script", json!([step])),
+        ("script as a list", "engine.script", json!([step.clone()])),
+        ("bare script", "engine.execute", json!({"command":"script","params":{"commands":[step.clone()]}})),
+        ("bare script step in a batch", "engine.batch", json!({"commands":[{"command":"script","params":{"commands":[step.clone()]}}]})),
+        ("bare script in a script", "engine.script", json!({"commands":[{"command":"script","params":{"commands":[step]}}]})),
     ]
 }
 
@@ -335,18 +454,54 @@ fn assert_not_sign_in(reply: &Value, what: &str) {
 }
 
 #[test]
-fn a_signed_out_assistant_write_is_refused_in_every_shape() {
+fn a_signed_out_assistant_write_is_refused_in_every_shape_and_changes_nothing() {
     for who in [Who::SignedOut, Who::NoPort, Who::Unnamed] {
-        let mut h = app(who);
+        let project = project_fixture(&format!("signed-out-{who:?}"));
+        let mut h = project_app(who, &project);
         let stamp = stamp(&mut h);
+        let before = project_evidence(&project);
         for (command, sent, params) in writes() {
             for (what, method, envelope) in shapes(sent, &params, &stamp) {
                 let reply = send(&mut h, method, envelope, true);
                 assert_sign_in(&reply, command, &format!("{who:?}, {sent} {params}, {what}"));
             }
         }
-        assert_eq!(stamp, self::stamp(&mut h), "{who:?}: nothing changed the design");
+        assert_unchanged(&project, &before);
     }
+}
+
+#[test]
+fn a_mixed_read_and_write_batch_is_refused_signed_out() {
+    let project = project_fixture("mixed-batch");
+    let mut h = project_app(Who::SignedOut, &project);
+    let before = project_evidence(&project);
+    for (command, read) in [("ticket.update", "ticket.list"), ("work_item.commit", "document.inspect")] {
+        let steps = json!({"commands":[{"command":read,"params":{}},{"command":command,"params":{}}]});
+        let nested = json!({"commands":[{"command":"document.inspect"},{"command":"execute","params":{"command":command,"params":{}}}]});
+        for (what, method, envelope) in [
+            ("batch", "engine.batch", steps.clone()),
+            ("execute of the batch", "engine.execute", json!({"command":"engine.batch","params":steps.clone()})),
+            ("script", "engine.script", steps),
+            ("batch with a wrapper step", "engine.batch", nested),
+        ] {
+            assert_sign_in(&send(&mut h, method, envelope, true), command, &format!("{command} in a {what}"));
+        }
+    }
+    assert_unchanged(&project, &before);
+}
+
+#[test]
+fn a_signed_out_preview_hand_over_is_refused_and_changes_nothing() {
+    let project = project_fixture("preview");
+    let mut h = project_app(Who::SignedOut, &project);
+    let before = project_evidence(&project);
+    for (command, sent, params) in writes() {
+        let (req, reply) = ControlRequest::trusted_gui("engine.execute", json!({"command":sent,"params":params}));
+        ui::agent_chat::test_preview_hand_over(&mut h.app, req.in_chat_turn(turn()));
+        let reply = reply.try_recv().expect("the preview answers the refused request");
+        assert_sign_in(&reply, command, &format!("preview hand_over, {sent}"));
+    }
+    assert_unchanged(&project, &before);
 }
 
 #[test]
@@ -364,15 +519,50 @@ fn deeply_nested_wrappers_are_refused_signed_out() {
     assert_sign_in(&send(&mut h, "engine.execute", wrap(40), true), "command nesting", "forty execute wrappers");
 }
 
+/// Everything a signed-in Assistant's record write reaches today: a local hold for the two
+/// ticket creations, the engine's unknown-command diagnostic for the rest (no project route
+/// exists), or the guard's unsupported-path refusal when `expectedDocument` names a Work Item
+/// command. These change loudly when the window-bound route lands.
+/// The engine's spelling suggestions for a write id it does not know, as it prints them today.
+fn write_hints(sent: &str) -> &'static str {
+    match sent {
+        "ticket.edit" => "`joint.edit`, `sketch.edit` or `canvas.edit`",
+        "goal.create" => "`joint.create`, `contact.create` or `explode.create`",
+        "work_item.create" => "`contact.create`, `joint.create` or `sketch.create`",
+        "work_item.comment" => "`parameters.comment`",
+        "work_item.edit" => "`contact.edit`, `joint.edit` or `sketch.edit`",
+        "work_item.check" => "`contact.check`",
+        "work_item.recover" => "`doc.recover`",
+        _ => "",
+    }
+}
+
+fn assert_signed_in_write_outcome(reply: &Value, id: &str, sent: &str, guarded: bool, what: &str) {
+    let unsupported = || {
+        json!({
+            "ok":false,
+            "error":"This execution path does not support guarded requests.",
+            "errorDetails":{"code":"UNSUPPORTED_CAPABILITY","details":{"capability":id},"message":"This execution path does not support guarded requests.","retry":"never"}
+        })
+    };
+    let expected = if matches!(id, "ticket.create" | "ticket.draft") || (guarded && id.starts_with("work_item.")) {
+        unsupported()
+    } else {
+        json!({"ok":false,"error":unknown_command(sent, write_hints(sent))})
+    };
+    assert_eq!(reply, &expected, "{what}");
+}
+
 #[test]
-fn a_signed_in_assistant_write_passes_the_sign_in_rule() {
-    let mut h = app(Who::SignedIn);
+fn a_signed_in_assistant_write_has_todays_exact_outcome() {
+    let project = project_fixture("signed-in");
+    let mut h = project_app(Who::SignedIn, &project);
     let stamp = stamp(&mut h);
-    for (_, sent, params) in writes() {
-        for (what, method, envelope) in shapes(sent, &params, &stamp) {
-            let reply = send(&mut h, method, envelope, true);
-            assert_not_sign_in(&reply, &format!("signed in, {sent} {params}, {what}"));
-        }
+    for (id, sent, params) in writes() {
+        let reply = send(&mut h, "engine.execute", json!({"command":sent,"params":params}), true);
+        assert_signed_in_write_outcome(&reply, id, sent, false, &format!("signed in, unguarded {sent}"));
+        let reply = send(&mut h, "engine.execute", json!({"command":sent,"params":params,"expectedDocument":stamp}), true);
+        assert_signed_in_write_outcome(&reply, id, sent, true, &format!("signed in, guarded {sent}"));
     }
 }
 
@@ -394,20 +584,37 @@ fn requests_without_a_chat_turn_are_unchanged() {
 fn a_signed_out_assistant_still_reads_tickets_and_work_items() {
     let mut h = app(Who::SignedOut);
     let stamp = stamp(&mut h);
-    let reads = [
-        ("ticket.list", json!({})),
-        ("ticket.inspect", json!({"id":"T1"})),
-        ("work_item.list", json!({})),
-        ("work_item.inspect", json!({"id":"item"})),
-        ("work_item.history", json!({"item":"item"})),
-        ("work_item.verify_volume", json!({"item":"item","current":"c","evidence":"e","event":"v","requirement":"r"})),
-        ("work_item.init_preview", json!({})),
-        ("work_item.migrate_preview", json!({})),
-    ];
-    for (sent, params) in reads {
-        for (what, method, envelope) in shapes(sent, &params, &stamp) {
-            let reply = send(&mut h, method, envelope, true);
-            assert_not_sign_in(&reply, &format!("signed out read, {sent}, {what}"));
+    for (id, params, hints, guarded_unsupported) in [
+        ("ticket.list", json!({}), "`view.list`, `joint.list` or `panel.list`", false),
+        ("ticket.inspect", json!({"id":"T-1"}), "`document.inspect`, `joint.inspect` or `sketch.inspect`", false),
+        ("work_item.list", json!({}), "`contact.list`, `joint.list` or `motion.list`", true),
+        ("work_item.inspect", json!({"id":"item"}), "`joint.inspect`, `sketch.inspect` or `timeline.inspect`", true),
+        ("work_item.history", json!({"item":"item"}), "", true),
+        (
+            "work_item.verify_volume",
+            json!({"item":"i","current":"c","evidence":"e","event":"v","requirement":"r"}),
+            "",
+            true,
+        ),
+        ("work_item.init_preview", json!({}), "", true),
+        ("work_item.migrate_preview", json!({}), "", true),
+        ("work_item.gate", json!({"goal":"G-1"}), "", false),
+        ("work_item.open_decisions", json!({}), "", false),
+    ] {
+        assert_unknown_today(&mut h, id, &params, hints, id);
+        let reply = send(&mut h, "engine.execute", json!({"command":id,"params":params,"expectedDocument":stamp}), true);
+        if guarded_unsupported {
+            assert_eq!(
+                reply,
+                json!({
+                    "ok":false,
+                    "error":"This execution path does not support guarded requests.",
+                    "errorDetails":{"code":"UNSUPPORTED_CAPABILITY","details":{"capability":id},"message":"This execution path does not support guarded requests.","retry":"never"}
+                }),
+                "{id} with expectedDocument"
+            );
+        } else {
+            assert_eq!(reply, json!({"ok":false,"error":unknown_command(id, hints)}), "{id} with expectedDocument");
         }
     }
     // A design command is not a project record either.
@@ -550,3 +757,4 @@ fn non_record_prefixes_are_not_writes() {
         assert_unknown_today(&mut h, id, &json!({}), hints, id);
     }
 }
+
