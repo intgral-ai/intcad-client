@@ -3516,7 +3516,7 @@ pub fn restore_recovery_archive_tracked(
 ) -> Result<RestoreOutcome, ActionError> {
     format::safe_id(action)?;
     let _lock = Lock::acquire(git)?;
-    require_checkout_idle(git, CheckoutAdmission::Recovery)?;
+    require_checkout_idle(git, CheckoutAdmission::HoldingLock)?;
     guard().map_err(|(reason, message)| ActionError::refused(reason, message))?;
     let (directory, manifest) = load_recovery_archive(git, action)?;
     let head = git.resolve("HEAD")?;
@@ -3624,7 +3624,7 @@ pub fn discard_publication_archive_tracked(
 ) -> Result<DiscardOutcome, ActionError> {
     format::safe_id(action)?;
     let _lock = Lock::acquire(git)?;
-    require_checkout_idle(git, CheckoutAdmission::Recovery)?;
+    require_checkout_idle(git, CheckoutAdmission::HoldingLock)?;
     let (_directory, manifest) = load_archive_manifest(git, action)?;
     if !matches!(manifest.journal.kind, JournalKind::Install) {
         return Err(ActionError::refused(super::RefusalReason::RecoveryNotDelivery, "this recovery archive is not an unfinished delivery"));
