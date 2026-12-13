@@ -249,6 +249,34 @@ fn contribution_open_refusal_reaches_the_page() {
 }
 
 #[test]
+fn window_work_contribution_rebind() {
+    let mut host = Contribution::new(true);
+    let store = WorkItems::open(&host.root).unwrap();
+    let goal = store.create_as(
+        &intcad_project::work_items::Actor::human("test").unwrap(),
+        CreateDraft { kind: "goal".into(), title: "Bound contribution".into(), ..Default::default() },
+    ).unwrap().item.id;
+    let original = ui::work_items_session::bind(&mut host.app, &goal).unwrap();
+
+    let result = ui::agent_chat::test_run_work_command(
+        &mut host.app, &host.ctx, "work_item.start_contribution", json!({"item": goal}),
+    );
+    assert_eq!(result["ok"], true, "{result}");
+    let branches = host.git.text(&["for-each-ref", "--format=%(worktreepath)", &format!("refs/heads/work/{goal}/")]).unwrap();
+    assert_eq!(branches.lines().count(), 1, "{branches}");
+    let created_copy = PathBuf::from(branches);
+    host.worktrees.push(created_copy.clone());
+    let context = ui::work_items_session::context(&mut host.app);
+    assert_eq!(context.copy().unwrap().root(), created_copy);
+    assert_eq!(host.app.session.path.as_deref(), created_copy.join("Box.sc").to_str());
+    assert!(ui::work_items_session::admit(&mut host.app, &original).is_err());
+    let comment = ui::agent_chat::test_run_work_command(
+        &mut host.app, &host.ctx, "work_item.comment", json!({"id":goal,"text":"The new copy is open."}),
+    );
+    assert_eq!(comment["ok"], true, "{comment}");
+}
+
+#[test]
 fn contribution_plan_start_open_use_the_exact_page_payloads() {
     let mut host = Contribution::new(true);
     let (context, page, tip) = host.plan("Alice Smith", "plan-1");

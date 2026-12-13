@@ -5253,6 +5253,19 @@ fn window_work_chat_pump_requires_sign_in_and_writes_when_signed_in() {
 }
 
 #[test]
+fn window_work_chat_pump_refuses_a_partial_clone_read() {
+    let mut host = Host::new("window-work-partial");
+    let goal = inbox_goal(&host, "A bound goal");
+    ui::work_items_session::bind(&mut host.app, &goal).unwrap();
+    host.git_text(&["config", "remote.origin.promisor", "true"]);
+    let reply = ui::agent_chat::test_run_work_command(
+        &mut host.app, &host.ctx, "work_item.list", json!({}),
+    );
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["errorDetails"]["code"], "INCOMPLETE_PROJECT", "{reply}");
+}
+
+#[test]
 fn window_work_one_session() {
     let mut host = Host::new("window-one-session");
     let binding = ui::work_items_session::bind(&mut host.app, "g01")

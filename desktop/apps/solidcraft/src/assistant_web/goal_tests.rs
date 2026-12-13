@@ -288,6 +288,70 @@ impl Goal {
 }
 
 #[test]
+fn window_work_delivery_reconciles() {
+    let mut fixture = Goal::new();
+    let mut changed = Session::default();
+    changed.execute("solid.box", &json!({"length": 1, "width": 3, "height": 4})).unwrap();
+    let delivered = solidcraft_engine::io::write_design(&changed.doc);
+    let tree = fixture.git.tree_from(Some(&fixture.tip), &[("Box.sc".into(), Some(delivered.clone()))]).unwrap();
+    let source = fixture.git.commit_object(&tree, &[fixture.tip.clone()], "Passing design change").unwrap();
+    fixture.git.text(&["update-ref", GOAL_REF, &source]).unwrap();
+    let original = fixture.git.resolve("HEAD").unwrap();
+    ui::work_items_session::bind(&mut fixture.app, "goal").unwrap();
+
+    let run = ui::agent_chat::test_run_work_command;
+    let review = run(&mut fixture.app, &fixture.ctx, "work_item.integrate", json!({"item":"goal"}));
+    assert_eq!(review["ok"], true, "{review}");
+    let closed = run(&mut fixture.app, &fixture.ctx, "work_item.close_goal", json!({}));
+    assert_eq!(closed["ok"], true, "{closed}");
+
+    fixture.app.run("solid.sphere", json!({"diameter": 1})).unwrap();
+    let edited = solidcraft_engine::io::write_design(&fixture.app.session.doc);
+    let refused = run(&mut fixture.app, &fixture.ctx, "work_item.deliver_goal", json!({}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(fixture.git.resolve("HEAD").unwrap(), original);
+    assert_eq!(solidcraft_engine::io::write_design(&fixture.app.session.doc), edited);
+    fixture.app.run("edit.undo", json!({})).unwrap();
+    assert!(!fixture.app.session.is_dirty());
+
+    let result = run(&mut fixture.app, &fixture.ctx, "work_item.deliver_goal", json!({}));
+    assert_eq!(result["ok"], true, "{result}");
+    assert!(result.get("paths").is_none() && !result.to_string().contains("Box.sc"), "{result}");
+    settle_delivery_reload(&mut fixture);
+    assert_ne!(fixture.git.resolve("HEAD").unwrap(), original);
+    assert_eq!(head_design_bytes(&fixture), delivered);
+    assert_design_matches(&fixture, &delivered);
+}
+
+#[test]
+fn window_work_stops_for_decision() {
+    let mut fixture = Goal::new();
+    change_goal_design(&mut fixture);
+    let original = fixture.git.resolve("HEAD").unwrap();
+    ui::work_items_session::bind(&mut fixture.app, "goal").unwrap();
+    let run = ui::agent_chat::test_run_work_command;
+    let review = run(&mut fixture.app, &fixture.ctx, "work_item.integrate", json!({"item":"goal"}));
+    assert_eq!(review["ok"], true, "{review}");
+    let gate = run(&mut fixture.app, &fixture.ctx, "work_item.gate", json!({}));
+    assert_eq!(gate["satisfied"], false, "{gate}");
+    let refused = run(&mut fixture.app, &fixture.ctx, "work_item.close_goal", json!({}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    let decision = run(&mut fixture.app, &fixture.ctx, "work_item.open_decision", json!({
+        "title":"Review the measured volume", "resolves":["goal","limit"],
+        "alternatives":[{"id":"accept","title":"Accept this version","review":review["review"]},
+            {"id":"revise","title":"Revise the design"}]
+    }));
+    assert_eq!(decision["ok"], true, "{decision}");
+    let id = decision["item"]["id"].as_str().expect("a real recorded Decision");
+    let refused = run(&mut fixture.app, &fixture.ctx, "work_item.deliver_goal", json!({}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(fixture.git.resolve("HEAD").unwrap(), original);
+    let recorded = intcad_project::work_items::WorkItems::open(&fixture.root).unwrap()
+        .load_at(id, &format!("refs/heads/task/{id}")).unwrap();
+    assert_eq!(recorded.kind, "decision");
+}
+
+#[test]
 fn tickets_requirement_host_adds_the_closure_shape_and_a_goal_review_measures_it() {
     let mut goal = Goal::bare();
     let state = goal.state();

@@ -3067,6 +3067,25 @@ pub fn test_pump_work_command(
     reply
 }
 
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_run_work_command(app: &mut SolveApp, ctx: &egui::Context, command: &str, params: Value) -> Value {
+    app.preferences.ai_permissions = agents::Mode::All;
+    let reply = test_pump_work_command(app, command, params);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        app.logic(ctx);
+        crate::tickets::poll_background(app, ctx);
+        match reply.try_recv() {
+            Ok(result) => return result,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => panic!("the {command} reply was lost"),
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+        assert!(std::time::Instant::now() < deadline, "{command} did not finish");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 /// The requests the agent's tools sent through the chat's endpoint: each one passes the gate.
 fn pump_tools(app: &mut SolveApp) {
     let Some(rx) = app.agent_chat.tools_rx.take() else { return };
