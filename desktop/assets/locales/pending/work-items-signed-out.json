@@ -1,20 +1,26 @@
 {
   "en": {
-    "ui.tickets_sign_in_to_change": "Sign in to make changes"
+    "ui.tickets_sign_in_to_change": "Sign in to make changes",
+    "ui.work_items_recovery_sign_in_wait": "An earlier change to this project did not finish. Sign in to let IntCAD finish checking it."
   },
   "ar": {
-    "ui.tickets_sign_in_to_change": "سجّل الدخول لإجراء تغييرات"
+    "ui.tickets_sign_in_to_change": "سجّل الدخول لإجراء تغييرات",
+    "ui.work_items_recovery_sign_in_wait": "لم يكتمل تغيير سابق في هذا المشروع. سجّل الدخول ليتمكن IntCAD من إكمال التحقق منه."
   },
   "he": {
-    "ui.tickets_sign_in_to_change": "יש להיכנס לחשבון כדי לבצע שינויים"
+    "ui.tickets_sign_in_to_change": "יש להיכנס לחשבון כדי לבצע שינויים",
+    "ui.work_items_recovery_sign_in_wait": "שינוי קודם בפרויקט זה לא הושלם. יש להיכנס לחשבון כדי ש־IntCAD יוכל לסיים לבדוק אותו."
   },
   "ja": {
-    "ui.tickets_sign_in_to_change": "変更するにはサインインしてください"
+    "ui.tickets_sign_in_to_change": "変更するにはサインインしてください",
+    "ui.work_items_recovery_sign_in_wait": "このプロジェクトの以前の変更が完了していません。IntCAD が確認を終えられるようにサインインしてください。"
   },
   "vi": {
-    "ui.tickets_sign_in_to_change": "Đăng nhập để thực hiện thay đổi"
+    "ui.tickets_sign_in_to_change": "Đăng nhập để thực hiện thay đổi",
+    "ui.work_items_recovery_sign_in_wait": "Một thay đổi trước đó của dự án này chưa hoàn tất. Hãy đăng nhập để IntCAD có thể kiểm tra xong."
   },
   "zh": {
-    "ui.tickets_sign_in_to_change": "登录后才能修改"
+    "ui.tickets_sign_in_to_change": "登录后才能修改",
+    "ui.work_items_recovery_sign_in_wait": "此项目先前的一项更改尚未完成。请登录，让 IntCAD 完成检查。"
   }
 }

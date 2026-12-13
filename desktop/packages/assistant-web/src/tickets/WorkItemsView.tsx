@@ -383,6 +383,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
         </Button>}
       </header>
       {readOnlyNotice}
+      {unrecorded?.waitingForWriter && <p role="status" className="shrink-0 border-b border-border px-3 py-2 text-sm">{words.workItemsRecoverySignInWait}</p>}
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
         <WorkItemsNotices notice={notice} additional={additionalNotices} recorded={recordedNotice}
           words={words} context={context} language={language}
