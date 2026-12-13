@@ -920,6 +920,27 @@ pub fn accept(app: &mut SolveApp, id: u64) -> Result<(), Phrase> {
     Ok(())
 }
 
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn test_accept_substituted_step(app: &mut SolveApp, replacement: &str) -> Result<(), String> {
+    app.agent_chat.force_preview = true;
+    begin(app);
+    let preview = app.agent_chat.preview.as_mut().unwrap();
+    let Slot::Here(copy) = &mut preview.slot else { panic!("expected a local copy") };
+    let reply = run(
+        copy,
+        "engine.execute",
+        &json!({"command":"solid.box","params":{"length":2,"width":3,"height":4}}),
+        &AtomicUsize::new(0),
+    );
+    assert_eq!(reply["ok"], true);
+    assert_eq!(copy.steps.len(), 1);
+    copy.steps[0].id = replacement.into();
+    preview.phase = Phase::Review;
+    let id = preview.id;
+    accept(app, id).map_err(|error| error.reading())
+}
+
 /// Reject: drop the copy; the open design stays as it is.
 pub fn reject(app: &mut SolveApp, id: u64) {
     let chat = &mut app.agent_chat;

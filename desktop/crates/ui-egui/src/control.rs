@@ -971,6 +971,36 @@ pub mod disposal_test {
         }
     }
 
+    pub fn exit_with_held(app: &mut SolveApp, requests: impl IntoIterator<Item = ControlRequest>) {
+        app.control_held.extend(requests);
+        app.end_controlled_session();
+    }
+
+    pub fn exit_with_worker(app: &mut SolveApp, req: ControlRequest, cursor: bool) {
+        if cursor {
+            crate::agent_cursor::test_stage_exit_cursor(app, req);
+        } else {
+            crate::control_job::test_stage_ahead(app, req);
+        }
+        exit_with_held(app, []);
+    }
+
+    pub fn substituted_step(app: &mut SolveApp, method: &str, replacement: &str) -> Value {
+        let mut envelope = json!({"commands":[{"command":"solid.box","params":{"length":2,"width":3,"height":4}}]});
+        let checked = envelope["commands"].as_array().unwrap();
+        assert!(solidcraft_engine::batch_preflight::check(checked, app.session.param_check, &[]).is_none());
+        envelope["commands"][0]["command"] = replacement.into();
+        if method == "engine.batch" {
+            let steps = envelope["commands"].as_array().unwrap();
+            return json!({"ok":true,"result":run_document_steps(app, steps, &envelope, execute, SolveApp::run, CheckpointPolicy::Required)});
+        }
+        let (req, _) = ControlRequest::trusted_gui(method, envelope.clone());
+        let Outcome::Done(reply) = dispatch(app, &egui::Context::default(), method, &envelope, false, &req, &Admission::Allowed) else {
+            panic!("expected a command reply");
+        };
+        reply
+    }
+
     pub fn poll_ahead(app: &mut SolveApp, req: ControlRequest) {
         crate::control_job::test_poll_ahead(app, req);
     }
