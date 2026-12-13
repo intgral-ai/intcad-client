@@ -462,7 +462,7 @@ fn dialog_step(baseline: &Baseline) -> DialogStep {
         step.primary = if identity {
             tr("ui.work_items_baseline_identity_save")
         } else {
-            tr("ui.work_items_baseline_confirm")
+            tr("ui.work_items_baseline_start")
         };
         step.cancel = tr("ui.work_items_baseline_later");
     }
@@ -515,7 +515,7 @@ fn dialog_step(baseline: &Baseline) -> DialogStep {
         };
         if baseline.branch_required() {
             let read = ReadAction::RefreshPreview;
-            step.next = Some(("baseline_checkout_branch_next", localize("ui.work_items_baseline_checkout_branch", &[("check", read.label())])));
+            step.next = Some(("baseline_checkout_branch_next", localize("ui.work_items_baseline_earlier_version", &[("check", read.label())])));
             step.read = Some(read);
         } else if baseline.needs_identity && !baseline.identity_valid() {
             step.next = Some(("baseline_identity_fields_next", localize(
@@ -669,9 +669,9 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui, step: &DialogStep) -> Option
         && let Some(plan) = &baseline.plan
     {
         let repository = if plan.create_repository {
-            crate::i18n::format("ui.work_items_baseline_repository_create", &[("root", &plan.root.display().to_string())])
+            crate::i18n::format("ui.work_items_baseline_history_create", &[("root", &plan.root.display().to_string())])
         } else {
-            crate::i18n::tr("ui.work_items_baseline_repository_existing").to_string()
+            crate::i18n::tr("ui.work_items_baseline_history_existing").to_string()
         };
         let baseline_line = if plan.project_files_commit() {
             crate::i18n::tr("ui.work_items_baseline_commit_project").to_string()
@@ -680,7 +680,7 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui, step: &DialogStep) -> Option
         } else {
             crate::i18n::tr("ui.work_items_baseline_existing").to_string()
         };
-        ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_repository"), |ui| {
+        ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_history"), |ui| {
             ui_kit::text(ui, &repository, ui_kit::Text::Note("baseline_repository"));
         });
         ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_commit_label"), |ui| {
@@ -714,6 +714,11 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui, step: &DialogStep) -> Option
             }));
             technical.extend(plan.pending.iter().cloned());
             technical.extend(plan.exclusions.iter().cloned());
+            if baseline.branch_required()
+                && let Some(head) = plan.observed_head()
+            {
+                technical.push(format!("HEAD {head}"));
+            }
             draw_details(ui, &technical.join("\n"), "baseline_plan", &mut baseline.preview_details_open);
         }
     }

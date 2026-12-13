@@ -1108,7 +1108,7 @@ fn new_project_identity_write_failure_child() {
         ui::new_project_baseline::open(&mut host.app, &branch_root);
         edit_identity_field(&mut host, language, size, email_label, "local@example.invalid");
         let checkout = if language == "zh" {
-            "此文件夹当前显示的是较早保存的版本，而不是最新版本。无法在此开始版本历史。请让设置此文件夹版本历史的人将其恢复到最新版本，然后选择“检查”再次检查。"
+            "此文件夹当前显示的是较早保存的版本，而不是最新版本。无法在此开始版本历史。请让设置此文件夹版本历史的人将其放回最新版本，然后选择“检查”再次检查。"
         } else {
             "This folder is showing an earlier saved version, not the latest version. Version history cannot be started here. Ask whoever set up this folder's version history to return it to the latest version, then choose “Check again” to check again."
         };
@@ -1139,7 +1139,7 @@ fn new_project_detached_checkout_shows_a_plain_branch_step_and_rereads() {
     for language in ["en", "zh"] {
         let (note, check, create, later) = if language == "zh" {
             (
-                "此文件夹当前显示的是较早保存的版本，而不是最新版本。无法在此开始版本历史。请让设置此文件夹版本历史的人将其恢复到最新版本，然后选择“检查”再次检查。",
+                "此文件夹当前显示的是较早保存的版本，而不是最新版本。无法在此开始版本历史。请让设置此文件夹版本历史的人将其放回最新版本，然后选择“检查”再次检查。",
                 "检查",
                 "开始版本历史",
                 "暂不创建",
@@ -1168,6 +1168,9 @@ fn new_project_detached_checkout_shows_a_plain_branch_step_and_rereads() {
         assert_eq!(button_enabled(&output, create), Some(false), "{language}: the primary is disabled in a detached checkout");
         assert_eq!(button_enabled(&output, later), Some(true), "{language}: Not now is available");
         no_recover(&output);
+        let detached = git_text(&root, &["rev-parse", "HEAD"]);
+        let raw = check_folded_details(&mut host, language, "baseline_plan", &format!("HEAD {detached}"));
+        assert!(raw.contains(&format!("HEAD {detached}")), "{language}: the folded details keep the raw saved version: {raw}");
 
         // Open a branch outside the dialog, then use the named control to re-read the preview.
         assert!(git(&root, &["checkout", "-b", "feature"]).status.success());
