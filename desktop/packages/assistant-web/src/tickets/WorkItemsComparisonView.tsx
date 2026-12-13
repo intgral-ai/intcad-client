@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { post } from '../host';
+import { post, withinTicketActivation } from '../host';
 import type { TicketsState, WorkItemsCheckout, WorkItemsComparison, WorkItemsError, WorkItemsThirdEditor } from '../host';
 import { CheckoutNote } from './parts';
 import { GitIdentity } from './GitIdentity';
@@ -7,12 +7,13 @@ import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
 import { ErrorNotice } from './ErrorNotice';
 
-export function WorkItemsComparisonView({ view, checkout, context, words, canChoose, error, identity, checkoutPending, checkoutError, thirdEditor, thirdBusy, thirdRetained, accessNotices }: {
+export function WorkItemsComparisonView({ view, checkout, context, words, canChoose, error, identity, checkoutPending, checkoutError, thirdEditor, thirdBusy, thirdRetained, accessNotices, activation }: {
   view: WorkItemsComparison; checkout?: WorkItemsCheckout | null; context: string; words: TicketsState['strings']; canChoose: boolean; error?: WorkItemsError | null;
   identity?: boolean;
   checkoutPending?: boolean; checkoutError?: WorkItemsError | null;
   thirdEditor?: WorkItemsThirdEditor | null; thirdBusy?: boolean; thirdRetained?: string | null;
   accessNotices?: React.ReactNode;
+  activation?: string;
 }) {
   const comparison = view.id;
   const candidate = view.candidate;
@@ -21,15 +22,17 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     heading.current?.focus();
-    const escape = (event: KeyboardEvent) => {
+  }, [comparison]);
+  useEffect(() => {
+    const escape = withinTicketActivation((event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
         if (!thirdEditor) post({ type: 'ticket_work_items_compare_cancel', context, comparison });
       }
-    };
+    });
     window.addEventListener('keydown', escape);
     return () => window.removeEventListener('keydown', escape);
-  }, [context, comparison, thirdEditor]);
+  }, [activation, context, comparison, thirdEditor]);
   const retryRead = { run: () => post({ type: 'ticket_work_items_compare_prepare', context, comparison }) };
   const retryHeader = { label: words.workItemsRetryRead, run: () => post({ type: 'ticket_work_items_read_retry', context, comparison }) };
   const unresolved = view.conflicts.filter(path => !path.choice).length;

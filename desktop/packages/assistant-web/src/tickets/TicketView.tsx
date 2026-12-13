@@ -43,7 +43,7 @@ function reminder({ ticket, words, state }: View) {
 }
 
 /** Save one field; the others are not sent and stay as they are. */
-function saveField(id: string, change: { title: string } | { text: string } | { requirements: string[] }, then: (ok: boolean) => void) {
+function saveField(id: string, change: { title: string } | { text: string } | { requirements: string[] }, then: (ok?: boolean) => void) {
   if ('title' in change && !change.title.trim()) return then(false);
   save(id, latest => ({ type: 'ticket_edit', id: latest.id, revision: latest.revision, ...change }), then);
 }
@@ -53,7 +53,7 @@ function saveField(id: string, change: { title: string } | { text: string } | { 
  * it was. What was typed stays shown until the host has taken it, and a refused save reopens the
  * editor with it, so nothing typed is lost.
  */
-function InPlace({ value, label, multiline, empty, readOnly, onSave, children }: { value: string; label: string; multiline?: boolean; empty?: string; readOnly?: boolean; onSave: (typed: string, then: (ok: boolean) => void) => void; children: ReactNode }) {
+function InPlace({ value, label, multiline, empty, readOnly, onSave, children }: { value: string; label: string; multiline?: boolean; empty?: string; readOnly?: boolean; onSave: (typed: string, then: (ok?: boolean) => void) => void; children: ReactNode }) {
   const [typing, setTyping] = useState<string | null>(null);
   const [sent, setSent] = useState<string | null>(null);
   const begin = () => setTyping(sent ?? value);
@@ -72,7 +72,7 @@ function InPlace({ value, label, multiline, empty, readOnly, onSave, children }:
     setSent(typed);
     onSave(typed, ok => {
       setSent(null);
-      if (!ok) setTyping(typed);
+      if (ok === false) setTyping(typed);
     });
   };
   const keys = (event: KeyboardEvent) => {
