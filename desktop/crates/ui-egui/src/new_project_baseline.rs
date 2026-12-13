@@ -100,6 +100,9 @@ pub struct Baseline {
     pub identity_saved_pending: bool,
     /// A confirm just failed: scroll its error into view once the body is laid out.
     pub scroll_to_confirm_error: bool,
+    /// Open the body at its first line: a new step or a fresh result, whose first line is the
+    /// introduction or the result. The body keeps its scroll offset under the window's id.
+    scroll_to_top: bool,
     /// This form was opened as "Set Git name and email" and may never create a repository or
     /// commit project files, even when the preview finds pending files.
     pub identity_mode: bool,
@@ -130,6 +133,7 @@ impl Baseline {
             setup_success_pending: false,
             identity_saved_pending: false,
             scroll_to_confirm_error: false,
+            scroll_to_top: true,
             identity_mode: false,
             ticket_activation: None,
             attempted_identity: false,
@@ -430,6 +434,7 @@ impl Baseline {
         self.check_outcome = CheckOutcome::Found;
         self.applied = Some(Applied { branch, commit, identity_saved: false });
         self.setup_success_pending = true;
+        self.scroll_to_top = true;
     }
 }
 
@@ -714,6 +719,8 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                     return;
                 }
                 crate::tickets::work_items_setup_changed(app, None);
+                // A fresh result opens at its first line, not where the preview was scrolled.
+                baseline.scroll_to_top = true;
             }
             Err(error) => {
                 if baseline.confirm_state != ConfirmState::None {
@@ -744,16 +751,20 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
 /// The preview body: what would be created, the exact files and exclusions, and the identity
 /// fields when Git has none.
 fn draw(baseline: &mut Baseline, ui: &mut egui::Ui, step: &DialogStep) -> Option<ReadAction> {
+    let mut first_line = None;
     if step.next.is_none() {
         let intro = if baseline.identity_mode {
             tr("ui.work_items_baseline_identity_intro")
         } else {
             tr("ui.work_items_baseline_intro")
         };
-        ui_kit::text(ui, intro, ui_kit::Text::Note("baseline_intro"));
+        first_line = Some(ui_kit::text(ui, intro, ui_kit::Text::Note("baseline_intro")));
     }
     if let Some((key, summary)) = &step.summary {
         let response = ui_kit::text(ui, summary, ui_kit::Text::Report(key, step.summary_warning));
+        if first_line.is_none() {
+            first_line = Some(response.clone());
+        }
         if baseline.scroll_to_confirm_error {
             response.scroll_to_me(Some(egui::Align::TOP));
             baseline.scroll_to_confirm_error = false;
@@ -774,6 +785,39 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui, step: &DialogStep) -> Option
         crate::scenario::publish_handle(read.handle(), button.rect.center());
         button.clicked().then_some(read)
     });
+    // A new step or a fresh result opens at its first line, not where the last body was scrolled.
+    if baseline.scroll_to_top
+        && let Some(first_line) = first_line
+    {
+        first_line.scroll_to_me(Some(egui::Align::TOP));
+        if !ui.ctx().will_discard() {
+            baseline.scroll_to_top = false;
+        }
+    }
+    if let Some(applied) = &baseline.applied
+        && !applied.identity_saved
+    {
+        // The plan was written in the future tense and is done now: the result comes first, then
+        // where it lives, the name of the line of work and what was saved. Branch and commit ids
+        // stay in the folded details.
+        ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_folder"), |ui| {
+            ui_kit::text(ui, &baseline.root.display().to_string(), ui_kit::Text::Note("baseline_folder"));
+        });
+        ui_kit::row(ui, tr("ui.work_items_baseline_result_line"), |ui| {
+            ui_kit::text(ui, &applied.branch, ui_kit::Text::MonoNote("baseline_result_line"));
+        });
+        let saved = if baseline.plan.as_ref().is_some_and(InitPlan::project_files_commit) {
+            tr("ui.work_items_baseline_result_project_saved")
+        } else {
+            tr("ui.work_items_baseline_result_first")
+        };
+        ui_kit::row(ui, tr("ui.work_items_baseline_result_saved"), |ui| {
+            ui_kit::text(ui, saved, ui_kit::Text::Note("baseline_result_saved"));
+        });
+        let raw = format!("{}\n{}", applied.branch, applied.commit);
+        technical_details(ui, &raw, "baseline_applied", &mut baseline.preview_details_open);
+        return None;
+    }
     if let Some(error) = &baseline.confirm_error {
         let raw = match &baseline.error {
             Some(preview) if preview.details() != error.details() => {
@@ -781,14 +825,9 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui, step: &DialogStep) -> Option
             }
             _ => error.details().to_owned(),
         };
-        draw_details(ui, &raw, "baseline_confirm_error", &mut baseline.confirm_details_open);
+        technical_details(ui, &raw, "baseline_confirm_error", &mut baseline.confirm_details_open);
     } else if let Some(error) = &baseline.error {
-        draw_details(ui, error.details(), "baseline_error", &mut baseline.preview_details_open);
-    } else if let Some(applied) = &baseline.applied
-        && !applied.identity_saved
-    {
-        let raw = format!("{}\n{}", applied.branch, applied.commit);
-        draw_details(ui, &raw, "baseline_applied", &mut baseline.preview_details_open);
+        technical_details(ui, error.details(), "baseline_error", &mut baseline.preview_details_open);
     }
     // The identity fields come before the plan's file list: they are what Confirm needs, and a
     // window at 1024x720 must show them without scrolling past every baseline file.
@@ -855,7 +894,7 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui, step: &DialogStep) -> Option
             {
                 technical.push(format!("HEAD {head}"));
             }
-            draw_details(ui, &technical.join("\n"), "baseline_plan", &mut baseline.preview_details_open);
+            technical_details(ui, &technical.join("\n"), "baseline_plan", &mut baseline.preview_details_open);
         }
     }
     read
@@ -878,7 +917,7 @@ fn failure_note(ui: &mut egui::Ui, text: &str, key: &str) {
 /// The folded Technical details control: its label is the only text while folded, opening it
 /// shows the original text in a selectable read-only field, and Copy puts exactly that text on
 /// the clipboard. Enter and Space work the disclosure and the Copy action like a pointer.
-fn draw_details(ui: &mut egui::Ui, raw: &str, key: &'static str, open: &mut bool) {
+pub(crate) fn technical_details(ui: &mut egui::Ui, raw: &str, key: &'static str, open: &mut bool) {
     let toggle = ui_kit::disclosure_label_button(ui, crate::i18n::tr("ui.work_items_technical_details"), *open);
     crate::scenario::publish_handle(&format!("dialog:details:{key}"), toggle.rect.center());
     if toggle.clicked() {

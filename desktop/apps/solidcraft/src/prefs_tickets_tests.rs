@@ -1,7 +1,8 @@
 //! #98 Decision 7 and the v0.1.4 Tickets entry: Tickets is reachable from Preferences and shown by
-//! default. A fresh install, or saved preferences without the `part_tickets` key, show the rail
-//! item; an explicit saved choice, on or off, is kept. Earlier builds saved `part_tickets: false`
-//! with every preferences file, chosen or not; it reads as a choice and is kept, not migrated.
+//! default. A fresh install, or saved preferences without the `part_tickets` key (v0.1.3 never
+//! wrote it), show the rail item; an explicit saved choice, on or off, is kept. Unreleased builds
+//! from 28 November 2026 on saved `part_tickets: false` by default, chosen or not; it reads as a
+//! choice and is kept, not migrated.
 //! The Layout page's Defaults turn the item back on without opening its panel, a hidden rail
 //! stays hidden, the third-result editor keeps forcing Tickets off, and the visible item does not
 //! lift the Work Items write rule (an installed account port and a signed-in account). Headless
@@ -92,9 +93,10 @@ fn an_explicit_saved_choice_on_or_off_is_kept() {
         assert_eq!(next.app.preferences.part_tickets, stored, "the choice survives a save and reload");
         assert_eq!(tickets_item_shown(), stored);
     }
-    // Known limitation: earlier builds wrote `part_tickets: false` with every preferences file,
-    // whether or not the person chose it. That file cannot be told from an explicit
-    // off and is kept as one (no migration): the item stays hidden until the Layout row turns it on.
+    // Known limitation: unreleased builds from 28 November 2026 on wrote `part_tickets: false`
+    // with every preferences file, whether or not the person chose it. That file cannot be told
+    // from an explicit off and is kept as one (no migration): the item stays hidden until the
+    // Layout row turns it on. v0.1.3 wrote no such key, so an upgrade from it shows Tickets.
     let earlier = loaded(&json!({"preferences": {"part_tickets": false, "right_rail": true, "right_rail_open": "tickets"}}));
     assert!(!earlier.app.preferences.part_tickets, "an earlier build's stored off is kept");
     assert!(earlier.app.preferences.right_rail_open.is_empty(), "its stale Tickets panel is still forgotten");
