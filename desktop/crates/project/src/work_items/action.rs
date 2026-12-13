@@ -2519,15 +2519,9 @@ fn record_adoption(
             new: commit.clone(),
             old: base.clone(),
         };
-        if let Err(error) = git.update_ref(&update) {
-            match git.ref_target(&branch_ref) {
-                Ok(Some(found)) if found == commit => {}
-                Ok(Some(found)) if found == base => return Err(error.into()),
-                _ => {
-                    published = true;
-                    return Err(error.into());
-                }
-            }
+        if let Err((error, unchanged)) = update_ref_checked(git, &update) {
+            published = !unchanged;
+            return Err(error.into());
         }
         published = true;
         #[cfg(test)]
@@ -2664,7 +2658,7 @@ fn remove_adoption_journal(path: &Path) -> std::io::Result<()> {
 }
 
 /// The mode, object and stage of the index entry for one literal path.
-fn staged_entry(git: &Git, path: &str) -> Result<Option<(String, String, u32)>, ActionError> {
+pub(super) fn staged_entry(git: &Git, path: &str) -> Result<Option<(String, String, u32)>, ActionError> {
     // Bounded Git commands add `--literal-pathspecs`; asking for the same explicit rule here
     // makes the lookup identical on both handles and keeps magic characters literal.
     let output = git.output(&["--literal-pathspecs", "ls-files", "--stage", "-z", "--", path])?;
@@ -2711,6 +2705,22 @@ fn staged_entry(git: &Git, path: &str) -> Result<Option<(String, String, u32)>, 
         ));
     }
     Ok(found)
+}
+
+/// Read back a failed ref update. Only an exact old value permits index rollback.
+pub(super) fn update_ref_checked(git: &Git, update: &RefUpdate) -> Result<(), (GitError, bool)> {
+    let Err(error) = git.update_ref(update) else { return Ok(()) };
+    let unchanged = match git.ref_target(&update.name) {
+        Ok(Some(found)) if found == update.new => return Ok(()),
+        Ok(Some(found)) => found == update.old,
+        Ok(None) if update.old.bytes().all(|byte| byte == b'0') => {
+            // ref_target also gives None for other unsuccessful show-ref statuses.
+            git.output(&["show-ref", "--verify", "--quiet", &update.name])
+                .is_ok_and(|output| output.status.code() == Some(1))
+        }
+        _ => false,
+    };
+    Err((error, unchanged))
 }
 
 /// Restore the selected index entries to the CURRENT HEAD tree after a clean pre-ref failure.

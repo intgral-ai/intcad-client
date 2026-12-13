@@ -521,7 +521,7 @@ impl WorkItems {
             if plan.target_ref.as_deref() != Some(branch.as_str()) {
                 return Err(StoreError::NotAProject("the target branch changed after the preview".into()));
             }
-            let (tree, message, old) = if let Some(parent) = head.as_deref() {
+            let (tree, message, old, staged_baseline) = if let Some(parent) = head.as_deref() {
                 // Existing history: commit exactly the previewed project files on top of HEAD.
                 // Anything else dirty in the repository refuses with the list; no other path is
                 // ever part of this commit.
@@ -539,7 +539,7 @@ impl WorkItems {
                 if !unexpected.is_empty() {
                     return Err(StoreError::Action(super::action::dirty_action(&git, unexpected)));
                 }
-                (tree, "Commit the project files\n", Some(parent.to_string()))
+                (tree, "Commit the project files\n", Some(parent.to_string()), staged_baseline)
             } else {
                 let tree = git.baseline_tree(&selected)?;
                 let staged_baseline = init_index_matches(&git, &tree)?;
@@ -549,21 +549,29 @@ impl WorkItems {
                 {
                     return Err(StoreError::NotAProject("the index already contains staged files; commit or review them before initializing Work Items".into()));
                 }
-                (tree, "Initialize the project baseline\n", None)
+                (tree, "Initialize the project baseline\n", None, staged_baseline)
             };
             let commit = git.commit_object(&tree, old.as_slice(), message)?;
-            // Install and verify the index before advertising the baseline in history. If the
-            // ref did not advance, the next preview still shows these project files. Its
-            // confirmation accepts the already staged tree only if it exactly matches that plan.
-            git.text_without_hooks(&["read-tree", &tree])?;
+            // Install and verify the index before advertising the baseline in history.
+            if !staged_baseline {
+                git.text_without_hooks(&["read-tree", &tree])?;
+            }
             if !init_index_matches(&git, &tree)? {
                 return Err(GitError::OtherChanges("the index does not match the reviewed project baseline".into()).into());
             }
-            git.update_ref(&super::git::RefUpdate {
+            let update = super::git::RefUpdate {
                 name: branch,
-                old: old.unwrap_or_else(|| "0".repeat(commit.len())),
+                old: old.clone().unwrap_or_else(|| "0".repeat(commit.len())),
                 new: commit,
-            })?;
+            };
+            if let Err((error, unchanged)) = action::update_ref_checked(&git, &update) {
+                if unchanged && !staged_baseline {
+                    rollback_setup_index(&git, old.as_deref(), &selected).map_err(|restore| {
+                        ActionError::Verification(format!("setup failed ({error}) and its index entries could not be restored ({restore})"))
+                    })?;
+                }
+                return Err(error.into());
+            }
         } else if identity.is_none() {
             // A bare no-op confirmation keeps the old refusal for a dirty existing repository;
             // the identity-only form must be usable precisely when a write is refused for a
@@ -932,6 +940,29 @@ fn init_index_matches(git: &Git, tree: &str) -> Result<bool, GitError> {
         Some(1) => Ok(false),
         _ => Err(GitError::CheckoutRead(String::from_utf8_lossy(&output.stderr).trim().to_string())),
     }
+}
+
+fn rollback_setup_index(
+    git: &Git, old: Option<&str>, selected: &[(String, String, String)],
+) -> Result<(), ActionError> {
+    for (path, mode, object) in selected {
+        if !action::staged_entry(git, path)?.is_some_and(|(found_mode, found_object, stage)| {
+            stage == 0 && found_mode == *mode && found_object == *object
+        }) {
+            // An outside tool may have staged something else since setup installed its tree.
+            continue;
+        }
+        let before = match old {
+            Some(base) => git.tree_entry(base, path)?,
+            None => None,
+        };
+        if let Some((mode, object)) = before {
+            git.text_without_hooks(&["update-index", "--add", "--cacheinfo", &mode, &object, path])?;
+        } else {
+            git.text_without_hooks(&["update-index", "--force-remove", "--", path])?;
+        }
+    }
+    Ok(())
 }
 
 fn baseline_paths(root: &Path, project: &crate::project::Project, extra: &[String]) -> Result<BTreeSet<String>, StoreError> {
