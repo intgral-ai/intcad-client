@@ -798,10 +798,10 @@ pub(crate) fn work_items_save_block_reason(app: &SolveApp, command: &str, params
     // The two conditions are independent: another checkout's writer must not mask a reload that
     // still owns this save's destination.
     let target = target.as_deref();
-    if work_items_record::recovery_waiting_for_writer(app).any(|checkout| {
+    if let Some((_, reason)) = work_items_record::paused_recovery_save_holds(app).find(|(checkout, _)| {
         target.is_some_and(|path| intcad_project::path::relative_within(path, checkout).is_some())
     }) {
-        return Some("ui.work_items_recovery_sign_in_wait");
+        return Some(reason);
     }
     let owners = || work_items_record::unsettled_writes(app).filter(|(checkout, _)| {
         let active_destination = target.is_none()
