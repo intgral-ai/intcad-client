@@ -5661,10 +5661,24 @@ fn check_deferred_delivery_change(undo: bool, newer_receipt: bool, save_copy: bo
             events: vec![key(true), key(false)],
             ..Default::default()
         };
-        let _ = fixture.ctx.run_ui(raw, |panel| ui::toolbar::shortcuts(&mut fixture.app, panel.ctx()));
+        let mut output = fixture.ctx.run_ui(raw, |panel| ui::toolbar::shortcuts(&mut fixture.app, panel.ctx()));
+        output.textures_delta.clear();
         assert_eq!(opened.get(), 0, "Ctrl+Shift+S opened Save As during the held restore");
         assert!(!fixture.app.file_picker_busy());
         assert!(fixture.app.status.as_ref().is_some_and(|(text, _, error)| *error && text.contains("cannot be read")));
+        let uid_a = fixture.app.session.uid;
+        let (_, _, _owner_b) = open_second_project(&mut fixture.app);
+        let path = inside.to_string_lossy().into_owned();
+        fixture.app.services.pick_save = Some(Box::new(move |_, _| Box::pin(std::future::ready(Some(path.clone())))));
+        fixture.app.status = None;
+        ui::toolbar::test_save_as_action(&mut fixture.app);
+        assert!(fixture.app.file_picker_busy(), "B should be able to open the picker");
+        fixture.app.logic(&fixture.ctx);
+        assert!(!fixture.app.file_picker_busy(), "the returned path should have been refused immediately");
+        assert!(!inside.exists(), "the picker wrote into A's held checkout");
+        assert!(fixture.app.status.as_ref().is_some_and(|(text, _, error)| *error && text.contains("cannot be read")));
+        let a = ui::documents::open_sessions(&fixture.app).iter().position(|session| session.uid == uid_a).unwrap();
+        ui::documents::switch(&mut fixture.app, a);
         let installed = std::fs::read(fixture.root.join("Box.sc")).unwrap();
         assert!(ui::save_job::start(&mut fixture.app, "file.save_as", json!({"path": outside})));
         ui::save_job::tick(&mut fixture.app, true);
