@@ -167,9 +167,6 @@ pub struct State {
     third_editor: Option<intcad_project::work_items::panel::ThirdEditorProcess>,
     #[cfg(not(target_arch = "wasm32"))]
     third_retained: Option<String>,
-    /// Monotonic account generation: a write admitted under one account cannot recover under
-    /// another. Bumped on sign-in, sign-out and account switch.
-    pub(crate) account_epoch: u64,
     /// Current native host state, populated by `pass_host` from preferences and account.
     pub(crate) host: tickets::Host,
     /// The project's tickets, by number, as last read.
@@ -381,6 +378,8 @@ pub fn work_items_record_read_again(app: &mut SolveApp) {
 /// Report a write-shaped result through the one typed recovery entry point.
 #[cfg(not(target_arch = "wasm32"))]
 pub use work_items_record::{AccountEpoch, WriteReport};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use work_items_record::account_epoch as work_items_account_epoch;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn work_items_record_write_finished(app: &mut SolveApp, report: WriteReport) {
@@ -537,7 +536,7 @@ pub(crate) fn poll_record_background(app: &mut SolveApp) {
 /// Whether the page's Recover action is running on a worker, for the host and tests.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn work_items_recovery_busy(app: &SolveApp) -> bool {
-    app.tickets.work_items_record.recovering.is_some()
+    work_items_record::recovery_busy(app)
 }
 
 /// The checkout a recovery or lock-recovery worker owns, if one is running.
@@ -2316,7 +2315,7 @@ pub fn test_web_placements(app: &mut SolveApp, ctx: &egui::Context) -> (Option<e
 
 #[cfg(feature = "test-support")]
 pub fn test_age_recovery_wait(app: &mut SolveApp) {
-    app.tickets.work_items_record.deferred_since = Some(std::time::Instant::now() - std::time::Duration::from_secs(31));
+    work_items_record::test_age_recovery_wait(app);
 }
 
 #[cfg(feature = "test-support")]
@@ -2876,7 +2875,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             let context = field("context");
             let opening = kind == "ticket_work_items_delivery_open";
             let id = field("comparison");
-            let account = work_items_record::AccountEpoch(app.tickets.account_epoch);
+            let account = work_items_record::account_epoch(app);
             let attempt_root = app.tickets.work_items.comparison_root(context, id).map(Path::to_owned);
             let target = if opening {
                 field("target").to_string()

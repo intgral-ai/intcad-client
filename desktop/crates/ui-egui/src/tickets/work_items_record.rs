@@ -53,7 +53,7 @@ pub struct RecoveryNotice {
 }
 
 /// An interrupted publication recovery running on a worker, so the owner never blocks on Git.
-pub struct RecoveryRun {
+struct RecoveryRun {
     root: PathBuf,
     result: std::sync::mpsc::Receiver<RecoveryReply>,
     account: AccountEpoch,
@@ -180,13 +180,13 @@ pub struct State {
     /// Adoption archives a person can restore or keep from the banner.
     pub archives: Vec<RecoveryArchive>,
     /// A differing current file waiting for the person's explicit replacement confirmation.
-    pub restore_confirm: Option<Vec<RestoreConflict>>,
+    restore_confirm: Option<Vec<RestoreConflict>>,
     /// The root the restore decision belongs to.
-    pub(crate) restore_confirm_root: Option<PathBuf>,
+    restore_confirm_root: Option<PathBuf>,
     /// An unfinished delivery waiting for the person's explicit discard confirmation.
-    pub discard_confirm: Option<DiscardConfirmation>,
+    discard_confirm: Option<DiscardConfirmation>,
     /// The root the discard decision belongs to.
-    pub(crate) discard_confirm_root: Option<PathBuf>,
+    discard_confirm_root: Option<PathBuf>,
     pub inspect: Option<Vec<InspectEntry>>,
     pub error: Option<PageError>,
     /// Late worker errors kept with the checkout that admitted the work, never shown on another.
@@ -196,23 +196,24 @@ pub struct State {
     /// A checked-out publication this scan finished or restored.
     pub recovered: Option<RecoveryNotice>,
     /// When a scan first found a save or load still writing.
-    pub(crate) deferred_since: Option<std::time::Instant>,
+    deferred_since: Option<std::time::Instant>,
     /// The root the wait belongs to; a project change resets it.
-    pub(crate) deferred_root: Option<PathBuf>,
+    deferred_root: Option<PathBuf>,
     /// The page's visible wait, or `None` when no scan is deferred.
     pub wait: Option<RecoveryWait>,
     /// Every root with at least one design open in this window. A close/reopen is a new open.
-    pub(crate) open_roots: BTreeSet<PathBuf>,
+    open_roots: BTreeSet<PathBuf>,
     /// Roots whose one automatic project-open recovery is still available.
-    pub(crate) project_open: BTreeSet<PathBuf>,
+    project_open: BTreeSet<PathBuf>,
     /// Roots whose admitted write or explicit recovery waits for the first real scan.
-    pub(crate) pending_recovery: BTreeSet<PathBuf>,
+    pending_recovery: BTreeSet<PathBuf>,
+    account_epoch: AccountEpoch,
     /// The page's Recover action after an incomplete publication, running on a worker.
-    pub recovering: Option<RecoveryRun>,
+    recovering: Option<RecoveryRun>,
     /// The page's Inspect action, reading the reported blobs on a worker.
     pub inspecting: Option<InspectRun>,
     /// The page's lock Recover action, proving and retiring a writer marker on a worker.
-    pub locking: Option<RecoveryRun>,
+    locking: Option<RecoveryRun>,
     /// Host tests: outcomes the next allowed scan applies instead of reading a journal.
     #[cfg(feature = "test-support")]
     pub test_recovery: Option<Vec<Recovery>>,
@@ -224,7 +225,11 @@ pub struct State {
 /// The account generation that earned a write. A job captures it when it starts; a completion
 /// from another account may report its bytes but cannot admit recovery under the new session.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct AccountEpoch(pub u64);
+pub struct AccountEpoch(u64);
+
+pub(crate) fn account_epoch(app: &SolveApp) -> AccountEpoch {
+    app.tickets.work_items_record.account_epoch
+}
 
 /// What a write-shaped request actually did. `started` means it was admitted and a worker for
 /// `root` began; it may have written. Refusals, spawn failures and read-only replies set false.
@@ -314,8 +319,9 @@ fn notice_root(root: &std::path::Path) -> PathBuf {
 /// Sign-out, account switch and refused sign-in revoke the old account's write admissions.
 /// Signing in does not earn an admission: a signed-out account cannot start a write.
 pub fn account_changed(app: &mut SolveApp) {
-    app.tickets.account_epoch = app.tickets.account_epoch.wrapping_add(1);
-    app.tickets.work_items_record.pending_recovery.clear();
+    let state = &mut app.tickets.work_items_record;
+    state.account_epoch = AccountEpoch(state.account_epoch.0.wrapping_add(1));
+    state.pending_recovery.clear();
 }
 
 /// A read, retry or refused request: invalidate the scan only. Never admits recovery and never
@@ -342,7 +348,7 @@ pub fn write_finished(app: &mut SolveApp, report: WriteReport) {
             notices.remove(&key);
         }
     }
-    if !started || account != AccountEpoch(app.tickets.account_epoch) {
+    if !started || account != account_epoch(app) {
         return;
     }
     let state = &mut app.tickets.work_items_record;
@@ -900,7 +906,7 @@ fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<()
                 Some((path.clone(), value.as_str().map(str::to_string)))
             }).collect::<std::collections::BTreeMap<_, _>>()
         });
-        let outcome = run_archive_write(app.tickets.account_epoch, &root, |begin| {
+        let outcome = run_archive_write(account_epoch(app), &root, |begin| {
             restore_recovery_archive_tracked(&git, id, confirm, expected.as_ref(), || live_guard(), begin)
         });
         let outcome = finish_archive_write(app, outcome)?;
@@ -927,7 +933,7 @@ fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<()
         }
     } else if kind == "ticket_work_items_recovery_discard" {
         let confirm = action.get("confirm").and_then(Value::as_bool) == Some(true);
-        let outcome = run_archive_write(app.tickets.account_epoch, &root, |begin| {
+        let outcome = run_archive_write(account_epoch(app), &root, |begin| {
             discard_publication_archive_tracked(&git, id, confirm, || live_guard(), begin)
         });
         let outcome = finish_archive_write(app, outcome)?;
@@ -943,7 +949,7 @@ fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<()
             }
         }
     } else {
-        let outcome = run_archive_write(app.tickets.account_epoch, &root, |begin| {
+        let outcome = run_archive_write(account_epoch(app), &root, |begin| {
             keep_recovery_archive_tracked(&git, id, begin)
         });
         finish_archive_write(app, outcome)?;
@@ -953,12 +959,12 @@ fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<()
 }
 
 fn run_archive_write<T>(
-    epoch: u64, root: &std::path::Path,
+    account: AccountEpoch, root: &std::path::Path,
     run: impl FnOnce(&mut dyn FnMut()) -> Result<T, intcad_project::work_items::ActionError>,
 ) -> (WriteReport, Result<T, PageError>) {
     let mut may_have_written = false;
     let result = run(&mut || may_have_written = true).map_err(|error| PageError::of_action(&error));
-    (WriteReport::from_outcome(root.to_owned(), may_have_written, AccountEpoch(epoch), None), result)
+    (WriteReport::from_outcome(root.to_owned(), may_have_written, account, None), result)
 }
 
 fn finish_archive_write<T>(app: &mut SolveApp, (report, result): (WriteReport, Result<T, PageError>)) -> Result<T, PageError> {
@@ -995,7 +1001,7 @@ fn start_recovery(app: &mut SolveApp, ctx: &egui::Context, kind: RecoveryKind) -
     if kind.run_slot(&mut app.tickets.work_items_record).is_some() {
         return Err(owner_wait());
     }
-    let account = AccountEpoch(app.tickets.account_epoch);
+    let account = account_epoch(app);
     let (send, result) = std::sync::mpsc::channel();
     #[cfg(feature = "test-support")]
     let gate = (!matches!(kind, RecoveryKind::Lock)).then(take_test_gate).flatten();
@@ -1133,6 +1139,15 @@ pub(crate) fn test_age_inspect(app: &mut SolveApp) {
     if let Some(run) = app.tickets.work_items_record.inspecting.as_mut() {
         run.started = std::time::Instant::now() - std::time::Duration::from_secs(61);
     }
+}
+
+#[cfg(feature = "test-support")]
+pub(super) fn test_age_recovery_wait(app: &mut SolveApp) {
+    app.tickets.work_items_record.deferred_since = Some(std::time::Instant::now() - std::time::Duration::from_secs(31));
+}
+
+pub(super) fn recovery_busy(app: &SolveApp) -> bool {
+    app.tickets.work_items_record.recovering.is_some()
 }
 
 /// The page's **Recover anyway** action: run recovery despite a writer that has not settled.

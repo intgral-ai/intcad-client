@@ -372,7 +372,7 @@ fn start_record(app: &mut SolveApp, task: RecordTask) {
 fn spawn_record(app: &mut SolveApp, task: RecordTask) {
     let (tx, rx) = std::sync::mpsc::channel();
     let generation = app.save_record.generation;
-    let account = crate::tickets::AccountEpoch(app.tickets.account_epoch);
+    let account = crate::tickets::work_items_account_epoch(app);
     let root = task.root();
     let path = task.path();
     #[cfg(feature = "test-support")]

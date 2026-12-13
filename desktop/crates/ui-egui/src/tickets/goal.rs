@@ -194,7 +194,7 @@ struct Worker {
     result: mpsc::Receiver<Completion>,
     epoch: u64,
     /// The account generation that admitted this worker.
-    account_epoch: u64,
+    account: super::work_items_record::AccountEpoch,
     request: Request,
     /// An admitted publication runs to completion and is reconciled even if the view is gone.
     protected: bool,
@@ -534,14 +534,14 @@ fn complete_publication(app: &mut SolveApp, mut worker: Worker) {
         Err(_) => (worker.unavailable.take().expect("an admitted publication has an unavailable result"), true),
     };
     let root = worker.root.expect("an admitted publication has a checkout");
-    apply_publication(app, worker.request, completion, root, disconnected, worker.account_epoch);
+    apply_publication(app, worker.request, completion, root, disconnected, worker.account);
 }
 
 /// The owner takes one admitted publication result. `request` is the page's corroborating
 /// request; reconciliation does not depend on the view still showing it.
 fn apply_publication(
     app: &mut SolveApp, request: Request, completion: Completion, root: PathBuf,
-    disconnected: bool, account_epoch: u64,
+    disconnected: bool, account: super::work_items_record::AccountEpoch,
 ) {
     pass_host(app);
     let state = &mut app.tickets;
@@ -582,8 +582,7 @@ fn apply_publication(
         crate::tickets::queue_reload_paths(app, &root, paths);
     }
     // A revoked page reply loses only its text; the hold and reload above remain recorded.
-    use super::work_items_record::{AccountEpoch, WriteReport, write_finished};
-    let account = AccountEpoch(account_epoch);
+    use super::work_items_record::{WriteReport, write_finished};
     let report = if disconnected {
         WriteReport::disconnected(root, account, notice)
     } else {
@@ -685,7 +684,7 @@ fn spawn(
     state.work_items_goal.reply = Some(Reply { request: request.clone(), outcome: Outcome::Pending });
     match thread {
         Ok(thread) => state.work_items_goal.worker = Some(Worker {
-            thread, result, epoch, account_epoch: 0, request, protected: false, root: None, unavailable: None,
+            thread, result, epoch, account: super::work_items_record::AccountEpoch::default(), request, protected: false, root: None, unavailable: None,
         }),
         Err(_) => {
             dismiss(state);
@@ -727,10 +726,10 @@ fn spawn_publication(
     });
     let epoch = app.tickets.work_items_goal.epoch;
     app.tickets.work_items_goal.reply = Some(Reply { request: request.clone(), outcome: Outcome::Pending });
-    let account_epoch = app.tickets.account_epoch;
+    let account = super::work_items_record::account_epoch(app);
     match thread {
         Ok(thread) => app.tickets.work_items_goal.worker = Some(Worker {
-            thread, result, epoch, account_epoch, request, protected: true, root: Some(root), unavailable: Some(unavailable),
+            thread, result, epoch, account, request, protected: true, root: Some(root), unavailable: Some(unavailable),
         }),
         Err(_) => publication_did_not_start(app, request),
     }

@@ -48,7 +48,7 @@ fn bypasses(source: &str) -> Vec<&'static str> {
         .filter(|word| !word.is_empty()).collect();
     let mut found = Vec::new();
     for name in [
-        "pending_recovery", "project_open", "restore_confirm", "restore_confirm_root",
+        "pending_recovery", "project_open", "open_roots", "restore_confirm", "restore_confirm_root",
         "discard_confirm", "discard_confirm_root", "work_items_record_changed",
     ] {
         if words.contains(&name) {
@@ -79,6 +79,7 @@ fn the_guard_catches_each_bypass_form() {
         ("state.pending_recovery .take()", "pending_recovery"),
         ("state.pending_recovery = Default::default();", "pending_recovery"),
         ("state.project_open.insert(root);", "project_open"),
+        ("state.open_roots.insert(root);", "open_roots"),
         ("state.restore_confirm = Some(files);", "restore_confirm"),
         ("state.restore_confirm_root.take();", "restore_confirm_root"),
         ("state.discard_confirm.clear();", "discard_confirm"),
