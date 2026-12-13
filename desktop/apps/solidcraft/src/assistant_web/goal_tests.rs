@@ -4309,7 +4309,7 @@ fn the_host_words_each_notice_operation_and_outcome_in_en_and_zh() {
              "The change may have been recorded, but the app could not verify what changed. Check and recover before trying again.",
              "The change was recorded, but this project's files may not be complete. Check and recover before continuing."]),
         ("zh",
-            ["已确认的 Example item 更改已交付到此项目。", "已撤销对 Example item 的交付。", "已为 Example item 恢复 Box.sc 的较早版本。"],
+            ["对 Example item 的更改已确认并交付到此项目。", "已撤销对 Example item 的交付。", "已为 Example item 恢复 Box.sc 的较早版本。"],
             ["向 Example item 交付更改。", "撤销对 Example item 的交付。", "为 Example item 恢复 Box.sc。"],
             ["已记录到此项目的历史中。",
              "更改可能已被记录，但应用无法确认更改了什么。重试前请检查并恢复。",
