@@ -42,6 +42,17 @@ pub(crate) enum GuardRefusal {
     },
 }
 
+impl GuardRefusal {
+    /// The billing reason for releasing an admission this refusal stopped before dispatch: the
+    /// account refusal it reports, or an unstarted local refusal for everything else.
+    pub(crate) fn release_code(&self) -> RefusalCode {
+        match self {
+            Self::SignInRequired { .. } => RefusalCode::AuthRequired,
+            _ => RefusalCode::UnsafeToStart,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct GuardedAdmission {
     pub(crate) expected: DocumentStamp,
