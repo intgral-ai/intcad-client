@@ -6502,17 +6502,20 @@ pub(super) mod tests {
         let [Recovery::Manual { action: archive, directory }] = outcomes.as_slice() else { panic!("{outcomes:?}") };
         let manifest = directory.join("action.json");
         let archive_bytes = std::fs::read(&manifest).unwrap();
+        let RestoreOutcome::ConfirmationRequired { files } = restore_recovery_archive(&git, archive, false, None, || Ok(())).unwrap()
+            else { panic!("the archive requires a reviewed replacement") };
+        let pins = files.into_iter().map(|file| (file.path, file.current_sha256)).collect();
         let newer = write_adoption_fixture(&git, "newer", "Later.sc", b"later saved bytes");
         let journal_bytes = std::fs::read(&newer).unwrap();
         without_checkout_writes(&git, || {
-            let result = restore_recovery_archive(&git, archive, true, None, || Ok(()));
+            let result = restore_recovery_archive(&git, archive, true, Some(&pins), || Ok(()));
             assert!(matches!(result, Err(ActionError::Git(GitError::InterruptedAction(_)))), "{result:?}");
         });
         assert_eq!(std::fs::read(&newer).unwrap(), journal_bytes);
         assert_eq!(std::fs::read(&manifest).unwrap(), archive_bytes);
         assert!(matches!(recover(&git).unwrap().as_slice(), [Recovery::Manual { action, .. }] if action == "newer"));
         assert!(!newer.exists());
-        assert!(matches!(restore_recovery_archive(&git, archive, false, None, || Ok(())).unwrap(), RestoreOutcome::Restored { .. }));
+        assert!(matches!(restore_recovery_archive(&git, archive, true, Some(&pins), || Ok(())).unwrap(), RestoreOutcome::Restored { .. }));
         assert_eq!(std::fs::read(design).unwrap(), saved);
     }
 
