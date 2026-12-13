@@ -447,11 +447,6 @@ fn assert_sign_in(reply: &Value, command: &str, what: &str) {
     assert_eq!(reply["errorDetails"]["details"]["command"], command, "{what}: {reply}");
 }
 
-/// Past the sign-in rule: whatever the request does next, it was not refused for want of one.
-fn assert_not_sign_in(reply: &Value, what: &str) {
-    assert_ne!(reply["errorDetails"]["code"], "AUTH_REQUIRED", "{what}: {reply}");
-    assert!(!reply.to_string().contains("sign in to change tickets"), "{what}: {reply}");
-}
 
 #[test]
 fn a_signed_out_assistant_write_is_refused_in_every_shape_and_changes_nothing() {
@@ -567,15 +562,14 @@ fn a_signed_in_assistant_write_has_todays_exact_outcome() {
 }
 
 #[test]
-fn requests_without_a_chat_turn_are_unchanged() {
+fn requests_without_a_chat_turn_have_todays_exact_outcome() {
+    // A person's own request is not the Assistant's: the sign-in rule does not apply, and
+    // dispatch answers exactly as it does signed in.
     for who in [Who::SignedOut, Who::NoPort] {
         let mut h = app(who);
-        let stamp = stamp(&mut h);
-        for (_, sent, params) in writes() {
-            for (what, method, envelope) in shapes(sent, &params, &stamp) {
-                let reply = send(&mut h, method, envelope, false);
-                assert_not_sign_in(&reply, &format!("{who:?} without a chat turn, {sent} {params}, {what}"));
-            }
+        for (id, sent, params) in writes() {
+            let reply = send(&mut h, "engine.execute", json!({"command":sent,"params":params}), false);
+            assert_signed_in_write_outcome(&reply, id, sent, false, &format!("{who:?} without a chat turn, {sent}"));
         }
     }
 }
@@ -645,7 +639,11 @@ fn queued(who: Who, envelope: Value) -> Value {
 fn the_window_queue_refuses_a_signed_out_assistant_write_at_admission() {
     let envelope = json!({"command":"ticket.update","params":{"id":"T1","action":"state","to":"blocked","text":"waiting"}});
     assert_sign_in(&queued(Who::SignedOut, envelope.clone()), "ticket.update", "queued, signed out");
-    assert_not_sign_in(&queued(Who::SignedIn, envelope), "queued, signed in");
+    assert_eq!(
+        queued(Who::SignedIn, envelope),
+        json!({"ok":false,"error":"unknown command `ticket.update`"}),
+        "queued, signed in: the queue passes it to today's dispatch"
+    );
 }
 
 #[test]
