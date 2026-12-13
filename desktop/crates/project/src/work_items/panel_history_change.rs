@@ -1033,7 +1033,10 @@ fn publish_checked_with_ack(
     }
     let (ack, paths) = if checked_out {
         let mut may_have_written = false;
-        match action::publish_target_tracked(git, update.clone(), &[], || may_have_written = true) {
+        match action::publish_target_tracked(git, update.clone(), &[], || {
+            may_have_written = true;
+            Ok(())
+        }) {
             Ok(publication) => (receive(Ok(())), publication.paths),
             Err(error) => {
                 let dirty = match &error {

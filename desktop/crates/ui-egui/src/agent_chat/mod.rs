@@ -441,6 +441,7 @@ struct ModelRevert {
 
 #[derive(Default)]
 pub struct AgentChat {
+    pub(crate) conversation: Arc<()>,
     /// The panel is shown (View menu, the application bar's chat button, Ctrl+Shift+A).
     pub open: bool,
     /// Only while dispatching this conversation's own admitted tool request. Window state:
@@ -2399,6 +2400,8 @@ pub fn new_chat(app: &mut SolveApp) {
     }
     decline_all(app, "the chat was cleared");
     end_turn(app);
+    crate::work_items_session::release_conversation(app);
+    app.agent_chat.conversation = Arc::default();
     let block = crate::tickets::session_block(app);
     let chat = &mut app.agent_chat;
     review::forget(chat);

@@ -23,6 +23,8 @@ use super::policy::{self, Change};
 /// Why a delivery or history operation was refused.
 #[derive(Debug)]
 pub enum DeliveryError {
+    GateBlocked(Box<gate::GateReport>, policy::Refusal),
+    WriterRevoked,
     Git(GitError),
     Lock(LockError),
     /// The item id, ref or candidate is not usable.
@@ -45,6 +47,8 @@ pub enum DeliveryError {
 impl fmt::Display for DeliveryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::GateBlocked(report, refusal) => write!(f, "{}: {}", refusal, report.reasons().join("; ")),
+            Self::WriterRevoked => f.write_str("the original writer is no longer authorized"),
             Self::Git(error) => write!(f, "{error}"),
             Self::Lock(error) => write!(f, "{error}"),
             Self::Invalid(message) => write!(f, "{message}"),
@@ -263,6 +267,7 @@ fn require_delivery_evidence(git: &Git) -> Result<(), DeliveryError> {
 }
 
 struct GoalDeliveryPins<'a> {
+    authorized: &'a dyn Fn() -> bool,
     source_tip: &'a str,
     task_refs: &'a [(String, String)],
 }
@@ -406,23 +411,35 @@ fn deliver_with_review_held(
         (&frozen.source_ref, accepted_source),
         (&candidate_ref, &frozen.commit),
     ];
-    if let Some(GoalDeliveryPins { task_refs, .. }) = goal_pins {
+    if let Some(GoalDeliveryPins { task_refs, .. }) = &goal_pins {
         if git.refs(&["refs/heads/task"])? != task_refs.to_vec() {
             return Err(DeliveryError::Invalid(
                 "the Work Items evidence changed during delivery; review the goal again".into(),
             ));
         }
-        for (name, tip) in task_refs {
+        for (name, tip) in *task_refs {
             if !expected.iter().any(|(existing, _)| *existing == name.as_str()) {
                 expected.push((name.as_str(), tip.as_str()));
             }
         }
     }
+    let mut revoked = false;
     let publication = super::action::publish_target_tracked(
         git, RefUpdate { name: target_ref.clone(), new: commit.clone(), old: target_tip },
         &expected,
-        || began(DeliveryProposal { target: target_ref.clone(), commit: commit.clone(), receipt: path.clone() }),
-    )?;
+        || {
+            if goal_pins.as_ref().is_some_and(|pins| !(pins.authorized)()) {
+                revoked = true;
+                return Err(ActionError::Verification("the original writer is no longer authorized".into()));
+            }
+            began(DeliveryProposal { target: target_ref.clone(), commit: commit.clone(), receipt: path.clone() });
+            Ok(())
+        },
+    );
+    if revoked {
+        return Err(DeliveryError::WriterRevoked);
+    }
+    let publication = publication?;
     Ok(Delivery {
         commit,
         tree,
@@ -459,6 +476,12 @@ pub fn deliver_goal(
     goal: &str,
     review: &str,
     expected_target: &str,
+) -> Result<Delivery, DeliveryError> {
+    deliver_goal_checked(root, actor, goal, review, expected_target, || true)
+}
+
+pub fn deliver_goal_checked(
+    root: &Path, actor: &Actor, goal: &str, review: &str, expected_target: &str, authorized: impl Fn() -> bool,
 ) -> Result<Delivery, DeliveryError> {
     format::safe_id(goal).map_err(|error| invalid(error.to_string()))?;
     let git = Git::open(root)?.exact_local_objects();
@@ -512,17 +535,13 @@ pub fn deliver_goal(
         }
         let report = gate::evaluate_at(&git, goal, &frozen.commit, Some(&frozen.source))
             .map_err(delivery_check)?;
+        if let Err(refusal) = policy::authorize(actor, &Change::Deliver { gate: &report.summary() }) {
+            return Err(DeliveryError::GateBlocked(Box::new(report), refusal));
+        }
         let closed = panel_goal::has_goal_closure(&git, goal, &source_tip, &report.candidate_tree)
             .map_err(delivery_check)?;
         if actor.is_agent() && !closed {
             return Err(invalid("close the goal for this candidate before delivering"));
-        }
-        if let Err(refusal) = policy::authorize(actor, &Change::Deliver { gate: &report.summary() }) {
-            return Err(invalid(format!(
-                "{}: {}",
-                refusal,
-                report.reasons().join("; ")
-            )));
         }
         (
             Confirm {
@@ -542,7 +561,7 @@ pub fn deliver_goal(
             "the Work Items evidence changed during review; review the goal again",
         ));
     }
-    let pins = GoalDeliveryPins { source_tip: &source_tip, task_refs: &task_refs_before };
+    let pins = GoalDeliveryPins { source_tip: &source_tip, task_refs: &task_refs_before, authorized: &authorized };
     deliver_with_review_held(&git, &lock, &confirm, actor, decision, None, Some(pins), |_| {})
 }
 

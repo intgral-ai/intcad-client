@@ -746,6 +746,7 @@ fn begin_registered_bridge(
         req.operation.as_ref().ok_or_else(|| Refusal::new(RefusalCode::CapabilityDenied, "the bridge did not mint a logical operation"))?;
     match account.begin_covered_bridge(scope, operation, required, req.deadline.as_ref())? {
         Admission::NewlyAdmitted { operation: admitted, grant } if &admitted == operation => {
+            let capability = grant.capability().wire();
             let admission = Admission::NewlyAdmitted { operation: admitted, grant };
             // HELD records an intent only, not an admitted server hold. A refused or ambiguous
             // begin leaves HELD; only a newly admitted same-ID receipt advances it to PENDING.
@@ -754,6 +755,7 @@ fn begin_registered_bridge(
                 let _ = settle_bridge_intent(store, account, scope, operation, SettlementIntent::Release(RefusalCode::AuthUnavailable), false);
                 return Err(Refusal::new(RefusalCode::AuthUnavailable, "the journal could not mark the bridge admission"));
             }
+            solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Admitted, operation, capability, "ok"));
             Ok(admission)
         }
         Admission::Refused(refusal) => Err(refusal),
@@ -1521,6 +1523,7 @@ fn queue_bridge_request(app: &mut SolveApp, mut req: ControlRequest, save: Optio
         req.window_work.as_ref().and_then(|pending| pending.as_ref().ok())
             .and_then(crate::work_items_session::dispatch::Pending::confirmed_checkouts)
     };
+    let keep_write_result = dedicated_project_write(&req);
     let (tx, rx) = std::sync::mpsc::channel();
     let reply = req.reply.clone();
     if std::thread::Builder::new()
@@ -1582,11 +1585,31 @@ fn queue_bridge_request(app: &mut SolveApp, mut req: ControlRequest, save: Optio
                 BridgeDisposition::Settle { intent, deferred } => {
                     settle_bridge_intent(store.as_mut(), account.as_mut(), &scope, &operation, intent, deferred)
                 }
-                BridgeDisposition::AlreadyTerminal => Ok(()),
+                BridgeDisposition::AlreadyTerminal => {
+                    solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Settled, &operation, Capability::Mcp.wire(), "AlreadyTerminal"));
+                    Ok(())
+                }
             };
             drop(tx);
             if let Ok(result) = result {
-                let _ = to_bridge.send(settled.map_or_else(|refusal| admission_refusal_json(&refusal), |()| result));
+                let reply = match settled {
+                    Ok(()) => result,
+                    Err(refusal) if keep_write_result
+                        && matches!(disposition, BridgeDisposition::Settle {
+                            intent: SettlementIntent::Commit(intcad_entitlement::BillingResult::Succeeded | intcad_entitlement::BillingResult::PartialRetained), ..
+                        }) =>
+                    {
+                        let notice = SettlementNotice {
+                            operation,
+                            kind: SettlementNoticeKind::TransportFailed {
+                                action: SettlementAction::Commit(intcad_entitlement::BillingResult::Succeeded), code: refusal.code,
+                            },
+                        };
+                        with_settlement_notice(result, Some(&notice))
+                    }
+                    Err(refusal) => admission_refusal_json(&refusal),
+                };
+                let _ = to_bridge.send(reply);
             }
         })
         .is_err()
@@ -1611,6 +1634,22 @@ fn settle_bridge_intent(
     operation: &OperationId,
     intent: SettlementIntent,
     deferred: bool,
+) -> Result<(), Refusal> {
+    let result = settle_bridge_journal(store, account, scope, operation, intent, deferred);
+    let (event, code) = match (&result, intent) {
+        (Err(refusal), _) => (BillingEvent::Deferred, format!("{:?}", refusal.code)),
+        (Ok(()), _) if deferred => (BillingEvent::Deferred, "Retained".into()),
+        (Ok(()), SettlementIntent::Release(code)) => (BillingEvent::Released, format!("{code:?}")),
+        (Ok(()), SettlementIntent::Commit(result)) => (BillingEvent::Settled, format!("{result:?}")),
+    };
+    solidcraft_engine::note!("{}", billing_log_line(event, operation, Capability::Mcp.wire(), &code));
+    result
+}
+
+#[cfg(any(test, not(target_arch = "wasm32")))]
+fn settle_bridge_journal(
+    store: &mut dyn OperationStore, account: &mut dyn AccountService,
+    scope: &AuthenticatedHostScope, operation: &OperationId, intent: SettlementIntent, deferred: bool,
 ) -> Result<(), Refusal> {
     use intcad_entitlement::{BillingResult, SaveOutcome};
     let unavailable = || Refusal::new(RefusalCode::AuthUnavailable, "the bridge settlement could not be recorded; do not rerun the tool");
@@ -2772,6 +2811,12 @@ fn finish_request(app: &mut SolveApp, req: &ControlRequest, admission: &Admissio
         settle_request_evidence(app, req, admission, decision, evidence)
     };
     if !decision.allowed() {
+        #[cfg(not(target_arch = "wasm32"))]
+        if dedicated_project_write(req) && matches!(evidence, ResultEvidence::Effect)
+            && let Outcome::Done(reply) = out
+        {
+            return Outcome::Done(with_settlement_notice(reply, notice.as_ref()));
+        }
         let CommitDecision::Drop { code } = decision else { return out };
         let reply = with_settlement_notice(
             admission_refusal_json(&Refusal::new(code, "refused before writing the result: the operation's authorization is no longer valid")),
@@ -2804,6 +2849,7 @@ pub fn start_work_save(app: &mut SolveApp, mut req: ControlRequest, lease: crate
         let _ = req.reply.send(result.response(app));
         return;
     }
+    req.dedicated_window_work = true;
     // Paid native saves use the bridge worker that owns the durable intent and original
     // credentials. An ordinary control connection cannot turn its admission into this route.
     if !free_entry(req.entry) && req.bridge_effect.is_none() {
@@ -2811,6 +2857,7 @@ pub fn start_work_save(app: &mut SolveApp, mut req: ControlRequest, lease: crate
         if req.entry == EntryCategory::GuiBridgeMcp && checked.is_ok() {
             let save = PendingWorkSave {
                 lease, session_uid: app.session.uid, document: app.session.document_stamp(),
+                design: app.session.path.clone(),
             };
             queue_bridge_request(app, req, Some(save));
         } else {
@@ -2845,6 +2892,7 @@ pub(crate) struct PendingWorkSave {
     lease: crate::work_items_session::WorkLease,
     session_uid: u64,
     document: solidcraft_engine::DocumentStamp,
+    design: Option<String>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2852,7 +2900,10 @@ pub(crate) fn resume_work_save(app: &mut SolveApp, mut req: ControlRequest, save
     if app.session.uid != save.session_uid || app.session.document_stamp() != save.document {
         release_unstarted(app, &mut req);
         let result = WorkSaveResult::Refused("ui.window_work_save_context_changed");
-        result.show(app);
+        if let Some(design) = save.design {
+            crate::tickets::record_design_notice(app, crate::tickets::WorkItemsRootKey::new(save.lease.copy()),
+                design, save.lease.actor().account.clone(), crate::tickets::DesignNotice::SaveStatus(result.status_and_key().1));
+        }
         let _ = req.reply.send(result.response(app));
         return;
     }
@@ -2922,6 +2973,13 @@ pub(crate) fn window_work_needs_bridge(req: &ControlRequest) -> bool {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn dedicated_project_write(req: &ControlRequest) -> bool {
+    req.dedicated_window_work && execute_command(&req.params).is_some_and(|command| {
+        command == "file.save" || crate::work_items_session::dispatch::recognized(command) == Some(true)
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl WindowWorkCompletion {
     pub(crate) fn started_flag(&self) -> Arc<AtomicBool> {
         self.req.work_started.clone()
@@ -2956,8 +3014,8 @@ pub(crate) enum WorkSaveResult {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl WorkSaveResult {
-    fn response(self, app: &SolveApp) -> ControlResponse {
-        let (status, key) = match self {
+    pub(crate) fn status_and_key(self) -> (&'static str, &'static str) {
+        match self {
             Self::Refused(key) => ("notSaved", key),
             Self::SaveUnverified => ("saveUnverified", "ui.window_work_save_unverified"),
             Self::Recorded => ("recorded", "ui.work_items_record_recorded_plain"),
@@ -2966,7 +3024,11 @@ impl WorkSaveResult {
             Self::SavedNotRecorded => ("savedNotRecorded", "ui.window_work_save_not_recorded"),
             Self::RecordUnverified => ("recordUnverified", "ui.window_work_save_record_unverified"),
             Self::Unchanged => ("unchanged", "ui.work_items_record_no_change"),
-        };
+        }
+    }
+
+    fn response(self, app: &SolveApp) -> ControlResponse {
+        let (status, key) = self.status_and_key();
         work_save_response(app, status, key)
     }
 
@@ -2990,11 +3052,9 @@ fn work_save_response(app: &SolveApp, status: &str, key: &str) -> ControlRespons
 #[cfg(not(target_arch = "wasm32"))]
 impl WorkSaveCompletion {
     pub(crate) fn finish(self, app: &mut SolveApp, result: WorkSaveResult) {
-        result.show(app);
-        if matches!(result, WorkSaveResult::Recorded | WorkSaveResult::RecordedNeedsRecovery | WorkSaveResult::Unchanged)
-            && let Some((checkout, design, account)) = self.origin
-        {
-            crate::tickets::clear_unapproved_notice(app, checkout, design, account);
+        if let Some((checkout, design, account)) = self.origin {
+            crate::tickets::record_design_notice(app, checkout, design, account,
+                crate::tickets::DesignNotice::SaveStatus(result.status_and_key().1));
         }
         // Once disk bytes are known to have been saved the operation had an effect even when
         // the response must not claim a recorded version.

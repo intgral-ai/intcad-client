@@ -188,23 +188,13 @@ pub fn test_fail_next_inbox_git_read(app: &mut SolveApp, argument: &str) {
     app.tickets.work_items_inbox.fail_next_read_arg = Some(argument.to_owned());
 }
 
-/// Feed the owner the projection a worker would return if only its final ref probe timed out.
+/// Feed the owner the error returned by a timed-out final ref probe.
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub fn test_final_probe_timeout(app: &mut SolveApp, ctx: &egui::Context) {
     let state = &mut app.tickets.work_items_inbox;
     let (send, read) = mpsc::channel();
-    send.send(Ok(Some(Projection {
-        refs: state.refs.clone().expect("the fixture needs a completed projection"),
-        goals: state.snapshot.goals.iter().map(|goal| GoalProgress {
-            incomplete: true, ..goal.clone()
-        }).collect(),
-        requests: state.snapshot.requests.clone(),
-        unknown: state.snapshot.unknown,
-        incomplete: true,
-        limited: true,
-        spawn_count: state.snapshot.test_spawn_count,
-    }))).unwrap();
+    send.send(Err(StoreError::Git(GitError::ReadLimited))).unwrap();
     state.reading = Some((state.snapshot.generation, read));
     poll(app, ctx);
 }
@@ -459,17 +449,12 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
             || gate.as_ref().is_none_or(|gate| !gate.current)
             || target.as_ref().is_some_and(|target| incomplete_history.contains(&target.tip));
         let mut outstanding = false;
-        let linked: Vec<_> = tasks.iter().filter_map(|found| found.item.as_ref())
-            .filter(|child| child.kind == "ticket" && child.links.iter().any(|link| link.rel == "parent" && link.id == item.id))
-            .map(|child| child.id.clone()).collect();
-        let mut related: BTreeSet<_> = linked.iter().cloned().collect();
-        related.insert(item.id.clone());
+        let (linked, mut related) = gate::goal_scope(&tasks, item);
         if let Some(report) = &gate {
             related.extend(report.unintegrated_tickets.iter().cloned());
         }
         let mut requirements = Vec::new();
         for link in item.links.iter().filter(|link| link.rel == "requires") {
-            related.insert(link.id.clone());
             let definition = items.get(link.id.as_str()).and_then(|found| {
                 let item = found.item.as_ref()?;
                 if item.kind != "requirement" { return None }
@@ -555,14 +540,10 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
             incomplete: goal_incomplete,
         });
     }
-    match git.refs(&patterns) {
+    match git.final_probe().refs(&patterns) {
         Ok(current) if current == refs => {}
         Ok(_) => return Err(StoreError::Refused("the inbox records changed while being read".into())),
-        Err(error) => {
-            limited |= matches!(error, GitError::ReadLimited);
-            incomplete = true;
-            for goal in &mut goals { goal.incomplete = true; }
-        }
+        Err(error) => return Err(error.into()),
     }
     Ok(Some(Projection {
         refs, goals, requests, unknown, incomplete: incomplete || limited, limited,

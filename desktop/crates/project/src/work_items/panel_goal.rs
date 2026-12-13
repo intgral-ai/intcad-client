@@ -1140,6 +1140,12 @@ pub fn close_goal(
     goal: &str,
     review: &str,
 ) -> Result<GoalClosed, WorkItemsError> {
+    close_goal_checked(root, actor, goal, review, || true)
+}
+
+pub fn close_goal_checked(
+    root: &Path, actor: &Actor, goal: &str, review: &str, authorized: impl Fn() -> bool,
+) -> Result<GoalClosed, WorkItemsError> {
     format::safe_id(goal)?;
     let git = Git::open(root)?.exact_local_objects();
     let reference = WorkItems::task_ref_for(goal);
@@ -1190,11 +1196,9 @@ pub fn close_goal(
     }
     let report = gate::evaluate_at(&reads, goal, &frozen.commit, Some(&frozen.source))
         .map_err(work_item_check_error)?;
-    policy::authorize(actor, &Change::CloseGoal { gate: &report.summary() }).map_err(
-        |refusal| {
-            work_item_refused(format!("{}: {}", refusal, report.reasons().join("; ")))
-        },
-    )?;
+    if let Err(refusal) = policy::authorize(actor, &Change::CloseGoal { gate: &report.summary() }) {
+        return Err(WorkItemsError::GateBlocked(Box::new(report), refusal));
+    }
 
     let mut changes = Vec::with_capacity(report.requirements.len() + 1);
     for (_, _, check) in &report.requirements {
@@ -1246,6 +1250,9 @@ pub fn close_goal(
         return Err(work_item_refused(
             "the Work Items evidence changed during closure; try again",
         ));
+    }
+    if !authorized() {
+        return Err(WorkItemsError::WriterRevoked);
     }
     let commit = store::commit_reviewed_locked(
         &git, &lock, &reference, &goal_tip, &changes, &message,

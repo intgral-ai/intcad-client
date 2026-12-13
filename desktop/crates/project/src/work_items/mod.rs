@@ -67,7 +67,7 @@ pub use contribution::{
     ContributionError, ContributionPlan, ContributionStarted, plan_contribution,
     start_contribution,
 };
-pub use deliver::{Confirm, Delivery, History, deliver_goal};
+pub use deliver::{Confirm, Delivery, DeliveryError, History, deliver_goal, deliver_goal_checked};
 pub use format::{Event, FormatError, Item, Link};
 pub use gate::{evaluate, GateReport, RequirementVerdict};
 pub use git::{Git, GitError};
@@ -79,12 +79,14 @@ pub use migrate::ImportReport;
 pub use panel_definition::{MAX_VOLUME_MM3, MIN_TRANSACTION_GIT};
 pub use situation::{Action, FileName, PageError, RefusalReason, Situation};
 pub use store::{Confirmed, CreateDraft, Created, Discovery, Edited, Found, StoreError, WorkItems};
-pub use panel_goal::{GoalClosed, close_goal};
+pub use panel_goal::{GoalClosed, close_goal, close_goal_checked};
 pub use transport::{Publish, PublishReport};
 
 /// Why a Work Items operation was refused.
 #[derive(Debug)]
 pub enum WorkItemsError {
+    GateBlocked(Box<gate::GateReport>, policy::Refusal),
+    WriterRevoked,
     /// The project is not a usable Work Items repository.
     Store(StoreError),
     /// Git was unavailable or refused the command.
@@ -102,6 +104,8 @@ pub enum WorkItemsError {
 impl std::fmt::Display for WorkItemsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::GateBlocked(report, refusal) => write!(f, "{}: {}", refusal, report.reasons().join("; ")),
+            Self::WriterRevoked => f.write_str("the original writer is no longer authorized"),
             Self::Store(error) => write!(f, "{error}"),
             Self::Git(error) => write!(f, "{error}"),
             Self::Lock(error) => write!(f, "{error}"),
@@ -122,7 +126,7 @@ impl WorkItemsError {
             Self::Git(error) => error.is_identity(),
             Self::Action(error) => error.is_identity(),
             Self::Integration(error) => error.is_identity(),
-            Self::Lock(_) | Self::Format(_) => false,
+            Self::Lock(_) | Self::Format(_) | Self::GateBlocked(..) | Self::WriterRevoked => false,
         }
     }
 }

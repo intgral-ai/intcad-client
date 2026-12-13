@@ -301,6 +301,14 @@ pub fn start_contribution(
     })
 }
 
+pub fn start_contribution_checked(
+    git: &Git, actor: &Actor, plan: &ContributionPlan, authorized: impl Fn() -> bool,
+) -> Result<ContributionStarted, ContributionError> {
+    start_contribution_tracked(git, actor, plan, |git, directory, branch| {
+        git.worktree_add_branch(directory, branch)
+    }, || {}, |_| authorized())
+}
+
 fn start_contribution_with(
     git: &Git,
     actor: &Actor,
@@ -398,6 +406,9 @@ fn start_contribution_tracked(
     // A crash between this ref and `worktree add` leaves an orphan contribution branch with no
     // checkout. That is tracked, not auto-repaired: the row is still listed (the label comes from
     // the start commit) but offers no Open, because no registered worktree exists for it.
+    if !verify(git.root()) {
+        return Err(refused(super::RefusalReason::CheckoutChanged, "the original writer or checkout changed before starting the contribution"));
+    }
     begin();
     git.update_ref(&RefUpdate {
         name: plan.reference.clone(),

@@ -1393,6 +1393,8 @@ impl Situation {
             WorkItemsError::Format(_) => Self::ProjectUnusable,
             WorkItemsError::Action(error) => Self::of_action(error),
             WorkItemsError::Integration(error) => Self::of_integration(error),
+            WorkItemsError::GateBlocked(..) => Self::Incomplete,
+            WorkItemsError::WriterRevoked => Self::Changed,
         }
     }
 
@@ -1481,6 +1483,8 @@ impl From<&DeliveryError> for Situation {
             DeliveryError::Io(_) => Situation::Incomplete,
             DeliveryError::Stale { .. } | DeliveryError::MissingCandidate(_) => Situation::Changed,
             DeliveryError::Unresolved(_) => Situation::ForeignChanges,
+            DeliveryError::GateBlocked(..) => Situation::Incomplete,
+            DeliveryError::WriterRevoked => Situation::Changed,
         }
     }
 }

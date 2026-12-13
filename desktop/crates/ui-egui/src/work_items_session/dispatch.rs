@@ -225,6 +225,7 @@ impl WorkAction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
     Unavailable,
+    OwnedByAnotherConversation,
     Invalid,
     Changed,
     Busy,
@@ -259,6 +260,10 @@ impl WorkFailure {
     fn response(self, app: &SolveApp) -> Value {
         let (code, message) = match self.reason {
             Reason::Unavailable => ("WORK_NOT_AVAILABLE", "ui.window_work_action_unavailable"),
+            Reason::OwnedByAnotherConversation => (
+                "WORK_CONVERSATION_ACTIVE",
+                "ui.window_work_conversation_active",
+            ),
             Reason::Invalid => ("INVALID_REQUEST", "ui.window_work_action_invalid"),
             Reason::Changed => ("WORK_CHANGED", "ui.window_work_action_changed"),
             Reason::Busy => ("WORK_BUSY", "ui.window_work_action_busy"),
@@ -380,6 +385,7 @@ impl Pending {
     }
 
     fn check(&self, app: &mut SolveApp, resuming: bool) -> Result<(), WorkFailure> {
+        check_conversation(app)?;
         if app.quit_requested || (!resuming && app.docs.quitting.is_some()) {
             return Err(WorkFailure::new(Reason::Busy));
         }
@@ -434,7 +440,20 @@ fn selection_pin(app: &SolveApp, lease: &WorkLease, kind: Kind) -> SelectionPin 
     }
 }
 
+fn check_conversation(app: &SolveApp) -> Result<(), WorkFailure> {
+    if app
+        .work_items_session
+        .owner
+        .as_ref()
+        .is_some_and(|owner| !Arc::ptr_eq(owner, &app.agent_chat.conversation))
+    {
+        return Err(WorkFailure::new(Reason::OwnedByAnotherConversation));
+    }
+    Ok(())
+}
+
 pub(crate) fn capture(app: &mut SolveApp, params: &Value) -> Result<Pending, WorkFailure> {
+    check_conversation(app)?;
     let binding = app
         .work_items_session
         .active
@@ -548,25 +567,6 @@ pub(crate) fn refuse_guard(
         crate::agent_chat::record_sign_in_notice(app);
     }
     let _ = req.reply.send(execution_guard::refusal_json(&error));
-}
-
-pub fn start(app: &mut SolveApp, lease: WorkLease, action: WorkAction) -> Result<(), WorkFailure> {
-    if app.quit_requested || app.docs.quitting.is_some() {
-        return Err(WorkFailure::new(Reason::Busy));
-    }
-    check_save_lease(app, &lease).map_err(|_| WorkFailure::new(Reason::Changed))?;
-    let phase_destination = match &action {
-        WorkAction::Create(WorkFields(fields))
-            if fields.get("kind").and_then(Value::as_str) == Some("goal") =>
-        {
-            Some(
-                WorkItems::phase_destination(lease.project(), lease.goal())
-                    .map_err(read_failure)?,
-            )
-        }
-        _ => None,
-    };
-    start_with_effect(app, lease, action, phase_destination, None)
 }
 
 fn start_with_effect(
@@ -728,6 +728,40 @@ fn read_failure<T>(_: T) -> WorkFailure {
     WorkFailure::new(Reason::Incomplete)
 }
 
+fn gate_failure(report: work_items::gate::GateReport) -> WorkFailure {
+    use work_items::gate::RequirementVerdict;
+    let reason = if !report.current {
+        Reason::Changed
+    } else if !report.unreadable_items.is_empty()
+        || report
+            .requirements
+            .iter()
+            .any(|(_, verdict, _)| matches!(verdict, RequirementVerdict::Malformed(_)))
+    {
+        Reason::Incomplete
+    } else if !report.open_decisions.is_empty() {
+        Reason::WaitForDecision
+    } else if !report.unintegrated_tickets.is_empty() {
+        Reason::IntegrationRequired
+    } else if report.requirements.iter().any(|(_, verdict, _)| {
+        matches!(
+            verdict,
+            RequirementVerdict::Miss | RequirementVerdict::Uncovered(_)
+        )
+    }) {
+        Reason::NeedsDecision
+    } else if report.satisfied && report.confirmed_requirements == 0 {
+        Reason::RequirementConfirmationRequired
+    } else {
+        Reason::GateBlocked
+    };
+    WorkFailure {
+        reason,
+        requests: report.open_decisions,
+        unintegrated_tickets: report.unintegrated_tickets,
+    }
+}
+
 fn execute(
     lease: WorkLease,
     action: WorkAction,
@@ -743,11 +777,73 @@ fn execute(
     if intcad_project::project::Project::locate(root).as_deref() != Some(root) {
         return Err(WorkFailure::new(Reason::Changed));
     }
+    let goal = lease.goal();
+    let writes = action.writes();
+    let check_writer = || {
+        if !checkout.verifies_opened(root)
+            || !copy.verifies_opened(lease.copy())
+            || !lease
+                .branch()
+                .is_some_and(|branch| super::save_branch_matches(lease.copy(), branch))
+            || writer.as_ref().is_some_and(|writer| !writer.may_start())
+        {
+            Err(WorkFailure::new(Reason::Changed))
+        } else {
+            if writes && let Some(started) = &started {
+                started.store(true, Ordering::Release);
+            }
+            Ok(())
+        }
+    };
+    let kind = action.kind();
+    if matches!(kind, Kind::CloseGoal | Kind::DeliverGoal) {
+        let review = review
+            .as_ref()
+            .filter(|review| review.item == goal)
+            .ok_or_else(|| WorkFailure::new(Reason::NoReview))?;
+        let authorized = || check_writer().is_ok();
+        if kind == Kind::CloseGoal {
+            use work_items::{StoreError, WorkItemsError};
+            return work_items::close_goal_checked(
+                root,
+                lease.actor(),
+                goal,
+                &review.id,
+                authorized,
+            )
+            .map(|_| Outcome::Command(json!({})))
+            .map_err(|error| match error {
+                WorkItemsError::GateBlocked(report, _) => gate_failure(*report),
+                WorkItemsError::WriterRevoked | WorkItemsError::Store(StoreError::Refused(_)) => {
+                    WorkFailure::new(Reason::Changed)
+                }
+                WorkItemsError::Git(_) => WorkFailure::new(Reason::Incomplete),
+                _ => WorkFailure::new(Reason::Unverified),
+            });
+        }
+        use work_items::DeliveryError;
+        return work_items::deliver_goal_checked(
+            root,
+            lease.actor(),
+            goal,
+            &review.id,
+            &review.expected,
+            authorized,
+        )
+        .map(Outcome::Delivered)
+        .map_err(|error| match error {
+            DeliveryError::GateBlocked(report, _) => gate_failure(*report),
+            DeliveryError::WriterRevoked
+            | DeliveryError::Stale { .. }
+            | DeliveryError::Invalid(_) => WorkFailure::new(Reason::Changed),
+            DeliveryError::Git(_) => WorkFailure::new(Reason::Incomplete),
+            _ => WorkFailure::new(Reason::Unverified),
+        });
+    }
     command::require_local_record_objects(root).map_err(read_failure)?;
     let git = Git::open_bounded(root, Instant::now() + Duration::from_secs(60), 2048)
         .map_err(read_failure)?;
     let store = WorkItems::open_evidence_read(root).map_err(read_failure)?;
-    let goal = lease.goal();
     let load_item = |id: &str| -> Result<Item, WorkFailure> {
         work_items::format::safe_id(id).map_err(|_| WorkFailure::new(Reason::Invalid))?;
         store
@@ -777,23 +873,6 @@ fn execute(
             Err(WorkFailure::new(Reason::Invalid))
         }
     };
-    let writes = action.writes();
-    let check_writer = || {
-        if !checkout.verifies_opened(root)
-            || !copy.verifies_opened(lease.copy())
-            || !lease
-                .branch()
-                .is_some_and(|branch| super::save_branch_matches(lease.copy(), branch))
-            || writer.as_ref().is_some_and(|writer| !writer.may_start())
-        {
-            Err(WorkFailure::new(Reason::Changed))
-        } else {
-            if writes && let Some(started) = &started {
-                started.store(true, Ordering::Release);
-            }
-            Ok(())
-        }
-    };
     let host = Host {
         enabled: true,
         account: Some(Person {
@@ -809,9 +888,57 @@ fn execute(
             .ok_or_else(|| WorkFailure::new(Reason::Unavailable))?
             .to_owned(),
     );
-    let kind = action.kind();
     let command = kind.command();
     let mut params = action.into_fields();
+    if kind == Kind::Inspect {
+        let id = params["id"]
+            .as_str()
+            .ok_or_else(|| WorkFailure::new(Reason::Invalid))?;
+        let found = store.load(id).map_err(read_failure)?;
+        return Ok(Outcome::Command(
+            json!({"item": found.item, "version": found.tip}),
+        ));
+    }
+    if matches!(
+        kind,
+        Kind::Comment | Kind::Edit | Kind::Check | Kind::OpenDecision | Kind::OpenDecisions
+    ) {
+        use work_items::gate;
+        let refs = git.refs(&["refs/heads/task"]).map_err(read_failure)?;
+        let (tasks, limited) = gate::inbox_tasks(&git, &refs).map_err(read_failure)?;
+        if limited {
+            return Err(WorkFailure::new(Reason::Incomplete));
+        }
+        let (_, mut subjects) = gate::goal_scope(&tasks, &goal_item);
+        if kind == Kind::OpenDecisions {
+            params.insert("ids".into(), json!(subjects));
+        } else {
+            let related_decisions = tasks
+                .iter()
+                .filter_map(|task| task.item.as_ref())
+                .filter(|item| {
+                    item.kind == "decision"
+                        && item
+                            .links
+                            .iter()
+                            .any(|link| link.rel == "resolves" && subjects.contains(&link.id))
+                })
+                .map(|item| item.id.clone())
+                .collect::<Vec<_>>();
+            subjects.extend(related_decisions);
+            let allowed = |value: &Value| value.as_str().is_some_and(|id| subjects.contains(id));
+            let permitted = match kind {
+                Kind::Check => allowed(&params["item"]),
+                Kind::OpenDecision => params["resolves"]
+                    .as_array()
+                    .is_some_and(|items| !items.is_empty() && items.iter().all(allowed)),
+                _ => allowed(&params["id"]),
+            };
+            if !permitted {
+                return Err(WorkFailure::new(Reason::Invalid));
+            }
+        }
+    }
     let mut reviewed_item = None;
     let need_review = || {
         review
@@ -824,9 +951,6 @@ fn execute(
             if let Some(review) = review.as_ref().filter(|review| review.item == goal) {
                 params.insert("review".into(), json!(review.id));
             }
-        }
-        Kind::OpenDecisions => {
-            params.insert("ids".into(), json!([goal]));
         }
         Kind::History => {
             params.entry("item").or_insert_with(|| json!(goal));
@@ -863,9 +987,21 @@ fn execute(
                 let plan = work_items::contribution::plan_contribution(&git, id, label, None)
                     .map_err(read_failure)?;
                 check_writer()?;
-                let started =
-                    work_items::contribution::start_contribution(&git, lease.actor(), &plan)
-                        .map_err(|_| WorkFailure::new(Reason::Unverified))?;
+                let started = work_items::contribution::start_contribution_checked(
+                    &git,
+                    lease.actor(),
+                    &plan,
+                    || check_writer().is_ok(),
+                )
+                .map_err(|error| {
+                    WorkFailure::new(match error {
+                        work_items::ContributionError::Refused {
+                            reason: work_items::RefusalReason::CheckoutChanged,
+                            ..
+                        } => Reason::Changed,
+                        _ => Reason::Unverified,
+                    })
+                })?;
                 let session = contribution_session(&started);
                 return Ok(Outcome::Contribution(started, session));
             }
@@ -906,71 +1042,32 @@ fn execute(
                 json!(integration.ok_or_else(|| WorkFailure::new(Reason::NoReview))?),
             );
         }
-        Kind::CloseGoal | Kind::DeliverGoal | Kind::IntegratePublish => {
+        Kind::IntegratePublish => {
             let review = need_review()?;
-            if kind == Kind::IntegratePublish {
-                if review.target != WorkItems::task_ref_for(&review.item) {
-                    return Err(WorkFailure::new(Reason::NoReview));
-                }
-                params.insert("item".into(), json!(review.item));
-            } else {
-                if review.item != goal || review.target != goal_destination()? {
-                    return Err(WorkFailure::new(Reason::NoReview));
-                }
-                let gate = command::execute_window_record_read(
-                    &mut session,
-                    &host,
-                    "work_item.gate",
-                    &json!({"goal":goal,"review":review.id}),
-                )
-                .ok_or_else(|| WorkFailure::new(Reason::Unavailable))?
-                .map_err(read_failure)?;
-                check_complete(Kind::Gate, &gate)?;
-                if gate["current"] != true {
-                    return Err(WorkFailure::new(Reason::Changed));
-                }
-                if gate["satisfied"] != true {
-                    let requests = ids(&gate, "openDecisions")?;
-                    let unintegrated_tickets = ids(&gate, "unintegratedTickets")?;
-                    let reason = if !requests.is_empty() {
-                        Reason::WaitForDecision
-                    } else if !unintegrated_tickets.is_empty() {
-                        Reason::IntegrationRequired
-                    } else if gate["requirements"].as_array().is_some_and(|rows| {
-                        rows.iter().any(|row| {
-                            matches!(row["verdict"].as_str(), Some("miss" | "uncovered"))
-                        })
-                    }) {
-                        Reason::NeedsDecision
-                    } else {
-                        Reason::GateBlocked
-                    };
-                    return Err(WorkFailure {
-                        reason,
-                        requests,
-                        unintegrated_tickets,
-                    });
-                }
-                if gate["confirmedRequirements"].as_u64() == Some(0) {
-                    return Err(WorkFailure::new(Reason::RequirementConfirmationRequired));
-                }
-                params.insert("goal".into(), json!(goal));
+            if review.target != WorkItems::task_ref_for(&review.item) {
+                return Err(WorkFailure::new(Reason::NoReview));
             }
-            params.insert("review".into(), json!(review.id));
-            if kind != Kind::CloseGoal {
-                params.insert("expectedTarget".into(), json!(review.expected));
-            }
+            return work_items::integrate::publish_task_checked(
+                root,
+                lease.actor(),
+                &review.item,
+                &review.id,
+                &review.expected,
+                || check_writer().is_ok(),
+            )
+            .map(|_| Outcome::Command(json!({"recorded":true})))
+            .map_err(|error| {
+                WorkFailure::new(match error {
+                    work_items::IntegrationError::Invalid(_) => Reason::Changed,
+                    _ => Reason::Unverified,
+                })
+            });
         }
         Kind::Save => return Err(WorkFailure::new(Reason::Unavailable)),
         _ => {}
     }
     check_writer()?;
     let params = Value::Object(params);
-    if kind == Kind::DeliverGoal {
-        return command::execute_native_goal_delivery(&session, &host, &params)
-            .map(Outcome::Delivered)
-            .map_err(|_| WorkFailure::new(Reason::Unverified));
-    }
     let value = if kind == Kind::Create {
         command::execute_window_create(&session, &host, &params, goal, phase_destination.as_deref())
     } else if kind == Kind::Edit {
@@ -1029,16 +1126,6 @@ fn contribution_session(started: &ContributionStarted) -> Option<Session> {
     Some(session)
 }
 
-fn ids(report: &Value, key: &str) -> Result<Vec<String>, WorkFailure> {
-    let incomplete = || WorkFailure::new(Reason::Incomplete);
-    report[key]
-        .as_array()
-        .ok_or_else(incomplete)?
-        .iter()
-        .map(|id| id.as_str().map(str::to_owned).ok_or_else(incomplete))
-        .collect()
-}
-
 fn check_complete(kind: Kind, value: &Value) -> Result<(), WorkFailure> {
     let rows = |key: &str| {
         value[key]
@@ -1058,8 +1145,14 @@ fn check_complete(kind: Kind, value: &Value) -> Result<(), WorkFailure> {
         }
         Kind::OpenDecisions => rows("decisions")?.iter().any(|row| !row["error"].is_null()),
         Kind::Gate => {
-            ids(value, "openDecisions")?;
-            ids(value, "unintegratedTickets")?;
+            for field in ["openDecisions", "unintegratedTickets"] {
+                if value[field]
+                    .as_array()
+                    .is_none_or(|ids| ids.iter().any(|id| !id.is_string()))
+                {
+                    return Err(WorkFailure::new(Reason::Incomplete));
+                }
+            }
             !value["current"].is_boolean()
                 || !value["satisfied"].is_boolean()
                 || value["confirmedRequirements"].as_u64().is_none()
@@ -1096,7 +1189,9 @@ pub(crate) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
         .take()
         .expect("observed worker");
     #[cfg(feature = "test-support")]
-    { app.work_items_session.dispatch.last_spawns = worker.spawns.load(Ordering::Relaxed); }
+    {
+        app.work_items_session.dispatch.last_spawns = worker.spawns.load(Ordering::Relaxed);
+    }
     let current = check_save_lease(app, &worker.lease).is_ok()
         && app.session.document_stamp() == worker.document;
     let effect =
@@ -1211,15 +1306,7 @@ fn chat_result(kind: Kind, value: Value) -> Value {
             json!({"item":item(&value["item"]), "version": value["commit"]})
         }
         Kind::Inspect => {
-            let reference = value["item"]["id"].as_str().map(WorkItems::task_ref_for);
-            let tip = value["tips"].as_array().and_then(|tips| {
-                tips.iter().find(|row| {
-                    row["ref"]
-                        .as_str()
-                        .is_some_and(|name| Some(name) == reference.as_deref())
-                })
-            });
-            json!({"item":item(&value["item"]), "version":tip.map(|tip| &tip["tip"])})
+            json!({"item":item(&value["item"]), "version":value["version"]})
         }
         Kind::List => json!({"items":items("items")}),
         Kind::OpenDecisions => json!({"decisions":items("decisions")}),

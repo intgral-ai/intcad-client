@@ -165,11 +165,6 @@ pub fn execute_window_record_read(session: &mut Session, host: &Host, id: &str, 
     crate::work_items::Git::with_window_evidence(|| execute(session, host, id, params))
 }
 
-/// The same goal delivery command, retaining the install information for the native reload.
-pub fn execute_native_goal_delivery(session: &Session, host: &Host, params: &Value) -> Result<crate::work_items::Delivery> {
-    work_items::native_delivery(session, host, params).map(|(delivery, _)| delivery)
-}
-
 /// Create a Work Item under the goal supplied by the native window, not the tool.
 pub fn execute_window_create(
     session: &Session, host: &Host, params: &Value, enclosing: &str, destination: Option<&str>,

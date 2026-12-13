@@ -84,6 +84,7 @@ pub(crate) enum DesignNotice {
     PanelConfirmation { switched_design: bool },
     ContributionCreated,
     UnapprovedRequest,
+    SaveStatus(&'static str),
 }
 
 impl DesignNotice {
@@ -93,6 +94,7 @@ impl DesignNotice {
             Self::PanelConfirmation { switched_design: false } => "ui.work_items_confirmed_change_review_closed",
             Self::ContributionCreated => "ui.window_work_contribution_created_not_opened",
             Self::UnapprovedRequest => "ui.window_work_action_unapproved_tab_switched",
+            Self::SaveStatus(key) => key,
         }
     }
 
@@ -318,7 +320,7 @@ fn invalidate_from_design(state: &mut super::State, current: Option<&str>) {
 pub(crate) fn design_notice_message(app: &mut SolveApp) -> Option<&'static str> {
     let account = app.account.record_writer_account();
     let notices = &mut app.tickets.work_items_goal.design_notices;
-    notices.retain(|(_, _, owner), notice| matches!(notice, DesignNotice::ContributionCreated) || Some(owner.as_str()) == account);
+    notices.retain(|(_, _, owner), notice| matches!(notice, DesignNotice::ContributionCreated | DesignNotice::SaveStatus(_)) || Some(owner.as_str()) == account);
     let account = account?;
     let design = app.session.path.as_deref()?;
     if app.home.open || !notices.keys().any(|(_, path, owner)| path == design && owner == account)
@@ -366,7 +368,7 @@ pub(super) fn reset(state: &mut super::State, ready: bool) {
 /// any open result inspection. Every actionable review, confirmation, pending
 /// worker reply and snapshot receipt view is revoked exactly as before.
 fn account_transition(state: &mut super::State) {
-    state.work_items_goal.design_notices.retain(|_, notice| matches!(notice, DesignNotice::ContributionCreated));
+    state.work_items_goal.design_notices.retain(|_, notice| matches!(notice, DesignNotice::ContributionCreated | DesignNotice::SaveStatus(_)));
     let context = state.work_items.context();
     state.work_items.cancel_goal_review(&context);
     state.work_items.cancel_delivery_change(&context);

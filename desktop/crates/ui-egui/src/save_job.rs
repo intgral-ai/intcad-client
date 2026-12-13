@@ -209,6 +209,8 @@ struct WorkSave {
     #[cfg(not(target_arch = "wasm32"))]
     actor: intcad_project::work_items::Actor,
     #[cfg(not(target_arch = "wasm32"))]
+    writer: crate::account::RecordWriter,
+    #[cfg(not(target_arch = "wasm32"))]
     account: crate::tickets::AccountEpoch,
     #[cfg(not(target_arch = "wasm32"))]
     session_uid: u64,
@@ -263,7 +265,7 @@ pub fn end_test_save(app: &mut SolveApp) {
 /// One unit of background record work. A newer save replaces a queued older one.
 #[derive(Clone)]
 enum RecordTask {
-    Snapshot { snapshot: intcad_project::work_items::SavedSnapshot, actor: Option<intcad_project::work_items::Actor> },
+    Snapshot { snapshot: intcad_project::work_items::SavedSnapshot, owner: Option<(intcad_project::work_items::Actor, crate::account::RecordWriter)> },
     Resnapshot { root: PathBuf, path: PathBuf, writer: crate::account::RecordWriter },
     Current { root: PathBuf, writer: Option<crate::account::RecordWriter> },
 }
@@ -389,6 +391,7 @@ pub(crate) fn start_for_work_with_turn(
     let work = WorkSave {
         target: WorkSaveTarget { checkout, branch: lease.branch().ok_or(BindError::InvalidCopy)?.into(), path, turn },
         actor: lease.actor().clone(),
+        writer: writer.clone(),
         account: crate::tickets::work_items_account_epoch(app),
         session_uid: app.session.uid,
         completion: None,
@@ -698,7 +701,7 @@ pub fn after_save(app: &mut SolveApp, capture: SavedCapture) {
     match capture {
         None => {}
         Some(Ok(snapshot)) => {
-            start_record(app, RecordTask::Snapshot { snapshot, actor: None });
+            start_record(app, RecordTask::Snapshot { snapshot, owner: None });
         }
         Some(Err(error)) => {
             let Some(root) = current_root(app) else { return };
@@ -727,11 +730,10 @@ fn after_work_save(app: &mut SolveApp, capture: SavedCapture, work: WorkSave) {
             && app.save_record.running.is_none() && app.save_record.queued.is_none() =>
         {
             app.save_record.identity_retry = None;
-            let task = RecordTask::Snapshot { snapshot, actor: Some(work.actor.clone()) };
+            let task = RecordTask::Snapshot { snapshot, owner: Some((work.actor.clone(), work.writer.clone())) };
             let checkout = work.target.checkout.clone();
             work.report(app, RecordStateView::Recording);
-            let message = crate::i18n::Locale::for_language(&app.preferences.language).format("ui.window_work_save_recording", &[]);
-            app.set_status(message, false);
+            work.notice(app, "ui.window_work_save_recording");
             spawn_record(app, task, checkout, Some(work));
         }
         Some(Err(error)) if matches!(
@@ -758,7 +760,8 @@ impl WorkSave {
         {
             let root = self.target.checkout.as_path().to_owned();
             let path = self.target.path.to_string_lossy().into_owned();
-            report_for_checkout(app, RecordStatus { root, path: Some(path), view }, self.target.checkout.clone());
+            app.save_record.last_checkout = Some(self.target.checkout.clone());
+            app.save_record.last = Some(RecordStatus { root, path: Some(path), view });
         }
     }
 
@@ -766,8 +769,14 @@ impl WorkSave {
         if let Some(completion) = self.completion {
             completion.finish(app, result);
         } else {
-            result.show(app);
+            self.notice(app, result.status_and_key().1);
         }
+    }
+
+    fn notice(&self, app: &mut SolveApp, key: &'static str) {
+        crate::tickets::record_design_notice(app, self.target.checkout.clone(),
+            self.target.path.to_string_lossy().into_owned(), self.actor.account.clone(),
+            crate::tickets::DesignNotice::SaveStatus(key));
     }
 }
 
@@ -1016,7 +1025,7 @@ fn run_record_task(
 ) -> Result<intcad_project::work_items::RecordOutcome, intcad_project::work_items::PageError> {
     use intcad_project::work_items::{Git, RecordOutcome, record_current_changes, snapshot_saved};
     let outcome = match task {
-        RecordTask::Snapshot { snapshot, actor } => run_snapshot(snapshot, checkout, actor.as_ref())?,
+        RecordTask::Snapshot { snapshot, owner } => run_snapshot(snapshot, checkout, owner.as_ref())?,
         RecordTask::Resnapshot { root, path, writer } => {
             if !checkout.verifies_opened(root) {
                 return Err(crate::tickets::work_items_checkout_changed_error());
@@ -1072,7 +1081,7 @@ fn run_record_task(
 #[cfg(not(target_arch = "wasm32"))]
 fn run_snapshot(
     snapshot: &intcad_project::work_items::SavedSnapshot, checkout: &crate::tickets::WorkItemsRootKey,
-    actor: Option<&intcad_project::work_items::Actor>,
+    owner: Option<&(intcad_project::work_items::Actor, crate::account::RecordWriter)>,
 ) -> Result<intcad_project::work_items::RecordOutcome, intcad_project::work_items::PageError> {
     use intcad_project::work_items::{Git, RecordOutcome, record_saved, snapshot_saved};
     let Ok(git) = Git::open(&snapshot.root) else {
@@ -1088,10 +1097,13 @@ fn run_snapshot(
         return Err(crate::tickets::work_items_checkout_changed_error());
     }
     let message = format!("Save {}", snapshot.path);
-    let outcome = if let Some(actor) = actor {
+    let outcome = if let Some((actor, writer)) = owner {
         // An admitted capture records its exact bytes once. A new snapshot would require
         // a new admission; neither an account change nor a moving tip can transfer this one.
-        return Ok(intcad_project::work_items::action::record_saved_as(&git, snapshot, &message, actor));
+        if !writer.may_start() {
+            return Err(record_writer_gone());
+        }
+        return Ok(intcad_project::work_items::action::record_saved_as_checked(&git, snapshot, &message, actor, || writer.may_start()));
     } else {
         record_saved(&git, snapshot, &message)
     };

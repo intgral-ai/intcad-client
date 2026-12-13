@@ -225,9 +225,9 @@ fn evaluate_loaded(
         .map(|task| task.id.clone())
         .collect();
 
-    let (ticket_ids, unintegrated_tickets) = child_tickets(git, tasks, goal, &candidate)?;
-    let mut decision_ids = BTreeSet::from([goal.to_string()]);
-    decision_ids.extend(ticket_ids);
+    let (_, mut decision_ids) = goal_scope(tasks, goal_task.item.as_ref().unwrap_or(candidate_goal));
+    let unintegrated_tickets = child_tickets(git, tasks, goal, &candidate)?;
+    decision_ids.extend(unintegrated_tickets.iter().cloned());
     decision_ids.extend(candidate_requires.iter().cloned());
     decision_ids.extend(tip_requires.iter().cloned());
     let open_decisions = open_decisions(tasks, &decision_ids);
@@ -487,8 +487,7 @@ fn child_tickets(
     tasks: &[LocalTask],
     goal: &str,
     candidate: &str,
-) -> Result<(BTreeSet<String>, Vec<String>), CheckError> {
-    let mut tickets = BTreeSet::new();
+) -> Result<Vec<String>, CheckError> {
     let mut unintegrated = Vec::new();
     for task in tasks {
         if task.id == goal || task.unreadable() {
@@ -501,7 +500,6 @@ fn child_tickets(
                     .iter()
                     .any(|link| link.rel == "parent" && link.id == goal);
                 if child {
-                    tickets.insert(task.id.clone());
                     if !is_ancestor(git, &task.tip, candidate)? {
                         unintegrated.push(task.id.clone());
                     }
@@ -512,13 +510,25 @@ fn child_tickets(
                 if let Some(bytes) = &task.bytes
                     && store::mentions(bytes, goal)
                 {
-                    tickets.insert(task.id.clone());
                     unintegrated.push(task.id.clone());
                 }
             }
         }
     }
-    Ok((tickets, unintegrated))
+    Ok(unintegrated)
+}
+
+/// The bound goal's decision subjects: the goal, its tickets and linked requirements.
+pub fn goal_scope(tasks: &[LocalTask], goal: &Item) -> (Vec<String>, BTreeSet<String>) {
+    let tickets: Vec<_> = tasks.iter().filter_map(|task| task.item.as_ref())
+        .filter(|item| item.kind == "ticket" && item.links.iter().any(|link| link.rel == "parent" && link.id == goal.id))
+        .map(|item| item.id.clone()).collect();
+    let requirements = requires(goal).into_iter().filter(|id| {
+        tasks.iter().find(|task| &task.id == id).and_then(|task| task.item.as_ref())
+            .is_none_or(|item| item.kind == "requirement")
+    });
+    let subjects = std::iter::once(goal.id.clone()).chain(tickets.iter().cloned()).chain(requirements).collect();
+    (tickets, subjects)
 }
 
 /// Every local unresolved decision that names one of `ids`, plus a local ref whose item bytes

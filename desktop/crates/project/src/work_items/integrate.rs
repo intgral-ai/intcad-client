@@ -117,7 +117,8 @@ impl From<super::deliver::DeliveryError> for IntegrationError {
             DeliveryError::Undone { source, target } => Self::DeliveryUndone { source, target },
             DeliveryError::Io(message) => Self::Io(message),
             DeliveryError::Unresolved(paths) => Self::Unresolved(paths),
-            other @ (DeliveryError::MissingCandidate(_) | DeliveryError::Stale { .. }) => {
+            other @ (DeliveryError::MissingCandidate(_) | DeliveryError::Stale { .. }
+                | DeliveryError::GateBlocked(..) | DeliveryError::WriterRevoked) => {
                 Self::Invalid(other.to_string())
             }
         }
@@ -206,7 +207,13 @@ pub fn publish_task(
     review_id: &str,
     expected_target: &str,
 ) -> Result<TaskPublication, IntegrationError> {
-    publish_task_with_review(root, actor, item, review_id, expected_target, None)
+    publish_task_checked(root, actor, item, review_id, expected_target, || true)
+}
+
+pub fn publish_task_checked(
+    root: &Path, actor: &Actor, item: &str, review_id: &str, expected_target: &str, authorized: impl FnOnce() -> bool,
+) -> Result<TaskPublication, IntegrationError> {
+    publish_task_with_review(root, actor, item, review_id, expected_target, None, authorized)
 }
 
 /// Apply the desktop comparison only if all of its trusted pins match the
@@ -218,7 +225,7 @@ pub(super) fn publish_panel_task(
     review_id: &str,
     shown: &FrozenReview,
 ) -> Result<TaskPublication, IntegrationError> {
-    publish_task_with_review(root, actor, item, review_id, &shown.target, Some(shown))
+    publish_task_with_review(root, actor, item, review_id, &shown.target, Some(shown), || true)
 }
 
 fn publish_task_with_review(
@@ -228,6 +235,7 @@ fn publish_task_with_review(
     review_id: &str,
     expected_target: &str,
     shown: Option<&FrozenReview>,
+    authorized: impl FnOnce() -> bool,
 ) -> Result<TaskPublication, IntegrationError> {
     super::policy::authorize(actor, &super::policy::Change::PublishTask)
         .map_err(|refusal| IntegrationError::Invalid(refusal.to_string()))?;
@@ -296,6 +304,9 @@ fn publish_task_with_review(
                 "an agent can only publish a review it froze".into(),
             ));
         }
+    }
+    if !authorized() {
+        return Err(IntegrationError::Invalid("the original writer is no longer authorized".into()));
     }
     let publish = if shown.is_some() { super::action::publish_unchecked_out_target } else { publish_target };
     publish(

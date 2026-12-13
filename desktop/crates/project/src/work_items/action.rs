@@ -859,11 +859,11 @@ pub(super) fn publish_target(git: &Git, update: RefUpdate, expected: &[(&str, &s
 pub(super) fn publish_target_outcome(
     git: &Git, update: RefUpdate, expected: &[(&str, &str)],
 ) -> Result<TargetPublication, ActionError> {
-    publish_target_tracked(git, update, expected, || {})
+    publish_target_tracked(git, update, expected, || Ok(()))
 }
 
 pub(super) fn publish_target_tracked(
-    git: &Git, update: RefUpdate, expected: &[(&str, &str)], begin: impl FnOnce(),
+    git: &Git, update: RefUpdate, expected: &[(&str, &str)], begin: impl FnOnce() -> Result<(), ActionError>,
 ) -> Result<TargetPublication, ActionError> {
     require_no_publication_hooks(git)?;
     ensure_target_checkout(git, &update.name)?;
@@ -872,7 +872,7 @@ pub(super) fn publish_target_tracked(
         Ok(TargetPublication { checked_out: true, paths })
     } else {
         require_no_unfinished_action(git)?;
-        begin();
+        begin()?;
         if expected.is_empty() {
             git.update_ref(&update)?;
         } else {
@@ -1009,7 +1009,7 @@ fn publish_checkout(
     import: Option<&[RefUpdate]>,
     after_checkout: impl FnOnce() -> Result<(), ActionError>,
 ) -> Result<Vec<String>, ActionError> {
-    publish_checkout_tracked(git, update, expected, import, after_checkout, || {})
+    publish_checkout_tracked(git, update, expected, import, after_checkout, || Ok(()))
 }
 
 fn publish_checkout_tracked(
@@ -1018,7 +1018,7 @@ fn publish_checkout_tracked(
     expected: &[(&str, &str)],
     import: Option<&[RefUpdate]>,
     after_checkout: impl FnOnce() -> Result<(), ActionError>,
-    begin: impl FnOnce(),
+    begin: impl FnOnce() -> Result<(), ActionError>,
 ) -> Result<Vec<String>, ActionError> {
     require_checkout_idle(git, CheckoutAdmission::HoldingLock)?;
     let branch = update.name.strip_prefix("refs/heads/").ok_or_else(|| ActionError::Verification("expected a local target branch".into()))?;
@@ -1100,7 +1100,7 @@ fn publish_checkout_tracked(
         started_unix_nanos: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH).map(|duration| duration.as_nanos()).unwrap_or(0),
     };
-    begin();
+    begin()?;
     write_publication_journal(git, &journal_path, &journal)?;
     #[cfg(feature = "test-support")]
     if TEST_FAIL_PUBLICATION.with(|value| value.get()) {
@@ -2010,6 +2010,10 @@ fn read_recovery_file(git: &Git, path: &str) -> Result<Option<Vec<u8>>, ActionEr
 /// path, verifies the blob and tree, and advances the captured branch with an expected-old
 /// ref update. On a changed branch the caller takes a fresh snapshot and retries.
 pub fn record_saved(git: &Git, snapshot: &SavedSnapshot, message: &str) -> RecordOutcome {
+    record_saved_checked(git, snapshot, message, || true)
+}
+
+fn record_saved_checked(git: &Git, snapshot: &SavedSnapshot, message: &str, authorized: impl FnOnce() -> bool) -> RecordOutcome {
     if git.root() != snapshot.root {
         return not_recorded(
             "the saved design belongs to a different project checkout; reopen it and save again",
@@ -2050,14 +2054,19 @@ pub fn record_saved(git: &Git, snapshot: &SavedSnapshot, message: &str) -> Recor
         Some((&snapshot.branch_ref, &snapshot.base_commit)),
         vec![(snapshot.path.clone(), Some(snapshot.blob.clone()))],
         message,
+        authorized,
     )
 }
 
 /// Record an admitted save under its frozen Work Items actor. The normal adoption worker
 /// still verifies the saved blob, checkout, index, and expected branch tip.
 pub fn record_saved_as(git: &Git, snapshot: &SavedSnapshot, message: &str, actor: &super::Actor) -> RecordOutcome {
+    record_saved_as_checked(git, snapshot, message, actor, || true)
+}
+
+pub fn record_saved_as_checked(git: &Git, snapshot: &SavedSnapshot, message: &str, actor: &super::Actor, authorized: impl FnOnce() -> bool) -> RecordOutcome {
     match super::attributed_message(message, actor) {
-        Ok(message) => record_saved(git, snapshot, &message),
+        Ok(message) => record_saved_checked(git, snapshot, &message, authorized),
         Err(reason) => not_recorded(reason, false),
     }
 }
@@ -2275,7 +2284,7 @@ fn record_current_selection(git: &Git, paths: Option<&[String]>, same_checkout: 
     if !same_checkout() {
         return not_recorded_situation("the checkout changed while reading saved designs", super::Situation::Changed, false);
     }
-    record_adoption(git, None, requests, RECORD_CURRENT_MESSAGE)
+    record_adoption(git, None, requests, RECORD_CURRENT_MESSAGE, || true)
 }
 
 fn not_recorded(reason: impl Into<String>, retryable: bool) -> RecordOutcome {
@@ -2371,6 +2380,7 @@ fn record_adoption(
     expected: Option<(&str, &str)>,
     requests: Vec<(String, Option<String>)>,
     message: &str,
+    authorized: impl FnOnce() -> bool,
 ) -> RecordOutcome {
     if let Err(error) = require_checkout_idle(git, CheckoutAdmission::BeforeLock) {
         return record_admission_failure(error);
@@ -2589,6 +2599,9 @@ fn record_adoption(
         return RecordOutcome::NoChange;
     }
 
+    if !authorized() {
+        return not_recorded("the original writer is no longer authorized", false);
+    }
     let action = format::new_id();
     let journal_path = match git.private("journal") {
         Ok(directory) => directory.join(format!("{action}.json")),

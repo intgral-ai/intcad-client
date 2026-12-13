@@ -270,6 +270,7 @@ pub struct WindowWork {
     observed: Option<Identity>,
     sessions: u64,
     active: Option<Binding>,
+    owner: Option<std::sync::Arc<()>>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) dispatch: dispatch::State,
 }
@@ -284,7 +285,7 @@ impl WindowWork {
     fn new() -> Self {
         let window = next_generation();
         Self {
-            window, generation: window, observed: None, sessions: 0, active: None,
+            window, generation: window, observed: None, sessions: 0, active: None, owner: None,
             #[cfg(not(target_arch = "wasm32"))]
             dispatch: dispatch::State::default(),
         }
@@ -399,48 +400,13 @@ impl WindowWork {
         match &self.active {
             Some(active) if active == binding => {
                 self.active = None;
+                self.owner = None;
                 Ok(())
             }
             _ => Err(BindError::StaleBinding),
         }
     }
 
-    /// Move the active conversation to a copy the app itself created. Task 6 calls this only
-    /// after `start_contribution` returns its confirmed [`ContributionStarted`], and while the
-    /// live window is still the unchanged binding; the app then opens the receipt's design in
-    /// this window so admission resumes on the new copy. Only the copy and its generation move:
-    /// the project, person, agent, goal and session stay. Native code only; no page message or
-    /// tool parameter reaches this function.
-    pub fn rebind_to_copy(
-        &mut self,
-        binding: &Binding,
-        live: &WindowContext,
-        started: &ContributionStarted,
-    ) -> Result<Binding, BindError> {
-        if binding.window != self.window || live.window != self.window {
-            return Err(BindError::WrongWindow);
-        }
-        if let Some(error) = identity_changes(binding, live) {
-            return Err(error);
-        }
-        let Some(active) = &self.active else {
-            return Err(BindError::GoalEnded);
-        };
-        if active != binding {
-            return Err(BindError::StaleBinding);
-        }
-        if self.generation != live.generation || binding.generation != live.generation {
-            return Err(BindError::ContextChanged);
-        }
-        let copy = confirmed_contribution_copy(active, started)?;
-        let mut next = active.clone();
-        next.identity.copy = Some(copy);
-        self.generation = next_generation();
-        next.generation = self.generation;
-        self.observed = Some(next.identity.clone());
-        self.active = Some(next.clone());
-        Ok(next)
-    }
 }
 
 /// The copy a confirmed contribution adds to an active binding: a linked worktree of the same
@@ -552,7 +518,17 @@ pub fn context(app: &mut SolveApp) -> WindowContext {
 /// Bind this window's one conversation to a goal, after checking its live context.
 pub fn bind(app: &mut SolveApp, goal: impl Into<String>) -> Result<Binding, BindError> {
     let context = context(app);
-    app.work_items_session.bind(context, goal.into())
+    let binding = app.work_items_session.bind(context, goal.into())?;
+    app.work_items_session.owner = Some(app.agent_chat.conversation.clone());
+    Ok(binding)
+}
+
+pub(crate) fn release_conversation(app: &mut SolveApp) {
+    let work = &mut app.work_items_session;
+    if work.owner.as_ref().is_some_and(|owner| std::sync::Arc::ptr_eq(owner, &app.agent_chat.conversation)) {
+        work.active = None;
+        work.owner = None;
+    }
 }
 
 /// Admit work for a binding, observing the live window context exactly once.
@@ -615,16 +591,14 @@ pub fn end(app: &mut SolveApp, binding: &Binding) -> Result<(), BindError> {
     app.work_items_session.end(binding)
 }
 
-/// Rebind an active conversation to a copy the app created. Native only. Task 6 order:
-/// `start_contribution` returns the confirmed receipt, this rebinds while the window still shows
-/// the original copy, then the app opens `started.design` in the window.
-pub fn rebind_to_copy(
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_rebind_opened_contribution(
     app: &mut SolveApp,
-    binding: &Binding,
+    lease: &WorkLease,
     started: &ContributionStarted,
 ) -> Result<Binding, BindError> {
-    let live = context(app);
-    app.work_items_session.rebind_to_copy(binding, &live, started)
+    rebind_opened_contribution(app, lease, started)?;
+    Ok(app.work_items_session.active.as_ref().expect("the rebound conversation remains active").clone())
 }
 
 /// Each frame while a session is active, observe the context so a change moves the generation
