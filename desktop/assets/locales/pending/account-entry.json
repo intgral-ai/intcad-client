@@ -1,6 +1,7 @@
 {
   "en": {
     "account.checking": "Checking…",
+    "account.identity_recovery_failed": "We couldn’t confirm your saved sign-in.",
     "account.panel_title": "Intcad account",
     "account.panel_signed_out": "Chat and Review need an Intcad account. Modeling works without one.",
     "account.storage_unavailable": "Intcad can’t access secure account storage. Unlock your system’s credential store or close other Intcad windows, then restart Intcad.",
@@ -49,6 +50,7 @@
   },
   "ar": {
     "account.checking": "جارٍ التحقق…",
+    "account.identity_recovery_failed": "تعذّر تأكيد تسجيل دخولك المحفوظ.",
     "account.panel_title": "حساب Intcad",
     "account.panel_signed_out": "تحتاج الدردشة والمراجعة إلى حساب Intcad. تعمل النمذجة بدون حساب.",
     "account.storage_unavailable": "يتعذر على Intcad الوصول إلى مخزن الحساب الآمن. افتح قفل مخزن بيانات الاعتماد في نظامك أو أغلق نوافذ Intcad الأخرى، ثم أعد تشغيل Intcad.",
@@ -97,6 +99,7 @@
   },
   "he": {
     "account.checking": "בודק…",
+    "account.identity_recovery_failed": "לא ניתן היה לאמת את הכניסה השמורה שלך.",
     "account.panel_title": "חשבון Intcad",
     "account.panel_signed_out": "צ׳אט וסקירה דורשים חשבון Intcad. מודלינג פועל ללא חשבון.",
     "account.storage_unavailable": "אין ל־Intcad גישה לאחסון המאובטח של החשבון. יש לבטל את נעילת מאגר פרטי הכניסה של המערכת או לסגור חלונות אחרים של Intcad, ואז להפעיל מחדש את Intcad.",
@@ -145,6 +148,7 @@
   },
   "ja": {
     "account.checking": "確認中…",
+    "account.identity_recovery_failed": "保存されたサインイン情報を確認できませんでした。",
     "account.panel_title": "Intcad アカウント",
     "account.panel_signed_out": "チャットとレビューには Intcad アカウントが必要です。モデリングはアカウントなしで使用できます。",
     "account.storage_unavailable": "Intcad がアカウントの安全な保存領域にアクセスできません。システムの資格情報ストアのロックを解除するか、他の Intcad ウィンドウを閉じてから、Intcad を再起動してください。",
@@ -193,6 +197,7 @@
   },
   "vi": {
     "account.checking": "Đang kiểm tra…",
+    "account.identity_recovery_failed": "Không thể xác nhận phiên đăng nhập đã lưu của bạn.",
     "account.panel_title": "Tài khoản Intcad",
     "account.panel_signed_out": "Chat và Review cần tài khoản Intcad. Việc dựng mô hình vẫn hoạt động khi không có tài khoản.",
     "account.storage_unavailable": "Intcad không thể truy cập kho lưu trữ tài khoản bảo mật. Hãy mở khóa kho thông tin đăng nhập của hệ thống hoặc đóng các cửa sổ Intcad khác, rồi khởi động lại Intcad.",
@@ -241,6 +246,7 @@
   },
   "zh": {
     "account.checking": "正在检查…",
+    "account.identity_recovery_failed": "无法确认已保存的登录状态。",
     "account.panel_title": "Intcad 账号",
     "account.panel_signed_out": "聊天和审查需要 Intcad 账号。建模无需登录。",
     "account.storage_unavailable": "Intcad 无法访问账号的安全存储。请解锁系统凭据库或关闭其他 Intcad 窗口，然后重启 Intcad。",
