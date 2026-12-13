@@ -996,6 +996,10 @@ impl Panel {
         self.uncertain_items.retain(|key, _| key.0.as_path() != root);
     }
 
+    pub fn clear_delivery_recovery_hold(&mut self, root: &std::path::Path, target: &str) {
+        self.uncertain_delivery_targets.remove(&(root.to_owned(), target.to_owned()));
+    }
+
     /// Host tests: whether this checkout still holds an uncertain delivery change for `target`.
     #[cfg(any(test, feature = "test-support"))]
     pub fn test_delivery_change_held(&self, root: &std::path::Path, target: &str) -> bool {

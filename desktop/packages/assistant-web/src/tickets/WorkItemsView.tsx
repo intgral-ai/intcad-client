@@ -152,7 +152,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   // a comparison is open. Text and a labelled region, never color alone.
   const recoveryRunning = unrecorded?.recoveryRunning === true;
   const banner = !!unrecorded && (unrecorded.paths.length > 0 || unrecorded.manual.length > 0
-    || (unrecorded.recoveryArchives?.length ?? 0) > 0
+    || (unrecorded.recoveryArchives?.length ?? 0) > 0 || !!unrecorded.keptArchive
     || !!unrecorded.error || !!unrecorded.lock || !!unrecorded.recovered || !!unrecorded.recoveryWait?.waiting
     || recoveryRunning);
   const recordNow = () => post({ type: 'ticket_work_items_record_now', context });
@@ -466,8 +466,8 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
               <ul className="space-y-1">
                 {archive.files.map(file => <li key={file.path} className="break-all font-mono text-xs"><bdi>{file.path}</bdi></li>)}
               </ul>
-              {archive.kind === 'publication'
-                ? <div className="space-y-1" data-work-items-recovery-discard>
+              {archive.decisions?.includes('discard')
+                && <div className="space-y-1" data-work-items-recovery-discard>
                   {discardPending === archive.action && unrecorded.discardConfirm?.action === archive.action
                     ? <>
                       <p className="text-xs">{words.workItemsRecoveryDiscardConfirm}</p>
@@ -480,19 +480,21 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
                       </div>
                     </>
                     : <Button size="sm" disabled={!canComment || owned} onClick={() => discardArchive(archive.action)}>{words.workItemsRecoveryDiscard}</Button>}
-                </div>
-                : archive.manualOnly
-                ? <div role="status" className="space-y-1">
+                </div>}
+              {archive.manualOnly && <div role="status" className="space-y-1">
                   <p className="text-xs">{words.workItemsRecoveryManualOnly}</p>
                   <ul className="space-y-1">{archive.manual?.map(file => <li key={file.path} className="break-all font-mono text-xs">
                     <bdi>{file.path}</bdi> — {file.reason === 'too large' ? 'too large' : file.reason === 'not a design' ? 'not a design' : 'cannot be read'}
                   </li>)}</ul>
-                </div>
-                : <div className="flex flex-wrap gap-2">
-                  <Button size="sm" variant="primary" disabled={!canComment || owned} onClick={() => restoreArchive(archive.action)}>{words.workItemsRecoveryRestore}</Button>
-                  <Button size="sm" disabled={!canComment || owned} onClick={() => keepArchive(archive.action)}>{words.workItemsRecoveryKeep}</Button>
                 </div>}
+              <div className="flex flex-wrap gap-2">
+                {archive.decisions?.includes('restore') && <Button size="sm" variant="primary" disabled={!canComment || owned} onClick={() => restoreArchive(archive.action)}>{words.workItemsRecoveryRestore}</Button>}
+                {archive.decisions?.includes('keep') && <Button size="sm" disabled={!canComment || owned} onClick={() => keepArchive(archive.action)}>{words.workItemsRecoveryKeep}</Button>}
+              </div>
             </div>)}
+            {unrecorded.keptArchive && <p role="status" className="break-words text-xs">
+              {words.workItemsRecoveryKept} <bdi>{unrecorded.keptArchive}</bdi>
+            </p>}
             {unrecorded.restoreConfirm?.length ? <div role="alert" data-work-items-recovery-confirm className="space-y-1 border-t border-border pt-2">
               <p className="text-xs">{words.workItemsRecoveryDiffer}</p>
               <ul className="space-y-1">

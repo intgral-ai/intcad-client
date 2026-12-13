@@ -139,6 +139,10 @@ impl State {
         self.delivery_holds.retain(|(held, _), _| held != checkout);
     }
 
+    pub(super) fn clear_delivery_hold(&mut self, checkout: &RootKey, target: &str) {
+        self.delivery_holds.remove(&(checkout.clone(), target.to_owned()));
+    }
+
     pub(super) fn clear_checkout_holds(&mut self, checkout: &RootKey) {
         self.clear_delivery_holds(checkout);
         self.uncertain.retain(|(held, _), _| held != checkout);

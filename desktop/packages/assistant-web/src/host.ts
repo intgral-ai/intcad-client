@@ -502,7 +502,7 @@ export type TicketStringKey =
   | 'workItemsSignInUnavailable'
   | 'workItemsRecoveryCompleted' | 'workItemsRecoveryUndone' | 'workItemsRecoveryRunning'
   | 'workItemsRecoveryWaiting' | 'workItemsRecoveryForce' | 'workItemsRecoveryForceWarning'
-  | 'workItemsRecoveryRestore' | 'workItemsRecoveryKeep'
+  | 'workItemsRecoveryRestore' | 'workItemsRecoveryKeep' | 'workItemsRecoveryKept'
   | 'workItemsRecoveryReplace' | 'workItemsRecoveryDiffer' | 'workItemsRecoveryManualOnly'
   | 'workItemsLockNotice' | 'workItemsLockRecover' | 'workItemsTechnicalDetails' | 'workItemsTechnicalCopy' | 'workItemsErrorIncomplete' | 'workItemsErrorIncompleteNext' | 'workItemsErrorLegacyWrite' | 'workItemsErrorLegacyWriteNext' | 'workItemsRetryRead'
   | 'workItemsNew' | 'workItemsEdit' | 'workItemsCreate' | 'workItemsSave' | 'workItemsDescription'
@@ -639,7 +639,9 @@ export interface WorkItemsUnrecorded {
   recoveryRunning?: boolean;
   /** Adoption archives a person can restore or keep, and unfinished deliveries to discard. */
   recoveryArchives?: { action: string; kind?: 'adoption' | 'publication'; files: { path: string; sha256: string }[];
+    decisions: ('keep' | 'restore' | 'discard')[];
     manualOnly: boolean; manual?: { path: string; reason: string }[] }[] | null;
+  keptArchive?: string | null;
   /** A differing current file waiting for explicit replacement confirmation. */
   restoreConfirm?: { action: string; path: string; currentSize: number | null; currentSha256: string | null;
     savedSize: number; savedSha256: string }[] | null;

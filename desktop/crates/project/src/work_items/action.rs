@@ -3343,6 +3343,9 @@ pub struct RecoveryArchive {
     /// artifact.
     pub manual_only: bool,
     pub manual: Vec<RecoveryArchiveManual>,
+    pub decisions: Vec<&'static str>,
+    #[serde(skip)]
+    pub publication_target: Option<String>,
 }
 
 /// The paths an unfinished delivery would reset, after the person asked once without confirming.
@@ -3411,6 +3414,7 @@ pub fn recovery_archives(git: &Git) -> Result<Vec<RecoveryArchive>, ActionError>
         Err(error) => return Err(ActionError::Io(error.to_string())),
     };
     let mut archives = Vec::new();
+    let mut idle = std::cell::OnceCell::new();
     for entry in entries {
         let entry = entry.map_err(|error| ActionError::Io(error.to_string()))?;
         if !entry.file_type().map_err(|error| ActionError::Io(error.to_string()))?.is_dir() {
@@ -3424,6 +3428,10 @@ pub fn recovery_archives(git: &Git) -> Result<Vec<RecoveryArchive>, ActionError>
             continue;
         };
         let Ok(manifest) = serde_json::from_slice::<ArchiveManifest>(&bytes) else { continue };
+        let decisions_available = !directory.join("resolved").join(&manifest.action).exists()
+            && format::safe_id(&manifest.action).is_ok()
+            && entry.file_name() == std::ffi::OsStr::new(&manifest.action)
+            && *idle.get_or_init(|| require_checkout_idle(git, CheckoutAdmission::BeforeLock).is_ok());
         if !matches!(manifest.journal.kind, JournalKind::Adoption) {
             if manifest.journal.publication.is_none() {
                 continue;
@@ -3441,13 +3449,22 @@ pub fn recovery_archives(git: &Git) -> Result<Vec<RecoveryArchive>, ActionError>
                 current_size: None,
                 needs_confirmation: false,
             }).collect();
-            let _ = guard;
+            let mut decisions = Vec::new();
+            if decisions_available && matches!(manifest.journal.kind, JournalKind::Install) {
+                if publication_keep_target(git, &manifest.journal).is_ok() {
+                    decisions.push("keep");
+                } else if check_discard_publication(git, &manifest.journal, guard).is_ok() {
+                    decisions.push("discard");
+                }
+            }
             archives.push(RecoveryArchive {
                 action: manifest.action,
                 kind: "publication".into(),
                 files,
                 manual_only: false,
                 manual: Vec::new(),
+                decisions,
+                publication_target: Some(guard.reference.clone()),
             });
             continue;
         }
@@ -3506,7 +3523,9 @@ pub fn recovery_archives(git: &Git) -> Result<Vec<RecoveryArchive>, ActionError>
         if files.is_empty() && manual.is_empty() {
             continue;
         }
-        archives.push(RecoveryArchive { action: manifest.action, kind: "adoption".into(), files, manual_only: !manual.is_empty(), manual });
+        let decisions = if decisions_available && manual.is_empty() { vec!["restore", "keep"] } else { Vec::new() };
+        archives.push(RecoveryArchive { action: manifest.action, kind: "adoption".into(), files,
+            manual_only: !manual.is_empty(), manual, decisions, publication_target: None });
     }
     archives.sort_by(|left, right| left.action.cmp(&right.action));
     Ok(archives)
@@ -3604,29 +3623,36 @@ pub fn restore_recovery_archive_tracked(
 
 /// Keep the checkout as it is and retain the archive under resolved recovery.
 pub fn keep_recovery_archive(git: &Git, action: &str) -> Result<(), ActionError> {
-    keep_recovery_archive_tracked(git, action, || {})
+    keep_recovery_archive_tracked(git, action, || {}).map(|_| ())
 }
 
-pub fn keep_recovery_archive_tracked(git: &Git, action: &str, begin: impl FnOnce()) -> Result<(), ActionError> {
+pub fn keep_recovery_archive_tracked(git: &Git, action: &str, begin: impl FnOnce()) -> Result<Option<String>, ActionError> {
     format::safe_id(action)?;
     let _lock = Lock::acquire(git)?;
     require_checkout_idle(git, CheckoutAdmission::HoldingLock)?;
     let (_, manifest) = load_archive_manifest(git, action)?;
-    if matches!(manifest.journal.kind, JournalKind::Adoption) {
+    let target = if matches!(manifest.journal.kind, JournalKind::Adoption) {
         if recovery_archives(git)?.iter().any(|archive| archive.action == action && archive.manual_only) {
             return Err(ActionError::refused(super::RefusalReason::RecoveryManual, "this recovery archive is manual only"));
         }
-    } else if let Some(publication) = manifest.journal.publication.filter(|_| matches!(manifest.journal.kind, JournalKind::Install)) {
-        let target = git.ref_target(&publication.reference)?;
-        if matches!(target.as_deref(), Some(tip) if tip == publication.old || tip == publication.new) {
-            return Err(ActionError::refused(super::RefusalReason::InvalidInput,
-                "the publication target still matches the archive; use Recover or Discard instead"));
-        }
+        None
     } else {
-        return Err(ActionError::refused(super::RefusalReason::RecoveryManual, "this recovery archive is manual only"));
-    }
+        Some(publication_keep_target(git, &manifest.journal)?.to_owned())
+    };
     begin();
-    resolve_recovery_archive(git, action)
+    resolve_recovery_archive(git, action)?;
+    Ok(target)
+}
+
+fn publication_keep_target<'a>(git: &Git, journal: &'a Journal) -> Result<&'a str, ActionError> {
+    let publication = journal.publication.as_ref().filter(|_| matches!(journal.kind, JournalKind::Install))
+        .ok_or_else(|| ActionError::refused(super::RefusalReason::RecoveryManual, "this recovery archive is manual only"))?;
+    let target = git.ref_target(&publication.reference)?;
+    if matches!(target.as_deref(), Some(tip) if tip == publication.old || tip == publication.new) {
+        return Err(ActionError::refused(super::RefusalReason::InvalidInput,
+            "the publication target still matches the archive; use Recover or Discard instead"));
+    }
+    Ok(&publication.reference)
 }
 
 /// Discard an unfinished delivery whose target ref never advanced. The first call returns the
@@ -3662,6 +3688,11 @@ pub fn discard_publication_archive_tracked(
         .ok_or_else(|| ActionError::refused(super::RefusalReason::RecoveryNotDelivery, "this recovery archive is not an unfinished delivery"))?;
     guard().map_err(|(reason, message)| ActionError::refused(reason, message))?;
     let journal = &manifest.journal;
+    let paths = check_discard_publication(git, journal, &publication)?;
+    finish_discard_publication(git, action, confirm, begin, journal, &publication, paths)
+}
+
+fn check_discard_publication(git: &Git, journal: &Journal, publication: &PublicationGuard) -> Result<Vec<String>, ActionError> {
     let Some(commit) = journal.commit.as_deref() else {
         return Err(ActionError::refused(super::RefusalReason::RecoveryNotDelivery, "the unfinished delivery has no candidate commit"));
     };
@@ -3725,6 +3756,13 @@ pub fn discard_publication_archive_tracked(
             format!("the project has changes outside the unfinished delivery: `{}`", entry.path),
         ));
     }
+    Ok(paths)
+}
+
+fn finish_discard_publication(
+    git: &Git, action: &str, confirm: bool, begin: impl FnOnce(),
+    journal: &Journal, publication: &PublicationGuard, paths: Vec<String>,
+) -> Result<DiscardOutcome, ActionError> {
     if !confirm {
         return Ok(DiscardOutcome::ConfirmationRequired { action: action.into(), paths });
     }

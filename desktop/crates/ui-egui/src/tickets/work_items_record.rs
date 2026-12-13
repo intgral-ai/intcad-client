@@ -281,6 +281,7 @@ pub struct State {
     pub manual: Vec<String>,
     /// Adoption archives a person can restore or keep from the banner.
     pub archives: Vec<RecoveryArchive>,
+    kept_archive: Option<(RootKey, PathBuf)>,
     /// A differing current file waiting for the person's explicit replacement confirmation.
     restore_confirm: BTreeMap<RootKey, Vec<RestoreConflict>>,
     /// An unfinished delivery waiting for the person's explicit discard confirmation.
@@ -369,11 +370,11 @@ pub struct WriteReport {
     operation: OwnerOperation,
 }
 
-#[derive(Clone, Copy)]
 enum WriteEffect {
     JournalCapable,
     ResolveJournal,
     NoticeOnly,
+    KeptArchive { directory: PathBuf, settled_target: Option<String> },
 }
 
 impl WriteReport {
@@ -673,6 +674,20 @@ pub(super) fn apply_write_report(app: &mut SolveApp, report: WriteReport, stamp:
     }
     if !matches!(effect, WriteEffect::NoticeOnly) {
         read_again(app);
+    }
+    if let WriteEffect::KeptArchive { directory, settled_target } = effect {
+        let state = &mut app.tickets;
+        state.work_items_record.restore_confirm.remove(&root);
+        state.work_items_record.discard_confirm.remove(&root);
+        if let Some(target) = settled_target {
+            state.work_items.clear_delivery_recovery_hold(&root, &target);
+            state.work_items_goal.clear_delivery_hold(&root, &target);
+            if let Some(project) = state.work_items_record.notices.get_mut(&root) {
+                project.warnings.retain(|entry| entry.notice.target != target);
+            }
+        }
+        state.work_items_record.kept_archive = Some((root, directory));
+        return;
     }
     if started {
         update_notices(&mut app.tickets.work_items_record, &root, notice, effect, account, stamp);
@@ -1465,6 +1480,7 @@ pub fn page(app: &SolveApp) -> Value {
             && shown.is_some_and(|root| state.paused_recovery.get(root) == Some(&true)),
         "recoveryRunning": recovery_busy(app) || state.inspecting.is_some(),
         "recoveryArchives": state.archives,
+        "keptArchive": state.kept_archive.as_ref().filter(|(root, _)| shown == Some(root)).map(|(_, path)| path),
         "restoreConfirm": restore,
         "discardConfirm": discard,
     })
@@ -1629,10 +1645,19 @@ fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<()
             DiscardOutcome::Discarded { .. } => {}
         }
     } else {
-        let outcome = run_archive_write(account_epoch(app), &root, |begin| {
+        let (mut report, result) = run_archive_write(account_epoch(app), &root, |begin| {
             keep_recovery_archive_tracked(&git, id, begin)
         });
-        finish_archive_write(app, outcome)?;
+        if let Ok(target) = &result {
+            let settled_target = target.clone().filter(|target| recovery_archives(&git).is_ok_and(|archives| {
+                !archives.iter().any(|archive| archive.publication_target.as_ref() == Some(target))
+            }));
+            report.effect = WriteEffect::KeptArchive {
+                directory: git.git_dir().join("intcad-work-items/recovery/resolved").join(id),
+                settled_target,
+            };
+        }
+        finish_archive_write(app, (report, result))?;
     }
     tick(app);
     Ok(())

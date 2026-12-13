@@ -4140,6 +4140,7 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsRecoveryForceWarning", "ui.work_items_recovery_force_warning"),
         ("workItemsRecoveryRestore", "ui.work_items_recovery_restore"),
         ("workItemsRecoveryKeep", "ui.work_items_recovery_keep"),
+        ("workItemsRecoveryKept", "ui.work_items_recovery_kept"),
         ("workItemsRecoveryReplace", "ui.work_items_recovery_replace"),
         ("workItemsRecoveryDiffer", "ui.work_items_recovery_differ"),
         ("workItemsRecoveryManualOnly", "ui.work_items_recovery_manual_only"),
