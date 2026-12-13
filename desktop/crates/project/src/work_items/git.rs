@@ -2277,6 +2277,30 @@ mod tests {
     }
 
     #[test]
+    fn git_version_rejects_malformed_success_without_guessing() {
+        let mut output = crate::path::git_program().arg("version").output().unwrap();
+        for raw in ["not a version", "git version 2.26.broken", "git version 2.26"] {
+            output.stdout = raw.as_bytes().to_vec();
+            let error = version_from_output(&output).unwrap_err();
+            let notice = crate::work_items::PageError::of_git_read(&error);
+            assert_eq!(notice.situation().code(), "git_version_unknown");
+            assert!(notice.details().contains(raw), "{notice:?}");
+        }
+        output.stdout = b"git version 2.46.0.windows.1\n".to_vec();
+        assert_eq!(version_from_output(&output).unwrap(), Version(2, 46, 0));
+    }
+
+    #[test]
+    fn failed_git_version_preserves_stderr_and_is_not_missing() {
+        let output = crate::path::git_program().arg("--intcad-test-invalid-option").output().unwrap();
+        assert!(!output.status.success());
+        let error = version_from_output(&output).unwrap_err();
+        let notice = crate::work_items::PageError::of_git_read(&error);
+        assert_eq!(notice.situation().code(), "git_version_unknown");
+        assert!(notice.details().contains("--intcad-test-invalid-option"), "{notice:?}");
+    }
+
+    #[test]
     fn work_items_requires_git_2_26_with_a_clear_message() {
         let error = require_version(Version(2, 25, 9)).unwrap_err().to_string();
         assert_eq!(
@@ -2703,6 +2727,13 @@ mod tests {
         let existing = create("Existing");
         let apply = create("Apply");
         let command_root = create("Command");
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "--local", "maintenance.auto", "false"],
+            &["config", "--local", "gc.auto", "0"],
+        ] {
+            assert!(crate::path::git_program().current_dir(&existing).args(args).status().unwrap().success());
+        }
         let good = WorkItems::plan_init(&apply).unwrap();
         let confirmation = WorkItems::plan_init(&command_root).unwrap().confirmation().unwrap();
         WorkItems::apply_init_with_identity(
