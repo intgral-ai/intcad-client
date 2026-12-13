@@ -208,7 +208,13 @@ pub fn start(app: &mut SolveApp, command: &'static str, mut params: Value) -> bo
         let scope = app.work_item_editor_scope().or_else(solidcraft_engine::io::vfs::current_scope);
         // The third-result editor works in its own scratch model; never record its save.
         let record = app.work_item_editor.is_none();
+        #[cfg(feature = "test-support")]
+        let before = TEST_BEFORE_SAVE.with(|hook| hook.take());
         let job = std::thread::Builder::new().name("save".into()).spawn(move || {
+            #[cfg(feature = "test-support")]
+            if let Some(before) = before {
+                before();
+            }
             let r = solidcraft_engine::io::vfs::scoped(scope, || copy.execute(command, &given)).map_err(|e| e.to_string());
             let capture = if record && r.is_ok() { snapshot_after_save(&copy.path) } else { None };
             let _ = tx.send((copy, r, capture));
@@ -233,6 +239,17 @@ pub fn start(app: &mut SolveApp, command: &'static str, mut params: Value) -> bo
     };
     after_save(app, capture);
     false
+}
+
+#[cfg(feature = "test-support")]
+thread_local! {
+    static TEST_BEFORE_SAVE: std::cell::RefCell<Option<Box<dyn FnOnce() + Send>>> = std::cell::RefCell::new(None);
+}
+
+#[doc(hidden)]
+#[cfg(feature = "test-support")]
+pub fn test_before_save(before: impl FnOnce() + Send + 'static) {
+    TEST_BEFORE_SAVE.with(|hook| hook.replace(Some(Box::new(before))));
 }
 
 /// Take the adoption snapshot on the save worker, before completion is reported, so a newer
