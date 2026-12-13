@@ -4570,7 +4570,7 @@ use save_bridge_fixture::SaveBridgeAccount;
 #[test]
 fn window_work_tool_matrix() {
     use intcad_entitlement::{BillingResult, OperationStore, SettlementIntent};
-    use solidcraft_mcp::{Backend, Headless, Remote, Server};
+    use ui::agent_chat::test_mcp::{Backend, Headless, Remote, Server};
 
     let mut host = Host::new("window-work-tool-matrix");
     let goal = inbox_goal(&host, "Tool matrix");

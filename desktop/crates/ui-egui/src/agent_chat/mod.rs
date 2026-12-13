@@ -3056,6 +3056,10 @@ pub(crate) fn poll_bridge_admission(app: &mut SolveApp, ctx: &egui::Context) {
     }
 }
 
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub use solidcraft_mcp as test_mcp;
+
 /// Feed one backend request into the real chat pump without starting an external agent.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 #[doc(hidden)]
