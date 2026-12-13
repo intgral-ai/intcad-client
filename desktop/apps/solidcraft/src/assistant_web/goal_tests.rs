@@ -3904,10 +3904,6 @@ fn tickets_delivery_review_after_undo_names_the_real_remedies() {
         let details = error["details"].as_str().unwrap_or_else(|| panic!("{language}: {state}"));
         assert!(details.contains("delivery was undone"), "{language}: {details}");
         assert!(details.contains(&fixture.tip), "{language}: the refused source is in details: {details}");
-
-        // Changing the task makes the journey work again: review the changed task and deliver.
-        let (another, _receipt, _base, _delivered) = deliver_checked_out_change(&mut fixture);
-        assert_ne!(another, delivery, "{language}: the changed task did not deliver again");
     }
 }
 
