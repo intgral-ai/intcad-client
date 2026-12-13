@@ -1822,9 +1822,9 @@ fn assert_git_install_step(
     };
     let next = if unresolved {
         if zh {
-            format!("{install}重新打开此项目：如果工作项提示完成版本历史设置，请完成设置；如果记录更改时提示输入姓名和邮箱，请填写；如果无需提示即可查看版本历史或记录更改，对应的步骤就已完成。")
+            format!("{install}重新打开此项目。如果工作项提供版本历史设置，请完成设置；如果记录更改时要求输入姓名和邮箱，请填写；如果两者都未要求，说明都已完成。")
         } else {
-            format!("{install} Open this project again: finish version history setup if Work Items asks, or enter your name and email if it asks when you record a change; if history is available or the change is recorded without asking, that part is already complete.")
+            format!("{install} Open this project again. If Work Items offers version history setup, finish it. If recording a change asks for your name and email, enter them. If you are not asked for either, both are already complete.")
         }
     } else {
         install.to_owned()
@@ -2010,9 +2010,9 @@ fn finish_reopened_history(host: &mut Host, language: &str, root: &Path) {
     enter_identity(host.app.new_project_baseline.as_mut().unwrap());
     let size = egui::vec2(1400.0, 1000.0);
     let (summary, next) = if language == "zh" {
-        ("版本历史已开始设置，但尚未保存初始版本。", "请查看当前预览，然后选择“创建仓库和基线”。")
+        ("版本历史已开始设置，但尚未保存初始版本。", "请查看当前预览，然后选择“开始版本历史”。")
     } else {
-        ("Version history was started, but the first version has not been saved.", "Review the preview, then choose “Create repository and baseline”.")
+        ("Version history was started, but the first version has not been saved.", "Review the preview, then choose “Start version history”.")
     };
     let output = settle_dialog(host, language, size);
     assert!(says(&output, summary));
