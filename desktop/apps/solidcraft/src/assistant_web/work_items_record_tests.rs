@@ -499,6 +499,43 @@ fn a_forged_page_summary_action_and_file_are_overwritten_from_typed_codes() {
 }
 
 #[test]
+fn record_status_controls_match_the_route_that_can_succeed() {
+    let mut host = Host::new("record-controls");
+    let root = host.root.clone();
+    let saved = host.relative();
+    let failure = |retryable: bool, identity: bool| ui::save_job::RecordStateView::NotRecorded {
+        reason: "the injector refused the record".into(),
+        situation: intcad_project::work_items::Situation::NotRecorded,
+        retryable,
+        identity,
+    };
+
+    // A failed saved design may retry that same save.
+    ui::save_job::test_set_record_status(&mut host.app, root.clone(), Some(saved.clone()), failure(true, false));
+    let reason = host.state()["workItemsRecord"]["reason"].clone();
+    assert_eq!(reason["action"], "retry", "{reason}");
+
+    // A failed Record now is not a saved design: Retry would be refused natively.
+    ui::save_job::test_set_record_status(&mut host.app, root.clone(), None, failure(true, false));
+    let reason = host.state()["workItemsRecord"]["reason"].clone();
+    assert_eq!(reason["action"], "none", "{reason}");
+    let next = reason["next"].as_str().unwrap();
+    assert!(next.contains("Refresh") && !next.contains("Retry"), "{reason}");
+
+    // A non-retryable saved-design failure offers no retry and says what to do instead.
+    ui::save_job::test_set_record_status(&mut host.app, root.clone(), Some(saved.clone()), failure(false, false));
+    let reason = host.state()["workItemsRecord"]["reason"].clone();
+    assert_eq!(reason["action"], "none", "{reason}");
+    let next = reason["next"].as_str().unwrap();
+    assert!(next.contains("Save the design again") && !next.contains("Retry"), "{reason}");
+
+    // A missing identity keeps the one identity route even for Record now.
+    ui::save_job::test_set_record_status(&mut host.app, root, None, failure(true, true));
+    let reason = host.state()["workItemsRecord"]["reason"].clone();
+    assert_eq!(reason["action"], "identity", "{reason}");
+}
+
+#[test]
 fn tickets_notice_actions_reach_the_native_recovery_and_sign_in_routes() {
     let mut host = Host::new("notice-actions");
     let context = host.context();
