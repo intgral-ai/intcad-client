@@ -1892,8 +1892,12 @@ fn new_project_outdated_git_child() {
         click_dialog(&mut host, language, size, "dialog:ok");
         assert!(host.app.new_project_baseline.as_ref().unwrap().confirm_error.is_some());
         std::fs::write(&marker, "").unwrap();
-        click_dialog(&mut host, language, size, "dialog:check_again");
-        let output = settle_dialog(&mut host, language, size);
+        let first_check = if language == "zh" {
+            "请选择“检查”查看已写入的内容，然后再重试。"
+        } else {
+            "Choose “Check again” to see what was written before trying again."
+        };
+        let output = assert_dialog_step(&mut host, language, size, first_check, Some("dialog:check_again")).unwrap();
         let (busy, old, missing) = if language == "zh" {
             (
                 "另一个程序正在使用此项目。没有丢失任何内容。",
