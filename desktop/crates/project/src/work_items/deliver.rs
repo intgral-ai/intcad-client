@@ -986,6 +986,23 @@ mod delivery_tests {
     }
 
     #[test]
+    fn a_checked_out_delivery_refuses_saved_changes_without_publishing() {
+        let (root, git, confirm, parent) = fixture();
+        let base = git.resolve("refs/heads/main").unwrap();
+        let mut changed = solidcraft_engine::Session::default();
+        changed.execute("solid.box", &serde_json::json!({"length": 9, "width": 4, "height": 3})).unwrap();
+        std::fs::write(root.join("Box.sc"), solidcraft_engine::io::write_design(&changed.doc)).unwrap();
+
+        let error = deliver(&root, &confirm, "reported-actor", "approved").unwrap_err();
+        let situation = crate::work_items::Situation::from(&error);
+        assert_eq!(situation.code(), "unrecorded_changes", "{error:?}");
+        assert_eq!(situation.summary().0, "The project has saved changes that are not recorded yet.");
+        assert_eq!(situation.next().0, "Use Record now to record the saved changes, then try again.");
+        assert_eq!(git.resolve("refs/heads/main").unwrap(), base, "the refused delivery moved the target");
+        let _ = std::fs::remove_dir_all(parent);
+    }
+
+    #[test]
     #[ignore = "launched by delivery_recovery_at_each_checked_out_publication_step"]
     fn checked_out_delivery_crash_child() {
         let env = |name: &str| std::env::var(name).unwrap();

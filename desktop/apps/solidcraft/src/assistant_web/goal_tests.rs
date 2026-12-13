@@ -1558,6 +1558,63 @@ fn tickets_goal_publication_runs_off_the_owner_after_admission_and_survives_clos
 }
 
 #[test]
+fn tickets_goal_confirm_with_saved_changes_names_recording_them_first() {
+    for language in ["en", "zh"] {
+        let (summary, next, record) = if language == "zh" {
+            (
+                "项目中存在已保存但尚未记录的更改。",
+                "请使用“立即记录”记录这些已保存的更改，然后重试。",
+                "立即记录",
+            )
+        } else {
+            (
+                "The project has saved changes that are not recorded yet.",
+                "Use Record now to record the saved changes, then try again.",
+                "Record now",
+            )
+        };
+        let mut goal = Goal::new();
+        goal.app.preferences.language = language.into();
+        let review = goal.request("review", "review");
+        goal.post(review);
+        goal.settle();
+        let reply = goal.state()["workItemsGoal"]["review"].clone();
+        assert_eq!(reply["canConfirm"], true, "{language}: {reply}");
+        assert_eq!(goal.state()["strings"]["workItemsRecordNow"], record, "{language}");
+
+        // The person saved a changed design in the open checkout. The project is usable; the
+        // change only has to be recorded before another write may start.
+        let mut changed = Session::default();
+        changed.execute("solid.box", &json!({"length": 9, "width": 4, "height": 3})).unwrap();
+        std::fs::write(goal.root.join("Box.sc"), solidcraft_engine::io::write_design(&changed.doc)).unwrap();
+
+        let mut confirm = goal.request("confirm", "confirm");
+        confirm["review"] = reply["id"].clone();
+        confirm["tree"] = reply["tree"].clone();
+        goal.post(confirm);
+        goal.settle();
+        let state = goal.state();
+        let failure = &state["workItemsGoal"]["publication"];
+        assert_eq!(failure["status"], "refused", "{language}: {state}");
+        let error = &failure["error"];
+        assert_eq!(error["situation"], "unrecorded_changes", "{language}: {state}");
+        assert_eq!(error["action"], "record_now", "{language}: {state}");
+        assert_eq!(error["summary"], summary, "{language}: {state}");
+        assert_eq!(error["next"], next, "{language}: {state}");
+        let details = error["details"].as_str().unwrap_or_else(|| panic!("{language}: {state}"));
+        assert!(details.contains("save or recover checkout changes"), "{language}: {details}");
+        assert!(details.contains("Box.sc"), "{language}: {details}");
+        let unrecorded = &state["workItemsUnrecorded"];
+        assert_eq!(state["workItemsCanComment"], true, "{language}: {state}");
+        assert!(
+            unrecorded["paths"].as_array().is_some_and(|paths| paths.iter().any(|path| path == "Box.sc")),
+            "{language}: the Record now control is offered for the saved design: {state}"
+        );
+        assert_eq!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip, "{language}: the refused confirmation wrote nothing");
+    }
+}
+
+#[test]
 fn tickets_goal_host_request_capacity_cannot_evict_an_accepted_id() {
     let mut goal = Goal::new();
     let first = goal.request("history", "first");
