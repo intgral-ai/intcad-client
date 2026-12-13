@@ -1814,6 +1814,18 @@ fn new_project_outdated_git_disables_confirm_before_any_write() {
 #[cfg(unix)]
 #[test]
 fn new_project_outdated_git_child() {
+    fn directory_listing(root: &Path) -> BTreeSet<PathBuf> {
+        let mut paths = BTreeSet::new();
+        for entry in std::fs::read_dir(root).unwrap() {
+            let entry = entry.unwrap();
+            paths.insert(entry.path());
+            if entry.file_type().unwrap().is_dir() {
+                paths.extend(directory_listing(&entry.path()));
+            }
+        }
+        paths
+    }
+
     let Some(dir) = std::env::var_os("INTCAD_OLD_GIT_DIR").map(PathBuf::from) else { return };
     let marker = dir.join("old");
     let size = egui::vec2(1024.0, 720.0);
@@ -1832,7 +1844,7 @@ fn new_project_outdated_git_child() {
                 assert!(git(&root, &["add", "--all"]).status.success());
                 assert!(git(&root, &["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "baseline"]).status.success());
             }
-            let before = tree_files(&root);
+            let before = directory_listing(&root);
             let config_before = std::fs::read(root.join(".git/config")).ok();
             if !changed_after_preview {
                 std::fs::write(&marker, "").unwrap();
@@ -1847,7 +1859,7 @@ fn new_project_outdated_git_child() {
                 std::fs::write(&marker, "").unwrap();
                 click_dialog(&mut host, language, size, "dialog:ok");
             }
-            assert_eq!(tree_files(&root), before, "nothing was created");
+            assert_eq!(directory_listing(&root), before, "nothing was created");
             assert_eq!(std::fs::read(root.join(".git/config")).ok(), config_before, "identity was not changed");
             assert_eq!(root.join(".git").exists(), existing);
             assert!(host.app.new_project_baseline.as_ref().unwrap().confirm_error.is_none());
