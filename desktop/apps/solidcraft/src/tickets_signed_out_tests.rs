@@ -306,6 +306,9 @@ fn assert_work_items_save_records_once(start_save: impl FnOnce(&mut Harness)) {
 
     let design = tickets::relative_design(&project.root, &project.design).unwrap();
     let original = std::fs::read(&project.design).unwrap();
+    // The journal inventory no longer creates this directory on a read. Setup keeps
+    // the assertion below focused on the record's persistent changes.
+    intcad_project::work_items::Git::open(&project.root).unwrap().private("journal").unwrap();
     let mut before = evidence_except_saved_design(&project, &design);
     let branch = git(&["symbolic-ref", "HEAD"]);
     let head_before = git(&["rev-parse", "HEAD"]);

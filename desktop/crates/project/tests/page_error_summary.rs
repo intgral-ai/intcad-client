@@ -511,6 +511,7 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
         IntegrationError::Lock(LockError::Io { path: text.clone().into(), message: text.clone() }),
         IntegrationError::Missing(text.clone()), IntegrationError::Unrelated { source: text.clone(), target: text.clone() },
         IntegrationError::Unresolved(vec![text.clone()]), IntegrationError::Invalid(text.clone()),
+        IntegrationError::Refused { reason: RefusalReason::PublishOpenTask, message: text.clone() },
         IntegrationError::DeliveryUndone { source: text.clone(), target: text.clone() }, IntegrationError::Io(text.clone()),
     ];
     for error in &integration_all { assert_closed(&PageError::new(Situation::from(error), error.to_string()), "integration"); }
@@ -518,7 +519,7 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
         match error {
             IntegrationError::Git(_) | IntegrationError::Lock(_) | IntegrationError::Missing(_)
             | IntegrationError::Unrelated { .. } | IntegrationError::Unresolved(_) | IntegrationError::Invalid(_)
-            | IntegrationError::DeliveryUndone { .. } | IntegrationError::Io(_) => {}
+            | IntegrationError::DeliveryUndone { .. } | IntegrationError::Io(_) | IntegrationError::Refused { .. } => {}
         }
     }
     for error in &integration_all { integration_exhaustive(error); }

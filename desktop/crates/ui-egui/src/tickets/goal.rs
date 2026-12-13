@@ -642,10 +642,11 @@ fn show_write_refusal(app: &mut SolveApp, root: Option<&RootKey>, request: Reque
     if writer_refused {
         observe(app);
     }
+    let same_checkout = root.is_some_and(|checkout| super::work_items_record::readable_checkout(app) == Some(checkout));
     let state = &mut app.tickets;
     let goal = &mut state.work_items_goal;
     let signed_out_here = writer_refused && app.account.record_writer_account().is_none()
-        && goal.visible && goal.ready && root.is_some() && goal.checkout.as_ref() == root
+        && goal.visible && goal.ready && same_checkout
         && state.work_items.context() == request.context && goal.reply.is_none();
     if signed_out_here || goal.reply.as_ref().is_some_and(|reply| reply.request == request) {
         goal.reply = Some(Reply { request, outcome: Outcome::Failed { error } });

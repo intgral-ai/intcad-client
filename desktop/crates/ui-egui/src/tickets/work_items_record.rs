@@ -677,8 +677,6 @@ pub(super) fn apply_write_report(app: &mut SolveApp, report: WriteReport, stamp:
     }
     if let WriteEffect::KeptArchive { directory, settled_target } = effect {
         let state = &mut app.tickets;
-        state.work_items_record.restore_confirm.remove(&root);
-        state.work_items_record.discard_confirm.remove(&root);
         if let Some(target) = settled_target {
             state.work_items.clear_delivery_recovery_hold(&root, &target);
             state.work_items_goal.clear_delivery_hold(&root, &target);
