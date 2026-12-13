@@ -596,6 +596,8 @@ export type WorkItemsRecord =
  * destroys the view state. `recorded` is success; the other outcomes keep their retry hold. */
 export interface WorkItemsWriteNotice {
   root: string;
+  title?: string;
+  moreUnverified?: string;
   headline: string;
   summary: string;
   primaryAction: 'history' | 'recover' | null;

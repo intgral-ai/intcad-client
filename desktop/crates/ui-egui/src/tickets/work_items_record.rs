@@ -273,7 +273,7 @@ pub struct State {
 
 /// The account generation that earned a write. A job captures it when it starts; a completion
 /// from another account may report its bytes but cannot admit recovery under the new session.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct AccountEpoch(u64);
 
 pub(crate) fn account_epoch(app: &SolveApp) -> AccountEpoch {
@@ -407,19 +407,42 @@ pub struct WriteNotice {
 #[derive(Default)]
 struct ProjectNotices {
     warnings: Vec<NoticeEntry>,
+    warnings_overflow: bool,
     recorded: Option<NoticeEntry>,
+}
+
+const MAX_UNVERIFIED_NOTICES: usize = 4;
+
+impl ProjectNotices {
+    fn add_warning(&mut self, notice: WriteNotice, account: AccountEpoch) {
+        if let Some(index) = self.warnings.iter().position(|entry| entry.notice.target == notice.target) {
+            if self.warnings[index].account > account {
+                return;
+            }
+            self.warnings.remove(index);
+        }
+        // Within an account, display results in reverse completion order. A late
+        // result from an earlier account cannot displace a newer account's warning.
+        let index = self.warnings.partition_point(|entry| entry.account > account);
+        self.warnings.insert(index, NoticeEntry::new(notice, account));
+        if self.warnings.len() > MAX_UNVERIFIED_NOTICES {
+            self.warnings.truncate(MAX_UNVERIFIED_NOTICES);
+            self.warnings_overflow = true;
+        }
+    }
 }
 
 struct NoticeEntry {
     notice: WriteNotice,
+    account: AccountEpoch,
     /// Facts and wording stay stable until the locale changes. Only action availability
     /// is derived from live state each frame.
     cached_page: RefCell<Option<(&'static str, Value)>>,
 }
 
-impl From<WriteNotice> for NoticeEntry {
-    fn from(notice: WriteNotice) -> Self {
-        Self { notice, cached_page: RefCell::new(None) }
+impl NoticeEntry {
+    fn new(notice: WriteNotice, account: AccountEpoch) -> Self {
+        Self { notice, account, cached_page: RefCell::new(None) }
     }
 }
 
@@ -489,6 +512,12 @@ impl NoticeEntry {
             let project = crate::i18n::tr_reading("ui.work_items_notice_project");
             let mut page = serde_json::to_value(&self.notice).expect("serializable write notice");
             page["root"] = json!(root);
+            let title = if self.notice.outcome == NoticeOutcome::Recorded {
+                "ui.work_items_notice_title"
+            } else {
+                "ui.work_items_notice_warning_title"
+            };
+            page["title"] = json!(crate::i18n::tr_reading(title));
             page["headline"] = json!(crate::i18n::format_reading(headline, &[
                 ("item", item.as_deref().unwrap_or(project)),
                 ("file", file.as_deref().unwrap_or(project)),
@@ -538,11 +567,11 @@ pub fn write_finished(app: &mut SolveApp, report: WriteReport) {
         if started && let Some(notice) = notice {
             let project = app.tickets.work_items_record.notices.entry(root).or_default();
             if notice.outcome == NoticeOutcome::Recorded {
-                if project.recorded.is_none() {
-                    project.recorded = Some(notice.into());
+                if project.recorded.as_ref().is_none_or(|entry| entry.account <= account) {
+                    project.recorded = Some(NoticeEntry::new(notice, account));
                 }
             } else {
-                project.warnings.push(notice.into());
+                project.add_warning(notice, account);
             }
         }
         return;
@@ -551,7 +580,7 @@ pub fn write_finished(app: &mut SolveApp, report: WriteReport) {
         read_again(app);
     }
     if started {
-        update_notices(&mut app.tickets.work_items_record, &root, notice, effect);
+        update_notices(&mut app.tickets.work_items_record, &root, notice, effect, account);
     }
     if !started || matches!(effect, WriteEffect::NoticeOnly) {
         return;
@@ -570,15 +599,15 @@ pub(super) fn report_new_notice_only_write(
     }
 }
 
-fn update_notices(state: &mut State, root: &RootKey, notice: Option<WriteNotice>, effect: WriteEffect) {
+fn update_notices(state: &mut State, root: &RootKey, notice: Option<WriteNotice>, effect: WriteEffect, account: AccountEpoch) {
     match notice {
         Some(notice) => {
             let project = state.notices.entry(root.clone()).or_default();
             if notice.outcome == NoticeOutcome::Recorded {
-                project.recorded = Some(notice.into());
+                project.recorded = Some(NoticeEntry::new(notice, account));
             } else {
                 project.recorded = None;
-                project.warnings.push(notice.into());
+                project.add_warning(notice, account);
             }
         }
         None if !matches!(effect, WriteEffect::ResolveJournal) => {
@@ -636,6 +665,7 @@ fn resolve_recovery_holds(state: &mut super::State, root: &RootKey) {
     state.work_items_goal.clear_delivery_holds(root);
     if let Some(project) = state.work_items_record.notices.get_mut(root) {
         project.warnings.clear();
+        project.warnings_overflow = false;
     }
 }
 
@@ -655,9 +685,13 @@ pub(super) fn notice_page(app: &SolveApp) -> NoticePage {
             && crate::save_job::panel_write_available(app)
             && !owner_operation_busy(app)
             && save_or_edit_busy(app, root).is_none();
+        let mut additional: Vec<_> = more.iter().map(|notice| notice.page(root, None)).collect();
+        if project.warnings_overflow && let Some(last) = additional.last_mut() {
+            last["moreUnverified"] = json!(crate::i18n::tr_reading("ui.work_items_notice_more_unverified"));
+        }
         return NoticePage {
             first: Some(warning.page(root, can_recover.then_some("recover"))),
-            additional: more.iter().map(|notice| notice.page(root, None)).collect(),
+            additional,
             recorded: project.recorded.as_ref().map(|notice| notice.page(root, None)),
         };
     }

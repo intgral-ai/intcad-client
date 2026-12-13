@@ -50,11 +50,12 @@ function WorkItemsNotice({ notice, words, context, language, onViewHistory }: No
   ].filter((line): line is string => line !== null).join('\n');
   const who = notice.actor ?? words.workItemsNoticeYou;
   const meta = at ? fill(words.workItemsNoticeBy, { actor: who, at }) : who;
+  const title = notice.title ?? words.workItemsNoticeTitle;
   return (
     <section role="status" data-work-items-notice data-outcome={notice.outcome} data-operation={notice.operation}
-      aria-label={words.workItemsNoticeTitle}
+      aria-label={title}
       className="mb-3 space-y-2 rounded-md border border-border bg-card px-3 py-2 text-sm">
-      <h2 className="text-sm font-semibold">{words.workItemsNoticeTitle}</h2>
+      <h2 className="text-sm font-semibold">{title}</h2>
       <p className="break-words">{notice.headline}</p>
       <p className="break-words text-muted-foreground">{notice.summary}</p>
       <p className="break-words text-xs text-muted-foreground">{meta}</p>
@@ -78,6 +79,7 @@ function WorkItemsNotice({ notice, words, context, language, onViewHistory }: No
         <button type="button" onClick={() => post({ type: 'copy', text: technical })}
           className="inline-flex text-xs underline underline-offset-2">{words.workItemsTechnicalCopy}</button>
       </div>}
+      {notice.moreUnverified && <p className="break-words text-muted-foreground">{notice.moreUnverified}</p>}
     </section>
   );
 }
