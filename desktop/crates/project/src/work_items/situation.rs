@@ -1334,7 +1334,16 @@ mod tests {
             }),
             Situation::Busy,
         );
-        assert_eq!(Situation::of_action(&ActionError::Dirty(Vec::new())), Situation::ForeignChanges);
+        let dirty = Situation::of_action(&ActionError::Dirty(Vec::new()));
+        assert_eq!(
+            dirty.summary(),
+            (
+                "The project has saved changes that are not recorded yet.",
+                "项目中存在已保存但尚未记录的更改。",
+            )
+        );
+        assert_eq!(dirty.next(), ("Use Record now to record the saved changes, then try again.", "请使用“立即记录”记录这些已保存的更改，然后重试。"));
+        assert_eq!(dirty.action(), Action::RecordNow);
         assert_eq!(Situation::of_git(&GitError::Unavailable("not found".into())), Situation::GitMissing);
         assert_eq!(Situation::of_store(&StoreError::GitMissing("not found".into())), Situation::GitMissing);
         assert_eq!(PageError::of_record(&ActionError::Verification("the commit did not contain the file".into())).situation, Situation::NotRecorded);
