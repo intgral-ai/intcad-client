@@ -130,7 +130,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
     if (!record) return null;
     switch (record.status) {
       case 'recording': return words.workItemsRecordRecording;
-      case 'recorded': return words.workItemsRecordRecorded;
+      case 'recorded': return record.versionSummary ? null : words.workItemsRecordRecorded;
       case 'noChange': return words.workItemsRecordNoChange;
       case 'checkSettled': return words.workItemsRecordCheckSettled;
       case 'superseded': return record.path == null ? words.workItemsRecordSupersededSaveAgain : words.workItemsRecordSuperseded;
@@ -140,13 +140,8 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   const recordFailure = record?.status === 'notRecorded' || record?.status === 'unverified' ? record.reason : null;
   const recordNotice = record?.status === 'recorded' || record?.status === 'recordedIncomplete'
     ? record.warning : recordFailure;
-  const savedFile = record?.fileOutcome === 'saved';
   const recordHasAction = recordNotice?.action === 'retry' || recordNotice?.action === 'identity'
     || recordNotice?.action === 'recover' || recordNotice?.action === 'record_now';
-  const ordinaryRetry = savedFile && recordNotice?.situation === 'not_recorded' && recordNotice.action === 'retry';
-  const recordSummary = ordinaryRetry
-    ? { ...recordNotice, summary: words.workItemsRecordVersionMissing }
-    : recordNotice;
   const recordBusy = recordFailure?.situation === 'busy';
   const sameRecordFailure = (error?: WorkItemsError | null) =>
     !!error && !!recordFailure && error.situation === recordFailure.situation
@@ -454,14 +449,12 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
         {error && <div data-work-items-project-error className="mb-3 rounded-md border border-border p-3">
           <ErrorNotice error={error} words={words} context={context} />
         </div>}
-        {(recordText || recordNotice) && (
+        {(recordText || recordNotice || record?.fileSummary || record?.versionSummary) && (
           <div role="status" data-work-items-record className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-sm">
-            {savedFile && recordNotice && <p className="w-full">{words.workItemsRecordFileSaved}</p>}
-            {(record?.versionOutcome === 'notAttempted' || (savedFile && record?.status === 'notRecorded' && !ordinaryRetry)) &&
-              <p className="w-full">{words.workItemsRecordVersionMissing}</p>}
-            {savedFile && record?.status === 'unverified' && <p className="w-full">{words.workItemsRecordVersionUnverified}</p>}
+            {record?.fileSummary && <p className="w-full">{record.fileSummary}</p>}
+            {record?.versionSummary && <p className="w-full">{record.versionSummary}</p>}
             {recordText && <p className="min-w-0 flex-1 break-words">{recordText}</p>}
-            {recordSummary && <div className="w-full"><ErrorNotice error={recordSummary} words={words} context={context} /></div>}
+            {recordNotice && <div className="w-full"><ErrorNotice error={recordNotice} words={words} context={context} /></div>}
             {record?.status === 'recorded' && !record.warning &&
               <TechnicalDetails text={record.commit} words={words} />}
           </div>
@@ -524,17 +517,17 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
               {!canComment && <p className="w-full break-words text-xs">{words.workItemsRecordSignIn}</p>}
             </div>}
             {unrecorded.paths.length > 0 && <p className="text-xs text-muted-foreground">{words.workItemsRecordUnrecordedHint}</p>}
-            {unrecorded.paths.length > 0 && !recordHasAction &&
+            {unrecorded.paths.length > 0 &&
               <TechnicalDetails text={unrecorded.paths.join('\n')} words={words} />}
             {unrecorded.manual.length > 0 && <div className="space-y-1">
               <p className="break-words text-xs">{words.workItemsRecordManual}</p>
               <TechnicalDetails text={unrecorded.manual.join('\n')} words={words} />
             </div>}
             {unrecorded.error && !sameRecordFailure(unrecorded.error) && <ErrorNotice error={unrecorded.error} words={words} context={context} retry={recoveryRunning ? null : undefined} />}
-            {!recordHasAction && (unrecorded.paths.length > 0 || inspectOpen) && <div className="flex flex-wrap gap-2">
-              {unrecorded.paths.length > 0 && canComment && <Button size="sm" variant="primary" disabled={owned || unrecorded.canRecord === false} onClick={recordNow}>{words.workItemsRecordNow}</Button>}
+            {(unrecorded.paths.length > 0 || inspectOpen) && <div className="flex flex-wrap gap-2">
+              {!recordHasAction && unrecorded.paths.length > 0 && canComment && <Button size="sm" variant="primary" disabled={owned || unrecorded.canRecord === false} onClick={recordNow}>{words.workItemsRecordNow}</Button>}
               {/* Inspecting the saved changes is a read: it stays when signed out; Record now does not. */}
-              <Button size="sm" disabled={owned} onClick={inspect}>{inspectOpen ? words.workItemsRecordInspectClose : words.workItemsRecordInspect}</Button>
+              <Button size="sm" disabled={owned} onClick={inspect}>{inspectOpen ? words.workItemsRecordCloseInspection : words.workItemsRecordInspectChanges}</Button>
             </div>}
             {unrecorded.paths.length > 0 && !canComment && <p className="text-xs">{words.workItemsRecordSignIn}</p>}
             {inspectOpen && !!unrecorded.inspect?.length &&
@@ -581,7 +574,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
         {Array.from(drafts).filter(([id, text]) => text.trim() && !byId.has(id)).map(([id, text]) => (
           <section className="mb-3 space-y-2 rounded-lg border border-border bg-card p-3" key={id} aria-label={words.workItemsOrphanDraft}>
             <h2 className="text-sm font-medium">{words.workItemsOrphanDraft}</h2>
-            <p className="break-all font-mono text-xs text-muted-foreground">{id}</p>
+            <TechnicalDetails text={id} words={words} />
             <Textarea data-recovery-draft aria-label={words.workItemsOrphanDraft} readOnly rows={3} value={text} />
             <Button size="sm" variant="ghost" onClick={() => post({ type: 'copy', text })}>{words.workItemsCopyDraft}</Button>
           </section>
@@ -787,9 +780,9 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
               <h2 className="text-sm font-semibold">{words.workItemsLocations}</h2>
               <ul className="space-y-1 border-t border-border pt-2">
                 {detail.locations.map(location => <li key={`${location.reference}/${location.tip}`}>
-                  <p className="break-all font-mono text-xs">{location.reference}</p>
-                  <p className="break-all font-mono text-xs text-muted-foreground">{location.tip}</p>
-                  {location.error && <ErrorNotice error={location.error} words={words} context={context} />}
+                  {location.error
+                    ? <ErrorNotice error={{ ...location.error, details: `${location.reference}\n${location.tip}\n${location.error.details}` }} words={words} context={context} />
+                    : <TechnicalDetails text={`${location.reference}\n${location.tip}`} words={words} />}
                 </li>)}
               </ul>
             </section>

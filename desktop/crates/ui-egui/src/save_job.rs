@@ -154,7 +154,7 @@ pub enum RecordStateView {
     NoChange,
     CheckSettled,
     Superseded,
-    SaveUnverified { reason: String },
+    SaveFailed(intcad_project::work_items::PageError),
     Unverified { reason: String },
     Refused(intcad_project::work_items::PageError),
     NotRecorded { reason: String, situation: intcad_project::work_items::Situation, retryable: bool, identity: bool },
@@ -186,7 +186,7 @@ enum SaveError {
     Engine(String),
     WriterGone,
     #[cfg(not(target_arch = "wasm32"))]
-    Refused(&'static str),
+    Refused(intcad_project::work_items::PageError),
     #[cfg(not(target_arch = "wasm32"))]
     ProtectedDestination,
     #[cfg(not(target_arch = "wasm32"))]
@@ -480,8 +480,8 @@ fn start_with_writer(
                     after_check();
                 }
                 copy.execute(command, &given).map_err(|error| {
-                    if target.is_some() && let Some(reason) = engine_save_refusal(&copy, &error) {
-                        SaveError::Refused(reason)
+                    if let Some(reason) = engine_save_refusal(&copy, &error) {
+                        SaveError::Refused(intcad_project::work_items::PageError::refused(reason, error.to_string()))
                     } else {
                         SaveError::Engine(error.to_string())
                     }
@@ -539,14 +539,15 @@ fn start_with_writer(
 /// the exact destination prepended. Match its full reason, never a substring
 /// of a filesystem error or of a filename supplied by the caller.
 #[cfg(not(target_arch = "wasm32"))]
-fn engine_save_refusal(session: &Session, error: &solidcraft_engine::EngineError) -> Option<&'static str> {
+fn engine_save_refusal(session: &Session, error: &solidcraft_engine::EngineError) -> Option<intcad_project::work_items::RefusalReason> {
+    use intcad_project::work_items::RefusalReason;
     let solidcraft_engine::EngineError::Other(message) = error else { return None };
     let reason = message.strip_prefix(session.path.as_deref()?)?.strip_prefix(": ")?;
     match reason {
         "the design was opened read-only; save it to another file with file.save_as" =>
-            Some("ui.window_work_save_read_only"),
+            Some(RefusalReason::SaveReadOnly),
         "the file was changed by another program or computer since it was opened or last saved; save to another file with file.save_as, or pass `overwrite: true` to replace it" =>
-            Some("ui.window_work_save_changed_on_disk"),
+            Some(RefusalReason::SaveChangedOnDisk),
         _ => None,
     }
 }
@@ -609,13 +610,21 @@ pub fn tick(app: &mut SolveApp, wait: bool) {
             Some((_, Err(SaveError::CopyChanged), _)) => work.finish(app, WorkSaveResult::Refused("ui.window_work_save_context_changed")),
             Some((_, Err(SaveError::ProtectedDestination), _)) => work.finish(app, WorkSaveResult::Refused("ui.work_items_save_project_records")),
             Some((_, Err(SaveError::Cancelled), _)) => work.finish(app, WorkSaveResult::Refused("ui.window_work_save_cancelled")),
-            Some((_, Err(SaveError::Refused(reason)), _)) => work.finish(app, WorkSaveResult::Refused(reason)),
+            Some((_, Err(SaveError::Refused(error)), _)) => {
+                let message = if error.refusal() == Some(intcad_project::work_items::RefusalReason::SaveReadOnly) {
+                    "ui.window_work_save_read_only"
+                } else {
+                    "ui.window_work_save_changed_on_disk"
+                };
+                work.report(app, RecordStateView::SaveFailed(error));
+                work.finish(app, WorkSaveResult::Refused(message));
+            }
             Some((_, Err(SaveError::Engine(reason)), _)) => {
-                work.report(app, RecordStateView::SaveUnverified { reason });
+                work.report(app, RecordStateView::SaveFailed(unverified_save(reason)));
                 work.finish(app, WorkSaveResult::SaveUnverified);
             }
             None => {
-                work.report(app, RecordStateView::SaveUnverified { reason: "the save worker stopped".into() });
+                work.report(app, RecordStateView::SaveFailed(unverified_save("the save worker stopped")));
                 work.finish(app, WorkSaveResult::SaveUnverified);
             }
         }
@@ -628,7 +637,12 @@ pub fn tick(app: &mut SolveApp, wait: bool) {
         return;
     }
     #[cfg(not(target_arch = "wasm32"))]
-    let disk_outcome_unverified = outcome.as_ref().is_none_or(|(_, result, _)| matches!(result, Err(SaveError::Engine(_))));
+    let save_failure = match outcome.as_ref() {
+        Some((_, Err(SaveError::Engine(reason)), _)) => Some(unverified_save(reason)),
+        Some((_, Err(SaveError::Refused(error)), _)) => Some(error.clone()),
+        None => Some(unverified_save("the save worker stopped")),
+        _ => None,
+    };
     let (r, capture, copy) = match outcome {
         Some((copy, Ok(v), capture)) => (Ok(v), capture, Some(copy)),
         Some((_, Err(SaveError::Engine(error)), _)) => (Err(error), None, None),
@@ -644,22 +658,28 @@ pub fn tick(app: &mut SolveApp, wait: bool) {
             crate::i18n::Locale::for_language(&app.preferences.language).format("ui.work_items_save_project_records", &[])
         ), None, None),
         #[cfg(not(target_arch = "wasm32"))]
-        Some((_, Err(SaveError::CopyChanged | SaveError::Cancelled | SaveError::Refused(_)), _)) => {
+        Some((_, Err(SaveError::Refused(error)), _)) => (Err(error.details().into()), None, None),
+        #[cfg(not(target_arch = "wasm32"))]
+        Some((_, Err(SaveError::CopyChanged | SaveError::Cancelled), _)) => {
             unreachable!("only bound saves return attributed save refusals")
         }
         None => (Err(format!("{command}: the save stopped")), None, None),
     };
     #[cfg(not(target_arch = "wasm32"))]
-    let r = if app.preferences.part_tickets && session_uid == app.session.uid
-        && matches!(command, "file.save" | "file.save_as")
-        && disk_outcome_unverified
-        && let Err(reason) = &r
-        && let (Some(path), Some(root)) = (app.session.path.clone(), current_root(app))
+    let r = if matches!(command, "file.save" | "file.save_as")
+        && let Some(error) = save_failure
     {
-        let view = RecordStateView::SaveUnverified { reason: reason.clone() };
-        report(app, RecordStatus { root, path: Some(path), view });
-        Err(crate::i18n::Locale::for_language(&app.preferences.language)
-            .format("ui.work_items_outcome_unverified", &[]))
+        let _language = crate::i18n::scope(&app.preferences.language);
+        let (summary, next) = error.localized(crate::i18n::language() == "zh");
+        if app.preferences.part_tickets
+            && let Some(path) = saving.path
+            && let Some(root) = intcad_project::project::Project::locate(Path::new(&path))
+        {
+            let checkout = crate::tickets::WorkItemsRootKey::new(&root);
+            app.save_record.last_checkout = Some(checkout);
+            app.save_record.last = Some(RecordStatus { root, path: Some(path), view: RecordStateView::SaveFailed(error) });
+        }
+        Err(format!("{summary} {next}"))
     } else { r };
     if let Some(copy) = &copy {
         adopt_saved_copy(app, session_uid, copy);
@@ -1368,7 +1388,7 @@ fn show_record_status(app: &mut SolveApp, status: RecordStatus) {
             app.set_status(crate::i18n::tr("ui.work_items_record_superseded").to_string(), false);
         }
         RecordStateView::NotRecorded { .. } | RecordStateView::Unverified { .. }
-        | RecordStateView::SaveUnverified { .. } | RecordStateView::Refused(_) => unreachable!("handled by the record notice"),
+        | RecordStateView::SaveFailed(_) | RecordStateView::Refused(_) => unreachable!("handled by the record notice"),
     }
 }
 
@@ -1378,10 +1398,16 @@ fn same_saved_design(app: &SolveApp, status: &RecordStatus) -> bool {
     absolute.as_os_str() == open || crate::documents::same_path(&absolute.to_string_lossy(), open)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn unverified_save(details: impl Into<String>) -> intcad_project::work_items::PageError {
+    use intcad_project::work_items::{PageError, RefusalReason};
+    PageError::refused(RefusalReason::SaveUnverified, details)
+}
+
 fn record_notice(app: &SolveApp, status: &RecordStatus) -> Option<intcad_project::work_items::PageError> {
     use intcad_project::work_items::{Action, PageError, RefusalReason};
     Some(match &status.view {
-        RecordStateView::SaveUnverified { reason } => PageError::refused(RefusalReason::SaveUnverified, reason),
+        RecordStateView::SaveFailed(error) => error.clone(),
         RecordStateView::Unverified { reason } => PageError::unverified_record(reason),
         RecordStateView::Refused(error) => error.clone(),
         RecordStateView::Recorded { commit, warning: Some(warning) } =>
@@ -1434,7 +1460,7 @@ pub fn retry_record(app: &mut SolveApp) -> Result<(), intcad_project::work_items
         RecordStateView::NotRecorded { .. }
             if record_notice(app, status).is_some_and(|notice| notice.action() == intcad_project::work_items::Action::Retry) => {}
         RecordStateView::Unverified { .. } => return Err(PageError::incomplete("check the unverified record before trying again")),
-        RecordStateView::SaveUnverified { reason } => return Err(PageError::refused(RefusalReason::SaveUnverified, reason)),
+        RecordStateView::SaveFailed(error) => return Err(error.clone()),
         RecordStateView::Refused(error) => return Err(error.clone()),
         RecordStateView::NotRecorded { .. } => {
             return Err(PageError::refused(RefusalReason::Unspecified, "the failed save cannot be retried; use Recover or Record now"));
@@ -1541,7 +1567,7 @@ pub fn record_page(app: &SolveApp) -> Option<serde_json::Value> {
     }
     let notice = record_notice(app, status);
     if status.path.is_some() && !same_saved_design(app, status)
-        && (matches!(status.view, RecordStateView::SaveUnverified { .. }) || !notice.as_ref().is_some_and(|error| {
+        && (matches!(status.view, RecordStateView::SaveFailed(_)) || !notice.as_ref().is_some_and(|error| {
             matches!(error.action(), intcad_project::work_items::Action::Recover | intcad_project::work_items::Action::Refresh)
                 || error.refusal() == Some(intcad_project::work_items::RefusalReason::RecordOpenDesign)
         }))
@@ -1568,16 +1594,31 @@ pub fn record_page(app: &SolveApp) -> Option<serde_json::Value> {
                 "retryable": retryable, "identity": identity,
             })
         },
-        RecordStateView::SaveUnverified { .. } | RecordStateView::Unverified { .. } => serde_json::json!({
+        RecordStateView::SaveFailed(_) | RecordStateView::Unverified { .. } => serde_json::json!({
             "status": "unverified", "path": status.path,
             "reason": notice.as_ref().map(|error| localized_record_error(app, error)),
         }),
     };
-    if matches!(status.view, RecordStateView::SaveUnverified { .. }) {
-        page["fileOutcome"] = "unverified".into();
+    let locale = crate::i18n::Locale::for_language(&app.preferences.language);
+    if let RecordStateView::SaveFailed(error) = &status.view {
+        page["fileOutcome"] = if error.refusal() == Some(intcad_project::work_items::RefusalReason::SaveUnverified) { "unverified" } else { "notSaved" }.into();
         page["versionOutcome"] = "notAttempted".into();
+        page["versionSummary"] = locale.text("ui.work_items_record_version_missing").into();
     } else if status.path.is_some() {
         page["fileOutcome"] = "saved".into();
+        page["fileSummary"] = locale.text("ui.work_items_record_file_saved").into();
+        let version = match &status.view {
+            RecordStateView::Recorded { .. } => Some("ui.work_items_record_recorded_plain"),
+            RecordStateView::NotRecorded { .. } | RecordStateView::Refused(_) => Some("ui.work_items_record_version_missing"),
+            RecordStateView::Unverified { .. } => Some("ui.work_items_record_version_unverified"),
+            _ => None,
+        };
+        if let Some(version) = version {
+            page["versionSummary"] = locale.text(version).into();
+        }
+        if notice.as_ref().and_then(|error| error.refusal()) == Some(intcad_project::work_items::RefusalReason::SavedNotRecorded) {
+            page["reason"]["summary"] = "".into();
+        }
     }
     Some(page)
 }

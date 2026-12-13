@@ -506,6 +506,7 @@ export type TicketStringKey =
   | 'workItemsRecoveryReplace' | 'workItemsRecoveryDiffer' | 'workItemsRecoveryManualOnly'
   | 'workItemsLockNotice' | 'workItemsLockRecover' | 'workItemsTechnicalDetails' | 'workItemsTechnicalCopy' | 'workItemsErrorIncomplete' | 'workItemsErrorIncompleteNext' | 'workItemsErrorLegacyWrite' | 'workItemsErrorLegacyWriteNext' | 'workItemsRetryRead'
   | 'workItemsRecordFileSaved' | 'workItemsRecordVersionMissing' | 'workItemsRecordVersionUnverified'
+  | 'workItemsRecordInspectChanges' | 'workItemsRecordCloseInspection'
   | 'workItemsNew' | 'workItemsEdit' | 'workItemsCreate' | 'workItemsSave' | 'workItemsDescription'
   | 'workItemsKind' | 'workItemsKindGoal' | 'workItemsKindTicket' | 'workItemsKindRequirement' | 'workItemsKindDecision'
   | 'workItemsBase' | 'workItemsEditTarget' | 'workItemsUpdatedPin' | 'workItemsUseUpdated'
@@ -593,8 +594,10 @@ export interface WorkItemsError {
 
 /** The Work Items page's record status: the latest save adoption attempt for the open checkout. */
 export type WorkItemsRecord = {
-  fileOutcome?: 'saved' | 'unverified';
+  fileOutcome?: 'saved' | 'unverified' | 'notSaved';
   versionOutcome?: 'notAttempted';
+  fileSummary?: string;
+  versionSummary?: string;
 } & (
   | { status: 'recording'; path?: string | null }
   | { status: 'recorded'; path?: string | null; commit: string; shortCommit: string; warning?: WorkItemsError | null }

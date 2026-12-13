@@ -191,12 +191,6 @@ impl Words<'_> {
         self.translated(id, text, ui::i18n::Locale::for_language("en").text(id));
         text
     }
-
-    fn format(&self, id: &'static str, args: &[(&str, &str)]) -> String {
-        let text = ui::i18n::Locale::for_language(self.0).format(id, args);
-        self.translated(id, &text, &ui::i18n::Locale::for_language("en").format(id, args));
-        text
-    }
 }
 
 /// The label or value of the widget that currently owns the keyboard focus.

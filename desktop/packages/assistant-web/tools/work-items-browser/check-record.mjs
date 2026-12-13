@@ -72,7 +72,7 @@ async function saveFailureOffersOneAction(browser, language) {
     assert.equal(await notice.getByText(zh ? '尚未记录为版本。' : 'No version was recorded.', { exact: true }).count(), 1);
     assert.ok(!(await page.locator('body').innerText()).includes('/tmp/project'));
     const changed = page.locator('[data-work-items-unrecorded]');
-    const inspect = changed.getByRole('button', { name: strings.workItemsRecordInspect, exact: true });
+    const inspect = changed.getByRole('button', { name: strings.workItemsRecordInspectChanges ?? strings.workItemsRecordInspect, exact: true });
     assert.equal(await inspect.count(), 1, 'Retry leaves read-only inspection reachable');
     await inspect.click();
     assert.ok(await page.evaluate(() => window.messages.some(message => message.type === 'ticket_work_items_record_inspect')));
@@ -108,7 +108,8 @@ async function saveFailureOffersOneAction(browser, language) {
       message.type === 'ticket_work_items_recovery_run' && message.context === '1')));
     await page.evaluate(value => window.__assistantHost.state(value), { ...state, workItemsCanComment: false });
     await recover.waitFor({ state: 'hidden' });
-    assert.equal(await inspect.count(), 1, 'signed-out people can inspect');
+    const closeInspection = changed.getByRole('button', { name: strings.workItemsRecordCloseInspection, exact: true });
+    assert.equal(await inspect.count() + await closeInspection.count(), 1, 'signed-out people can inspect');
 
     await page.evaluate(value => window.__assistantHost.state(value), {
       ...state, workItemsUnrecorded: null, workItemsRecord: {
@@ -133,6 +134,14 @@ async function saveFailureOffersOneAction(browser, language) {
     await page.locator('[data-work-items-item-card]').getByText(goalError.summary, { exact: true }).waitFor();
     assert.ok(!(await page.locator('body').innerText()).includes(id));
     assert.ok(!(await page.locator('body').innerText()).includes('private-version'));
+    await page.locator('#work-item-comment').fill('Keep my draft');
+    await page.evaluate(value => window.__assistantHost.state(value), {
+      ...state, workItemsRecord: null, workItemsUnrecorded: null, workItems: { ...state.workItems, detail: null },
+    });
+    const draft = page.locator('[data-recovery-draft]');
+    await draft.waitFor();
+    assert.equal(await draft.inputValue(), 'Keep my draft');
+    assert.ok(!(await page.locator('body').innerText()).includes(id), 'orphan draft identifiers stay in details');
     console.log(`saveFailureOffersOneAction (${language}): passed`);
   } finally {
     await page.close();

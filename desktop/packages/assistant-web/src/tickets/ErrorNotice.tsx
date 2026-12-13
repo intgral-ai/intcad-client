@@ -65,7 +65,7 @@ export function ErrorNotice({ error, words, role = 'alert', context, retry }: {
   return (
     <div className="w-full break-words text-xs">
       <div role={role}>
-        <p>{visible.summary}</p>
+        {visible.summary && <p>{visible.summary}</p>}
         {writeAction && signIn.required && <p>{words.workItemsRecordSignInSummary}</p>}
         {visible.next && <p className="mt-0.5 text-muted-foreground">{visible.next}</p>}
         {visible.action === 'sign_in' && !signIn.action

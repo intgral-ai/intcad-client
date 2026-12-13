@@ -14,6 +14,8 @@
     "ui.work_items_record_unrecorded_hint_plain": "These saved project files are modified in the open project but not recorded in version history.",
     "ui.work_items_record_now": "Record now",
     "ui.work_items_record_inspect": "Recover",
+    "ui.work_items_record_inspect_changes": "Inspect saved changes",
+    "ui.work_items_record_close_inspection": "Close inspection",
     "ui.work_items_record_inspect_close": "Close recovery",
     "ui.work_items_record_base": "Committed blob",
     "ui.work_items_record_current": "Current blob",
@@ -47,6 +49,8 @@
     "ui.work_items_record_not_recorded_plain": "Saved, but not recorded."
   },
   "zh": {
+    "ui.work_items_record_inspect_changes": "检查已保存的更改",
+    "ui.work_items_record_close_inspection": "关闭检查",
     "ui.work_items_record_file_saved": "文件已保存。",
     "ui.work_items_record_version_missing": "尚未记录为版本。",
     "ui.work_items_record_version_unverified": "无法确认是否已记录为版本。",

@@ -4272,6 +4272,8 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsRecordUnrecordedHint", "ui.work_items_record_unrecorded_hint_plain"),
         ("workItemsRecordNow", "ui.work_items_record_now"),
         ("workItemsRecordInspect", "ui.work_items_record_inspect"),
+        ("workItemsRecordInspectChanges", "ui.work_items_record_inspect_changes"),
+        ("workItemsRecordCloseInspection", "ui.work_items_record_close_inspection"),
         ("workItemsRecordInspectClose", "ui.work_items_record_inspect_close"),
         ("workItemsRecordBase", "ui.work_items_record_base"),
         ("workItemsRecordCurrent", "ui.work_items_record_current"),

@@ -971,7 +971,7 @@ fn a_record_that_wrote_nothing_names_only_its_available_next_step() {
             let state = host.state();
             let reason = &state["workItemsRecord"]["reason"];
             assert_eq!(reason["action"], action);
-            assert_eq!(reason["summary"], summaries[index]);
+            assert_eq!(reason["summary"], if action == "retry" { "" } else { summaries[index] });
             assert_eq!(reason["next"], next_steps[index]);
             assert_eq!(host.app.status.as_ref().unwrap().0, summaries[index]);
         }
@@ -1194,9 +1194,9 @@ fn panel_save_failure_keeps_known_engine_refusals_actionable() {
 fn record_spawn_failure_is_a_retryable_saved_design() {
     let mut host = Host::new("record-spawn");
     let head = host.head();
-    for (language, summary, next) in [
-        ("en", "Your file is saved. It has not been recorded as a version yet.", "Use Retry to record it."),
-        ("zh", "文件已保存，但尚未记录为版本。", "请使用“重试”来记录。"),
+    for (language, file, version, next) in [
+        ("en", "Your file was saved.", "No version was recorded.", "Use Retry to record it."),
+        ("zh", "文件已保存。", "尚未记录为版本。", "请使用“重试”来记录。"),
     ] {
         host.app.preferences.language = language.into();
         host.change_design();
@@ -1207,7 +1207,9 @@ fn record_spawn_failure_is_a_retryable_saved_design() {
         assert!(!host.app.session.is_dirty());
         assert_eq!(host.head(), head);
         assert_eq!(error["action"], "retry");
-        assert_eq!(error["summary"], summary);
+        assert_eq!(error["summary"], "");
+        assert_eq!(state["workItemsRecord"]["fileSummary"], file);
+        assert_eq!(state["workItemsRecord"]["versionSummary"], version);
         assert_eq!(error["next"], next);
         assert!(error["details"].as_str().unwrap().contains("injected record spawn loss"));
     }
