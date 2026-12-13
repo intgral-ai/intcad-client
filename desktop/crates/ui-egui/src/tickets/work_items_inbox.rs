@@ -3,7 +3,7 @@
 use std::{collections::{BTreeMap, BTreeSet}, path::Path, sync::{atomic::{AtomicU64, Ordering}, mpsc}, time::{Duration, Instant}};
 
 use intcad_project::work_items::{Actor, Git, GitError, Item, StoreError, WorkItems, check::CheckError, deliver, format, gate, kinds, panel};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{SolveApp, account::RecordWriter, work_items_session::{self, WindowContext}};
 
@@ -26,7 +26,12 @@ pub struct InboxSnapshot {
     #[cfg(feature = "test-support")]
     pub test_spawn_count: usize,
     pub last_response: Option<ResponseOutcome>,
+    pub words: BTreeMap<&'static str, String>,
+    pub designs: Vec<DesignChoice>,
 }
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct DesignChoice { path: String, name: String }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -87,6 +92,7 @@ pub struct DeliveryTarget {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct RequirementProgress {
     pub item: String,
+    pub seen: Option<String>,
     pub title: String,
     pub description: String,
     pub verdict: Verdict,
@@ -98,12 +104,22 @@ pub struct RequirementProgress {
     pub constraint: Option<Constraint>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Constraint {
     Manual,
     Volume { design: String, max_mm3: f64 },
     Envelope { design: String, max_mm: [f64; 3] },
+}
+
+impl From<Constraint> for kinds::Constraint {
+    fn from(value: Constraint) -> Self {
+        match value {
+            Constraint::Manual => Self::Manual,
+            Constraint::Volume { design, max_mm3 } => Self::VolumeLimit { path: design, max_mm3 },
+            Constraint::Envelope { design, max_mm } => Self::Envelope { path: design, max_mm },
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -123,6 +139,7 @@ pub struct RecordedOutcome {
 pub enum OutcomeKind { Closed, Delivered, Undone }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HumanRequest {
     pub item: String,
     pub seen: String,
@@ -131,11 +148,14 @@ pub struct HumanRequest {
     pub kind: RequestKind,
     pub alternatives: Vec<kinds::Alternative>,
     pub answerable: bool,
+    pub source: Option<kinds::Source>,
+    pub constraint: Option<Constraint>,
+    pub edited: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub enum RequestKind { Confirm, Choose, SetTarget }
+pub enum RequestKind { Confirm, Choose, SetTarget, Carry }
 
 /// Constructed by native panels after their own admission checks.
 pub struct HumanResponse {
@@ -146,8 +166,12 @@ pub struct HumanResponse {
     pub action: HumanAction,
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum HumanAction {
     Confirm,
+    Edit { title: String, constraint: Constraint },
+    Carry,
     Choose { alternative: String, reason: String, waive: Option<kinds::Waiver> },
     SetTarget { name: String },
     OpenItem,
@@ -173,6 +197,8 @@ impl ResponseError {
 #[serde(rename_all = "camelCase")]
 pub struct ResponseOutcome {
     pub item: String,
+    pub goal: String,
+    pub operation: &'static str,
     pub error: Option<ResponseError>,
     pub skipped_goals: Vec<String>,
 }
@@ -241,13 +267,14 @@ struct Projection {
     unknown: bool,
     incomplete: bool,
     limited: bool,
+    designs: Vec<DesignChoice>,
     #[cfg(feature = "test-support")]
     spawn_count: usize,
 }
 
 fn scope(app: &mut SolveApp) -> Scope {
     let live = work_items_session::context(app);
-    let session = app.work_items_session.inbox_session(&live);
+    let session = app.work_items_session.inbox_session(&live, &app.agent_chat.conversation);
     let writer = app.account.record_writer();
     Scope { live, session, writer, assistant_available: work_items_session::dispatch::ready(app) }
 }
@@ -274,7 +301,9 @@ pub(super) fn page(app: &mut SolveApp) -> InboxSnapshot {
     app.tickets.work_items_inbox.requested = true;
     let state = &app.tickets.work_items_inbox;
     let mut snapshot = state.snapshot.clone();
-    if state.reading.is_some() {
+    snapshot.human_controls_ready = state.scope.as_ref().is_some_and(|scope| scope.live.copy().is_some());
+    snapshot.words = request_words();
+    if state.reading.is_some() || state.writing.is_some() {
         snapshot.refreshing = true;
         snapshot.loaded = false;
         for goal in &mut snapshot.goals {
@@ -287,7 +316,43 @@ pub(super) fn page(app: &mut SolveApp) -> InboxSnapshot {
         }
         suppress_success(&mut snapshot);
     }
+    for request in &mut snapshot.requests {
+        request.answerable &= snapshot.loaded && !snapshot.read_only;
+    }
     snapshot
+}
+
+fn request_words() -> BTreeMap<&'static str, String> {
+    [
+        ("confirm", "ui.work_items_inbox_confirm"),
+        ("edit", "ui.work_items_requirement_edit"),
+        ("carry", "ui.work_items_inbox_carry"),
+        ("choose", "ui.work_items_goal_decide"),
+        ("reason", "ui.work_items_inbox_reason"),
+        ("target", "ui.work_items_goal_choose_destination"),
+        ("open", "ui.work_items_inbox_open"),
+        ("edited", "ui.work_items_inbox_edited"),
+        ("automatic", "ui.work_items_inbox_automatic"),
+        ("manual", "ui.work_items_inbox_manual"),
+        ("save", "ui.work_items_save"),
+        ("cancel", "ui.work_items_requirement_cancel"),
+        ("title", "ui.work_items_requirement_title"),
+        ("type", "ui.work_items_inbox_check_type"),
+        ("design", "ui.work_items_handoff_design"),
+        ("volume", "ui.work_items_inbox_volume"),
+        ("envelope", "ui.work_items_inbox_envelope"),
+        ("units", "ui.work_items_inbox_units"),
+        ("axisX", "ui.work_items_inbox_axis_x"),
+        ("axisY", "ui.work_items_inbox_axis_y"),
+        ("axisZ", "ui.work_items_inbox_axis_z"),
+        ("recorded", "ui.work_items_inbox_recorded"),
+        ("partial", "ui.work_items_requirement_carry_needed"),
+        ("changed", "ui.work_items_inbox_changed"),
+        ("signIn", "ui.tickets_sign_in_to_change"),
+        ("busy", "ui.work_items_inbox_busy"),
+        ("unavailable", "ui.work_items_inbox_unavailable"),
+        ("refused", "ui.work_items_inbox_refused"),
+    ].into_iter().map(|(name, id)| (name, crate::i18n::tr_reading(id).to_owned())).collect()
 }
 
 fn suppress_success(snapshot: &mut InboxSnapshot) {
@@ -345,7 +410,7 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
             result => {
                 if state.scope.as_ref() == Some(owner) {
                     state.snapshot.last_response = Some(result.unwrap_or_else(|_| ResponseOutcome {
-                        item: String::new(), error: Some(ResponseError::Unavailable), skipped_goals: Vec::new(),
+                        item: String::new(), goal: String::new(), operation: "", error: Some(ResponseError::Unavailable), skipped_goals: Vec::new(),
                     }));
                 }
                 state.writing = None;
@@ -379,6 +444,7 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
                     }
                     state.snapshot.goals = data.goals;
                     state.snapshot.requests = data.requests;
+                    state.snapshot.designs = data.designs;
                     state.snapshot.unknown = data.unknown || data.incomplete;
                     state.snapshot.loaded = true;
                     state.snapshot.read_limited = data.limited;
@@ -478,6 +544,7 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
     }
     let mut goals = Vec::new();
     let mut requests = Vec::new();
+    let mut edited_pending = BTreeMap::new();
     let mut unknown = false;
     let mut incomplete = !incomplete_waivers.is_empty() || !incomplete_history.is_empty() || tasks.iter().any(|task| task.item.is_none());
     for found in tasks.iter().filter(|found| found.item.as_ref().is_some_and(|item| item.kind == "goal")) {
@@ -538,17 +605,35 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
                 Some(gate::RequirementVerdict::Miss) => (Verdict::Miss, None),
                 Some(gate::RequirementVerdict::Waived { decision }) => (Verdict::Waived, Some(decision.clone())),
                 Some(gate::RequirementVerdict::Pending) => (Verdict::Pending, None),
-                Some(gate::RequirementVerdict::Uncovered(_) | gate::RequirementVerdict::NotInCandidate) => (Verdict::Uncovered, None),
+                Some(gate::RequirementVerdict::Uncovered(_) | gate::RequirementVerdict::NotInCandidate | gate::RequirementVerdict::NeedsCarry) => (Verdict::Uncovered, None),
                 Some(gate::RequirementVerdict::MissingTaskBranch) if embedded.is_some() => (Verdict::Uncovered, None),
                 _ => (Verdict::Unknown, None),
             };
-            if let Some((found, req, spec)) = &definition
-                && spec.state == kinds::RequirementState::Pending
-            {
-                outstanding = true;
-                verdict = Verdict::Pending;
-                waiver = None;
-                requests.push(request(item, found, req, RequestKind::Confirm, Vec::new()));
+            if let Some((definition, req, spec)) = &definition {
+                let action = if spec.state == kinds::RequirementState::Pending {
+                    verdict = Verdict::Pending;
+                    waiver = None;
+                    Some(RequestKind::Confirm)
+                } else if matches!(evidence.map(|(_, verdict, _)| verdict),
+                    Some(gate::RequirementVerdict::NotInCandidate | gate::RequirementVerdict::NeedsCarry))
+                {
+                    Some(RequestKind::Carry)
+                } else {
+                    None
+                };
+                if let Some(kind) = action {
+                    outstanding = true;
+                    let mut row = request(item, definition, req, kind, Vec::new());
+                    row.source = spec.source.clone();
+                    row.constraint = Some(constraint_of(spec));
+                    if kind == RequestKind::Confirm {
+                        row.edited = *edited_pending.entry(&req.id).or_insert_with(|| {
+                            git.text(&["log", "-1", "--no-show-signature", "--format=%s", &definition.tip, "--", &Item::path(&req.id)])
+                                .is_ok_and(|subject| subject.starts_with("Work Items: edit "))
+                        });
+                    }
+                    requests.push(row);
+                }
             }
             goal_unknown |= verdict == Verdict::Unknown;
             goal_incomplete |= definition.is_none() && embedded.is_none();
@@ -557,13 +642,10 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
                 .or_else(|| embedded.as_ref().map(|(item, spec)| (item, spec)));
             // A legacy definition can be read as content; its old format is not approval.
             let confirmed = definition.as_ref().map(|(_, _, spec)| spec.state == kinds::RequirementState::Confirmed);
-            let constraint = metadata.map(|(_, spec)| match &spec.constraint {
-                kinds::Constraint::Manual => Constraint::Manual,
-                kinds::Constraint::VolumeLimit { path, max_mm3 } => Constraint::Volume { design: path.clone(), max_mm3: *max_mm3 },
-                kinds::Constraint::Envelope { path, max_mm } => Constraint::Envelope { design: path.clone(), max_mm: *max_mm },
-            });
+            let constraint = metadata.map(|(_, spec)| constraint_of(spec));
             requirements.push(RequirementProgress {
                 item: link.id.clone(), title: metadata.map_or_else(String::new, |(item, _)| item.title.clone()),
+                seen: definition.as_ref().map(|(definition, _, _)| definition.tip.clone()),
                 description: metadata.map_or_else(String::new, |(item, _)| item.description.clone()),
                 verdict, waiver, measured: measurement.and_then(|check| check.measured),
                 extents_mm: measurement.and_then(|check| check.extents_mm), source: metadata.and_then(|(_, spec)| spec.source.clone()),
@@ -608,6 +690,9 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
         let current_ticket = copy_item.filter(|id| linked.iter().any(|ticket| ticket == id)).map(str::to_owned);
         let editing_here = copy_item == Some(item.id.as_str()) || current_ticket.is_some();
         goal_unknown |= goal_incomplete;
+        if goal_incomplete {
+            for request in &mut requests[first_request..] { request.answerable = false; }
+        }
         let satisfied = !outstanding && !goal_unknown && target.is_some() && gate.as_ref().is_some_and(|gate| gate.satisfied);
         let assistant_closure_ready = !legacy && satisfied
             && gate.as_ref().is_some_and(|gate| gate.summary().assistant_can_close());
@@ -638,13 +723,19 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
             incomplete: goal_incomplete,
         });
     }
+    let designs = if tasks.iter().any(|task| task.item.as_ref().is_some_and(|item| item.kind == "requirement")) {
+        store.panel_designs().unwrap_or_default().into_iter().map(|path| {
+            let name = Path::new(&path).file_stem().and_then(|name| name.to_str()).unwrap_or_default().into();
+            DesignChoice { path, name }
+        }).collect()
+    } else { Vec::new() };
     match git.final_probe().refs(&patterns) {
         Ok(current) if current == refs => {}
         Ok(_) => return Err(StoreError::Refused("the inbox records changed while being read".into())),
         Err(error) => return Err(error.into()),
     }
     Ok(Some(Projection {
-        refs, goals, requests, unknown, incomplete: incomplete || limited, limited,
+        refs, goals, requests, designs, unknown, incomplete: incomplete || limited, limited,
         #[cfg(feature = "test-support")]
         spawn_count: intcad_project::work_items::git::test_spawn_count(),
     }))
@@ -660,7 +751,15 @@ fn check_error(error: CheckError) -> StoreError {
 fn request(goal: &Item, found: &gate::LocalTask, item: &Item, kind: RequestKind, alternatives: Vec<kinds::Alternative>) -> HumanRequest {
     HumanRequest {
         item: item.id.clone(), seen: found.tip.clone(), goal: goal.id.clone(), title: item.title.clone(),
-        kind, alternatives, answerable: false,
+        kind, alternatives, answerable: true, source: None, constraint: None, edited: false,
+    }
+}
+
+fn constraint_of(spec: &kinds::RequirementSpec) -> Constraint {
+    match &spec.constraint {
+        kinds::Constraint::Manual => Constraint::Manual,
+        kinds::Constraint::VolumeLimit { path, max_mm3 } => Constraint::Volume { design: path.clone(), max_mm3: *max_mm3 },
+        kinds::Constraint::Envelope { path, max_mm } => Constraint::Envelope { design: path.clone(), max_mm: *max_mm },
     }
 }
 
@@ -712,10 +811,10 @@ pub fn apply_human(app: &mut SolveApp, response: HumanResponse) -> Result<(), Re
     let open = matches!(response.action, HumanAction::OpenItem);
     if !open && scope.writer.is_none() { return Err(ResponseError::SignIn) }
     if state.writing.is_some() { return Err(ResponseError::Busy) }
-    if !open && state.reading.is_some() {
+    if state.snapshot.generation != response.generation { return Err(ResponseError::Changed) }
+    if !open && (state.reading.is_some() || !state.snapshot.loaded) {
         return Err(ResponseError::Unavailable);
     }
-    if state.snapshot.generation != response.generation { return Err(ResponseError::Changed) }
     let goal = state.snapshot.goals.iter().find(|goal| goal.goal == response.goal).ok_or(ResponseError::Changed)?.clone();
     if !open && goal.incomplete { return Err(ResponseError::Unavailable) }
     if !open && (goal.legacy || goal.read_only) { return Err(ResponseError::Refused) }
@@ -730,6 +829,9 @@ pub fn apply_human(app: &mut SolveApp, response: HumanResponse) -> Result<(), Re
     }
     let selected = match (&response.action, request.as_ref()) {
         (HumanAction::Confirm, Some(request)) if request.kind == RequestKind::Confirm => None,
+        (HumanAction::Carry, Some(request)) if request.kind == RequestKind::Carry => None,
+        (HumanAction::Edit { .. }, _) if goal.requirements.iter().any(|row|
+            row.item == response.item && row.seen.as_deref() == Some(response.seen.as_str())) => None,
         (HumanAction::Choose { alternative, waive, .. }, Some(request)) if request.kind == RequestKind::Choose => {
             let choice = request.alternatives.iter().find(|choice| &choice.id == alternative).ok_or(ResponseError::Changed)?;
             if waive.is_some() && choice.review.is_none() { return Err(ResponseError::Refused) }
@@ -747,17 +849,50 @@ pub fn apply_human(app: &mut SolveApp, response: HumanResponse) -> Result<(), Re
     let (send, receive) = mpsc::channel();
     let worker_checkout = checkout.clone();
     std::thread::Builder::new().name("work-items-human-response".into()).spawn(move || {
+        let operation = match response.action {
+            HumanAction::Confirm => "confirm",
+            HumanAction::Edit { .. } => "edit",
+            HumanAction::Carry => "carry",
+            HumanAction::Choose { .. } => "choose",
+            HumanAction::SetTarget { .. } => "setTarget",
+            HumanAction::OpenItem => unreachable!("opened on the owner"),
+        };
         let result = write(&root, &worker_checkout, &writer, &actor, &response, &goal, selected.as_ref());
         let (error, skipped_goals) = match result { Ok(skipped) => (None, skipped), Err(error) => (Some(error), Vec::new()) };
-        let _ = send.send(ResponseOutcome { item: response.item, error, skipped_goals });
+        let _ = send.send(ResponseOutcome { item: response.item, goal: response.goal, operation, error, skipped_goals });
     }).map_err(|_| ResponseError::Unavailable)?;
     let state = &mut app.tickets.work_items_inbox;
     state.writing = Some((scope, checkout, receive));
     state.snapshot.generation = generation();
-    state.snapshot.requests.clear();
     state.snapshot.loaded = false;
-    suppress_success(&mut state.snapshot);
     state.snapshot.last_response = None;
+    Ok(())
+}
+
+/// Both web surfaces submit the same native request identity. The chat surface
+/// may respond only for its bound goal; transcript messages are never decoded here.
+pub(super) fn receive_panel(app: &mut SolveApp, action: &serde_json::Value, from_chat: bool, open: bool) -> Result<(), ResponseError> {
+    let field = |name: &str| action[name].as_str().map(str::to_owned).ok_or(ResponseError::Changed);
+    let generation = action["generation"].as_u64().ok_or(ResponseError::Changed)?;
+    let goal = field("goal")?;
+    let item = field("item")?;
+    let seen = field("seen")?;
+    let action = if open { HumanAction::OpenItem } else {
+        let response = serde_json::from_value(action["response"].clone()).map_err(|_| ResponseError::Refused)?;
+        if matches!(response, HumanAction::OpenItem) { return Err(ResponseError::Refused) }
+        response
+    };
+    if !super::work_items_record::verify_shown_checkout(app) { return Err(ResponseError::Unavailable) }
+    observe(app);
+    if from_chat && !app.tickets.work_items_inbox.scope.as_ref()
+        .and_then(|scope| scope.session.as_ref()).is_some_and(|(bound, _)| bound == &goal)
+    {
+        return Err(ResponseError::Changed);
+    }
+    apply_human(app, HumanResponse { generation, goal, item, seen, action })?;
+    if open {
+        app.preferences.right_rail_open = crate::right_rail::Item::Tickets.id().to_owned();
+    }
     Ok(())
 }
 
@@ -805,6 +940,10 @@ fn write(
     let result = match &response.action {
         HumanAction::Confirm => store.confirm_requirement_pinned(actor, &response.item, &response.seen, &pins)
             .map(|confirmed| confirmed.skipped.into_iter().map(|(goal, _)| goal).collect()),
+        HumanAction::Carry => store.carry_requirement_pinned(actor, &goal.goal, &response.item, &goal.seen, Some(&response.seen))
+            .map(|_| Vec::new()),
+        HumanAction::Edit { title, constraint } => store.edit_panel_requirement_pinned(actor, &response.item, &response.seen, title, Some(constraint.clone().into()), &pins)
+            .map(|edited| edited.skipped.into_iter().map(|(goal, _)| goal).collect()),
         HumanAction::Choose { alternative, reason, waive } =>
             store.choose_decision_pinned(actor, &response.item, &response.seen, alternative, reason, waive.clone(), Some(&pins)).map(|_| Vec::new()),
         HumanAction::SetTarget { .. } =>

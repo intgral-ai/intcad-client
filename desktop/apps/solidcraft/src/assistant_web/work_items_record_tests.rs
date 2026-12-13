@@ -4993,7 +4993,7 @@ fn window_work_inbox_shared_revision() {
             for id in requirements.iter().chain([&decision]) {
                 assert!(requests.iter().any(|request| request["item"] == *id && request["seen"].is_string()));
             }
-            assert_eq!(sidebar["humanControlsReady"], false);
+            assert_eq!(sidebar["humanControlsReady"], true);
             return;
         }
         assert!(Instant::now() < deadline, "the inbox did not load: {sidebar}");

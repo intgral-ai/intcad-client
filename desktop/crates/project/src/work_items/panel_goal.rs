@@ -1030,6 +1030,7 @@ fn gate_event(report: &GateReport) -> Value {
                 RequirementVerdict::NotInCandidate => ("not_in_candidate", None),
                 RequirementVerdict::MissingTaskBranch => ("missing_task_branch", None),
                 RequirementVerdict::Malformed(_) => ("malformed", None),
+                RequirementVerdict::NeedsCarry => ("not_checked", None),
             };
             let mut object = json!({"id": id, "verdict": name});
             if let Some(decision) = decision {

@@ -22,6 +22,7 @@ import { GitIdentity } from './GitIdentity';
 import { ReadOnlyNotice } from './ReadOnlyNotice';
 import { DefinitionNotice } from './WorkItemDefinitionMessages';
 import { GoalHome, WorkItemsGoalFlow, goalNextStep, goalRequest } from './WorkItemsGoalFlow';
+import { WorkItemsRequestCard, WorkItemsRequestCards } from './WorkItemsRequestCard';
 import type { WorkItemsGoalProgress, WorkItemsInbox } from '../host';
 
 /** The localized "by {author}" line with only the person's name isolated in a `<bdi>`. */
@@ -276,6 +277,9 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   const showingRequirement = standaloneRequirement && (
     standaloneRequirement.operation === 'edit' ? standaloneRequirement.item === detailId : standaloneRequirement.goal === detailId
   );
+  const linkedGoal = standaloneRequirement?.operation === 'edit' && inbox?.words
+    ? inbox.goals.find(goal => !goal.legacy && goal.requirements.some(row => row.item === standaloneRequirement.item)) : undefined;
+  const linkedRequirement = linkedGoal?.requirements.find(row => row.item === detailId);
   const [contributionLabel, setContributionLabel] = useState('');
   const [contributionFolder, setContributionFolder] = useState('');
   const [contributionLabelEdited, setContributionLabelEdited] = useState(false);
@@ -451,6 +455,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
     nativeReply={goalReply} nativeUncertain={goalUncertain} focusDetail={focusDetail} setActive={setGoalOpen} />;
   const goalAction = () => {
     if (!flowGoal || !next) return null;
+    if (inbox?.humanControlsReady && inbox.words && ['confirm', 'choose', 'setTarget', 'carry'].includes(next.kind)) return null;
     switch (next.kind) {
       case 'new': return canWrite && <Button size="sm" variant="primary" disabled={!view.createBase || owned || !designs.length}
         onClick={() => createGoal(flowGoal)}>{next.action}</Button>;
@@ -650,7 +655,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
         ))}
         {!detail ? (
           <>
-          {inbox && <GoalHome inbox={inbox} otherGoals={otherGoals} words={words} canCreate={!!view.createBase && canWrite && !owned && designs.length > 0}
+          {inbox && <GoalHome inbox={inbox} context={context} otherGoals={otherGoals} words={words} canCreate={!!view.createBase && canWrite && !owned && designs.length > 0}
             canWrite={canWrite} open={open} openResult={openNoticeHistory} openAssistant={openAssistant} create={createGoal} retry={refresh} />}
           <Manual className="mt-3 space-y-2">
           {inbox && <summary className="cursor-pointer text-sm font-medium">{words.workItemsGoalManual}</summary>}
@@ -699,6 +704,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
             {detail.definition?.description && <p className="whitespace-pre-wrap break-words text-sm">{detail.definition.description}</p>}
             {flowGoal && <WorkItemsGoalFlow goal={flowGoal} request={flowRequest} words={words} language={language}
               nextAction={goalAction()} />}
+            {flowGoal && inbox && <WorkItemsRequestCards inbox={inbox} goal={flowGoal} context={context} />}
             {goalReadOnly && !flowGoal && !detail.error && <p role="status">{fetched(detail) ? words.workItemsGoalFetched : words.workItemsGoalProblem}</p>}
             {!goalReadOnly && <Manual className="space-y-3">
             {inbox && <summary className="cursor-pointer text-sm font-medium">{words.workItemsGoalManual}</summary>}
@@ -726,14 +732,17 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
                 className="flex flex-wrap items-center gap-2">
                 <Button size="sm" variant="ghost" disabled={commentBlocksDefinition || goalBlocks}
                   onClick={() => open(requirement.item)}>{requirement.title}</Button>
-                {canWrite && requirement.confirmed && detail.editTarget && <Button size="sm" variant="ghost" disabled={owned || goalBlocks}
-                  onClick={() => setStandaloneRequirement({ operation: 'carry', goal: detail.id, item: requirement.item,
-                    seen: detail.editTarget!.tip })}>{words.workItemsRequirementCarry}</Button>}
               </li>)}
             </ul>}
-            {standaloneRequirement && showingRequirement && <StandaloneRequirementForm editor={standaloneRequirement} context={context}
-              designs={designs} receipt={requirementWrite} words={words} canWrite={canWrite && !owned && !goalBlocks}
-              onClose={() => setStandaloneRequirement(null)} />}
+            {standaloneRequirement && showingRequirement && (inbox && linkedGoal && linkedRequirement
+              ? <WorkItemsRequestCard editOnly inbox={inbox} goal={linkedGoal} context={context}
+                row={{ goal: linkedGoal.goal, item: linkedRequirement.item, seen: linkedRequirement.seen ?? undefined, kind: 'confirm',
+                  title: linkedRequirement.title, source: linkedRequirement.source, constraint: linkedRequirement.constraint,
+                  answerable: canWrite && !owned && !goalBlocks }}
+                onClose={() => setStandaloneRequirement(null)} />
+              : <StandaloneRequirementForm editor={standaloneRequirement} context={context}
+                designs={designs} receipt={requirementWrite} words={words} canWrite={canWrite && !owned && !goalBlocks}
+                onClose={() => setStandaloneRequirement(null)} />)}
             {!inbox && canWrite && detail.editTarget && detail.definition?.kind === 'goal' && !hasRequirement && !detail.requirementError && (
               <Button size="sm" variant="ghost" data-work-items-requirement-start
                 disabled={owned || commentBlocksDefinition || !!view.definitionAdmissionError}

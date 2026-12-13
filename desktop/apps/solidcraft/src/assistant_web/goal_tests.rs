@@ -53,6 +53,29 @@ fn panel_partial_confirmation_and_stale_card() {
     assert!(outstanding.iter().any(|row| row["item"] == ideas[1] && row["kind"] == "confirm"));
     let carry = outstanding.iter().find(|row| row["item"] == ideas[0] && row["kind"] == "carry")
         .expect("panel_partial_confirmation: the confirmed requirement still has a derived carry request");
+    let mut reopened_session = Session::default();
+    reopened_session.path = fixture.app.session.path.clone();
+    reopened_session.mark_saved();
+    let mut reopened = SolveApp::new(reopened_session, Default::default());
+    reopened.account = ui::account::State::with_port(Box::new(Account::signed_in("alice")));
+    reopened.preferences.part_tickets = true;
+    ui::tickets::set_host(&mut reopened, true);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        reopened.logic(&fixture.ctx);
+        ui::tickets::poll_background(&mut reopened, &fixture.ctx);
+        let state: Value = serde_json::from_str(&ui::tickets::page_state(&mut reopened)).unwrap();
+        let inbox = &state["workItemsInbox"];
+        if inbox["loaded"] == true {
+            assert!(inbox["lastResponse"].is_null());
+            let rows = inbox["requests"].as_array().unwrap();
+            assert!(rows.iter().any(|row| row["item"] == ideas[0] && row["kind"] == "carry"));
+            assert!(rows.iter().any(|row| row["item"] == ideas[1] && row["kind"] == "confirm"));
+            break;
+        }
+        assert!(Instant::now() < deadline, "the reopened inbox did not load");
+        std::thread::yield_now();
+    }
     let before = fixture.git.text(&["show-ref"]).unwrap();
     let stale = json!({"type":"ticket_work_items_request_respond","generation":first["generation"],"goal":id,
         "item":ideas[0],"seen":request["seen"],"response":{"kind":"confirm"}});

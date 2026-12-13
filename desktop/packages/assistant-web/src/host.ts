@@ -169,6 +169,7 @@ export interface MissingAgent {
 }
 
 export interface AssistantState {
+  workItemsInbox?: WorkItemsInbox;
   items: Item[];
   /** A text file open from a file card: the start of its text; `markdown`: drawn as Markdown. */
   filePreview: { name: string; text: string; markdown: boolean } | null;
@@ -679,13 +680,41 @@ export interface WorkItemsUnrecorded {
 
 export interface WorkItemsInbox {
   generation?: number;
+  humanControlsReady?: boolean;
+  readOnly?: boolean;
   loaded: boolean;
   refreshing?: boolean;
   readNotice?: string | null;
   goals: WorkItemsGoalProgress[];
-  requests: { goal: string; item: string; seen?: string; answerable?: boolean; kind: 'confirm' | 'choose' | 'setTarget'; title: string }[];
-  lastResponse?: { item: string; error?: string | null } | null;
+  requests: WorkItemsHumanRequest[];
+  designs?: WorkItemsDesignChoice[];
+  words?: WorkItemsRequestWords;
+  lastResponse?: { item: string; goal?: string; operation?: string; error?: 'signIn' | 'changed' | 'busy' | 'unavailable' | 'refused' | null;
+    skippedGoals?: string[] } | null;
 }
+
+export type WorkItemsRequestWords = Record<
+  'confirm' | 'edit' | 'carry' | 'choose' | 'reason' | 'target' | 'open' | 'edited' | 'automatic' | 'manual' |
+  'save' | 'cancel' | 'title' | 'type' | 'design' | 'volume' | 'envelope' | 'units' |
+  'axisX' | 'axisY' | 'axisZ' | 'recorded' | 'partial' | 'changed' | 'signIn' | 'busy' | 'unavailable' | 'refused', string>;
+
+export type RequestConstraint = { kind: 'manual' } | { kind: 'volume'; design: string; max_mm3: number } |
+  { kind: 'envelope'; design: string; max_mm: [number, number, number] };
+
+export interface WorkItemsHumanRequest {
+  goal: string; item: string; seen?: string; answerable?: boolean;
+  kind: 'confirm' | 'choose' | 'setTarget' | 'carry'; title: string;
+  source?: { quote?: string; path?: string; locator?: string } | null;
+  constraint?: RequestConstraint | null;
+  edited?: boolean;
+  alternatives?: { id: string; title: string; note: string }[];
+}
+
+export type WorkItemsHumanAnswer =
+  | { kind: 'confirm' | 'carry' }
+  | { kind: 'edit'; title: string; constraint: RequestConstraint }
+  | { kind: 'choose'; alternative: string; reason: string }
+  | { kind: 'setTarget'; name: string };
 
 type GoalVerdict = 'pending' | 'pass' | 'miss' | 'waived' | 'uncovered' | 'unknown';
 
@@ -707,9 +736,9 @@ export interface WorkItemsGoalProgress {
   satisfied: boolean;
   assistantClosureReady: boolean;
   requirements: {
-    item: string; title: string; description?: string; verdict: GoalVerdict; confirmed?: boolean | null;
+    item: string; seen?: string | null; title: string; description?: string; verdict: GoalVerdict; confirmed?: boolean | null;
     measured?: number | null; extentsMm?: number[] | null;
-    constraint?: { kind: 'manual' } | { kind: 'volume'; max_mm3: number } | { kind: 'envelope'; max_mm: number[] };
+    constraint?: RequestConstraint | null;
     source?: { quote?: string } | null;
   }[];
   tasks: { item: string; title: string; integrated: boolean }[];
@@ -1045,17 +1074,20 @@ export type WorkItemsRequirementWriteReceipt = {
 type WorkItemsRequirementConstraint = { kind: 'manual' } | { kind: 'volume'; path: string; max_mm3: number };
 export type WorkItemsRequirementChange =
   | { operation: 'create'; goal: string; seen: string; title: string; constraint: WorkItemsRequirementConstraint }
-  | { operation: 'edit'; item: string; seen: string; title: string; constraint?: WorkItemsRequirementConstraint }
-  | { operation: 'carry'; goal: string; seen: string; item: string };
+  | { operation: 'edit'; item: string; seen: string; title: string; constraint?: WorkItemsRequirementConstraint };
 type WorkItemsPanelRecord = (
   | { type: 'ticket_work_items_delegate_goal'; draft: { description: string; design: string; requirements: string[]; extract: boolean } }
   | { type: 'ticket_work_items_requirement_write'; draft: WorkItemsRequirementChange }
 ) & { request: string; context: string };
 type WorkItemsOpenAssistant = { type: 'ticket_work_items_resume_goal'; context: string; generation: number; goal: string; seen: string };
+type WorkItemsRequestAction = (
+  | { type: 'ticket_work_items_request_open' }
+  | { type: 'ticket_work_items_request_respond'; response: WorkItemsHumanAnswer }
+) & { context?: string; generation: number; goal: string; item: string; seen: string };
 
 type WorkItemsPanelAction = (
   | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsGoalAction | WorkItemsDeliveryChangeAction | WorkItemsNavigation
-  | WorkItemsSetDestination | WorkItemsPanelRecord | WorkItemsOpenAssistant
+  | WorkItemsSetDestination | WorkItemsPanelRecord | WorkItemsOpenAssistant | WorkItemsRequestAction
   | DeliveredSnapshotAction | DeliveredResultAction
   | { type: 'ticket_work_items_history_close'; context: string }
   | { type: 'ticket_work_items_open'; context: string; id: string }

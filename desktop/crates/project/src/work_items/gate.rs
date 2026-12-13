@@ -36,6 +36,8 @@ pub enum RequirementVerdict {
     Pending,
     /// The candidate does not carry the requirement definition at all.
     NotInCandidate,
+    /// The inbox recognizes this as an older revision of the local requirement.
+    NeedsCarry,
     /// The candidate carries the requirement, but no local `task/<requirement>` branch defines
     /// it. Legacy embedded requirements were written onto the goal branch; they stay read-only
     /// here until the migration makes their own branch.
@@ -330,7 +332,7 @@ impl GateReport {
                 RequirementVerdict::Uncovered(text) => {
                     reasons.push(format!("requirement {id} is not covered: {text}"));
                 }
-                RequirementVerdict::NotInCandidate => {
+                RequirementVerdict::NotInCandidate | RequirementVerdict::NeedsCarry => {
                     reasons.push(format!("requirement {id} is not in the candidate"));
                 }
                 RequirementVerdict::MissingTaskBranch => {
@@ -913,6 +915,7 @@ fn requirement_verdict(
         .expect("a readable task has a blob");
     if candidate_blob != tip_blob {
         let verdict = match older_definition(git, &task.tip, &path, &candidate_blob, inbox)? {
+            OlderDefinition::Found if inbox => RequirementVerdict::NeedsCarry,
             OlderDefinition::Found => RequirementVerdict::Malformed(
                 "the candidate carries an older definition of this requirement; carry it again"
                     .into(),

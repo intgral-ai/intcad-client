@@ -311,7 +311,10 @@ impl WindowWork {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn inbox_session(&self, live: &WindowContext) -> Option<(String, u64)> {
+    pub(crate) fn inbox_session(&self, live: &WindowContext, conversation: &std::sync::Arc<()>) -> Option<(String, u64)> {
+        if !self.owner.as_ref().is_some_and(|owner| std::sync::Arc::ptr_eq(owner, conversation)) {
+            return None;
+        }
         self.active.as_ref().filter(|binding| {
             binding.window == live.window && binding.generation == live.generation
                 && binding.identity == live.identity

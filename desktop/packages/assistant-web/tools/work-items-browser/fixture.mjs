@@ -30,6 +30,8 @@ export async function fixture(test) {
           .filter(([key]) => key.startsWith('ui.'))
           .map(([key, value]) => [key.slice(3).replace(/_plain$/, '').replace(/_([a-z])/g, (_, letter) => letter.toUpperCase()), value]));
         const page = await browser.newPage();
+        const crashes = [];
+        page.on('pageerror', error => crashes.push(error));
         try {
           await page.addInitScript(() => {
             window.messages = [];
@@ -44,10 +46,13 @@ export async function fixture(test) {
             tickets: [], selected: null, record: [], error: null,
           };
           const push = async state => {
-            await page.evaluate(value => window.__assistantHost.state(value), { ...initial, ...state });
+            const value = { ...initial, ...state };
+            if (state.view === 'assistant') delete value.view;
+            await page.evaluate(value => window.__assistantHost.state(value), value);
             await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+            if (crashes.length) throw crashes[0];
           };
-          await test(page, push, language);
+          await test(page, push, language, strings);
         } finally {
           await page.close();
         }

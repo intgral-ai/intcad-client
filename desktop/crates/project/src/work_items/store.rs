@@ -858,6 +858,12 @@ impl WorkItems {
     pub fn edit_panel_requirement(
         &self, actor: &Actor, id: &str, seen: &str, title: &str, constraint: Option<kinds::Constraint>,
     ) -> Result<Edited, StoreError> {
+        self.edit_panel_requirement_pinned(actor, id, seen, title, constraint, &[])
+    }
+
+    pub fn edit_panel_requirement_pinned(
+        &self, actor: &Actor, id: &str, seen: &str, title: &str, constraint: Option<kinds::Constraint>, pins: &[(&str, &str)],
+    ) -> Result<Edited, StoreError> {
         let (tip, bytes, mut item) = self.local_definition(id)?.ok_or_else(|| StoreError::Missing(id.into()))?;
         let mut spec = kinds::requirement(&bytes).map_err(|error| StoreError::Refused(error.to_string()))?;
         if actor.is_agent() || title.trim().is_empty() || title.len() > 800 {
@@ -871,14 +877,14 @@ impl WorkItems {
             spec.constraint = constraint;
         }
         kinds::set_requirement(&mut item, &spec);
-        if tip != seen && format::parse_item(&bytes)? == item {
+        if pins.is_empty() && tip != seen && format::parse_item(&bytes)? == item {
             // Acknowledgement was lost after the edit. Do not reapply it over an
             // advanced definition. A missed carry can be retried separately.
             return Ok(Edited { commit: Commit { ref_name: task_ref(id), tree: self.git.commit_tree(&tip)?,
                 commit: tip, recorded: false }, skipped: self.linked_local_goals(id)?.0.into_iter()
                     .map(|(goal, _)| (goal, "verify the carry".into())).collect() });
         }
-        self.edit_as(actor, &item, Some(seen), None)
+        self.edit_as_pinned(actor, &item, Some(seen), None, pins)
     }
 
     /// Reject old embedded records before taking a standalone writer route.
@@ -1636,6 +1642,12 @@ impl WorkItems {
         seen: Option<&str>,
         why: Option<&str>,
     ) -> Result<Edited, StoreError> {
+        self.edit_as_pinned(actor, item, seen, why, &[])
+    }
+
+    fn edit_as_pinned(
+        &self, actor: &Actor, item: &Item, seen: Option<&str>, why: Option<&str>, pins: &[(&str, &str)],
+    ) -> Result<Edited, StoreError> {
         item.validate()?;
         let ref_name = task_ref(&item.id);
         // The test pause sits where a caller's seen tip is already stale: before the lock.
@@ -1705,11 +1717,13 @@ impl WorkItems {
         };
         #[cfg(any(test, feature = "test-support"))]
         test_hooks::before_checked_commit();
-        let commit = self.commit_on_reviewed_tip(
+        let commit = commit_reviewed_pinned(
+            &self.git,
             &ref_name,
             &tip,
             &[(path, Some(bytes.clone()))],
             &message,
+            pins,
         )?;
         let mut skipped = Vec::new();
         let confirmed = item.kind == "requirement"
@@ -2276,6 +2290,13 @@ impl WorkItems {
         requirement: &str,
         seen_goal: &str,
     ) -> Result<Commit, StoreError> {
+        self.carry_requirement_pinned(actor, goal, requirement, seen_goal, None)
+    }
+
+    /// Copy the exact requirement shown in the inbox while its goal still has the shown revision.
+    pub fn carry_requirement_pinned(
+        &self, actor: &Actor, goal: &str, requirement: &str, seen_goal: &str, seen_requirement: Option<&str>,
+    ) -> Result<Commit, StoreError> {
         format::safe_id(goal)?;
         format::safe_id(requirement)?;
         let goal_ref = task_ref(goal);
@@ -2314,6 +2335,15 @@ impl WorkItems {
             return Err(StoreError::Refused(
                 "this goal does not require that requirement".into(),
             ));
+        }
+        let reference = task_ref(requirement);
+        if let Some(seen) = seen_requirement {
+            let current = self.git.ref_target(&reference)?.ok_or_else(|| StoreError::Missing(requirement.into()))?;
+            if current != seen {
+                return Err(StoreError::Conflict { ref_name: reference, expected: seen.into(), found: current });
+            }
+            let bytes = self.confirmed_requirement_at(requirement, seen)?;
+            return self.carry_on_tip_pinned(actor, goal, &goal_tip, requirement, &bytes, &[(&reference, seen)]);
         }
         let bytes = self.carried_requirement_bytes(requirement)?;
         self.carry_on_tip(actor, goal, &goal_tip, requirement, &bytes)
@@ -2420,19 +2450,6 @@ impl WorkItems {
         commit_reviewed_pinned(&self.git, &goal_ref, &goal_tip, &changes, &message, &[(&requirement_ref, &requirement_tip)])
     }
 
-    /// Commit reviewed bytes on a ref only while it still points at `reviewed_tip`. A ref that
-    /// moved while the caller read and authorized those bytes is the store's existing conflict,
-    /// with the reviewed tip as the expected revision. Later attributed writes reuse this.
-    fn commit_on_reviewed_tip(
-        &self,
-        ref_name: &str,
-        reviewed_tip: &str,
-        changes: &[(String, Option<Vec<u8>>)],
-        message: &str,
-    ) -> Result<Commit, StoreError> {
-        commit_reviewed(&self.git, ref_name, reviewed_tip, changes, message)
-    }
-
     /// Every local goal branch whose tip definition links `requires` to `requirement`, with the
     /// tip it was read at. A recognisable goal whose typed members are malformed is reported
     /// instead of being carried. A local task ref whose definition cannot be read is reported
@@ -2489,10 +2506,14 @@ impl WorkItems {
         let Some(tip) = self.git.ref_target(&requirement_ref)? else {
             return Err(StoreError::Missing(requirement.into()));
         };
+        self.confirmed_requirement_at(requirement, &tip)
+    }
+
+    fn confirmed_requirement_at(&self, requirement: &str, tip: &str) -> Result<Vec<u8>, StoreError> {
         let path = Item::path(requirement);
         let bytes = self
             .git
-            .blob(&tip, &path)?
+            .blob(tip, &path)?
             .ok_or_else(|| StoreError::Missing(format!("{requirement} at {tip}")))?;
         let item = format::parse_item(&bytes)?;
         if item.id != requirement {
@@ -2512,7 +2533,7 @@ impl WorkItems {
                 "this requirement is not confirmed".into(),
             ));
         }
-        self.require_person_authored_latest_definition(requirement, &tip)?;
+        self.require_person_authored_latest_definition(requirement, tip)?;
         Ok(bytes)
     }
 
@@ -2546,17 +2567,25 @@ impl WorkItems {
         requirement: &str,
         bytes: &[u8],
     ) -> Result<Commit, StoreError> {
+        self.carry_on_tip_pinned(actor, goal, goal_tip, requirement, bytes, &[])
+    }
+
+    fn carry_on_tip_pinned(
+        &self, actor: &Actor, goal: &str, goal_tip: &str, requirement: &str, bytes: &[u8], pins: &[(&str, &str)],
+    ) -> Result<Commit, StoreError> {
         let message = format!(
             "Work Items: carry confirmed requirement {requirement}\n\n{}",
             actor.trailers()
         );
         #[cfg(test)]
         test_hooks::before_carry_commit();
-        self.commit_on_reviewed_tip(
+        commit_reviewed_pinned(
+            &self.git,
             &task_ref(goal),
             goal_tip,
             &[(Item::path(requirement), Some(bytes.to_vec()))],
             &message,
+            pins,
         )
     }
 
@@ -2573,18 +2602,7 @@ impl WorkItems {
 
 /// Commit reviewed bytes on a ref only while it still points at `reviewed_tip`.
 ///
-/// This is the store's compare-and-swap used by attributed writes, including a gated goal
-/// closure recorded from another module. A moved ref is [`StoreError::Conflict`].
-pub(super) fn commit_reviewed(
-    git: &Git,
-    ref_name: &str,
-    reviewed_tip: &str,
-    changes: &[(String, Option<Vec<u8>>)],
-    message: &str,
-) -> Result<Commit, StoreError> {
-    commit_reviewed_pinned(git, ref_name, reviewed_tip, changes, message, &[])
-}
-
+/// Other refs the person reviewed must still match as well.
 fn commit_reviewed_pinned(
     git: &Git, ref_name: &str, reviewed_tip: &str, changes: &[(String, Option<Vec<u8>>)],
     message: &str, pins: &[(&str, &str)],

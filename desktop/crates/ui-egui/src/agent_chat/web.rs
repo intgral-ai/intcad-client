@@ -784,6 +784,12 @@ pub fn act(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> std::resul
     let text = |name: &str| action.get(name).and_then(Value::as_str);
     let index = |name: &str| action.get(name).and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok());
     match text("type").ok_or("no type")? {
+        #[cfg(not(target_arch = "wasm32"))]
+        "ticket_work_items_request_open" | "ticket_work_items_request_respond" => {
+            let result = crate::tickets::receive_work_items_request(app, &action, true, text("type") == Some("ticket_work_items_request_open"));
+            ctx.request_repaint();
+            result?;
+        }
         "dfm_check" => run_check(app),
         "dfm_poll" => poll_check(app),
         "finding" => {

@@ -28,7 +28,6 @@ impl Owner {
 enum RequirementChange {
     Create { goal: String, seen: String, title: String, constraint: RequirementConstraint },
     Edit { item: String, seen: String, title: String, constraint: Option<RequirementConstraint> },
-    Carry { goal: String, seen: String, item: String },
 }
 
 #[derive(Deserialize)]
@@ -161,9 +160,6 @@ fn record(checkout: &WorkItemsRootKey, writer: &RecordWriter, actor: &Actor, req
         Change::Requirement(RequirementChange::Edit { item, seen, title, constraint }) =>
             store.edit_panel_requirement(actor, &item, &seen, &title, constraint.map(Into::into))
                 .map(|edited| Recorded::Requirement(!edited.skipped.is_empty())),
-        Change::Requirement(RequirementChange::Carry { goal, seen, item }) =>
-            store.panel_goal(&goal).and_then(|_| store.carry_requirement(actor, &goal, &item, &seen))
-                .map(|_| Recorded::Requirement(false)),
     };
     result.map_err(|error| error.to_string())
 }

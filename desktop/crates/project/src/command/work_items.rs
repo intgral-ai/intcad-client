@@ -455,6 +455,7 @@ fn requirement_view(report: &GateReport) -> Vec<Value> {
                 RequirementVerdict::NotInCandidate => ("not_in_candidate", None, None),
                 RequirementVerdict::MissingTaskBranch => ("missing_task_branch", None, None),
                 RequirementVerdict::Malformed(text) => ("malformed", None, Some(text.clone())),
+                RequirementVerdict::NeedsCarry => ("needsCarry", None, None),
             };
             let mut object = json!({"id": id, "verdict": name});
             if let Some(decision) = decision {

@@ -79,7 +79,7 @@ await fixture(async function standaloneRequirement(page, push, language) {
   console.log(`standaloneRequirement (${language}): passed`);
 });
 
-await fixture(async function partialConfirmationUpdatesBothSurfaces(page, push, language) {
+await fixture(async function partialConfirmationUpdatesBothSurfaces(page, push, language, strings) {
   const zh = language === 'zh';
   const goal = { goal: 'goal', title: 'Bracket', requirements: [], tasks: [], session: 12 };
   const request = (item, title) => ({
@@ -88,7 +88,13 @@ await fixture(async function partialConfirmationUpdatesBothSurfaces(page, push, 
   });
   const holes = request('holes', 'Keep the mounting holes');
   const finish = request('finish', 'Inspect the finish');
-  const inbox = { loaded: true, humanControlsReady: true, generation: 2, goals: [goal], requests: [holes, finish] };
+  const words = { confirm: strings.workItemsInboxConfirm, edit: strings.workItemsRequirementEdit, manual: strings.workItemsInboxManual,
+    title: strings.workItemsRequirementTitle, type: strings.workItemsInboxCheckType, save: strings.workItemsSave,
+    cancel: strings.workItemsCancel, open: strings.workItemsInboxOpen, volume: strings.workItemsInboxVolume,
+    design: strings.workItemsHandoffDesign, units: strings.workItemsInboxUnits, edited: strings.workItemsInboxEdited,
+    recorded: strings.workItemsInboxRecorded, partial: strings.workItemsRequirementCarryNeeded };
+  const designs = [{ path: 'Box.sc', name: 'Box' }, { path: 'Other.sc', name: 'Other' }];
+  const inbox = { loaded: true, humanControlsReady: true, generation: 2, goals: [goal], requests: [holes, finish], designs, words };
   const sidebar = { workItems: { context: '1', items: [], error: null, detail: null }, workItemsInbox: inbox };
   await push(sidebar);
   const cards = page.locator('[data-work-items-request]');
@@ -98,14 +104,16 @@ await fixture(async function partialConfirmationUpdatesBothSurfaces(page, push, 
   const sent = await page.evaluate(() => window.messages.find(message => message.type === 'ticket_work_items_request_respond'));
   assert.equal(sent.seen, holes.seen);
   assert.equal(sent.response.kind, 'confirm');
-  const next = { ...inbox, generation: 3, requests: [finish] };
+  const next = { ...inbox, generation: 3, requests: [finish],
+    lastResponse: { item: holes.item, goal: goal.goal, operation: 'confirm', skippedGoals: ['another-copy'] } };
   await push({ ...sidebar, workItemsInbox: next });
   assert.equal(await cards.count(), 1);
   const chat = {
     view: 'assistant', workItemsInbox: next, state: 'ready', items: [], pending: [], notes: [],
-    attachments: [], loading: [], picked: { groups: [], count: 0 }, selection: { groups: [], count: 0 },
+    attachments: [], loading: [], picked: { groups: [], omitted: null }, selection: { groups: [], omitted: null },
     agents: [], modes: [], models: [], missing: [], skills: [], commands: [], running: true,
     dfm: { display: 'off', selected: null }, permissions: 'ask', radius: 0,
+    strings: { ...strings, turnLabel: 'Message {n}' },
   };
   await push(chat);
   assert.equal(await cards.count(), 1);
@@ -116,7 +124,26 @@ await fixture(async function partialConfirmationUpdatesBothSurfaces(page, push, 
   await push({ ...chat, workItemsInbox: { ...next, loaded: false, refreshing: true } });
   assert.equal(await title.inputValue(), 'Draft revision');
   assert.equal(await title.evaluate(node => node === document.activeElement), true);
-  await push({ ...chat, workItemsInbox: { ...next, requests: [] } });
+  await push(chat);
+  await cards.getByLabel(words.type, { exact: true }).selectOption('volume');
+  await cards.getByLabel(words.design, { exact: true }).selectOption('Other.sc');
+  await cards.getByLabel(words.units, { exact: true }).selectOption('cm');
+  await cards.getByLabel(words.volume, { exact: true }).fill('0.5');
+  await cards.getByRole('button', { name: words.save, exact: true }).click();
+  const edit = await page.evaluate(() => window.messages.filter(message => message.type === 'ticket_work_items_request_respond').at(-1));
+  assert.deepEqual(edit.response, { kind: 'edit', title: 'Draft revision', constraint: { kind: 'volume', design: 'Other.sc', max_mm3: 500 } });
+  assert.equal(edit.seen, finish.seen);
+  const edited = { ...finish, seen: 'finish-edited', title: 'Draft revision', edited: true };
+  await push({ ...chat, workItemsInbox: { ...next, generation: 4, requests: [edited],
+    lastResponse: { item: finish.item, goal: goal.goal, operation: 'edit' } } });
+  assert.equal(await cards.getByText(words.edited, { exact: true }).count(), 1);
+  await cards.getByRole('button', { name: confirm, exact: true }).click();
+  const confirmation = await page.evaluate(() => window.messages.filter(message => message.type === 'ticket_work_items_request_respond').at(-1));
+  assert.deepEqual(confirmation.response, { kind: 'confirm' });
+  assert.equal(confirmation.seen, edited.seen);
+  assert.equal(await page.evaluate(() => window.messages.some(message => message.type === 'send')), false);
+  await push({ ...chat, items: [{ kind: 'text', index: 0, thought: false, objects: [], text: 'Confirm requirement: Inspect the finish' }],
+    workItemsInbox: { ...next, requests: [] } });
   assert.equal(await cards.count(), 0);
   console.log(`partialConfirmationUpdatesBothSurfaces (${language}): passed`);
 });

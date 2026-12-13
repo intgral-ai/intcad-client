@@ -1276,6 +1276,15 @@ pub(crate) fn inbox_page(app: &mut SolveApp) -> work_items_inbox::InboxSnapshot 
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn receive_work_items_request(app: &mut SolveApp, action: &serde_json::Value, from_chat: bool, open: bool) -> Result<(), String> {
+    if !from_chat && action["context"].as_str() != Some(app.tickets.work_items.context().as_str()) {
+        return Err(STALE_PAGE.into());
+    }
+    work_items_inbox::receive_panel(app, action, from_chat, open)
+        .map_err(|error| crate::i18n::tr_reading(error.message_key()).to_owned())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn open_inbox_item(app: &mut SolveApp, item: &str) -> Result<(), work_items_inbox::ResponseError> {
     observe_work_items(app);
     let context = app.tickets.work_items.context();
@@ -3232,6 +3241,7 @@ fn page_message_access(kind: &str) -> Option<PageMessageAccess> {
         // These three only send chat prompts. Assistant execution has its own write guard.
         | "ticket_goal_round" | "ticket_run_all" | "ticket_ask_draft"
         | "ticket_work_items_open" | "ticket_work_items_close" | "ticket_work_items_refresh" | "ticket_work_items_return_to_main"
+        | "ticket_work_items_request_open"
         | "ticket_work_items_read_retry" | "ticket_work_items_history_targets"
         | "ticket_work_items_history_read" | "ticket_work_items_history_close"
         | "ticket_work_items_snapshot_open" | "ticket_work_items_snapshot_model" | "ticket_work_items_snapshot_close"
@@ -3250,6 +3260,7 @@ fn page_message_access(kind: &str) -> Option<PageMessageAccess> {
         // These forms can write after confirmation; opening them is a write action.
         | "ticket_work_items_setup" | "ticket_work_items_identity" | "ticket_work_items_create_project"
         | "ticket_work_items_set_destination"
+        | "ticket_work_items_request_respond"
         | "ticket_work_items_delegate_goal" | "ticket_work_items_resume_goal" | "ticket_work_items_requirement_write"
         | "ticket_work_items_create" | "ticket_work_items_edit" | "ticket_work_items_comment"
         | "ticket_work_items_requirement_add" | "ticket_work_items_compare" | "ticket_work_items_compare_prepare"
@@ -3381,6 +3392,12 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
         return result;
     }
     observe_work_items(app);
+    if kind == "ticket_work_items_request_open" || kind == "ticket_work_items_request_respond" {
+        let result = receive_work_items_request(app, &action, false, kind == "ticket_work_items_request_open");
+        answer(app, (n, ask, result.is_ok()));
+        ctx.request_repaint();
+        return result;
+    }
     if kind == "ticket_work_items_delegate_goal" || kind == "ticket_work_items_resume_goal" || kind == "ticket_work_items_requirement_write" {
         let result = work_items_delegation::receive(app, ctx, kind, &action);
         answer(app, (n, ask, result.is_ok()));

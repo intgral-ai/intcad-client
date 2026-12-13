@@ -13,7 +13,6 @@ const MAX_VOLUME_MM3 = 1e12;
 export type RequirementEditor = { seen: string } & (
   | { operation: 'create'; goal: string }
   | { operation: 'edit'; item: string; title: string; volume?: { path: string; max_mm3: number } }
-  | { operation: 'carry'; goal: string; item: string }
 );
 
 export function StandaloneRequirementForm({ editor, context, designs, receipt, words, canWrite, onClose }: {
@@ -21,7 +20,6 @@ export function StandaloneRequirementForm({ editor, context, designs, receipt, w
   words: TicketsState['strings']; canWrite: boolean; onClose: () => void;
 }) {
   const editing = editor.operation === 'edit';
-  const carrying = editor.operation === 'carry';
   const [title, setTitle] = useState(editing ? editor.title : '');
   const [volume, setVolume] = useState(editing && !!editor.volume);
   const [path, setPath] = useState((editing && editor.volume?.path) || designs[0]?.path || '');
@@ -34,10 +32,10 @@ export function StandaloneRequirementForm({ editor, context, designs, receipt, w
   const uncertain = noAnswer || reply?.status === 'uncertain';
   const saved = reply?.status === 'saved' || reply?.status === 'carryNeeded';
   const max = Number(maximum);
-  const ready = carrying || (title.trim() && (!volume || (
+  const ready = title.trim() && (!volume || (
     designs.some(choice => choice.path === path) && Number.isFinite(max) && max > 0 && max <= MAX_VOLUME_MM3
-  )));
-  const label = carrying ? words.workItemsRequirementCarry : editing ? words.workItemsRequirementEdit : words.workItemsStandaloneRequirement;
+  ));
+  const label = editing ? words.workItemsRequirementEdit : words.workItemsStandaloneRequirement;
   return <form data-work-items-standalone-requirement aria-label={label}
     className="space-y-2 rounded-lg border border-border bg-card p-3" onSubmit={event => {
       event.preventDefault();
@@ -45,8 +43,7 @@ export function StandaloneRequirementForm({ editor, context, designs, receipt, w
       const id = request ?? workItemRequestId();
       const constraint = volume ? { kind: 'volume' as const, path, max_mm3: max } : { kind: 'manual' as const };
       let draft: WorkItemsRequirementChange;
-      if (carrying) draft = editor;
-      else if (editing) draft = { operation: 'edit', item: editor.item, seen: editor.seen, title, constraint: editor.volume ? constraint : undefined };
+      if (editing) draft = { operation: 'edit', item: editor.item, seen: editor.seen, title, constraint: editor.volume ? constraint : undefined };
       else draft = { ...editor, title, constraint };
       setRequest(id);
       setNoAnswer(false);
@@ -57,7 +54,7 @@ export function StandaloneRequirementForm({ editor, context, designs, receipt, w
       });
     }}>
     <h2 className="text-sm font-semibold">{label}</h2>
-    {!carrying && <fieldset className="space-y-2" disabled={request !== null || !canWrite}>
+    <fieldset className="space-y-2" disabled={request !== null || !canWrite}>
       <label className="block text-sm" htmlFor="standalone-requirement-title">{words.workItemsRequirementTitle}</label>
       <input id="standalone-requirement-title" value={title} maxLength={200} required
         className="w-full rounded border border-border bg-background px-2 py-1 text-sm"
@@ -77,7 +74,7 @@ export function StandaloneRequirementForm({ editor, context, designs, receipt, w
           className="w-full rounded border border-border bg-background px-2 py-1 text-sm"
           onChange={event => setMaximum(event.target.value)} />
       </>}
-    </fieldset>}
+    </fieldset>
     {busy && <p role="status" className="text-sm">{words.workItemsHandoffRecording}</p>}
     {uncertain && <p role="alert" className="text-sm">{words.workItemsHandoffUnverified}</p>}
     {reply?.details && <TechnicalDetails words={words} text={reply.details} />}

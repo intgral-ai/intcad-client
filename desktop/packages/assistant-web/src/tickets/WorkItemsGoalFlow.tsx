@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { Button } from '@/ds/components/Button';
 import type { TicketsState, WorkItemsGoalProgress, WorkItemsInbox } from '../host';
 import { fill } from './shared';
+import { WorkItemsRequestCards } from './WorkItemsRequestCard';
 
 type Words = TicketsState['strings'];
 type Goal = WorkItemsGoalProgress;
@@ -17,7 +18,7 @@ function counts(goal: Goal) {
   };
 }
 
-type GoalAction = 'new' | 'retry' | 'result' | 'confirm' | 'choose' | 'setTarget' | 'noTarget' | 'review' | 'progress' | 'openAssistant';
+type GoalAction = 'new' | 'retry' | 'result' | 'confirm' | 'choose' | 'setTarget' | 'noTarget' | 'review' | 'progress' | 'openAssistant' | 'carry';
 type Group = 'pending' | 'active' | 'completed';
 type NextStep = { kind: GoalAction; group: Group; state: string; action: string; step: number; secondary?: boolean; verifying?: boolean };
 
@@ -34,6 +35,7 @@ function describeGoal(goal: Goal, request: Request | undefined, words: Words): N
     }
     return { kind: 'setTarget', group: 'pending', state: words.workItemsGoalDestinationMissing, action: words.workItemsGoalChooseDestination, step: 3 };
   }
+  if (request?.kind === 'carry') return { kind: 'carry', group: 'pending', state: request.title, action: words.workItemsRequirementCarry, step: 0 };
   if (goal.unknown && !goal.scanLayout) return {
     kind: 'retry', group: 'active',
     state: words.workItemsGoalProblem, action: words.workItemsRetryRead, step: 2,
@@ -74,9 +76,10 @@ function progressText(goal: Goal, words: Words) {
   ];
 }
 
-export function GoalHome({ inbox, otherGoals, words, canCreate, canWrite, open, openResult, openAssistant, create, retry }: {
+export function GoalHome({ inbox, otherGoals, words, canCreate, canWrite, open, openResult, openAssistant, create, retry, context }: {
   inbox: WorkItemsInbox; words: Words; canCreate: boolean; canWrite: boolean;
   otherGoals: { id: string; title: string | null; fetched: boolean }[];
+  context: string;
   open: (id: string) => void; openResult: (id: string) => void; openAssistant: (goal: Goal) => void; create: (goal?: Goal) => void; retry: () => void;
 }) {
   const cards = inbox.goals.map(goal => ({ goal, next: goalNextStep(goal, goalRequest(inbox, goal), words) }));
@@ -85,6 +88,8 @@ export function GoalHome({ inbox, otherGoals, words, canCreate, canWrite, open, 
   const finished = cards.filter(({ next }) => next.group === 'completed');
   const card = ({ goal, next }: typeof cards[number]) => {
     const task = goal.tasks.find(task => task.item === goal.currentTicket);
+    const shared = inbox.humanControlsReady && inbox.words && inbox.requests.some(request => request.goal === goal.goal &&
+      (request.kind !== 'setTarget' || goal.targetChoices?.length));
     return <article key={goal.goal} data-goal-card="" className="space-y-2 rounded-md border border-border bg-card p-3">
       <h2 className="break-words text-sm font-semibold">
         <button type="button" className="text-start underline-offset-2 hover:underline" onClick={() => open(goal.goal)}>{goal.title}</button>
@@ -94,7 +99,8 @@ export function GoalHome({ inbox, otherGoals, words, canCreate, canWrite, open, 
       <p className="break-words text-sm">{next.state}</p>
       {task && !goal.unknown && <p className="break-words text-xs">{task.title}</p>}
       {!goal.unknown && <p className="text-xs text-muted-foreground">{progressText(goal, words).join(' · ')}</p>}
-      {next.action && (!['new', 'setTarget', 'openAssistant'].includes(next.kind) || canWrite) && <Button size="sm" variant={next.secondary ? 'ghost' : 'primary'}
+      <WorkItemsRequestCards inbox={inbox} goal={goal} context={context} />
+      {!shared && next.action && (!['new', 'setTarget', 'openAssistant'].includes(next.kind) || canWrite) && <Button size="sm" variant={next.secondary ? 'ghost' : 'primary'}
         disabled={next.kind === 'new' && !canCreate}
         aria-disabled={next.verifying && next.kind === 'result' ? true : undefined}
         onClick={() => {
