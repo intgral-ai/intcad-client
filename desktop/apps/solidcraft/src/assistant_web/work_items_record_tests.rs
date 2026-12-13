@@ -583,10 +583,55 @@ fn tickets_notice_actions_reach_the_native_recovery_and_sign_in_routes() {
     host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
     host.wait_recovery();
     assert!(host.state()["workItemsUnrecorded"].is_object(), "recovery ran and the banner was reread");
-    let mut app = ui::SolveApp::new(Session::default(), Default::default());
-    app.agent_chat.open = false;
-    ui::tickets::receive(&mut app, &egui::Context::default(), r#"{"type":"ticket_work_items_sign_in"}"#).unwrap();
-    assert!(app.agent_chat.open, "the notice Sign in action opens the Assistant account entry");
+}
+
+/// A signed-out build that still offers the title-bar account entry and its sign-in panel.
+struct SignedOutAccount;
+impl AccountPort for SignedOutAccount {
+    fn view(&self) -> AccountView { AccountView::signed_out() }
+    fn refresh_status(&mut self) -> Result<AccountView, Refusal> { Ok(self.view()) }
+    fn delete_account_guide(&self) -> DeleteAccountGuide { DeleteAccountGuide { help_url: "", steps: &[] } }
+    fn own_model_view(&self) -> Option<OwnModelView> { None }
+    fn begin_device_code(&self) -> Result<DeviceCode, Refusal> { unreachable!() }
+    fn sign_in(&mut self) -> Result<(), Refusal> { unreachable!() }
+    fn sign_out(&mut self) -> Result<(), Refusal> { unreachable!() }
+    fn switch_account(&mut self) -> Result<(), Refusal> { unreachable!() }
+    fn take_lifecycle_event(&mut self) -> Option<ui::account::LifecycleEvent> { None }
+}
+
+#[test]
+fn the_notice_sign_in_action_opens_the_visible_account_entry() {
+    for (label, ai_features, ticket_large) in [("sign-in-ai-off", false, false), ("sign-in-large", true, true)] {
+        let mut host = Host::signed_out(label);
+        host.app.account = ui::account::State::with_port(Box::new(SignedOutAccount));
+        host.app.preferences.ai_features = ai_features;
+        host.app.tickets.expanded = ticket_large;
+        host.app.tickets.selected = ticket_large.then(|| "ticket".to_string());
+        // A page-originated message is synthetic input: it may open the account entry, never
+        // start sign-in on the person's behalf.
+        ui::tickets::receive(&mut host.app, &host.ctx, r#"{"type":"ticket_work_items_sign_in"}"#).unwrap();
+        assert!(
+            !matches!(
+                host.app.account.pending_action(),
+                Some(ui::account::Action::SignIn | ui::account::Action::SignInWithBrowser { .. }
+                    | ui::account::Action::RetrySignIn { .. })
+            ),
+            "{label}: a page message started sign-in"
+        );
+        assert!(!host.app.agent_chat.open, "{label}: the hidden Assistant is not the account entry");
+        host.frame(vec![]);
+        host.frame(vec![]);
+        assert!(ui::scenario::handle_at("titlebar:account").is_some(), "{label}: the account entry is visible");
+        assert!(ui::scenario::rect_of("dialog:report:account_panel_title").is_some(),
+            "{label}: the account panel is open");
+        assert!(ui::scenario::handle_at("account:sign_in").is_some(),
+            "{label}: the panel shows the sign-in control the person can press");
+    }
+
+    // Without a title-bar account entry, the page is told so and withholds its Sign in button.
+    let mut no_entry = Host::new("sign-in-no-entry");
+    no_entry.app.account = ui::account::State::default();
+    assert_eq!(no_entry.state()["workItemsAccountEntry"], false);
 }
 
 #[test]
