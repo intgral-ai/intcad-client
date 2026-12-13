@@ -125,19 +125,21 @@ type Catalog = BTreeMap<String, String>;
 /// Failure, waiting and next-step words that must stay plain. Static labels and evidence rows
 /// of the normal views are listed separately as deferred to the new panel.
 const PLAIN_FAILURE_KEYS: &[&str] = &[
-    "ui.work_items_def_exclusive", "ui.work_items_def_uncertain", "ui.work_items_def_missing_receipt",
-    "ui.work_items_goal_uncertain", "ui.work_items_goal_history_reading", "ui.work_items_goal_history_empty",
-    "ui.work_items_goal_history_stale", "ui.work_items_goal_procedure",
-    "ui.work_items_history_targets_pending", "ui.work_items_history_targets_limited",
-    "ui.work_items_history_targets_unavailable", "ui.work_items_history_targets_empty",
-    "ui.work_items_history_stale", "ui.work_items_history_empty",
-    "ui.work_items_change_stale", "ui.work_items_change_uncertain", "ui.work_items_change_recorded",
-    "ui.work_items_change_undo_scope", "ui.work_items_change_window_update",
-    "ui.work_items_change_restore_write_scope", "ui.work_items_change_exclusive", "ui.work_items_change_detached",
-    "ui.work_items_comment_uncertain", "ui.work_items_candidate", "ui.work_items_publish_scope",
-    "ui.work_items_task_published", "ui.work_items_delivery_source", "ui.work_items_delivery_window_update",
-    "ui.work_items_delivery_scope", "ui.work_items_delivery_recorded",
-    "ui.work_items_record_recorded", "ui.work_items_record_unrecorded_hint",
+    "ui.work_items_def_exclusive_plain", "ui.work_items_def_uncertain_plain", "ui.work_items_def_missing_receipt_plain",
+    "ui.work_items_goal_uncertain_plain", "ui.work_items_goal_history_reading_plain", "ui.work_items_goal_history_empty_plain",
+    "ui.work_items_goal_history_stale_plain", "ui.work_items_goal_procedure_plain",
+    "ui.work_items_history_targets_pending_plain", "ui.work_items_history_targets_limited_plain",
+    "ui.work_items_history_targets_unavailable_plain", "ui.work_items_history_targets_empty_plain",
+    "ui.work_items_history_stale_plain", "ui.work_items_history_empty_plain",
+    "ui.work_items_change_stale_plain", "ui.work_items_change_uncertain_plain", "ui.work_items_change_recorded_plain",
+    "ui.work_items_change_undo_scope_plain", "ui.work_items_change_window_update_plain",
+    "ui.work_items_change_restore_write_scope_plain", "ui.work_items_change_exclusive_plain", "ui.work_items_change_detached_plain",
+    "ui.work_items_comment_uncertain_plain", "ui.work_items_candidate_plain", "ui.work_items_publish_scope_plain",
+    "ui.work_items_task_published_plain", "ui.work_items_delivery_source_plain", "ui.work_items_delivery_window_update_plain",
+    "ui.work_items_delivery_scope_plain", "ui.work_items_delivery_recorded_plain",
+    "ui.work_items_record_recorded_plain", "ui.work_items_record_unrecorded_hint_plain",
+    "ui.work_items_preview_unavailable_plain", "ui.work_items_result_definition_absent_plain",
+    "ui.work_items_result_definition_absent_restore_plain",
 ];
 
 /// Static labels and evidence fields of the normal views, deferred to the new panel. They are
