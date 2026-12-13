@@ -832,7 +832,7 @@ impl Git {
 
     /// Only real branch names, not symbolic aliases or peeled revisions. Run
     /// off-thread with a history budget; `--count` also caps picker result rows.
-    pub(super) fn direct_history_branches(&self, pattern: &str) -> Result<Vec<(String, String)>, GitError> {
+    pub fn direct_history_branches(&self, pattern: &str) -> Result<Vec<(String, String)>, GitError> {
         const MAX_PICKER_REFS: usize = 1024;
         debug_assert!(self.has_history_budget());
         let count = format!("--count={}", MAX_PICKER_REFS + 1);

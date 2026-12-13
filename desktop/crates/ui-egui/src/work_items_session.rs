@@ -281,6 +281,14 @@ impl WindowWork {
         self.active.is_some()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn inbox_session(&self, live: &WindowContext) -> Option<(String, u64)> {
+        self.active.as_ref().filter(|binding| {
+            binding.window == live.window && binding.generation == live.generation
+                && binding.identity == live.identity
+        }).map(|binding| (binding.goal.clone(), binding.session))
+    }
+
     fn observe(&mut self, identity: Identity) -> u64 {
         if self.observed.as_ref() != Some(&identity) {
             // The window token already separates a fresh window; every later identity change

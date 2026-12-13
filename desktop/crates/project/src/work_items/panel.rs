@@ -25,6 +25,7 @@ pub use super::panel_definition::{
 pub use super::panel_preview::{ComparisonGeometry, ComparisonPicture, ComparisonPreviewJob};
 pub use super::panel_editor::{ThirdEditorProcess, ThirdEditorStatus};
 pub use super::panel_goal::{GoalClosed, GoalClosure, GoalConfirmCompletion, GoalConfirmJob, GoalPublication, GoalPublicationCompletion, GoalPublicationJob, GoalReceipt, GoalReviewCompletion, GoalReviewJob, GoalReviewView, ClosureEvidence, ClosureEvidenceStatus, ClosureVerdict, close_goal, read_closure_evidence, read_goal_history};
+pub use super::panel_goal::read_goal_history_for_tip;
 pub use super::panel_history_change::{
     DeliveryChange, DeliveryChangeConfirmCompletion, DeliveryChangeConfirmJob, DeliveryChangeOutcome,
     DeliveryChangePreview, DeliveryChangePreviewCompletion, DeliveryChangePreviewJob, DeliveryChangePublicationCompletion, DeliveryChangePublicationJob, DeliveryChangeWrite, DeliveryFile,

@@ -330,9 +330,14 @@ impl WorkItems {
         Ok(Self { git })
     }
 
-    pub(crate) fn open_evidence_read(root: &Path) -> Result<Self, StoreError> {
+    pub fn open_evidence_read(root: &Path) -> Result<Self, StoreError> {
         Self::open_bounded(root, std::time::Instant::now() + std::time::Duration::from_secs(60), 2048)?
             .exact_local_reads()
+    }
+
+    /// Open a writer for a response to exact local evidence, never replacement objects.
+    pub fn open_exact_writer(root: &Path) -> Result<Self, StoreError> {
+        Self::open(root)?.exact_local_reads()
     }
 
     /// The repository this store reads.
@@ -1032,6 +1037,24 @@ impl WorkItems {
         self.discover_from(&["refs/heads/task", "refs/remotes"])
     }
 
+    /// Local task definitions for read-only window projections.
+    pub fn discover_local(&self) -> Result<Vec<Discovery>, StoreError> {
+        self.discover_from(&["refs/heads/task"])
+    }
+
+    /// Read the regular definition file at the exact revision returned by discovery.
+    pub fn definition_bytes(&self, found: &Found) -> Result<Option<Vec<u8>>, StoreError> {
+        let Some(item) = &found.item else { return Ok(None) };
+        let path = Item::path(&item.id);
+        let regular = self.git.tree_entry(&found.tip, &path)?
+            .is_some_and(|(mode, _)| matches!(mode.as_str(), "100644" | "100755"));
+        if regular {
+            Ok(self.git.blob(&found.tip, &path)?)
+        } else {
+            Ok(None)
+        }
+    }
+
     fn discover_from(&self, patterns: &[&str]) -> Result<Vec<Discovery>, StoreError> {
         let refs = self.git.refs(patterns)?;
         let mut by_id: BTreeMap<String, Vec<Found>> = BTreeMap::new();
@@ -1411,6 +1434,13 @@ impl WorkItems {
         seen: &str,
         target_ref: &str,
     ) -> Result<Commit, StoreError> {
+        self.set_delivery_target_pinned(actor, goal, seen, target_ref, &[])
+    }
+
+    /// Change the destination only while all the displayed refs still match.
+    pub fn set_delivery_target_pinned(
+        &self, actor: &Actor, goal: &str, seen: &str, target_ref: &str, pins: &[(&str, &str)],
+    ) -> Result<Commit, StoreError> {
         format::safe_id(goal)?;
         let ref_name = task_ref(goal);
         let Some(tip) = self.git.ref_target(&ref_name)? else {
@@ -1452,6 +1482,9 @@ impl WorkItems {
                 "`{target_ref}` is not a local branch"
             )));
         }
+        if spec.delivery_target.as_deref() == Some(target_ref) && !pins.is_empty() {
+            return Err(StoreError::Refused("the destination is already selected".into()));
+        }
         spec.delivery_target = Some(target_ref.into());
         kinds::set_goal(&mut item, &spec);
         let after_bytes = format::item_bytes(&item)?;
@@ -1470,7 +1503,7 @@ impl WorkItems {
         let message = format!("Work Items: set delivery target\n\n{}", actor.trailers());
         #[cfg(test)]
         test_hooks::before_checked_commit();
-        self.commit_on_reviewed_tip(&ref_name, &tip, &[(path, Some(after_bytes))], &message)
+        commit_reviewed_pinned(&self.git, &ref_name, &tip, &[(path, Some(after_bytes))], &message, pins)
     }
 
     /// Record a person's choice in one open decision, optionally waiving named requirements for
@@ -1487,6 +1520,15 @@ impl WorkItems {
         alternative: &str,
         reason: &str,
         waive: Option<kinds::Waiver>,
+    ) -> Result<Commit, StoreError> {
+        self.choose_decision_pinned(actor, id, seen, alternative, reason, waive, None)
+    }
+
+    /// Record a native reviewed response, atomically checking context and frozen review refs.
+    #[allow(clippy::too_many_arguments)]
+    pub fn choose_decision_pinned(
+        &self, actor: &Actor, id: &str, seen: &str, alternative: &str, reason: &str,
+        waive: Option<kinds::Waiver>, reviewed: Option<&[(&str, &str)]>,
     ) -> Result<Commit, StoreError> {
         format::safe_id(id)?;
         let ref_name = task_ref(id);
@@ -1574,6 +1616,8 @@ impl WorkItems {
                 ));
             }
         }
+        let mut pins: Vec<(String, String)> = reviewed.unwrap_or_default().iter()
+            .map(|(reference, tip)| ((*reference).into(), (*tip).into())).collect();
         if let Some(review_id) = &chosen.review {
             format::safe_id(review_id)?;
             let review = super::deliver::read_review_record(&exact_git, review_id)
@@ -1600,6 +1644,13 @@ impl WorkItems {
                     "a frozen review alternative must belong to one of the decision's work items"
                         .into(),
                 ));
+            }
+            if reviewed.is_some() {
+                pins.extend([
+                    (review.source_ref, review.source),
+                    (review.target_ref, review.target),
+                    (format!("refs/intcad/candidates/{review_id}"), review.commit),
+                ]);
             }
         }
         if waive.is_some()
@@ -1684,7 +1735,8 @@ impl WorkItems {
         let message = format!("Work Items: choose in decision\n\n{}", actor.trailers());
         #[cfg(test)]
         test_hooks::before_checked_commit();
-        commit_reviewed(&exact_git, &ref_name, &tip, &[(path, Some(after_bytes))], &message)
+        let pins: Vec<_> = pins.iter().map(|(reference, tip)| (reference.as_str(), tip.as_str())).collect();
+        commit_reviewed_pinned(&exact_git, &ref_name, &tip, &[(path, Some(after_bytes))], &message, &pins)
     }
 
     /// Whether a waiver on this chosen alternative needs the app's reviewed alternative.
@@ -1798,6 +1850,13 @@ impl WorkItems {
         id: &str,
         seen: &str,
     ) -> Result<Confirmed, StoreError> {
+        self.confirm_requirement_pinned(actor, id, seen, &[])
+    }
+
+    /// Confirm a requirement while the goal whose request was shown is still current.
+    pub fn confirm_requirement_pinned(
+        &self, actor: &Actor, id: &str, seen: &str, pins: &[(&str, &str)],
+    ) -> Result<Confirmed, StoreError> {
         format::safe_id(id)?;
         let ref_name = task_ref(id);
         let Some(tip) = self.git.ref_target(&ref_name)? else {
@@ -1852,11 +1911,13 @@ impl WorkItems {
             ));
         }
         let message = format!("Work Items: confirm requirement\n\n{}", actor.trailers());
-        let requirement = self.commit_on_reviewed_tip(
+        let requirement = commit_reviewed_pinned(
+            &self.git,
             &ref_name,
             &tip,
             &[(path.clone(), Some(after_bytes))],
             &message,
+            pins,
         )?;
         #[cfg(test)]
         test_hooks::after_confirmation_commit();
@@ -2207,8 +2268,27 @@ pub(super) fn commit_reviewed(
     changes: &[(String, Option<Vec<u8>>)],
     message: &str,
 ) -> Result<Commit, StoreError> {
+    commit_reviewed_pinned(git, ref_name, reviewed_tip, changes, message, &[])
+}
+
+fn commit_reviewed_pinned(
+    git: &Git, ref_name: &str, reviewed_tip: &str, changes: &[(String, Option<Vec<u8>>)],
+    message: &str, pins: &[(&str, &str)],
+) -> Result<Commit, StoreError> {
     let lock = super::lock::Lock::acquire(git)?;
-    commit_reviewed_locked(git, &lock, ref_name, reviewed_tip, changes, message)
+    let mut distinct = BTreeMap::new();
+    for &(reference, expected) in pins {
+        let found = git.ref_target(reference)?;
+        if found.as_deref() != Some(expected) || reference == ref_name && expected != reviewed_tip {
+            return Err(StoreError::Conflict {
+                ref_name: reference.into(), expected: expected.into(), found: found.unwrap_or_default(),
+            });
+        }
+        if reference != ref_name {
+            distinct.insert(reference, expected);
+        }
+    }
+    commit_reviewed_with_lock(git, &lock, ref_name, reviewed_tip, changes, message, &distinct.into_iter().collect::<Vec<_>>())
 }
 
 /// The same reviewed-tip commit while the caller already holds the project writer lock.
@@ -2220,6 +2300,13 @@ pub(super) fn commit_reviewed_locked(
     changes: &[(String, Option<Vec<u8>>)],
     message: &str,
 ) -> Result<Commit, StoreError> {
+    commit_reviewed_with_lock(git, lock, ref_name, reviewed_tip, changes, message, &[])
+}
+
+fn commit_reviewed_with_lock(
+    git: &Git, lock: &super::lock::Lock, ref_name: &str, reviewed_tip: &str,
+    changes: &[(String, Option<Vec<u8>>)], message: &str, pins: &[(&str, &str)],
+) -> Result<Commit, StoreError> {
     let result = match action::commit_on_ref_expecting_held(
         git,
         lock,
@@ -2229,6 +2316,7 @@ pub(super) fn commit_reviewed_locked(
         changes,
         message,
         false,
+        pins,
     ) {
         Ok(result) => result,
         Err(ActionError::RefMoved {

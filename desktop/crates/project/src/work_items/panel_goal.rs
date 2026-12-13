@@ -1251,9 +1251,15 @@ pub fn close_goal(
 /// Read goal history from an exact local commit, without changing anything.
 /// Use off the render thread and correlate the result with the requested tip.
 pub fn read_goal_history(root: &Path, item: &str, tip: &str) -> Result<Vec<GoalClosure>, super::PageError> {
+    let git = Git::open(root).map_err(|error| super::PageError::of_check_read(&error.into()))?;
+    read_goal_history_for_tip(&git, item, tip)
+}
+
+/// Read verified closure records within the caller's existing evidence budget.
+pub fn read_goal_history_for_tip(git: &Git, item: &str, tip: &str) -> Result<Vec<GoalClosure>, super::PageError> {
     let read = || -> Result<Vec<GoalClosure>, CheckError> {
         format::safe_id(item).map_err(|error| invalid(error.to_string()))?;
-        let git = Git::open(root)?.bounded_history(false);
+        let git = git.evidence_reads();
         complete_local(&git)?;
         let tip = check::exact_commit(&git, tip)?;
         let mut receipts = Vec::new();

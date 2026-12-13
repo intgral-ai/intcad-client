@@ -39,6 +39,8 @@ mod snapshot;
 mod work_items_record;
 #[cfg(not(target_arch = "wasm32"))]
 mod work_items_read;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod work_items_inbox;
 
 /// The exact desktop process and arguments that open a started contribution copy. The design path
 /// is the only argument: a normal desktop window, not the restricted third-result editor.
@@ -169,6 +171,8 @@ pub struct State {
     work_items_history: Option<WorkItemsHistory>,
     #[cfg(not(target_arch = "wasm32"))]
     work_items_goal: goal::State,
+    #[cfg(not(target_arch = "wasm32"))]
+    work_items_inbox: work_items_inbox::State,
     #[cfg(not(target_arch = "wasm32"))]
     work_items_contribution: contribution::State,
     #[cfg(not(target_arch = "wasm32"))]
@@ -1112,6 +1116,7 @@ pub fn poll_background(app: &mut SolveApp, ctx: &egui::Context) {
     // The contribution/header read also finishes while Tickets is hidden.
     work_items_record::poll_identities(app, Some(ctx));
     work_items_read::poll(app, ctx);
+    work_items_inbox::poll(app, ctx);
     // An owner-admitted publication is reaped here even on the Assistant or Home page.
     goal::poll_protected(app, ctx);
     if app.tickets.third_editor.is_none() && app.tickets.work_items_history.is_none()
@@ -1135,6 +1140,19 @@ pub fn poll_background(app: &mut SolveApp, ctx: &egui::Context) {
             Ok(_) => {}
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn inbox_page(app: &mut SolveApp) -> work_items_inbox::InboxSnapshot {
+    work_items_inbox::page(app)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn open_inbox_item(app: &mut SolveApp, item: &str) -> Result<(), work_items_inbox::ResponseError> {
+    observe_work_items(app);
+    let context = app.tickets.work_items.context();
+    app.tickets.work_items.open(&context, item).then_some(())
+        .ok_or(work_items_inbox::ResponseError::Changed)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2642,6 +2660,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
     // For the Tickets page, a web view: reading order, for whatever this words on the way (#122).
     let _words = crate::i18n::reading_order();
     let read_only = !crate::save_job::signed_in_writer(app);
+    let inbox = inbox_page(app);
     let account_entry = crate::account::account_entry_shown(app);
     if !read_only && app.tickets.refusal.as_ref().is_some_and(|refusal| refusal["kind"] == "sign_in_to_make_changes") {
         app.tickets.refusal = None;
@@ -2710,6 +2729,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
         localize_page_errors(&mut state, &app.preferences.language);
         // Record actions depend on the open design as well as the error classification.
         state["workItemsRecord"] = serde_json::json!(crate::save_job::record_page(app));
+        state["workItemsInbox"] = serde_json::json!(inbox);
         return state.to_string();
     }
     let project = root(app).is_some();
@@ -2745,6 +2765,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
     let names = Names::of(&tickets.events);
     let state = serde_json::json!({
         "view": "tickets",
+        "workItemsInbox": inbox,
         "ticketPanelReadOnly": read_only,
         "ticketActivation": tickets.page_activation.to_string(),
         "workItemsAccountEntry": account_entry,

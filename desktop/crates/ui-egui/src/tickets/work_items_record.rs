@@ -2142,6 +2142,7 @@ pub(super) fn unsettled_writes(app: &SolveApp) -> impl Iterator<Item = (&RootKey
         .filter(|(report, _)| !matches!(report.effect, WriteEffect::NoticeOnly))
         .map(|(report, _)| (&report.root, WriteOwner::Report(report.operation)));
     app.tickets.work_items_goal.unsettled_checkouts().map(|(checkout, operation)| (checkout, WriteOwner::Publication(operation)))
+        .chain(app.tickets.work_items_inbox.writing_checkout().map(|checkout| (checkout, WriteOwner::Publication(OwnerOperation::Record))))
         .chain(recovery.map(|checkout| (checkout, WriteOwner::Recovery)))
         .chain(reports)
         .filter(|(checkout, _)| {

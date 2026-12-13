@@ -4519,7 +4519,7 @@ fn window_work_inbox_shared_revision() {
     ui::work_items_session::bind(&mut host.app, &goal).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        host.app.logic(&host.ctx);
+        ui::tickets::poll_background(&mut host.app, &host.ctx);
         let sidebar: Value = serde_json::from_str(&ui::tickets::page_state(&mut host.app)).unwrap();
         let chat: Value = serde_json::from_str(&ui::agent_chat::web::state(&mut host.app)).unwrap();
         let (sidebar, chat) = (&sidebar["workItemsInbox"], &chat["workItemsInbox"]);
@@ -4588,7 +4588,7 @@ fn window_work_inbox_native_responses() {
     fn snapshot(host: &mut Host, ready: impl Fn(&Value) -> bool) -> Value {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            host.app.logic(&host.ctx);
+            ui::tickets::poll_background(&mut host.app, &host.ctx);
             let sidebar: Value = serde_json::from_str(&ui::tickets::page_state(&mut host.app)).unwrap();
             let inbox = &sidebar["workItemsInbox"];
             if inbox["loaded"] == true && ready(inbox) {
@@ -4603,7 +4603,9 @@ fn window_work_inbox_native_responses() {
 
     fn response(inbox: &Value, id: &str, action: HumanAction) -> HumanResponse {
         let request = inbox["requests"].as_array().unwrap().iter()
-            .find(|request| request["item"] == id).unwrap();
+            .find(|request| request["item"] == id)
+            .or_else(|| inbox["goals"].as_array()?.iter().find(|goal| goal["goal"] == id))
+            .unwrap();
         HumanResponse {
             generation: inbox["generation"].as_u64().unwrap(),
             item: id.into(),
@@ -4616,10 +4618,10 @@ fn window_work_inbox_native_responses() {
     let mut host = Host::new("native-inbox");
     let (goal, requirements, decision) = inbox_records(&host);
     host.git_text(&["branch", "next"]);
-    let first = snapshot(&mut host, |inbox| inbox["requests"].as_array().is_some_and(|items| items.len() == 4));
+    let first = snapshot(&mut host, |inbox| inbox["requests"].as_array().is_some_and(|items| items.len() == 3));
     apply_human(&mut host.app, response(&first, &requirements[0], HumanAction::Confirm)).unwrap();
     assert!(apply_human(&mut host.app, response(&first, &requirements[0], HumanAction::Confirm)).is_err());
-    let confirmed = snapshot(&mut host, |inbox| inbox["requests"].as_array().is_some_and(|items| items.len() == 3));
+    let confirmed = snapshot(&mut host, |inbox| inbox["requests"].as_array().is_some_and(|items| items.len() == 2));
     assert_eq!(confirmed["lastResponse"]["error"], Value::Null);
     assert!(confirmed["requests"].as_array().unwrap().iter().any(|row| row["item"] == requirements[1]));
     assert_eq!(apply_human(&mut host.app, response(&first, &requirements[0], HumanAction::Confirm)), Err(ResponseError::Changed));

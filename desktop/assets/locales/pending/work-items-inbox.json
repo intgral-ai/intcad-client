@@ -1,0 +1,14 @@
+{
+  "en": {
+    "ui.work_items_inbox_changed": "This request changed. Review it again before responding.",
+    "ui.work_items_inbox_busy": "Another change is in progress. Try again when it finishes.",
+    "ui.work_items_inbox_unavailable": "The response could not be verified. Check the latest progress before trying again.",
+    "ui.work_items_inbox_refused": "This response is no longer available."
+  },
+  "zh": {
+    "ui.work_items_inbox_changed": "请求已更改。请重新查看后再回应。",
+    "ui.work_items_inbox_busy": "正在处理另一项更改，请稍后重试。",
+    "ui.work_items_inbox_unavailable": "无法确认回应是否已记录。请先查看最新进度，再重试。",
+    "ui.work_items_inbox_refused": "目前无法提交此回应。"
+  }
+}

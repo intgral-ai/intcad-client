@@ -466,7 +466,7 @@ fn is_commit_id(value: &str) -> bool {
     matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
 }
 
-pub(super) fn valid_delivery_target(target: &str) -> bool {
+pub fn valid_delivery_target(target: &str) -> bool {
     let Some(rest) = target.strip_prefix("refs/heads/") else {
         return false;
     };

@@ -1,0 +1,503 @@
+//! One window-owned projection. The two views get the same snapshot; neither wire
+//! handler is a caller of the native response contract.
+
+use std::{collections::BTreeMap, path::Path, sync::{atomic::{AtomicU64, Ordering}, mpsc}, time::{Duration, Instant}};
+
+use intcad_project::work_items::{Actor, Found, Git, Item, StoreError, WorkItems, deliver, gate, kinds, panel};
+use serde::Serialize;
+
+use crate::{SolveApp, account::RecordWriter, work_items_session::{self, WindowContext}};
+
+const RECHECK: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxSnapshot {
+    pub generation: u64,
+    pub goals: Vec<GoalProgress>,
+    pub requests: Vec<HumanRequest>,
+    pub read_only: bool,
+    pub human_controls_ready: bool,
+    pub loaded: bool,
+    pub unknown: bool,
+    pub last_response: Option<ResponseOutcome>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoalProgress {
+    pub goal: String,
+    pub seen: String,
+    pub title: String,
+    pub description: String,
+    pub session: Option<u64>,
+    pub current_ticket: Option<String>,
+    pub requirements: Vec<RequirementProgress>,
+    pub open_tickets: Vec<String>,
+    pub satisfied: bool,
+    pub unknown: bool,
+    pub candidate_tree: Option<String>,
+    pub target: Option<DeliveryTarget>,
+    pub target_choices: Vec<DeliveryTarget>,
+    pub outcome: Option<RecordedOutcome>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DeliveryTarget {
+    pub name: String,
+    #[serde(skip)]
+    reference: String,
+    #[serde(skip)]
+    tip: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct RequirementProgress {
+    pub item: String,
+    pub title: String,
+    pub description: String,
+    pub verdict: Verdict,
+    pub measured: Option<f64>,
+    pub extents_mm: Option<[f64; 3]>,
+    pub waiver: Option<String>,
+    pub source: Option<kinds::Source>,
+    pub confirmed: Option<bool>,
+    pub constraint: Option<Constraint>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Constraint {
+    Manual,
+    Volume { design: String, max_mm3: f64 },
+    Envelope { design: String, max_mm: [f64; 3] },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Verdict { Pending, Pass, Miss, Waived, Unknown }
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct RecordedOutcome {
+    pub kind: OutcomeKind,
+    pub actor: Option<String>,
+    pub at: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OutcomeKind { Closed, Delivered, Undone }
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct HumanRequest {
+    pub item: String,
+    pub seen: String,
+    pub goal: String,
+    pub title: String,
+    pub kind: RequestKind,
+    pub alternatives: Vec<kinds::Alternative>,
+    pub answerable: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RequestKind { Confirm, Choose, SetTarget }
+
+/// Native only. There is no serde decoder or command registration for responses.
+pub struct HumanResponse {
+    pub generation: u64,
+    pub item: String,
+    pub seen: String,
+    pub goal: String,
+    pub action: HumanAction,
+}
+
+pub enum HumanAction {
+    Confirm,
+    Choose { alternative: String, reason: String, waive: Option<kinds::Waiver> },
+    SetTarget { name: String },
+    OpenItem,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ResponseError { SignIn, Changed, Busy, Unavailable, Refused }
+
+impl ResponseError {
+    pub fn message_key(self) -> &'static str {
+        match self {
+            Self::SignIn => "ui.tickets_sign_in_to_change",
+            Self::Changed => "ui.work_items_inbox_changed",
+            Self::Busy => "ui.work_items_inbox_busy",
+            Self::Unavailable => "ui.work_items_inbox_unavailable",
+            Self::Refused => "ui.work_items_inbox_refused",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResponseOutcome {
+    pub item: String,
+    pub error: Option<ResponseError>,
+    pub skipped_goals: Vec<String>,
+}
+
+#[derive(Clone, PartialEq)]
+struct Scope {
+    live: WindowContext,
+    session: Option<(String, u64)>,
+    writer: Option<RecordWriter>,
+}
+
+#[derive(Default)]
+pub(super) struct State {
+    requested: bool,
+    scope: Option<Scope>,
+    snapshot: InboxSnapshot,
+    refs: Option<Refs>,
+    next: Option<Instant>,
+    reading: Option<(u64, mpsc::Receiver<Result<Option<Projection>, StoreError>>)>,
+    writing: Option<(Scope, super::WorkItemsRootKey, mpsc::Receiver<ResponseOutcome>)>,
+}
+
+impl State {
+    pub(super) fn writing_checkout(&self) -> Option<&super::WorkItemsRootKey> {
+        self.writing.as_ref().map(|(_, checkout, _)| checkout)
+    }
+}
+
+type Refs = Vec<(String, String)>;
+
+struct Projection {
+    refs: Refs,
+    goals: Vec<GoalProgress>,
+    requests: Vec<HumanRequest>,
+    unknown: bool,
+}
+
+fn scope(app: &mut SolveApp) -> Scope {
+    let live = work_items_session::context(app);
+    let session = app.work_items_session.inbox_session(&live);
+    let writer = app.account.record_writer();
+    Scope { live, session, writer }
+}
+
+fn generation() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+fn observe(app: &mut SolveApp) {
+    let live = scope(app);
+    let state = &mut app.tickets.work_items_inbox;
+    if state.scope.as_ref() != Some(&live) {
+        state.snapshot = InboxSnapshot { generation: generation(), read_only: live.writer.is_none(), ..Default::default() };
+        state.refs = None;
+        state.next = None;
+        state.scope = Some(live);
+    }
+}
+
+/// Ask for the shared projection and return only the last owner-reconciled snapshot.
+pub(super) fn page(app: &mut SolveApp) -> InboxSnapshot {
+    observe(app);
+    app.tickets.work_items_inbox.requested = true;
+    app.tickets.work_items_inbox.snapshot.clone()
+}
+
+pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
+    if !app.tickets.work_items_inbox.requested {
+        return;
+    }
+    observe(app);
+    let state = &mut app.tickets.work_items_inbox;
+    if let Some((owner, _, reader)) = &state.writing {
+        match reader.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(50));
+                return;
+            }
+            result => {
+                if state.scope.as_ref() == Some(owner) {
+                    state.snapshot.last_response = Some(result.unwrap_or_else(|_| ResponseOutcome {
+                        item: String::new(), error: Some(ResponseError::Unavailable), skipped_goals: Vec::new(),
+                    }));
+                }
+                state.writing = None;
+                state.refs = None;
+                state.next = None;
+                super::work_items_record::read_again(app);
+                ctx.request_repaint();
+                return;
+            }
+        }
+    }
+    if let Some((requested, reader)) = &state.reading {
+        let result = reader.try_recv();
+        if matches!(result, Err(mpsc::TryRecvError::Empty)) {
+            ctx.request_repaint_after(Duration::from_millis(50));
+            return;
+        }
+        if *requested == state.snapshot.generation {
+            match result {
+                Ok(Ok(Some(data))) => {
+                    state.snapshot.generation = generation();
+                    state.snapshot.goals = data.goals;
+                    state.snapshot.requests = data.requests;
+                    state.snapshot.unknown = data.unknown;
+                    state.snapshot.loaded = true;
+                    state.refs = Some(data.refs);
+                }
+                Ok(Ok(None)) => {}
+                _ => {
+                    state.snapshot.generation = generation();
+                    state.snapshot.goals.clear();
+                    state.snapshot.requests.clear();
+                    state.snapshot.unknown = true;
+                    state.snapshot.loaded = true;
+                    state.refs = None;
+                }
+            }
+        }
+        state.reading = None;
+    }
+    let Some(scope) = state.scope.clone().filter(|scope| scope.live.copy().is_some()) else { return };
+    let now = Instant::now();
+    if state.next.is_none_or(|next| next <= now) {
+        let (send, read) = mpsc::channel();
+        let known = state.refs.clone();
+        state.next = Some(now + RECHECK);
+        if std::thread::Builder::new().name("work-items-inbox".into()).spawn(move || {
+            let _ = send.send(load(&scope, known.as_ref()));
+        }).is_ok() {
+            state.reading = Some((state.snapshot.generation, read));
+        } else {
+            state.snapshot.generation = generation();
+            state.snapshot.goals.clear();
+            state.snapshot.requests.clear();
+            state.snapshot.loaded = true;
+            state.snapshot.unknown = true;
+            state.refs = None;
+        }
+    }
+    ctx.request_repaint_after(if state.reading.is_some() { Duration::from_millis(50) } else { RECHECK });
+}
+
+fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, StoreError> {
+    let copy = scope.live.copy().expect("inbox read has a copy");
+    let store = WorkItems::open_evidence_read(copy.root())?;
+    let git = store.git();
+    let patterns = ["refs/heads", "refs/intcad/candidates"];
+    let refs = git.refs(&patterns)?;
+    if known == Some(&refs) {
+        return Ok(None);
+    }
+    let targets: Vec<_> = git.direct_history_branches("refs/heads")?.into_iter()
+        .filter(|(reference, _)| kinds::valid_delivery_target(reference))
+        .map(|(reference, tip)| DeliveryTarget {
+            name: reference.trim_start_matches("refs/heads/").into(), reference, tip,
+        }).collect();
+    let items: BTreeMap<_, _> = store.discover_local()?.into_iter().flat_map(|item| item.found)
+        .filter_map(|found| found.item.as_ref().map(|item| (item.id.clone(), found.clone()))).collect();
+    let mut goals = Vec::new();
+    let mut requests = Vec::new();
+    let mut unknown = false;
+    for found in items.values().filter(|found| found.item.as_ref().is_some_and(|item| item.kind == "goal")) {
+        let item = found.item.as_ref().expect("local goal");
+        let goal_spec = store.definition_bytes(found)?.and_then(|bytes| kinds::goal(&bytes).ok());
+        let target = goal_spec.as_ref().and_then(|spec| spec.delivery_target.as_deref())
+            .and_then(|reference| targets.iter().find(|target| target.reference == reference)).cloned();
+        let gate = gate::evaluate(git, &item.id, &found.tip).ok();
+        let mut goal_unknown = goal_spec.is_none() || gate.as_ref().is_none_or(|gate| !gate.current || !gate.unreadable_items.is_empty());
+        let mut outstanding = false;
+        let linked: Vec<_> = items.values().filter_map(|found| found.item.as_ref())
+            .filter(|child| child.kind == "ticket" && child.links.iter().any(|link| link.rel == "parent" && link.id == item.id))
+            .map(|child| child.id.clone()).collect();
+        let mut related = linked.clone();
+        related.push(item.id.clone());
+        let mut requirements = Vec::new();
+        for link in item.links.iter().filter(|link| link.rel == "requires") {
+            related.push(link.id.clone());
+            let definition = items.get(&link.id).and_then(|found| {
+                let item = found.item.as_ref()?;
+                if item.kind != "requirement" { return None }
+                let spec = kinds::requirement(&store.definition_bytes(found).ok()??).ok()?;
+                Some((found, item, spec))
+            });
+            let evidence = gate.as_ref().and_then(|gate| gate.requirements.iter().find(|(id, _, _)| id == &link.id));
+            let (mut verdict, mut waiver) = match evidence.map(|(_, verdict, _)| verdict) {
+                Some(gate::RequirementVerdict::Pass) => (Verdict::Pass, None),
+                Some(gate::RequirementVerdict::Miss) => (Verdict::Miss, None),
+                Some(gate::RequirementVerdict::Waived { decision }) => (Verdict::Waived, Some(decision.clone())),
+                Some(gate::RequirementVerdict::Pending) => (Verdict::Pending, None),
+                _ => (Verdict::Unknown, None),
+            };
+            if let Some((found, req, spec)) = &definition
+                && spec.state == kinds::RequirementState::Pending
+            {
+                outstanding = true;
+                verdict = Verdict::Pending;
+                waiver = None;
+                requests.push(request(item, found, req, RequestKind::Confirm, Vec::new()));
+            }
+            goal_unknown |= definition.is_none() || verdict == Verdict::Unknown;
+            let measurement = evidence.and_then(|(_, _, check)| check.as_ref());
+            let confirmed = definition.as_ref().map(|(_, _, spec)| spec.state == kinds::RequirementState::Confirmed);
+            let constraint = definition.as_ref().map(|(_, _, spec)| match &spec.constraint {
+                kinds::Constraint::Manual => Constraint::Manual,
+                kinds::Constraint::VolumeLimit { path, max_mm3 } => Constraint::Volume { design: path.clone(), max_mm3: *max_mm3 },
+                kinds::Constraint::Envelope { path, max_mm } => Constraint::Envelope { design: path.clone(), max_mm: *max_mm },
+            });
+            requirements.push(RequirementProgress {
+                item: link.id.clone(), title: definition.as_ref().map_or_else(String::new, |(_, item, _)| item.title.clone()),
+                description: definition.as_ref().map_or_else(String::new, |(_, item, _)| item.description.clone()),
+                verdict, waiver, measured: measurement.and_then(|check| check.measured),
+                extents_mm: measurement.and_then(|check| check.extents_mm), source: definition.and_then(|(_, _, spec)| spec.source),
+                confirmed, constraint,
+            });
+        }
+        for decision in store.open_decisions_for(&related)? {
+            outstanding = true;
+            if let Some(decision_item) = &decision.item
+                && let Some(spec) = store.definition_bytes(&decision)?.and_then(|bytes| kinds::decision(&bytes).ok())
+            {
+                requests.push(request(item, &decision, decision_item, RequestKind::Choose, spec.alternatives));
+            } else {
+                goal_unknown = true;
+            }
+        }
+        if goal_spec.is_some() && target.is_none() {
+            requests.push(request(item, found, item, RequestKind::SetTarget, Vec::new()));
+        }
+        let outcome = match recorded_outcome(git, &item.id, &found.tip, target.as_ref()) {
+            Ok(outcome) => outcome,
+            Err(()) => { goal_unknown = true; None }
+        };
+        let session = scope.session.as_ref().filter(|(goal, _)| goal == &item.id).map(|(_, session)| *session);
+        let current_ticket = session.and_then(|_| copy.branch())
+            .and_then(|branch| branch.strip_prefix("work/").or_else(|| branch.strip_prefix("task/")))
+            .and_then(|part| part.split('/').next())
+            .filter(|id| linked.iter().any(|ticket| ticket == id)).map(str::to_owned);
+        let satisfied = !outstanding && !goal_unknown && target.is_some() && gate.as_ref().is_some_and(|gate| gate.satisfied);
+        let candidate_tree = gate.as_ref().filter(|gate| gate.current).map(|gate| gate.candidate_tree.clone());
+        unknown |= goal_unknown;
+        goals.push(GoalProgress {
+            goal: item.id.clone(), seen: found.tip.clone(), title: item.title.clone(), description: item.description.clone(),
+            session, current_ticket, requirements, open_tickets: gate.map_or(linked, |gate| gate.unintegrated_tickets),
+            satisfied, unknown: goal_unknown, candidate_tree, target, target_choices: targets.clone(), outcome,
+        });
+    }
+    if git.refs(&patterns)? != refs {
+        return Err(StoreError::Refused("the inbox records changed while being read".into()));
+    }
+    Ok(Some(Projection { refs, goals, requests, unknown }))
+}
+
+fn request(goal: &Item, found: &Found, item: &Item, kind: RequestKind, alternatives: Vec<kinds::Alternative>) -> HumanRequest {
+    HumanRequest {
+        item: item.id.clone(), seen: found.tip.clone(), goal: goal.id.clone(), title: item.title.clone(),
+        kind, alternatives, answerable: false,
+    }
+}
+
+fn recorded_outcome(git: &Git, goal: &str, tip: &str, target: Option<&DeliveryTarget>) -> Result<Option<RecordedOutcome>, ()> {
+    let at = |commit: &str| git.text(&["log", "-1", "--format=%cI", commit]).ok();
+    if let Some(target) = target {
+        let history = deliver::history_for_tip(git, goal, &target.reference, &target.tip).map_err(|_| ())?;
+        if let Some(receipt) = history.receipts.into_iter().rev().find(|receipt| receipt.present || receipt.undone) {
+            if receipt.undone {
+                let commit = receipt.undo_change.as_deref().ok_or(())?;
+                let message = git.text(&["log", "-1", "--format=%B", commit]).map_err(|_| ())?;
+                let actor = intcad_project::work_items::actor::actor_of_commit(&message).map(|actor| actor.account);
+                return Ok(Some(RecordedOutcome { kind: OutcomeKind::Undone, actor, at: at(commit) }));
+            }
+            return Ok(Some(RecordedOutcome {
+                kind: OutcomeKind::Delivered, actor: Some(receipt.event.actor), at: at(&receipt.commit),
+            }));
+        }
+    }
+    let history = panel::read_goal_history_for_tip(git, goal, tip).map_err(|_| ())?;
+    Ok(history.into_iter().find(|closure| closure.present && closure.applicable).map(|closure| RecordedOutcome {
+        kind: OutcomeKind::Closed, actor: Some(closure.actor), at: at(&closure.commit),
+    }))
+}
+
+/// Accept a response from a trusted native panel. Success means the response was
+/// queued; the owner publishes its recorded outcome only after the worker returns.
+pub fn apply_human(app: &mut SolveApp, response: HumanResponse) -> Result<(), ResponseError> {
+    observe(app);
+    let state = &mut app.tickets.work_items_inbox;
+    let scope = state.scope.clone().ok_or(ResponseError::Unavailable)?;
+    let open = matches!(response.action, HumanAction::OpenItem);
+    if !open && scope.writer.is_none() { return Err(ResponseError::SignIn) }
+    if state.writing.is_some() { return Err(ResponseError::Busy) }
+    if state.snapshot.generation != response.generation { return Err(ResponseError::Changed) }
+    let goal = state.snapshot.goals.iter().find(|goal| goal.goal == response.goal).ok_or(ResponseError::Changed)?.clone();
+    let request = state.snapshot.requests.iter().find(|request| {
+        request.item == response.item && request.seen == response.seen && request.goal == response.goal
+    }).cloned();
+    if open {
+        if request.is_none() && (response.item != goal.goal || response.seen != goal.seen) {
+            return Err(ResponseError::Changed);
+        }
+        return super::open_inbox_item(app, &response.item);
+    }
+    let selected = match (&response.action, request.as_ref()) {
+        (HumanAction::Confirm, Some(request)) if request.kind == RequestKind::Confirm => None,
+        (HumanAction::Choose { alternative, waive, .. }, Some(request)) if request.kind == RequestKind::Choose => {
+            let choice = request.alternatives.iter().find(|choice| &choice.id == alternative).ok_or(ResponseError::Changed)?;
+            if waive.is_some() && choice.review.is_none() { return Err(ResponseError::Refused) }
+            goal.target.clone()
+        }
+        (HumanAction::SetTarget { name }, _) if response.item == goal.goal && response.seen == goal.seen =>
+            Some(goal.target_choices.iter().find(|target| &target.name == name).ok_or(ResponseError::Changed)?.clone()),
+        _ => return Err(ResponseError::Changed),
+    };
+    let root = scope.live.copy().ok_or(ResponseError::Unavailable)?.root().to_owned();
+    let checkout = super::WorkItemsRootKey::new(&root);
+    if super::work_items_checkout_owner_reason(app, &checkout).is_some() { return Err(ResponseError::Busy) }
+    let writer = scope.writer.clone().ok_or(ResponseError::SignIn)?;
+    let actor = Actor::human(scope.live.account().ok_or(ResponseError::SignIn)?).map_err(|_| ResponseError::SignIn)?;
+    let (send, receive) = mpsc::channel();
+    let worker_checkout = checkout.clone();
+    std::thread::Builder::new().name("work-items-human-response".into()).spawn(move || {
+        let result = write(&root, &worker_checkout, &writer, &actor, &response, &goal, selected.as_ref());
+        let (error, skipped_goals) = match result { Ok(skipped) => (None, skipped), Err(error) => (Some(error), Vec::new()) };
+        let _ = send.send(ResponseOutcome { item: response.item, error, skipped_goals });
+    }).map_err(|_| ResponseError::Unavailable)?;
+    let state = &mut app.tickets.work_items_inbox;
+    state.writing = Some((scope, checkout, receive));
+    state.snapshot.generation = generation();
+    state.snapshot.requests.clear();
+    state.snapshot.loaded = false;
+    for goal in &mut state.snapshot.goals { goal.satisfied = false; }
+    state.snapshot.last_response = None;
+    Ok(())
+}
+
+fn write(
+    root: &Path, checkout: &super::WorkItemsRootKey, writer: &RecordWriter, actor: &Actor,
+    response: &HumanResponse, goal: &GoalProgress, target: Option<&DeliveryTarget>,
+) -> Result<Vec<String>, ResponseError> {
+    let store = WorkItems::open_exact_writer(root).map_err(|_| ResponseError::Unavailable)?;
+    if !checkout.verifies_opened(store.git().root()) { return Err(ResponseError::Changed) }
+    if !writer.may_start() { return Err(ResponseError::SignIn) }
+    let goal_ref = WorkItems::task_ref_for(&goal.goal);
+    let mut pins = vec![(goal_ref.as_str(), goal.seen.as_str())];
+    if let Some(target) = target { pins.push((&target.reference, &target.tip)); }
+    let result = match &response.action {
+        HumanAction::Confirm => store.confirm_requirement_pinned(actor, &response.item, &response.seen, &pins)
+            .map(|confirmed| confirmed.skipped.into_iter().map(|(goal, _)| goal).collect()),
+        HumanAction::Choose { alternative, reason, waive } =>
+            store.choose_decision_pinned(actor, &response.item, &response.seen, alternative, reason, waive.clone(), Some(&pins)).map(|_| Vec::new()),
+        HumanAction::SetTarget { .. } =>
+            store.set_delivery_target_pinned(actor, &response.goal, &response.seen, &target.expect("target was selected").reference, &pins).map(|_| Vec::new()),
+        HumanAction::OpenItem => unreachable!("read handled on the owner"),
+    };
+    result.map_err(|error| match error {
+        StoreError::Conflict { .. } | StoreError::Missing(_) => ResponseError::Changed,
+        StoreError::Git(_) | StoreError::Action(_) => ResponseError::Unavailable,
+        _ => ResponseError::Refused,
+    })
+}

@@ -154,6 +154,8 @@ pub struct Receipt {
     pub present: bool,
     /// A recorded undo is still in effect, regardless of whether the receipt file was restored.
     pub undone: bool,
+    /// The commit that last changed the receipt's undo state.
+    pub undo_change: Option<String>,
 }
 
 /// Read a delivery receipt and its containing commit.
@@ -661,6 +663,19 @@ pub fn history(root: &Path, item: &str, target_ref: &str, tip: &str) -> Result<H
     history_at(&git, item, target_ref, &tip)
 }
 
+/// Read delivery receipts at a captured target revision within the caller's evidence budget.
+pub fn history_for_tip(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<History, DeliveryError> {
+    format::safe_id(item).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
+    if !kinds::valid_delivery_target(target_ref)
+        || !matches!(tip.len(), 40 | 64) || !tip.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(DeliveryError::Invalid("expected a pinned delivery target".into()));
+    }
+    let git = git.evidence_reads();
+    prepare_history_scan(&git, tip)?;
+    history_at(&git, item, target_ref, tip)
+}
+
 pub(super) enum PanelHistoryResult {
     Verified(History),
     Stale,
@@ -777,6 +792,7 @@ fn history_at(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<Hist
                 commit: commit.to_string(),
                 present,
                 undone: false,
+                undo_change: None,
             });
         }
     }
@@ -806,6 +822,7 @@ fn read_undo_history(git: &Git, tip: &str, receipts: &mut [Receipt]) -> Result<(
             continue;
         }
         receipts[index].undone = !prior;
+        receipts[index].undo_change = Some(commit.to_owned());
         effects.insert(commit.to_string(), (index, !prior));
     }
     Ok(())

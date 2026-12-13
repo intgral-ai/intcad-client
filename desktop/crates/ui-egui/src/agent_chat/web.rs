@@ -263,6 +263,8 @@ pub fn state(app: &mut SolveApp) -> String {
     // The page is a web view, which orders right-to-left text itself; so is everything this words
     // on the way, helpers and the conversation's notices (phrases, worded here) included (#122).
     let _words = crate::i18n::reading_order();
+    #[cfg(not(target_arch = "wasm32"))]
+    let inbox = crate::tickets::inbox_page(app);
     let selected = selected_count(app);
     let stamp = app.session.document_stamp();
     let custom_models = custom_models_accepted(app);
@@ -740,6 +742,8 @@ pub fn state(app: &mut SolveApp) -> String {
         // A next-step suggestion, for the line over the message box.
         fields.insert("suggestion".into(), super::predict::page(app));
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    { page["workItemsInbox"] = json!(inbox); }
     page.to_string()
 }
 
