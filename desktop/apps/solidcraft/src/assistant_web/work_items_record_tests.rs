@@ -791,9 +791,11 @@ fn all_write_messages_wait_for_recovery_in_another_open_project() {
     host.send(json!({"type": "ticket_work_items_recovery_run", "context": context})).unwrap();
     let (other, _) = open_second_project(&mut host.app);
     ui::tickets::tick(&mut host.app);
+    ui::tickets::goal_page_reset(&mut host.app, true);
     let state = host.state();
-    let context = &state["workItemsContext"];
-    let page = &state["workItemsGoalPage"];
+    let context = state["workItemsContext"].as_str().unwrap();
+    let page = state["workItemsGoalPage"].as_str().unwrap();
+    let contribution_page = state["workItemsContributionPage"].as_str().unwrap();
     let reason = "Wait for recovery to finish in another open project.";
     assert_eq!(state["workItemsOwned"], true);
     assert_eq!(state["workItemsOwnerReason"], reason);
@@ -815,7 +817,7 @@ fn all_write_messages_wait_for_recovery_in_another_open_project() {
         json!({"type":"ticket_work_items_edit","context":context,"request":"1","draft":{"item":"item","target":{"reference":"refs/heads/main","tip":"tip"},"title":"edit","description":""}}),
         json!({"type":"ticket_work_items_comment","context":context,"id":"item","tip":"tip","request":"1","text":"comment"}),
         json!({"type":"ticket_work_items_requirement_add","context":context,"request":"1","draft":{"item":"item","target":{"reference":"refs/heads/main","tip":"tip"},"path":"Box.sc","title":"limit","max_mm3":5}}),
-        json!({"type":"ticket_work_items_contribution_start","context":context,"item":"item","label":"person","directory":"/another","tip":"tip","request":"1","page":"1"}),
+        json!({"type":"ticket_work_items_contribution_start","context":context,"item":"item","label":"person","directory":"/another","tip":"tip","request":"1","page":contribution_page}),
         json!({"type":"ticket_work_items_delivery_confirm","context":context,"comparison":"1","targetTip":"tip","tree":"tree"}),
         json!({"type":"ticket_work_items_compare_publish","context":context,"comparison":"1","candidate":"candidate"}),
         json!({"type":"ticket_work_items_compare_prepare","context":context,"comparison":"1"}),
