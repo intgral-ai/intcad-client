@@ -655,7 +655,7 @@ pub struct AgentChat {
     tools_rx: Option<Receiver<ControlRequest>>,
     tools_tx: Option<Sender<ControlRequest>>,
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) bridge_admission: Option<Receiver<ControlRequest>>,
+    pub(crate) bridge_admission: Option<Receiver<(ControlRequest, Option<crate::control::PendingWorkSave>)>>,
     /// The desktop can currently back the packaged Agent's CAD calls with an account and journal.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) bridge_authorized: bool,
@@ -3016,9 +3016,11 @@ fn pump_tools(app: &mut SolveApp) {
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(rx) = app.agent_chat.bridge_admission.take() {
         match rx.try_recv() {
-            Ok(mut req) => {
+            Ok((mut req, save)) => {
                 if req.refuse_cancelled_chat() {
                     crate::control::release_unstarted(app, &mut req);
+                } else if let Some(save) = save {
+                    crate::control::resume_work_save(app, req, save);
                 } else {
                     app.control_held.push_back(req);
                 }

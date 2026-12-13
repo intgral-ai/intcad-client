@@ -1457,7 +1457,12 @@ fn register_bridge_before_admission(store: Option<&mut dyn OperationStore>, req:
 /// The window queues a locally approved bridge request here. The worker owns the journal and
 /// does not return a dispatchable request until both the durable intent and a covered hold exist.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn queue_bridge_admission(app: &mut SolveApp, mut req: ControlRequest) {
+pub(crate) fn queue_bridge_admission(app: &mut SolveApp, req: ControlRequest) {
+    queue_bridge_request(app, req, None);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn queue_bridge_request(app: &mut SolveApp, mut req: ControlRequest, save: Option<PendingWorkSave>) {
     let available = || Refusal::new(RefusalCode::AuthUnavailable, "the bridge has no verified account worker or durable journal");
     let prepare = || -> Result<_, Refusal> {
         if let Some(refusal) = entry_refusal(&req)
@@ -1518,7 +1523,7 @@ pub(crate) fn queue_bridge_admission(app: &mut SolveApp, mut req: ControlRequest
             let work_started = req.work_started.clone();
             let (to_worker, from_window) = std::sync::mpsc::channel();
             let to_bridge = std::mem::replace(&mut req.reply, to_worker);
-            if tx.send(req).is_err() {
+            if tx.send((req, save)).is_err() {
                 let _ = settle_bridge_intent(
                     store.as_mut(),
                     account.as_mut(),
@@ -2756,7 +2761,27 @@ pub fn start_work_save(app: &mut SolveApp, mut req: ControlRequest, lease: crate
         || req.params.get("params").is_some_and(|p| !p.as_object().is_some_and(|p| p.is_empty()))
     {
         release_unstarted(app, &mut req);
-        let _ = req.reply.send(work_save_response(app, "notSaved", "ui.window_work_save_active_only"));
+        let result = WorkSaveResult::Refused("ui.window_work_save_active_only");
+        result.show(app);
+        let _ = req.reply.send(result.response(app));
+        return;
+    }
+    // Paid native saves use the bridge worker that owns the durable intent and original
+    // credentials. An ordinary control connection cannot turn its admission into this route.
+    if !free_entry(req.entry) && req.bridge_effect.is_none() {
+        let checked = crate::work_items_session::check_save_lease(app, &lease);
+        if req.entry == EntryCategory::GuiBridgeMcp && checked.is_ok() {
+            let save = PendingWorkSave {
+                lease, session_uid: app.session.uid, document: app.session.document_stamp(),
+            };
+            queue_bridge_request(app, req, Some(save));
+        } else {
+            release_unstarted(app, &mut req);
+            let reason = checked.err().map_or("ui.window_work_save_unavailable", save_refusal_key);
+            let result = WorkSaveResult::Refused(reason);
+            result.show(app);
+            let _ = req.reply.send(result.response(app));
+        }
         return;
     }
     let admission = match prepare_request(app, &mut req, true) {
@@ -2768,16 +2793,47 @@ pub fn start_work_save(app: &mut SolveApp, mut req: ControlRequest, lease: crate
     if crate::execution_guard::check_application(app, &completion.req).is_err() {
         completion.finish(app, WorkSaveResult::Refused("ui.window_work_save_context_changed"));
     } else if let Err(error) = crate::save_job::start_for_work_with_turn(app, lease, completion.req.chat_turn.clone()) {
-        use crate::work_items_session::BindError;
-        let reason = match error {
-            BindError::SignedOut | BindError::NotSignedIn => "ui.tickets_sign_in_to_change",
-            BindError::SaveUnavailable => "ui.window_work_save_unavailable",
-            _ => "ui.window_work_save_context_changed",
-        };
-        completion.finish(app, WorkSaveResult::Refused(reason));
+        completion.finish(app, WorkSaveResult::Refused(save_refusal_key(error)));
     } else {
         crate::save_job::attach_work_completion(app, completion);
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct PendingWorkSave {
+    lease: crate::work_items_session::WorkLease,
+    session_uid: u64,
+    document: solidcraft_engine::DocumentStamp,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn resume_work_save(app: &mut SolveApp, mut req: ControlRequest, save: PendingWorkSave) {
+    if app.session.uid != save.session_uid || app.session.document_stamp() != save.document {
+        release_unstarted(app, &mut req);
+        let result = WorkSaveResult::Refused("ui.window_work_save_context_changed");
+        result.show(app);
+        let _ = req.reply.send(result.response(app));
+        return;
+    }
+    start_work_save(app, req, save.lease);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn save_refusal_key(error: crate::work_items_session::BindError) -> &'static str {
+    use crate::work_items_session::BindError;
+    match error {
+        BindError::SignedOut | BindError::NotSignedIn => "ui.tickets_sign_in_to_change",
+        BindError::SaveUnavailable => "ui.window_work_save_unavailable",
+        _ => "ui.window_work_save_context_changed",
+    }
+}
+
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_forwarded_work_save(scope: &AuthenticatedHostScope) -> (ControlRequest, std::sync::mpsc::Receiver<ControlResponse>) {
+    let operation = mint_operation().expect("fixture operation id");
+    let trusted = TrustedContext::mint(scope, operation.as_str(), Capability::Mcp, EntryCategory::GuiBridgeMcp)
+        .expect("fixture has a proved scope");
+    ControlRequest::trusted_bridge_forwarded("engine.execute", json!({"command":"file.save","params":{}}), trusted, None, None)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
