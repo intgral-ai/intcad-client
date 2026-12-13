@@ -4140,10 +4140,69 @@ fn an_unverified_notice_and_its_hold_outlive_a_newer_delivery() {
 }
 
 #[test]
+fn unresolved_notices_show_the_latest_attempt_per_target_and_one_primary_action() {
+    let mut fixture = Goal::new();
+    open_goal_page(&mut fixture);
+    ui::tickets::test_write_notice_for_target(&mut fixture.app, "deliver", "uncertain", "refs/heads/main");
+    ui::tickets::test_write_notice_for_target(&mut fixture.app, "undo", "uncertain", "refs/heads/release");
+    let state = fixture.state();
+    assert_eq!(state["workItemsNotice"]["target"], "refs/heads/release");
+    assert_eq!(state["workItemsAdditionalNotices"][0]["target"], "refs/heads/main");
+    ui::tickets::test_write_notice_for_target(&mut fixture.app, "restore", "needs_recovery", "refs/heads/main");
+    ui::tickets::test_write_notice_for_target(&mut fixture.app, "deliver", "recorded", "refs/heads/release");
+    let state = fixture.state();
+    assert_eq!(state["workItemsNotice"]["target"], "refs/heads/main");
+    assert_eq!(state["workItemsNotice"]["operation"], "file_restored");
+    assert_eq!(state["workItemsNotice"]["outcome"], "needs_recovery");
+    assert_eq!(state["workItemsAdditionalNotices"].as_array().unwrap().len(), 1);
+    assert_eq!(state["workItemsAdditionalNotices"][0]["target"], "refs/heads/release");
+    assert_eq!(state["workItemsNotice"]["primaryAction"], "recover");
+    assert!(state["workItemsAdditionalNotices"][0]["primaryAction"].is_null());
+    assert!(state["workItemsRecordedNotice"]["primaryAction"].is_null());
+    for (language, warning, recorded) in [
+        ("en", "Change needs checking", "Last change"),
+        ("zh", "更改需要检查", "最近一次更改"),
+    ] {
+        fixture.app.preferences.language = language.into();
+        let state = fixture.state();
+        assert_eq!(state["workItemsNotice"]["title"], warning);
+        assert_eq!(state["workItemsAdditionalNotices"][0]["title"], warning);
+        assert_eq!(state["workItemsRecordedNotice"]["title"], recorded);
+    }
+}
+
+#[test]
+fn more_than_four_unverified_targets_are_folded_into_one_visible_line() {
+    let mut fixture = Goal::new();
+    open_goal_page(&mut fixture);
+    for index in 0..6 {
+        ui::tickets::test_write_notice_for_target(
+            &mut fixture.app, "undo", "uncertain", &format!("refs/heads/release-{index}"),
+        );
+    }
+    let state = fixture.state();
+    let additional = state["workItemsAdditionalNotices"].as_array().unwrap();
+    assert_eq!(additional.len(), 3);
+    let warnings: Vec<_> = std::iter::once(&state["workItemsNotice"]).chain(additional).collect();
+    let targets: Vec<_> = warnings.iter().map(|warning| warning["target"].as_str().unwrap()).collect();
+    assert_eq!(targets, ["refs/heads/release-5", "refs/heads/release-4", "refs/heads/release-3", "refs/heads/release-2"]);
+    assert_eq!(warnings[0]["primaryAction"], "recover");
+    assert!(warnings[1..].iter().all(|warning| warning["primaryAction"].is_null()));
+    assert!(warnings[..3].iter().all(|warning| warning["moreUnverified"].is_null()));
+    assert_eq!(warnings[3]["moreUnverified"], "More changes need checking. Use Check and recover to review them.");
+    fixture.app.preferences.language = "zh".into();
+    let state = fixture.state();
+    assert_eq!(state["workItemsAdditionalNotices"][2]["moreUnverified"], "还有更改需要检查。请选择“检查并恢复”进行查看。");
+}
+
+#[test]
 fn a_late_restore_notice_uses_its_own_projects_item_title_and_actor() {
     let mut fixture = Goal::new();
-    let (delivery, _, _, _) = deliver_checked_out_change(&mut fixture);
+    let (delivery, _, base, delivered) = deliver_checked_out_change(&mut fixture);
     settle_delivery_reload(&mut fixture);
+    assert_ne!(base, delivered);
+    assert_design_matches(&fixture, &delivered);
+    let uid = fixture.app.session.uid;
     let actor = fixture.state()["workItemsNotice"]["actor"].clone();
     assert!(actor.is_string());
     let history = open_goal_history(&mut fixture, &delivery);
@@ -4172,13 +4231,20 @@ fn a_late_restore_notice_uses_its_own_projects_item_title_and_actor() {
     fixture.app.drain_account_lifecycle();
     release.send(()).unwrap();
     fixture.settle_publication();
+    let restored = fixture.git.resolve(DELIVERY_REF).unwrap();
+    assert_ne!(restored, delivery, "the late restore did not record a commit");
+    assert_eq!(head_design_bytes(&fixture), base, "the restore commit did not restore the design");
     assert!(fixture.state()["workItemsNotice"].is_null(), "A's result leaked into B's page");
     let index = ui::documents::open_sessions(&fixture.app).iter()
         .position(|session| session.path.as_deref().is_some_and(|path| std::path::Path::new(path).starts_with(&fixture.root)))
         .unwrap();
     ui::documents::switch(&mut fixture.app, index);
     settle_delivery_reload(&mut fixture);
+    assert_ne!(fixture.app.session.uid, uid, "A's design was not reloaded");
+    assert_design_matches(&fixture, &base);
     let notice = fixture.state()["workItemsNotice"].clone();
+    assert_eq!(notice["operation"], "file_restored");
+    assert_eq!(notice["commit"], restored);
     assert_eq!(notice["itemName"], "Bounded volume");
     assert_eq!(notice["actor"], actor);
     std::fs::remove_dir_all(root_b).unwrap();

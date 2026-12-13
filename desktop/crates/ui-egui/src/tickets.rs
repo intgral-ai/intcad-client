@@ -399,6 +399,11 @@ pub fn work_items_record_write_finished(app: &mut SolveApp, report: WriteReport)
 /// Exercise notice wording independently of Git's ability to produce a particular result.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub fn test_write_notice(app: &mut SolveApp, operation: &str, outcome: &str) {
+    test_write_notice_for_target(app, operation, outcome, "refs/heads/main");
+}
+
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_write_notice_for_target(app: &mut SolveApp, operation: &str, outcome: &str, target: &str) {
     use work_items_record::{NoticeOperation, NoticeOutcome, WriteNotice};
     let operation = match operation {
         "deliver" => NoticeOperation::Delivered,
@@ -417,7 +422,7 @@ pub fn test_write_notice(app: &mut SolveApp, operation: &str, outcome: &str) {
         operation, outcome, item: "goal".into(), item_name: Some("Example item".into()),
         paths: Vec::new(), file: Some("models/Box.sc".into()), actor: Some("Alice".into()),
         at: 1, commit: "test-commit".into(), receipt_path: "receipt".into(),
-        target: "refs/heads/main".into(), error: None,
+        target: target.into(), error: None,
     };
     work_items_record::test_submit_notice(app, &root, notice);
 }
