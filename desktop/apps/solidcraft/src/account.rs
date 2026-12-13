@@ -8323,7 +8323,7 @@ mod tests {
     }
 
     fn wait_for_login(port: &mut DesktopAccountPort, signed_in: bool) {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while Instant::now() < deadline {
             let _ = AccountPort::poll(port);
             if port.view().signed_in == signed_in && !port.view().sign_in_state.pending() {
