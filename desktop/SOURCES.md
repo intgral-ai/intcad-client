@@ -207,9 +207,8 @@ The scoped provenance records retain the exact frozen and destination
 identities, credit and hold details:
 
 - [Built-in Agent (24 inputs)](packaging/mastra/AGENT-SOURCE-INTAKE.md):
-  standalone source and lock. Its assembly, pruning and smoke entry points
-  are restored to the donor bytes; staging is restored with an overlap guard.
-  Desktop dispatch is unchanged.
+  standalone source and lock. Its stage, assembly, pruning and smoke entry
+  points are restored to the donor bytes. Desktop dispatch is unchanged.
 - [Agent checking skills (8 inputs)](packaging/mastra/AGENT-SKILLS-INTAKE.md):
   Eight checking files are now present. The seven existing MCP Markdown files
   are reused in place by the private construction controller.

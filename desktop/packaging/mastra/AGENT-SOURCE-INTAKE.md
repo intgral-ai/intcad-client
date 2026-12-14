@@ -21,30 +21,28 @@ neither it nor the legacy workflow source records are an Agent authorization.
 
 On 2026-12-14 the owner lifted the INT-1501 entry-point hold for the Linux,
 Windows and macOS Agent builds, so that release packages can carry the
-built-in Agent (intcad-client#204). The three scripts are the donor bytes
-again; each digest equals its `source_sha256_70e6855` in `SOURCES.tsv`.
-`stage-agent.sh` is the donor bytes plus one guard, described below.
+built-in Agent (intcad-client#204). The four entry points are the donor bytes
+again; each digest equals its `source_sha256_70e6855` in `SOURCES.tsv`:
 
-| Entry point | SHA-256 | Disposition |
-|---|---|---|
-| `scripts/agent-package.mjs` | `ea34acc1fc4769ebdcd0c7249202bd4fbfc3f0ad900a29b5449e355488ce69e1` | verbatim |
-| `scripts/remove-enterprise.mjs` | `d89612eca2799726e5d876cafb5785f3774110b343b0e75e3f3f28fec32c62ab` | verbatim |
-| `scripts/agent-smoke.mjs` | `77f252e2edf08e7d65bc1bd24e044bb0501f0568d92198630c0bad943c9f5c36` | verbatim |
-| `packaging/mastra/stage-agent.sh` | `a12492db71c07e127f9e44ecc54b0130dc9e809ff97c2a15972a31aa1baf817b` | derived |
+| Entry point | SHA-256 |
+|---|---|
+| `scripts/agent-package.mjs` | `ea34acc1fc4769ebdcd0c7249202bd4fbfc3f0ad900a29b5449e355488ce69e1` |
+| `scripts/remove-enterprise.mjs` | `d89612eca2799726e5d876cafb5785f3774110b343b0e75e3f3f28fec32c62ab` |
+| `scripts/agent-smoke.mjs` | `77f252e2edf08e7d65bc1bd24e044bb0501f0568d92198630c0bad943c9f5c36` |
+| `packaging/mastra/stage-agent.sh` | `d6b05e3cd51df7e5163c6b86cb03f0e41af80bd49f82b645aa4d16f02be0eb55` |
 
 The held versions are in Git history, and their intake digests stay in
 `agent-source-intake.tsv` as the record of what was admitted. They were
-restored by the recipe they recorded: for the three scripts, keep the
-shebang and strip the first `//` from each line after the archive header;
-for `stage-agent.sh`, remove the hold and its separator after the shebang
-(donor SHA-256 `d6b05e3cd51df7e5163c6b86cb03f0e41af80bd49f82b645aa4d16f02be0eb55`).
+restored by the recipe they recorded: for the three scripts, keep the shebang and strip the first `//`
+from each line after the archive header; for `stage-agent.sh`, remove the
+hold and its separator after the shebang.
 
-The donor `stage-agent.sh` removes its destination before copying, so a
-destination that was the built folder, held it, or lay inside it deleted the
-folder or part of it. The restored script resolves `--from` and `--dest` as
-the filesystem walks them and refuses an overlap with the folder or a link
-to it before it creates or removes anything; the check and the copy use the
-resolved paths. `tests/test_stage_agent.py` covers the cases.
+`stage-agent.sh` removes its destination before copying, as the donor did.
+Pass it a new destination outside the built folder: a destination that is
+the built folder, holds it or a link on its path, or lies inside it deletes
+the folder or part of it. Its only caller, `packaging/linux/package.sh`, is
+still held; a release workflow that stages the Agent should check the folder
+with `agent-package.mjs check` and copy it into a new, isolated tree itself.
 
 Lifting the hold does not change Agent behavior, desktop dispatch, or the
 Mastra workflow runtime gate: `policy.json` still has `approvals: []`.
