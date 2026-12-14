@@ -17,30 +17,32 @@ for distribution. No Node/npm binaries, installed dependencies, generated
 payloads or receipts are included. `policy.json` retains `approvals: []`;
 neither it nor the legacy workflow source records are an Agent authorization.
 
-## Entry-point hold
+## Entry points
 
-These are the direct entry points. The later [private Linux x64 construction
-decision](../../packages/mastra-runtime/private-linux/README.md) uses the
-recorded donor digests without changing these files.
+On 2026-12-14 the owner lifted the INT-1501 entry-point hold for the Linux,
+Windows and macOS Agent builds, so that release packages can carry the
+built-in Agent (intcad-client#204). The four entry points are the donor bytes
+again; each digest equals its `source_sha256_70e6855` in `SOURCES.tsv`:
 
-- `stage-agent.sh` exits silently with status 78 before inspecting arguments,
-  reading paths or invoking a command. The donor body is unchanged after the
-  inserted hold; removing the hold and its separator after the shebang
-  reconstructs the donor bytes.
-- `agent-package.mjs`, `remove-enterprise.mjs` and `agent-smoke.mjs` have only
-  a silent status-78 exit as executable code. A guard above live ESM imports
-  would be too late: imports are resolved and dependencies evaluated before
-  the module body. The donor bodies are archived as line comments at the
-  approved paths, so the history is retained without a second executable
-  copy. Retain the shebang and strip exactly the first `//` from each line
-  after the archive header to reconstruct the donor bytes.
+| Entry point | SHA-256 |
+|---|---|
+| `scripts/agent-package.mjs` | `ea34acc1fc4769ebdcd0c7249202bd4fbfc3f0ad900a29b5449e355488ce69e1` |
+| `scripts/remove-enterprise.mjs` | `d89612eca2799726e5d876cafb5785f3774110b343b0e75e3f3f28fec32c62ab` |
+| `scripts/agent-smoke.mjs` | `77f252e2edf08e7d65bc1bd24e044bb0501f0568d92198630c0bad943c9f5c36` |
+| `packaging/mastra/stage-agent.sh` | `d6b05e3cd51df7e5163c6b86cb03f0e41af80bd49f82b645aa4d16f02be0eb55` |
 
-The hold has no flags or environment opt-out. The smoke runner and pruning
-helper are also held because they can be invoked independently of the
-builder. This does not change Agent behavior or resolve the historical
-builder's references to the excluded checking files and existing skill docs.
-Any producer wiring, skill allowlist or distribution use requires a separate
-decision.
+The held versions are in Git history, and their intake digests stay in
+`agent-source-intake.tsv` as the record of what was admitted. They were
+restored by the recipe they recorded: for the three scripts, keep the shebang and strip the first `//`
+from each line after the archive header; for `stage-agent.sh`, remove the
+hold and its separator after the shebang.
+
+Lifting the hold does not change Agent behavior, desktop dispatch, or the
+Mastra workflow runtime gate: `policy.json` still has `approvals: []`.
+Distribution still needs the notice reconciliation that the owner signs off
+before a package is called releasable, including the `intcad-context` skill
+set, which the builder carries. Producer wiring is recorded with the release
+workflow that uses these entry points.
 
 ## Attribution
 

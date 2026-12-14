@@ -17,7 +17,7 @@ HERE = Path(__file__).resolve().parent
 DESKTOP = HERE.parents[2]
 TARGET = "x86_64-unknown-linux-gnu"
 manifest = (HERE / "inputs.json").read_bytes()
-if hashlib.sha256(manifest).hexdigest() != "c58e783ab77369dee7fc93efd2e2229d2e971fa7242b6c9766ddf836ee4309ed":
+if hashlib.sha256(manifest).hexdigest() != "0b7bd86f6a46b51e75d3a47c65cd31357039bb35436fc1136b74d82f89f86bea":
     raise SystemExit("input manifest drift")
 PINS = json.loads(manifest)
 WORKER = {

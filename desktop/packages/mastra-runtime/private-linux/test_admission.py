@@ -124,17 +124,11 @@ class Admission(unittest.TestCase):
                 self.assertNotEqual(r.returncode, 0)
                 self.assertIn("digest mismatch", r.stderr)
 
-    def test_unavailable_isolation_and_direct_entries(self):
-        module = controller()
+    def test_unavailable_isolation(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, XDG_RUNTIME_DIR=tmp + "/absent/file"):
             r = self.invoke()
             self.assertNotEqual(r.returncode, 0)
             self.assertNotIn("isolated offline fixture passed", r.stdout)
-        for script in ["agent-package.mjs", "remove-enterprise.mjs", "agent-smoke.mjs"]:
-            r = subprocess.run(["node", ENTRY.parents[1] / "scripts" / script, "build"], capture_output=True)
-            self.assertEqual((r.returncode, r.stdout, r.stderr), (78, b"", b""))
-        stage = module.DESKTOP / "packaging/mastra/stage-agent.sh"
-        self.assertEqual(subprocess.run(["sh", stage]).returncode, 78)
 
 
 class BuildHandoff(unittest.TestCase):
