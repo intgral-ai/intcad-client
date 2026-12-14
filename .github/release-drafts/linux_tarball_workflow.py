@@ -51,6 +51,14 @@ The registered ``desktop-build.yml`` path uses these narrow modes:
     save/reopen check through a separately pinned trusted runner. The tracked
     protocol-1 implementation is the self-contained
     ``linux_tar_smoke_runner.py``; its control pins the exact launcher bytes.
+    The control is the fixed ``linux_tar_smoke_control.json`` of the trusted
+    control checkout this controller runs from. It is accepted only when that
+    checkout is at the workflow revision and the bytes match the digest the
+    workflow pins; the launcher it names is read from the same checkout. No
+    candidate, artifact or host-mounted path can supply either. Before
+    installing or running anything, the controller measures the GitHub-hosted
+    Jammy runner through ``linux_tar_smoke_host.facts`` and records the runner
+    image, sandbox and library versions in the evidence.
     It writes partial smoke evidence only after every check passes. GUI, login,
     Agent, update, recovery and formal acceptance remain NOT_RUN, and
     version/CLI evidence is never complete package qualification. No package or
@@ -97,6 +105,7 @@ _SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
 import desktop_build_policy as build_policy
+import linux_tar_smoke_host as smoke_host
 import verify_linux_fanout as fanout
 
 
@@ -159,6 +168,13 @@ SMOKE_RUNNER_PROTOCOL = 1
 INSTALL_NAME = "intcad-linux-tar-install"
 SMOKE_NAME = "intcad-linux-tar-smoke"
 SMOKE_EVIDENCE_NAME = "smoke-evidence.json"
+# The trusted control checkout is the checkout this controller runs from. The
+# smoke control and the launcher it pins are read from nowhere else.
+CONTROL_ROOT = Path(__file__).resolve().parents[2]
+SMOKE_CONTROL_RELATIVE = ".github/release-drafts/linux_tar_smoke_control.json"
+SMOKE_CONTROL_SCHEMA = 2
+CONTROL_MEMBER = re.compile(r"[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*")
+MAX_HEAD_BYTES = 128
 
 SHA = re.compile(r"sha256:[0-9a-f]{64}")
 BARE_SHA = re.compile(r"[0-9a-f]{64}")
@@ -1617,19 +1633,42 @@ def _refuse_remote_credentials(environ):
         _require(not environ.get(name), f"smoke step must not receive {name}")
 
 
-def _load_smoke_control(environ):
-    path = _environment_text(environ, "INTCAD_LINUX_TAR_SMOKE_CONTROL")
-    _require(os.path.isabs(path), "invalid smoke control path")
-    digest = _environment_text(
-        environ, "INTCAD_LINUX_TAR_SMOKE_CONTROL_SHA256", SHA,
-    )
-    raw = _read_regular(path, MAX_SMOKE_CONTROL_BYTES, "smoke control")
-    _require(_sha(raw) == digest, "smoke control digest mismatch")
+def _control_member(relative, label):
+    """Resolve one tracked file of the trusted control checkout."""
+    _require(type(relative) is str and _matches(CONTROL_MEMBER, relative)
+             and not any(part in (".", "..") for part in relative.split("/")),
+             f"{label} is not a path inside the control checkout")
+    path = CONTROL_ROOT / relative
+    try:
+        resolved = path.resolve(strict=True)
+    except OSError:
+        raise Refused(f"{label} is missing from the control checkout") from None
+    # Equality after resolution refuses a symlink at any component.
+    _require(resolved == path and _beneath(resolved, CONTROL_ROOT),
+             f"{label} is not a file of the control checkout")
+    return path
+
+
+def _require_control_revision(context):
+    """The control checkout must be detached at this run's workflow revision."""
+    try:
+        head = _read_regular(
+            CONTROL_ROOT / ".git" / "HEAD", MAX_HEAD_BYTES,
+            "control checkout revision",
+        )
+    except FileNotFoundError:
+        raise Refused("control checkout revision is missing") from None
+    _require(head == (context["workflow_sha"] + "\n").encode("ascii"),
+             "control checkout is not at the workflow revision")
+
+
+def _smoke_control_document(raw):
     document = _json(raw, "smoke control")
     _require(type(document) is dict and set(document) == SMOKE_CONTROL_FIELDS,
              "invalid smoke control fields")
+    # Schema 1 named an absolute launcher path on a self-hosted mount.
     _require(type(document["schemaVersion"]) is int
-             and document["schemaVersion"] == 1
+             and document["schemaVersion"] == SMOKE_CONTROL_SCHEMA
              and document["kind"] == SMOKE_CONTROL_KIND,
              "invalid smoke control header")
     _require(document["target"] == payload.TARGET,
@@ -1642,17 +1681,55 @@ def _load_smoke_control(environ):
              and type(runner["bytes"]) is int
              and 0 < runner["bytes"] <= MAX_SMOKE_RUNNER_BYTES
              and _matches(SHA, runner["sha256"])
-             and type(runner["path"]) is str
-             and os.path.isabs(runner["path"]),
+             and type(runner["path"]) is str,
              "invalid trusted runner record")
-    runner_path = Path(runner["path"])
-    runner_raw = _read_regular(
-        runner_path, MAX_SMOKE_RUNNER_BYTES, "trusted smoke runner",
-    )
+    return document
+
+
+def _trusted_runner(document):
+    runner = document["runner"]
+    runner_path = _control_member(runner["path"], "trusted smoke runner")
+    try:
+        runner_raw = _read_regular(
+            runner_path, MAX_SMOKE_RUNNER_BYTES, "trusted smoke runner",
+        )
+    except FileNotFoundError:
+        raise Refused("trusted smoke runner is missing") from None
     _require(len(runner_raw) == runner["bytes"]
              and _sha(runner_raw) == runner["sha256"],
              "trusted runner bytes do not match the pinned control")
+    return runner_path, runner_raw
+
+
+def _load_smoke_control(environ, context):
+    value = _environment_text(environ, "INTCAD_LINUX_TAR_SMOKE_CONTROL")
+    _require(os.path.isabs(value), "invalid smoke control path")
+    digest = _environment_text(
+        environ, "INTCAD_LINUX_TAR_SMOKE_CONTROL_SHA256", SHA,
+    )
+    expected = _control_member(SMOKE_CONTROL_RELATIVE, "smoke control")
+    # Only the one reviewed control file of this checkout is accepted. The
+    # path is compared before any byte is read, so a candidate, artifact or
+    # host-mounted copy with the same digest is still refused.
+    _require(Path(os.path.normpath(value)) == Path(value)
+             and Path(os.path.realpath(value)) == expected,
+             "smoke control is not the control checkout file")
+    _require_control_revision(context)
+    try:
+        raw = _read_regular(expected, MAX_SMOKE_CONTROL_BYTES, "smoke control")
+    except FileNotFoundError:
+        raise Refused("smoke control is missing from the control checkout") from None
+    _require(_sha(raw) == digest, "smoke control digest mismatch")
+    document = _smoke_control_document(raw)
+    runner_path, runner_raw = _trusted_runner(document)
     return digest, document, runner_path, runner_raw
+
+
+def _smoke_host(environ):
+    try:
+        return smoke_host.facts(environ)
+    except smoke_host.Refused as error:
+        raise Refused(f"smoke host refused: {error}") from None
 
 
 def _smoke_output_path(environ):
@@ -2274,8 +2351,11 @@ def smoke_from_environment(environ=None, *, consumer_name=None):
         _refuse_remote_credentials(environ)
         output_path = _smoke_output_path(environ)
         control_digest, control, runner_path, runner_raw = _load_smoke_control(
-            environ,
+            environ, context,
         )
+        # Measured here, in the step that runs the installed bytes, so no
+        # earlier step or file vouches for the host.
+        host = _smoke_host(environ)
         runner_temp = _runner_temp(environ)
         install_root = _smoke_install_root(runner_temp, environ)
         receipt, work = _load_intake(environ, consumer_name, context)
@@ -2342,8 +2422,10 @@ def smoke_from_environment(environ=None, *, consumer_name=None):
             "controlSha256": control_digest,
             "runner": {
                 "protocol": SMOKE_RUNNER_PROTOCOL,
+                "path": control["runner"]["path"],
                 "sha256": control["runner"]["sha256"],
             },
+            "host": host,
             "install": {
                 "verified": True,
                 "root": installed["root"],

@@ -31,6 +31,13 @@ import test_linux_tarball_workflow as base
 
 SHA = base.sha
 encode = base.encode
+DRAFTS = Path(__file__).resolve().parent
+
+
+HOST = {
+    "label": "ubuntu-22.04", "environment": "github-hosted",
+    "imageOs": "ubuntu22", "imageVersion": "20261201.1.0",
+}
 
 
 def read_output(path):
@@ -50,6 +57,13 @@ class SmokeFixture(fanout.FanoutFixture):
         super().setUp()
         self.tar_override = None
         self.runner_log = self.directory / "runner.log"
+        # A stand-in for the trusted control checkout at the workflow SHA.
+        self.control_root = (self.directory / "control").resolve()
+        (self.control_root / ".git").mkdir(parents=True)
+        (self.control_root / ".git/HEAD").write_text(
+            base.WORKFLOW_SHA + "\n", encoding="ascii",
+        )
+        (self.control_root / ".github/release-drafts").mkdir(parents=True)
 
     def fanout_work(self):
         return self.root / f"{consumer.FANOUT_WORK_PREFIX}-tar"
@@ -253,29 +267,34 @@ elif command[0] == "bin/intcad-cli":
 else:
     sys.exit(3)
 """
-        path = self.directory / "fake-runner"
+        path = self.control_root / ".github/release-drafts/fake-runner"
         path.write_text(script, encoding="utf-8")
         path.chmod(0o700)
         return path
 
     def write_control(
             self, runner, *, target=None, protocol=1, runner_record=None,
+            schema=None,
     ):
         document = {
-            "schemaVersion": 1,
+            "schemaVersion": 2 if schema is None else schema,
             "kind": consumer.SMOKE_CONTROL_KIND,
             "target": payload.TARGET if target is None else target,
             "runnerProtocol": protocol,
             "runner": runner_record or {
-                "path": str(runner),
+                "path": self.relative(runner),
                 "sha256": SHA(runner.read_bytes()),
                 "bytes": runner.stat().st_size,
             },
         }
         raw = encode(document)
-        path = self.directory / "smoke-control.json"
+        path = self.control_root / consumer.SMOKE_CONTROL_RELATIVE
+        path.unlink(missing_ok=True)
         path.write_bytes(raw)
         return path, raw
+
+    def relative(self, path):
+        return path.relative_to(self.control_root).as_posix()
 
     def smoke_environment(self, intake, control, control_raw, **changes):
         environment = {
@@ -303,6 +322,11 @@ else:
     def smoke(self, environment):
         stdout, stderr = io.StringIO(), io.StringIO()
         with patch.dict(os.environ, environment, clear=True), \
+                patch.object(consumer, "CONTROL_ROOT", self.control_root), \
+                patch.object(
+                    consumer.smoke_host, "facts",
+                    side_effect=self.host_facts,
+                ), \
                 redirect_stdout(stdout), redirect_stderr(stderr):
             status = consumer.main(["smoke"])
         return (
@@ -310,6 +334,9 @@ else:
             read_output(environment["INTCAD_LINUX_TAR_OUTPUT"]),
             stdout.getvalue() + stderr.getvalue(),
         )
+
+    def host_facts(self, _environ):
+        return dict(HOST)
 
     def runner_records(self):
         if not self.runner_log.exists():
@@ -383,6 +410,8 @@ class SmokeSuccessTests(SmokeFixture):
         self.assertEqual(evidence["lifecycle"], "PARTIAL")
         self.assertEqual(evidence["productAcceptance"], "NOT_RUN")
         self.assertEqual(evidence["controlSha256"], SHA(raw))
+        self.assertEqual(evidence["host"], HOST)
+        self.assertEqual(evidence["runner"]["path"], self.relative(runner))
         self.assertEqual(evidence["tarball"]["sha256"], intake["tarball_sha256"])
         self.assertEqual(evidence["runId"], base.RUN_ID)
         self.assertEqual(evidence["runAttempt"], 1)
@@ -710,16 +739,137 @@ class SmokeRefusalTests(SmokeFixture):
         self.assert_no_evidence(environment)
         shutil.rmtree(self.root / consumer.INSTALL_NAME)
 
-        self.clean_smoke_paths()
-        inside = self.fanout_work() / "runner"
-        shutil.copyfile(runner, inside)
-        inside.chmod(0o700)
-        inside_control, inside_raw = self.write_control(inside)
-        environment = self.smoke_environment(intake, inside_control, inside_raw)
+    def refused(self, environment):
         status, _, text = self.smoke(environment)
         self.assertEqual(status, 1, text)
+        self.assertIn("refused", text.lower())
         self.assert_no_evidence(environment)
         self.assertFalse((self.root / consumer.INSTALL_NAME).exists())
+        self.assertEqual(self.runner_records(), [])
+        return text
+
+    def test_control_is_read_only_from_the_trusted_control_checkout(self):
+        intake = self.intake_tar()
+        runner = self.make_runner()
+        control, raw = self.write_control(runner)
+
+        # The same bytes and digest anywhere else are not the control.
+        outside = self.directory / "smoke-control.json"
+        outside.write_bytes(raw)
+        other = self.control_root / ".github/release-drafts/other-control.json"
+        other.write_bytes(raw)
+        candidate = self.directory / "candidate" / consumer.SMOKE_CONTROL_RELATIVE
+        candidate.parent.mkdir(parents=True)
+        candidate.write_bytes(raw)
+        for name, path in (
+                ("outside the checkout", outside),
+                ("another checkout", candidate),
+                ("another control file", other),
+                ("traversal", self.control_root / ".." / "smoke-control.json"),
+                ("relative", Path(consumer.SMOKE_CONTROL_RELATIVE)),
+        ):
+            with self.subTest(case=name):
+                self.clean_smoke_paths()
+                text = self.refused(self.smoke_environment(intake, path, raw))
+                self.assertIn("control", text)
+
+        self.clean_smoke_paths()
+        control.unlink()
+        self.refused(self.smoke_environment(intake, control, raw))
+
+        self.clean_smoke_paths()
+        control.symlink_to(outside)
+        self.refused(self.smoke_environment(intake, control, raw))
+        control.unlink()
+
+        self.clean_smoke_paths()
+        control, raw = self.write_control(runner)
+        text = self.refused(self.smoke_environment(
+            intake, control, raw,
+            INTCAD_LINUX_TAR_SMOKE_CONTROL_SHA256=SHA(b"other control"),
+        ))
+        self.assertIn("smoke control digest mismatch", text)
+
+    def test_control_checkout_must_be_at_the_workflow_revision(self):
+        intake = self.intake_tar()
+        runner = self.make_runner()
+        control, raw = self.write_control(runner)
+        head = self.control_root / ".git/HEAD"
+        for name, content in (
+                ("other commit", "f" * 40 + "\n"),
+                ("branch", "ref: refs/heads/main\n"),
+                ("no newline", base.WORKFLOW_SHA),
+        ):
+            with self.subTest(case=name):
+                self.clean_smoke_paths()
+                head.write_text(content, encoding="ascii")
+                text = self.refused(self.smoke_environment(intake, control, raw))
+                self.assertIn("workflow revision", text)
+        self.clean_smoke_paths()
+        head.unlink()
+        self.refused(self.smoke_environment(intake, control, raw))
+
+    def test_runner_is_read_only_from_the_trusted_control_checkout(self):
+        intake = self.intake_tar()
+        runner = self.make_runner()
+        outside = self.directory / "outside-runner"
+        shutil.copyfile(runner, outside)
+        outside.chmod(0o700)
+        link = runner.with_name("linked-runner")
+        link.symlink_to(outside)
+        record = {
+            "sha256": SHA(runner.read_bytes()), "bytes": runner.stat().st_size,
+        }
+        for name, path in (
+                ("absolute", str(runner)),
+                ("outside absolute", str(outside)),
+                ("traversal", "../outside-runner"),
+                ("inner traversal", ".github/../../outside-runner"),
+                ("dot", "./.github/release-drafts/fake-runner"),
+                ("empty segment", ".github//release-drafts/fake-runner"),
+                ("empty", ""),
+                ("symlink", self.relative(link)),
+                ("missing", ".github/release-drafts/missing-runner"),
+        ):
+            with self.subTest(case=name):
+                self.clean_smoke_paths()
+                control, raw = self.write_control(
+                    runner, runner_record={**record, "path": path},
+                )
+                self.refused(self.smoke_environment(intake, control, raw))
+
+    def test_host_refusal_stops_before_install_and_any_runner(self):
+        intake = self.intake_tar()
+        runner = self.make_runner()
+        control, raw = self.write_control(runner)
+        environment = self.smoke_environment(intake, control, raw)
+
+        def refuse(_environ):
+            raise consumer.smoke_host.Refused("expected Ubuntu 22.04")
+
+        self.host_facts = refuse
+        text = self.refused(environment)
+        self.assertIn("expected Ubuntu 22.04", text)
+
+    def test_committed_control_pins_the_tracked_launcher(self):
+        path = consumer.CONTROL_ROOT / consumer.SMOKE_CONTROL_RELATIVE
+        raw = path.read_bytes()
+        document = consumer._smoke_control_document(raw)
+        self.assertEqual(raw, encode(document) + b"\n")
+        self.assertEqual(
+            document["runner"]["path"],
+            ".github/release-drafts/linux_tar_smoke_runner.py",
+        )
+        runner_path, runner_raw = consumer._trusted_runner(document)
+        self.assertEqual(runner_path, DRAFTS / "linux_tar_smoke_runner.py")
+        self.assertEqual(document["runner"]["sha256"], SHA(runner_raw))
+        workflow = (
+            consumer.CONTROL_ROOT / ".github/workflows/desktop-build.yml"
+        ).read_text(encoding="utf-8")
+        self.assertEqual(workflow.count("INTCAD_LINUX_TAR_SMOKE_CONTROL_SHA256: "), 1)
+        self.assertIn(
+            f"INTCAD_LINUX_TAR_SMOKE_CONTROL_SHA256: {SHA(raw)}\n", workflow,
+        )
 
     def test_wrong_control_target_protocol_or_runner_pin_is_refused(self):
         intake = self.intake_tar()
@@ -727,16 +877,17 @@ class SmokeRefusalTests(SmokeFixture):
         variants = (
             ("target", {"target": "aarch64-unknown-linux-gnu"}),
             ("protocol", {"protocol": 2}),
+            ("host-mount schema", {"schema": 1}),
             ("runner digest", {
                 "runner_record": {
-                    "path": str(runner),
+                    "path": self.relative(runner),
                     "sha256": SHA(b"other runner"),
                     "bytes": runner.stat().st_size,
                 },
             }),
             ("runner bytes", {
                 "runner_record": {
-                    "path": str(runner),
+                    "path": self.relative(runner),
                     "sha256": SHA(runner.read_bytes()),
                     "bytes": runner.stat().st_size + 1,
                 },

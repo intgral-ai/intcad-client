@@ -1663,9 +1663,12 @@ jobs:
       needs.linux_tar_input.outputs.handoff_bytes != '' &&
       needs.release_admission.outputs.artifact_id != '' &&
       needs.release_admission.outputs.artifact_digest != ''
-    # Register this label only on a disposable runner hosted in the reviewed
-    # pinned Jammy runtime with the verified /control mount.
-    runs-on: [self-hosted, linux, x64, intcad-tar-smoke-jammy-v1]
+    # GitHub-hosted Jammy; no registered runner or host mount is involved.
+    # The smoke controller itself measures the runner image, the digest-pinned
+    # Bubblewrap bytes and unprivileged user namespaces before it installs or
+    # runs anything, refuses any other host and records the measured image in
+    # the private smoke evidence.
+    runs-on: ubuntu-22.04
     # Shared non-secret verified-input facts for the three independent
     # consumers. The GitHub token is added only on each token-bearing intake
     # step; the token-free track step gets no token or gh path.
@@ -1717,6 +1720,13 @@ jobs:
         id: provision_gh
         run: python3 -B control/.github/scripts/desktop_build_gh.py
 
+      # No token, candidate file or artifact. Bubblewrap comes only from one
+      # digest-pinned Jammy archive file; the runtime libraries come from the
+      # Jammy archive through an explicit source list. The step then measures
+      # the host and fails closed on any other runner image or sandbox.
+      - name: Provision the pinned sandbox and Jammy runtime libraries
+        run: python3 -B control/.github/release-drafts/linux_tar_smoke_host.py provision
+
       # Token-bearing read only. The exact tar artifact and the separate
       # release admission are read by ID, checked against the readback facts,
       # staged in this consumer's private workspace and verified again through
@@ -1731,16 +1741,19 @@ jobs:
           INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" \
           python3 -B control/.github/release-drafts/linux_tarball_workflow.py intake
 
-      # The controller creates a private result file atomically. Forward it
-      # only after exact-byte installation and the sandboxed smoke pass.
+      # The smoke control is the reviewed file of the trusted control checkout
+      # at the workflow revision, pinned here by digest. The controller accepts
+      # no other path, re-measures the host, and creates a private result file
+      # atomically. Forward it only after exact-byte installation and the
+      # sandboxed smoke pass.
       - name: Verify the installed tar offline
         id: smoke
         env:
           INTCAD_LINUX_TAR_CONSUMER: tar
           INTCAD_LINUX_TAR_INTAKE: ${{ steps.intake.outputs.receipt }}
           INTCAD_LINUX_TAR_INTAKE_SHA256: ${{ steps.intake.outputs.receipt_sha256 }}
-          INTCAD_LINUX_TAR_SMOKE_CONTROL: /control/smoke-control.json
-          INTCAD_LINUX_TAR_SMOKE_CONTROL_SHA256: sha256:87a28503491ae4623154b9ae15a6c229e47d99373ad91efbe8250730c91210a5
+          INTCAD_LINUX_TAR_SMOKE_CONTROL: ${{ github.workspace }}/control/.github/release-drafts/linux_tar_smoke_control.json
+          INTCAD_LINUX_TAR_SMOKE_CONTROL_SHA256: sha256:695fe65dd4166710e2ab780f215169e3a62eef636109726ef7a738561016670b
         run: |
           export INTCAD_LINUX_TAR_INSTALL_ROOT="$RUNNER_TEMP/intcad-linux-tar-install"
           export INTCAD_LINUX_TAR_OUTPUT="$RUNNER_TEMP/intcad-linux-tar-smoke-result"

@@ -672,8 +672,41 @@ class RegisteredFanoutWorkflowTests(unittest.TestCase):
                               else "linux_tar_formats.py " + job[6:] + " build", track)
                 if job == "linux_tar":
                     self.assertIn("smoke_verified: ${{ steps.smoke.outputs.smoke_verified }}", body)
-                    self.assertIn("intcad-tar-smoke-jammy-v1", body)
-                    self.assertIn("87a28503491ae4623154b9ae15a6c229e47d99373ad91efbe8250730c91210a5", track)
+                    # GitHub-hosted only: no self-hosted label, host mount or
+                    # container can stand in for the measured runner image.
+                    self.assertIn("    runs-on: ubuntu-22.04\n", body)
+                    for forbidden in ("self-hosted", "intcad-tar-smoke-jammy-v1",
+                                      "container:", " /control/"):
+                        self.assertNotIn(forbidden, body)
+                    # The control is a fixed file of the trusted control
+                    # checkout, pinned by digest; never a candidate, artifact
+                    # or step-output path.
+                    self.assertIn(
+                        "          INTCAD_LINUX_TAR_SMOKE_CONTROL: ${{ github.workspace }}"
+                        "/control/.github/release-drafts/linux_tar_smoke_control.json\n",
+                        track,
+                    )
+                    self.assertRegex(
+                        track,
+                        r"\n          INTCAD_LINUX_TAR_SMOKE_CONTROL_SHA256: sha256:[0-9a-f]{64}\n",
+                    )
+                    self.assertNotIn(
+                        "87a28503491ae4623154b9ae15a6c229e47d99373ad91efbe8250730c91210a5",
+                        body,
+                    )
+                    host = base.step_block(
+                        job, "Provision the pinned sandbox and Jammy runtime libraries",
+                    )
+                    self.assertIn(
+                        "run: python3 -B control/.github/release-drafts/"
+                        "linux_tar_smoke_host.py provision\n",
+                        host,
+                    )
+                    for forbidden in ("github.token", "secrets.", "GH_TOKEN",
+                                      "candidate", "steps."):
+                        self.assertNotIn(forbidden, host)
+                    self.assertLess(body.index(host), body.index(intake))
+                    self.assertEqual(body.count("sudo"), 0)
                 else:
                     self.assertIn("verified: ${{ steps.readback.outputs.verified }}", body)
                     self.assertIn("FORMAT_PACKAGE_ID: ${{ steps.upload.outputs.artifact-id }}", body)

@@ -1,0 +1,1 @@
+{"kind":"intcad-client-linux-tarball-smoke-control","runner":{"bytes":13566,"path":".github/release-drafts/linux_tar_smoke_runner.py","sha256":"sha256:1a392a8292008531f2d06a5da648e421f3d58e8efa9d36d1ef8fc439394db0f5"},"runnerProtocol":1,"schemaVersion":2,"target":"x86_64-unknown-linux-gnu"}
