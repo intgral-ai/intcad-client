@@ -2873,6 +2873,10 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "ticketActivation": app.tickets.page_activation.0.to_string(),
             "ticketWriteRefusals": app.tickets.write_refusals,
             "workItemsCanComment": !read_only && app.tickets.host.enabled && work_items_record::readable_checkout(app).is_some(),
+            "workItemsSelfActor": app.tickets.host.account.as_ref().filter(|_| app.tickets.host.enabled).map(|person| serde_json::json!({
+                "human": person.account,
+                "agent": app.tickets.host.agent.as_ref().map(|agent| format!("agent {agent} for {}", person.account)),
+            })),
             "workItemsCanReturnToMain": app.tickets.work_items_inbox.has_separate_main(),
             "workItemsMainDeliveryTarget": snapshot.main_delivery_target(),
             "workItemsDelegationDesigns": designs,
@@ -3285,7 +3289,7 @@ fn page_message_access(kind: &str) -> Option<PageMessageAccess> {
         | "ticket_work_items_history_read" | "ticket_work_items_history_close"
         | "ticket_work_items_snapshot_open" | "ticket_work_items_snapshot_model" | "ticket_work_items_snapshot_close" | "ticket_work_items_snapshot_camera"
         | "ticket_work_items_result_open" | "ticket_work_items_result_model" | "ticket_work_items_result_close"
-        | "ticket_work_items_compare_preview" | "ticket_work_items_compare_choose"
+        | "ticket_work_items_compare_preview"
         | "ticket_work_items_compare_cancel" | "ticket_work_items_third_cancel"
         | "ticket_work_items_contribution_plan" | "ticket_work_items_contribution_open"
         | "ticket_work_items_goal_review" | "ticket_work_items_goal_history" | "ticket_work_items_goal_close" | "ticket_work_items_goal_acceptance_camera"
@@ -3303,7 +3307,7 @@ fn page_message_access(kind: &str) -> Option<PageMessageAccess> {
         | "ticket_work_items_decision_choose"
         | "ticket_work_items_delegate_goal" | "ticket_work_items_resume_goal" | "ticket_work_items_requirement_write"
         | "ticket_work_items_create" | "ticket_work_items_edit" | "ticket_work_items_comment"
-        | "ticket_work_items_requirement_add" | "ticket_work_items_compare" | "ticket_work_items_compare_prepare"
+        | "ticket_work_items_requirement_add" | "ticket_work_items_compare" | "ticket_work_items_compare_choose" | "ticket_work_items_compare_prepare"
         | "ticket_work_items_compare_publish" | "ticket_work_items_delivery_open" | "ticket_work_items_delivery_confirm"
         | "ticket_work_items_third_open" | "ticket_work_items_third_import"
         | "ticket_work_items_contribution_start" | "ticket_work_items_goal_confirm"
@@ -4655,6 +4659,11 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsDeliveryScope", "ui.work_items_delivery_scope_plain"),
         ("workItemsDeliveryConfirm", "ui.work_items_delivery_confirm"),
         ("workItemsDeliveryConfirmTo", "ui.work_items_delivery_confirm_to"),
+        ("workItemsActorYou", "ui.work_items_actor_you"),
+        ("workItemsActorAssistantForYou", "ui.work_items_actor_assistant_for_you"),
+        ("workItemsActorAnother", "ui.work_items_actor_another"),
+        ("workItemsActorAnAccount", "ui.work_items_actor_an_account"),
+        ("workItemsActorNotRecorded", "ui.work_items_actor_not_recorded"),
         ("workItemsDeliveryRecorded", "ui.work_items_delivery_recorded_plain"),
         ("workItemsDeliveryBlocked", "ui.work_items_delivery_blocked"),
         ("workItemsDeliveryNoChanges", "ui.work_items_delivery_no_changes"),

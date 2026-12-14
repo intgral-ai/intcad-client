@@ -3,6 +3,7 @@ import { Button } from '@/ds/components/Button';
 import type { TicketsState, WorkItemsGoalProgress, WorkItemsInbox } from '../host';
 import { fill } from './shared';
 import { WorkItemsRequestCards } from './WorkItemsRequestCard';
+import { TechnicalDetails, useActorName } from './ErrorNotice';
 
 type Words = TicketsState['strings'];
 type Goal = WorkItemsGoalProgress;
@@ -143,6 +144,7 @@ export function GoalHome({ inbox, otherGoals, words, canCreate, canWrite, open, 
 export function WorkItemsGoalFlow({ goal, request, words, language, nextAction }: {
   goal: Goal; request?: Request; words: Words; language: string; nextAction?: ReactNode;
 }) {
+  const actorName = useActorName();
   const next = goalNextStep(goal, request, words);
   const verdict = {
     pending: words.workItemsGoalCheckPending, pass: words.workItemsGoalCheckPass, miss: words.workItemsGoalCheckMiss,
@@ -185,16 +187,17 @@ export function WorkItemsGoalFlow({ goal, request, words, language, nextAction }
           {row.extentsMm?.length && ` · ${row.extentsMm.map(value => number.format(value)).join(' × ')} mm`}
         </li>)}</ul></div> },
     { id: 'delivery', title: words.workItemsGoalDeliveryStep, later: words.workItemsGoalDeliveryLater, content:
-      <>{fact && <p>{[outcome?.actor, at, fact].filter(Boolean).join(' · ')}</p>}
+      <>{fact && <p>{[outcome?.actor ? actorName(outcome.actor, words) : null, at, fact].filter(Boolean).join(' · ')}</p>}
+        {outcome?.actor && <TechnicalDetails text={outcome.actor} words={words} />}
         {(outcome?.kind === 'delivered' || outcome?.kind === 'undone') && <>
           {outcome.delivery?.designName && <p><bdi>{outcome.delivery.designName}</bdi></p>}
           {evidence ? <ul className="space-y-1">
             {evidence.rows.map((row, index) => <li key={index} className="break-words">
               <bdi>{row.title}</bdi> · {row.kind === 'measured' ? words.workItemsGoalCheckPass
-                : row.kind === 'accepted' ? fill(words.workItemsDeliveryAccepted, { person: evidence.reviewer })
+                : row.kind === 'accepted' ? fill(words.workItemsDeliveryAccepted, { person: actorName(evidence.reviewer, words) })
                 : row.kind === 'unchecked' ? words.workItemsDeliveryUnchecked
                 : row.kind === 'waived' ? (row.actor && row.reason
-                  ? fill(words.workItemsDeliveryWaivedBy, { person: row.actor }) : words.workItemsDeliveryWaiverUnavailable)
+                  ? fill(words.workItemsDeliveryWaivedBy, { person: actorName(row.actor, words) }) : words.workItemsDeliveryWaiverUnavailable)
                 : words.workItemsDeliveryEvidenceUnavailable}
               {row.measured != null && ` · ${number.format(row.measured)} mm³`}
               {row.extents?.length ? ` · ${row.extents.map(value => number.format(value)).join(' × ')} mm` : null}

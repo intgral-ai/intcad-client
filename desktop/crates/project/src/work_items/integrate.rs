@@ -361,6 +361,8 @@ pub(super) struct PendingIntegration {
     pub target: String,
     pub target_tip: String,
     pub current: bool,
+    /// The exact saved state of this comparison, so a stale page cannot discard or replace it.
+    pub snapshot: String,
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -371,6 +373,24 @@ struct Snapshot {
 }
 
 impl Integration {
+    /// The exact state this integration would save, for a caller that must pin it.
+    pub(super) fn snapshot_id(&self) -> Result<String, IntegrationError> {
+        let snapshot = self.last_snapshot.as_ref()
+            .ok_or_else(|| IntegrationError::Invalid("the comparison has no saved state".into()))?;
+        snapshot_id(snapshot)
+    }
+
+    /// Reopen without running another merge, only while the saved state is the one the caller saw.
+    pub(super) fn resume_pinned(root: &Path, id: &str, expected: &str) -> Result<Self, IntegrationError> {
+        let integration = Self::resume(root, id)?;
+        if integration.snapshot_id()? != expected {
+            return Err(IntegrationError::Invalid(
+                "the saved comparison changed in another window; refresh and choose it again".into(),
+            ));
+        }
+        Ok(integration)
+    }
+
     /// Start a clean integration worktree from the target and merge the contribution without
     /// committing. Conflicts are reported, never resolved silently.
     pub fn start(root: &Path, source: &str, target: &str) -> Result<Self, IntegrationError> {
@@ -557,7 +577,8 @@ impl Integration {
                 let current = git.ref_target(&record.source)?.as_deref() == Some(record.source_tip.as_str())
                     && git.ref_target(&record.target)?.as_deref() == Some(record.target_tip.as_str());
                 found.push(PendingIntegration { id: id.to_owned(), source: record.source, source_tip: record.source_tip,
-                    target: record.target, target_tip: record.target_tip, current });
+                    target: record.target, target_tip: record.target_tip, current,
+                    snapshot: snapshot_id(&record.snapshot)? });
             }
         }
         Ok(found)
@@ -1527,6 +1548,11 @@ fn index_digest(worktree: &Path, admin: &Path) -> Result<String, IntegrationErro
         return Err(IntegrationError::Invalid("integration checkpoints do not support a split index".into()));
     }
     Ok(format!("{:x}", Sha256::digest(read_regular(&admin.join("index"))?)))
+}
+
+fn snapshot_id(snapshot: &Snapshot) -> Result<String, IntegrationError> {
+    let bytes = serde_json::to_vec(snapshot).map_err(|error| IntegrationError::Io(error.to_string()))?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
 fn snapshot(worktree: &Path, admin: &Path) -> Result<Snapshot, IntegrationError> {

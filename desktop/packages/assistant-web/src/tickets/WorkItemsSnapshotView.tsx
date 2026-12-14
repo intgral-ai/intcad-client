@@ -6,7 +6,7 @@ import type {
   DeliveredModel, DeliveredResultEvidence, DeliveredResultView, DeliveredSnapshotPin,
   DeliveredSnapshotRefusal, DeliveredViewReply, TicketsState,
 } from '../host';
-import { ErrorNotice } from './ErrorNotice';
+import { ErrorNotice, TechnicalDetails, useActorName } from './ErrorNotice';
 import { WorkItemsModelPreview } from './WorkItemsModelPreview';
 
 export type SnapshotAttempt = Omit<DeliveredSnapshotPin, 'id'> & { kind: 'snapshot'; page: string; request: string };
@@ -57,6 +57,7 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
   const modelRefusal = view && selected && refusals?.find(refusal =>
     refusal.page === page && (refusal.kind ?? 'snapshot') === kind
       && refusal.snapshot === view.request.id && refusal.request === selected.request);
+  const actorName = useActorName();
   const modelReply = exactModel ? response : null;
   const modelStatus = modelReply ?? modelRefusal;
   // A full refusal cache reports exhaustion for requests it cannot retain.
@@ -206,7 +207,8 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
         </h2>
         {view.activity.length > 0 ? <ul className="space-y-2">{view.activity.map(({ path, event }) => <li key={path} className="space-y-1 border-t border-border pt-2 text-xs">
           <p>{activity[event.type as keyof typeof activity] ?? words.workItemsSnapshotActivity}</p>
-          <dl><Field label={words.workItemsHistoryActor} value={event.actor} /></dl>
+          <dl><Field label={words.workItemsHistoryActor} value={actorName(event.actor, words)} /></dl>
+          {event.actor && <TechnicalDetails text={event.actor} words={words} />}
           {event.type === 'comment' && event.text && <p className="whitespace-pre-wrap break-words">{event.text}</p>}
         </li>)}</ul> : <p className="text-sm">{kind === 'result' ? words.workItemsResultNoActivity : words.workItemsSnapshotNoActivity}</p>}
       </section>}
@@ -244,6 +246,7 @@ function Definition({ details, title, technicalDetails }: {
 }
 
 function Evidence({ evidence, overflow, words }: { evidence: DeliveredResultEvidence[]; overflow: boolean; words: Words }) {
+  const actorName = useActorName();
   return <section aria-labelledby="work-items-result-evidence" className="space-y-2 rounded-md border border-border p-3">
     <h2 id="work-items-result-evidence" className="text-sm font-semibold">{words.workItemsResultEvidence}</h2>
     <p className="text-xs text-muted-foreground">{words.workItemsResultActorNote}</p>
@@ -251,7 +254,8 @@ function Evidence({ evidence, overflow, words }: { evidence: DeliveredResultEvid
       <p className="break-all whitespace-pre-wrap font-mono">{entry.path}</p>
       <p>{entry.kind === 'goal_closure' ? words.workItemsResultClosureClaim
         : entry.kind === 'check_measurement' ? words.workItemsResultCheckClaim : entry.kind}</p>
-      <dl><Field label={words.workItemsGoalActorUnverified} value={entry.actor} /></dl>
+      <dl><Field label={words.workItemsGoalActorUnverified} value={actorName(entry.actor, words)} /></dl>
+      {entry.actor && <TechnicalDetails text={entry.actor} words={words} />}
       {entry.requirement && <dl><Field label={words.workItemsGoalRequirement} value={entry.requirement} /></dl>}
       <Applicability applicability={entry.applicability} words={words} />
     </li>)}</ul> : <p className="text-sm">{words.workItemsResultNoEvidence}</p>}

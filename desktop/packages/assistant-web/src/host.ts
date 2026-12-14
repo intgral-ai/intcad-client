@@ -567,6 +567,7 @@ export type TicketStringKey =
   | 'workItemsDeliveryTarget' | 'workItemsDeliveryOpenInWindow' | 'workItemsDeliveryWindowUpdate'
   | 'workItemsDeliverySource' | 'workItemsDeliveryOpen' | 'workItemsDeliveryHeading' | 'workItemsDeliveryPrepare'
   | 'workItemsDeliveryFrozen' | 'workItemsDeliveryScope' | 'workItemsDeliveryConfirm' | 'workItemsDeliveryConfirmTo' | 'workItemsDeliveryRecorded'
+  | 'workItemsActorYou' | 'workItemsActorAssistantForYou' | 'workItemsActorAnother' | 'workItemsActorAnAccount' | 'workItemsActorNotRecorded'
   | 'workItemsDeliveryBlocked' | 'workItemsDeliveryNoChanges'
   | 'workItemsDeliveryModels' | 'workItemsDeliveryValidated'
   | 'workItemsHistoryOpen' | 'workItemsHistoryClose' | 'workItemsHistoryScope'
@@ -1079,7 +1080,7 @@ export interface WorkItemsSnapshot {
     events: { type: string; actor: string; text?: string; provenance?: string; recordedAt?: string }[];
     locations: WorkItemLocation[];
     contributions?: WorkItemsContribution[];
-    integrations?: { id: string; source: string; sourceTip: string; target: string; targetTip: string; current: boolean }[];
+    integrations?: { id: string; source: string; sourceTip: string; target: string; targetTip: string; current: boolean; snapshot: string }[];
     /** Why the saved-comparison scan failed; the page shows a read-only retry notice. */
     integrationsError?: WorkItemsError | null;
     /** The contribution scan is still on a worker; known rows may stay but are not current. */
@@ -1231,6 +1232,9 @@ export interface TicketsState {
   workItemsCanComment?: boolean;
   workItemsOwned?: boolean;
   workItemsOwnerReason?: string | null;
+  /** The app's own actor labels for the signed-in account, or null signed out: recorded
+   * actors are opaque account ids and are only ever shown through these labels. */
+  workItemsSelfActor?: { human: string; agent: string | null } | null;
   /** Live host account state, shared by both Tickets surfaces. */
   ticketPanelReadOnly?: boolean;
   ticketActivation?: string;

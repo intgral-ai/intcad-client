@@ -9,6 +9,22 @@ export const AccountEntry = createContext(true);
  * the same `workItemsCanComment` gate. */
 export const WorkItemsCanWrite = createContext(true);
 
+/** The app's own labels for the signed-in account. Recorded actors are opaque account ids; the
+ * page only ever shows them through this classification, never raw. */
+export const WorkItemsSelfActor = createContext<{ human: string; agent: string | null } | null>(null);
+
+/** The plain name for one recorded actor: you, the assistant for you, another account, or an
+ * account when signed out. The raw label belongs only in collapsed technical details. */
+export function useActorName() {
+  const self = useContext(WorkItemsSelfActor);
+  return (actor: string | null | undefined, words: TicketsState['strings']) => {
+    if (!actor || !self) return words.workItemsActorAnAccount;
+    if (actor === self.human) return words.workItemsActorYou;
+    if (self.agent && actor === self.agent) return words.workItemsActorAssistantForYou;
+    return words.workItemsActorAnother;
+  };
+}
+
 /** Whether the native Work Items owner slot blocks new page writes. */
 export const WorkItemsOwned = createContext(false);
 

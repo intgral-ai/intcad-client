@@ -1721,7 +1721,8 @@ impl Panel {
     }
 
     /// Reopen or abandon the exact private checkpoint listed for the selected item.
-    /// A destination-bound checkpoint is inspection-only for a goal.
+    /// A destination-bound checkpoint is inspection-only for a goal. An Abandon is pinned to
+    /// the saved state this page listed, so a stale page cannot discard another window's edit.
     pub fn open_saved_comparison(&mut self, host: &Host, context: &str, id: &str, abandon: bool) -> Result<(), PageError> {
         comparison_authorized(host).map_err(|message| PageError::refused(super::RefusalReason::SignIn, message))?;
         let unavailable = || PageError::refused(super::RefusalReason::ItemUnavailable, "choose a saved comparison for the current item");
@@ -1731,6 +1732,14 @@ impl Panel {
             .ok_or_else(unavailable)?;
         let record = detail.integrations.iter().find(|record| record.id == id).ok_or_else(unavailable)?;
         if abandon {
+            let stale = || PageError::refused(super::RefusalReason::CheckoutChanged,
+                "this saved comparison changed in another window; refresh and choose it again");
+            let current = super::integrate::Integration::pending(store.git(), &detail.id)
+                .map_err(|error| PageError::of_integration_read(&error))?
+                .into_iter().find(|current| current.id == id).ok_or_else(stale)?;
+            if current.snapshot != record.snapshot {
+                return Err(stale());
+            }
             super::integrate::Integration::abandon(store.root(), &detail.id, record)
                 .map_err(|error| PageError::of_integration_read(&error))?;
             detail.integrations.retain(|record| record.id != id);

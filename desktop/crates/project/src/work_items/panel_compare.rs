@@ -287,6 +287,9 @@ pub(super) struct Comparison {
     pub(super) preview_error: Option<super::PageError>,
     #[serde(skip)]
     checkpoint: Option<String>,
+    /// The saved state this comparison last saw; a write is refused if another window changed it.
+    #[serde(skip)]
+    checkpoint_snapshot: Option<String>,
     #[serde(skip)]
     read_only: bool,
     #[serde(skip)]
@@ -391,6 +394,7 @@ impl Comparison {
             }).collect();
             PathChoice { path: conflict.path, stages, choice: None, third: None }
         }).collect();
+        let checkpoint_snapshot = integration.snapshot_id()?;
         let checkpoint = match saved {
             Some(id) => id,
             None => integration.checkpoint()?,
@@ -401,6 +405,7 @@ impl Comparison {
             target_author: author(target.1), base, conflicts, choices_locked: false, candidate: None, published: false,
             formal_delivery, delivery: None, delivery_blocked: false,
             preview: None, preview_pending: false, preview_error: None, checkpoint: Some(checkpoint),
+            checkpoint_snapshot: Some(checkpoint_snapshot),
             read_only: false, third_edit: None,
         })
     }
@@ -440,7 +445,7 @@ impl Comparison {
 
     pub(super) fn accept_third_edit(&mut self, root: &Path, actor: &str) -> Result<(), String> {
         let checkpoint = self.checkpoint.as_deref().ok_or("the result is already frozen")?.to_owned();
-        let (path_name, mode, bytes) = {
+        let (path_name, mode, bytes, checkpoint_snapshot) = {
             let edit = self.third_edit.as_ref().ok_or("no third-result editor is open")?;
             if edit.actor != actor {
                 return Err("sign in with the account that started this third-result edit before importing it".into());
@@ -448,18 +453,23 @@ impl Comparison {
             let git = Git::open(root).map_err(|error| error.to_string())?.exact_local_objects();
             let bytes = edit.saved_bytes(&git)?;
             // Keep the imported result in the saved comparison's own index before the editor
-            // copy goes away, so leaving and reopening the comparison keeps it.
-            let mut integration = Integration::resume(root, &checkpoint).map_err(|error| error.to_string())?;
+            // copy goes away, so leaving and reopening the comparison keeps it. Refuse when
+            // another window changed the saved comparison since this one looked.
+            let expected = self.checkpoint_snapshot.clone().ok_or("the comparison has no saved state")?;
+            let mut integration = Integration::resume_pinned(root, &checkpoint, &expected)
+                .map_err(|error| error.to_string())?;
             integration.stage_validated_model(&edit.path, &edit.mode, &bytes).map_err(|error| error.to_string())?;
+            let next = integration.snapshot_id().map_err(|error| error.to_string())?;
             integration.checkpoint().map_err(|error| error.to_string())?;
             edit.cancel(&git)?;
-            (edit.path.clone(), edit.mode.clone(), bytes)
+            (edit.path.clone(), edit.mode.clone(), bytes, next)
         };
         let path = self.conflicts.iter_mut().find(|entry| entry.path == path_name)
             .ok_or("the third result no longer matches a conflict in this comparison")?;
         path.third = Some((mode, bytes));
         path.choice = Some(Side::Third);
         self.third_edit = None;
+        self.checkpoint_snapshot = Some(checkpoint_snapshot);
         Ok(())
     }
 
@@ -510,17 +520,19 @@ impl Comparison {
             "incoming" => Side::Incoming,
             _ => return Err(IntegrationError::Invalid("choose the current or incoming file".into())),
         };
-        let checkpoint = self.checkpoint.as_deref().map(str::to_owned);
+        let checkpoint = self.checkpoint.as_deref().ok_or_else(|| IntegrationError::Invalid("the result is already frozen".into()))?.to_owned();
+        let expected = self.checkpoint_snapshot.clone()
+            .ok_or_else(|| IntegrationError::Invalid("the comparison has no saved state".into()))?;
         let entry = self.conflicts.iter_mut().find(|entry| entry.path == path)
             .ok_or_else(|| IntegrationError::Invalid("the path is not on this comparison".into()))?;
         let imported = entry.third.take().is_some();
         entry.choice = Some(side);
+        // Every side change is pinned to the state this comparison saw: a stale page may not
+        // overwrite another window's imported edit, and its own import must be put back first.
+        let mut integration = Integration::resume_pinned(root, &checkpoint, &expected)?;
         if imported {
-            // The saved comparison already holds the imported result in its index; put the
-            // conflict back so the choice just made is the one the prepared result uses.
-            let checkpoint = checkpoint.ok_or_else(|| IntegrationError::Invalid("the result is already frozen".into()))?;
-            let mut integration = Integration::resume(root, &checkpoint)?;
             integration.restore_conflict(path)?;
+            self.checkpoint_snapshot = Some(integration.snapshot_id()?);
             integration.checkpoint()?;
         }
         Ok(())

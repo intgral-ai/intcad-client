@@ -143,6 +143,7 @@ function TicketsContent({ state }: { state: TicketsState }) {
   if (state.workItems) return <AccountEntry.Provider value={state.workItemsAccountEntry !== false}>
     <WorkItemsCanWrite.Provider value={state.workItemsCanComment === true}>
     <WorkItemsOwned.Provider value={state.workItemsOwned === true}>
+    <WorkItemsSelfActor.Provider value={state.workItemsSelfActor ?? null}>
     <WorkItemsView key={state.workItems.context} view={state.workItems} words={state.strings} canComment={state.workItemsCanComment === true}
       inbox={state.workItemsInbox} canReturnToMain={state.workItemsCanReturnToMain === true}
       mainDeliveryTarget={state.workItemsMainDeliveryTarget}
@@ -166,6 +167,7 @@ function TicketsContent({ state }: { state: TicketsState }) {
       notice={state.workItemsNotice} additionalNotices={state.workItemsAdditionalNotices}
       recordedNotice={state.workItemsRecordedNotice} language={state.language}
       thirdEditor={state.workItemsThirdEditor} thirdBusy={state.workItemsThirdBusy} thirdRetained={state.workItemsThirdRetained} />
+    </WorkItemsSelfActor.Provider>
     </WorkItemsOwned.Provider>
     </WorkItemsCanWrite.Provider>
   </AccountEntry.Provider>;
@@ -175,9 +177,11 @@ function TicketsContent({ state }: { state: TicketsState }) {
   return <AccountEntry.Provider value={state.workItemsAccountEntry !== false}>
     <WorkItemsOwned.Provider value={state.workItemsOwned === true}>
     <WorkItemsCanWrite.Provider value={!state.ticketPanelReadOnly}>
+    <WorkItemsSelfActor.Provider value={state.workItemsSelfActor ?? null}>
       {legacy ? <>
         <LegacyTickets key={state.workItemsContext} state={state} />
       </> : <WorkItemsUnavailable state={state} />}
+    </WorkItemsSelfActor.Provider>
     </WorkItemsCanWrite.Provider>
     </WorkItemsOwned.Provider>
   </AccountEntry.Provider>;

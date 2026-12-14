@@ -278,16 +278,20 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, page, r
 }
 
 function Receipt({ receipt, words, children }: { receipt: WorkItemsHistoryReceipt; words: Words; children: React.ReactNode }) {
-  // An undone delivery's row names who undid it and when, not the original delivery's person.
+  const actorName = useActorName();
+  // An undone delivery's row names who undid it and when, never the original delivery's person.
   const at = receipt.undone ? receipt.undoneAt : receipt.recordedAt;
   const date = at ? new Date(at) : null;
   const when = date && Number.isFinite(date.valueOf())
     ? new Intl.DateTimeFormat(document.documentElement.lang || undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date) : null;
-  const who = receipt.undone && receipt.undoneActor ? receipt.undoneActor : receipt.actor;
+  const who = receipt.undone
+    ? (receipt.undoneActor ? actorName(receipt.undoneActor, words) : words.workItemsActorNotRecorded)
+    : actorName(receipt.actor, words);
   const fields = [
     [words.workItemsHistoryCommit, receipt.commit],
     [words.workItemsHistoryPath, receipt.path],
     [words.workItemsHistoryActor, receipt.actor],
+    ...(receipt.undoneActor ? [[words.workItemsGoalActor, receipt.undoneActor]] : []),
     [words.workItemsHistoryTarget, receipt.target],
     [words.workItemsHistorySource, receipt.source],
     [words.workItemsHistoryCandidate, receipt.candidate],

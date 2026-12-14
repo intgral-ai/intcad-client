@@ -19,7 +19,7 @@ import { GoalHandoffForm, WorkItemDefinitionForm } from './WorkItemDefinitionFor
 import type { DefinitionEditor } from './WorkItemDefinitionForm';
 import { StandaloneRequirementForm, WorkItemRequirementForm } from './WorkItemRequirementForm';
 import type { RequirementEditor } from './WorkItemRequirementForm';
-import { ErrorNotice, TechnicalDetails, WorkItemsCanWrite, WorkItemsOwned } from './ErrorNotice';
+import { ErrorNotice, TechnicalDetails, WorkItemsCanWrite, WorkItemsOwned, useActorName } from './ErrorNotice';
 import type { WorkItemsError } from '../host';
 import { CheckoutNote, Filled } from './parts';
 import { GitIdentity } from './GitIdentity';
@@ -299,6 +299,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   const [contributionOpen, setContributionOpen] = useState(false);
   const [requirementOpen, setRequirementOpen] = useState(false);
   const [standaloneRequirement, setStandaloneRequirement] = useState<RequirementEditor | null>(null);
+  const actorName = useActorName();
   const [manualPage, setManualPage] = useState<{ goal: string; kind: 'merge' | 'destination' | 'restore' | 'update' } | null>(null);
   const manualKind = manualPage?.goal === detailId ? manualPage.kind : undefined;
   const [mergeSource, setMergeSource] = useState('');
@@ -522,6 +523,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
       targetTip={flowGoal?.target ? flowGoal.target.tip : inbox?.loaded ? null : undefined} native={goalReply} words={words}
       blocked={owned || goalBusy || refreshing || !!inbox?.refreshing || !!flowGoal?.unknown}
       onHandBack={flowGoal?.assistantAvailable && flowGoal.session ? () => openAssistant(flowGoal) : undefined}
+      onDoItMyself={flowGoal?.target?.tip ? () => setManualPage({ goal: flowGoal.goal, kind: 'update' }) : undefined}
       onClose={() => {
         returnFromAcceptance.current = true;
         setAcceptanceRequest(undefined);
@@ -1120,7 +1122,8 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
                   const when = event.recordedAt ? new Date(event.recordedAt) : null;
                   const at = when && Number.isFinite(when.valueOf()) ? activityTime.format(when) : null;
                   return <li key={i} className="space-y-1 py-2">
-                    <p className="break-words text-xs text-muted-foreground">{[event.actor, at, eventWords[event.type]].filter(Boolean).join(' · ')}</p>
+                    <p className="break-words text-xs text-muted-foreground">{[event.actor ? actorName(event.actor, words) : null, at, eventWords[event.type]].filter(Boolean).join(' · ')}</p>
+                    {event.actor && <TechnicalDetails text={event.actor} words={words} />}
                     {event.provenance === 'reported_unverified' && <p className="text-xs">{words.workItemsUnverified}</p>}
                     {event.type === 'comment' && event.text && <p className="whitespace-pre-wrap break-words text-sm">{event.text}</p>}
                   </li>;
