@@ -6,7 +6,9 @@ package (binary `intcad`) and the `solidcraft-cli` package (binary
 `intcad-cli`). It is a port of the v0.1.3 Platform `cargo xtask licences`
 generator: walk the `cargo metadata` resolve graph from those two roots, read
 each crate's own licence files from its source directory, group identical
-texts, and print one section per distinct text.
+texts, and print one section per distinct text. A nested git crate falls back
+to the licence files at the root of its pinned checkout, and
+`epaint_default_fonts` contributes the font notices it ships in `fonts/`.
 
 Unlike the original, a crate whose licence text cannot be found is an error
 unless it has an explicit, reviewed entry in EXCEPTIONS. Cargo's dependency
@@ -14,6 +16,12 @@ graph cannot point at a licence file that the published package did not ship,
 so those entries record the Cargo.toml licence expression and why no text is
 available. A dependency update that introduces a new unlicensed crate (or a new
 version of one) fails the run until the table is reviewed again.
+
+The header names LICENSE-MIT, LICENSE-APACHE and NOTICE because release
+packages stage those flat names beside this file in share/doc/intcad/, taken
+from desktop/assets/render/notices/{LICENSE-MIT,LICENSE-APACHE,NOTICE} (the
+upstream SolidCraft texts; the first two equal Platform's root files). The
+generated file describes the installed package, not the source tree layout.
 
 Usage:
     python3 desktop/tools/third_party_licences.py
@@ -35,103 +43,114 @@ FILE = "THIRD-PARTY-LICENSES.txt"
 ROOTS = ("solidcraft", "solidcraft-cli")
 LICENCE_PREFIXES = ("LICENSE", "LICENCE", "COPYING", "NOTICE", "UNLICENSE", "COPYRIGHT")
 
-# Crates whose package directory has no licence file, reviewed for the graph
-# pinned in desktop/Cargo.lock. The value records why no text is available; the
-# generated file names the crate and its Cargo.toml licence expression. Add or
-# remove entries here only after checking the package archive or git checkout
-# again.
-EXCEPTIONS: dict[tuple[str, str], str] = {
-    ("accesskit", "0.24.1"): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
-    ("accesskit_atspi_common", "0.18.1"): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
-    ("accesskit_consumer", "0.35.0"): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
-    ("accesskit_consumer", "0.36.0"): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
-    ("accesskit_consumer", "0.38.0"): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
-    ("accesskit_unix", "0.21.1"): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
-    ("accesskit_windows", "0.32.1"): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
-    ("accesskit_winit", "0.32.2"): "The crates.io package ships no licence file; Cargo.toml declares Apache-2.0.",
-    ("block2", "0.5.1"): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
-    ("block2", "0.6.2"): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
-    ("cadmpeg-codec-freecad", "0.6.7"): "The crates.io package ships no licence file; Cargo.toml declares Apache-2.0.",
-    ("cadmpeg-codec-rhino", "0.6.7"): "The crates.io package ships no licence file; Cargo.toml declares Apache-2.0.",
-    ("cadmpeg-codec-step", "0.6.7"): "The crates.io package ships no licence file; Cargo.toml declares Apache-2.0.",
-    ("cadmpeg-container", "0.6.7"): "The crates.io package ships no licence file; Cargo.toml declares Apache-2.0.",
-    ("cadmpeg-core", "0.6.7"): "The crates.io package ships no licence file; Cargo.toml declares Apache-2.0.",
-    ("cadmpeg-ir", "0.6.7"): "The crates.io package ships no licence file; Cargo.toml declares Apache-2.0.",
-    ("cadmpeg-registry", "0.6.7"): "The crates.io package ships no licence file; Cargo.toml declares Apache-2.0.",
-    ("clipboard-win", "5.4.3"): "The crates.io package ships no licence file; Cargo.toml declares BSL-1.0.",
-    ("dispatch", "0.2.0"): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
-    ("dispatch2", "0.3.1"): "The crates.io package ships no licence file; Cargo.toml declares Zlib OR Apache-2.0 OR MIT.",
-    ("ecolor", "0.36.2"): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
-    ("eframe", "0.36.2"): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
-    ("egui", "0.36.2"): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
-    ("egui_glow", "0.36.2"): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
-    ("emath", "0.36.2"): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
-    ("epaint", "0.36.2"): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
-    ("epaint_default_fonts", "0.36.2"): "The crates.io package ships no licence file; Cargo.toml declares (MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0.",
-    ("gl_generator", "0.14.0"): "The crates.io package ships no licence file; Cargo.toml declares Apache-2.0.",
-    ("jni", "0.22.4"): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
-    ("jni-macros", "0.22.4"): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
-    ("jni-sys-macros", "0.4.1"): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
-    ("khronos_api", "3.1.0"): "The crates.io package ships no licence file; Cargo.toml declares Apache-2.0.",
-    ("ndk", "0.9.0"): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
-    ("ndk-context", "0.1.1"): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
-    ("ndk-sys", "0.6.0+11769913"): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
-    ("objc-sys", "0.3.5"): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
-    ("objc2", "0.5.3"): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
-    ("objc2", "0.6.5"): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
-    ("objc2-app-kit", "0.2.2"): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
-    ("objc2-app-kit", "0.3.2"): "The crates.io package ships no licence file; Cargo.toml declares Zlib OR Apache-2.0 OR MIT.",
-    ("objc2-cloud-kit", "0.2.2"): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
-    ("objc2-contacts", "0.2.2"): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
-    ("objc2-core-data", "0.2.2"): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
-    ("objc2-core-foundation", "0.3.2"): "The crates.io package ships no licence file; Cargo.toml declares Zlib OR Apache-2.0 OR MIT.",
-    ("objc2-core-graphics", "0.3.2"): "The crates.io package ships no licence file; Cargo.toml declares Zlib OR Apache-2.0 OR MIT.",
-    ("objc2-core-image", "0.2.2"): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
-    ("objc2-core-location", "0.2.2"): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
-    ("objc2-encode", "4.1.0"): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
-    ("objc2-exception-helper", "0.1.1"): "The crates.io package ships no licence file; Cargo.toml declares Zlib OR Apache-2.0 OR MIT.",
-    ("objc2-foundation", "0.2.2"): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
-    ("objc2-foundation", "0.3.2"): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
-    ("objc2-io-surface", "0.3.2"): "The crates.io package ships no licence file; Cargo.toml declares Zlib OR Apache-2.0 OR MIT.",
-    ("objc2-link-presentation", "0.2.2"): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
-    ("objc2-metal", "0.2.2"): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
-    ("objc2-metal", "0.3.2"): "The crates.io package ships no licence file; Cargo.toml declares Zlib OR Apache-2.0 OR MIT.",
-    ("objc2-quartz-core", "0.2.2"): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
-    ("objc2-quartz-core", "0.3.2"): "The crates.io package ships no licence file; Cargo.toml declares Zlib OR Apache-2.0 OR MIT.",
-    ("objc2-symbols", "0.2.2"): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
-    ("objc2-ui-kit", "0.2.2"): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
-    ("objc2-ui-kit", "0.3.2"): "The crates.io package ships no licence file; Cargo.toml declares Zlib OR Apache-2.0 OR MIT.",
-    ("objc2-uniform-type-identifiers", "0.2.2"): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
-    ("objc2-user-notifications", "0.2.2"): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
-    ("objc2-web-kit", "0.3.2"): "The crates.io package ships no licence file; Cargo.toml declares Zlib OR Apache-2.0 OR MIT.",
-    ("profiling", "1.0.18"): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
-    ("r-efi", "5.3.0"): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0 OR LGPL-2.1-or-later.",
-    ("r-efi", "6.0.0"): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0 OR LGPL-2.1-or-later.",
-    ("rustls-platform-verifier-android", "0.2.0"): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
-    ("selectors", "0.41.0"): "The crates.io package ships no licence file; Cargo.toml declares MPL-2.0.",
-    ("solidcore-record", "0.1.0"): "The git crate directory ships no licence file; Cargo.toml declares Apache-2.0; the repository root carries LICENSE and NOTICE.",
-    ("solidcraft-derive", "0.1.3"): "The git crate directory ships no licence file; Cargo.toml declares MIT OR Apache-2.0; the repository root carries LICENSE-MIT, LICENSE-APACHE and NOTICE.",
-    ("solidcraft-doc", "0.1.3"): "The git crate directory ships no licence file; Cargo.toml declares MIT OR Apache-2.0; the repository root carries LICENSE-MIT, LICENSE-APACHE and NOTICE.",
-    ("solidcraft-engine", "0.1.3"): "The git crate directory ships no licence file; Cargo.toml declares MIT OR Apache-2.0; the repository root carries LICENSE-MIT, LICENSE-APACHE and NOTICE.",
-    ("solidcraft-geom", "0.1.3"): "The git crate directory ships no licence file; Cargo.toml declares MIT OR Apache-2.0; the repository root carries LICENSE-MIT, LICENSE-APACHE and NOTICE.",
-    ("solidcraft-io", "0.1.3"): "The git crate directory ships no licence file; Cargo.toml declares MIT OR Apache-2.0; the repository root carries LICENSE-MIT, LICENSE-APACHE and NOTICE.",
-    ("solidcraft-kernel", "0.1.3"): "The git crate directory ships no licence file; Cargo.toml declares MIT OR Apache-2.0; the repository root carries LICENSE-MIT, LICENSE-APACHE and NOTICE.",
-    ("solidcraft-profile", "0.1.3"): "The git crate directory ships no licence file; Cargo.toml declares MIT OR Apache-2.0; the repository root carries LICENSE-MIT, LICENSE-APACHE and NOTICE.",
-    ("solidcraft-render", "0.1.3"): "The git crate directory ships no licence file; Cargo.toml declares MIT OR Apache-2.0; the repository root carries LICENSE-MIT, LICENSE-APACHE and NOTICE.",
-    ("solidcraft-sketch", "0.1.3"): "The git crate directory ships no licence file; Cargo.toml declares MIT OR Apache-2.0; the repository root carries LICENSE-MIT, LICENSE-APACHE and NOTICE.",
-    ("solidcraft-smlib", "0.1.3"): "The git crate directory ships no licence file; Cargo.toml declares MIT OR Apache-2.0; the repository root carries LICENSE-MIT, LICENSE-APACHE and NOTICE.",
-    ("solidcraft-step", "0.1.3"): "The git crate directory ships no licence file; Cargo.toml declares MIT OR Apache-2.0; the repository root carries LICENSE-MIT, LICENSE-APACHE and NOTICE.",
-    ("spirv", "0.4.0+sdk-1.4.341.0"): "The crates.io package ships no licence file; Cargo.toml declares Apache-2.0.",
-    ("webview2-com", "0.39.1"): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
-    ("webview2-com-macros", "0.8.1"): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
-    ("webview2-com-sys", "0.39.1"): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
-    ("winapi-i686-pc-windows-gnu", "0.4.0"): "The crates.io package ships no licence file; Cargo.toml declares MIT/Apache-2.0.",
-    ("winapi-x86_64-pc-windows-gnu", "0.4.0"): "The crates.io package ships no licence file; Cargo.toml declares MIT/Apache-2.0.",
+# crates.io packages that ship their licence/notice files in a subdirectory.
+# epaint_default_fonts is embedded by egui and its notices are the Hack, OFL,
+# UFL and emoji licence texts used by the bundled faces.
+NOTICE_FILES: dict[tuple[str, str], tuple[str, ...]] = {
+    ("epaint_default_fonts", "0.36.2"): (
+        "fonts/Hack-Regular.txt",
+        "fonts/OFL.txt",
+        "fonts/UFL.txt",
+        "fonts/emoji-icon-font-mit-license.txt",
+    ),
 }
 
+# The crates.io index the locked registry packages come from.
+REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 
+# Crates whose package directory has no licence file, reviewed for the graph
+# pinned in desktop/Cargo.lock. Keys bind name, version and the locked source
+# (the registry index or git URL+rev), so a lock move or source change reopens
+# the review. The value records why no text is available; the generated file
+# names the crate and its Cargo.toml licence expression. Add or remove entries
+# only after checking the package archive or git checkout again.
+EXCEPTIONS: dict[tuple[str, str, str], str] = {
+    ("accesskit", "0.24.1", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
+    ("accesskit_atspi_common", "0.18.1", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
+    ("accesskit_consumer", "0.35.0", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
+    ("accesskit_consumer", "0.36.0", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
+    ("accesskit_consumer", "0.38.0", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
+    ("accesskit_unix", "0.21.1", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
+    ("accesskit_windows", "0.32.1", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
+    ("accesskit_winit", "0.32.2", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares Apache-2.0.",
+    ("block2", "0.5.1", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
+    ("block2", "0.6.2", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
+    ("cadmpeg-codec-freecad", "0.6.7", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares Apache-2.0.",
+    ("cadmpeg-codec-rhino", "0.6.7", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares Apache-2.0.",
+    ("cadmpeg-codec-step", "0.6.7", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares Apache-2.0.",
+    ("cadmpeg-container", "0.6.7", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares Apache-2.0.",
+    ("cadmpeg-core", "0.6.7", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares Apache-2.0.",
+    ("cadmpeg-ir", "0.6.7", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares Apache-2.0.",
+    ("cadmpeg-registry", "0.6.7", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares Apache-2.0.",
+    ("clipboard-win", "5.4.3", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares BSL-1.0.",
+    ("dispatch", "0.2.0", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
+    ("dispatch2", "0.3.1", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares Zlib OR Apache-2.0 OR MIT.",
+    ("ecolor", "0.36.2", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
+    ("eframe", "0.36.2", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
+    ("egui", "0.36.2", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
+    ("egui_glow", "0.36.2", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
+    ("emath", "0.36.2", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
+    ("epaint", "0.36.2", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
+    ("gl_generator", "0.14.0", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares Apache-2.0.",
+    ("jni", "0.22.4", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
+    ("jni-macros", "0.22.4", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
+    ("jni-sys-macros", "0.4.1", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
+    ("khronos_api", "3.1.0", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares Apache-2.0.",
+    ("ndk", "0.9.0", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
+    ("ndk-context", "0.1.1", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
+    ("ndk-sys", "0.6.0+11769913", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
+    ("objc-sys", "0.3.5", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
+    ("objc2", "0.5.3", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
+    ("objc2", "0.6.5", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
+    ("objc2-app-kit", "0.2.2", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
+    ("objc2-app-kit", "0.3.2", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares Zlib OR Apache-2.0 OR MIT.",
+    ("objc2-cloud-kit", "0.2.2", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
+    ("objc2-contacts", "0.2.2", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
+    ("objc2-core-data", "0.2.2", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
+    ("objc2-core-foundation", "0.3.2", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares Zlib OR Apache-2.0 OR MIT.",
+    ("objc2-core-graphics", "0.3.2", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares Zlib OR Apache-2.0 OR MIT.",
+    ("objc2-core-image", "0.2.2", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
+    ("objc2-core-location", "0.2.2", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
+    ("objc2-encode", "4.1.0", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
+    ("objc2-exception-helper", "0.1.1", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares Zlib OR Apache-2.0 OR MIT.",
+    ("objc2-foundation", "0.2.2", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
+    ("objc2-foundation", "0.3.2", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
+    ("objc2-io-surface", "0.3.2", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares Zlib OR Apache-2.0 OR MIT.",
+    ("objc2-link-presentation", "0.2.2", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
+    ("objc2-metal", "0.2.2", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
+    ("objc2-metal", "0.3.2", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares Zlib OR Apache-2.0 OR MIT.",
+    ("objc2-quartz-core", "0.2.2", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
+    ("objc2-quartz-core", "0.3.2", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares Zlib OR Apache-2.0 OR MIT.",
+    ("objc2-symbols", "0.2.2", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
+    ("objc2-ui-kit", "0.2.2", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
+    ("objc2-ui-kit", "0.3.2", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares Zlib OR Apache-2.0 OR MIT.",
+    ("objc2-uniform-type-identifiers", "0.2.2", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
+    ("objc2-user-notifications", "0.2.2", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
+    ("objc2-web-kit", "0.3.2", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares Zlib OR Apache-2.0 OR MIT.",
+    ("profiling", "1.0.18", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
+    ("r-efi", "5.3.0", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0 OR LGPL-2.1-or-later.",
+    ("r-efi", "6.0.0", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0 OR LGPL-2.1-or-later.",
+    ("rustls-platform-verifier-android", "0.2.0", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT OR Apache-2.0.",
+    ("selectors", "0.41.0", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MPL-2.0.",
+    ("spirv", "0.4.0+sdk-1.4.341.0", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares Apache-2.0.",
+    ("webview2-com", "0.39.1", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
+    ("webview2-com-macros", "0.8.1", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
+    ("webview2-com-sys", "0.39.1", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT.",
+    ("winapi-i686-pc-windows-gnu", "0.4.0", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT/Apache-2.0.",
+    ("winapi-x86_64-pc-windows-gnu", "0.4.0", REGISTRY): "The crates.io package ships no licence file; Cargo.toml declares MIT/Apache-2.0.",
+}
 class LicenceError(Exception):
     """The dependency graph could not be turned into a complete licence text."""
+
+
+def read_text(path: Path) -> str | None:
+    """A licence text with CRLF normalised and surrounding whitespace removed."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    text = text.replace("\r\n", "\n").strip()
+    return text or None
 
 
 def licence_files(directory: Path, package: dict) -> list[str]:
@@ -157,13 +176,44 @@ def licence_files(directory: Path, package: dict) -> list[str]:
 
     texts: list[str] = []
     for name in sorted(names):
-        try:
-            text = (directory / name).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            continue
-        text = text.replace("\r\n", "\n").strip()
+        text = read_text(directory / name)
         if text:
             texts.append(text)
+    return texts
+
+
+def checkout_root(directory: Path) -> Path | None:
+    """The root of the cargo git checkout that contains a crate manifest."""
+    current = directory
+    while True:
+        if (current / ".git").exists():
+            return current
+        if current.parent == current:
+            return None
+        current = current.parent
+
+
+def licence_texts(directory: Path, package: dict) -> list[str]:
+    """The licence texts for one crate, including its documented special cases.
+
+    A git crate nested below its checkout root has no licence files of its own;
+    the pinned repository carries them at the root. Those texts are associated
+    with the nested crate, as the release ships the repository's licence terms.
+    """
+    texts = licence_files(directory, package)
+    name = package.get("name", "")
+    version = package.get("version", "")
+
+    for relative in NOTICE_FILES.get((name, version), ()):
+        text = read_text(directory / relative)
+        if text is None:
+            raise LicenceError(f"{name} {version}: missing notice file {relative}")
+        texts.append(text)
+
+    if not texts and (package.get("source") or "").startswith("git+"):
+        root = checkout_root(directory)
+        if root is not None and root != directory:
+            texts.extend(licence_files(root, {}))
     return texts
 
 
@@ -212,7 +262,8 @@ def reachable(metadata: dict) -> list[dict]:
                 "version": package.get("version", ""),
                 "license": package.get("license") or "",
                 "repository": package.get("repository") or "",
-                "files": licence_files(directory, package),
+                "source": package.get("source") or "",
+                "files": licence_texts(directory, package),
             }
         )
     crates.sort(key=lambda crate: (crate["name"], crate["version"]))
@@ -235,22 +286,27 @@ def wrap(text: str, width: int = 100) -> str:
     return out
 
 
-def render(crates: list[dict], exceptions: dict[tuple[str, str], str]) -> str:
+def crate_key(crate: dict) -> tuple[str, str, str]:
+    """The locked identity an exception must name: name, version and source."""
+    return (crate["name"], crate["version"], crate["source"])
+
+
+def render(crates: list[dict], exceptions: dict[tuple[str, str, str], str]) -> str:
     """Render the complete licence text; fail on an unreviewed missing text."""
-    missing = [
-        crate
-        for crate in crates
-        if not crate["files"] and (crate["name"], crate["version"]) not in exceptions
-    ]
+    missing = [crate for crate in crates if not crate["files"] and crate_key(crate) not in exceptions]
     if missing:
-        lines = [f"{crate['name']} {crate['version']} ({crate['license'] or 'no Cargo.toml licence'})" for crate in missing]
+        lines = [
+            f"{crate['name']} {crate['version']} ({crate['license'] or 'no Cargo.toml licence'}) "
+            f"[{crate['source'] or 'path'}]"
+            for crate in missing
+        ]
         raise LicenceError(
             "no licence text found for these crates; review the package and add each to EXCEPTIONS "
             "with a reason:\n  " + "\n  ".join(lines)
         )
-    for (name, version), reason in exceptions.items():
+    for (name, version, source), reason in exceptions.items():
         if not reason.strip():
-            raise LicenceError(f"EXCEPTIONS entry {name} {version} has no reason")
+            raise LicenceError(f"EXCEPTIONS entry {name} {version} [{source or 'path'}] has no reason")
 
     rule = "=" * 80
     out = (
@@ -310,7 +366,15 @@ def read_metadata(manifest_path: Path) -> dict:
         raise LicenceError(f"cargo metadata JSON: {error}") from error
 
 
-def generate(manifest_path: Path, exceptions: dict[tuple[str, str], str] | None = None) -> str:
+def matches(path: Path, text: str) -> bool:
+    """Whether the checked-in file is exactly the generated UTF-8 bytes."""
+    try:
+        return path.read_bytes() == text.encode("utf-8")
+    except OSError:
+        return False
+
+
+def generate(manifest_path: Path, exceptions: dict[tuple[str, str, str], str] | None = None) -> str:
     metadata = read_metadata(manifest_path)
     return render(reachable(metadata), EXCEPTIONS if exceptions is None else exceptions)
 
@@ -335,8 +399,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     if arguments.check:
-        old = output_path.read_text(encoding="utf-8").replace("\r\n", "\n") if output_path.is_file() else ""
-        if old != text:
+        if not matches(output_path, text):
             print(f"licences: {output_path} is out of date; run desktop/tools/third_party_licences.py", file=sys.stderr)
             return 1
         print(f"licences: {output_path} is up to date")

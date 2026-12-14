@@ -61,6 +61,16 @@
       "source": "registry+https://github.com/rust-lang/crates.io-index"
     },
     {
+      "id": "delta",
+      "name": "delta",
+      "version": "0.1.0",
+      "license": "MIT/Apache-2.0",
+      "license_file": null,
+      "repository": "https://example.invalid/delta",
+      "manifest_path": "{root}/crates/delta/Cargo.toml",
+      "source": "registry+https://github.com/rust-lang/crates.io-index"
+    },
+    {
       "id": "gitdep",
       "name": "gitdep",
       "version": "1.0.0",
@@ -69,6 +79,26 @@
       "repository": "https://example.invalid/gitdep",
       "manifest_path": "{root}/crates/gitdep/Cargo.toml",
       "source": "git+https://example.invalid/gitdep?rev=abcdef#abcdef"
+    },
+    {
+      "id": "nested-git",
+      "name": "nested-git",
+      "version": "1.1.0",
+      "license": "MIT OR Apache-2.0",
+      "license_file": null,
+      "repository": "https://example.invalid/nested",
+      "manifest_path": "{root}/checkout/nested/crates/nested/Cargo.toml",
+      "source": "git+https://example.invalid/nested?rev=123456#123456"
+    },
+    {
+      "id": "epaint_default_fonts",
+      "name": "epaint_default_fonts",
+      "version": "0.36.2",
+      "license": "(MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0",
+      "license_file": null,
+      "repository": "https://example.invalid/epaint",
+      "manifest_path": "{root}/crates/epaint_default_fonts/Cargo.toml",
+      "source": "registry+https://github.com/rust-lang/crates.io-index"
     },
     {
       "id": "build-tool",
@@ -108,6 +138,8 @@
         "id": "app",
         "deps": [
           {"name": "alpha", "pkg": "alpha", "dep_kinds": [{"kind": null, "target": null}]},
+          {"name": "delta", "pkg": "delta", "dep_kinds": [{"kind": null, "target": null}]},
+          {"name": "epaint_default_fonts", "pkg": "epaint_default_fonts", "dep_kinds": [{"kind": null, "target": null}]},
           {"name": "build-tool", "pkg": "build-tool", "dep_kinds": [{"kind": "build", "target": null}]},
           {"name": "dev-only", "pkg": "dev-only", "dep_kinds": [{"kind": "dev", "target": null}]},
           {"name": "solidcraft-local", "pkg": "local", "dep_kinds": [{"kind": null, "target": null}]}
@@ -118,6 +150,7 @@
         "deps": [
           {"name": "beta", "pkg": "beta", "dep_kinds": [{"kind": null, "target": null}]},
           {"name": "gitdep", "pkg": "gitdep", "dep_kinds": [{"kind": null, "target": null}]},
+          {"name": "nested-git", "pkg": "nested-git", "dep_kinds": [{"kind": null, "target": null}]},
           {"name": "excepted", "pkg": "excepted", "dep_kinds": [{"kind": null, "target": null}]}
         ]
       },
@@ -128,7 +161,10 @@
       },
       {"id": "beta", "deps": []},
       {"id": "gamma", "deps": []},
+      {"id": "delta", "deps": []},
       {"id": "gitdep", "deps": []},
+      {"id": "nested-git", "deps": []},
+      {"id": "epaint_default_fonts", "deps": []},
       {"id": "build-tool", "deps": []},
       {"id": "dev-only", "deps": []},
       {"id": "excepted", "deps": []}
