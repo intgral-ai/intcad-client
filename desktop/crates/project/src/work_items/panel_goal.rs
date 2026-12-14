@@ -322,18 +322,17 @@ fn closed_delivery_evidence(git: &Git, item: &str, receipt: &super::deliver::Rec
     let source = receipt.event.extra.get("source")?.as_str()?;
     let tree = receipt.event.extra.get("candidate")?.as_str()?;
     let target = receipt.event.extra.get("target_ref")?.as_str()?;
+    // A receipt that did not name the closure commit cannot prove which closure it used: the
+    // current branch tip may have moved. Say the evidence is unavailable instead of guessing.
     let pinned = receipt.event.extra.get("closure_commit");
-    let tip = match pinned {
-        Some(pin) => pin.as_str()?.to_owned(),
-        None => git.ref_target(&WorkItems::task_ref_for(item)).ok()??,
-    };
+    let tip = pinned?.as_str()?.to_owned();
     let tip = check::exact_commit(git, &tip).ok()?;
     let recorded_parents = check::raw_commit_parents(git, &receipt.commit).ok()?;
     // Older receipts did not name the closure commit. Accept a unique historic
     // closure only when the same source, target, parents and candidate tree match.
     let mut matches = read_closure_evidence_at(git, item, &tip).ok()?.into_iter().filter(|closure| {
         closure.status == ClosureEvidenceStatus::Verified && closure.candidate_tree == tree
-            && (pinned.is_none() || closure.commit == tip)
+            && closure.commit == tip
             && super::deliver::read_review_record(git, &closure.review).is_ok_and(|review| {
                 review.source == source && review.target_ref == target && review.parents == recorded_parents
             })
@@ -391,7 +390,7 @@ fn recorded_delivery_verdict(
             Some(DeliveryEvidenceVerdict::Accepted),
         ("pending", None, None, kinds::RequirementState::Pending) =>
             Some(DeliveryEvidenceVerdict::Unchecked),
-        ("waived", Some(decision), None | Some(CheckResult::Miss | CheckResult::NotChecked), kinds::RequirementState::Confirmed) => {
+        ("waived", Some(decision), None | Some(CheckResult::Miss | CheckResult::NotChecked | CheckResult::Manual), kinds::RequirementState::Confirmed) => {
             format::safe_id(decision).ok()?;
             let (actor, reason) = waiver_version.and_then(|version| recorded_delivery_waiver(git, version, tree, &row.id, decision))
                 .map_or((None, None), |choice| (Some(choice.by), Some(choice.reason)));

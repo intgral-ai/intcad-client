@@ -167,9 +167,14 @@ export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, s
 }
 
 function Technical({ words, children }: { words: Words; children: React.ReactNode }) {
-  return <details className="space-y-1 text-xs">
+  const details = useRef<HTMLDetailsElement>(null);
+  return <details ref={details} className="space-y-1 text-xs">
     <summary className="cursor-pointer">{words.workItemsTechnicalDetails}</summary>
     {children}
+    <button type="button" className="mt-1 underline underline-offset-2"
+      onClick={() => post({ type: 'copy', text: details.current?.innerText ?? '' })}>
+      {words.workItemsTechnicalCopy}
+    </button>
   </details>;
 }
 

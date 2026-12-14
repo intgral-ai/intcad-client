@@ -4419,7 +4419,6 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsCopyEditingContribution", "ui.work_items_copy_editing_contribution"),
         ("workItemsCopyEditingUnnamed", "ui.work_items_copy_editing_unnamed"),
         ("workItemsCopyEditingResult", "ui.work_items_copy_editing_result"),
-        ("workItemsCopyEditingBranch", "ui.work_items_copy_editing_branch"),
         ("workItemsCopyDetached", "ui.work_items_copy_detached"),
         ("workItemsCopyReading", "ui.work_items_copy_reading"),
         ("workItemsContributionUnnamed", "ui.work_items_contribution_unnamed"),

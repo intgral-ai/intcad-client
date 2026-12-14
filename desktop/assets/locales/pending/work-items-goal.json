@@ -153,8 +153,8 @@
     "ui.work_items_goal_historical_check": "Recomputed check for this historical closure",
     "ui.work_items_goal_applicable": "This historical evidence applies to the selected version",
     "ui.work_items_goal_not_applicable": "This historical evidence does not apply to the selected version",
-    "ui.work_items_goal_present": "Original records match at the selected tip",
-    "ui.work_items_goal_absent": "Original records are missing or changed at the selected tip",
+    "ui.work_items_goal_present": "The original records match this version.",
+    "ui.work_items_goal_absent": "The original records are missing or were changed for this version.",
     "ui.work_items_goal_refresh": "Use Refresh to reread the local goal separately.",
     "ui.work_items_goal_current_tip": "Now displayed goal commit"
   },
@@ -312,8 +312,8 @@
     "ui.work_items_goal_historical_check": "为此历史达成记录重新计算的检查",
     "ui.work_items_goal_applicable": "此历史记录适用于所选版本",
     "ui.work_items_goal_not_applicable": "此历史记录不适用于所选版本",
-    "ui.work_items_goal_present": "原始记录在所选提交中一致",
-    "ui.work_items_goal_absent": "原始记录在所选提交中缺失或已更改",
+    "ui.work_items_goal_present": "原始记录与此版本一致。",
+    "ui.work_items_goal_absent": "此版本的原始记录缺失或已被更改。",
     "ui.work_items_goal_refresh": "可用“刷新”单独重新读取本地目标。",
     "ui.work_items_goal_current_tip": "当前显示的目标提交"
   }
