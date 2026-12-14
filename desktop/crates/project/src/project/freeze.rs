@@ -146,6 +146,7 @@ fn rule_override(over: &super::Override) -> RuleOverride {
 }
 
 /// `config_digest`: stable across runs for the same bytes. `serde_json::Map` keeps keys sorted.
+#[allow(clippy::too_many_arguments)]
 fn digest(
     project_id: &str,
     project_name: &str,

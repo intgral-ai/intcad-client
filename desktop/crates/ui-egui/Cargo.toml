@@ -9,6 +9,10 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+# Test-only hooks for the desktop host's integration tests.
+test-support = []
+
 [dependencies]
 solidcore-record = { workspace = true }
 solidcraft-engine = { workspace = true }

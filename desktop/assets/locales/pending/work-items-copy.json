@@ -1,0 +1,26 @@
+{
+  "en": {
+    "ui.work_items_copy_region": "Active copy",
+    "ui.work_items_copy_editing_contribution": "Editing {label}'s contribution to {key} · {root}",
+    "ui.work_items_copy_editing_unnamed": "Editing an unnamed contribution to {key} · {root}",
+    "ui.work_items_copy_editing_result": "Editing the shared result of {key}",
+    "ui.work_items_copy_editing_branch": "Editing branch {branch} (not a Work Item)",
+    "ui.work_items_copy_detached": "Detached at {commit} — read-only",
+    "ui.work_items_copy_reading": "Reading the open copy…",
+    "ui.work_items_contribution_unnamed": "Unnamed contribution {contribution}",
+    "ui.work_items_contribution_by": "by {author}",
+    "ui.work_items_contribution_reading": "Reading contributions…"
+  },
+  "zh": {
+    "ui.work_items_copy_region": "当前副本",
+    "ui.work_items_copy_editing_contribution": "正在编辑 {label} 对 {key} 的贡献 · {root}",
+    "ui.work_items_copy_editing_unnamed": "正在编辑 {key} 的一个未命名贡献 · {root}",
+    "ui.work_items_copy_editing_result": "正在编辑 {key} 的共享结果",
+    "ui.work_items_copy_editing_branch": "正在编辑分支 {branch}（不是工作项）",
+    "ui.work_items_copy_detached": "分离头指针于 {commit} — 只读",
+    "ui.work_items_copy_reading": "正在读取当前副本…",
+    "ui.work_items_contribution_unnamed": "未命名贡献 {contribution}",
+    "ui.work_items_contribution_by": "作者：{author}",
+    "ui.work_items_contribution_reading": "正在读取贡献…"
+  }
+}

@@ -2,6 +2,46 @@
 //! A surface declares its purpose; the shell supplies the layout once per frame. Never infer
 //! floating/docked presentation from a panel name or keep a second layout preference here.
 use crate::frame::Side;
+
+/// One shared window/modal drawn this frame.
+#[derive(Clone, Copy, Debug)]
+struct SurfaceSignal {
+    frame: u64,
+    rect: egui::Rect,
+    blocking: bool,
+}
+
+fn surface_signals_id() -> Id {
+    Id::new("intcad_ui_surface_signals")
+}
+
+/// Record a shared window or modal at its screen rect for this frame.
+pub fn note_surface(ctx: &Context, rect: egui::Rect, blocking: bool) {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.memory_mut(|memory| {
+        let mut signals = memory.data.get_temp::<Vec<SurfaceSignal>>(surface_signals_id()).unwrap_or_default();
+        signals.retain(|signal| signal.frame.saturating_add(1) >= frame);
+        signals.push(SurfaceSignal { frame, rect, blocking });
+        memory.data.insert_temp(surface_signals_id(), signals);
+    });
+}
+
+/// Whether a web view at `rect` is covered by a blocking modal or by a shared window that
+/// intersects it in this frame or the one before it.
+pub fn web_view_hidden(ctx: &Context, rect: egui::Rect) -> bool {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.memory(|memory| memory.data.get_temp::<Vec<SurfaceSignal>>(surface_signals_id()))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|signal| signal.frame.saturating_add(1) >= frame)
+        .any(|signal| signal.blocking || signal.rect.intersects(rect))
+}
+
+/// Host tests: record a surface without drawing a window.
+pub fn note_surface_for_test(ctx: &Context, rect: egui::Rect, blocking: bool) {
+    note_surface(ctx, rect, blocking);
+}
+
 use crate::{shell::LayoutMode, theme::Tokens};
 use egui::{Color32, Context, Frame, Id, Stroke, WidgetText};
 
@@ -118,12 +158,17 @@ impl<'a> BackingPopup<'a> {
         self.0.get_expected_size()
     }
     pub fn show<R>(self, body: impl FnOnce(&mut egui::Ui) -> R) -> Option<egui::InnerResponse<R>> {
+        let ctx = self.0.ctx().clone();
         let slot =
             self.0.is_open().then(|| BackingSlot::reserve(self.0.ctx(), egui::LayerId::new(egui::Order::Foreground, self.0.get_id()))).flatten();
-        self.0.show(|ui| match slot {
+        let shown = self.0.show(|ui| match slot {
             Some(slot) => slot.body(ui, body),
             None => body(ui),
-        })
+        });
+        if let Some(shown) = &shown {
+            note_surface(&ctx, shown.response.rect, false);
+        }
+        shown
     }
 }
 
@@ -142,7 +187,9 @@ impl BackingModal {
     }
     pub fn show<R>(self, ctx: &Context, body: impl FnOnce(&mut egui::Ui) -> R) -> egui::ModalResponse<R> {
         if !crate::blur::enabled() || ctx.viewport_id() != egui::ViewportId::ROOT {
-            return self.modal.show(ctx, body);
+            let shown = self.modal.show(ctx, body);
+            note_surface(ctx, shown.response.rect, true);
+            return shown;
         }
         // Blur the preceding UI before native dimming, then blur the dialog's immediate
         // backdrop after dimming. Native Modal retains focus, input shielding and closing.
@@ -150,7 +197,9 @@ impl BackingModal {
         let backdrop = Frame::NONE.fill(self.modal.backdrop_color);
         painter.add(crate::blur::decorate(&painter, backdrop, ctx.content_rect(), egui::Shape::Noop));
         let frame = self.modal.frame.unwrap_or_else(|| Frame::popup(&ctx.global_style()));
-        self.modal.frame(Frame::NONE).show(ctx, |ui| Container::show_backing(ui, frame, body).inner)
+        let shown = self.modal.frame(Frame::NONE).show(ctx, |ui| Container::show_backing(ui, frame, body).inner);
+        note_surface(ctx, shown.response.rect, true);
+        shown
     }
 }
 
@@ -264,7 +313,13 @@ impl<'a> FeatureWindow<'a> {
         background: Option<Background>,
         body: impl FnOnce(&mut egui::Ui) -> R,
     ) -> Option<egui::InnerResponse<Option<R>>> {
-        let Some(background) = background else { return self.window.show(ctx, body) };
+        let Some(background) = background else {
+            let shown = self.window.show(ctx, body);
+            if let Some(shown) = &shown {
+                note_surface(ctx, shown.response.rect, false);
+            }
+            return shown;
+        };
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, self.id));
         let slot = painter.add(egui::Shape::Noop);
         let mut host_painter = None;
@@ -276,6 +331,9 @@ impl<'a> FeatureWindow<'a> {
             host_painter = Some(painter);
             body(ui)
         });
+        if let Some(shown) = &shown {
+            note_surface(ctx, shown.response.rect, false);
+        }
         if let (Some(shown), Some(painter)) = (&shown, host_painter) {
             // Window relocates inner_margin into an internal content Frame. Its final
             // Area response still includes all margins and the original stroke width.

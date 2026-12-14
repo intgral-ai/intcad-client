@@ -97,15 +97,15 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_(p, "name").ok_or_else(|| bad("project.create", "missing `name`"))?.trim().to_string();
     let folder = str_(p, "folder").ok_or_else(|| bad("project.create", "missing `folder`"))?.to_string();
     let parent = PathBuf::from(&folder);
-    let made = crate::project::create(&parent, &name, &name).map_err(|error| bad("project.create", error.to_string()))?;
-    let root = made.project.root().to_path_buf();
     // The design that is open goes into the project, so one call leaves a project that opens and
-    // a design that is already saved in it. A save failure removes the folder just made.
-    let saved = s.execute("file.save_as", &json!({ "path": made.design.to_string_lossy(), "overwrite": true }));
-    if let Err(error) = saved {
-        let _ = std::fs::remove_dir_all(&root);
-        return Err(error);
-    }
+    // a design that is already saved in it. The shared helper removes the folder on a failed save.
+    let made = crate::project::create_saved(&parent, &name, &name, |design| {
+        s.execute("file.save_as", &json!({ "path": design.to_string_lossy(), "overwrite": true }))
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    })
+    .map_err(|error| bad("project.create", error.to_string()))?;
+    let root = made.project.root().to_path_buf();
     let reply = CreateReply {
         project: root.display().to_string(),
         design: made.design.display().to_string(),
