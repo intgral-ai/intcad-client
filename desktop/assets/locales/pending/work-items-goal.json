@@ -162,8 +162,7 @@
     "ui.work_items_goal_refresh": "Use Refresh to reread the local goal separately.",
     "ui.work_items_goal_current_tip": "Now displayed goal commit",
     "ui.work_items_decision_continue": "The person chose {option}. Continue.",
-    "ui.work_items_accept_ask_assistant": "Ask the assistant to bring in the main design's changes",
-    "ui.work_items_accept_ask_assistant_prompt": "The person accepted this review. Bring the main design's changes into the goal and continue."
+    "ui.work_items_accept_ask_assistant": "Ask the assistant to bring in the main design's changes"
   },
   "zh": {
     "ui.work_items_delivery_view_model": "查看交付的模型",
@@ -328,7 +327,6 @@
     "ui.work_items_goal_refresh": "可用“刷新”单独重新读取本地目标。",
     "ui.work_items_goal_current_tip": "当前显示的目标提交",
     "ui.work_items_decision_continue": "用户选择了“{option}”。请继续。",
-    "ui.work_items_accept_ask_assistant": "请助手引入主设计中的更改",
-    "ui.work_items_accept_ask_assistant_prompt": "用户已接受此复核。请把主设计中的更改引入目标并继续。"
+    "ui.work_items_accept_ask_assistant": "请助手引入主设计中的更改"
   }
 }
