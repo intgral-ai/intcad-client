@@ -400,7 +400,8 @@ await fixture(async function deliveryWhyAndUndo(page, push, language, words) {
   const ready = { ...input, workItems: { ...listed, history }, answered: [{ ask: read.ask, n: 2, ok: true }] };
   await push(ready);
   const historyText = await page.locator('#work-item-history').locator('..').innerText();
-  assert.equal(historyText.includes(strings.workItemsActorNotRecorded), true,
+  const notRecorded = language === 'zh' ? '未记录' : 'Not recorded';
+  assert.equal(historyText.includes(notRecorded), true,
     'deliveryWhyAndUndo: an undo with no recorded actor says so');
   assert.equal(historyText.includes('hostile-deliverer-5522'), false,
     'deliveryWhyAndUndo: the delivery person and time are not credited for an unknown undo');
@@ -477,7 +478,10 @@ await fixture(async function actorIdsStayInTechnicalDetails(page, push, language
   for (const id of ['hostile-account-7719', 'other-account-9002', 'legacy-person@example.invalid']) {
     assert.equal(visible.includes(id), false, `actorIdsStayInTechnicalDetails: ${id} stays in the details`);
   }
-  for (const word of [strings.workItemsActorYou, strings.workItemsActorAssistantForYou, strings.workItemsActorAnother]) {
+  const actorWords = language === 'zh'
+    ? { you: '你', assistant: '助手（代你）', another: '另一个账号', account: '某个账号', notRecorded: '未记录' }
+    : { you: 'You', assistant: 'The assistant, for you', another: 'Another account', account: 'An account', notRecorded: 'Not recorded' };
+  for (const word of [actorWords.you, actorWords.assistant, actorWords.another]) {
     assert.equal(await shell().getByText(word, { exact: true }).count() > 0, true,
       `actorIdsStayInTechnicalDetails: ${word} names the actor`);
   }
@@ -486,6 +490,6 @@ await fixture(async function actorIdsStayInTechnicalDetails(page, push, language
   assert.equal((await shell().innerText()).includes('hostile-account-7719'), true,
     'actorIdsStayInTechnicalDetails: the raw account id is copyable in the details');
   await push({ workItems, workItemsSelfActor: null, workItemsCanComment: false });
-  assert.equal(await shell().getByText(strings.workItemsActorAnAccount, { exact: true }).count() > 0, true,
+  assert.equal(await shell().getByText(actorWords.account, { exact: true }).count() > 0, true,
     'actorIdsStayInTechnicalDetails: signed out names an account, never an id');
 });
