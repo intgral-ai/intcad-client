@@ -2196,9 +2196,10 @@ fn a_call_queued_before_a_reload_is_refused_after_approval() {
         assert!(std::time::Instant::now() < deadline, "the bridge never asked for approval");
         std::thread::yield_now();
     };
-    // The page reloads while the call waits for its approval.
-    ui::tickets::test_reload_page(&mut usable.app);
+    // The page reloads to a new ready generation while the call waits for its approval.
+    ui::tickets::test_bump_page_activation(&mut usable.app);
     usable.app.logic(&usable.ctx);
+    assert_eq!(usable.state()["workItemsReady"], true, "the new generation is ready");
     ui::agent_chat::approve(&mut usable.app, id, true);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     let refused = loop {
