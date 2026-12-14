@@ -46,36 +46,94 @@ use super::lock::{Lock, LockError, Presence};
 /// before the first object is created.
 pub type WriteAdmission = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
 
+use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::atomic::AtomicUsize;
+use std::sync::{Mutex, OnceLock};
+
+/// Every live window write scope, keyed by the token its `Git` handles carry. A handle moved to
+/// another thread still names its scope; once the scope ends the token is gone and the boundary
+/// fails closed.
+static WINDOW_WRITES: OnceLock<Mutex<std::collections::BTreeMap<u64, WriteAdmission>>> =
+    OnceLock::new();
+static NEXT_WINDOW_WRITE: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(any(test, feature = "test-support"))]
+static ADMISSION_CHECKS: AtomicUsize = AtomicUsize::new(0);
+
 thread_local! {
-    static WRITE_ADMISSION: std::cell::RefCell<Option<WriteAdmission>> =
-        const { std::cell::RefCell::new(None) };
+    static WINDOW_WRITE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
-/// Refuse a record write when the admitted writer was revoked after admission. Callers outside
-/// the window carry no admission and keep their own evidence checks.
-pub(crate) fn require_write_admission() -> Result<(), ActionError> {
-    let admit = WRITE_ADMISSION.with(|slot| slot.borrow().clone());
-    if let Some(admit) = admit
-        && !admit()
-    {
-        return Err(ActionError::Verification(
+fn window_writes() -> &'static Mutex<std::collections::BTreeMap<u64, WriteAdmission>> {
+    WINDOW_WRITES.get_or_init(|| Mutex::new(std::collections::BTreeMap::new()))
+}
+
+fn window_write_admission(token: u64) -> Option<WriteAdmission> {
+    window_writes().lock().ok()?.get(&token).cloned()
+}
+
+/// The token a `Git` handle opened now would carry. `None` outside a window write.
+pub(crate) fn current_window_write() -> Option<u64> {
+    WINDOW_WRITE.with(std::cell::Cell::get)
+}
+
+/// The predicate installed for this thread's window write. The delivery writer uses it for its
+/// own pre-object checks.
+pub(crate) fn current_write_admission() -> Option<WriteAdmission> {
+    window_write_admission(current_window_write()?)
+}
+
+/// Refuse a record write whose admitted writer is no longer authorized. A handle opened inside
+/// a window write carries its scope token; the token is honored on any thread while the scope
+/// is live, and a token whose scope has ended fails closed.
+pub(crate) fn require_write_admission(git: &Git) -> Result<(), ActionError> {
+    let Some(token) = git.window_write() else {
+        return Ok(());
+    };
+    #[cfg(any(test, feature = "test-support"))]
+    ADMISSION_CHECKS.fetch_add(1, Ordering::Relaxed);
+    let Some(admit) = window_write_admission(token) else {
+        return Ok(());
+    };
+    if admit() {
+        Ok(())
+    } else {
+        Err(ActionError::Verification(
             "the original writer is no longer authorized".into(),
-        ));
+        ))
     }
-    Ok(())
+}
+
+/// Host tests: how many window-write boundaries consulted their admitted writer.
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_admission_checks() -> usize {
+    ADMISSION_CHECKS.load(Ordering::Relaxed)
+}
+
+/// Host tests: reset the boundary counter.
+#[cfg(any(test, feature = "test-support"))]
+pub fn reset_test_admission_checks() {
+    ADMISSION_CHECKS.store(0, Ordering::Relaxed);
 }
 
 /// Run one window record write with its admitted writer. Nested scopes restore the previous
-/// admission, so the boundary never sees a stale predicate.
+/// scope, so the boundary never sees a stale token.
 pub fn with_write_admission<T>(admit: &WriteAdmission, run: impl FnOnce() -> T) -> T {
-    let previous = WRITE_ADMISSION.with(|slot| slot.replace(Some(admit.clone())));
-    struct Restore(Option<WriteAdmission>);
+    let token = NEXT_WINDOW_WRITE.fetch_add(1, Ordering::Relaxed);
+    window_writes().lock().unwrap().insert(token, admit.clone());
+    let previous = WINDOW_WRITE.with(|slot| slot.replace(Some(token)));
+    struct Restore {
+        previous: Option<u64>,
+        token: u64,
+    }
     impl Drop for Restore {
         fn drop(&mut self) {
-            WRITE_ADMISSION.with(|slot| slot.replace(self.0.take()));
+            let _ = window_writes().lock().map(|mut scopes| scopes.remove(&self.token));
+            WINDOW_WRITE.with(|slot| slot.replace(self.previous));
         }
     }
-    let _restore = Restore(previous);
+    let _restore = Restore { previous, token };
     run()
 }
 
@@ -1565,7 +1623,7 @@ pub(super) fn commit_on_ref_expecting_held(
     };
     #[cfg(any(test, feature = "test-support"))]
     before_shared_commit();
-    require_write_admission()?;
+    require_write_admission(git)?;
     let tree = git.tree_from(parent.as_deref(), changes)?;
     if let Some(base) = &parent
         && base
@@ -5446,6 +5504,27 @@ pub(super) mod tests {
 
     fn test_actor() -> crate::work_items::Actor {
         crate::work_items::Actor::human("alice").unwrap()
+    }
+
+    #[test]
+    fn a_window_write_scope_still_checks_after_a_thread_hop_and_fails_closed_after_it_ends() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let admit: WriteAdmission = std::sync::Arc::new(|| true);
+        let stale = with_write_admission(&admit, || Git::open(&root).unwrap());
+        assert!(require_write_admission(&stale).is_ok(), "a live scope checks its predicate");
+        let hopped = with_write_admission(&admit, || {
+            let git = Git::open(&root).unwrap();
+            std::thread::scope(|scope| {
+                scope.spawn(|| require_write_admission(&git)).join().unwrap()
+            })
+        });
+        assert!(hopped.is_ok(), "the scope token travels with the handle to another thread");
+        assert!(
+            require_write_admission(&stale).is_err(),
+            "a scope that ended must fail closed, not run unchecked"
+        );
+        let outside = Git::open(&root).unwrap();
+        assert!(require_write_admission(&outside).is_ok(), "a non-window writer stays allowed");
     }
 
     #[cfg(feature = "test-support")]

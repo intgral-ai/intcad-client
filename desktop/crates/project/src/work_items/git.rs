@@ -165,6 +165,9 @@ pub struct Git {
     inbox_read: bool,
     strict_refs: bool,
     history_budget: Option<Arc<Mutex<HistoryBudget>>>,
+    /// The window write scope this handle was opened in. It travels with clones and across
+    /// threads; the shared record boundary refuses a stale token.
+    window_write: Option<u64>,
     facts: RepoFacts,
 }
 
@@ -482,6 +485,7 @@ impl Git {
             inbox_read: WINDOW_EVIDENCE.with(|budget| budget.borrow().is_some()),
             strict_refs: false,
             history_budget: None,
+            window_write: super::action::current_window_write(),
             facts: RepoFacts::default(),
         })
     }
@@ -512,6 +516,7 @@ impl Git {
             inbox_read: WINDOW_EVIDENCE.with(|budget| budget.borrow().is_some()),
             strict_refs: false,
             history_budget: Some(budget),
+            window_write: super::action::current_window_write(),
             facts: RepoFacts::default(),
         })
     }
@@ -735,6 +740,11 @@ impl Git {
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn test_clear_count(&self) -> usize {
         self.facts.clears.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The window write scope this handle was opened in, if any.
+    pub(crate) fn window_write(&self) -> Option<u64> {
+        self.window_write
     }
 
     /// A handle for one operation, with fresh repository-fact caches. Jobs capture this at

@@ -48,7 +48,7 @@ pub use deliver::set_test_before_delivery_objects;
 #[cfg(feature = "test-support")]
 pub use action::set_test_before_shared_commit;
 #[cfg(feature = "test-support")]
-pub use integrate::{set_test_before_integrate_checkpoint, set_test_before_integrate_write};
+pub use integrate::{set_test_after_integrate_tree, set_test_before_integrate_checkpoint, set_test_before_integrate_write};
 #[cfg(feature = "test-support")]
 pub use store::test_hooks::set_before_checked_commit as set_test_before_edit_commit;
 #[cfg(feature = "test-support")]

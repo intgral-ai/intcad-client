@@ -2003,6 +2003,73 @@ fn goal_delivery_outside_the_acceptance_writer_is_refused_for_every_caller() {
 
 #[cfg(feature = "test-support")]
 #[test]
+fn a_person_cannot_use_the_assistant_evidence_writer() {
+    use intcad_project::work_items::deliver::accept_and_deliver_goal;
+
+    let project = Project::new("person-not-evidence");
+    let (_, candidate) = build_passing(&project, "refs/heads/main", false);
+    let refs = || project.git.text(&["show-ref"]).unwrap();
+    let before = refs();
+    let refused = intcad_project::work_items::deliver_goal_checked(
+        &project.root,
+        &human_actor(),
+        GOAL,
+        &candidate.review,
+        &project.base,
+        || true,
+    )
+    .unwrap_err();
+    assert!(
+        refused.to_string().contains("Assistant") || refused.to_string().contains("person accepts"),
+        "{refused}"
+    );
+    assert_eq!(refs(), before, "a person's refused evidence delivery moved a ref");
+    let delivery = accept_and_deliver_goal(
+        &project.root,
+        &human_actor(),
+        GOAL,
+        &candidate.review,
+        &project.base,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        project.git.ref_target("refs/heads/main").unwrap().unwrap(),
+        delivery.commit,
+        "acceptance still delivers for a person"
+    );
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn assistant_delivery_consults_its_admitted_writer() {
+    use intcad_project::work_items::action::WriteAdmission;
+    use std::sync::Arc;
+
+    let project = Project::new("assistant-delivery-admission");
+    let (_, candidate) = build_passing(&project, "refs/heads/main", false);
+    close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
+    let live: WriteAdmission = Arc::new(|| true);
+    intcad_project::work_items::action::reset_test_admission_checks();
+    intcad_project::work_items::action::with_write_admission(&live, || {
+        intcad_project::work_items::deliver_goal_checked(
+            &project.root,
+            &agent_actor(),
+            GOAL,
+            &candidate.review,
+            &project.base,
+            || true,
+        )
+        .unwrap()
+    });
+    assert!(
+        intcad_project::work_items::action::test_admission_checks() > 0,
+        "the delivery never consulted its admitted writer"
+    );
+}
+
+#[cfg(feature = "test-support")]
+#[test]
 fn window_budget_12_and_50() {
     use intcad_project::work_items::git::{reset_test_spawn_count, set_test_spawn_cost, test_spawn_count};
     use std::time::Duration;

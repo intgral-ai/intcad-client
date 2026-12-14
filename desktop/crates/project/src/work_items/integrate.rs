@@ -20,6 +20,8 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
     static BEFORE_INTEGRATE_CHECKPOINT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+    static AFTER_INTEGRATE_TREE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Run once, immediately before an integration's first write. Test-only.
@@ -32,6 +34,21 @@ pub fn set_test_before_integrate_write(hook: Box<dyn FnOnce()>) {
 #[cfg(any(test, feature = "test-support"))]
 pub fn set_test_before_integrate_checkpoint(hook: Box<dyn FnOnce()>) {
     BEFORE_INTEGRATE_CHECKPOINT.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+/// Run once, immediately after the candidate tree is written and before its review is
+/// recorded. Test-only.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_after_integrate_tree(hook: Box<dyn FnOnce()>) {
+    AFTER_INTEGRATE_TREE.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn after_integrate_tree() {
+    let hook = AFTER_INTEGRATE_TREE.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook {
+        hook();
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -51,8 +68,8 @@ fn before_integrate_checkpoint() {
 }
 
 /// Refuse a window integration whose admitted writer was revoked after admission.
-fn require_write_admission() -> Result<(), IntegrationError> {
-    super::action::require_write_admission().map_err(|error| IntegrationError::Refused {
+fn require_write_admission(git: &Git) -> Result<(), IntegrationError> {
+    super::action::require_write_admission(git).map_err(|error| IntegrationError::Refused {
         reason: super::RefusalReason::SignIn,
         message: error.to_string(),
     })
@@ -477,7 +494,7 @@ impl Integration {
             })?;
         #[cfg(any(test, feature = "test-support"))]
         before_integrate_write();
-        require_write_admission()?;
+        require_write_admission(&git)?;
         let id = format::new_id();
         let worktree = git.private("worktrees")?.join(&id);
         git.worktree_add_unpopulated(&worktree, &target_tip)?;
@@ -557,7 +574,7 @@ impl Integration {
         let bytes = serde_json::to_vec(&record).map_err(|error| IntegrationError::Io(error.to_string()))?;
         #[cfg(any(test, feature = "test-support"))]
         before_integrate_checkpoint();
-        require_write_admission()?;
+        require_write_admission(&self.git)?;
         write_owned_file(&self.git, parent, name, &bytes, true)?;
         Ok(self.id.clone())
     }
@@ -896,7 +913,7 @@ impl Integration {
         {
             return Err(IntegrationError::Invalid("the validated model no longer matches a regular conflict path".into()));
         }
-        require_write_admission()?;
+        require_write_admission(&self.git)?;
         let object = self.git.write_blob(bytes)?;
         run_text(&self.worktree, &["update-index", "--add", "--cacheinfo", &format!("{mode},{object},{path}")])?;
         self.last_snapshot = Some(snapshot(&self.worktree, &admin)?);
@@ -978,8 +995,10 @@ impl Integration {
                     .collect(),
             ));
         }
-        require_write_admission()?;
+        require_write_admission(&self.git)?;
         let tree = run_text(&self.worktree, &["write-tree"])?;
+        #[cfg(any(test, feature = "test-support"))]
+        after_integrate_tree();
         // Git can update its index's cache-tree extension while writing a tree.
         // Preserve this exact index if commit creation or review publication fails.
         self.last_snapshot = Some(snapshot(&self.worktree, &admin)?);
