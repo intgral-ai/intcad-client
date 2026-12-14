@@ -1741,6 +1741,7 @@ fn panel_history_reads_a_pinned_checked_out_target_without_writing() {
     git.text(&["commit", "-qm", "a later comment"]).unwrap();
     git.text(&["revert", "--no-edit", "-m", "1", &delivery.commit]).unwrap();
     let tip = git.resolve(target).unwrap();
+    let undone_at = git.text(&["show", "-s", "--format=%cI", &tip]).unwrap();
     git.text(&["replace", &delivery.commit, &parent]).unwrap();
     assert!(panel.refresh(&context));
     settle_read(&mut panel);
@@ -1771,7 +1772,7 @@ fn panel_history_reads_a_pinned_checked_out_target_without_writing() {
         "commit": delivery.commit, "path": delivery.receipt, "actor": "reported-actor", "recordedAt": recorded_at,
         "actorProvenance": "reported_unverified", "target": parent, "source": source,
         "candidate": candidate.tree, "decision": "approved", "present": false, "undone": true,
-        "undoneActor": null, "undoneAt": recorded_at,
+        "undoneActor": null, "undoneAt": undone_at,
     }));
     assert_eq!(history_state(&panel)["tip"], tip);
     assert_eq!(std::fs::read(git.git_dir().join("index")).unwrap(), index);
