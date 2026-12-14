@@ -1,22 +1,36 @@
 """Load the package inputs of one waiting protected Client release run.
 
-The protected producer runs while ``desktop-release.yml`` waits at the
-``intcad-linux-tarball-approval`` environment gate. Before it may stage any
-package it must prove that the run's own, unexpired, exact artifacts are the
-release inputs:
+The protected producer runs on the Jammy job only, while ``desktop-release.yml``
+waits at the ``intcad-linux-tarball-approval`` environment gate. The shared hash
+helper uses POSIX open flags, so this module refuses to run on Windows. Before
+it may stage any package it must prove that the run's own, unexpired, exact
+artifacts are the release inputs:
 
 * the run is the one registered release workflow on ``refs/heads/main`` of this
   repository, first attempt, protected actor, and its head SHA is the workflow
-  SHA;
+  SHA; it called ``.github/workflows/desktop-build.yml`` at that same SHA;
+* the run is paused at the Linux tarball approval environment. GitHub reports
+  ``waiting`` for a run paused at environment protection, so ``waiting`` or
+  ``in_progress`` is accepted only while ``pending_deployments`` lists that
+  environment; the run, attempt and gate are re-read at the end;
 * the admission, Linux build and both native scopes succeeded;
-* every required artifact exists exactly once by exact name, is unexpired,
-  belongs to this run and head SHA, and has the expected archive digest and
-  ZIP member set;
-* the release binding and admission parse, agree with each other, name this
-  run, and the Linux payload is accepted by the existing pure verifier in
+* every required artifact exists exactly once by exact name, is unexpired with
+  at least the requested remaining lifetime, belongs to this run and head SHA,
+  and has the expected archive length and digest and ZIP member set;
+* the release binding and admission parse and equal the owner-approved values
+  read from the control checkout at the run's head SHA: the build policy
+  constants, ``platform_eligibility_approvals.json`` and the release contract
+  digest. Expectations never come from the downloaded binding;
+* the Linux payload is accepted by the existing pure verifier in
   ``linux_build_payload.py`` after the facts are reconstructed from the
   authenticated archive. The producer's own ``GITHUB_*`` context is never
   synthesized.
+
+The caller must supply ``control``: the checkout of the run's head SHA that the
+producer already trusts. ``load_release`` refuses unless
+``git -C control rev-parse HEAD`` equals the run's head SHA. ``verify_candidate``
+checks a Client source checkout's commit, tree and ``desktop/Cargo.lock``
+SHA-256 against the admitted binding before a later step uses it.
 
 This module reads only. It downloads into a private directory, does not run a
 packager, does not upload, and does not approve the waiting environment. The
@@ -25,8 +39,14 @@ those links stay caller-trusted exactly as the existing lanes document.
 """
 
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from importlib.util import module_from_spec, spec_from_file_location
+import hashlib
+import os
 from pathlib import Path
 import re
+import subprocess
+import sys
 import time
 from typing import Protocol
 from urllib.request import ProxyHandler, Request, build_opener
@@ -37,6 +57,7 @@ import linux_tarball_workflow as intake
 import make_linux_tarball as producer
 import native_package_readback as native
 import native_package_workflow as native_workflow
+import release_admission as admission_module
 
 
 # Reuse the tarball consumer's refusal so callers catch one class per release.
@@ -45,18 +66,32 @@ Refused = intake.Refused
 RELEASE_WORKFLOW_PATH = ".github/workflows/desktop-release.yml"
 RELEASE_BRANCH = "main"
 RELEASE_EVENT = "workflow_dispatch"
-# Display names of the registered jobs in .github/workflows/desktop-build.yml.
-REQUIRED_JOBS = (
+# The caller job display name GitHub prefixes onto every called job name.
+CALLER_JOB = "Qualify the pinned Client with the protected desktop build"
+CALLER_PREFIX = f"{CALLER_JOB} / "
+# Display names of the registered jobs in .github/workflows/desktop-build.yml,
+# as the release run reports them through the caller workflow.
+REQUIRED_JOBS = tuple(CALLER_PREFIX + name for name in (
     "Admit approved Platform evidence for a release",
     "build",
     "Verify the one Linux build payload",
     "windows",
     "macos",
-)
+))
+CALLED_WORKFLOW = f"{payload.REPOSITORY}/.github/workflows/desktop-build.yml"
+GATE_ENVIRONMENT = intake.POLICY_ENVIRONMENT
 NATIVE_LABELS = {
     kind: lanes[0] for kind, lanes in native_workflow.LANES.items()
 }
 NATIVE_RECEIPT_MEMBER = "receipt.json"
+
+CONTROL_POLICY = Path(".github/scripts/desktop_build_policy.py")
+CONTROL_QUALIFICATION = Path(".github/scripts/desktop_build_qualification.json")
+CONTROL_APPROVALS = Path(
+    ".github/release-drafts/platform_eligibility_approvals.json")
+CONTROL_CONTRACT = Path(
+    ".github/release-drafts/client_release_formats.v1.json")
+SOURCE_LOCK = Path("desktop/Cargo.lock")
 
 ADMISSION_ARCHIVE = "admission.zip"
 LINUX_ARCHIVE = "linux-payload.zip"
@@ -64,21 +99,28 @@ LINUX_RECEIPT_ARCHIVE = "linux-receipt.zip"
 NATIVE_ARCHIVE = "native-payload-{kind}.zip"
 NATIVE_RECEIPT_ARCHIVE = "native-receipt-{kind}.zip"
 
+MIN_LIFETIME = timedelta(hours=72)
 MAX_RUN_BYTES = 1024 * 1024
 MAX_JOBS_BYTES = 4 * 1024 * 1024
 MAX_ARTIFACT_PAGE_BYTES = 4 * 1024 * 1024
+MAX_PENDING_BYTES = 256 * 1024
+MAX_CONTROL_BYTES = 8 * 1024 * 1024
+MAX_SOURCE_BYTES = 8 * 1024 * 1024
 MAX_JOBS = 100
 MAX_ARTIFACTS = 500
 MAX_ARTIFACT_PAGES = 5
 READ_TIMEOUT = 180
 READ_TIMEOUT_SECONDS = 20
+GIT_TIMEOUT = 30
 
+_TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 _ID = r"[1-9][0-9]{0,19}"
 _PAGE = r"[1-9][0-9]{0,2}"
 _ROUTE = re.compile(
     rf"repos/{re.escape(payload.REPOSITORY)}/actions/(?:"
     rf"runs/{_ID}(?:/attempts/1/jobs\?per_page=100"
-    rf"|/artifacts\?per_page=100&page={_PAGE})?|artifacts/{_ID}(?:/zip)?)"
+    rf"|/artifacts\?per_page=100&page={_PAGE}|/pending_deployments)?"
+    rf"|artifacts/{_ID}(?:/zip)?)"
 )
 
 # Fixed routes. The by-ID metadata and ZIP routes come from the existing
@@ -91,6 +133,9 @@ JOBS_ROUTE = (
 ARTIFACTS_ROUTE = (
     f"repos/{payload.REPOSITORY}/actions/runs/{{run_id}}/artifacts"
     "?per_page=100&page={page}"
+)
+PENDING_ROUTE = (
+    f"repos/{payload.REPOSITORY}/actions/runs/{{run_id}}/pending_deployments"
 )
 
 
@@ -174,21 +219,39 @@ class GitHubReader:
         self._read(path, limit, sink)
 
 
-def load_release(run_id: int, reader: Reader, work: Path) -> ReleaseInputs:
-    """Return the verified inputs of one waiting protected release run."""
+def load_release(
+    run_id: int,
+    reader: Reader,
+    work: Path,
+    *,
+    control: Path,
+    now: datetime | None = None,
+    min_lifetime: timedelta = MIN_LIFETIME,
+) -> ReleaseInputs:
+    """Return the verified inputs of one waiting protected release run.
+
+    ``control`` must be the checkout of the run's head SHA. ``now`` is the
+    caller's sampled UTC time; artifacts must have ``min_lifetime`` left.
+    """
+    _require_posix()
     intake._require(intake._positive(run_id), "invalid release run ID")
     intake._require(isinstance(work, Path) and work.is_absolute(),
                     "release work directory must be absolute")
+    now, min_lifetime = _sampled_time(now, min_lifetime)
 
     run = _document(reader, RUN_ROUTE.format(run_id=run_id), MAX_RUN_BYTES,
                     "release run record")
-    workflow_sha = _validate_run(run, run_id)
+    state = _validate_run(run, run_id)
     _validate_jobs(
         _document(reader, JOBS_ROUTE.format(run_id=run_id), MAX_JOBS_BYTES,
                   "release jobs record"),
-        run_id=run_id, workflow_sha=workflow_sha,
+        run_id=run_id, workflow_sha=state["workflow_sha"],
     )
-    context = {"run_id": run_id, "workflow_sha": workflow_sha}
+    _require_gate(reader, run_id)
+    approved = _approved_release(
+        control, run_id=run_id, workflow_sha=state["workflow_sha"],
+    )
+    context = {"run_id": run_id, "workflow_sha": state["workflow_sha"]}
     records = _artifact_listing(reader, run_id)
     root = _work_directory(work)
 
@@ -197,22 +260,26 @@ def load_release(run_id: int, reader: Reader, work: Path) -> ReleaseInputs:
     )
     admission_path = root / ADMISSION_ARCHIVE
     _download(reader, admission_record, intake.ADMISSION_ARTIFACT_NAME,
-              intake.MAX_ADMISSION_ARCHIVE_BYTES, admission_path, context)
-    binding, binding_sha256, admission = _release_documents(admission_path,
-                                                            context)
+              intake.MAX_ADMISSION_ARCHIVE_BYTES, admission_path, context,
+              now=now, min_lifetime=min_lifetime)
+    binding, binding_sha256, admission = _release_documents(
+        admission_path, context, approved,
+    )
 
     linux_payload, linux_facts = _linux_inputs(
         reader, records, root, binding=binding, admission=admission,
-        run_id=run_id, workflow_sha=workflow_sha,
+        run_id=run_id, workflow_sha=state["workflow_sha"],
+        now=now, min_lifetime=min_lifetime,
     )
     native_payloads, native_facts = _native_inputs(
         reader, records, root, binding=binding, run_id=run_id,
-        workflow_sha=workflow_sha,
+        workflow_sha=state["workflow_sha"], now=now, min_lifetime=min_lifetime,
     )
+    _recheck_release(reader, run_id, state)
     return ReleaseInputs(
         run_id=run_id,
         run_attempt=1,
-        workflow_sha=workflow_sha,
+        workflow_sha=state["workflow_sha"],
         binding=binding,
         binding_sha256=binding_sha256,
         admission=admission,
@@ -221,6 +288,48 @@ def load_release(run_id: int, reader: Reader, work: Path) -> ReleaseInputs:
         native_payloads=native_payloads,
         native_facts=native_facts,
     )
+
+
+def verify_candidate(source: Path, release: ReleaseInputs) -> None:
+    """Require the Client checkout to be the admitted binding's exact source.
+
+    This checks the commit, tree and raw ``desktop/Cargo.lock`` digest only.
+    It does not build, qualify or accept the candidate.
+    """
+    _require_posix()
+    intake._require(type(release) is ReleaseInputs, "invalid release inputs")
+    intake._require(isinstance(source, Path) and source.is_absolute()
+                    and source.is_dir(), "candidate checkout is missing")
+    binding = release.binding
+    intake._require(_git_revision(source, "HEAD", "candidate checkout")
+                    == binding["sourceRevision"],
+                    "candidate checkout is not the approved source revision")
+    intake._require(_git_revision(source, "HEAD^{tree}", "candidate checkout")
+                    == binding["sourceTree"],
+                    "candidate checkout tree differs from the approved source")
+    try:
+        raw = intake._read_regular(source / SOURCE_LOCK, MAX_SOURCE_BYTES,
+                                   "candidate Desktop lock")
+    except FileNotFoundError:
+        raise Refused("candidate Desktop lock is missing") from None
+    intake._require(intake._sha(raw) == binding["lockSha256"],
+                    "candidate Desktop lock differs from the approved lock")
+
+
+def _require_posix():
+    intake._require(os.name == "posix" and sys.platform != "win32",
+                    "the release input loader requires a POSIX runner")
+
+
+def _sampled_time(now, min_lifetime):
+    if now is None:
+        now = datetime.now(timezone.utc)
+    intake._require(type(now) is datetime and now.utcoffset() is not None,
+                    "release input time must be an aware datetime")
+    intake._require(type(min_lifetime) is timedelta
+                    and min_lifetime >= timedelta(0),
+                    "invalid minimum artifact lifetime")
+    return now.astimezone(timezone.utc), min_lifetime
 
 
 def _read(reader, path, limit, label):
@@ -250,9 +359,9 @@ def _validate_run(run, run_id):
     intake._require(type(run.get("run_attempt")) is int
                     and run.get("run_attempt") == 1,
                     "release run is not the first attempt")
-    intake._require(run.get("status") == "in_progress"
+    intake._require(run.get("status") in ("waiting", "in_progress")
                     and run.get("conclusion") is None,
-                    "release run is not a waiting run")
+                    "release run is not paused at the approval gate")
     repository = run.get("repository")
     intake._require(type(repository) is dict
                     and repository.get("id") == payload.REPOSITORY_ID,
@@ -267,7 +376,28 @@ def _validate_run(run, run_id):
     workflow_sha = run.get("head_sha")
     intake._require(intake._matches(intake.COMMIT, workflow_sha),
                     "invalid release workflow SHA")
-    return workflow_sha
+    _validate_referenced_workflows(run.get("referenced_workflows"),
+                                   workflow_sha)
+    return {"workflow_sha": workflow_sha, "status": run["status"]}
+
+
+def _validate_referenced_workflows(value, workflow_sha):
+    intake._require(type(value) is list and value, "release called no workflow")
+    called = []
+    for row in value:
+        intake._require(type(row) is dict and type(row.get("path")) is str
+                        and type(row.get("sha")) is str
+                        and type(row.get("ref")) is str,
+                        "invalid referenced workflow record")
+        if row["path"].startswith(CALLED_WORKFLOW + "@"):
+            called.append(row)
+    intake._require(len(called) == 1,
+                    "release did not call the desktop build workflow exactly once")
+    row = called[0]
+    intake._require(row["path"] == f"{CALLED_WORKFLOW}@{workflow_sha}"
+                    and row["sha"] == workflow_sha
+                    and row["ref"] == f"refs/heads/{RELEASE_BRANCH}",
+                    "release called another desktop build revision")
 
 
 def _validate_jobs(document, *, run_id, workflow_sha):
@@ -296,6 +426,41 @@ def _validate_jobs(document, *, run_id, workflow_sha):
                         f"release job {name!r} is not from this run attempt")
         intake._require(row.get("head_sha") == workflow_sha,
                         f"release job {name!r} is not at the release workflow SHA")
+
+
+def _pending_environments(reader, run_id):
+    document = _document(reader, PENDING_ROUTE.format(run_id=run_id),
+                         MAX_PENDING_BYTES, "release pending deployments")
+    intake._require(type(document) is list, "invalid pending deployments")
+    names = []
+    for row in document:
+        intake._require(type(row) is dict, "invalid pending deployment record")
+        environment = row.get("environment")
+        intake._require(type(environment) is dict
+                        and type(environment.get("name")) is str
+                        and bool(environment["name"]),
+                        "invalid pending deployment environment")
+        names.append(environment["name"])
+    return names
+
+
+def _require_gate(reader, run_id):
+    names = _pending_environments(reader, run_id)
+    intake._require(names.count(GATE_ENVIRONMENT) == 1,
+                    "release run is not waiting for the Linux tarball approval")
+
+
+def _recheck_release(reader, run_id, state):
+    run = _document(reader, RUN_ROUTE.format(run_id=run_id), MAX_RUN_BYTES,
+                    "release run record")
+    intake._require(type(run) is dict and run.get("id") == run_id
+                    and run.get("run_attempt") == 1
+                    and run.get("head_sha") == state["workflow_sha"],
+                    "release run changed while its inputs were loaded")
+    intake._require(run.get("status") == state["status"]
+                    and run.get("conclusion") is None,
+                    "release run is no longer paused at the approval gate")
+    _require_gate(reader, run_id)
 
 
 def _artifact_listing(reader, run_id):
@@ -356,16 +521,120 @@ def _work_directory(work):
     return work
 
 
-def _download(reader, record, name, limit, destination, context):
+def _remaining_lifetime(record, name, now, min_lifetime):
+    value = record.get("expires_at")
+    intake._require(type(value) is str and _TIMESTAMP.fullmatch(value) is not None,
+                    f"release artifact {name!r} has no valid expiry")
+    try:
+        expires = datetime.fromisoformat(value[:-1] + "+00:00")
+    except ValueError:
+        raise Refused(f"release artifact {name!r} has no valid expiry") from None
+    intake._require(expires - now >= min_lifetime,
+                    f"release artifact {name!r} expires too soon")
+
+
+def _download(reader, record, name, limit, destination, context, *, now,
+              min_lifetime):
     """Re-read the by-ID record, then download and measure the exact archive."""
-    intake._download_artifact(
+    actual, _ = intake._download_artifact(
         reader, record["id"], name, record["digest"], limit, destination,
-        same_run=context,
+        same_run=context, expected_size=record["size_in_bytes"],
     )
+    _remaining_lifetime(actual, name, now, min_lifetime)
     return destination
 
 
-def _release_documents(path, context):
+def _approved_release(control, *, run_id, workflow_sha):
+    """Return the owner-approved binding built from the trusted control tree."""
+    intake._require(isinstance(control, Path) and control.is_absolute()
+                    and control.is_dir(), "control checkout is missing")
+    intake._require(_git_revision(control, "HEAD", "control checkout")
+                    == workflow_sha,
+                    "control checkout is not at the release workflow SHA")
+    policy = _control_policy(control)
+    source = {
+        "ref": getattr(policy, "SOURCE_REF", None),
+        "revision": getattr(policy, "SOURCE_COMMIT", None),
+        "tree": getattr(policy, "SOURCE_TREE", None),
+        "lockSha256": _prefixed(getattr(policy, "LOCK_SHA256", None)),
+    }
+    engine = getattr(policy, "ENGINE_REV", None)
+    try:
+        qualification = _control_bytes(control, CONTROL_QUALIFICATION)
+        approved = admission_module.load_approved_admission(
+            control / CONTROL_APPROVALS, source_revision=source["revision"],
+        )
+    except admission_module.AdmissionError as error:
+        raise Refused(str(error)) from None
+    contract = _control_bytes(control, CONTROL_CONTRACT)
+    intake._require(intake._matches(intake.COMMIT, engine)
+                    and approved.platform_pins.record.source_revision == engine,
+                    "control policy and approval name different Engine revisions")
+    intake._require((approved.source.ref, approved.source.revision,
+                     approved.source.tree, approved.source.lock_sha256)
+                    == (source["ref"], source["revision"], source["tree"],
+                        source["lockSha256"]),
+                    "control policy and approval name different Client sources")
+    intake._require(
+        "sha256:" + hashlib.sha256(qualification).hexdigest()
+        == _prefixed(getattr(policy, "QUALIFICATION_SHA256", None)),
+        "control qualification record differs from its pinned digest")
+    intake._require(intake._sha(contract) == approved.contract_sha256,
+                    "release contract differs from the approved digest")
+    try:
+        expected = admission_module.build_release_binding(
+            approved, repository_id=payload.REPOSITORY_ID, run_id=run_id,
+            run_attempt=1, workflow_sha=workflow_sha,
+        )
+    except admission_module.AdmissionError as error:
+        raise Refused(str(error)) from None
+    return {"binding": expected, "approved": approved, "engine": engine}
+
+
+def _control_policy(control):
+    path = control / CONTROL_POLICY
+    intake._require(path.is_file() and not path.is_symlink(),
+                    "control build policy is missing")
+    spec = spec_from_file_location("_intcad_release_control_policy", path)
+    if spec is None or spec.loader is None:
+        raise Refused("control build policy cannot be loaded")
+    module = module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    except Exception:
+        raise Refused("control build policy cannot be loaded") from None
+    return module
+
+
+def _control_bytes(control, relative):
+    path = control / relative
+    try:
+        return intake._read_regular(path, MAX_CONTROL_BYTES, str(relative))
+    except FileNotFoundError:
+        raise Refused(f"control file {str(relative)!r} is missing") from None
+
+
+def _prefixed(value):
+    return None if type(value) is not str else "sha256:" + value
+
+
+def _git_revision(path, expression, label):
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(path), "rev-parse", expression],
+            capture_output=True, text=True, timeout=GIT_TIMEOUT,
+        )
+    except (OSError, subprocess.SubprocessError):
+        raise Refused(f"{label} revision is unavailable") from None
+    intake._require(result.returncode == 0,
+                    f"{label} revision is unavailable")
+    revision = result.stdout.strip()
+    intake._require(intake._matches(intake.COMMIT, revision),
+                    f"{label} revision is invalid")
+    return revision
+
+
+def _release_documents(path, context, approved):
     members = intake._read_zip_entries(path, {
         "binding.json": intake.MAX_BINDING_BYTES,
         "admission.json": intake.MAX_ADMISSION_BYTES,
@@ -381,13 +650,14 @@ def _release_documents(path, context):
                     and binding["runAttempt"] == 1
                     and binding["workflowSha"] == context["workflow_sha"],
                     "release binding is not for this protected attempt")
+    intake._require(binding == approved["binding"],
+                    "release binding differs from the approved release")
     admission = intake._json(raw_admission, "release admission")
     intake._require(type(admission) is dict
                     and type(admission.get("engineRevision")) is str,
                     "invalid release admission record")
-    intake._require(admission["engineRevision"] == payload.ENGINE_REVISION,
-                    "release admission names another Engine revision")
     binding_sha256 = intake._sha(raw_binding)
+    expected = approved["binding"]
     intake._validate_admission(
         raw_binding, raw_admission, binding_sha256=binding_sha256,
         context={
@@ -395,18 +665,26 @@ def _release_documents(path, context):
             "workflow_sha": context["workflow_sha"],
         },
         expected={
-            "qualification_sha256": binding["qualificationSha256"],
-            "engine_revision": admission["engineRevision"],
-            "source_revision": binding["sourceRevision"],
-            "source_tree": binding["sourceTree"],
-            "lock_sha256": binding["lockSha256"],
+            "qualification_sha256": expected["qualificationSha256"],
+            "engine_revision": approved["engine"],
+            "source_revision": expected["sourceRevision"],
+            "source_tree": expected["sourceTree"],
+            "lock_sha256": expected["lockSha256"],
         },
     )
+    pins = approved["approved"].platform_pins
+    platform = admission["platform"]
+    intake._require(
+        (platform["workflowId"], platform["gateJobId"], platform["artifactId"],
+         platform["archiveSha256"])
+        == (pins.workflow_id, pins.gate_job_id, pins.artifact_id,
+            pins.archive_sha256),
+        "release admission Platform evidence differs from the approval")
     return binding, binding_sha256, admission
 
 
 def _linux_inputs(reader, records, root, *, binding, admission, run_id,
-                  workflow_sha):
+                  workflow_sha, now, min_lifetime):
     """Reconstruct the producer's exact facts and accept them as the verifier would."""
     context = {"run_id": run_id, "workflow_sha": workflow_sha}
     artifact = _single_artifact(records, payload.ARTIFACT_NAME, **context)
@@ -416,9 +694,11 @@ def _linux_inputs(reader, records, root, *, binding, admission, run_id,
     archive_path = root / LINUX_ARCHIVE
     receipt_path = root / LINUX_RECEIPT_ARCHIVE
     _download(reader, artifact, payload.ARTIFACT_NAME,
-              intake.MAX_PAYLOAD_ARCHIVE_BYTES, archive_path, context)
+              intake.MAX_PAYLOAD_ARCHIVE_BYTES, archive_path, context,
+              now=now, min_lifetime=min_lifetime)
     _download(reader, receipt_artifact, transport.RECEIPT_ARTIFACT_NAME,
-              transport.MAX_RECEIPT_ZIP_BYTES, receipt_path, context)
+              transport.MAX_RECEIPT_ZIP_BYTES, receipt_path, context,
+              now=now, min_lifetime=min_lifetime)
     receipt = intake._json(
         intake._read_zip_entries(
             receipt_path, {transport.RECEIPT_MEMBER: transport.MAX_RECEIPT_BYTES},
@@ -478,7 +758,8 @@ def _linux_inputs(reader, records, root, *, binding, admission, run_id,
     return archive_path, facts
 
 
-def _native_inputs(reader, records, root, *, binding, run_id, workflow_sha):
+def _native_inputs(reader, records, root, *, binding, run_id, workflow_sha,
+                   now, min_lifetime):
     context = {"run_id": run_id, "workflow_sha": workflow_sha}
     payloads, facts = {}, {}
     for kind, label in NATIVE_LABELS.items():
@@ -489,9 +770,10 @@ def _native_inputs(reader, records, root, *, binding, run_id, workflow_sha):
         archive_path = root / NATIVE_ARCHIVE.format(kind=kind)
         receipt_path = root / NATIVE_RECEIPT_ARCHIVE.format(kind=kind)
         _download(reader, artifact, payload_name, native.MAX_NATIVE_ARCHIVE_BYTES,
-                  archive_path, context)
+                  archive_path, context, now=now, min_lifetime=min_lifetime)
         _download(reader, receipt_artifact, receipt_name,
-                  transport.MAX_RECEIPT_ZIP_BYTES, receipt_path, context)
+                  transport.MAX_RECEIPT_ZIP_BYTES, receipt_path, context,
+                  now=now, min_lifetime=min_lifetime)
         members = intake._read_zip_entries(archive_path, {
             name: native.MAX_NATIVE_ARCHIVE_BYTES // 2
             for name in native.BINARY_LAYOUTS[kind]
