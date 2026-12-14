@@ -502,3 +502,88 @@ await fixture(async function aDeliveredGoalKeepsNewWorkAvailable(page, push, lan
   assert.equal(await create.isEnabled(), true,
     'aDeliveredGoalKeepsNewWorkAvailable: New goal stays usable after the first delivery');
 });
+
+await fixture(async function noTechnicalTextOutsideDisclosure(page, push, language, strings) {
+  const hostile = ['refs/heads/hostile-branch-7719', 'deadbeefcafe7719', '/private/hostile/path-7719'];
+  const comparison = { id: 'cmp', item: 'bracket', sourceRef: hostile[0], sourceTip: hostile[1],
+    targetRef: 'refs/heads/hostile-target-7719', targetTip: hostile[1], base: hostile[1],
+    conflicts: [], choicesLocked: false, candidate: null, published: false, formalDelivery: false, deliveryBlocked: false };
+  const detail = { id: 'bracket', definition: { kind: 'ticket', title: 'Bracket' }, locations: [],
+    events: [{ type: 'comment', actor: 'hostile-account-7719', text: 'a note' }], error: null };
+  await push({ workItems: { context: '1', items: [{ id: 'bracket', kind: 'ticket', title: 'Bracket', locations: [] }],
+      detail, comparison, error: null },
+    workItemsSelfActor: { human: 'me', agent: null } });
+  const body = async () => page.locator('body').innerText();
+  for (const value of [...hostile, 'hostile-target-7719', 'hostile-account-7719']) {
+    assert.equal((await body()).includes(value), false,
+      `noTechnicalTextOutsideDisclosure: ${value} stays inside the technical details`);
+  }
+  const details = page.getByRole('button', { name: strings.workItemsTechnicalDetails });
+  assert.equal(await details.count() > 0, true, 'noTechnicalTextOutsideDisclosure: technical details are present');
+  for (let index = 0; index < await details.count(); index += 1) await details.nth(index).click();
+  const copy = page.getByRole('button', { name: strings.workItemsTechnicalCopy });
+  assert.equal(await copy.count() > 0, true, 'noTechnicalTextOutsideDisclosure: the open details offer Copy');
+  for (let index = 0; index < await copy.count(); index += 1) await copy.nth(index).click();
+  const copied = await page.evaluate(() => window.messages.filter(message => message.type === 'copy'));
+  assert.equal(copied.some(message => message.text.includes(hostile[0])), true,
+    'noTechnicalTextOutsideDisclosure: Copy carries the technical value');
+});
+
+async function openAcceptance(page, push, strings, review) {
+  const goal = { goal: 'bracket', seen: 'goal-tip', title: 'Finish the bracket', requirements: [], tasks: [],
+    outcome: { kind: 'closed' }, target: { name: 'main', tip: 'target-tip' }, designPath: 'Bracket.sc' };
+  const pin = { reference: 'refs/heads/task/bracket', tip: 'goal-tip' };
+  const workItems = { context: '1', items: [], error: null, detail: { id: 'bracket',
+    definition: { kind: 'goal', title: 'Finish the bracket' }, locations: [pin], editTarget: pin, events: [] } };
+  const inbox = { loaded: true, generation: 9, goals: [goal], requests: [] };
+  await push({ workItems, workItemsInbox: inbox, workItemsGoalPage: 'page' });
+  await page.getByRole('button', { name: strings.workItemsAcceptReview, exact: true }).click();
+  const sent = await page.evaluate(() => window.messages.find(message => message.type === 'ticket_work_items_goal_accept_review'));
+  await push({ workItems, workItemsInbox: inbox, workItemsGoalPage: 'page',
+    workItemsGoal: { ...sent, operation: 'accept_review', status: 'acceptance_ready', review } });
+  return page.locator('[data-work-items-review]');
+}
+
+await fixture(async function oneVisiblePrimaryAt1024x720(page, push, language, strings) {
+  await page.setViewportSize({ width: 1024, height: 720 });
+  const rows = Array.from({ length: 24 }, (_, index) => ({
+    id: `row-${index}`, title: `Inspect detail ${index}`, verdict: 'uncovered', manual: true,
+  }));
+  const review = { id: 'frozen', item: 'bracket', tip: 'goal-tip', title: 'Finish the bracket',
+    mainDestination: true, destinationTip: 'target-tip', canAccept: true, rows };
+  const shell = await openAcceptance(page, push, strings, review);
+  const primary = shell.locator('button[type=submit]');
+  assert.equal(await primary.count(), 1, 'oneVisiblePrimaryAt1024x720: exactly one primary action');
+  await page.mouse.move(512, 420);
+  await page.mouse.wheel(0, 6000);
+  const box = await primary.boundingBox();
+  assert.equal(!!box && box.y + box.height > 720 * 0.6, true,
+    'oneVisiblePrimaryAt1024x720: the primary stays in view at the bottom');
+  assert.equal(!!box && box.x + box.width > 1024 * 0.45, true,
+    'oneVisiblePrimaryAt1024x720: the primary stays at the bottom-right');
+});
+
+await fixture(async function goalJourneyByWheelTabEnter(page, push, language, strings) {
+  await page.setViewportSize({ width: 1024, height: 720 });
+  const rows = Array.from({ length: 24 }, (_, index) => ({
+    id: `row-${index}`, title: `Inspect detail ${index}`, verdict: 'pass', manual: false,
+  }));
+  const manual = { id: 'finish', title: 'Inspect finish', verdict: 'uncovered', manual: true };
+  const review = { id: 'frozen', item: 'bracket', tip: 'goal-tip', title: 'Finish the bracket',
+    mainDestination: true, destinationTip: 'target-tip', canAccept: true, rows: [...rows, manual] };
+  const shell = await openAcceptance(page, push, strings, review);
+  await page.mouse.move(512, 360);
+  await page.mouse.wheel(0, 4000);
+  await shell.getByRole('checkbox', { name: 'Inspect finish', exact: true }).check();
+  const primary = shell.locator('button[type=submit]');
+  let reached = false;
+  for (let step = 0; step < 40 && !reached; step += 1) {
+    await page.keyboard.press('Tab');
+    reached = await page.evaluate(() => document.activeElement?.getAttribute('type') === 'submit'
+      && document.activeElement?.closest('[data-work-items-review]') !== null);
+  }
+  assert.equal(reached, true, 'goalJourneyByWheelTabEnter: Tab reaches the one primary action');
+  await page.keyboard.press('Enter');
+  const submitted = await page.evaluate(() => window.messages.find(message => message.type === 'ticket_work_items_accept_deliver'));
+  assert.equal(!!submitted, true, 'goalJourneyByWheelTabEnter: Enter submits the reviewed action');
+});

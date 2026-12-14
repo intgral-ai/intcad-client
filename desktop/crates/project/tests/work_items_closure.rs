@@ -672,8 +672,8 @@ fn panel_delivery_result_an_agent_closes_and_delivers_when_everything_passes() {
         "panel_delivery_result: deliver the checks from the matching verified goal closure");
     assert!(evidence["rows"].as_array().unwrap().iter().all(|row| row["kind"] == "measured"), "{evidence}");
     history.event.extra.remove("closure_commit");
-    let legacy = serde_json::to_value(intcad_project::work_items::panel::delivery_evidence(&project.git, GOAL, &history)).unwrap();
-    assert_eq!(legacy, evidence, "older receipts still match the exact verified closure");
+    assert!(intcad_project::work_items::panel::delivery_evidence(&project.git, GOAL, &history).is_none(),
+        "an unpinned legacy receipt says its evidence is unavailable");
     assert_eq!(receipt.extra["candidate"], json!(candidate.tree));
     assert_eq!(receipt.extra["target_ref"], "refs/heads/main");
     assert_eq!(receipt.extra["source"], json!(goal_tip));
@@ -963,6 +963,52 @@ fn panel_delivery_result_an_agent_is_refused_on_a_miss_and_succeeds_after_a_waiv
     assert_eq!(evidence["rows"][0]["reason"], "the goal only needs stiffness",
         "panel_delivery_result: read the waiver from the verified decision version");
     assert_eq!(evidence["rows"][0]["actor"], "alice");
+}
+
+#[test]
+fn panel_delivery_result_does_not_guess_an_unpinned_legacy_closure() {
+    let project = Project::new("unpinned-closure");
+    let (_, candidate) = build_passing(&project, "refs/heads/main", false);
+    close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
+    let delivery = deliver_goal(&project.root, &agent_actor(), GOAL, &candidate.review, &project.base).unwrap();
+    let mut event = project.receipt(&delivery);
+    assert!(event.extra.remove("closure_commit").is_some(), "the delivery pinned its closure");
+    let parents = project.git.parents(&delivery.commit).unwrap();
+    let tree = project.git.tree_from(Some(&candidate.tree),
+        &[(delivery.receipt.clone(), Some(format::event_bytes(&event).unwrap()))]).unwrap();
+    let legacy = project.git.commit_object(&tree, &parents, "Test legacy receipt\n").unwrap();
+    let history = intcad_project::work_items::deliver::latest_receipt_for_tip(
+        &project.git, GOAL, "refs/heads/main", &legacy).unwrap().unwrap();
+    assert!(intcad_project::work_items::panel::delivery_evidence(&project.git, GOAL, &history).is_none(),
+        "an unpinned legacy receipt says its evidence is unavailable instead of guessing a closure");
+}
+
+#[test]
+fn panel_delivery_result_reads_a_manual_waiver_from_its_decision() {
+    let project = Project::new("manual-waiver");
+    let manual = "surface-finish";
+    let tip = project.task(manual, &project.base, &confirmed(manual, kinds::Constraint::Manual), human());
+    let goal_tip = project.task(GOAL, &tip, &goal(&[manual], Some("refs/heads/main")), human());
+    let candidate = project.freeze(GOAL, "refs/heads/main");
+    let opened = project.store.open_decision(&agent_actor(), "Return the finish", "",
+        &[GOAL.to_string(), manual.to_string()],
+        vec![kinds::Alternative { id: "a1".into(), title: "Return it".into(),
+            candidate: Some(candidate.commit.clone()), review: Some(candidate.review.clone()),
+            note: "inspected by hand".into() }]).unwrap();
+    let decision = opened.item.id.clone();
+    project.store.choose_decision(&human_actor(), &decision, &opened.commit, "a1",
+        "the finish is acceptable",
+        Some(kinds::Waiver { candidate_tree: candidate.tree.clone(), requirements: vec![manual.to_string()] })).unwrap();
+    close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
+    let delivery = deliver_goal(&project.root, &agent_actor(), GOAL, &candidate.review, &project.base).unwrap();
+    let history = intcad_project::work_items::deliver::latest_receipt_for_tip(
+        &project.git, GOAL, "refs/heads/main", &delivery.commit).unwrap().unwrap();
+    let evidence = serde_json::to_value(intcad_project::work_items::panel::delivery_evidence(&project.git, GOAL, &history)).unwrap();
+    let row = evidence["rows"].as_array().unwrap().first()
+        .unwrap_or_else(|| panic!("panel_delivery_result: the manual waiver row is kept: {evidence}"));
+    assert_eq!(row["kind"], "waived", "{evidence}");
+    assert_eq!(row["actor"], "alice", "the waiver names who decided");
+    assert_eq!(row["reason"], "the finish is acceptable", "the waiver names the recorded reason");
 }
 
 #[test]

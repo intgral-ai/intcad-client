@@ -2283,7 +2283,9 @@ fn tickets_page_words_avoid_git_jargon_in_delivery_and_history_labels() {
         "workItemsDeliveryFrozen", "workItemsDeliveryNoChanges", "workItemsDeliveryModels",
         "workItemsDeliveryValidated", "workItemsHistoryScope", "workItemsHistoryBranch",
         "workItemsHistoryChoose", "workItemsHistoryReload", "workItemsHistoryPresent",
-        "workItemsHistoryAbsent"];
+        "workItemsHistoryAbsent", "workItemsGoalPresent", "workItemsGoalAbsent",
+        "workItemsCopyEditing", "workItemsSnapshotScope", "workItemsResultScope",
+        "workItemsSnapshotEmpty", "workItemsResultEmpty"];
     for key in keys {
         let text = strings[key].as_str().unwrap_or_else(|| panic!("{key} is missing"));
         let lower = text.to_lowercase();
