@@ -2265,3 +2265,4 @@ pub fn manual_directories(app: &SolveApp) -> &[String] {
 pub fn unrecorded(app: &SolveApp) -> &[String] {
     &app.tickets.work_items_record.paths
 }
+

@@ -567,6 +567,10 @@ fn new_project_missing_identity_child() {
     assert!(!baseline.ready(), "confirm waits for both fields");
     assert!(baseline.confirm().is_err(), "blank fields do not make a commit");
     baseline.name = "Local Person".into();
+    for bad in ["local", "local@", "@example.invalid", "a@b@c"] {
+        baseline.email = bad.into();
+        assert!(!baseline.ready(), "{bad:?} is not an email address");
+    }
     baseline.email = "local@example.invalid".into();
     assert!(baseline.ready());
     assert_eq!(baseline.confirm().unwrap().branch, "main");
@@ -3168,6 +3172,10 @@ fn new_project_identity_mode_child() {
     let mut baseline = host.app.new_project_baseline.take().expect("the identity form opens");
     assert!(baseline.needs_identity);
     baseline.name = "Local Person".into();
+    for bad in ["local", "local@", "@example.invalid", "a@b@c"] {
+        baseline.email = bad.into();
+        assert!(!baseline.ready(), "{bad:?} is not an email address");
+    }
     baseline.email = "local@example.invalid".into();
     assert!(baseline.ready());
     let applied = baseline.confirm().unwrap();

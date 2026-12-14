@@ -1177,6 +1177,19 @@ fn panel_save_failure_tracks_the_save_as_destination() {
 }
 
 #[test]
+fn panel_save_failure_clears_when_the_design_is_saved() {
+    let mut host = Host::new("save-clears-refusal");
+    host.change_design();
+    let destination = host.root.join("Other.sc");
+    std::fs::create_dir(&destination).unwrap();
+    host.save("file.save_as", json!({"path": destination, "overwrite": true}));
+    assert!(ui::save_job::record_status(&host.app).is_some(), "the failed Save As is shown");
+    host.save("file.save", json!({}));
+    assert!(ui::save_job::record_status(&host.app).is_none(),
+        "a successful save clears the earlier 'not saved' refusal");
+}
+
+#[test]
 fn panel_save_failure_keeps_known_engine_refusals_actionable() {
     for (read_only, refusal) in [(true, "save_read_only"), (false, "save_changed_on_disk")] {
         let mut host = Host::new("panel-save-known-refusal");

@@ -596,3 +596,28 @@ await fixture(async function goalJourneyByWheelTabEnter(page, push, language, st
   assert.equal(focused.includes(strings.workItemsAcceptReview), true,
     'goalJourneyByWheelTabEnter: Back returns focus to the review entry');
 });
+
+await fixture(async function readFailureShowsOnlyTheReadFailure(page, push, language, strings) {
+  const error = { situation: 'slow', action: 'retry_read', summary: 'Reading the project took too long.',
+    next: 'Try again.', details: 'the history read reached its budget' };
+  const goal = { goal: 'bracket', seen: 'goal-tip', title: 'Finish the bracket', requirements: [], tasks: [] };
+  await push({ workItems: { context: '1', items: [], error: null, detail: null }, workItemsCanComment: true,
+    workItemsInbox: { loaded: true, generation: 2, goals: [goal], requests: [] },
+    workItemsUnrecorded: { paths: [], manual: [], inspect: null, error, recovered: null } });
+  const body = page.locator('body');
+  assert.equal(await body.getByText(strings.workItemsRecordUnrecordedTitle, { exact: true }).count(), 0,
+    'readFailureShowsOnlyTheReadFailure: a failed read does not claim saved changes are unrecorded');
+  assert.equal(await body.getByText(error.summary, { exact: true }).count(), 1,
+    'readFailureShowsOnlyTheReadFailure: the read failure itself is shown');
+});
+
+await fixture(async function anUnappliedChangeIsSettledWithOneNotice(page, push, language) {
+  const notice = language === 'zh'
+    ? '一次被中断的更改没有应用。没有更改任何内容，你可以重新执行。'
+    : 'A change that was interrupted was not applied. Nothing was changed; you can do it again.';
+  await push({ workItems: { context: '1', items: [], detail: null, error: null }, workItemsCanComment: true,
+    workItemsUnrecorded: { paths: [], manual: [], inspect: null, error: null,
+      recovered: { completed: false, undone: false, notApplied: true } } });
+  assert.equal(await page.locator('body').getByText(notice, { exact: true }).count(), 1,
+    'anUnappliedChangeIsSettledWithOneNotice: a settled publication that never wrote says so once');
+});
