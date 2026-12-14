@@ -8067,4 +8067,3 @@ fn goal_delivery_preview_reply_is_a_read_for_the_saved_changes_banner() {
         goal.settle();
     });
 }
-
