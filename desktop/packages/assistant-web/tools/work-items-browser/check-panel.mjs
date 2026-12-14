@@ -488,3 +488,17 @@ await fixture(async function actorIdsStayInTechnicalDetails(page, push, language
   assert.equal((await activityLines()).some(line => line.startsWith(`${actorWords.account} · `)), true,
     'actorIdsStayInTechnicalDetails: signed out names an account, never an id');
 });
+
+await fixture(async function aDeliveredGoalKeepsNewWorkAvailable(page, push, language, strings) {
+  const goal = { goal: 'goal', seen: 'goal-tip', title: 'Delivered goal', requirements: [], tasks: [],
+    outcome: { kind: 'delivered', actor: 'someone', at: 0 } };
+  await push({ workItems: { context: '1', items: [], detail: null, error: null,
+      createBase: { reference: 'refs/heads/main', tip: 'main-tip' } },
+    workItemsInbox: { loaded: true, generation: 2, goals: [goal], requests: [] },
+    workItemsDelegationDesigns: [{ path: 'Box.sc', name: 'Box' }], workItemsCanComment: true });
+  const create = page.getByRole('button', { name: strings.workItemsGoalNew, exact: true });
+  assert.equal(await create.count(), 1,
+    'aDeliveredGoalKeepsNewWorkAvailable: a destination that already holds a delivered goal still offers New goal');
+  assert.equal(await create.isEnabled(), true,
+    'aDeliveredGoalKeepsNewWorkAvailable: New goal stays usable after the first delivery');
+});

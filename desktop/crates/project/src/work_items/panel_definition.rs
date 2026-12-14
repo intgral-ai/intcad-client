@@ -1126,21 +1126,37 @@ mod tests {
             let tree = git.tree_from(Some(parent), changes).unwrap();
             git.commit_object(&tree, &[parent.into()], "copy").unwrap()
         };
-        let goal_tip = create(&head, &[(Item::path("goal-copy"), Some(format::item_bytes(&goal).unwrap()))]);
+        let delivered = create(&head, &[(Item::path("goal-copy"), Some(format::item_bytes(&goal).unwrap()))]);
+        // The goal was delivered once, so the destination's own tree contains it too.
+        git.text(&["update-ref", "refs/heads/main", &delivered, &head]).unwrap();
         let child = { let mut child = Item::new("child-copy".into(), "ticket", "Rework".into());
             child.links.push(Link { rel: "parent".into(), id: "goal-copy".into(), extra: Default::default() });
             child };
-        let child_tip = create(&goal_tip, &[(Item::path("child-copy"), Some(format::item_bytes(&child).unwrap()))]);
-        let copy_tip = create(&goal_tip, &[("Bracket.sc".into(), Some(b"goal copy design".to_vec()))]);
-        let branches = [
-            ("refs/heads/task/goal-copy", goal_tip),
+        let child_tip = create(&delivered, &[(Item::path("child-copy"), Some(format::item_bytes(&child).unwrap()))]);
+        let copy_tip = create(&delivered, &[("Bracket.sc".into(), Some(b"goal copy design".to_vec()))]);
+        for (branch, tip) in [
+            ("refs/heads/task/goal-copy", delivered.clone()),
+            ("refs/heads/task/child-copy", child_tip.clone()),
+            ("refs/heads/work/goal-copy/copy-1", copy_tip.clone()),
+        ] {
+            git.text(&["update-ref", branch, &tip]).unwrap();
+        }
+
+        // The destination takes new work even though its tree holds the delivered goal.
+        git.text(&["checkout", "-q", "main"]).unwrap();
+        let pin = create_base(&git).unwrap().expect("the destination is never a goal's copy");
+        for (kind, title) in [(DefinitionKind::Goal, "Second goal"), (DefinitionKind::Ticket, "Standalone ticket")] {
+            let draft = CreateDefinition { base: pin.clone(), kind, title: title.into(), description: String::new() };
+            assert!(matches!(record(&store, &actor(), &Request::Create(draft)).unwrap(), DefinitionResult::Recorded { .. }),
+                "{title}: the destination still takes new work");
+        }
+
+        // A goal's own copy never starts new work, whatever its tree holds.
+        for (branch, tip) in [
+            ("refs/heads/task/goal-copy", delivered.clone()),
             ("refs/heads/task/child-copy", child_tip),
             ("refs/heads/work/goal-copy/copy-1", copy_tip),
-        ];
-        for (branch, tip) in &branches {
-            git.text(&["update-ref", branch, tip]).unwrap();
-        }
-        for (branch, tip) in branches {
+        ] {
             git.text(&["checkout", "-q", "main"]).unwrap();
             git.text(&["checkout", "-q", branch]).unwrap();
             assert!(create_base(&git).unwrap().is_none(), "{branch}: no create form on a goal copy");
@@ -1153,17 +1169,11 @@ mod tests {
             assert_eq!(git.text(&["for-each-ref"]).unwrap(), before, "{branch}: the refusal wrote nothing");
             assert!(git.status().unwrap().is_empty(), "{branch}: the refusal changed no file");
         }
-        // The destination still takes new work.
-        git.text(&["checkout", "-q", "main"]).unwrap();
-        let pin = create_base(&git).unwrap().unwrap();
-        let draft = CreateDefinition { base: pin, kind: DefinitionKind::Ticket,
-            title: "Standalone ticket".into(), description: String::new() };
-        assert!(matches!(record(&store, &actor(), &Request::Create(draft)).unwrap(), DefinitionResult::Recorded { .. }),
-            "the destination still takes new work");
+
         // A goal child keeps its own goal-linked route.
-        let child = { let mut child = Item::new("child-new".into(), "ticket", "Goal child".into());
-            child.links.push(Link { rel: "parent".into(), id: "goal-copy".into(), extra: Default::default() });
-            crate::work_items::CreateDraft { kind: "ticket".into(), title: child.title.clone(), links: child.links, ..Default::default() } };
+        git.text(&["checkout", "-q", "main"]).unwrap();
+        let child = crate::work_items::CreateDraft { kind: "ticket".into(), title: "Goal child".into(),
+            links: vec![Link { rel: "parent".into(), id: "goal-copy".into(), extra: Default::default() }], ..Default::default() };
         assert!(store.create_as(&actor(), child).is_ok(), "a goal child keeps its existing route");
     }
 
