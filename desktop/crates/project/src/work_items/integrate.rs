@@ -14,6 +14,42 @@ use super::format;
 use super::git::{Git, GitError, RefUpdate, UNSAFE_SCRATCH_CONFIG, untrusted_configuration};
 use super::lock::{Lock, LockError};
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static BEFORE_INTEGRATE_WRITE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    static BEFORE_INTEGRATE_CHECKPOINT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run once, immediately before an integration's first write. Test-only.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_before_integrate_write(hook: Box<dyn FnOnce()>) {
+    BEFORE_INTEGRATE_WRITE.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+/// Run once, immediately before a conflict checkpoint is recorded. Test-only.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_before_integrate_checkpoint(hook: Box<dyn FnOnce()>) {
+    BEFORE_INTEGRATE_CHECKPOINT.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn before_integrate_write() {
+    let hook = BEFORE_INTEGRATE_WRITE.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn before_integrate_checkpoint() {
+    let hook = BEFORE_INTEGRATE_CHECKPOINT.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
 /// Why integration could not produce a candidate.
 #[derive(Debug)]
 pub enum IntegrationError {
@@ -431,6 +467,8 @@ impl Integration {
                 source: source.clone(),
                 target: target.clone(),
             })?;
+        #[cfg(any(test, feature = "test-support"))]
+        before_integrate_write();
         let id = format::new_id();
         let worktree = git.private("worktrees")?.join(&id);
         git.worktree_add_unpopulated(&worktree, &target_tip)?;
@@ -508,6 +546,8 @@ impl Integration {
         let name = path.file_name().and_then(|name| name.to_str())
             .ok_or_else(|| IntegrationError::Invalid("the checkpoint path is not UTF-8".into()))?;
         let bytes = serde_json::to_vec(&record).map_err(|error| IntegrationError::Io(error.to_string()))?;
+        #[cfg(any(test, feature = "test-support"))]
+        before_integrate_checkpoint();
         write_owned_file(&self.git, parent, name, &bytes, true)?;
         Ok(self.id.clone())
     }

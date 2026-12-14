@@ -794,16 +794,24 @@ fn execute(
     }
     let goal = lease.goal();
     let writes = action.writes();
-    // The writer predicate the project's write boundary rechecks; `check_writer` also records
-    // that this worker started a write.
-    let writer_ok = || {
-        checkout.verifies_opened(root)
-            && copy.verifies_opened(lease.copy())
-            && lease
-                .branch()
-                .is_some_and(|branch| super::save_branch_matches(lease.copy(), branch))
-            && writer.as_ref().is_none_or(|writer| writer.may_start())
+    // The writer predicate the project's shared record boundary rechecks. It owns its copies so
+    // it can travel with the command; `check_writer` also records that this worker started a
+    // write.
+    let admission: work_items::action::WriteAdmission = {
+        let checkout = checkout.clone();
+        let copy = copy.clone();
+        let lease = lease.clone();
+        let writer = writer.clone();
+        std::sync::Arc::new(move || {
+            checkout.verifies_opened(lease.project())
+                && copy.verifies_opened(lease.copy())
+                && lease
+                    .branch()
+                    .is_some_and(|branch| super::save_branch_matches(lease.copy(), branch))
+                && writer.as_ref().is_none_or(|writer| writer.may_start())
+        })
     };
+    let writer_ok = || admission();
     let check_writer = || {
         if !writer_ok() {
             Err(WorkFailure::new(Reason::Changed))
@@ -1105,12 +1113,12 @@ fn execute(
     let params = Value::Object(params);
     let value = if kind == Kind::Create {
         command::execute_window_create(
-            &session, &host, &params, goal, phase_destination.as_deref(), &writer_ok,
+            &session, &host, &params, goal, phase_destination.as_deref(), &admission,
         )
     } else if kind == Kind::Edit {
-        command::execute_window_edit(&session, &host, &params, &writer_ok)
+        command::execute_window_edit(&session, &host, &params, &admission)
     } else if writes {
-        match command::execute_window_write(&session, &host, command, &params, &writer_ok) {
+        match command::execute_window_write(&session, &host, command, &params, &admission) {
             Some(result) => result,
             None => command::execute(&mut session, &host, command, &params)
                 .ok_or_else(|| WorkFailure::new(Reason::Unavailable))?,

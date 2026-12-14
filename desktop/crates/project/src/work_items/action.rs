@@ -41,6 +41,30 @@ use super::format::{self, FormatError};
 use super::git::{Git, GitError, RefUpdate, StatusEntry, UNSAFE_CHECKOUT_CONFIG};
 use super::lock::{Lock, LockError, Presence};
 
+/// The live writer predicate an admitted window write carries to the shared record boundary.
+/// The window builds it from the writer it captured at admission; the boundary calls it just
+/// before the first object is created.
+pub type WriteAdmission = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
+
+thread_local! {
+    static WRITE_ADMISSION: std::cell::RefCell<Option<WriteAdmission>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run one window record write with its admitted writer. Nested scopes restore the previous
+/// admission, so the boundary never sees a stale predicate.
+pub fn with_write_admission<T>(admit: &WriteAdmission, run: impl FnOnce() -> T) -> T {
+    let previous = WRITE_ADMISSION.with(|slot| slot.replace(Some(admit.clone())));
+    struct Restore(Option<WriteAdmission>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            WRITE_ADMISSION.with(|slot| slot.replace(self.0.take()));
+        }
+    }
+    let _restore = Restore(previous);
+    run()
+}
+
 /// Why an action was not recorded.
 #[derive(Debug)]
 pub enum ActionError {
@@ -1525,6 +1549,8 @@ pub(super) fn commit_on_ref_expecting_held(
         (None, Some(base)) => Some(git.resolve(base)?),
         (None, None) => None,
     };
+    #[cfg(any(test, feature = "test-support"))]
+    before_shared_commit();
     let tree = git.tree_from(parent.as_deref(), changes)?;
     if let Some(base) = &parent
         && base
@@ -4105,6 +4131,26 @@ fn current_worktree_bytes(git: &Git, path: &str) -> Result<Option<Vec<u8>>, Acti
         return Err(ActionError::UnsafeFile(format!("`{}` exceeds the design size limit", path.display())));
     }
     Ok(Some(bytes))
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static BEFORE_SHARED_COMMIT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run once, immediately before the shared record writer creates its first object. Test-only.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_before_shared_commit(hook: Box<dyn FnOnce()>) {
+    BEFORE_SHARED_COMMIT.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn before_shared_commit() {
+    let hook = BEFORE_SHARED_COMMIT.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook {
+        hook();
+    }
 }
 
 #[cfg(feature = "test-support")]

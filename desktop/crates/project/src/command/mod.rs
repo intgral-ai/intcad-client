@@ -166,35 +166,45 @@ pub fn execute_window_record_read(session: &mut Session, host: &Host, id: &str, 
     crate::work_items::Git::with_window_evidence(|| execute(session, host, id, params))
 }
 
-/// Create a Work Item under the goal supplied by the native window, not the tool.
+/// Create a Work Item under the goal supplied by the native window, not the tool. The admitted
+/// writer travels with the call; the shared record boundary rechecks it before it writes.
 pub fn execute_window_create(
     session: &Session, host: &Host, params: &Value, enclosing: &str, destination: Option<&str>,
-    admit: &dyn Fn() -> bool,
+    admit: &crate::work_items::action::WriteAdmission,
 ) -> Result<Value> {
-    work_items::create_in_scope(session, host, params, Some(enclosing), destination, admit)
+    crate::work_items::action::with_write_admission(admit, || {
+        work_items::create_in_scope(session, host, params, Some(enclosing), destination)
+    })
 }
 
 /// Keep the native assistant's edit restrictions out of the ordinary project command.
 pub fn execute_window_edit(
-    session: &Session, host: &Host, params: &Value, admit: &dyn Fn() -> bool,
+    session: &Session, host: &Host, params: &Value, admit: &crate::work_items::action::WriteAdmission,
 ) -> Result<Value> {
-    work_items::edit_in_scope(session, host, params, true, admit)
+    crate::work_items::action::with_write_admission(admit, || {
+        work_items::edit_in_scope(session, host, params, true)
+    })
 }
 
-/// The window's generic record writes, each rechecking the admitted writer before it records.
-/// `None` leaves dispatch to another route.
+/// The window's generic record writes. Each runs under its admitted writer; the shared record
+/// boundary rechecks it before it writes. `None` leaves the id to another route.
 pub fn execute_window_write(
-    session: &Session, host: &Host, id: &str, params: &Value, admit: &dyn Fn() -> bool,
+    session: &Session, host: &Host, id: &str, params: &Value,
+    admit: &crate::work_items::action::WriteAdmission,
 ) -> Option<Result<Value>> {
-    match resolve_id(id)? {
-        "work_item.check" => Some(work_items::check_in_scope(session, host, params, admit)),
-        "work_item.comment" => Some(work_items::comment_in_scope(session, host, params, admit)),
-        "work_item.integrate" => Some(work_items::integrate_in_scope(session, host, params, admit)),
+    let command = resolve_id(id)?;
+    let with = |write: &dyn Fn() -> Result<Value>| {
+        Some(crate::work_items::action::with_write_admission(admit, write))
+    };
+    match command {
+        "work_item.check" => with(&|| work_items::check_in_scope(session, host, params)),
+        "work_item.comment" => with(&|| work_items::comment_in_scope(session, host, params)),
+        "work_item.integrate" => with(&|| work_items::integrate_in_scope(session, host, params)),
         "work_item.link_requirement" => {
-            Some(work_items::link_requirement_in_scope(session, host, params, admit))
+            with(&|| work_items::link_requirement_in_scope(session, host, params))
         }
         "work_item.open_decision" => {
-            Some(work_items::open_decision_in_scope(session, host, params, admit))
+            with(&|| work_items::open_decision_in_scope(session, host, params))
         }
         _ => None,
     }
