@@ -11,6 +11,7 @@ mod ticket_target;
 mod work_items;
 
 pub use ticket_target::{TicketTarget, TicketTargetError};
+pub use work_items::typed_view;
 
 type Run = fn(&mut Session, &Host, &Value) -> Result<Value>;
 
@@ -74,8 +75,8 @@ pub enum RecordAccess {
 /// is missing here is still a write at runtime (deny by default); [`tests::every_record_command_is_classified`]
 /// fails until a new registry command is classified here.
 ///
-/// `work_item.gate` and `work_item.open_decisions` arrive with the Assistant's Work Items branch;
-/// they read only and are listed early so both guards already agree when they land.
+/// The window-only `work_item.save` and `work_item.start_contribution` names are also classified
+/// here so the generic command doors hold them.
 pub const RECORD_COMMANDS: &[(&str, RecordAccess)] = &[
     ("ticket.inspect", RecordAccess::Read),
     ("ticket.list", RecordAccess::Read),
@@ -96,8 +97,13 @@ pub const RECORD_COMMANDS: &[(&str, RecordAccess)] = &[
     ("work_item.check", RecordAccess::Write),
     ("work_item.comment", RecordAccess::Write),
     ("work_item.commit", RecordAccess::Write),
+    ("work_item.confirm_requirement", RecordAccess::Write),
+    ("work_item.carry_requirement", RecordAccess::Write),
+    ("work_item.choose_decision", RecordAccess::Write),
+    ("work_item.close_goal", RecordAccess::Write),
     ("work_item.create", RecordAccess::Write),
     ("work_item.deliver", RecordAccess::Write),
+    ("work_item.deliver_goal", RecordAccess::Write),
     ("work_item.edit", RecordAccess::Write),
     // Fetching named branches moves remote-tracking refs: a write, though it changes no file.
     ("work_item.fetch", RecordAccess::Write),
@@ -105,12 +111,17 @@ pub const RECORD_COMMANDS: &[(&str, RecordAccess)] = &[
     ("work_item.integrate", RecordAccess::Write),
     ("work_item.integrate_cancel", RecordAccess::Write),
     ("work_item.integrate_publish", RecordAccess::Write),
+    ("work_item.link_requirement", RecordAccess::Write),
     ("work_item.measure_volume", RecordAccess::Write),
     ("work_item.migrate", RecordAccess::Write),
+    ("work_item.open_decision", RecordAccess::Write),
     ("work_item.publish", RecordAccess::Write),
     ("work_item.recover", RecordAccess::Write),
     ("work_item.restore", RecordAccess::Write),
     ("work_item.revert", RecordAccess::Write),
+    ("work_item.save", RecordAccess::Write),
+    ("work_item.set_delivery_target", RecordAccess::Write),
+    ("work_item.start_contribution", RecordAccess::Write),
 ];
 
 /// The canonical id (or, for an id not in the registry, the trimmed ASCII-case-folded spelling
@@ -138,6 +149,68 @@ pub fn record_access(raw: &str) -> Option<(String, RecordAccess)> {
 pub fn record_write(raw: &str) -> Option<String> {
     let (id, access) = record_access(raw)?;
     (access == RecordAccess::Write).then_some(id)
+}
+
+/// Check local evidence before an Assistant command that could otherwise start a lazy fetch.
+pub fn require_local_record_objects(root: &std::path::Path) -> std::result::Result<(), crate::work_items::GitError> {
+    crate::work_items::Git::open_bounded(root, std::time::Instant::now() + std::time::Duration::from_secs(60), 2048)?
+        .require_complete_local_objects()
+}
+
+/// Classify at the executor too: this strict read scope must never run a write.
+pub fn execute_window_record_read(session: &mut Session, host: &Host, id: &str, params: &Value) -> Option<Result<Value>> {
+    let (_, access) = record_access(id)?;
+    if access != RecordAccess::Read {
+        return None;
+    }
+    crate::work_items::Git::with_window_evidence(|| execute(session, host, id, params))
+}
+
+/// Create a Work Item under the goal supplied by the native window, not the tool. The admitted
+/// writer travels with the call; the shared record boundary rechecks it before it writes.
+pub fn execute_window_create(
+    session: &Session, host: &Host, params: &Value, enclosing: &str, destination: Option<&str>,
+    admit: &crate::work_items::action::WriteAdmission,
+) -> Result<Value> {
+    crate::work_items::action::with_write_admission(admit, || {
+        work_items::create_in_scope(session, host, params, Some(enclosing), destination)
+    })
+}
+
+/// Keep the native assistant's edit restrictions out of the ordinary project command.
+pub fn execute_window_edit(
+    session: &Session, host: &Host, params: &Value, admit: &crate::work_items::action::WriteAdmission,
+) -> Result<Value> {
+    crate::work_items::action::with_write_admission(admit, || {
+        work_items::edit_in_scope(session, host, params, true)
+    })
+}
+
+/// The window's generic record writes. Each runs under its admitted writer; the shared record
+/// boundary rechecks it before it writes. `None` leaves the id to another route.
+pub fn execute_window_write(
+    session: &Session, host: &Host, id: &str, params: &Value,
+    admit: &crate::work_items::action::WriteAdmission,
+) -> Option<Result<Value>> {
+    let command = resolve_id(id)?;
+    let with = |write: &dyn Fn() -> Result<Value>| {
+        Some(crate::work_items::action::with_write_admission(admit, write))
+    };
+    match command {
+        "work_item.check" => with(&|| work_items::check_in_scope(session, host, params)),
+        "work_item.comment" => with(&|| work_items::comment_in_scope(session, host, params)),
+        "work_item.integrate" => with(&|| work_items::integrate_in_scope(session, host, params)),
+        "work_item.integrate_cancel" => {
+            with(&|| work_items::integrate_cancel_in_scope(session, host, params))
+        }
+        "work_item.link_requirement" => {
+            with(&|| work_items::link_requirement_in_scope(session, host, params))
+        }
+        "work_item.open_decision" => {
+            with(&|| work_items::open_decision_in_scope(session, host, params))
+        }
+        _ => None,
+    }
 }
 
 /// Run a recognized private command. `None` leaves dispatch to the caller; a refusal
@@ -191,7 +264,7 @@ mod tests {
         }
         for (id, _) in RECORD_COMMANDS {
             assert!(
-                registry().any(|spec| spec.id == *id) || matches!(*id, "work_item.gate" | "work_item.open_decisions"),
+                registry().any(|spec| spec.id == *id) || matches!(*id, "work_item.save" | "work_item.start_contribution"),
                 "RECORD_COMMANDS names an id the registry and the Assistant branch do not: {id}"
             );
         }

@@ -223,8 +223,12 @@ impl Baseline {
     fn identity_valid(&self) -> bool {
         let name = self.name.trim();
         let email = self.email.trim();
+        let email_shape = match email.split_once('@') {
+            Some((local, domain)) => !local.is_empty() && !domain.is_empty() && !domain.contains('@'),
+            None => false,
+        };
         !name.is_empty()
-            && !email.is_empty()
+            && email_shape
             && !name.chars().any(char::is_control)
             && !email.chars().any(char::is_control)
     }
@@ -736,8 +740,13 @@ fn dialog_step(baseline: &Baseline, windows: bool, gate: &TicketGate) -> DialogS
             step.next = Some(("baseline_checkout_branch_next", localize("ui.work_items_baseline_not_on_normal_line", &[("check", read.label())])));
             step.read = Some(read);
         } else if baseline.needs_identity && !baseline.identity_valid() {
+            let key = if baseline.name.trim().is_empty() || baseline.email.trim().is_empty() {
+                "ui.work_items_baseline_identity_fields_next"
+            } else {
+                "ui.work_items_baseline_identity_email_next"
+            };
             step.next = Some(("baseline_identity_fields_next", localize(
-                "ui.work_items_baseline_identity_fields_next", &[("name", step.name), ("email", step.email)],
+                key, &[("name", step.name), ("email", step.email)],
             )));
         } else if let Some((_, next)) = not_found.filter(|_| step.primary_enabled) {
             step.next = Some(("baseline_check_result", localize(next, &[("action", step.primary)])));

@@ -41,6 +41,132 @@ use super::format::{self, FormatError};
 use super::git::{Git, GitError, RefUpdate, StatusEntry, UNSAFE_CHECKOUT_CONFIG};
 use super::lock::{Lock, LockError, Presence};
 
+/// The live writer predicate an admitted window write carries to the shared record boundary.
+/// The window builds it from the writer it captured at admission; the boundary calls it just
+/// before the first object is created.
+pub type WriteAdmission = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+/// Every live window write scope, keyed by the token its `Git` handles carry. A handle moved to
+/// another thread still names its scope; once the scope ends the token is gone and the boundary
+/// fails closed.
+static WINDOW_WRITES: OnceLock<Mutex<std::collections::BTreeMap<u64, WriteAdmission>>> =
+    OnceLock::new();
+static NEXT_WINDOW_WRITE: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    static WINDOW_WRITE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// Per-thread so concurrent tests cannot reset or inflate one another's proof.
+    #[cfg(any(test, feature = "test-support"))]
+    static ADMISSION_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether a pending publication journal names `commit` (its install may already have changed
+/// the checkout, so a read-back must not call that "no effect").
+pub(super) fn journal_matches_commit(git: &Git, commit: &str) -> Result<bool, GitError> {
+    let directory = git.private("journal")?;
+    let entries = match std::fs::read_dir(&directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(GitError::Repository(error.to_string())),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|error| GitError::Repository(error.to_string()))?;
+        let path = entry.path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
+            continue;
+        }
+        let bytes = std::fs::read(&path).map_err(|error| GitError::Repository(error.to_string()))?;
+        let value: serde_json::Value = serde_json::from_slice(&bytes)
+            .map_err(|error| GitError::Repository(error.to_string()))?;
+        if value.get("commit").and_then(serde_json::Value::as_str) == Some(commit)
+            || value.get("publication").and_then(|publication| publication.get("new"))
+                .and_then(serde_json::Value::as_str) == Some(commit)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn window_writes() -> &'static Mutex<std::collections::BTreeMap<u64, WriteAdmission>> {
+    WINDOW_WRITES.get_or_init(|| Mutex::new(std::collections::BTreeMap::new()))
+}
+
+fn window_write_admission(token: u64) -> Option<WriteAdmission> {
+    window_writes().lock().ok()?.get(&token).cloned()
+}
+
+/// The token a `Git` handle opened now would carry. `None` outside a window write.
+pub(crate) fn current_window_write() -> Option<u64> {
+    WINDOW_WRITE.with(std::cell::Cell::get)
+}
+
+/// The predicate installed for this thread's window write. The delivery writer uses it for its
+/// own pre-object checks.
+pub(crate) fn current_write_admission() -> Option<WriteAdmission> {
+    window_write_admission(current_window_write()?)
+}
+
+/// Refuse a record write whose admitted writer is no longer authorized. A handle opened inside
+/// a window write carries its scope token; the token is honored on any thread while the scope
+/// is live, and a token whose scope has ended fails closed.
+pub(crate) fn require_write_admission(git: &Git) -> Result<(), ActionError> {
+    let Some(token) = git.window_write() else {
+        return Ok(());
+    };
+    #[cfg(any(test, feature = "test-support"))]
+    ADMISSION_CHECKS.with(|count| count.set(count.get() + 1));
+    let Some(admit) = window_write_admission(token) else {
+        // The scope ended (or the write reached this boundary on another thread after it
+        // ended). Never run a window write unchecked.
+        return Err(ActionError::Verification(
+            "the original writer is no longer authorized".into(),
+        ));
+    };
+    if admit() {
+        Ok(())
+    } else {
+        Err(ActionError::Verification(
+            "the original writer is no longer authorized".into(),
+        ))
+    }
+}
+
+/// Host tests: how many window-write boundaries consulted their admitted writer.
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_admission_checks() -> usize {
+    ADMISSION_CHECKS.with(std::cell::Cell::get)
+}
+
+/// Host tests: reset the boundary counter.
+#[cfg(any(test, feature = "test-support"))]
+pub fn reset_test_admission_checks() {
+    ADMISSION_CHECKS.with(|count| count.set(0));
+}
+
+/// Run one window record write with its admitted writer. Nested scopes restore the previous
+/// scope, so the boundary never sees a stale token.
+pub fn with_write_admission<T>(admit: &WriteAdmission, run: impl FnOnce() -> T) -> T {
+    let token = NEXT_WINDOW_WRITE.fetch_add(1, Ordering::Relaxed);
+    window_writes().lock().unwrap().insert(token, admit.clone());
+    let previous = WINDOW_WRITE.with(|slot| slot.replace(Some(token)));
+    struct Restore {
+        previous: Option<u64>,
+        token: u64,
+    }
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = window_writes().lock().map(|mut scopes| scopes.remove(&self.token));
+            WINDOW_WRITE.with(|slot| slot.replace(self.previous));
+        }
+    }
+    let _restore = Restore { previous, token };
+    run()
+}
+
 /// Why an action was not recorded.
 #[derive(Debug)]
 pub enum ActionError {
@@ -70,6 +196,12 @@ pub enum ActionError {
     Verification(String),
     /// The owner's live guards refused the action before anything was written.
     Refused { reason: super::RefusalReason, message: String },
+    /// The ref moved after the caller read the tip it reviewed.
+    RefMoved {
+        ref_name: String,
+        expected: String,
+        found: String,
+    },
     /// A definition could not be serialized.
     Format(FormatError),
 }
@@ -108,6 +240,14 @@ impl fmt::Display for ActionError {
             Self::Io(message) => write!(f, "{message}"),
             Self::Verification(message) => write!(f, "{message}"),
             Self::Refused { message, .. } => write!(f, "{message}"),
+            Self::RefMoved {
+                ref_name,
+                expected,
+                found,
+            } => write!(
+                f,
+                "`{ref_name}` moved from {expected} to {found}; reload the item before recording"
+            ),
             Self::Format(error) => write!(f, "{error}"),
         }
     }
@@ -552,7 +692,13 @@ impl<'a> Writer<'a> {
                     recorded: false,
                 });
             }
-            let message = format!("{message}\n\nWork-Items-Action: {action}\n");
+            let message = if message.lines().any(|line| line.starts_with("Work-Items-")) {
+                // Keep the actor trailers in the final trailer paragraph; the action id follows
+                // them and is ignored by the actor reader.
+                format!("{message}Work-Items-Action: {action}\n")
+            } else {
+                format!("{message}\n\nWork-Items-Action: {action}\n")
+            };
             let commit =
                 self.git
                     .commit_object(&tree, std::slice::from_ref(&self.base), &message)?;
@@ -839,11 +985,11 @@ pub(super) fn publish_target(git: &Git, update: RefUpdate, expected: &[(&str, &s
 pub(super) fn publish_target_outcome(
     git: &Git, update: RefUpdate, expected: &[(&str, &str)],
 ) -> Result<TargetPublication, ActionError> {
-    publish_target_tracked(git, update, expected, || {})
+    publish_target_tracked(git, update, expected, || Ok(()))
 }
 
 pub(super) fn publish_target_tracked(
-    git: &Git, update: RefUpdate, expected: &[(&str, &str)], begin: impl FnOnce(),
+    git: &Git, update: RefUpdate, expected: &[(&str, &str)], begin: impl FnOnce() -> Result<(), ActionError>,
 ) -> Result<TargetPublication, ActionError> {
     require_no_publication_hooks(git)?;
     ensure_target_checkout(git, &update.name)?;
@@ -852,7 +998,8 @@ pub(super) fn publish_target_tracked(
         Ok(TargetPublication { checked_out: true, paths })
     } else {
         require_no_unfinished_action(git)?;
-        begin();
+        begin()?;
+        require_write_admission(git)?;
         if expected.is_empty() {
             git.update_ref(&update)?;
         } else {
@@ -962,6 +1109,17 @@ pub(super) fn checkout_write_set(git: &Git, from: &str, to: &str) -> Result<Vec<
     Ok(names.split_terminator('\0').map(str::to_owned).collect())
 }
 
+/// Batch ordinary publication payloads; large design files keep the original exact reads.
+fn checkout_blobs(
+    git: &Git, commit: &str, paths: &[String],
+) -> Result<Vec<Option<Vec<u8>>>, GitError> {
+    let specs = paths.iter().map(|path| format!("{commit}:{path}")).collect::<Vec<_>>();
+    match git.batch_blobs(&specs) {
+        Err(GitError::ReadLimited) => paths.iter().map(|path| git.blob(commit, path)).collect(),
+        result => result,
+    }
+}
+
 /// Install between two trees under the caller's writer lock. A copied or restored
 /// checkout can have identical bytes with stale cached stat data. Refresh only
 /// that cache; the two-tree merge must still refuse real worktree changes.
@@ -978,7 +1136,7 @@ fn publish_checkout(
     import: Option<&[RefUpdate]>,
     after_checkout: impl FnOnce() -> Result<(), ActionError>,
 ) -> Result<Vec<String>, ActionError> {
-    publish_checkout_tracked(git, update, expected, import, after_checkout, || {})
+    publish_checkout_tracked(git, update, expected, import, after_checkout, || Ok(()))
 }
 
 fn publish_checkout_tracked(
@@ -987,7 +1145,7 @@ fn publish_checkout_tracked(
     expected: &[(&str, &str)],
     import: Option<&[RefUpdate]>,
     after_checkout: impl FnOnce() -> Result<(), ActionError>,
-    begin: impl FnOnce(),
+    begin: impl FnOnce() -> Result<(), ActionError>,
 ) -> Result<Vec<String>, ActionError> {
     require_checkout_idle(git, CheckoutAdmission::HoldingLock)?;
     let branch = update.name.strip_prefix("refs/heads/").ok_or_else(|| ActionError::Verification("expected a local target branch".into()))?;
@@ -1000,22 +1158,32 @@ fn publish_checkout_tracked(
     let mut payloads = Vec::new();
     let mut paths = Vec::new();
     let names = checkout_write_set(git, &update.old, &update.new)?;
-    for path in names.iter().map(String::as_str) {
+    for path in &names {
         safe_path(path)?;
         if git.runtime_only(path) {
-            return Err(ActionError::Path(path.into()));
+            return Err(ActionError::Path(path.clone()));
         }
-        let checkout_blob = |commit| -> Result<(bool, Option<Vec<u8>>), ActionError> {
-            let Some((mode, _)) = git.tree_entry(commit, path)? else { return Ok((false, None)); };
+    }
+    let old_modes = git.checkout_entries(&update.old, &names)?;
+    let new_modes = git.checkout_entries(&update.new, &names)?;
+    let old_bytes = checkout_blobs(git, &update.old, &names)?;
+    let new_bytes = checkout_blobs(git, &update.new, &names)?;
+    let raw_paths = checkout_paths_without_conversion(git, &names)?;
+    for ((path, old), new) in names.iter().zip(old_bytes).zip(new_bytes) {
+        let checkout_link = |mode: Option<&String>| -> Result<bool, ActionError> {
+            let Some(mode) = mode else { return Ok(false) };
             let link = mode == "120000" && cfg!(unix);
             if !link && !matches!(mode.as_str(), "100644" | "100755") {
                 return Err(ActionError::Path(format!("{path} (unsupported checkout entry)")));
             }
-            Ok((link, git.blob(commit, path)?))
+            Ok(link)
         };
-        let (old_symlink, old) = checkout_blob(update.old.as_str())?;
-        let (new_symlink, new) = checkout_blob(update.new.as_str())?;
-        if !new_symlink && let Some(bytes) = &new {
+        let old_symlink = checkout_link(old_modes.get(path))?;
+        let new_symlink = checkout_link(new_modes.get(path))?;
+        if old.is_some() != old_modes.contains_key(path) || new.is_some() != new_modes.contains_key(path) {
+            return Err(ActionError::Verification(format!("the checkout tree is missing bytes for `{path}`")));
+        }
+        if !new_symlink && !raw_paths.contains(path.as_str()) && let Some(bytes) = &new {
             refuse_checkout_conversion(git, &update.new, path, bytes)?;
         }
         let old_sha256 = old.as_deref().map(sha256);
@@ -1059,7 +1227,7 @@ fn publish_checkout_tracked(
         started_unix_nanos: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH).map(|duration| duration.as_nanos()).unwrap_or(0),
     };
-    begin();
+    begin()?;
     write_publication_journal(git, &journal_path, &journal)?;
     #[cfg(feature = "test-support")]
     if TEST_FAIL_PUBLICATION.with(|value| value.get()) {
@@ -1070,9 +1238,17 @@ fn publish_checkout_tracked(
     ensure_target_checkout(git, &update.name)?;
     require_publication_base(git, &update.name, &update.old)?;
     require_checkout_idle(git, CheckoutAdmission::OwnJournal(&journal_path))?;
+    #[cfg(any(test, feature = "test-support"))]
+    before_publication_install();
+    require_write_admission(git)?;
     if !original_is_intact(git, &journal, &backups)? {
         return Err(ActionError::Verification("the checked-out target changed; the publication was not installed".into()));
     }
+    #[cfg(any(test, feature = "test-support"))]
+    before_checkout_install();
+    // Verification above may be long. Recheck immediately before installing so a writer that
+    // was closed during it leaves the checkout untouched.
+    require_write_admission(git)?;
     // Two-tree checkout refuses overwriting worktree changes instead of forcing a reset.
     checkout_two_trees(git, &update.old, &update.new)?;
     #[cfg(test)]
@@ -1092,6 +1268,10 @@ fn publish_checkout_tracked(
     }
     ensure_target_checkout(git, &update.name)?;
     require_checkout_idle(git, CheckoutAdmission::OwnJournal(&journal_path))?;
+    #[cfg(any(test, feature = "test-support"))]
+    before_publication_ref();
+    // Once installation starts, the checked-out publication finishes: the remaining window is
+    // the local install, accepted by the severity rule.
     if let Some(tasks) = import {
         let mut updates = tasks.to_vec();
         updates.push(update.clone());
@@ -1110,6 +1290,45 @@ fn publish_checkout_tracked(
     tests::interrupt_at("publication-retire");
     retire_published(git, &journal, &journal_path, &backups, &staging)?;
     Ok(names)
+}
+
+/// Git is pinned to autocrlf=false and LF. A path can skip the individual filter probe only
+/// when Git reports every checkout-conversion attribute unspecified. Anything configured,
+/// unreadable, or changing its attributes takes the same exact `cat-file --filters` path.
+fn checkout_paths_without_conversion<'a>(
+    git: &Git, paths: &'a [String],
+) -> Result<std::collections::BTreeSet<&'a str>, ActionError> {
+    const ATTRIBUTES: [&str; 6] = ["filter", "working-tree-encoding", "ident", "text", "eol", "crlf"];
+    let mut raw = std::collections::BTreeSet::new();
+    if paths.is_empty() || paths.iter().any(|path| path.rsplit('/').next().is_some_and(|name| name.eq_ignore_ascii_case(".gitattributes"))) {
+        return Ok(raw);
+    }
+    let args = ["check-attr", "-z", "--stdin", ATTRIBUTES[0], ATTRIBUTES[1], ATTRIBUTES[2],
+        ATTRIBUTES[3], ATTRIBUTES[4], ATTRIBUTES[5]];
+    let mut input = paths.join("\0");
+    input.push('\0');
+    let output = git.evidence_reads().output_stdin(&args, input.as_bytes())?;
+    if !output.status.success() {
+        return Ok(raw);
+    }
+    let Some(data) = output.stdout.strip_suffix(&[0]) else { return Ok(raw) };
+    let mut fields = data.split(|byte| *byte == b'\0');
+    for path in paths {
+        let mut unspecified = true;
+        for attribute in ATTRIBUTES {
+            let (Some(found), Some(name), Some(value)) = (fields.next(), fields.next(), fields.next())
+            else { return Ok(Default::default()) };
+            if found != path.as_bytes() || name != attribute.as_bytes() {
+                return Ok(Default::default());
+            }
+            unspecified &= value == b"unspecified";
+        }
+        if unspecified {
+            raw.insert(path.as_str());
+        }
+    }
+    if fields.next().is_some() { return Ok(Default::default()); }
+    Ok(raw)
 }
 
 /// Refuse a delivery whose checked-out bytes Git would convert. The central Git command builder
@@ -1331,6 +1550,17 @@ pub fn is_work_items_data_path(path: &Path) -> bool {
             .iter().any(|name| tree.eq_ignore_ascii_case(name))
 }
 
+/// Reserved metadata is written only by the project and repository operations, never by
+/// application file tools. Check both the supplied path and its existing on-disk ancestors.
+pub fn is_protected_file_destination(path: &Path) -> bool {
+    let reserved = |path: &Path| path.iter().any(|part| {
+        part.to_str().map(trim_component_end).is_some_and(|part| {
+            part.eq_ignore_ascii_case(".intcad") || part.eq_ignore_ascii_case(".git")
+        })
+    });
+    reserved(path) || crate::path::canonical_with_missing(path).as_deref().is_some_and(reserved)
+}
+
 /// Commit a tree change on a named ref without touching the work tree or its index. Used for
 /// item definitions and events on `task/<id>` branches.
 pub fn commit_on_ref(
@@ -1341,29 +1571,58 @@ pub fn commit_on_ref(
     message: &str,
     expect_absent: bool,
 ) -> Result<ActionResult, ActionError> {
-    let lock = Lock::acquire(git)?;
-    commit_on_ref_held(
+    commit_on_ref_expecting(
         git,
-        &lock,
         ref_name,
         base_for_new,
+        None,
         changes,
         message,
         expect_absent,
     )
 }
 
-/// The same commit while the caller already holds the project writer lock. A caller that
-/// validates a tip before recording checks it under this lock and then passes that same tip as
-/// the expected base, so a concurrent commit cannot be silently replaced.
-pub(super) fn commit_on_ref_held(
+/// Commit a tree change on a named ref only while it still points at `expected`, when one is
+/// given. The comparison happens under the writer lock, before anything is written, so the
+/// bytes a caller reviewed can never land on a ref that moved in the meantime.
+pub fn commit_on_ref_expecting(
+    git: &Git,
+    ref_name: &str,
+    base_for_new: Option<&str>,
+    expected: Option<&str>,
+    changes: &[(String, Option<Vec<u8>>)],
+    message: &str,
+    expect_absent: bool,
+) -> Result<ActionResult, ActionError> {
+    let lock = Lock::acquire(git)?;
+    commit_on_ref_expecting_held(
+        git,
+        &lock,
+        ref_name,
+        base_for_new,
+        expected,
+        changes,
+        message,
+        expect_absent,
+        &[],
+        |_| {},
+    )
+}
+
+/// The same compare-and-swap commit while the caller already holds the project writer lock.
+/// Nested acquisition would deadlock; the caller proves it holds this repository's lock.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn commit_on_ref_expecting_held(
     git: &Git,
     _lock: &Lock,
     ref_name: &str,
     base_for_new: Option<&str>,
+    expected: Option<&str>,
     changes: &[(String, Option<Vec<u8>>)],
     message: &str,
     expect_absent: bool,
+    pins: &[(&str, &str)],
+    began: impl FnOnce(&str),
 ) -> Result<ActionResult, ActionError> {
     for (path, _) in changes {
         safe_path(path)?;
@@ -1391,12 +1650,26 @@ pub(super) fn commit_on_ref_held(
             "the ref `{ref_name}` already exists at {base}"
         )));
     }
+    if let Some(expected) = expected
+        && base.as_deref() != Some(expected)
+    {
+        return Err(ActionError::RefMoved {
+            ref_name: ref_name.into(),
+            expected: expected.into(),
+            found: base.unwrap_or_else(|| "0".repeat(40)),
+        });
+    }
     let parent = match (&base, base_for_new) {
         (Some(base), _) => Some(base.clone()),
         (None, Some(base)) => Some(git.resolve(base)?),
         (None, None) => None,
     };
+    #[cfg(any(test, feature = "test-support"))]
+    before_shared_commit();
+    require_write_admission(git)?;
     let tree = git.tree_from(parent.as_deref(), changes)?;
+    #[cfg(any(test, feature = "test-support"))]
+    after_shared_tree();
     if let Some(base) = &parent
         && base
             == &base_for_new
@@ -1412,13 +1685,36 @@ pub(super) fn commit_on_ref_held(
         });
     }
     let parents: Vec<String> = parent.iter().cloned().collect();
+    require_write_admission(git)?;
     let commit = git.commit_object(&tree, &parents, message)?;
+    #[cfg(any(test, feature = "test-support"))]
+    before_shared_ref();
+    require_write_admission(git)?;
     let update = RefUpdate {
         name: ref_name.into(),
         new: commit.clone(),
         old: base.unwrap_or_else(|| "0".repeat(40)),
     };
-    git.update_ref(&update)?;
+    began(&commit);
+    let publication = if pins.is_empty() {
+        git.update_ref(&update)
+    } else {
+        git.update_refs_guarded(&[update], pins)
+    };
+    if let Err(error) = publication {
+        if let Some(expected) = expected
+            && let Ok(refs) = git.final_probe().refs(&[ref_name])
+        {
+            let found = refs.into_iter().find(|(name, _)| name == ref_name)
+                .map_or_else(|| "0".repeat(expected.len()), |(_, tip)| tip);
+            if found != expected && found != commit {
+                return Err(ActionError::RefMoved {
+                    ref_name: ref_name.into(), expected: expected.into(), found,
+                });
+            }
+        }
+        return Err(error.into());
+    }
     for (path, bytes) in changes {
         match bytes {
             Some(bytes) if git.blob(&commit, path)?.as_deref() != Some(bytes.as_slice()) => {
@@ -1865,6 +2161,10 @@ fn read_recovery_file(git: &Git, path: &str) -> Result<Option<Vec<u8>>, ActionEr
 /// path, verifies the blob and tree, and advances the captured branch with an expected-old
 /// ref update. On a changed branch the caller takes a fresh snapshot and retries.
 pub fn record_saved(git: &Git, snapshot: &SavedSnapshot, message: &str) -> RecordOutcome {
+    record_saved_checked(git, snapshot, message, || true)
+}
+
+fn record_saved_checked(git: &Git, snapshot: &SavedSnapshot, message: &str, authorized: impl Fn() -> bool) -> RecordOutcome {
     if git.root() != snapshot.root {
         return not_recorded(
             "the saved design belongs to a different project checkout; reopen it and save again",
@@ -1905,7 +2205,21 @@ pub fn record_saved(git: &Git, snapshot: &SavedSnapshot, message: &str) -> Recor
         Some((&snapshot.branch_ref, &snapshot.base_commit)),
         vec![(snapshot.path.clone(), Some(snapshot.blob.clone()))],
         message,
+        authorized,
     )
+}
+
+/// Record an admitted save under its frozen Work Items actor. The normal adoption worker
+/// still verifies the saved blob, checkout, index, and expected branch tip.
+pub fn record_saved_as(git: &Git, snapshot: &SavedSnapshot, message: &str, actor: &super::Actor) -> RecordOutcome {
+    record_saved_as_checked(git, snapshot, message, actor, || true)
+}
+
+pub fn record_saved_as_checked(git: &Git, snapshot: &SavedSnapshot, message: &str, actor: &super::Actor, authorized: impl Fn() -> bool) -> RecordOutcome {
+    match super::attributed_message(message, actor) {
+        Ok(message) => record_saved_checked(git, snapshot, &message, authorized),
+        Err(reason) => not_recorded(reason, false),
+    }
 }
 
 /// Saved changes left in the work tree with no unfinished adoption journal.
@@ -2121,7 +2435,7 @@ fn record_current_selection(git: &Git, paths: Option<&[String]>, same_checkout: 
     if !same_checkout() {
         return not_recorded_situation("the checkout changed while reading saved designs", super::Situation::Changed, false);
     }
-    record_adoption(git, None, requests, RECORD_CURRENT_MESSAGE)
+    record_adoption(git, None, requests, RECORD_CURRENT_MESSAGE, || true)
 }
 
 fn not_recorded(reason: impl Into<String>, retryable: bool) -> RecordOutcome {
@@ -2217,6 +2531,7 @@ fn record_adoption(
     expected: Option<(&str, &str)>,
     requests: Vec<(String, Option<String>)>,
     message: &str,
+    authorized: impl Fn() -> bool,
 ) -> RecordOutcome {
     if let Err(error) = require_checkout_idle(git, CheckoutAdmission::BeforeLock) {
         return record_admission_failure(error);
@@ -2435,6 +2750,9 @@ fn record_adoption(
         return RecordOutcome::NoChange;
     }
 
+    if !authorized() {
+        return not_recorded("the original writer is no longer authorized", false);
+    }
     let action = format::new_id();
     let journal_path = match git.private("journal") {
         Ok(directory) => directory.join(format!("{action}.json")),
@@ -2526,6 +2844,9 @@ fn record_adoption(
             return Ok(RecordOutcome::NoChange);
         }
         verify_adoption_tree(git, &base_tree, &tree, &plans)?;
+        if !authorized() {
+            return Err(ActionError::Verification("the original writer is no longer authorized".into()));
+        }
         let commit = git.commit_object(&tree, std::slice::from_ref(&base), message)?;
         journal.commit = Some(commit.clone());
         journal.tree = Some(tree.clone());
@@ -2541,6 +2862,9 @@ fn record_adoption(
         }
         if git.resolve(&branch_ref)? != base {
             return Err(ActionError::Verification("the branch changed before publication".into()));
+        }
+        if !authorized() {
+            return Err(ActionError::Verification("the original writer is no longer authorized".into()));
         }
         let update = RefUpdate {
             name: branch_ref.clone(),
@@ -3073,7 +3397,11 @@ pub enum Recovery {
     /// The saved adoption's commit was verified and its journal removed.
     AdoptionRecorded { action: String, commit: String },
     /// The action had not committed; the original work-tree bytes were already intact.
-    OriginalIntact(String),
+    OriginalIntact {
+        action: String,
+        /// The settled journal belonged to a publication the person had confirmed.
+        publication: bool,
+    },
     /// A checked-out publication was finished after an interruption. `paths` are the files the
     /// publication installed, for the owner's guarded reload.
     PublicationCompleted { action: String, paths: Vec<String> },
@@ -3937,6 +4265,100 @@ fn current_worktree_bytes(git: &Git, path: &str) -> Result<Option<Vec<u8>>, Acti
     Ok(Some(bytes))
 }
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static BEFORE_SHARED_COMMIT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run once, immediately before the shared record writer creates its first object. Test-only.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_before_shared_commit(hook: Box<dyn FnOnce()>) {
+    BEFORE_SHARED_COMMIT.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// Run once before a checked-out publication installs its files. Test-only.
+    static BEFORE_PUBLICATION_INSTALL: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// Run once after a checked-out publication verified its tree and before its ref update.
+    static BEFORE_PUBLICATION_REF: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// Run once after a checked-out publication verified the checkout and before it installs.
+    static BEFORE_CHECKOUT_INSTALL: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// Run once after the shared writer built its tree and before it commits. Test-only.
+    static AFTER_SHARED_TREE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// Run once after the shared writer committed and before it updates the ref. Test-only.
+    static BEFORE_SHARED_REF: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_before_publication_install(hook: Box<dyn FnOnce()>) {
+    BEFORE_PUBLICATION_INSTALL.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_before_checkout_install(hook: Box<dyn FnOnce()>) {
+    BEFORE_CHECKOUT_INSTALL.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_before_publication_ref(hook: Box<dyn FnOnce()>) {
+    BEFORE_PUBLICATION_REF.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn before_publication_install() {
+    let hook = BEFORE_PUBLICATION_INSTALL.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook { hook(); }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn before_publication_ref() {
+    let hook = BEFORE_PUBLICATION_REF.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook { hook(); }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn before_checkout_install() {
+    let hook = BEFORE_CHECKOUT_INSTALL.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook { hook(); }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_after_shared_tree(hook: Box<dyn FnOnce()>) {
+    AFTER_SHARED_TREE.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_before_shared_ref(hook: Box<dyn FnOnce()>) {
+    BEFORE_SHARED_REF.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn after_shared_tree() {
+    let hook = AFTER_SHARED_TREE.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook { hook(); }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn before_shared_ref() {
+    let hook = BEFORE_SHARED_REF.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook { hook(); }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn before_shared_commit() {
+    let hook = BEFORE_SHARED_COMMIT.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
 #[cfg(feature = "test-support")]
 thread_local! {
     static TEST_FAIL_PUBLICATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -4261,7 +4683,7 @@ fn recover_journals(git: &Git) -> Result<Vec<Recovery>, ActionError> {
         {
             let pending = git.private(&format!("pending/{}", journal.action))?;
             archive_action(git, &journal, &path, &backups, &staging, &pending)?;
-            outcomes.push(Recovery::OriginalIntact(journal.action));
+            outcomes.push(Recovery::OriginalIntact { action: journal.action, publication: journal.publication.is_some() });
             continue;
         }
         // Neither state can be proven. Preserve both for a person and never overwrite a file.
@@ -4434,15 +4856,19 @@ fn published_checkout_matches(git: &Git, journal: &Journal) -> Result<bool, Acti
 }
 
 fn checkout_matches_payload(git: &Git, journal: &Journal, commit: &str) -> Result<bool, ActionError> {
-    for entry in &journal.paths {
-        safe_path(&entry.path)?;
+    let paths = journal.paths.iter().map(|entry| entry.path.clone()).collect::<Vec<_>>();
+    for path in &paths {
+        safe_path(path)?;
+    }
+    let bytes = checkout_blobs(git, commit, &paths)?;
+    for (entry, bytes) in journal.paths.iter().zip(bytes) {
         let expected = (!entry.new_sha256.is_empty()).then_some(entry.new_sha256.as_str());
         let installed = match checkout_file_digest(git.root(), &entry.path, entry.new_symlink) {
             Ok(digest) => digest,
             Err(ActionError::Path(_)) => return Ok(false),
             Err(error) => return Err(error),
         };
-        if git.blob(commit, &entry.path)?.as_deref().map(sha256).as_deref() != expected
+        if bytes.as_deref().map(sha256).as_deref() != expected
             || installed.as_deref() != expected
         {
             return Ok(false);
@@ -5208,6 +5634,34 @@ fn take_test_fail_after_ref() -> bool {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+
+    fn test_actor() -> crate::work_items::Actor {
+        crate::work_items::Actor::human("alice").unwrap()
+    }
+
+    #[test]
+    fn a_window_write_scope_still_checks_after_a_thread_hop_and_fails_closed_after_it_ends() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let admit: WriteAdmission = std::sync::Arc::new(|| true);
+        with_write_admission(&admit, || {
+            let live = Git::open(&root).unwrap();
+            assert!(require_write_admission(&live).is_ok(), "a live scope checks its predicate");
+        });
+        let stale = with_write_admission(&admit, || Git::open(&root).unwrap());
+        let hopped = with_write_admission(&admit, || {
+            let git = Git::open(&root).unwrap();
+            std::thread::scope(|scope| {
+                scope.spawn(|| require_write_admission(&git)).join().unwrap()
+            })
+        });
+        assert!(hopped.is_ok(), "the scope token travels with the handle to another thread");
+        assert!(
+            require_write_admission(&stale).is_err(),
+            "a scope that ended must fail closed, not run unchecked"
+        );
+        let outside = Git::open(&root).unwrap();
+        assert!(require_write_admission(&outside).is_ok(), "a non-window writer stays allowed");
+    }
 
     #[cfg(feature = "test-support")]
     #[test]
@@ -6270,7 +6724,7 @@ pub(super) mod tests {
                     (stop == "competing-task").then_some(base.as_str()));
                 continue;
             }
-            assert!(migrate::import(&root).is_err(), "explicit recovery is required");
+            assert!(migrate::import(&root, &test_actor()).is_err(), "explicit recovery is required");
             if stop == "replaced-base" {
                 let tree = git.tree_from(Some(&base), &[("untouched.txt".into(), Some(b"replacement\n".to_vec()))]).unwrap();
                 let replacement = git.commit_object(&tree, &git.parents(&base).unwrap(), "replacement fixture\n").unwrap();
@@ -6286,14 +6740,14 @@ pub(super) mod tests {
                 assert_eq!(git.resolve("HEAD").unwrap(), head);
                 assert_eq!(git.ref_target(&task).unwrap(), tip);
             } else {
-                assert!(matches!(&outcomes[..], [Recovery::OriginalIntact(_)]));
+                assert!(matches!(&outcomes[..], [Recovery::OriginalIntact { .. }]));
                 assert!(!marker.exists());
                 assert_eq!(git.resolve("HEAD").unwrap(), base);
                 assert!(git.ref_target(&task).unwrap().is_none());
             }
             assert!(git.status().unwrap().is_empty());
             assert_eq!(std::fs::read(root.join(&legacy)).unwrap(), source);
-            let retry = migrate::import(&root).unwrap();
+            let retry = migrate::import(&root, &test_actor()).unwrap();
             assert_eq!(retry.rerun, stop == "publication-ref");
             assert_eq!(retry.items, 2);
             let published = git.resolve("HEAD").unwrap();
@@ -6302,7 +6756,7 @@ pub(super) mod tests {
             assert_eq!(git.text(&["ls-tree", "-r", "--name-only", "HEAD", "--", migrate::RECEIPT_DIR])
                 .unwrap().lines().count(), 1);
             assert_eq!(git.parents(&published).unwrap(), [base]);
-            assert!(migrate::import(&root).unwrap().rerun);
+            assert!(migrate::import(&root, &test_actor()).unwrap().rerun);
             assert_eq!(git.resolve("HEAD").unwrap(), published);
             assert_eq!(task_refs(), published_tasks);
             assert!(recover(&git).unwrap().is_empty());
@@ -6331,10 +6785,10 @@ pub(super) mod tests {
             }
             if case == "merge" {
                 without_checkout_writes(&git, || {
-                    assert!(matches!(migrate::import(&root), Err(migrate::ImportError::Git(GitError::UnfinishedChanges(_)))));
+                    assert!(matches!(migrate::import(&root, &test_actor()), Err(migrate::ImportError::Git(GitError::UnfinishedChanges(_)))));
                 });
             } else {
-                let error = migrate::import(&root).unwrap_err();
+                let error = migrate::import(&root, &test_actor()).unwrap_err();
                 assert!(error.to_string().contains("checkout conversion"), "{error}");
             }
             assert_eq!(git.resolve("HEAD").unwrap(), base);
@@ -6343,7 +6797,7 @@ pub(super) mod tests {
             assert!(git.text(&["for-each-ref", "refs/heads/task"]).unwrap().is_empty());
             if case == "merge" {
                 git.text(&["merge", "--abort"]).unwrap();
-                assert!(!migrate::import(&root).unwrap().rerun);
+                assert!(!migrate::import(&root, &test_actor()).unwrap().rerun);
             } else {
                 assert!(recover(&git).unwrap().is_empty());
             }
@@ -6355,7 +6809,7 @@ pub(super) mod tests {
     #[ignore = "launched by interrupted_import_can_retry_without_duplicate_receipts_or_tasks"]
     fn interrupt_import_child() {
         let root = std::env::var_os("INTCAD_TEST_ACTION_ROOT").unwrap();
-        super::super::migrate::import(Path::new(&root)).unwrap();
+        super::super::migrate::import(Path::new(&root), &crate::work_items::Actor::human("alice").unwrap()).unwrap();
     }
 
     #[test]
@@ -6416,12 +6870,12 @@ pub(super) mod tests {
             }
             let installed = std::fs::read(root.join("model.txt")).unwrap();
             let retry_revision = if head == base { &incoming } else { &base };
-            let retry = super::super::deliver::restore(&root, "main", retry_revision, &["model.txt".into()], "retry").unwrap_err();
+            let retry = super::super::deliver::restore(&root, &test_actor(), "main", retry_revision, &["model.txt".into()], "retry").unwrap_err();
             assert!(retry.to_string().contains("holds the project lock") || retry.to_string().contains("unfinished action"), "{retry}");
             let outcomes = recover(&git).unwrap();
             assert!(!lock.exists());
             let archive = match (stop, external, outcomes.as_slice()) {
-                ("publication-journal", false, [Recovery::OriginalIntact(id)]) => Some(git.private("pending").unwrap().join(id)),
+                ("publication-journal", false, [Recovery::OriginalIntact { action: id, publication: true }]) => Some(git.private("pending").unwrap().join(id)),
                 ("publication-ref", false, [Recovery::PublicationCompleted { .. }]) => None,
                 (_, true, [Recovery::Manual { directory, .. }]) => Some(directory.clone()),
                 _ => panic!("{stop}: {outcomes:?}"),
@@ -6733,7 +7187,7 @@ pub(super) mod tests {
     fn interrupt_publication_child() {
         let root = PathBuf::from(std::env::var_os("INTCAD_TEST_ACTION_ROOT").unwrap());
         let revision = std::env::var("INTCAD_TEST_PUBLICATION_REVISION").unwrap();
-        super::super::deliver::restore(&root, "main", &revision, &["model.txt".into()], "restore model").unwrap();
+        super::super::deliver::restore(&root, &test_actor(), "main", &revision, &["model.txt".into()], "restore model").unwrap();
     }
 
     #[test]
@@ -6748,7 +7202,7 @@ pub(super) mod tests {
         let incoming = git.commit_object(&tree, &[base.clone()], "incoming model\n").unwrap();
         std::fs::write(root.join("model.txt"), b"external untracked bytes\n").unwrap();
 
-        let refused = super::super::deliver::restore(&root, "main", &incoming, &["model.txt".into()], "restore");
+        let refused = super::super::deliver::restore(&root, &test_actor(), "main", &incoming, &["model.txt".into()], "restore");
         assert!(refused.is_err());
         assert_eq!(git.resolve("HEAD").unwrap(), base);
         assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&base).unwrap());
@@ -6767,7 +7221,7 @@ pub(super) mod tests {
         let incoming = git.commit_object(&tree, &[base.clone()], "incoming model\n").unwrap();
         git.text(&["config", "filter.publication.smudge", "echo invoked > ran-smudge; cat"]).unwrap();
 
-        let result = super::super::deliver::restore(&root, "main", &incoming, &["model.txt".into()], "restore");
+        let result = super::super::deliver::restore(&root, &test_actor(), "main", &incoming, &["model.txt".into()], "restore");
         assert!(!root.join("ran-smudge").exists(), "checkout must not run the filter");
         assert!(result.is_err());
         assert_eq!(git.resolve("HEAD").unwrap(), base);
@@ -6847,7 +7301,7 @@ pub(super) mod tests {
             let outcome = crate::work_items::lock::ignore_guard_identity_for_test(|| recover(&git)).unwrap();
             assert!(!lock.exists(), "recovery releases the reclaimed writer lock");
             let archive = match (stop, outcome.as_slice()) {
-                ("before-install", [Recovery::OriginalIntact(id)]) => Some(git.private("pending").unwrap().join(id)),
+                ("before-install", [Recovery::OriginalIntact { action: id, publication: false }]) => Some(git.private("pending").unwrap().join(id)),
                 ("after-ref", [Recovery::Cleaned(_)]) => None,
                 ("installed:first.txt" | "installed:second.txt" | "before-ref",
                     [Recovery::Manual { directory, .. }]) => Some(directory.clone()),
@@ -7070,7 +7524,7 @@ pub(super) mod tests {
                 let outcomes = recover(&git).unwrap();
                 match stop {
                     "publication-ref" => assert!(matches!(outcomes.as_slice(), [Recovery::PublicationCompleted { .. }]), "{label}/{stop}: {outcomes:?}"),
-                    _ => assert!(matches!(outcomes.as_slice(), [Recovery::OriginalIntact(_)]), "{label}/{stop}: {outcomes:?}"),
+                    _ => assert!(matches!(outcomes.as_slice(), [Recovery::OriginalIntact { .. }]), "{label}/{stop}: {outcomes:?}"),
                 }
                 assert_eq!(std::fs::read(root.join(".~Box.sc.lock")).unwrap(), b"editor lock");
                 assert_eq!(std::fs::read(root.join("Box.sc.bak")).unwrap(), b"editor backup");
@@ -7468,10 +7922,10 @@ pub(super) mod tests {
     fn record_item_checkout(label: &str) -> (crate::work_items::test_support::Temp, PathBuf, super::super::WorkItems, super::super::Created) {
         let (parent, root, design) = scratch_project(label);
         let store = super::super::WorkItems::open(&root).unwrap();
-        let item = store.create(super::super::CreateDraft {
+        let item = store.create_as(&test_actor(), super::super::CreateDraft {
             kind: "goal".into(), title: "Keep the item readable".into(), ..Default::default()
         }).unwrap();
-        store.comment(&item.item.id, "Fixture", "Keep this event", None).unwrap();
+        store.comment(&item.item.id, &test_actor(), "Keep this event", None).unwrap();
         store.git().text(&["switch", item.branch.strip_prefix("refs/heads/").unwrap()]).unwrap();
         (parent, design, store, item)
     }
@@ -8661,7 +9115,7 @@ pub(super) mod tests {
         let second = git.resolve("HEAD").unwrap();
         git.text(&["update-ref", "refs/heads/release", &second]).unwrap();
         let reverted =
-            crate::work_items::deliver::revert(&root, "refs/heads/release", &second, None).unwrap();
+            crate::work_items::deliver::revert(&root, &test_actor(), "refs/heads/release", &second, None).unwrap();
         assert!(!reverted.is_empty());
         assert!(!marker.exists(), "delivery revert ran core.fsmonitor");
     }
@@ -8835,6 +9289,7 @@ pub(super) mod tests {
                 git.text(&["update-ref", "refs/heads/release", commit]).unwrap();
                 match crate::work_items::deliver::revert(
                     &root,
+                    &test_actor(),
                     "refs/heads/release",
                     commit,
                     None,

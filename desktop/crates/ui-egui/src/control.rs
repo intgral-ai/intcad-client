@@ -87,6 +87,10 @@ pub struct ControlRequest {
     /// Chat requests already admitted by the gate may outlive a tab switch. This turn's
     /// validity follows them through queues, computation and cursor animation.
     pub(crate) chat_turn: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// The Work Items admission id the bridge's turn was pinned to. The window never captures
+    /// a newer one for a queued call; a missing or stale pin refuses.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) work_admission: Option<u64>,
     /// Original document precondition and tab context, pinned at first host admission.
     pub(crate) guarded: Option<crate::execution_guard::GuardedAdmission>,
     /// Where this request entered Intcad. Only the host's named constructors set it from the
@@ -125,6 +129,11 @@ pub struct ControlRequest {
     /// The published free helper or protocol read chosen by the host. It never mints an
     /// operation or consumes credits, and only that tool's exact methods below are allowed.
     pub(crate) helper: Option<String>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) window_work: Option<Result<crate::work_items_session::dispatch::Pending, crate::work_items_session::dispatch::WorkFailure>>,
+    /// A trusted dedicated tool adapter selected this route. JSON never sets it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) dedicated_window_work: bool,
 }
 
 /// Entries whose human host path is free even when it shares command dispatch.
@@ -289,6 +298,11 @@ pub(crate) fn mint_operation() -> Option<OperationId> {
 }
 
 impl ControlRequest {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn bridge_admitted(&self) -> bool {
+        self.bridge_effect.is_some()
+    }
+
     /// Where the host constructed this request. The value is set only by a named constructor and
     /// is never read from wire parameters, so a diagnostic or test needs no mutable access.
     pub fn entry_category(&self) -> EntryCategory {
@@ -305,6 +319,8 @@ impl ControlRequest {
             bridge_effect: None,
             started: Default::default(),
             chat_turn: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            work_admission: None,
             guarded: None,
             entry,
             operation,
@@ -318,6 +334,10 @@ impl ControlRequest {
             deadline: None,
             now: None,
             helper: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            window_work: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            dedicated_window_work: false,
         };
         (request, rx)
     }
@@ -356,12 +376,18 @@ impl ControlRequest {
         let operation = Some(trusted.operation().clone());
         let (tx, rx) = std::sync::mpsc::channel();
         let request = Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            window_work: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            dedicated_window_work: false,
             method: method.into(),
             params,
             reply: tx,
             bridge_effect: None,
             started: Default::default(),
             chat_turn: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            work_admission: None,
             guarded: None,
             entry,
             operation,
@@ -389,12 +415,18 @@ impl ControlRequest {
     ) -> (Self, std::sync::mpsc::Receiver<ControlResponse>) {
         let (tx, rx) = std::sync::mpsc::channel();
         let request = Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            window_work: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            dedicated_window_work: false,
             method: method.into(),
             params,
             reply: tx,
             bridge_effect: None,
             started: Default::default(),
             chat_turn: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            work_admission: None,
             guarded: None,
             entry: EntryCategory::GuiBridgeMcp,
             operation: None,
@@ -453,6 +485,8 @@ impl ControlRequest {
             bridge_effect: None,
             started: Default::default(),
             chat_turn: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            work_admission: None,
             guarded: None,
             entry: EntryCategory::Unknown,
             operation: None,
@@ -574,6 +608,8 @@ pub(crate) fn reissue(parts: Reissue, method: impl Into<String>, params: Value) 
         bridge_effect,
         started: Default::default(),
         chat_turn: None,
+        #[cfg(not(target_arch = "wasm32"))]
+        work_admission: None,
         guarded: None,
         entry,
         operation,
@@ -587,6 +623,10 @@ pub(crate) fn reissue(parts: Reissue, method: impl Into<String>, params: Value) 
         deadline,
         now,
         helper,
+        #[cfg(not(target_arch = "wasm32"))]
+        window_work: None,
+        #[cfg(not(target_arch = "wasm32"))]
+        dedicated_window_work: false,
     };
     (request, rx)
 }
@@ -720,6 +760,7 @@ fn begin_registered_bridge(
         req.operation.as_ref().ok_or_else(|| Refusal::new(RefusalCode::CapabilityDenied, "the bridge did not mint a logical operation"))?;
     match account.begin_covered_bridge(scope, operation, required, req.deadline.as_ref())? {
         Admission::NewlyAdmitted { operation: admitted, grant } if &admitted == operation => {
+            let capability = grant.capability().wire();
             let admission = Admission::NewlyAdmitted { operation: admitted, grant };
             // HELD records an intent only, not an admitted server hold. A refused or ambiguous
             // begin leaves HELD; only a newly admitted same-ID receipt advances it to PENDING.
@@ -728,6 +769,7 @@ fn begin_registered_bridge(
                 let _ = settle_bridge_intent(store, account, scope, operation, SettlementIntent::Release(RefusalCode::AuthUnavailable), false);
                 return Err(Refusal::new(RefusalCode::AuthUnavailable, "the journal could not mark the bridge admission"));
             }
+            solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Admitted, operation, capability, "ok"));
             Ok(admission)
         }
         Admission::Refused(refusal) => Err(refusal),
@@ -1016,10 +1058,23 @@ pub(crate) fn release_on_exit(app: &mut SolveApp) {
 }
 
 pub(crate) fn hold_record_write(app: &mut SolveApp, req: &mut ControlRequest) -> Option<ControlResponse> {
-    let refusal = crate::execution_guard::record_dispatch_refusal(app, req)?;
-    req.local_no_effect.store(true, Ordering::Relaxed);
-    release_unstarted_with(app, req, refusal.release_code());
-    Some(crate::execution_guard::refusal_json(&refusal))
+    hold_request_write(app, req, false)
+}
+
+fn hold_request_write(app: &mut SolveApp, req: &mut ControlRequest, bound_save: bool) -> Option<ControlResponse> {
+    if let Some(refusal) = crate::execution_guard::record_dispatch_refusal(app, req) {
+        req.local_no_effect.store(true, Ordering::Relaxed);
+        release_unstarted_with(app, req, refusal.release_code());
+        return Some(crate::execution_guard::refusal_json(&refusal));
+    }
+    if !bound_save && crate::execution_guard::unbound_save(app, req) {
+        req.local_no_effect.store(true, Ordering::Relaxed);
+        release_unstarted(app, req);
+        let reply = work_save_response(app, "notSaved", "ui.window_work_save_unbound");
+        app.set_status(reply["error"].as_str().expect("localized save refusal").to_owned(), true);
+        return Some(reply);
+    }
+    None
 }
 
 /// Host tests: build one in-app Assistant request and, when `admitted`, take exactly the
@@ -1444,7 +1499,12 @@ fn register_bridge_before_admission(store: Option<&mut dyn OperationStore>, req:
 /// The window queues a locally approved bridge request here. The worker owns the journal and
 /// does not return a dispatchable request until both the durable intent and a covered hold exist.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn queue_bridge_admission(app: &mut SolveApp, mut req: ControlRequest) {
+pub(crate) fn queue_bridge_admission(app: &mut SolveApp, req: ControlRequest) {
+    queue_bridge_request(app, req, None);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn queue_bridge_request(app: &mut SolveApp, mut req: ControlRequest, save: Option<PendingWorkSave>) {
     let available = || Refusal::new(RefusalCode::AuthUnavailable, "the bridge has no verified account worker or durable journal");
     let prepare = || -> Result<_, Refusal> {
         if let Some(refusal) = entry_refusal(&req)
@@ -1471,6 +1531,13 @@ pub(crate) fn queue_bridge_admission(app: &mut SolveApp, mut req: ControlRequest
             return;
         }
     };
+    let confirmed_checkouts = if let Some(save) = &save {
+        Some(crate::work_items_session::dispatch::lease_checkouts(&save.lease))
+    } else {
+        req.window_work.as_ref().and_then(|pending| pending.as_ref().ok())
+            .and_then(crate::work_items_session::dispatch::Pending::confirmed_checkouts)
+    };
+    let keep_write_result = dedicated_project_write(&req);
     let (tx, rx) = std::sync::mpsc::channel();
     let reply = req.reply.clone();
     if std::thread::Builder::new()
@@ -1505,7 +1572,7 @@ pub(crate) fn queue_bridge_admission(app: &mut SolveApp, mut req: ControlRequest
             let work_started = req.work_started.clone();
             let (to_worker, from_window) = std::sync::mpsc::channel();
             let to_bridge = std::mem::replace(&mut req.reply, to_worker);
-            if tx.send(req).is_err() {
+            if tx.send((req, save)).is_err() {
                 let _ = settle_bridge_intent(
                     store.as_mut(),
                     account.as_mut(),
@@ -1532,11 +1599,31 @@ pub(crate) fn queue_bridge_admission(app: &mut SolveApp, mut req: ControlRequest
                 BridgeDisposition::Settle { intent, deferred } => {
                     settle_bridge_intent(store.as_mut(), account.as_mut(), &scope, &operation, intent, deferred)
                 }
-                BridgeDisposition::AlreadyTerminal => Ok(()),
+                BridgeDisposition::AlreadyTerminal => {
+                    solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Settled, &operation, Capability::Mcp.wire(), "AlreadyTerminal"));
+                    Ok(())
+                }
             };
             drop(tx);
             if let Ok(result) = result {
-                let _ = to_bridge.send(settled.map_or_else(|refusal| admission_refusal_json(&refusal), |()| result));
+                let reply = match settled {
+                    Ok(()) => result,
+                    Err(refusal) if keep_write_result
+                        && matches!(disposition, BridgeDisposition::Settle {
+                            intent: SettlementIntent::Commit(intcad_entitlement::BillingResult::Succeeded | intcad_entitlement::BillingResult::PartialRetained), ..
+                        }) =>
+                    {
+                        let notice = SettlementNotice {
+                            operation,
+                            kind: SettlementNoticeKind::TransportFailed {
+                                action: SettlementAction::Commit(intcad_entitlement::BillingResult::Succeeded), code: refusal.code,
+                            },
+                        };
+                        with_settlement_notice(result, Some(&notice))
+                    }
+                    Err(refusal) => admission_refusal_json(&refusal),
+                };
+                let _ = to_bridge.send(reply);
             }
         })
         .is_err()
@@ -1544,7 +1631,13 @@ pub(crate) fn queue_bridge_admission(app: &mut SolveApp, mut req: ControlRequest
         let _ = reply.send(admission_refusal_json(&available()));
         return;
     }
-    app.agent_chat.bridge_admission = Some(rx);
+    app.agent_chat.bridge_admission = Some(BridgeAdmission { result: rx, confirmed_checkouts });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct BridgeAdmission {
+    pub(crate) result: std::sync::mpsc::Receiver<(ControlRequest, Option<PendingWorkSave>)>,
+    pub(crate) confirmed_checkouts: Option<[crate::tickets::WorkItemsRootKey; 2]>,
 }
 
 #[cfg(any(test, not(target_arch = "wasm32")))]
@@ -1555,6 +1648,22 @@ fn settle_bridge_intent(
     operation: &OperationId,
     intent: SettlementIntent,
     deferred: bool,
+) -> Result<(), Refusal> {
+    let result = settle_bridge_journal(store, account, scope, operation, intent, deferred);
+    let (event, code) = match (&result, intent) {
+        (Err(refusal), _) => (BillingEvent::Deferred, format!("{:?}", refusal.code)),
+        (Ok(()), _) if deferred => (BillingEvent::Deferred, "Retained".into()),
+        (Ok(()), SettlementIntent::Release(code)) => (BillingEvent::Released, format!("{code:?}")),
+        (Ok(()), SettlementIntent::Commit(result)) => (BillingEvent::Settled, format!("{result:?}")),
+    };
+    solidcraft_engine::note!("{}", billing_log_line(event, operation, Capability::Mcp.wire(), &code));
+    result
+}
+
+#[cfg(any(test, not(target_arch = "wasm32")))]
+fn settle_bridge_journal(
+    store: &mut dyn OperationStore, account: &mut dyn AccountService,
+    scope: &AuthenticatedHostScope, operation: &OperationId, intent: SettlementIntent, deferred: bool,
 ) -> Result<(), Refusal> {
     use intcad_entitlement::{BillingResult, SaveOutcome};
     let unavailable = || Refusal::new(RefusalCode::AuthUnavailable, "the bridge settlement could not be recorded; do not rerun the tool");
@@ -1854,6 +1963,7 @@ pub struct SettlementNotice {
 /// the release path is never taken. A result whose commit was dropped keeps its hold: the host no
 /// longer has authority to write or charge it, and it is never rerun. Settlement transport
 /// failures are returned as explicit recovery notices instead of silently succeeding.
+#[cfg(test)]
 fn settle_result(
     app: &mut SolveApp,
     req: &ControlRequest,
@@ -1863,9 +1973,14 @@ fn settle_result(
     host_unknown: bool,
     out: &Outcome,
 ) -> Option<SettlementNotice> {
+    settle_request_evidence(app, req, admission, decision, result_evidence(out, host_no_effect, host_unknown))
+}
+
+fn settle_request_evidence(
+    app: &mut SolveApp, req: &ControlRequest, admission: &Admission, decision: CommitDecision, evidence: ResultEvidence,
+) -> Option<SettlementNotice> {
     let Admission::NewlyAdmitted { operation, grant } = admission else { return None };
     let capability = grant.capability().wire();
-    let evidence = result_evidence(out, host_no_effect, host_unknown);
     let action = settlement_for(evidence);
     if matches!(action, SettlementAction::Release(_))
         && !same_billing_authority(app, req.admission_scope.as_ref(), req.admission_billing.as_ref())
@@ -2600,25 +2715,35 @@ fn camera_rgba(app: &SolveApp, cam: &Camera, w: u32, h: u32) -> Result<Vec<u8>, 
 }
 
 pub fn handle(app: &mut SolveApp, ctx: &egui::Context, req: &mut ControlRequest) -> Outcome {
+    let admission = match prepare_request(app, req, false) {
+        Ok(admission) => admission,
+        Err(out) => return out,
+    };
+    let out = crate::agent_chat::with_tool_request(app, req.chat_turn.as_ref(), |app| handle_request(app, ctx, req, &admission));
+    let evidence = result_evidence(&out, req.local_no_effect.load(Ordering::Relaxed), req.local_unknown_effect.load(Ordering::Relaxed));
+    finish_request(app, req, &admission, out, evidence)
+}
+
+fn prepare_request(app: &mut SolveApp, req: &mut ControlRequest, bound_save: bool) -> Result<Admission, Outcome> {
     req.local_no_effect.store(false, Ordering::Relaxed);
     req.local_unknown_effect.store(false, Ordering::Relaxed);
     // Apply the window's record hold before any classified entry can seek a billing grant.
     if (free_entry(req.entry) || entry_capability(req.entry).is_some())
         && !chat_turn_cancelled(req.chat_turn.as_deref())
-        && let Some(reply) = hold_record_write(app, req)
+        && let Some(reply) = hold_request_write(app, req, bound_save)
     {
-        return Outcome::Done(reply);
+        return Err(Outcome::Done(reply));
     }
     // The trusted entry is classified before any method, parameter or command dispatch. Free
     // human and browser entries pass; an unclassified entry is refused without touching the
     // design, and a controlled entry needs host authority before it can dispatch.
     if let Some(refusal) = predispatch_refusal(req) {
         release_unstarted_with(app, req, refusal.code);
-        return admission_refusal(&refusal);
+        return Err(admission_refusal(&refusal));
     }
     if chat_turn_cancelled(req.chat_turn.as_deref()) {
         release_unstarted_with(app, req, RefusalCode::UnsafeToStart);
-        return Outcome::Done(cancelled_request_response(&req.method, &req.params, req.guarded.is_some()));
+        return Err(Outcome::Done(cancelled_request_response(&req.method, &req.params, req.guarded.is_some())));
     }
     // The Text-to-CAD task narrows the existing gate before a request can reach it. A denial is
     // returned to the agent as an error and executes nothing. It runs before billing admission so
@@ -2626,7 +2751,7 @@ pub fn handle(app: &mut SolveApp, ctx: &egui::Context, req: &mut ControlRequest)
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(reason) = crate::agent_chat::task_runtime::before_tool(app, &req.method, &req.params, req.chat_turn.as_ref()) {
         release_unstarted_with(app, req, RefusalCode::UnsafeToStart);
-        return Outcome::Done(json!({"ok": false, "error": format!("refused by the host task: {reason}")}));
+        return Err(Outcome::Done(json!({"ok": false, "error": format!("refused by the host task: {reason}")})));
     }
     let admission = match req.admission.as_ref() {
         Some(admission) => admission.clone(),
@@ -2637,7 +2762,7 @@ pub fn handle(app: &mut SolveApp, ctx: &egui::Context, req: &mut ControlRequest)
                 {
                     app.account.control_finished(operation);
                 }
-                return admission_refusal(&refusal);
+                return Err(admission_refusal(&refusal));
             }
             let admission = admit_for_app(app, req);
             bind_billing_source(app, req, &admission);
@@ -2645,10 +2770,10 @@ pub fn handle(app: &mut SolveApp, ctx: &egui::Context, req: &mut ControlRequest)
         }
     };
     if let Admission::Refused(refusal) = &admission {
-        return admission_refusal(refusal);
+        return Err(admission_refusal(refusal));
     }
     if !may_dispatch(&admission) {
-        return admission_refusal(&Refusal::new(RefusalCode::OperationConflict, "this operation already exists and will not run again"));
+        return Err(admission_refusal(&Refusal::new(RefusalCode::OperationConflict, "this operation already exists and will not run again")));
     }
     // Scheduling recheck: a revocation, account switch or expiry observed while the request was
     // held must stop it before any command runs. This is the last point that can still prove no
@@ -2660,7 +2785,7 @@ pub fn handle(app: &mut SolveApp, ctx: &egui::Context, req: &mut ControlRequest)
             // This fallback admitted the request here but never stored it; nothing ran.
             release_admission(app, admission, req.admission_scope.take(), req.admission_billing.take(), refusal.code);
         }
-        return admission_refusal(&refusal);
+        return Err(admission_refusal(&refusal));
     }
     if req.admission.is_none() {
         register_control_renewal(app, req, &admission);
@@ -2668,17 +2793,17 @@ pub fn handle(app: &mut SolveApp, ctx: &egui::Context, req: &mut ControlRequest)
     // The host marks the actual dispatch boundary. Pre-dispatch refusals before this point can
     // release an unstarted admission; nothing reads this flag from request parameters.
     req.work_started.store(true, Ordering::Relaxed);
-    let out = crate::agent_chat::with_tool_request(app, req.chat_turn.as_ref(), |app| handle_request(app, ctx, req, &admission));
+    Ok(admission)
+}
+
+fn finish_request(app: &mut SolveApp, req: &ControlRequest, admission: &Admission, out: Outcome, evidence: ResultEvidence) -> Outcome {
     // The actual commit point: re-read the advancing clock, the current account/session and the
     // durable state before writing the result back.
-    let decision = commit_decision(app, req, &admission, &out);
-    if let Admission::NewlyAdmitted { operation, .. } = &admission {
+    let decision = commit_decision(app, req, admission, &out);
+    if let Admission::NewlyAdmitted { operation, .. } = admission {
         app.account.control_finished(operation);
     }
-    let no_effect = req.local_no_effect.load(Ordering::Relaxed);
-    let unknown = req.local_unknown_effect.load(Ordering::Relaxed);
     let notice = if let Some(effect) = &req.bridge_effect {
-        let evidence = result_evidence(&out, no_effect, unknown);
         let action = settlement_for(evidence);
         let disposition = match (decision, action) {
             (CommitDecision::Drop { code: RefusalCode::OperationFinalized }, _) => BridgeDisposition::AlreadyTerminal,
@@ -2690,16 +2815,32 @@ pub fn handle(app: &mut SolveApp, ctx: &egui::Context, req: &mut ControlRequest)
         if let Ok(mut effect) = effect.lock() {
             *effect = Some(disposition);
         }
-        match (&admission, disposition) {
+        match (admission, disposition) {
             (Admission::NewlyAdmitted { operation, .. }, BridgeDisposition::Settle { deferred: true, .. }) => {
                 Some(SettlementNotice { operation: operation.clone(), kind: SettlementNoticeKind::Deferred { evidence } })
             }
             _ => None,
         }
     } else {
-        settle_result(app, req, &admission, decision, no_effect, unknown, &out)
+        settle_request_evidence(app, req, admission, decision, evidence)
     };
     if !decision.allowed() {
+        // A result that happened belongs to the turn and account that admitted it. Report the
+        // write only while that same live turn still holds the authority; a result that arrives
+        // after an account change is a refusal for the new session, never its own success.
+        #[cfg(not(target_arch = "wasm32"))]
+        let same_writer = !chat_turn_cancelled(req.chat_turn.as_deref())
+            && req.admission_scope.as_ref().is_none_or(|admitted| {
+                host_authority(app).is_some_and(|(live, _, _)| live == admitted)
+            });
+        #[cfg(not(target_arch = "wasm32"))]
+        if same_writer
+            && dedicated_project_write(req)
+            && matches!(evidence, ResultEvidence::Effect)
+            && let Outcome::Done(reply) = out
+        {
+            return Outcome::Done(with_settlement_notice(reply, notice.as_ref()));
+        }
         let CommitDecision::Drop { code } = decision else { return out };
         let reply = with_settlement_notice(
             admission_refusal_json(&Refusal::new(code, "refused before writing the result: the operation's authorization is no longer valid")),
@@ -2716,6 +2857,282 @@ pub fn handle(app: &mut SolveApp, ctx: &egui::Context, req: &mut ControlRequest)
         crate::agent_chat::task_runtime::after_tool(app, &req.method, &req.params, reply, req.chat_turn.as_ref());
     }
     out
+}
+
+/// The native, window-approved save seam. Generic execute, batch and script cannot supply
+/// a lease. The eventual result goes to the original reply channel even if chat has closed.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn start_work_save(app: &mut SolveApp, req: ControlRequest, lease: crate::work_items_session::WorkLease) {
+    let readiness = crate::tickets::readiness_generation(app);
+    start_work_save_admitted(app, req, lease, readiness);
+}
+
+/// The save continuation carries the admission id its request was captured under, all the way
+/// through the durable bridge and the disk worker.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn start_work_save_admitted(
+    app: &mut SolveApp, mut req: ControlRequest, lease: crate::work_items_session::WorkLease,
+    readiness: u64,
+) {
+    if req.method != "engine.execute"
+        || !is_command(execute_command(&req.params), "file.save")
+        || req.params.get("params").is_some_and(|p| !p.as_object().is_some_and(|p| p.is_empty()))
+    {
+        release_unstarted(app, &mut req);
+        let result = WorkSaveResult::Refused("ui.window_work_save_active_only");
+        result.show(app);
+        let _ = req.reply.send(result.response(app));
+        return;
+    }
+    req.dedicated_window_work = true;
+    // A save records the assistant's work only on the bound goal's own copy, and only under the
+    // admission its request was captured under. A resumed bridge save keeps that original id, so
+    // closing and reopening the page never revives it.
+    let unavailable = if !crate::work_items_session::dispatch::ready(app)
+        || !crate::work_items_session::dispatch::admission_current(app, readiness)
+    {
+        Some("ui.window_work_action_unavailable")
+    } else if !crate::work_items_session::dispatch::lease_is_goal_copy(&lease) {
+        Some("ui.window_work_action_goal_copy")
+    } else {
+        None
+    };
+    if let Some(key) = unavailable {
+        release_unstarted(app, &mut req);
+        let result = WorkSaveResult::Refused(key);
+        result.show(app);
+        let _ = req.reply.send(result.response(app));
+        return;
+    }
+    // Paid native saves use the bridge worker that owns the durable intent and original
+    // credentials. An ordinary control connection cannot turn its admission into this route.
+    if !free_entry(req.entry) && req.bridge_effect.is_none() {
+        let checked = crate::work_items_session::check_save_lease(app, &lease);
+        if req.entry == EntryCategory::GuiBridgeMcp && checked.is_ok() {
+            let save = PendingWorkSave {
+                lease, readiness, session_uid: app.session.uid, document: app.session.document_stamp(),
+                design: app.session.path.clone(),
+            };
+            queue_bridge_request(app, req, Some(save));
+        } else {
+            release_unstarted(app, &mut req);
+            let reason = checked.err().map_or("ui.window_work_save_unavailable", save_refusal_key);
+            let result = WorkSaveResult::Refused(reason);
+            result.show(app);
+            let _ = req.reply.send(result.response(app));
+        }
+        return;
+    }
+    let admission = match prepare_request(app, &mut req, true) {
+        Ok(admission) => admission,
+        Err(Outcome::Done(reply)) => { let _ = req.reply.send(reply); return; }
+        Err(Outcome::Screenshot { .. }) => unreachable!("save admission cannot request a picture"),
+    };
+    let origin = app.session.path.clone().map(|design| (
+        crate::tickets::WorkItemsRootKey::new(lease.copy()), design, lease.actor().account.clone(),
+    ));
+    let completion = WorkSaveCompletion { req, admission, origin };
+    if crate::execution_guard::check_application(app, &completion.req).is_err() {
+        completion.finish(app, WorkSaveResult::Refused("ui.window_work_save_context_changed"));
+    } else if let Err(error) = crate::save_job::start_for_work_with_turn_admitted(
+        app, lease, completion.req.chat_turn.clone(), readiness,
+    ) {
+        completion.finish(app, WorkSaveResult::Refused(save_refusal_key(error)));
+    } else {
+        crate::save_job::attach_work_completion(app, completion);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct PendingWorkSave {
+    lease: crate::work_items_session::WorkLease,
+    readiness: u64,
+    session_uid: u64,
+    document: solidcraft_engine::DocumentStamp,
+    design: Option<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn resume_work_save(app: &mut SolveApp, mut req: ControlRequest, save: PendingWorkSave) {
+    if app.session.uid != save.session_uid || app.session.document_stamp() != save.document {
+        release_unstarted(app, &mut req);
+        let result = WorkSaveResult::Refused("ui.window_work_save_context_changed");
+        if let Some(design) = save.design {
+            crate::tickets::record_design_notice(app, crate::tickets::WorkItemsRootKey::new(save.lease.copy()),
+                design, save.lease.actor().account.clone(), crate::tickets::DesignNotice::SaveStatus(result.status_and_key().1));
+        }
+        let _ = req.reply.send(result.response(app));
+        return;
+    }
+    start_work_save_admitted(app, req, save.lease, save.readiness);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn save_refusal_key(error: crate::work_items_session::BindError) -> &'static str {
+    use crate::work_items_session::BindError;
+    match error {
+        BindError::SignedOut | BindError::NotSignedIn => "ui.tickets_sign_in_to_change",
+        BindError::SaveUnavailable => "ui.window_work_save_unavailable",
+        _ => "ui.window_work_save_context_changed",
+    }
+}
+
+/// Host tests: start a save under an explicit admission id (the continuation's id).
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_start_work_save_admitted(
+    app: &mut SolveApp, req: ControlRequest, lease: crate::work_items_session::WorkLease, readiness: u64,
+) {
+    start_work_save_admitted(app, req, lease, readiness);
+}
+
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_forwarded_work_save(scope: &AuthenticatedHostScope) -> (ControlRequest, std::sync::mpsc::Receiver<ControlResponse>) {
+    let operation = mint_operation().expect("fixture operation id");
+    let trusted = TrustedContext::mint(scope, operation.as_str(), Capability::Mcp, EntryCategory::GuiBridgeMcp)
+        .expect("fixture has a proved scope");
+    ControlRequest::trusted_bridge_forwarded("engine.execute", json!({"command":"file.save","params":{}}), trusted, None, None)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct WorkSaveCompletion {
+    req: ControlRequest,
+    admission: Admission,
+    origin: Option<(crate::tickets::WorkItemsRootKey, String, String)>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct WindowWorkCompletion {
+    req: ControlRequest,
+    admission: Admission,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn admit_window_work(app: &mut SolveApp, mut req: ControlRequest) -> Option<WindowWorkCompletion> {
+    // A controlled entry must be carried by its original journal owner.
+    if !free_entry(req.entry) && req.bridge_effect.is_none() {
+        release_unstarted(app, &mut req);
+        let _ = req.reply.send(admission_refusal_json(&Refusal::new(
+            RefusalCode::UnsafeToStart, "This project action does not have a window authorization.",
+        )));
+        return None;
+    }
+    match admit_once(app, &mut req) {
+        Ok(admission) if may_dispatch(&admission) => Some(WindowWorkCompletion { req, admission }),
+        Ok(_) => {
+            let _ = req.reply.send(admission_refusal_json(&Refusal::new(
+                RefusalCode::OperationConflict, "This project action has already been admitted.",
+            )));
+            None
+        }
+        Err(refusal) => {
+            release_unstarted_with(app, &mut req, refusal.code);
+            let _ = req.reply.send(admission_refusal_json(&refusal));
+            None
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn window_work_needs_bridge(req: &ControlRequest) -> bool {
+    req.entry == EntryCategory::GuiBridgeMcp && req.dedicated_window_work && req.bridge_effect.is_none()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn dedicated_project_write(req: &ControlRequest) -> bool {
+    req.dedicated_window_work && execute_command(&req.params).is_some_and(|command| {
+        command == "file.save" || crate::work_items_session::dispatch::recognized(command) == Some(true)
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl WindowWorkCompletion {
+    pub(crate) fn started_flag(&self) -> Arc<AtomicBool> {
+        self.req.work_started.clone()
+    }
+
+    pub(crate) fn finish(self, app: &mut SolveApp, reply: Value, may_have_written: bool) {
+        let evidence = if reply["ok"] == true {
+            ResultEvidence::Effect
+        } else if may_have_written {
+            ResultEvidence::Unknown
+        } else {
+            ResultEvidence::NoEffect
+        };
+        let Outcome::Done(settled) = finish_request(app, &self.req, &self.admission, Outcome::Done(reply), evidence)
+            else { unreachable!("project completion cannot request a picture") };
+        let _ = self.req.reply.send(settled);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy)]
+pub(crate) enum WorkSaveResult {
+    Refused(&'static str),
+    SaveUnverified,
+    Recorded,
+    RecordedNeedsRecovery,
+    EarlierVersionRecorded,
+    SavedNotRecorded,
+    RecordUnverified,
+    Unchanged,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl WorkSaveResult {
+    pub(crate) fn status_and_key(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Refused(key) => ("notSaved", key),
+            Self::SaveUnverified => ("saveUnverified", "ui.window_work_save_unverified"),
+            Self::Recorded => ("recorded", "ui.work_items_record_recorded_plain"),
+            Self::RecordedNeedsRecovery => ("recordedNeedsRecovery", "ui.window_work_save_recorded_check"),
+            Self::EarlierVersionRecorded => ("earlierVersionRecorded", "ui.window_work_save_earlier_recorded"),
+            Self::SavedNotRecorded => ("savedNotRecorded", "ui.window_work_save_not_recorded"),
+            Self::RecordUnverified => ("recordUnverified", "ui.window_work_save_record_unverified"),
+            Self::Unchanged => ("unchanged", "ui.work_items_record_no_change"),
+        }
+    }
+
+    fn response(self, app: &SolveApp) -> ControlResponse {
+        let (status, key) = self.status_and_key();
+        work_save_response(app, status, key)
+    }
+
+    pub(crate) fn show(self, app: &mut SolveApp) {
+        let reply = self.response(app);
+        let message = reply["result"]["message"].as_str().expect("localized save message");
+        app.set_status(message.to_owned(), !matches!(self, Self::Recorded | Self::Unchanged));
+    }
+}
+
+fn work_save_response(app: &SolveApp, status: &str, key: &str) -> ControlResponse {
+    let message = crate::i18n::Locale::for_language(&app.preferences.language).format(key, &[]);
+    let ok = matches!(status, "recorded" | "recordedNeedsRecovery");
+    let mut reply = json!({"ok":ok, "result":{"status":status,"message":message}});
+    if !ok {
+        reply["error"] = message.into();
+    }
+    reply
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl WorkSaveCompletion {
+    pub(crate) fn finish(self, app: &mut SolveApp, result: WorkSaveResult) {
+        if let Some((checkout, design, account)) = self.origin {
+            crate::tickets::record_design_notice(app, checkout, design, account,
+                crate::tickets::DesignNotice::SaveStatus(result.status_and_key().1));
+        }
+        // Once disk bytes are known to have been saved the operation had an effect even when
+        // the response must not claim a recorded version.
+        let evidence = match result {
+            WorkSaveResult::Refused(_) => ResultEvidence::NoEffect,
+            WorkSaveResult::SaveUnverified | WorkSaveResult::RecordUnverified => ResultEvidence::Unknown,
+            _ => ResultEvidence::Effect,
+        };
+        let outcome = Outcome::Done(result.response(app));
+        let Outcome::Done(settled) = finish_request(app, &self.req, &self.admission, outcome, evidence)
+            else { unreachable!("save completion cannot request a picture") };
+        let _ = self.req.reply.send(settled);
+    }
 }
 
 fn handle_request(app: &mut SolveApp, ctx: &egui::Context, req: &ControlRequest, admission: &Admission) -> Outcome {
@@ -3029,6 +3446,9 @@ fn dispatch(app: &mut SolveApp, ctx: &egui::Context, method: &str, p: &Value, gu
             let downstream = previous.clone();
             app.session.set_command_check(Some(Arc::new(move |id, params, session| {
                 crate::execution_guard::RequestedCommand(id).checked().map_err(|error| crate::execution_guard::refusal_message(&error))?;
+                if let Some(reason) = crate::save_job::destination_refusal(session, id, params) {
+                    return Err(crate::i18n::format(reason, &[]));
+                }
                 downstream.as_ref().map_or(Ok(()), |check| check(id, params, session))
             })));
             let r = app

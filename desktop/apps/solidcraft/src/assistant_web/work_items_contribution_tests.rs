@@ -80,9 +80,12 @@ impl Contribution {
         git.text(&["add", "-A"]).unwrap();
         git.text(&["commit", "-qm", "checkout"]).unwrap();
         let store = WorkItems::open(&root).unwrap();
-        let created = store.create(CreateDraft {
-            kind: "ticket".into(), title: "Deliver the bracket".into(), ..Default::default()
-        }).unwrap();
+        let created = store.create_as(
+            &intcad_project::work_items::Actor::human("test").unwrap(),
+            CreateDraft {
+                kind: "ticket".into(), title: "Deliver the bracket".into(), ..Default::default()
+            },
+        ).unwrap();
         let item = created.item.id;
         let task_tip = created.commit;
 
@@ -107,7 +110,8 @@ impl Contribution {
         ui::fonts::setup_bundled_fonts(&ctx);
         web.finish_goal_frame(&mut app, &ctx);
         web.logic(&mut app, &ctx);
-        web.receive(&mut app, &ctx, r#"{"type":"ready"}"#);
+        let generation = ui::tickets::test_page_generation(&app);
+        web.receive(&mut app, &ctx, &format!(r#"{{"type":"ready","generation":"{generation}"}}"#));
         let mut fixture = Self {
             app, web, ctx, root, git, item, task_tip,
             worktrees: Vec::new(), launched, root_owner,
@@ -246,6 +250,105 @@ fn contribution_open_refusal_reaches_the_page() {
 }
 
 #[test]
+fn window_work_contribution_rebind() {
+    let mut host = Contribution::new(true);
+    let store = WorkItems::open(&host.root).unwrap();
+    let goal = store.create_as(
+        &intcad_project::work_items::Actor::human("test").unwrap(),
+        CreateDraft { kind: "goal".into(), title: "Bound contribution".into(), ..Default::default() },
+    ).unwrap().item.id;
+    ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
+    let original = ui::work_items_session::bind(&mut host.app, &goal).unwrap();
+
+    let result = ui::agent_chat::test_run_work_command(
+        &mut host.app, &host.ctx, "work_item.start_contribution", json!({"item": goal}),
+    );
+    assert_eq!(result["ok"], true, "{result}");
+    let branches = host.git.text(&["for-each-ref", "--format=%(worktreepath)", &format!("refs/heads/work/{goal}/")]).unwrap();
+    assert_eq!(branches.lines().count(), 1, "{branches}");
+    let created_copy = PathBuf::from(branches);
+    host.worktrees.push(created_copy.clone());
+    let context = ui::work_items_session::context(&mut host.app);
+    assert_eq!(context.copy().unwrap().root(), created_copy);
+    assert_eq!(host.app.session.path.as_deref(), created_copy.join("Box.sc").to_str());
+    assert!(ui::work_items_session::admit(&mut host.app, &original).is_err());
+    let comment = ui::agent_chat::test_run_work_command(
+        &mut host.app, &host.ctx, "work_item.comment", json!({"id":goal,"text":"The new copy is open."}),
+    );
+    assert_eq!(comment["ok"], true, "{comment}");
+}
+
+#[test]
+fn window_work_contribution_opens_within_the_agents_folders() {
+    use solidcraft_engine::io::vfs;
+    let mut host = Contribution::new(true);
+    let outside = vfs::temp_dir().join(format!("intcad-contribution-outside-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&outside);
+    std::fs::create_dir_all(&outside).unwrap();
+    let font = outside.join("f.ttf");
+    std::fs::write(&font, solidcraft_engine::sketch::font_data(None).unwrap().bytes()).unwrap();
+    let mut design = Session::default();
+    design.execute("sketch.create", &json!({"plane": "XY"})).unwrap();
+    design.execute("sketch.text", &json!({"text": "A", "at": [0, 0], "font": font.to_string_lossy()})).unwrap();
+    design.execute("sketch.finish", &json!({})).unwrap();
+    let store = WorkItems::open(&host.root).unwrap();
+    let goal = store.create_as(
+        &intcad_project::work_items::Actor::human("test").unwrap(),
+        CreateDraft { kind: "goal".into(), title: "Text on the part".into(), ..Default::default() },
+    ).unwrap();
+    let bytes = solidcraft_engine::io::write_design(&design.doc);
+    let tree = host.git.tree_from(Some(&goal.commit), &[("Box.sc".into(), Some(bytes))]).unwrap();
+    let texted = host.git.commit_object(&tree, &[goal.commit], "Text design fixture").unwrap();
+    host.git.text(&["update-ref", &goal.branch, &texted]).unwrap();
+    ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
+    ui::work_items_session::bind(&mut host.app, &goal.item.id).unwrap();
+
+    // The agent's request names its folders; the work it starts must stay inside them. No
+    // ambient scope is set: the request's own `allow_paths` must reach the worker.
+    assert!(vfs::current_scope().is_none());
+    let result = ui::agent_chat::test_run_work_command_in(
+        &mut host.app, &host.ctx, "work_item.start_contribution", json!({"item": goal.item.id}),
+        &[host.root.clone()],
+    );
+    let branch = format!("refs/heads/work/{}/", goal.item.id);
+    let directory = host.git.text(&["for-each-ref", "--format=%(worktreepath)", &branch]).unwrap();
+    host.worktrees.push(PathBuf::from(&directory));
+    let _ = std::fs::remove_dir_all(&outside);
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(host.app.session.path.as_deref(), PathBuf::from(&directory).join("Box.sc").to_str());
+    let warnings = host.app.session.model.results.iter()
+        .filter_map(|result| result.warning.clone()).collect::<Vec<_>>().join("; ");
+    assert!(warnings.contains("outside the folders this agent may use"), "the font outside was read: {warnings}");
+}
+
+#[test]
+fn window_work_contribution_exists_when_its_design_cannot_open() {
+    let mut host = Contribution::new(true);
+    let store = WorkItems::open(&host.root).unwrap();
+    let goal = store.create_as(
+        &intcad_project::work_items::Actor::human("test").unwrap(),
+        CreateDraft { kind: "goal".into(), title: "Unreadable design".into(), ..Default::default() },
+    ).unwrap();
+    let tree = host.git.tree_from(Some(&goal.commit), &[("Box.sc".into(), Some(b"not a design".to_vec()))]).unwrap();
+    let broken = host.git.commit_object(&tree, &[goal.commit], "Unreadable design fixture").unwrap();
+    host.git.text(&["update-ref", &goal.branch, &broken]).unwrap();
+    ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
+    let original = ui::work_items_session::bind(&mut host.app, &goal.item.id).unwrap();
+    let result = ui::agent_chat::test_run_work_command(
+        &mut host.app, &host.ctx, "work_item.start_contribution", json!({"item":goal.item.id}),
+    );
+    let branch = format!("refs/heads/work/{}/", goal.item.id);
+    let directory = host.git.text(&["for-each-ref", "--format=%(worktreepath)", &branch]).unwrap();
+    assert_eq!(directory.lines().count(), 1, "{directory}");
+    host.worktrees.push(PathBuf::from(&directory));
+    assert_eq!(std::fs::read(PathBuf::from(&directory).join("Box.sc")).unwrap(), b"not a design");
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["status"], "created_not_opened", "{result}");
+    assert!(result["message"].as_str().unwrap().contains("Tickets"));
+    assert!(ui::work_items_session::admit(&mut host.app, &original).is_ok());
+}
+
+#[test]
 fn contribution_plan_start_open_use_the_exact_page_payloads() {
     let mut host = Contribution::new(true);
     let (context, page, tip) = host.plan("Alice Smith", "plan-1");
@@ -282,7 +385,7 @@ fn contribution_plan_start_open_use_the_exact_page_payloads() {
     assert_eq!(host.git.commit_tree(&commit).unwrap(), host.git.commit_tree(&host.task_tip).unwrap());
     assert_eq!(
         host.git.text(&["show", "-s", "--no-show-signature", "--format=%B", &commit]).unwrap(),
-        "Work Items: start contribution\n\nIntCAD-Contribution-Label: Alice Smith"
+        "Work Items: start contribution\n\nIntCAD-Contribution-Label: Alice Smith\nWork-Items-Actor: alice"
     );
     let design = format!("{}/Box.sc", directory.trim_end_matches('/'));
     let branch = host.git.text(&["-C", &directory, "branch", "--show-current"]).unwrap();

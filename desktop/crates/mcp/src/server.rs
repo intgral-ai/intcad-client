@@ -285,6 +285,7 @@ impl Server {
                 let tools: Vec<Value> = tool_definitions()
                     .into_iter()
                     .filter(|tool| tickets || !tool["name"].as_str().is_some_and(crate::ticket_tools::is_ticket_tool))
+                    .chain(self.backend.host_tools())
                     .collect();
                 Ok(json!({"tools": tools}))
             }
@@ -298,6 +299,13 @@ impl Server {
                 // grant, account or session is refused before schema handling or any dispatch.
                 if let Some(field) = crate::account::provenance_claim(&args) {
                     return Ok(crate::account::forged_context_result(field));
+                }
+                if let Some(result) = self.backend.call_host_tool(name, &args) {
+                    return Ok(json!({
+                        "isError": result["ok"] != true,
+                        "content": [{"type":"text","text":result.to_string()}],
+                        "structuredContent": result,
+                    }));
                 }
                 check_arguments(name, &args).map_err(|e| (INVALID_PARAMS, e))?;
                 if let Some(refusal) = crate::account::held_record_tool(name) {

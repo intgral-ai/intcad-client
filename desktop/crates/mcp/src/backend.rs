@@ -74,6 +74,12 @@ pub trait Backend {
     fn begin_tool_call(&mut self, _context: Option<&crate::ToolCallContext>, _helper: Option<&str>) {}
     /// The request using this context has ended. A backend must not forward it again.
     fn end_tool_call(&mut self) {}
+
+    /// Extra tools on a host-owned lane. Standalone MCP backends have none.
+    fn host_tools(&self) -> Vec<Value> { Vec::new() }
+
+    /// The host owns authorization and settlement for its own tools.
+    fn call_host_tool(&mut self, _name: &str, _args: &Value) -> Option<Value> { None }
 }
 
 /// Longest reply line accepted from the app.

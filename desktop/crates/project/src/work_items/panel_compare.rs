@@ -21,11 +21,14 @@ pub(super) struct Branch {
 
 /// A local delivery destination. `open` means this window's project checkout has it checked
 /// out, so confirming will install the delivered files there and reload the session.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub(super) struct DeliveryTarget {
     pub(super) reference: String,
     pub(super) tip: String,
     pub(super) open: bool,
+    #[serde(skip)]
+    pub(super) main: bool,
+    pub(super) destination: Option<super::panel_goal::DeliveryDestination>,
 }
 
 /// A contribution branch with the person it is named for and the latest author.
@@ -284,6 +287,11 @@ pub(super) struct Comparison {
     pub(super) preview_error: Option<super::PageError>,
     #[serde(skip)]
     checkpoint: Option<String>,
+    /// The saved state this comparison last saw; a write is refused if another window changed it.
+    #[serde(skip)]
+    checkpoint_snapshot: Option<String>,
+    #[serde(skip)]
+    read_only: bool,
     #[serde(skip)]
     third_edit: Option<ThirdEdit>,
 }
@@ -332,6 +340,14 @@ impl Comparison {
     pub(super) fn start(
         store: &WorkItems, item: &str, source: &Branch, target: (&str, &str), formal_delivery: bool,
     ) -> Result<Self, IntegrationError> {
+        let saved = Integration::find_checkpoint(store.git(), item, (&source.reference, &source.tip), target)?;
+        Self::open(store, item, source, target, formal_delivery, saved)
+    }
+
+    pub(super) fn open(
+        store: &WorkItems, item: &str, source: &Branch, target: (&str, &str), formal_delivery: bool,
+        saved: Option<String>,
+    ) -> Result<Self, IntegrationError> {
         // A review of the same unchanged task whose delivery was undone is refused before any
         // scratch worktree exists, so the page offers no freeze control the host would reject.
         if formal_delivery
@@ -343,7 +359,17 @@ impl Comparison {
                 target: target.0.to_string(),
             });
         }
-        let mut integration = Integration::start_pinned(store.root(), (&source.reference, &source.tip), target)?;
+        let source_pin = (source.reference.as_str(), source.tip.as_str());
+        let mut integration = match &saved {
+            Some(id) => {
+                let integration = Integration::resume(store.root(), id)?;
+                if !integration.matches_pins(source_pin, target) {
+                    return Err(IntegrationError::Invalid("the saved comparison changed; open it again".into()));
+                }
+                integration
+            }
+            None => Integration::start_pinned(store.root(), source_pin, target)?,
+        };
         if !formal_delivery && integration.base_commit() == integration.source_tip() {
             return Err(IntegrationError::Invalid("the contribution is already part of this task".into()));
         }
@@ -368,14 +394,31 @@ impl Comparison {
             }).collect();
             PathChoice { path: conflict.path, stages, choice: None, third: None }
         }).collect();
-        let checkpoint = integration.checkpoint()?;
+        let checkpoint_snapshot = integration.snapshot_id()?;
+        let checkpoint = match saved {
+            Some(id) => id,
+            None => integration.checkpoint()?,
+        };
         Ok(Self {
             id: format::new_id(), item: item.into(), source_ref: source.reference.clone(), source_tip: source.tip.clone(),
             source_author: author(&source.tip), target_ref: target.0.into(), target_tip: target.1.into(),
             target_author: author(target.1), base, conflicts, choices_locked: false, candidate: None, published: false,
             formal_delivery, delivery: None, delivery_blocked: false,
-            preview: None, preview_pending: false, preview_error: None, checkpoint: Some(checkpoint), third_edit: None,
+            preview: None, preview_pending: false, preview_error: None, checkpoint: Some(checkpoint),
+            checkpoint_snapshot: Some(checkpoint_snapshot),
+            read_only: false, third_edit: None,
         })
+    }
+
+    pub(super) fn make_read_only(&mut self) {
+        self.read_only = true;
+    }
+
+    fn require_writable(&self) -> Result<(), IntegrationError> {
+        if self.read_only {
+            return Err(IntegrationError::Invalid("bring the destination changes into the goal to resolve them".into()));
+        }
+        Ok(())
     }
 
     pub(super) fn has_third_editor(&self) -> bool {
@@ -388,6 +431,7 @@ impl Comparison {
     }
 
     pub(super) fn begin_third_edit(&mut self, root: &Path, pin: ComparisonPreviewJob, actor: &str) -> Result<PathBuf, String> {
+        self.require_writable().map_err(|error| error.to_string())?;
         if self.choices_locked || self.has_third_editor() {
             return Err("close the third-result editor or reopen the comparison before starting another edit".into());
         }
@@ -400,20 +444,32 @@ impl Comparison {
     }
 
     pub(super) fn accept_third_edit(&mut self, root: &Path, actor: &str) -> Result<(), String> {
-        let edit = self.third_edit.as_ref().ok_or("no third-result editor is open")?;
-        if edit.actor != actor {
-            return Err("sign in with the account that started this third-result edit before importing it".into());
-        }
-        let checkpoint = self.checkpoint.as_deref().ok_or("the result is already frozen")?;
-        let _pending = Integration::resume(root, checkpoint).map_err(|error| error.to_string())?;
-        let git = Git::open(root).map_err(|error| error.to_string())?.exact_local_objects();
-        let path = self.conflicts.iter_mut().find(|entry| entry.path == edit.path)
+        let checkpoint = self.checkpoint.as_deref().ok_or("the result is already frozen")?.to_owned();
+        let (path_name, mode, bytes, checkpoint_snapshot) = {
+            let edit = self.third_edit.as_ref().ok_or("no third-result editor is open")?;
+            if edit.actor != actor {
+                return Err("sign in with the account that started this third-result edit before importing it".into());
+            }
+            let git = Git::open(root).map_err(|error| error.to_string())?.exact_local_objects();
+            let bytes = edit.saved_bytes(&git)?;
+            // Keep the imported result in the saved comparison's own index before the editor
+            // copy goes away, so leaving and reopening the comparison keeps it. Refuse when
+            // another window changed the saved comparison since this one looked.
+            let expected = self.checkpoint_snapshot.clone().ok_or("the comparison has no saved state")?;
+            let mut integration = Integration::resume_pinned(root, &checkpoint, &expected)
+                .map_err(|error| error.to_string())?;
+            integration.stage_validated_model(&edit.path, &edit.mode, &bytes).map_err(|error| error.to_string())?;
+            let next = integration.snapshot_id().map_err(|error| error.to_string())?;
+            integration.checkpoint().map_err(|error| error.to_string())?;
+            edit.cancel(&git)?;
+            (edit.path.clone(), edit.mode.clone(), bytes, next)
+        };
+        let path = self.conflicts.iter_mut().find(|entry| entry.path == path_name)
             .ok_or("the third result no longer matches a conflict in this comparison")?;
-        let bytes = edit.saved_bytes(&git)?;
-        edit.cancel(&git)?;
-        path.third = Some((edit.mode.clone(), bytes));
+        path.third = Some((mode, bytes));
         path.choice = Some(Side::Third);
         self.third_edit = None;
+        self.checkpoint_snapshot = Some(checkpoint_snapshot);
         Ok(())
     }
 
@@ -451,7 +507,8 @@ impl Comparison {
             path: path.into(), stage, mode: pin.mode.clone(), object: pin.object.clone() })
     }
 
-    pub(super) fn choose(&mut self, path: &str, choice: &str) -> Result<(), IntegrationError> {
+    pub(super) fn choose(&mut self, root: &Path, path: &str, choice: &str) -> Result<(), IntegrationError> {
+        self.require_writable()?;
         if self.choices_locked {
             return Err(IntegrationError::Invalid("the choices are fixed once preparation starts; cancel and reopen to change them".into()));
         }
@@ -463,14 +520,26 @@ impl Comparison {
             "incoming" => Side::Incoming,
             _ => return Err(IntegrationError::Invalid("choose the current or incoming file".into())),
         };
-        let path = self.conflicts.iter_mut().find(|entry| entry.path == path)
+        let checkpoint = self.checkpoint.as_deref().ok_or_else(|| IntegrationError::Invalid("the result is already frozen".into()))?.to_owned();
+        let expected = self.checkpoint_snapshot.clone()
+            .ok_or_else(|| IntegrationError::Invalid("the comparison has no saved state".into()))?;
+        let entry = self.conflicts.iter_mut().find(|entry| entry.path == path)
             .ok_or_else(|| IntegrationError::Invalid("the path is not on this comparison".into()))?;
-        path.choice = Some(side);
-        path.third = None;
+        let imported = entry.third.take().is_some();
+        entry.choice = Some(side);
+        // Every side change is pinned to the state this comparison saw: a stale page may not
+        // overwrite another window's imported edit, and its own import must be put back first.
+        let mut integration = Integration::resume_pinned(root, &checkpoint, &expected)?;
+        if imported {
+            integration.restore_conflict(path)?;
+            self.checkpoint_snapshot = Some(integration.snapshot_id()?);
+            integration.checkpoint()?;
+        }
         Ok(())
     }
 
-    pub(super) fn prepare(&mut self, root: &Path, actor: &str) -> Result<(), IntegrationError> {
+    pub(super) fn prepare(&mut self, root: &Path, actor: &super::Actor) -> Result<(), IntegrationError> {
+        self.require_writable()?;
         if self.has_third_editor() {
             return Err(IntegrationError::Invalid("finish or cancel the third-result editor before preparing".into()));
         }
@@ -481,6 +550,7 @@ impl Comparison {
         }
         let checkpoint = self.checkpoint.as_deref().ok_or_else(|| IntegrationError::Invalid("the result is already frozen".into()))?;
         let mut integration = Integration::resume(root, checkpoint)?;
+        integration.bind_actor(actor);
         self.choices_locked = true;
         let result = (|| {
             for conflict in integration.conflicts()? {
@@ -497,13 +567,13 @@ impl Comparison {
                     None => return Err(IntegrationError::Unresolved(vec![conflict.path])),
                 }
             }
-            integration.finish_review(Some(&self.item), "Work Items: prepare a comparison result\n")
+            integration.finish_panel_review(root, &self.item, actor, "Work Items: prepare a comparison result\n")
         })();
         match result {
             Ok(result) => {
                 self.checkpoint = None;
                 let mut candidate = Frozen { commit: result.commit, tree: result.tree, review: result.review,
-                    parents: result.parents, reviewer: actor.into(), files: None, models: None };
+                    parents: result.parents, reviewer: actor.label(), files: None, models: None };
                 if self.formal_delivery {
                     let validation = (|| {
                         let git = Git::open(root)?.exact_local_objects();
@@ -525,7 +595,7 @@ impl Comparison {
         }
     }
 
-    pub(super) fn publish(&mut self, root: &Path, seen: &str) -> Result<bool, IntegrationError> {
+    pub(super) fn publish(&mut self, root: &Path, seen: &str, actor: &super::Actor) -> Result<bool, IntegrationError> {
         if self.formal_delivery {
             return Err(IntegrationError::Invalid("use the formal delivery confirmation for this comparison".into()));
         }
@@ -536,7 +606,7 @@ impl Comparison {
             return Ok(false);
         }
         let shown = self.review(candidate);
-        publish_panel_task(root, &self.item, &candidate.review, &shown)?;
+        publish_panel_task(root, actor, &self.item, &candidate.review, &shown)?;
         self.published = true;
         Ok(true)
     }
@@ -550,12 +620,12 @@ impl Comparison {
         }
     }
 
-    pub(super) fn confirm_delivery(&mut self, root: &Path, expected: &str, tree: &str, actor: &str) -> Result<super::panel::ComparisonDeliveryOutcome, super::panel::ComparisonFailure> {
+    pub(super) fn confirm_delivery(&mut self, root: &Path, expected: &str, tree: &str, actor: &super::Actor) -> Result<super::panel::ComparisonDeliveryOutcome, super::panel::ComparisonFailure> {
         use super::panel::ComparisonDeliveryOutcome;
         let candidate = self.candidate.as_ref().filter(|candidate| self.formal_delivery
             && candidate.models.is_some() && candidate.tree == tree && self.target_tip == expected)
             .ok_or_else(|| super::panel::ComparisonFailure::message(super::RefusalReason::NotReady, "confirm only a validated frozen delivery and the target version shown in this comparison"))?;
-        if candidate.reviewer != actor {
+        if candidate.reviewer != actor.label() {
             return Err(super::panel::ComparisonFailure::message(super::RefusalReason::SignIn, "sign in with the account that prepared this delivery review"));
         }
         if self.delivery.is_some() {
@@ -606,18 +676,5 @@ impl Comparison {
     /// The Work Item this comparison supports.
     pub(super) fn item(&self) -> &str {
         &self.item
-    }
-
-    pub(super) fn cancel(&mut self, root: &Path) -> Result<(), IntegrationError> {
-        if self.has_third_editor() {
-            return Err(IntegrationError::Invalid("close or cancel the third-result editor before closing the comparison".into()));
-        }
-        if let Some(checkpoint) = &self.checkpoint {
-            Integration::cancel_checkpoint(root, checkpoint).map_err(|error| IntegrationError::Invalid(
-                format!("{error}; private comparison checkpoint `{checkpoint}` was preserved"),
-            ))?;
-            self.checkpoint = None;
-        }
-        Ok(())
     }
 }

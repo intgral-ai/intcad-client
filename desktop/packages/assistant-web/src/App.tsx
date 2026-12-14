@@ -52,6 +52,7 @@ import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
 import { ButtonsGroup } from '@/ds/components/ButtonsGroup';
 import { ChatShell } from '@/ds/components/ChatShell';
+import { WorkItemsRequestCards } from './tickets/WorkItemsRequestCard';
 import { Combobox } from '@/ds/components/Combobox';
 import type { ComboboxOption } from '@/ds/components/Combobox';
 import {
@@ -176,9 +177,11 @@ function ApprovalChoices({ approval, strings }: { approval: Approval; strings: S
       <Button type="button" size="sm" variant="primary" onClick={() => post({ type: 'approve', id: approval.id, allow: true })}>
         {strings.allowOnce}
       </Button>
-      <Button type="button" size="sm" onClick={() => post({ type: 'approve', id: approval.id, allow: 'always' })}>
-        {strings.alwaysAllow}
-      </Button>
+      {approval.allowAlways !== false && (
+        <Button type="button" size="sm" onClick={() => post({ type: 'approve', id: approval.id, allow: 'always' })}>
+          {strings.alwaysAllow}
+        </Button>
+      )}
       <Button type="button" size="sm" variant="ghost" onClick={() => post({ type: 'approve', id: approval.id, allow: false })}>
         {strings.deny}
       </Button>
@@ -2531,6 +2534,8 @@ export function App({ state }: { state: AssistantState | null }) {
   if (!state) return null;
   const { strings } = state;
   const connect = state.connect;
+  const inbox = state.workItemsInbox;
+  const boundGoal = inbox?.goals.find(goal => goal.session != null);
   const explained = notReadyOf(state).find(agent => agent.id === setup);
   const busy = state.state === 'busy';
   // The page is made of what the agent says of its connections. One that is not running (not
@@ -2613,6 +2618,7 @@ export function App({ state }: { state: AssistantState | null }) {
                   </div>
                 )}
                 {confirmNew}
+                {inbox && boundGoal && <WorkItemsRequestCards inbox={inbox} goal={boundGoal} activation={state.ticketActivation} />}
                 {signIn && <SignIn state={state} />}
                 {turns.length === 0 && state.pending.length === 0 && !signIn && <Welcome state={state} />}
                 {turns.map((turn, index) => {

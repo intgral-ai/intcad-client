@@ -263,11 +263,17 @@
     "src/tickets/WorkItemDefinitionForm.tsx",
     "src/tickets/WorkItemDefinitionMessages.tsx",
     "src/tickets/WorkItemRequirementForm.tsx",
+    "src/tickets/WorkItemsAcceptance.tsx",
     "src/tickets/WorkItemsComparisonView.tsx",
+    "src/tickets/WorkItemsDecisionView.tsx",
     "src/tickets/WorkItemsDeliveryChangeView.tsx",
+    "src/tickets/WorkItemsGoalFlow.tsx",
     "src/tickets/WorkItemsGoalView.tsx",
     "src/tickets/WorkItemsHistoryView.tsx",
+    "src/tickets/WorkItemsModelPreview.tsx",
     "src/tickets/WorkItemsNotice.tsx",
+    "src/tickets/WorkItemsRequestCard.tsx",
+    "src/tickets/WorkItemsReview.tsx",
     "src/tickets/WorkItemsSnapshotView.tsx",
     "src/tickets/WorkItemsView.tsx",
     "src/tickets/icons.tsx",
@@ -1545,16 +1551,16 @@
       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
     },
     "assistant.js": {
-      "bytes": 1977380,
-      "sha256": "d7aa2857b3262503c867c1a66e10d51c97d9494aa08e721a29bd178cb317393d"
+      "bytes": 2040638,
+      "sha256": "40d1bf5f3b5d9136ce4086700505917e87da2ba31ccec3a14fbf13e14d900603"
     },
     "index.html": {
       "bytes": 822,
       "sha256": "5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98"
     },
     "style.css": {
-      "bytes": 367843,
-      "sha256": "3ad48a586268d6ebf00b1bc376b338237763c817164fb94fdc34486ef71c98d5"
+      "bytes": 368108,
+      "sha256": "02c0e1db2c29e61375c0715e2b7b90494cd1043048b675a97816f406ef4bf2e6"
     }
   }
 }

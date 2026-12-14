@@ -14,9 +14,11 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use super::action::{ActionError, read_contained_worktree_file, safe_path};
+use super::actor::Actor;
 use super::format::{self, Event, Item, Link};
 use super::git::{Git, GitError, RefUpdate};
 use super::lock::{Lock, LockError};
+use super::policy::{self, Change};
 
 /// The legacy ticket folder inside `.intcad`.
 pub const LEGACY_DIR: &str = ".intcad/tickets";
@@ -170,23 +172,37 @@ enum Outcome {
 }
 
 /// Import one project. Running it again with unchanged inputs records nothing.
-pub fn import(root: &Path) -> Result<ImportReport, ImportError> {
-    apply(root, None)
+pub fn import(root: &Path, actor: &Actor) -> Result<ImportReport, ImportError> {
+    apply(root, None, actor)
 }
 
 /// Apply a confirmed preview, refusing to import different inputs.
-pub fn import_reviewed(root: &Path, confirmation: &str) -> Result<ImportReport, ImportError> {
-    apply(root, Some(confirmation))
+pub fn import_reviewed(
+    root: &Path,
+    confirmation: &str,
+    actor: &Actor,
+) -> Result<ImportReport, ImportError> {
+    apply(root, Some(confirmation), actor)
 }
 
-fn apply(root: &Path, confirmation: Option<&str>) -> Result<ImportReport, ImportError> {
-    match run(root, Mode::Apply(confirmation))? {
+fn apply(
+    root: &Path,
+    confirmation: Option<&str>,
+    actor: &Actor,
+) -> Result<ImportReport, ImportError> {
+    policy::authorize(actor, &Change::Migrate)
+        .map_err(|refusal| ImportError::Invalid(refusal.to_string()))?;
+    match run(root, Mode::Apply(confirmation), Some(actor))? {
         Outcome::Applied(report) => Ok(report),
         Outcome::Preview(_) => unreachable!("apply mode"),
     }
 }
 
-fn run(root: &Path, mode: Mode<'_>) -> Result<Outcome, ImportError> {
+fn run(
+    root: &Path,
+    mode: Mode<'_>,
+    actor: Option<&Actor>,
+) -> Result<Outcome, ImportError> {
     let git = Git::open(root)?.exact_local_objects();
     // Compare work-tree reads with the canonical repository root; a project opened through a
     // symlinked path must not look like an escape.
@@ -578,6 +594,9 @@ fn run(root: &Path, mode: Mode<'_>) -> Result<Outcome, ImportError> {
         }));
     }
 
+    let actor = actor.ok_or_else(|| {
+        ImportError::Invalid("an import needs a signed-in actor".into())
+    })?;
     require_clean_import_base(&git, &base)?;
     for file in &source_files {
         if !git.tree_entry(&base, &file.path)?.is_some_and(|(mode, id)| {
@@ -601,10 +620,12 @@ fn run(root: &Path, mode: Mode<'_>) -> Result<Outcome, ImportError> {
         }
         plan.changes.push(marker.clone());
         let tree = git.tree_from(Some(&base), &plan.changes)?;
-        let message = format!(
-            "Work Items: import {} from the legacy ticket store\n",
+        let subject = format!(
+            "Work Items: import {} from the legacy ticket store",
             plan.id
         );
+        let message = super::actor::attributed_message(&subject, actor)
+            .map_err(|error| ImportError::Invalid(error.into()))?;
         let commit = git.commit_object(&tree, std::slice::from_ref(&base), &message)?;
         commits.insert(plan.id.clone(), commit.clone());
         updates.push(RefUpdate {
@@ -634,7 +655,8 @@ fn run(root: &Path, mode: Mode<'_>) -> Result<Outcome, ImportError> {
     let receipt_commit = git.commit_object(
         &receipt_tree,
         std::slice::from_ref(&base),
-        "Work Items: record the legacy import\n",
+        &super::actor::attributed_message("Work Items: record the legacy import", actor)
+            .map_err(|error| ImportError::Invalid(error.into()))?,
     )?;
     require_clean_import_base(&git, &base)?;
     if git.branch()? != branch {
@@ -824,7 +846,7 @@ fn stable_id(seed: &str) -> String {
 
 /// Preview with the same parser and plan builder as import, without writing or locking.
 pub fn preview(root: &Path) -> Result<Preview, ImportError> {
-    match run(root, Mode::Preview)? {
+    match run(root, Mode::Preview, None)? {
         Outcome::Preview(preview) => Ok(preview),
         Outcome::Applied(_) => unreachable!("preview mode"),
     }

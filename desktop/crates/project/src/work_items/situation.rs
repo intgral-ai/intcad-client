@@ -190,8 +190,8 @@ impl Situation {
                 "之前的一次 IntCAD 更改未完成。",
             ),
             Self::Incomplete => (
-                "This may have been only partly done.",
-                "此操作可能只完成了一部分。",
+                "We couldn't verify what changed.",
+                "无法确认发生了哪些更改。",
             ),
             Self::Refused => (
                 "This cannot be done right now.",
@@ -336,6 +336,9 @@ pub enum RefusalReason {
     /// saved design.
     RecordNowNoRetry,
     RecordUnverified,
+    SaveUnverified,
+    SaveReadOnly,
+    SaveChangedOnDisk,
     RecordFilesIncomplete,
     RecordOpenDesign,
     RecordUnfinishedProject,
@@ -365,6 +368,12 @@ pub enum RefusalReason {
     ConfirmReplacement,
     /// A merge parent must be chosen.
     SelectMainline,
+    /// The item belongs to a goal, so the goal must accept it first.
+    ItemInGoal,
+    /// The change carries a goal's own work, so the goal must accept it first.
+    GoalWork,
+    /// New work was started from a goal's own copy instead of the destination.
+    NewWorkFromMain,
     /// Entered information is missing or invalid.
     InvalidInput,
     /// A specific reason was not recorded.
@@ -402,6 +411,9 @@ impl RefusalReason {
             Self::PublishOpenTask => "publish_open_task",
             Self::RecordNowNoRetry => "record_now_no_retry",
             Self::RecordUnverified => "record_unverified",
+            Self::SaveUnverified => "save_unverified",
+            Self::SaveReadOnly => "save_read_only",
+            Self::SaveChangedOnDisk => "save_changed_on_disk",
             Self::RecordFilesIncomplete => "record_files_incomplete",
             Self::RecordOpenDesign => "record_open_design",
             Self::RecordUnfinishedProject => "record_unfinished_project",
@@ -418,6 +430,9 @@ impl RefusalReason {
             Self::TryAgain => "try_again",
             Self::ConfirmReplacement => "confirm_replacement",
             Self::SelectMainline => "select_mainline",
+            Self::ItemInGoal => "item_in_goal",
+            Self::GoalWork => "goal_work",
+            Self::NewWorkFromMain => "new_work_from_main",
             Self::InvalidInput => "invalid_input",
             Self::Unspecified => "unspecified",
         }
@@ -452,6 +467,9 @@ impl RefusalReason {
             "publish_open_task" => Self::PublishOpenTask,
             "record_now_no_retry" => Self::RecordNowNoRetry,
             "record_unverified" => Self::RecordUnverified,
+            "save_unverified" => Self::SaveUnverified,
+            "save_read_only" => Self::SaveReadOnly,
+            "save_changed_on_disk" => Self::SaveChangedOnDisk,
             "record_files_incomplete" => Self::RecordFilesIncomplete,
             "record_open_design" => Self::RecordOpenDesign,
             "record_unfinished_project" => Self::RecordUnfinishedProject,
@@ -468,6 +486,9 @@ impl RefusalReason {
             "try_again" => Self::TryAgain,
             "confirm_replacement" => Self::ConfirmReplacement,
             "select_mainline" => Self::SelectMainline,
+            "item_in_goal" => Self::ItemInGoal,
+            "goal_work" => Self::GoalWork,
+            "new_work_from_main" => Self::NewWorkFromMain,
             "invalid_input" => Self::InvalidInput,
             "unspecified" => Self::Unspecified,
             _ => return None,
@@ -570,10 +591,9 @@ impl RefusalReason {
                 "更改已保存，但无法记录。",
             ),
             Self::PublishOpenTask => Self::CheckoutMoved.summary(),
-            Self::RecordUnverified => (
-                "The app could not check whether your change was recorded.",
-                "应用无法确认你的更改是否已记录。",
-            ),
+            Self::RecordUnverified | Self::SaveUnverified => Situation::Incomplete.summary(),
+            Self::SaveReadOnly => ("The design is read-only.", "此设计为只读。"),
+            Self::SaveChangedOnDisk => ("The file changed on disk.", "磁盘上的文件已更改。"),
             Self::RecordFilesIncomplete => (
                 "Your change was recorded, but some project files may be incomplete.",
                 "你的更改已记录，但部分项目文件可能不完整。",
@@ -641,6 +661,18 @@ impl RefusalReason {
             Self::SelectMainline => (
                 "No version is selected.",
                 "尚未选择版本。",
+            ),
+            Self::ItemInGoal => (
+                "This Work Item is part of the goal {file}.",
+                "此工作项属于目标 {file}。",
+            ),
+            Self::GoalWork => (
+                "This change includes work of the goal {file} that has not been accepted.",
+                "此更改包含目标 {file} 尚未验收的工作。",
+            ),
+            Self::NewWorkFromMain => (
+                "New work starts from the main design.",
+                "新工作从主设计开始。",
             ),
             Self::InvalidInput => (
                 "Some information is missing or not valid.",
@@ -744,6 +776,12 @@ impl RefusalReason {
                 "请重新保存设计，然后再次尝试记录。",
             ),
             Self::SavedDesignName | Self::PublishOpenTask => ("", ""),
+            Self::SaveUnverified => (
+                "Check the file on disk before saving again.",
+                "请先检查磁盘上的文件，再重新保存。",
+            ),
+            Self::SaveReadOnly => ("Use Save As to save a copy.", "请使用“另存为”保存副本。"),
+            Self::SaveChangedOnDisk => ("Review the changes on disk before saving.", "请先检查磁盘上的更改，再保存。"),
             Self::RecordUnverified | Self::RecordFilesIncomplete => (
                 "Use Recover to check before trying again.",
                 "请先使用“恢复”检查，再重试。",
@@ -809,6 +847,14 @@ impl RefusalReason {
                 "Choose the first version to keep the current side.",
                 "请选择第一个版本以保留当前侧。",
             ),
+            Self::ItemInGoal | Self::GoalWork => (
+                "Add it to the goal, then accept the goal.",
+                "请将其添加到目标中，然后验收目标。",
+            ),
+            Self::NewWorkFromMain => (
+                "Switch to the main design, then create it.",
+                "请切换到主设计，然后创建。",
+            ),
             Self::InvalidInput => (
                 "Check what you entered, then try again.",
                 "请检查输入内容，然后重试。",
@@ -849,17 +895,19 @@ impl Situation {
 }
 
 impl RefusalReason {
-    pub const ALL: [Self; 45] = [
+    pub const ALL: [Self; 51] = [
         Self::SaveOrDiscardChanges, Self::FinishEditing, Self::WaitForSave, Self::SignIn,
         Self::AlreadyDone, Self::Folder, Self::FileChanged, Self::LineEndings, Self::PersonOnly,
         Self::CloseComparison, Self::SelectItem, Self::ProjectUnavailable, Self::CheckoutChanged,
         Self::WaitForOperation, Self::ItemUnavailable, Self::RecoveryManual, Self::RecoveryNotDelivery,
         Self::DeliveryMoved, Self::CheckoutMoved, Self::SavedNotRecorded, Self::SavedNotRecordedForeignChanges,
         Self::SavedNotRecordedBusy, Self::SavedNotRecordedNoRetry, Self::SavedDesignName, Self::PublishOpenTask, Self::RecordNowNoRetry, Self::ContributionLabel,
-        Self::RecordUnverified, Self::RecordFilesIncomplete, Self::RecordOpenDesign, Self::RecordUnfinishedProject,
+        Self::RecordUnverified, Self::SaveUnverified, Self::SaveReadOnly, Self::SaveChangedOnDisk,
+        Self::RecordFilesIncomplete, Self::RecordOpenDesign, Self::RecordUnfinishedProject,
         Self::NameTaken, Self::ChooseEachFile, Self::NothingToRecord, Self::NothingToRecover,
         Self::ItemNoLongerListed, Self::ComparisonClosed, Self::SelectVersion, Self::CannotUndo,
         Self::NotReady, Self::TryAgain, Self::ConfirmReplacement, Self::SelectMainline,
+        Self::ItemInGoal, Self::GoalWork, Self::NewWorkFromMain,
         Self::InvalidInput, Self::Unspecified,
     ];
 
@@ -871,9 +919,11 @@ impl RefusalReason {
             | Self::ChooseEachFile | Self::SelectVersion | Self::CannotUndo
             | Self::ConfirmReplacement | Self::SelectMainline | Self::InvalidInput
             | Self::ContributionLabel | Self::NameTaken
+            | Self::ItemInGoal | Self::GoalWork | Self::NewWorkFromMain
             | Self::SavedNotRecordedNoRetry | Self::SavedDesignName | Self::PublishOpenTask | Self::RecordNowNoRetry | Self::RecordOpenDesign
             | Self::RecordUnfinishedProject => Action::None,
             Self::RecordUnverified | Self::RecordFilesIncomplete => Action::Recover,
+            Self::SaveUnverified | Self::SaveReadOnly | Self::SaveChangedOnDisk => Action::None,
             Self::WaitForSave | Self::WaitForOperation | Self::NotReady | Self::TryAgain => Action::RetryRead,
             Self::SavedNotRecorded | Self::SavedNotRecordedForeignChanges | Self::SavedNotRecordedBusy => Action::Retry,
             Self::SignIn => Action::SignIn,
@@ -951,22 +1001,30 @@ pub struct FileName(String);
 impl FileName {
     pub fn new(path: &str) -> Option<Self> {
         let file = path.rsplit(['/', '\\']).next().unwrap_or(path).trim();
-        let file: String = file.chars()
-            .filter(|character| {
-                !character.is_control()
-                    && !matches!(*character,
-                        '\u{061C}' | '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}'
-                        | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
-            })
-            .take(128)
-            .collect();
+        let file: String = file.chars().filter(|character| !is_hidden(*character)).take(128).collect();
         let file = file.trim();
         (!file.is_empty() && file != "." && file != "..").then(|| Self(file.to_owned()))
+    }
+
+    /// A Work Item title as one display name. A title is text, not a path: separators stay,
+    /// while control and bidi formatting characters are removed so it cannot break the sentence.
+    pub fn title(title: &str) -> Option<Self> {
+        let title: String = title.chars().filter(|character| !is_hidden(*character)).take(200).collect();
+        let title = title.trim();
+        (!title.is_empty()).then(|| Self(title.to_owned()))
     }
 
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// Characters that would break a one-line display name: control codes and bidi overrides.
+fn is_hidden(character: char) -> bool {
+    character.is_control()
+        || matches!(character,
+            '\u{061C}' | '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}'
+            | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
 }
 
 /// One page error: a typed situation, an optional closed-set refusal, the one action it offers,
@@ -1033,6 +1091,17 @@ impl PageError {
             refusal: Some(reason),
             action: reason.action(),
             file: FileName::new(file),
+            details: details.into(),
+        }
+    }
+
+    /// A rule refusal that names one Work Item title, which is text rather than a file path.
+    pub fn refused_title(reason: RefusalReason, title: &str, details: impl Into<String>) -> Self {
+        Self {
+            situation: Situation::Refused,
+            refusal: Some(reason),
+            action: reason.action(),
+            file: FileName::title(title),
             details: details.into(),
         }
     }
@@ -1347,7 +1416,8 @@ impl Situation {
         match error {
             StoreError::NotAProject(_) => Self::ProjectUnusable,
             StoreError::Git(error) => Self::of_git(error),
-            StoreError::Format(_) => Self::ProjectUnusable,
+            StoreError::Format(_) | StoreError::Mismatch(_) => Self::ProjectUnusable,
+            StoreError::Refused(_) => Self::Refused,
             StoreError::Ambiguous { .. } | StoreError::Missing(_) | StoreError::Conflict { .. } => Self::Changed,
             StoreError::Action(error) => Self::of_action(error),
             StoreError::Lock(error) => Self::of_lock(error),
@@ -1372,6 +1442,7 @@ impl Situation {
             // These can follow a partial write.
             ActionError::Io(_) | ActionError::Verification(_) => Self::Incomplete,
             ActionError::Refused { .. } => Self::Refused,
+            ActionError::RefMoved { .. } => Self::Changed,
             ActionError::UnsafeFile(_) => Self::ProjectUnusable,
             ActionError::Format(_) => Self::ProjectUnusable,
         }
@@ -1391,6 +1462,8 @@ impl Situation {
             WorkItemsError::Format(_) => Self::ProjectUnusable,
             WorkItemsError::Action(error) => Self::of_action(error),
             WorkItemsError::Integration(error) => Self::of_integration(error),
+            WorkItemsError::GateBlocked(..) => Self::Incomplete,
+            WorkItemsError::WriterRevoked => Self::Changed,
         }
     }
 
@@ -1476,9 +1549,14 @@ impl From<&DeliveryError> for Situation {
             DeliveryError::Lock(error) => Situation::of_lock(error),
             DeliveryError::Invalid(_) => Situation::Unknown,
             DeliveryError::Undone { .. } => Situation::DeliveryUndone,
+            DeliveryError::ItemInGoal { .. } | DeliveryError::GoalWorkNotAccepted { .. } => {
+                Situation::Refused
+            }
             DeliveryError::Io(_) => Situation::Incomplete,
             DeliveryError::Stale { .. } | DeliveryError::MissingCandidate(_) => Situation::Changed,
             DeliveryError::Unresolved(_) => Situation::ForeignChanges,
+            DeliveryError::GateBlocked(..) => Situation::Incomplete,
+            DeliveryError::WriterRevoked => Situation::Changed,
         }
     }
 }
@@ -1571,6 +1649,21 @@ mod tests {
         assert_eq!(summary, "Your changes to \u{2068}Box.sc\u{2069} have not been saved.");
         assert_eq!(next, "Save or discard them, then try again.");
         assert!(error.details.contains("C:\\work\\Box.sc"));
+    }
+
+    #[test]
+    fn a_work_item_title_is_one_display_name_with_its_own_words() {
+        let error = PageError::refused_title(
+            RefusalReason::GoalWork,
+            "Ship 2/3 bracket\u{202E}",
+            "details",
+        );
+        let (summary, next) = error.localized(false);
+        assert_eq!(summary, "This change includes work of the goal \u{2068}Ship 2/3 bracket\u{2069} that has not been accepted.");
+        assert_eq!(next, "Add it to the goal, then accept the goal.");
+        assert_eq!(error.localized(true).0, "此更改包含目标 \u{2068}Ship 2/3 bracket\u{2069} 尚未验收的工作。");
+        assert_eq!(FileName::title("Ship\nbracket").unwrap().as_str(), "Shipbracket");
+        assert!(FileName::title(" \u{2066} ").is_none(), "a title of nothing but hidden characters names nothing");
     }
 
     #[test]

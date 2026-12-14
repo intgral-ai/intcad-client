@@ -51,6 +51,8 @@ pub(super) struct Request {
     #[serde(skip)]
     pub receipt_undone: bool,
     pub actor: String,
+    #[serde(skip)]
+    pub trailers: String,
     #[serde(flatten)]
     pub operation: DeliveryChange,
 }
@@ -680,8 +682,10 @@ fn prepare_checked(
                 return Err(scratch.revert_error(&output)?);
             }
             format!(
-                "Work Items: undo delivery {}\n\nWork-Items-Reverts: {}\n",
-                request.commit, request.commit
+                "Work Items: undo delivery {}\n\nWork-Items-Reverts: {}\n{}",
+                request.commit,
+                request.commit,
+                request.trailers
             )
         }
         DeliveryChange::Restore { .. } => {
@@ -701,10 +705,11 @@ fn prepare_checked(
                 "copy the pinned file entry into the private index",
             )?;
             format!(
-                "Work Items: restore one file from {}\n",
+                "Work Items: restore one file from {}\n\n{}",
                 view.source_commit
                     .as_deref()
-                    .expect("restore pins a source")
+                    .expect("restore pins a source"),
+                request.trailers
             )
         }
     };
@@ -1028,7 +1033,10 @@ fn publish_checked_with_ack(
     }
     let (ack, paths) = if checked_out {
         let mut may_have_written = false;
-        match action::publish_target_tracked(git, update.clone(), &[], || may_have_written = true) {
+        match action::publish_target_tracked(git, update.clone(), &[], || {
+            may_have_written = true;
+            Ok(())
+        }) {
             Ok(publication) => (receive(Ok(())), publication.paths),
             Err(error) => {
                 let dirty = match &error {
@@ -1156,6 +1164,7 @@ mod tests {
             target: target.into(), tip: delivery.clone(), commit: delivery.clone(),
             receipt_path: "path".into(), receipt_parent: base, receipt_undone: false,
             actor: "actor".into(), operation: DeliveryChange::Undo,
+            trailers: crate::work_items::Actor::human("actor").unwrap().trailers(),
         };
         let prepared = prepare(&git, preview(&git, &request).unwrap(), None).unwrap();
         assert!(prepared.commit.is_some(), "the undo prepares a real commit");
@@ -1265,6 +1274,7 @@ mod tests {
             receipt_parent: String::new(),
             receipt_undone: false,
             actor: "reviewer".into(),
+            trailers: crate::work_items::Actor::human("reviewer").unwrap().trailers(),
             operation: DeliveryChange::Undo,
         };
         let view = DeliveryChangePreview {
@@ -1316,6 +1326,7 @@ mod tests {
             target: target.into(), tip: delivery.clone(), commit: delivery.clone(),
             receipt_path: "path".into(), receipt_parent: base, receipt_undone: false,
             actor: "actor".into(), operation: DeliveryChange::Undo,
+            trailers: crate::work_items::Actor::human("actor").unwrap().trailers(),
         };
         let review = preview(&git, &request).unwrap();
         super::super::git::reset_test_spawn_count();
@@ -1355,6 +1366,7 @@ mod tests {
             target: target.into(), tip: delivery.clone(), commit: delivery,
             receipt_path: "path".into(), receipt_parent: base, receipt_undone: false,
             actor: "actor".into(), operation: DeliveryChange::Undo,
+            trailers: crate::work_items::Actor::human("actor").unwrap().trailers(),
         };
         action::tests::without_checkout_writes(&git, || {
             for operation in [DeliveryChange::Undo,

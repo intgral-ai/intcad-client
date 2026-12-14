@@ -9,12 +9,18 @@ const WRITES: &[&str] = &[
     "ticket_set_state", "ticket_delete", "ticket_purge", "ticket_void", "ticket_goal_void",
     "ticket_goal_restore", "ticket_restore", "ticket_create", "ticket_edit", "ticket_waits",
     "ticket_assign_parts", "ticket_attach", "ticket_comment", "ticket_comment_attach",
-    "ticket_work_items_setup", "ticket_work_items_identity",
+    "ticket_work_items_setup", "ticket_work_items_identity", "ticket_work_items_create_project",
+    "ticket_work_items_set_destination", "ticket_work_items_request_respond",
+    "ticket_work_items_decision_choose",
+    "ticket_work_items_delegate_goal", "ticket_work_items_resume_goal", "ticket_work_items_requirement_write",
+    "ticket_work_items_continue_goal",
     "ticket_work_items_create", "ticket_work_items_edit", "ticket_work_items_comment",
-    "ticket_work_items_requirement_add", "ticket_work_items_compare", "ticket_work_items_compare_prepare",
+    "ticket_work_items_requirement_add", "ticket_work_items_compare", "ticket_work_items_compare_choose", "ticket_work_items_compare_prepare",
     "ticket_work_items_compare_publish", "ticket_work_items_delivery_open", "ticket_work_items_delivery_confirm",
     "ticket_work_items_third_open", "ticket_work_items_third_import",
     "ticket_work_items_contribution_start", "ticket_work_items_goal_confirm",
+    "ticket_work_items_goal_accept_review", "ticket_work_items_accept_deliver",
+    "ticket_work_items_accept_later", "ticket_work_items_accept_decline",
     "ticket_work_items_delivery_change_confirm", "ticket_work_items_record_retry", "ticket_work_items_record_now",
     "ticket_work_items_recovery_run", "ticket_work_items_lock_recover", "ticket_work_items_recovery_force",
     "ticket_work_items_recovery_restore", "ticket_work_items_recovery_keep", "ticket_work_items_recovery_discard",
@@ -670,7 +676,7 @@ fn page_handler_and_message_classification_stay_in_sync() {
         let mut found = std::collections::BTreeSet::new();
         let mut pattern = Vec::new();
         for line in source.lines().map(str::trim) {
-            if line.starts_with("if kind == \"") || line.starts_with("#[serde(rename = \"") {
+            if line.starts_with("if kind == \"") || line.starts_with("|| kind == \"") || line.starts_with("#[serde(rename = \"") {
                 found.extend(messages(line));
             }
             if !line.starts_with('|') {

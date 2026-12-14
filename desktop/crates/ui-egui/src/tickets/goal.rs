@@ -1,8 +1,11 @@
 //! Tickets-only review workers. Goal and delivery changes share one owner,
 //! request scope, and post-layout publication gate.
-use std::{collections::{BTreeMap, BTreeSet}, path::PathBuf, sync::mpsc, thread, time::Duration};
+use std::{collections::{BTreeMap, BTreeSet}, sync::mpsc, thread, time::Duration};
+#[cfg(feature = "test-support")]
+use std::path::PathBuf;
 
 use intcad_project::work_items::panel::{
+    AcceptanceReview,
     DeliveryChange, DeliveryChangeConfirmCompletion, DeliveryChangeOutcome, DeliveryChangePreview, DeliveryChangePreviewCompletion,
     DeliveryChangePublicationCompletion, DeliveryChangePublicationJob, DeliveryChangeWrite, GoalClosure, GoalConfirmCompletion, GoalPublication, GoalPublicationCompletion,
     GoalPublicationJob, GoalReceipt, GoalReviewCompletion, GoalReviewView, read_goal_history,
@@ -32,6 +35,21 @@ pub(super) fn test_panic_next_publication(root: &PathBuf) {
 #[cfg(feature = "test-support")]
 fn take_test_panic_publication(root: &PathBuf) -> bool {
     TEST_PANIC_NEXT_PUBLICATION.lock().expect("test panic publication roots").remove(root)
+}
+
+/// Host tests: let the next admitted publication write, then lose its answer.
+#[cfg(feature = "test-support")]
+static TEST_LOSE_PUBLICATION_COMPLETION: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+#[cfg(feature = "test-support")]
+pub(super) fn test_lose_next_publication_completion(root: &PathBuf) {
+    TEST_LOSE_PUBLICATION_COMPLETION.lock().expect("test lost publication completions").insert(root.clone());
+}
+
+#[cfg(feature = "test-support")]
+fn take_test_lose_publication_completion(root: &PathBuf) -> bool {
+    TEST_LOSE_PUBLICATION_COMPLETION.lock().expect("test lost publication completions").remove(root)
 }
 
 #[cfg(feature = "test-support")]
@@ -76,12 +94,31 @@ pub(super) struct State {
     // same desktop session. History is read-only and never lifts the hold.
     uncertain: BTreeMap<(RootKey, String), Uncertain>,
     delivery_holds: BTreeMap<(RootKey, String), DeliveryChangeOutcome>,
-    cancelled_delivery: BTreeMap<(RootKey, String), CancelledDelivery>,
+    design_notices: BTreeMap<(RootKey, String, String), DesignNotice>,
 }
 
-struct CancelledDelivery {
-    account: String,
-    switched_design: bool,
+#[derive(Clone, Copy)]
+pub(crate) enum DesignNotice {
+    PanelConfirmation { switched_design: bool },
+    ContributionCreated,
+    UnapprovedRequest,
+    SaveStatus(&'static str),
+}
+
+impl DesignNotice {
+    fn message(self) -> &'static str {
+        match self {
+            Self::PanelConfirmation { switched_design: true } => "ui.work_items_confirmed_change_tab_switched",
+            Self::PanelConfirmation { switched_design: false } => "ui.work_items_confirmed_change_review_closed",
+            Self::ContributionCreated => "ui.window_work_contribution_created_not_opened",
+            Self::UnapprovedRequest => "ui.window_work_action_unapproved_tab_switched",
+            Self::SaveStatus(key) => key,
+        }
+    }
+
+    fn is_panel_confirmation(self) -> bool {
+        matches!(self, Self::PanelConfirmation { .. })
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -127,18 +164,41 @@ impl State {
         self.reply.as_ref().filter(|reply| reply.request.delivery() == delivery)
     }
 
+    pub(super) fn acceptance_open(&self) -> bool {
+        self.reply.as_ref().is_some_and(|reply| reply.request.operation.acceptance())
+    }
+
+    pub(super) fn dismiss_acceptance(&mut self, action: &Value) -> bool {
+        let matches = self.reply.as_ref().is_some_and(|reply| {
+            reply.request.operation.acceptance()
+                && action["page"].as_str() == self.page().as_deref()
+                && [
+                    ("context", &reply.request.context), ("item", &reply.request.item),
+                    ("request", &reply.request.request), ("tip", &reply.request.tip),
+                ].into_iter().all(|(key, expected)| action[key].as_str() == Some(expected))
+        });
+        if matches {
+            self.reply = None;
+        }
+        matches
+    }
+
     /// A review that still owns the page: a worker is preparing, or an
     /// actionable review is shown. Terminal history, publication and delivery
     /// outcomes keep their text but do not block the read-only result view.
     pub(super) fn blocking_review(&self) -> bool {
         self.busy()
-            || matches!(self.reply(false).map(|reply| &reply.outcome), Some(Outcome::Pending | Outcome::Ready { .. }))
+            || matches!(self.reply(false).map(|reply| &reply.outcome), Some(Outcome::Pending | Outcome::Ready { .. } | Outcome::AcceptanceReady { .. }))
             || matches!(self.reply(true).map(|reply| &reply.outcome), Some(Outcome::Pending | Outcome::DeliveryReady { .. }))
     }
 
     pub(super) fn delivery_hold(&self, snapshot: &Value) -> Option<&DeliveryChangeOutcome> {
         let target = snapshot["history"]["target"].as_str()?;
         self.delivery_holds.get(&(self.checkout.as_ref()?.clone(), target.to_owned()))
+    }
+
+    pub(super) fn holds_delivery(&self, target: &str) -> bool {
+        self.checkout.as_ref().is_some_and(|checkout| self.delivery_holds.contains_key(&(checkout.clone(), target.to_owned())))
     }
 
     pub(super) fn clear_delivery_holds(&mut self, checkout: &RootKey) {
@@ -151,7 +211,7 @@ impl State {
 
     pub(super) fn clear_checkout_holds(&mut self, checkout: &RootKey) {
         self.clear_delivery_holds(checkout);
-        self.cancelled_delivery.retain(|(key, _), _| key != checkout);
+        self.design_notices.retain(|(key, _, _), _| key != checkout);
         self.uncertain.retain(|(held, _), _| held != checkout);
         self.deferred_publications.retain(|result| &result.checkout != checkout);
     }
@@ -197,7 +257,7 @@ impl Request {
 
     fn owner_operation(&self) -> super::work_items_record::OwnerOperation {
         use super::work_items_record::OwnerOperation;
-        if self.delivery() { OwnerOperation::Delivery } else { OwnerOperation::Record }
+        if self.delivery() || self.operation == Operation::AcceptDeliver { OwnerOperation::Delivery } else { OwnerOperation::Record }
     }
 }
 
@@ -218,6 +278,8 @@ enum Outcome {
     Publication { publication: GoalPublication },
     DeliveryReady { review: DeliveryChangePreview },
     DeliveryResult { result: DeliveryChangeOutcome },
+    AcceptanceReady { review: Box<AcceptanceReview> },
+    AcceptanceResult { result: DeliveryChangeOutcome, handed_back: bool },
     Stale,
     Failed { error: PageError },
 }
@@ -230,6 +292,8 @@ enum Completion {
     DeliveryPreview(DeliveryChangePreviewCompletion),
     DeliveryConfirm(DeliveryChangeConfirmCompletion),
     DeliveryPublish(DeliveryChangePublicationCompletion),
+    AcceptanceReview(Result<Box<AcceptanceReview>, PageError>),
+    AcceptancePublish(DeliveryChangeOutcome, String, Option<(u64, String)>),
     PublicationRefused(PageError),
 }
 
@@ -267,6 +331,7 @@ struct Worker {
 struct PublicationNotice {
     subject: super::work_items_record::NoticeSubject,
     receipt_path: String,
+    reviewed_design: Option<String>,
 }
 
 fn dismiss(state: &mut super::State) {
@@ -290,7 +355,7 @@ fn invalidate_from_design(state: &mut super::State, current: Option<&str>) {
         && let (Some(design), Some(account)) = (live.design.clone(), live.actor.clone())
     {
         let switched_design = current.is_some_and(|path| path != design);
-        goal.cancelled_delivery.insert((root, design), CancelledDelivery { account, switched_design });
+        goal.design_notices.insert((root, design, account), DesignNotice::PanelConfirmation { switched_design });
     }
     dismiss(state);
     snapshot::invalidate(state);
@@ -298,27 +363,45 @@ fn invalidate_from_design(state: &mut super::State, current: Option<&str>) {
     state.work_items_goal.accepted.clear();
 }
 
-pub(crate) fn cancelled_delivery_message(app: &mut SolveApp) -> Option<&'static str> {
+pub(crate) fn design_notice_message(app: &mut SolveApp) -> Option<&'static str> {
     let account = app.account.record_writer_account();
-    let results = &mut app.tickets.work_items_goal.cancelled_delivery;
-    results.retain(|_, result| Some(result.account.as_str()) == account);
+    let notices = &mut app.tickets.work_items_goal.design_notices;
+    notices.retain(|(_, _, owner), notice| matches!(notice, DesignNotice::ContributionCreated | DesignNotice::SaveStatus(_)) || Some(owner.as_str()) == account);
+    let account = account?;
     let design = app.session.path.as_deref()?;
-    if app.home.open || !results.keys().any(|(_, path)| path == design) {
+    if app.home.open || !notices.keys().any(|(_, path, owner)| path == design && owner == account)
+    {
         return None;
     }
+    let (design, account) = (design.to_owned(), account.to_owned());
     root(app);
     let checkout = super::work_items_record::readable_checkout(app)?.clone();
-    let result = app.tickets.work_items_goal.cancelled_delivery.get(&(checkout, app.session.path.clone()?))?;
-    Some(if result.switched_design {
-        "ui.work_items_confirmed_change_tab_switched"
-    } else {
-        "ui.work_items_confirmed_change_review_closed"
-    })
+    app.tickets.work_items_goal.design_notices.get(&(checkout, design, account))
+        .map(|notice| notice.message())
 }
 
-pub(crate) fn dismiss_cancelled_delivery(app: &mut SolveApp) {
-    if let (Some(checkout), Some(design)) = (super::work_items_record::readable_checkout(app).cloned(), app.session.path.clone()) {
-        app.tickets.work_items_goal.cancelled_delivery.remove(&(checkout, design));
+pub(crate) fn record_design_notice(
+    app: &mut SolveApp, checkout: RootKey, design: String, account: String, notice: DesignNotice,
+) {
+    app.tickets.work_items_goal.design_notices.insert((checkout, design, account), notice);
+}
+
+pub(crate) fn clear_unapproved_notice(app: &mut SolveApp, checkout: RootKey, design: String, account: String) {
+    use std::collections::btree_map::Entry;
+    if let Entry::Occupied(entry) = app.tickets.work_items_goal.design_notices.entry((checkout, design, account))
+        && matches!(entry.get(), DesignNotice::UnapprovedRequest)
+    {
+        entry.remove();
+    }
+}
+
+pub(crate) fn dismiss_design_notice(app: &mut SolveApp) {
+    if let (Some(checkout), Some(design), Some(account)) = (
+        super::work_items_record::readable_checkout(app).cloned(),
+        app.session.path.clone(),
+        app.account.record_writer_account(),
+    ) {
+        app.tickets.work_items_goal.design_notices.remove(&(checkout, design, account.to_owned()));
     }
 }
 
@@ -331,7 +414,7 @@ pub(super) fn reset(state: &mut super::State, ready: bool) {
 /// any open result inspection. Every actionable review, confirmation, pending
 /// worker reply and snapshot receipt view is revoked exactly as before.
 fn account_transition(state: &mut super::State) {
-    state.work_items_goal.cancelled_delivery.clear();
+    state.work_items_goal.design_notices.retain(|_, notice| matches!(notice, DesignNotice::ContributionCreated | DesignNotice::SaveStatus(_)));
     let context = state.work_items.context();
     state.work_items.cancel_goal_review(&context);
     state.work_items.cancel_delivery_change(&context);
@@ -444,14 +527,15 @@ fn pin_is_selected(state: &super::State, request: &Request) -> bool {
 }
 
 pub(super) fn visibility(app: &mut SolveApp, shown: bool) {
-    let was_visible = std::mem::replace(&mut app.tickets.work_items_goal.visible, shown);
-    if was_visible && !visible(app) && !finishing_confirmed_change_on_quit(app) {
-        invalidate_from_design(&mut app.tickets, app.session.path.as_deref());
-    }
+    // Hiding the page (another rail item or the Assistant) is not revocation: the controller
+    // keeps a loaded, activated Tickets page usable while a goal is bound. Only an explicit
+    // close (`tickets::page_closed`) or an unload (`goal_page_reset(false)`) revokes it.
+    app.tickets.work_items_goal.visible = shown;
 }
 
 fn finishing_confirmed_change_on_quit(app: &SolveApp) -> bool {
-    app.docs.quitting.is_some() && !app.quit_requested && super::confirmed_change_pending(app)
+    app.docs.quitting.is_some() && !app.quit_requested
+        && app.tickets.work_items_goal.confirmed_change_checkout().is_some()
 }
 
 /// Reap exactly one finished, owner-admitted publication on the always-run path. Unadmitted
@@ -461,7 +545,7 @@ pub(super) fn poll_protected(app: &mut SolveApp, ctx: &egui::Context) {
     for result in std::mem::take(&mut app.tickets.work_items_goal.deferred_publications) {
         match recheck_deferred(app, &result.checkout) {
             Identity::Unknown => app.tickets.work_items_goal.deferred_publications.push(result),
-            Identity::Current => apply_publication(app, result),
+            Identity::Current => apply_publication(app, ctx, result),
             Identity::Different(_) => {}
         }
     }
@@ -483,9 +567,9 @@ pub(super) fn poll_protected(app: &mut SolveApp, ctx: &egui::Context) {
     };
     let refused = matches!(result.completion, Completion::PublicationRefused(_));
     match verify_checkout(app, &result.checkout) {
-        Identity::Current => apply_publication(app, result),
+        Identity::Current => apply_publication(app, ctx, result),
         Identity::Unknown if !refused => app.tickets.work_items_goal.deferred_publications.push(result),
-        Identity::Unknown => apply_publication(app, result),
+        Identity::Unknown => apply_publication(app, ctx, result),
         Identity::Different(_) => {}
     }
     ctx.request_repaint();
@@ -603,6 +687,11 @@ fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
         // checkout and account, may the consumed human decision be admitted.
         let host = live_host(state);
         match completion {
+            Completion::AcceptanceReview(result) => Admitted::Reply(match result {
+                Ok(review) if pin_is_selected(state, &worker.request) => Outcome::AcceptanceReady { review },
+                Ok(_) => Outcome::Stale,
+                Err(error) => Outcome::Failed { error },
+            }),
             Completion::Review(result) => Admitted::Reply(match state.work_items.complete_goal_review(&host, result) {
                 Ok(review) => Outcome::Ready { review, stale: false },
                 Err(error) => Outcome::Failed { error },
@@ -639,7 +728,7 @@ fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
                     Admitted::Reply(Outcome::DeliveryResult { result })
                 }
             },
-            Completion::Publish(_) | Completion::DeliveryPublish(_) | Completion::PublicationRefused(_) => return,
+            Completion::Publish(_) | Completion::DeliveryPublish(_) | Completion::AcceptancePublish(..) | Completion::PublicationRefused(_) => return,
         }
     };
     match admitted {
@@ -669,13 +758,21 @@ fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
 
 /// The owner takes one admitted publication result. `request` is the page's corroborating
 /// request; reconciliation does not depend on the view still showing it.
-fn apply_publication(app: &mut SolveApp, result: CompletedPublication) {
+fn apply_publication(app: &mut SolveApp, ctx: &egui::Context, result: CompletedPublication) {
     let CompletedPublication { checkout: root, request, completion, notice: publication_notice, account, stamp } = result;
     if let Completion::PublicationRefused(error) = completion {
         show_write_refusal(app, Some(&root), request, error);
         return;
     }
     pass_host(app);
+    let handed_back = if let Completion::AcceptancePublish(DeliveryChangeOutcome::Recorded { .. }, _, Some((session, reason))) = &completion
+        && super::work_items_record::account_epoch(app) == account
+        && bound_goal_session(app, &request.item) == Some(*session)
+    {
+        crate::agent_chat::send_with(app, ctx, reason.clone(), Some(Default::default())).is_ok()
+    } else {
+        false
+    };
     let state = &mut app.tickets;
     let mut reload = None;
     let (outcome, report) = match completion {
@@ -698,8 +795,30 @@ fn apply_publication(app: &mut SolveApp, result: CompletedPublication) {
             let report = WriteReport::delivery(root.clone(), &result, account, notice);
             (Outcome::DeliveryResult { result }, report)
         }
+        Completion::AcceptancePublish(result, receipt_path, _) => {
+            let notice = publication_notice.and_then(|mut notice| {
+                notice.receipt_path = receipt_path;
+                delivery_change_notice(notice, &result)
+            });
+            if let DeliveryChangeOutcome::Recorded { paths, .. } = &result
+                && !paths.is_empty()
+            {
+                reload = Some((root.clone(), paths.clone()));
+            }
+            record_delivery_publication(state, &result, &root);
+            if let DeliveryChangeOutcome::Uncertain { target, .. } | DeliveryChangeOutcome::RecordedNeedsRecovery { target, .. } = &result {
+                state.work_items.hold_delivery_target(root.as_path().to_owned(), target.clone());
+            }
+            let report = if request.operation == Operation::AcceptDeliver {
+                WriteReport::delivery(root.clone(), &result, account, notice)
+            } else {
+                WriteReport::window_action(root.clone(), account,
+                    matches!(result, DeliveryChangeOutcome::Recorded { .. } | DeliveryChangeOutcome::Uncertain { .. }))
+            };
+            (Outcome::AcceptanceResult { result, handed_back }, report)
+        }
         Completion::Review(_) | Completion::Confirm(_) | Completion::History(_)
-        | Completion::DeliveryPreview(_) | Completion::DeliveryConfirm(_) => return,
+        | Completion::DeliveryPreview(_) | Completion::DeliveryConfirm(_) | Completion::AcceptanceReview(_) => return,
     };
     if state.work_items_goal.reply.as_ref().is_some_and(|reply| reply.request == request) {
         state.work_items_goal.reply = Some(Reply { request, outcome });
@@ -750,7 +869,9 @@ fn checked_write(
 
 fn publication_did_not_start(app: &mut SolveApp, request: Request) {
     let error = PageError::refused(RefusalReason::TryAgain, "the publication worker could not start; nothing was changed");
-    let outcome = if request.delivery() {
+    let outcome = if matches!(request.operation, Operation::AcceptDeliver | Operation::AcceptLater | Operation::AcceptDecline) {
+        Outcome::AcceptanceResult { result: DeliveryChangeOutcome::Refused { error, identity: false }, handed_back: false }
+    } else if request.delivery() {
         Outcome::DeliveryResult { result: DeliveryChangeOutcome::Refused { error, identity: false } }
     } else {
         Outcome::Publication { publication: GoalPublication::Refused { error, identity: false } }
@@ -768,6 +889,7 @@ fn publication_notice(state: &super::State, write: DeliveryChangeWrite) -> Publi
     PublicationNotice {
         subject: NoticeSubject::capture(state, operation, write.item, file),
         receipt_path: write.receipt_path,
+        reviewed_design: None,
     }
 }
 
@@ -778,7 +900,7 @@ fn delivery_change_notice(
     notice: PublicationNotice, outcome: &DeliveryChangeOutcome,
 ) -> Option<super::work_items_record::WriteNotice> {
     use super::work_items_record::NoticeOutcome;
-    let (notice_outcome, target, commit, error, paths) = match outcome {
+    let (notice_outcome, target, commit, error, mut paths) = match outcome {
         DeliveryChangeOutcome::Recorded { target, commit, paths } => (
             NoticeOutcome::Recorded, target.clone(), commit.clone(), None,
             paths.iter()
@@ -793,6 +915,9 @@ fn delivery_change_notice(
         }
         _ => return None,
     };
+    if matches!(notice_outcome, NoticeOutcome::Recorded) && paths.is_empty() {
+        paths.extend(notice.reviewed_design);
+    }
     Some(notice.subject.finish(notice_outcome, target, commit, notice.receipt_path, paths, error))
 }
 
@@ -830,10 +955,14 @@ fn spawn(
         repaint.request_repaint();
     });
     let goal = &mut state.work_items_goal;
-    if phase == WorkerPhase::Confirmation
-        && let (Some(checkout), Some(design)) = (goal.checkout.clone(), goal.live.as_ref().and_then(|live| live.design.clone()))
+    if thread.is_ok() && phase == WorkerPhase::Confirmation
+        && let (Some(checkout), Some(live)) = (goal.checkout.clone(), goal.live.as_ref())
+        && let (Some(design), Some(account)) = (live.design.clone(), live.actor.clone())
+        && let std::collections::btree_map::Entry::Occupied(notice) =
+            goal.design_notices.entry((checkout, design, account))
+        && notice.get().is_panel_confirmation()
     {
-        goal.cancelled_delivery.remove(&(checkout, design));
+        notice.remove();
     }
     let epoch = goal.epoch;
     goal.reply = Some(Reply { request: request.clone(), outcome: Outcome::Pending });
@@ -890,6 +1019,12 @@ fn spawn_publication(
                 if let Some(after_writer_check) = after_writer_check { after_writer_check(); }
             }, run)
         };
+        #[cfg(feature = "test-support")]
+        if take_test_lose_publication_completion(&panic_root) {
+            // The write happened; only its acknowledgement is lost. The owner reconciles.
+            repaint.request_repaint();
+            return;
+        }
         let _ = send.send(completion);
         repaint.request_repaint();
     });
@@ -908,15 +1043,24 @@ fn spawn_publication(
 #[serde(rename_all = "snake_case")]
 pub(super) enum Operation {
     Review, Confirm, History, Close, DeliveryPreview, DeliveryConfirm, DeliveryClose,
+    AcceptReview, AcceptDeliver, AcceptLater, AcceptDecline,
 }
 
 impl Operation {
+    fn acceptance(self) -> bool {
+        matches!(self, Self::AcceptReview | Self::AcceptDeliver | Self::AcceptLater | Self::AcceptDecline)
+    }
+
     pub(super) fn from_wire(kind: &str) -> Option<Self> {
         Some(match kind {
             "ticket_work_items_goal_review" => Self::Review,
             "ticket_work_items_goal_confirm" => Self::Confirm,
             "ticket_work_items_goal_history" => Self::History,
             "ticket_work_items_goal_close" => Self::Close,
+            "ticket_work_items_goal_accept_review" => Self::AcceptReview,
+            "ticket_work_items_accept_deliver" => Self::AcceptDeliver,
+            "ticket_work_items_accept_later" => Self::AcceptLater,
+            "ticket_work_items_accept_decline" => Self::AcceptDecline,
             "ticket_work_items_delivery_change_preview" => Self::DeliveryPreview,
             "ticket_work_items_delivery_change_confirm" => Self::DeliveryConfirm,
             "ticket_work_items_delivery_change_close" => Self::DeliveryClose,
@@ -951,7 +1095,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
     } else {
         None
     };
-    let writer = if matches!(operation, Confirm | DeliveryConfirm) { app.account.record_writer() } else { None };
+    let writer = if matches!(operation, Confirm | DeliveryConfirm | AcceptReview) { app.account.record_writer() } else { None };
     let state = &mut app.tickets;
     let request = Request {
         context: field("context").into(), item: field("item").into(), tip: field("tip").into(), request: field("request").into(), operation,
@@ -997,9 +1141,25 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
         }
         return Ok(());
     }
+    if matches!(operation, AcceptDeliver | AcceptLater | AcceptDecline) && state.work_items_goal.hold(&request.item).is_none() {
+        return publish_acceptance(app, ctx, request, action);
+    }
+    let state = &mut app.tickets;
     let host = live_host(state);
     let held = state.work_items_goal.hold(&request.item).is_some();
     let outcome = match operation {
+        AcceptReview if !held && pin_is_selected(state, &request) => {
+            let account = host.account.as_ref().filter(|_| host.enabled).ok_or("sign in to review delivery")?;
+            let actor = intcad_project::work_items::Actor::human(&account.account)?;
+            let root = state.root.clone().ok_or("the local project is unavailable")?;
+            let (item, tip) = (request.item.clone(), request.tip.clone());
+            dismiss(state);
+            spawn(state, request, WorkerPhase::Read, ctx, move || {
+                Completion::AcceptanceReview(AcceptanceReview::open(&root, actor, &item, &tip,
+                    || writer.as_ref().is_some_and(crate::account::RecordWriter::may_start)).map(Box::new))
+            });
+            return Ok(());
+        }
         DeliveryPreview => {
             let change: DeliveryChange = serde_json::from_value(action["change"].clone())
                 .map_err(|_| "invalid delivery change")?;
@@ -1097,4 +1257,98 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
     };
     state.work_items_goal.reply = Some(Reply { request, outcome });
     Ok(())
+}
+
+pub(super) fn acceptance_camera(app: &mut SolveApp, ctx: &egui::Context, action: &Value) -> Result<(), String> {
+    observe(app);
+    if !visible(app) || closing(app, ctx) { return Ok(()); }
+    let state = &mut app.tickets.work_items_goal;
+    if state.page().as_deref() != action["page"].as_str() { return Ok(()); }
+    let Some(Reply { request, outcome: Outcome::AcceptanceReady { review } }) = &mut state.reply else { return Ok(()) };
+    if action["context"].as_str() != Some(&request.context) || action["review"].as_str() != Some(&review.id)
+        || action["request"].as_str() != Some(&request.request)
+    {
+        return Ok(());
+    }
+    let motion: super::decision::CameraInput = serde_json::from_value(action["motion"].clone())
+        .map_err(|_| "invalid acceptance camera action")?;
+    review.update_preview(|camera, initial| super::decision::CameraMotion::from(motion).apply(camera, initial));
+    ctx.request_repaint();
+    Ok(())
+}
+
+fn publish_acceptance(app: &mut SolveApp, ctx: &egui::Context, request: Request, action: &Value) -> Result<(), String> {
+    if !super::work_items_record::verify_shown_checkout(app) {
+        return Err("the project checkout could not be verified".into());
+    }
+    let Some(Reply { request: previous, outcome: Outcome::AcceptanceReady { review, .. } }) =
+        &app.tickets.work_items_goal.reply else { return Err("open the exact review before responding".into()) };
+    if previous.context != request.context || previous.item != request.item || previous.tip != request.tip
+        || action["review"].as_str() != Some(&review.id)
+        || !pin_is_selected(&app.tickets, &request)
+        || !app.account.record_writer_account().is_some_and(|account| account == review.actor().account)
+    {
+        return Err("open the exact review before responding".into());
+    }
+    let target = review.target_ref().to_owned();
+    let Some(root) = super::work_items_record::readable_checkout(app).cloned() else {
+        return Err("the project checkout could not be verified".into());
+    };
+    let blocker = super::work_items_record::owner_wait(app)
+        .or_else(|| app.tickets.work_items.require_delivery_target_unheld(&target).err())
+        .or_else(|| app.tickets.work_items_goal.delivery_holds.contains_key(&(root.clone(), target.clone()))
+            .then(|| PageError::interrupted("the destination already has an unverified delivery")))
+        .or_else(|| if matches!(request.operation, Operation::AcceptDeliver | Operation::AcceptLater) {
+            super::session_update_blocker_error(app, root.as_path(), &target)
+        } else {
+            super::work_items_record::save_or_edit_busy(app, root.as_path())
+        });
+    if let Some(error) = blocker {
+        app.tickets.work_items_goal.reply = Some(Reply { request, outcome: Outcome::Failed { error } });
+        return Ok(());
+    }
+    let operation = request.operation;
+    let reason = if operation == Operation::AcceptDecline {
+        Some(action["reason"].as_str().map(str::trim).filter(|reason| !reason.is_empty() && reason.len() <= 4096)
+            .ok_or("give a reason for returning this review")?.to_owned())
+    } else {
+        if !review.can_accept { return Err("the goal is not ready for acceptance".into()); }
+        None
+    };
+    let checked: Vec<String> = if reason.is_some() { Vec::new() } else {
+        serde_json::from_value(action["checked"].clone()).map_err(|_| "confirm the manual requirements in this review")?
+    };
+    let Some(Reply { outcome: Outcome::AcceptanceReady { review, .. }, .. }) = app.tickets.work_items_goal.reply.take()
+        else { unreachable!("the owner validated a current acceptance review") };
+    let path = root.as_path().to_owned();
+    let hand_back = reason.as_ref().and_then(|reason| bound_goal_session(app, &request.item).map(|session| (session, reason.clone())));
+    let unavailable = Completion::AcceptancePublish(DeliveryChangeOutcome::Uncertain {
+        target: target.clone(), commit: String::new(), error: PageError::interrupted("the acceptance worker stopped before returning its result"),
+    }, String::new(), None);
+    let notice = (operation == Operation::AcceptDeliver).then(|| PublicationNotice {
+        subject: super::work_items_record::NoticeSubject::capture(&app.tickets,
+            super::work_items_record::NoticeOperation::Delivered, request.item.clone(), None),
+        receipt_path: String::new(),
+        reviewed_design: review.design_name.clone(),
+    });
+    spawn_publication(app, ctx, request, root, move |check| {
+        if operation == Operation::AcceptDeliver {
+            let (outcome, receipt) = review.publish(&path, &checked, check);
+            return Completion::AcceptancePublish(outcome, receipt, None);
+        }
+        let outcome = if let Some(reason) = reason {
+            review.decline(&path, &reason, check)
+        } else {
+            review.accept_later(&path, &checked, check)
+        };
+        Completion::AcceptancePublish(outcome, String::new(), hand_back)
+    }, unavailable, notice);
+    Ok(())
+}
+
+fn bound_goal_session(app: &mut SolveApp, item: &str) -> Option<u64> {
+    if !crate::work_items_session::dispatch::ready(app) { return None; }
+    let live = crate::work_items_session::context(app);
+    app.work_items_session.inbox_session(&live, &app.agent_chat.conversation)
+        .filter(|(goal, _)| goal == item).map(|(_, session)| session)
 }

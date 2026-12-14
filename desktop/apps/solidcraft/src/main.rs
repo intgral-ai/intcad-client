@@ -340,6 +340,11 @@ impl eframe::App for App {
         {
             self.assistant_web.tick(&mut self.solve, ui.ctx(), frame);
             self.tickets_web.tick(&mut self.solve, ui.ctx(), frame);
+            // A reopen (rail or chat request) reloads the reused page; only its own ready
+            // handshake makes the new generation usable.
+            if solidcraft_ui_egui::tickets::take_page_reload(&mut self.solve) {
+                self.tickets_web.close();
+            }
         }
         #[cfg(target_os = "macos")]
         {

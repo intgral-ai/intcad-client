@@ -4,9 +4,11 @@ import { post } from '../host';
 import type {
   TicketsState, WorkItemsDeliveryChange, WorkItemsDeliveryPreview, WorkItemsDeliveryResult, WorkItemsError, WorkItemsHistoryReceipt,
 } from '../host';
-import { ErrorNotice } from './ErrorNotice';
+import { ErrorNotice, TechnicalDetails } from './ErrorNotice';
 import { snapshotRequestId, WorkItemsSnapshotView } from './WorkItemsSnapshotView';
+import { designNames } from './shared';
 import { GitIdentity } from './GitIdentity';
+import { WorkItemsReview } from './WorkItemsReview';
 import type { ResultAttempt } from './WorkItemsSnapshotView';
 
 type Words = TicketsState['strings'];
@@ -22,13 +24,15 @@ const pathEncoder = new TextEncoder();
 const MAX_RESTORE_PATH_BYTES = 1024;
 
 export function WorkItemsDeliveryChangeView({ context, page, generation, item, target, tip, receipt, operation, openInWindow,
-  busy, words, nativeReply, snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy, onClose, onPinExpired }: {
+  busy, words, nativeReply, snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy, onClose, onPinExpired,
+  assistantAvailable, onContinue }: {
   context: string; page: string; generation: string; item: string; target: string; tip: string; openInWindow: boolean;
   receipt: WorkItemsHistoryReceipt; operation: WorkItemsDeliveryChange['operation']; busy: boolean; words: Words;
   nativeReply: TicketsState['workItemsDeliveryChange'];
   snapshotReply: TicketsState['workItemsSnapshot']; snapshotRefusals: TicketsState['workItemsSnapshotRefusals'];
   snapshotRefusalOverflow: boolean; snapshotBusy: boolean;
   onClose: () => void; onPinExpired: () => void;
+  assistantAvailable?: boolean; onContinue?: () => void;
 }) {
   const [attempt, setAttempt] = useState<Attempt | null>(null);
   const [inspection, setInspection] = useState<ResultAttempt | null>(null);
@@ -90,6 +94,11 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
     if (undo) preview({ operation: 'undo' });
   }, [undo, preview]);
   useLayoutEffect(() => {
+    // The merge undo keeps the delivery target's parent. On its own that is the only earlier
+    // version, so the choice starts there instead of blank.
+    if (review?.parents.length === 2) setMainline('1');
+  }, [review?.parents.length]);
+  useLayoutEffect(() => {
     if (invalidPin) onPinExpired();
   }, [invalidPin, onPinExpired]);
   useLayoutEffect(() => {
@@ -137,15 +146,69 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
       returnToInspect.current = true;
       setInspection(null);
     }} />;
-  return (
-    <section className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4" aria-labelledby="work-item-delivery-review">
-      <h1 id="work-item-delivery-review" ref={heading} tabIndex={-1}
-        className="text-lg font-semibold focus-visible:outline-2 focus-visible:outline-border-focus">
-        {undo ? words.workItemsChangeUndo : words.workItemsChangeRestore}
-      </h1>
+  if (undo) return <WorkItemsReview
+    title={result?.status === 'recorded' ? words.workItemsGoalUndone : words.workItemsDeliveryUndoThis}
+    back={{ label: words.workItemsChangeClose, run: close, disabled: pending && attempt?.operation === 'delivery_confirm' }}
+    primary={ready ? { label: words.workItemsChangeConfirmUndo, run: confirm, disabled: !canConfirm }
+      : result?.status === 'recorded' && assistantAvailable && onContinue
+        ? { label: words.workItemsDeliveryContinue, run: onContinue, disabled: busy }
+        : undefined}>
+    <div className="space-y-3 text-sm">
+      <p>{words.workItemsChangeUndoScope}</p>
+      {openInWindow && <p>{words.workItemsChangeWindowUpdate}</p>}
+      <div ref={status} role="status" tabIndex={-1}>
+        {pending && <p>{attempt?.operation === 'delivery_confirm' ? words.workItemsChangePreparing : words.workItemsChangeReading}</p>}
+        {failed && <ErrorNotice error={failed} words={words} context={context} />}
+        {result?.status === 'conflict' && <><p>{words.workItemsChangeConflict}</p><p>{words.workItemsDeliveryReviewLaterWork}</p></>}
+        {(failed === '' || result?.status === 'stale' || result?.status === 'limited') &&
+          <p>{words.workItemsDeliveryReviewAgain}</p>}
+        {result && !['stale', 'limited', 'conflict', 'recorded'].includes(result.status) &&
+          <DeliveryResult result={result} words={words} context={context} />}
+        {result?.status === 'recorded' && !assistantAvailable && <p>{words.workItemsGoalStopped}</p>}
+      </div>
+      {recordedCommit && <>
+        <Button ref={inspectButton} size="sm" type="button" variant="subtle" disabled={snapshotBusy || !!inspectionRetired} onClick={inspect}>
+          {words.workItemsResultInspect}
+        </Button>
+        {inspectionRetired && <p role="status">{words.workItemsDeliveryReviewAgain}</p>}
+      </>}
+      {ready && <>
+        {targetParent && <label className="flex items-start gap-2">
+          <input type="radio" name="undo-parent" value="1" checked={mainline === '1'}
+            onChange={() => setMainline('1')}
+            onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); setMainline('1'); } }} />
+          {words.workItemsDeliveryPreviousVersion}
+        </label>}
+        <label className="flex items-start gap-2">
+          <input type="checkbox" checked={exclusive} onChange={event => setExclusive(event.target.checked)}
+            onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); setExclusive(!exclusive); } }} />
+          {words.workItemsChangeExclusive}
+        </label>
+      </>}
+      {review && <details className="text-xs">
+        <summary>{words.workItemsTechnicalDetails}</summary>
+        <dl>
+          <Pin label={words.workItemsHistoryBranch} value={target} />
+          <Pin label={words.workItemsHistoryCommit} value={receipt.commit} />
+          <Pin label={words.workItemsHistoryPath} value={receipt.path} />
+          {review.paths.map(entry => <Pin key={entry.path} label={words.workItemsChangePaths} value={entry.path} />)}
+        </dl>
+      </details>}
+    </div>
+  </WorkItemsReview>;
+  const previewRestore = () => {
+    if (!canPreviewRestore || !version) return;
+    status.current?.focus();
+    preview({ operation: 'restore', version, path });
+  };
+  return <WorkItemsReview title={words.workItemsChangeRestore}
+    back={{ label: words.workItemsChangeClose, run: close }}
+    primary={ready ? { label: words.workItemsChangeConfirmRestore, run: confirm, disabled: !canConfirm }
+      : !attempt ? { label: words.workItemsChangePreviewRestore, run: previewRestore, disabled: !canPreviewRestore } : undefined}>
+    <div className="space-y-4">
       <div className="space-y-2 text-sm">
-        <p>{undo ? words.workItemsChangeUndoScope : words.workItemsChangeRestoreScope}</p>
-        {!undo && <p>{words.workItemsChangeRestoreWriteScope}</p>}
+        <p>{words.workItemsChangeRestoreScope}</p>
+        <p>{words.workItemsChangeRestoreWriteScope}</p>
         {openInWindow && <p role="status">{words.workItemsChangeWindowUpdate}</p>}
         {/* Keep the live region mounted before the first update and through each result. */}
         <div ref={status} tabIndex={-1} role="status" className="space-y-2 focus-visible:outline-2 focus-visible:outline-border-focus">
@@ -156,7 +219,7 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
         </div>
       </div>
       {recordedCommit && <div className="space-y-1">
-        <Button ref={inspectButton} size="sm" variant="secondary" disabled={snapshotBusy || !!inspectionRetired} onClick={inspect}>
+        <Button ref={inspectButton} size="sm" variant="subtle" disabled={snapshotBusy || !!inspectionRetired} onClick={inspect}>
           {words.workItemsResultInspect}
         </Button>
         {snapshotBusy && <p role="status" className="text-sm">{words.workItemsResultBusy}</p>}
@@ -167,7 +230,7 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
           {inspectionRetired.error && <ErrorNotice error={inspectionRetired.error} words={words} role="status" context={context} />}
         </>}
       </div>}
-      <dl className="space-y-2 text-xs">
+      <details className="text-xs"><summary>{words.workItemsTechnicalDetails}</summary><dl className="space-y-2">
         <Pin label={words.workItemsHistoryBranch} value={target} />
         <Pin label={words.workItemsChangeTip} value={tip} />
         <Pin label={words.workItemsHistoryCommit} value={receipt.commit} />
@@ -178,14 +241,8 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
           <Pin label={words.workItemsChangeCheckoutTip} value={review.checkoutTip} />
           {review.sourceCommit !== null && <Pin label={words.workItemsChangeActualSource} value={review.sourceCommit} />}
         </>}
-      </dl>
-      {!undo && !attempt && <form className="space-y-3" onSubmit={event => {
-        event.preventDefault();
-        if (!canPreviewRestore || !version) return;
-        // The focused input or submit button is about to unmount.
-        status.current?.focus();
-        preview({ operation: 'restore', version, path });
-      }}>
+      </dl></details>
+      {!attempt && <div className="space-y-3">
         <label className="block space-y-1 text-sm">
           <span>{words.workItemsChangeVersion}</span>
           <select className={fieldClass} value={version} onChange={event => {
@@ -193,8 +250,8 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
             setVersion(value === 'delivery' || value === 'target_parent' ? value : '');
           }}>
             <option value="">{words.workItemsChangeChooseVersion}</option>
-            <option value="delivery">{words.workItemsChangeDeliveryVersion}: {receipt.commit}</option>
-            <option value="target_parent">{words.workItemsChangeParentVersion}: {receipt.target}</option>
+            <option value="delivery">{words.workItemsChangeDeliveryVersion}</option>
+            <option value="target_parent">{words.workItemsChangeParentVersion}</option>
           </select>
         </label>
         <label className="block space-y-1 text-sm">
@@ -205,49 +262,38 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
         <div aria-live="polite" className="text-sm">
           {pathTooLong && <p id={pathErrorId}>{words.workItemsChangePathTooLong}</p>}
         </div>
-        <Button type="submit" size="sm" disabled={!canPreviewRestore}>{words.workItemsChangePreviewRestore}</Button>
-      </form>}
+      </div>}
       {review && <>
-        <div className="space-y-2 text-xs">
-          <h2 className="font-medium">{words.workItemsChangeParents}</h2>
+        <details className="space-y-2 text-xs">
+          <summary>{words.workItemsChangeParents}</summary>
           <ol className="space-y-1">
             {review.parents.map(parent => <li key={parent.number}>
               {words.workItemsChangeParent} {parent.number}: <code className="break-all">{parent.commit}</code>
             </li>)}
           </ol>
-        </div>
+        </details>
         <div className="space-y-2 text-xs">
           <h2 className="font-medium">{words.workItemsChangePaths}</h2>
           <ul className="space-y-2">
             {review.paths.map(entry => <li key={entry.path} className="rounded border border-border p-2">
-              <p className="break-all whitespace-pre-wrap font-mono">{entry.path}</p>
-              <dl className="space-y-1">
+              <p className="break-words">{designNames(review.paths.map(change => change.path)).get(entry.path)}</p>
+              <TechnicalDetails text={entry.path} words={words} />
+              <details><summary>{words.workItemsTechnicalDetails}</summary><dl className="space-y-1">
                 <Pin label={words.workItemsChangeBefore} value={entry.before ? `${entry.before.mode} ${entry.before.object}` : words.workItemsFileAbsent} />
                 <Pin label={words.workItemsChangeAfter} value={entry.after ? `${entry.after.mode} ${entry.after.object}` : words.workItemsFileAbsent} />
-              </dl>
+              </dl></details>
             </li>)}
           </ul>
         </div>
       </>}
       {ready && <>
-        {targetParent && <label className="block space-y-1 text-sm">
-          <span>{words.workItemsChangeMainline}</span>
-          <select className={fieldClass} value={mainline} onChange={event => setMainline(event.target.value)}>
-            <option value="">{words.workItemsChangeChooseMainline}</option>
-            <option value="1">{words.workItemsChangeParent} 1: {targetParent.commit}</option>
-          </select>
-        </label>}
         <label className="flex items-start gap-2 text-sm">
           <input type="checkbox" className="mt-1" checked={exclusive} onChange={event => setExclusive(event.target.checked)} />
           {words.workItemsChangeExclusive}
         </label>
-        <Button size="sm" variant="primary" disabled={!canConfirm} onClick={confirm}>
-          {undo ? words.workItemsChangeConfirmUndo : words.workItemsChangeConfirmRestore}
-        </Button>
       </>}
-      <Button size="sm" variant="ghost" onClick={close}>{words.workItemsChangeClose}</Button>
-    </section>
-  );
+    </div>
+  </WorkItemsReview>;
 }
 
 function Pin({ label, value }: { label: string; value: string }) {
@@ -262,11 +308,17 @@ export function DeliveryResult({ result, words, context }: { result: WorkItemsDe
   }[result.status];
   return <>
     <p>{message}</p>
-    {(result.status === 'uncertain' || result.status === 'recorded' || result.status === 'recorded_needs_recovery') && <dl className="space-y-2 text-xs">
-      <Pin label={words.workItemsHistoryBranch} value={result.target} />
-      <Pin label={words.workItemsChangeCommit} value={result.commit} />
-    </dl>}
-    {result.status === 'conflict' && <ul>{result.paths.map(path => <li className="break-all whitespace-pre-wrap font-mono" key={path}>{path}</li>)}</ul>}
+    {(result.status === 'uncertain' || result.status === 'recorded' || result.status === 'recorded_needs_recovery') && <details>
+      <summary>{words.workItemsTechnicalDetails}</summary>
+      <dl className="space-y-2 text-xs">
+        <Pin label={words.workItemsHistoryBranch} value={result.target} />
+        <Pin label={words.workItemsChangeCommit} value={result.commit} />
+      </dl>
+    </details>}
+    {result.status === 'conflict' && <details>
+      <summary>{words.workItemsTechnicalDetails}</summary>
+      <ul>{result.paths.map(path => <li className="break-all whitespace-pre-wrap font-mono" key={path}>{path}</li>)}</ul>
+    </details>}
     {(result.status === 'uncertain' || result.status === 'refused' || result.status === 'recorded_needs_recovery')
       && <ErrorNotice error={result.error} words={words} context={context} />}
     {result.status === 'refused' && result.identity && <GitIdentity context={context} words={words} />}

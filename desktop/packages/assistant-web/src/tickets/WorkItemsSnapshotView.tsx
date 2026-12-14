@@ -1,12 +1,14 @@
 import { ChevronLeft } from 'lucide-react';
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button } from '@/ds/components/Button';
 import { post } from '../host';
 import type {
   DeliveredModel, DeliveredResultEvidence, DeliveredResultView, DeliveredSnapshotPin,
   DeliveredSnapshotRefusal, DeliveredViewReply, TicketsState,
 } from '../host';
-import { ErrorNotice } from './ErrorNotice';
+import { ErrorNotice, TechnicalDetails, useActorName } from './ErrorNotice';
+import { designNames } from './shared';
+import { WorkItemsModelPreview } from './WorkItemsModelPreview';
 
 export type SnapshotAttempt = Omit<DeliveredSnapshotPin, 'id'> & { kind: 'snapshot'; page: string; request: string };
 export type ResultAttempt = { kind: 'result'; page: string; request: string; context: string; generation: string; commit: string };
@@ -19,13 +21,13 @@ export function snapshotRequestId() {
 
 const style = 'focus-visible:outline-2 focus-visible:outline-border-focus';
 
-export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalOverflow, words, busy, onClose }: {
+export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalOverflow, words, busy, onClose, deliveredDesignPath }: {
   attempt: DeliveredViewAttempt; nativeReply: DeliveredViewReply | null | undefined; refusals: DeliveredSnapshotRefusal[] | undefined;
   refusalOverflow: boolean; words: Words; busy: boolean; onClose: () => void;
+  deliveredDesignPath?: string | null;
 }) {
   const kind = attempt.kind;
   const { page, request, context } = attempt;
-  const result = kind === 'result' ? attempt : null;
   const snapshot = kind === 'snapshot' ? attempt : null;
   const heading = useRef<HTMLHeadingElement>(null);
   const inventoryId = useRef<string>(null);
@@ -56,6 +58,7 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
   const modelRefusal = view && selected && refusals?.find(refusal =>
     refusal.page === page && (refusal.kind ?? 'snapshot') === kind
       && refusal.snapshot === view.request.id && refusal.request === selected.request);
+  const actorName = useActorName();
   const modelReply = exactModel ? response : null;
   const modelStatus = modelReply ?? modelRefusal;
   // A full refusal cache reports exhaustion for requests it cannot retain.
@@ -71,8 +74,9 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
   }, [exactInventory, inventoryPin, exactModel, modelPin, modelPhase]);
 
   const modelPending = !!selected && (!modelPhase || modelPhase === 'pending');
+  const models = view?.models.filter(model => deliveredDesignPath === undefined || model.path === deliveredDesignPath);
   const choose = (path: string) => {
-    const model = view?.models.find(model => model.path === path);
+    const model = models?.find(model => model.path === path);
     if (!view || !model || busy || modelPending || capacity || liveSelection.current) return;
     const request = snapshotRequestId();
     modelId.current = null;
@@ -82,12 +86,16 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
       ? { type: 'ticket_work_items_snapshot_model', page, context, request, snapshot: view.request.id, path: model.path }
       : { type: 'ticket_work_items_result_model', page, context, request, result: view.request.id, path: model.path });
   };
+  useEffect(() => {
+    if (!view || !deliveredDesignPath || selected || busy || liveSelection.current) return;
+    choose(deliveredDesignPath);
+  }, [view, deliveredDesignPath, selected, busy]);
   const inventoryError = reply && reply.status !== 'pending' && reply.status !== 'ready' ? reply
     : !reply && refusals?.find(refusal => refusal.page === page && (refusal.kind ?? 'snapshot') === kind
       && refusal.snapshot === null && refusal.request === request);
   const status = view
     ? modelPhase ? message(words, kind, modelPhase) : modelPending ? kind === 'result' ? words.workItemsResultBuilding : words.workItemsSnapshotBuilding
-      : view.models.length ? kind === 'result' ? words.workItemsResultChoose : words.workItemsSnapshotChoose
+      : models?.length ? kind === 'result' ? words.workItemsResultChoose : words.workItemsSnapshotChoose
         : kind === 'result' ? words.workItemsResultEmpty : words.workItemsSnapshotEmpty
     : inventoryError ? message(words, kind, inventoryError.status)
       : !reply && refusalOverflow ? kind === 'result' ? words.workItemsResultRequestLimit : words.workItemsSnapshotRequestLimit
@@ -104,6 +112,16 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
       : { type: 'ticket_work_items_result_model', page, context, request, result: view.request.id, path: selected.model.path });
   } : null;
   const details = snapshotView?.definition;
+  const activity = {
+    comment: words.workItemsCommentRecorded,
+    decision: words.workItemsGoalActivityDecided,
+    check: words.workItemsGoalActivityChecked,
+    check_report: words.workItemsGoalActivityChecked,
+    check_measurement: words.workItemsGoalActivityChecked,
+    goal_closure: words.workItemsGoalRecordedClosure,
+    delivery: words.workItemsGoalDelivered,
+    delivery_undo: words.workItemsGoalUndone,
+  };
   return (
     <section className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4" aria-labelledby={kind === 'result' ? 'work-items-result' : 'work-items-snapshot'}
       onKeyDown={event => {
@@ -118,33 +136,26 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
         {kind === 'result' ? words.workItemsResultClose : words.workItemsSnapshotClose}
       </Button>
       <p className="text-sm text-muted-foreground">{kind === 'result' ? words.workItemsResultScope : words.workItemsSnapshotScope}</p>
-      {snapshot && !resultView && <dl className="space-y-2">
-        <Field label={words.workItemsSnapshotCommit} value={snapshot.commit} />
-        <Field label={words.workItemsHistoryPath} value={snapshot.receiptPath} />
-      </dl>}
+      {snapshot && !resultView && <TechnicalDetails words={words}
+        text={`${words.workItemsSnapshotCommit}: ${snapshot.commit}\n${words.workItemsHistoryPath}: ${snapshot.receiptPath}`} />}
       {resultView && <>
         <dl className="space-y-2">
           <Field label={words.workItemsResultOperation}
             value={resultView.header.partial ? words.workItemsResultPartial : words.workItemsResultUndo} />
-          {resultView.header.operation === 'restore' && <>
-            <Field label={words.workItemsResultRestorePath} value={resultView.header.path} />
-            <Field label={words.workItemsResultRestoreVersion}
-              value={resultView.header.version === 'delivery' ? words.workItemsResultVersionDelivery : words.workItemsResultVersionParent} />
-          </>}
-          <Field label={words.workItemsResultParent} value={resultView.header.parent} />
-          <Field label={words.workItemsResultCommit} value={resultView.header.commit} />
+          {resultView.header.operation === 'restore' && <Field label={words.workItemsResultRestoreVersion}
+            value={resultView.header.version === 'delivery' ? words.workItemsResultVersionDelivery : words.workItemsResultVersionParent} />}
         </dl>
-        <section aria-labelledby="work-items-result-paths" className="space-y-2 rounded-md border border-border p-3">
-          <h2 id="work-items-result-paths" className="text-sm font-semibold">{words.workItemsResultChangedPaths}</h2>
-          {resultView.header.paths.length > 0 && <ul className="space-y-1 text-xs">
-            {resultView.header.paths.map(path => <li className="break-all whitespace-pre-wrap font-mono" key={path}>{path}</li>)}
-          </ul>}
-        </section>
+        <div className="space-y-2 rounded-md border border-border p-3">
+          <TechnicalDetails words={words} text={[
+            resultView.header.operation === 'restore' ? `${words.workItemsResultRestorePath}: ${resultView.header.path}` : null,
+            `${words.workItemsResultParent}: ${resultView.header.parent}`,
+            `${words.workItemsResultCommit}: ${resultView.header.commit}`,
+            ...(resultView.header.paths.length > 0 ? [`${words.workItemsResultChangedPaths}:`, ...resultView.header.paths] : []),
+          ].filter(Boolean).join('\n')} />
+          <Evidence evidence={resultView.evidence} overflow={resultView.evidenceOverflow} words={words} />
+        </div>
       </>}
-      {!resultView && result && !reply?.status && <dl className="space-y-2">
-        <Field label={words.workItemsResultCommit} value={result.commit} />
-      </dl>}
-      {view && view.models.length > 0 && <div className="space-y-1">
+      {view && deliveredDesignPath === undefined && !!models?.length && <div className="space-y-1">
         <label htmlFor="work-items-snapshot-model" className="block text-xs font-medium">
           {kind === 'result' ? words.workItemsResultModel : words.workItemsSnapshotModel}
         </label>
@@ -152,7 +163,7 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
           className={`w-full rounded border border-border bg-background px-2 py-1 text-sm ${style}`}
           onChange={event => choose(event.target.value)}>
           <option value="" disabled>{kind === 'result' ? words.workItemsResultChoose : words.workItemsSnapshotChoose}</option>
-          {view.models.map(model => <option value={model.path} key={model.path}>{model.path}</option>)}
+          {models.map(model => <option value={model.path} key={model.path}>{modelName(model.path)}</option>)}
         </select>
       </div>}
       <div role="status" className="space-y-1 text-sm">
@@ -161,69 +172,77 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
           retry={retryDiagnosis ? { run: retryDiagnosis } : null} />}
       </div>
       {view && selected && <>
-        <dl className="space-y-2">
-          <Field label={kind === 'result' ? words.workItemsResultPath : words.workItemsSnapshotPath} value={selected.model.path} />
-          <Field label={words.workItemsGoalBlob} value={selected.model.object} />
-        </dl>
-        {exactModel && modelReply?.status === 'ready' &&
-          <img className="w-full rounded border border-border" draggable={false}
-            src={`data:image/png;base64,${modelReply.png}`} alt={words.workItemsSnapshotPicture} />}
+        <TechnicalDetails words={words}
+          text={`${kind === 'result' ? words.workItemsResultPath : words.workItemsSnapshotPath}: ${selected.model.path}\n${words.workItemsGoalBlob}: ${selected.model.object}`} />
+        {exactModel && modelReply?.status === 'ready' && (snapshot ?
+          <WorkItemsModelPreview key={selected.request} picture={modelReply.png} title={modelName(selected.model.path)}
+            words={words} onMotion={motion => post({ type: 'ticket_work_items_snapshot_camera', page, context,
+              snapshot: view.request.id, model: selected.request, motion })} />
+          : <img className="w-full rounded border border-border" draggable={false}
+            src={`data:image/png;base64,${modelReply.png}`} alt={words.workItemsSnapshotPicture} />)}
       </>}
-      {resultView?.definition && <Definition details={resultView.definition} title={words.workItemsResultDefinition} />}
+      {resultView?.definition && <Definition details={resultView.definition} title={words.workItemsResultDefinition}
+        technicalDetails={words.workItemsTechnicalDetails} detailsWords={words} />}
       {resultView && !resultView.definition &&
         <p className="rounded-md border border-border p-3 text-sm">
           {resultView.header.partial ? words.workItemsResultDefinitionAbsentRestore : words.workItemsResultDefinitionAbsent}
         </p>}
-      {details && <Definition details={details} title={words.workItemsSnapshotDefinition} />}
+      {details && <Definition details={details} title={words.workItemsSnapshotDefinition} technicalDetails={words.workItemsTechnicalDetails} detailsWords={words} />}
       {view && <section aria-labelledby="work-items-snapshot-activity" className="space-y-2 rounded-md border border-border p-3">
         <h2 id="work-items-snapshot-activity" className="text-sm font-semibold">
           {kind === 'result' ? words.workItemsResultActivity : words.workItemsSnapshotActivity}
         </h2>
         {view.activity.length > 0 ? <ul className="space-y-2">{view.activity.map(({ path, event }) => <li key={path} className="space-y-1 border-t border-border pt-2 text-xs">
-          <p className="break-all font-mono">{path}</p>
-          <p>{event.type}</p>
-          <dl><Field label={words.workItemsHistoryActor} value={event.actor} /></dl>
-          {event.text && <p className="whitespace-pre-wrap break-words">{event.text}</p>}
+          <p>{activity[event.type as keyof typeof activity] ?? words.workItemsSnapshotActivity}</p>
+          <dl><Field label={words.workItemsHistoryActor} value={actorName(event.actor, words)} /></dl>
+          {event.actor && <TechnicalDetails text={event.actor} words={words} />}
+          {event.type === 'comment' && event.text && <p className="whitespace-pre-wrap break-words">{event.text}</p>}
         </li>)}</ul> : <p className="text-sm">{kind === 'result' ? words.workItemsResultNoActivity : words.workItemsSnapshotNoActivity}</p>}
       </section>}
-      {resultView && <Evidence evidence={resultView.evidence} overflow={resultView.evidenceOverflow} words={words} />}
       {view && (view.notices.length > 0 || view.noticesOverflow) &&
-        <section className="space-y-2 rounded-md border border-border p-3" aria-labelledby="work-items-snapshot-notices">
-          <h2 id="work-items-snapshot-notices" className="text-sm font-semibold">{words.workItemsSnapshotNotices}</h2>
-          <ul className="space-y-2 text-xs">{view.notices.map(notice => <li className="break-all" key={notice.path}>
-            <p className="whitespace-pre-wrap font-mono">{notice.path}</p>
+        <details className="space-y-2 rounded-md border border-border p-3">
+          <summary className="text-sm font-semibold">{words.workItemsSnapshotNotices}</summary>
+          <ul className="space-y-2 text-xs">{view.notices.map(notice => <li className="break-words" key={notice.path}>
+            <TechnicalDetails text={notice.path} words={words} />
             <p>{notice.reason === 'json_blob_size' ? words.workItemsSnapshotJsonBlobSize
               : notice.reason === 'json_parser_limit' ? words.workItemsSnapshotJsonParserLimit : words.workItemsSnapshotJsonUnreadable}</p>
           </li>)}</ul>
           {view.noticesOverflow && <p className="text-sm">{words.workItemsSnapshotNoticesOverflow}</p>}
-        </section>}
+        </details>}
     </section>
   );
 }
 
-function Definition({ details, title }: {
-  details: NonNullable<DeliveredResultView['definition']>; title: string;
+function modelName(path: string) {
+  return (path.split('/').at(-1) ?? path).replace(/\.[^.]+$/, '');
+}
+
+function Definition({ details, title, technicalDetails, detailsWords }: {
+  details: NonNullable<DeliveredResultView['definition']>; title: string; technicalDetails: string; detailsWords: Words;
 }) {
   return <section aria-labelledby="work-items-snapshot-definition" className="space-y-2 rounded-md border border-border p-3">
     <h2 id="work-items-snapshot-definition" className="text-sm font-semibold">{title}</h2>
-    <p className="break-all font-mono text-xs">{[details.kind, details.key, details.id].filter(Boolean).join(' · ')}</p>
     <p className="break-words text-sm font-medium">{details.title}</p>
     {details.description && <p className="whitespace-pre-wrap break-words text-sm">{details.description}</p>}
-    {!!details.links?.length && <ul className="space-y-1 text-xs">{details.links.map((link, index) =>
-      <li className="break-all font-mono" key={index}>{link.rel}: {link.id}</li>)}</ul>}
+    {!!details.links?.length && <TechnicalDetails words={detailsWords}
+      text={details.links.map(link => `${link.rel}: ${link.id}`).join('\n')} />}
   </section>;
 }
 
 function Evidence({ evidence, overflow, words }: { evidence: DeliveredResultEvidence[]; overflow: boolean; words: Words }) {
+  const actorName = useActorName();
+  const names = designNames(evidence.map(entry => entry.path));
   return <section aria-labelledby="work-items-result-evidence" className="space-y-2 rounded-md border border-border p-3">
     <h2 id="work-items-result-evidence" className="text-sm font-semibold">{words.workItemsResultEvidence}</h2>
     <p className="text-xs text-muted-foreground">{words.workItemsResultActorNote}</p>
     {evidence.length > 0 ? <ul className="space-y-3">{evidence.map(entry => <li key={entry.path} className="space-y-1 border-t border-border pt-2 text-xs">
-      <p className="break-all whitespace-pre-wrap font-mono">{entry.path}</p>
+      <p className="break-words font-medium">{names.get(entry.path) ?? entry.path.split('/').pop()}</p>
+      <TechnicalDetails text={entry.path} words={words} />
       <p>{entry.kind === 'goal_closure' ? words.workItemsResultClosureClaim
         : entry.kind === 'check_measurement' ? words.workItemsResultCheckClaim : entry.kind}</p>
-      <dl><Field label={words.workItemsGoalActorUnverified} value={entry.actor} /></dl>
-      {entry.requirement && <dl><Field label={words.workItemsGoalRequirement} value={entry.requirement} /></dl>}
+      <dl><Field label={words.workItemsGoalActorUnverified} value={actorName(entry.actor, words)} /></dl>
+      {entry.actor && <TechnicalDetails text={entry.actor} words={words} />}
+      {entry.requirement && <><p>{words.workItemsGoalRequirement}</p><TechnicalDetails text={entry.requirement} words={words} /></>}
       <Applicability applicability={entry.applicability} words={words} />
     </li>)}</ul> : <p className="text-sm">{words.workItemsResultNoEvidence}</p>}
     {overflow && <p className="text-sm">{words.workItemsResultEvidenceOverflow}</p>}

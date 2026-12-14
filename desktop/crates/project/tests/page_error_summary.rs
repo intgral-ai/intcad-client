@@ -339,7 +339,7 @@ fn incomplete_and_unknown_words_state_the_right_write_position() {
     let incomplete = PageError::incomplete("the write may have landed");
     assert_eq!(incomplete.situation(), Situation::Incomplete);
     let (summary, next) = incomplete.localized(false);
-    assert_eq!(summary, "This may have been only partly done.");
+    assert_eq!(summary, "We couldn't verify what changed.");
     assert_eq!(next, "Use Recover to check before trying again.");
 
     let read_only = PageError::unknown("the preview failed");
@@ -415,10 +415,12 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
     let format_text = vec![
         FormatError::Missing("item", text.clone()),
         FormatError::UnsafeId(text.clone()),
+        FormatError::Duplicate { member: "kind", id: text.clone() },
     ];
     for error in &format_text { assert_closed(&PageError::of_store(&StoreError::Format(match error {
         FormatError::Missing(a, b) => FormatError::Missing(a, b.clone()),
         FormatError::UnsafeId(id) => FormatError::UnsafeId(id.clone()),
+        FormatError::Duplicate { member, id } => FormatError::Duplicate { member, id: id.clone() },
         _ => unreachable!(),
     })), "format"); }
     let format_empty = vec![
@@ -431,7 +433,7 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
         _ => unreachable!(),
     })), "format-empty"); }
     fn format_exhaustive(error: &FormatError) {
-        match error { FormatError::Json(_) | FormatError::Missing(_, _) | FormatError::NewerVersion { .. } | FormatError::UnsafeId(_) => {} }
+        match error { FormatError::Json(_) | FormatError::Missing(_, _) | FormatError::NewerVersion { .. } | FormatError::UnsafeId(_) | FormatError::Duplicate { .. } => {} }
     }
     for error in &format_text { format_exhaustive(error); }
     for error in &format_empty { format_exhaustive(error); }
@@ -442,6 +444,7 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
         StoreError::Missing(text.clone()), StoreError::Conflict { ref_name: text.clone(), expected: text.clone(), found: text.clone() },
         StoreError::Action(ActionError::Io(text.clone())), StoreError::Lock(LockError::Io { path: text.clone().into(), message: text.clone() }),
         StoreError::Io(text.clone()), StoreError::GitMissing(text.clone()), StoreError::Git(GitError::TooOld { found, required }),
+        StoreError::Refused(text.clone()), StoreError::Mismatch(text.clone()),
         StoreError::Git(GitError::VersionUnknown(text.clone())),
     ];
     for error in &store_all {
@@ -456,7 +459,7 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
         match error {
             StoreError::NotAProject(_) | StoreError::Git(_) | StoreError::Format(_) | StoreError::Ambiguous { .. }
             | StoreError::Missing(_) | StoreError::Conflict { .. } | StoreError::Action(_) | StoreError::Lock(_)
-            | StoreError::Io(_) | StoreError::GitMissing(_) => {}
+            | StoreError::Io(_) | StoreError::GitMissing(_) | StoreError::Refused(_) | StoreError::Mismatch(_) => {}
         }
     }
     for error in &store_all { store_exhaustive(error); }
@@ -489,6 +492,7 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
         ActionError::UnsupportedCheckout(text.clone()), ActionError::Io(text.clone()),
         ActionError::Verification(text.clone()),
         ActionError::Refused { reason: RefusalReason::TryAgain, message: text.clone() },
+        ActionError::RefMoved { ref_name: text.clone(), expected: text.clone(), found: text.clone() },
         ActionError::Format(FormatError::UnsafeId(text.clone())),
     ];
     for error in &action_text { assert_closed(&PageError::of_action(error), "action"); }
@@ -504,7 +508,7 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
             | ActionError::OtherChanges(_) | ActionError::UnfinishedChanges(_)
             | ActionError::Identity(_) | ActionError::Path(_) | ActionError::UnsafeFile(_)
             | ActionError::UnsupportedCheckout(_) | ActionError::Io(_) | ActionError::Verification(_)
-            | ActionError::Refused { .. } | ActionError::Format(_) => {}
+            | ActionError::Refused { .. } | ActionError::Format(_) | ActionError::RefMoved { .. } => {}
         }
     }
     for error in &action_all { action_exhaustive(error); }
@@ -527,19 +531,46 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
     }
     for error in &integration_all { integration_exhaustive(error); }
 
+    let blocked_gate = || Box::new(intcad_project::work_items::GateReport {
+        candidate: text.clone(),
+        candidate_tree: text.clone(),
+        requirements: vec![(text.clone(), intcad_project::work_items::RequirementVerdict::Malformed(text.clone()), None)],
+        waiver_versions: Default::default(),
+        unintegrated_tickets: Vec::new(),
+        open_decisions: Vec::new(),
+        unreadable_items: Vec::new(),
+        confirmed_requirements: 0,
+        current: true,
+        satisfied: false,
+    });
+    let policy_refusal = || intcad_project::work_items::policy::Refusal(text.clone());
     let delivery_all = vec![
+        DeliveryError::GateBlocked(blocked_gate(), policy_refusal()),
+        DeliveryError::WriterRevoked,
         DeliveryError::Git(GitError::Failed { command: text.clone(), status: Some(1), stderr: text.clone() }),
         DeliveryError::Lock(LockError::Io { path: text.clone().into(), message: text.clone() }),
         DeliveryError::Invalid(text.clone()), DeliveryError::Undone { source: text.clone(), target: text.clone() },
         DeliveryError::Stale { reference: text.clone(), expected: text.clone(), found: text.clone() },
         DeliveryError::MissingCandidate(text.clone()), DeliveryError::Unresolved(vec![text.clone()]), DeliveryError::Io(text.clone()),
+        DeliveryError::ItemInGoal { title: text.clone(), kind: "ticket" },
+        DeliveryError::GoalWorkNotAccepted { title: text.clone() },
     ];
-    for error in &delivery_all { assert_closed(&PageError::new(Situation::from(error), error.to_string()), "delivery"); }
+    for error in &delivery_all {
+        let page = PageError::new(Situation::from(error), error.to_string());
+        if matches!(error, DeliveryError::WriterRevoked) {
+            assert_words_closed(&page, "delivery");
+            assert_eq!(page.details(), "the original writer is no longer authorized");
+        } else {
+            assert_closed(&page, "delivery");
+        }
+    }
     fn delivery_exhaustive(error: &DeliveryError) {
         match error {
             DeliveryError::Git(_) | DeliveryError::Lock(_) | DeliveryError::Invalid(_)
             | DeliveryError::Undone { .. } | DeliveryError::Stale { .. }
-            | DeliveryError::MissingCandidate(_) | DeliveryError::Unresolved(_) | DeliveryError::Io(_) => {}
+            | DeliveryError::MissingCandidate(_) | DeliveryError::Unresolved(_) | DeliveryError::Io(_)
+            | DeliveryError::GateBlocked(..) | DeliveryError::WriterRevoked
+            | DeliveryError::ItemInGoal { .. } | DeliveryError::GoalWorkNotAccepted { .. } => {}
         }
     }
     for error in &delivery_all { delivery_exhaustive(error); }
@@ -586,6 +617,8 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
     for error in &snapshot_all { snapshot_exhaustive(error); }
 
     let work_items_all = vec![
+        WorkItemsError::GateBlocked(blocked_gate(), policy_refusal()),
+        WorkItemsError::WriterRevoked,
         WorkItemsError::Store(StoreError::Io(text.clone())),
         WorkItemsError::Git(GitError::Failed { command: text.clone(), status: Some(1), stderr: text.clone() }),
         WorkItemsError::Lock(LockError::Io { path: text.clone().into(), message: text.clone() }),
@@ -593,9 +626,21 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
         WorkItemsError::Action(ActionError::Io(text.clone())),
         WorkItemsError::Integration(IntegrationError::Invalid(text.clone())),
     ];
-    for error in &work_items_all { assert_closed(&PageError::of_work_items(error), "work-items"); }
+    for error in &work_items_all {
+        let page = PageError::of_work_items(error);
+        if matches!(error, WorkItemsError::WriterRevoked) {
+            assert_words_closed(&page, "work-items");
+            assert_eq!(page.details(), "the original writer is no longer authorized");
+        } else {
+            assert_closed(&page, "work-items");
+        }
+    }
     fn work_items_exhaustive(error: &WorkItemsError) {
-        match error { WorkItemsError::Store(_) | WorkItemsError::Git(_) | WorkItemsError::Lock(_) | WorkItemsError::Format(_) | WorkItemsError::Action(_) | WorkItemsError::Integration(_) => {} }
+        match error {
+            WorkItemsError::Store(_) | WorkItemsError::Git(_) | WorkItemsError::Lock(_) | WorkItemsError::Format(_)
+            | WorkItemsError::Action(_) | WorkItemsError::Integration(_)
+            | WorkItemsError::GateBlocked(..) | WorkItemsError::WriterRevoked => {}
+        }
     }
     for error in &work_items_all { work_items_exhaustive(error); }
 }

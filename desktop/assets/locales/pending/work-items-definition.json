@@ -1,5 +1,22 @@
 {
   "en": {
+    "ui.work_items_handoff_intent": "What should the Assistant do?",
+    "ui.work_items_handoff_design": "Which design?",
+    "ui.work_items_handoff_requirements": "Requirements (optional, one per line)",
+    "ui.work_items_handoff_extract": "Ask the Assistant to find requirements in documents",
+    "ui.work_items_handoff_submit": "Hand to the assistant",
+    "ui.work_items_handoff_recording": "Preparing the goal and Assistant conversation…",
+    "ui.work_items_handoff_recorded": "The goal and its requirements are saved. To open the Assistant for this goal, use an empty conversation.",
+    "ui.work_items_handoff_open": "Open Assistant",
+    "ui.work_items_handoff_bound": "Assistant conversation open. Work Items actions aren’t available yet.",
+    "ui.work_items_handoff_unverified": "The change could not be verified. Check this same request before making another.",
+    "ui.work_items_handoff_unlinked": "The goal could not be verified; any requirements saved on their own do not apply until linked to a goal.",
+    "ui.work_items_handoff_partial": "The goal is not saved yet. These requirements are saved. Submit again to finish the goal:",
+    "ui.work_items_handoff_finish": "Finish this goal",
+    "ui.work_items_handoff_recheck": "Check this request again",
+    "ui.work_items_handoff_conversation": "The Assistant already has a conversation in progress; start a new conversation there to continue with this goal.",
+    "ui.work_items_handoff_preset": "The goal and your requirements are saved. Work through a ticket under the goal: create or open its ticket, start a contribution copy for that ticket, make the change in that copy, and save it there. Do not save or record on the goal's delivery destination.",
+    "ui.work_items_handoff_extract_preset": "You asked to find requirements in documents. Document extraction hasn’t started.",
     "ui.work_items_new": "New Work Item",
     "ui.work_items_edit": "Edit definition",
     "ui.work_items_create": "Create Work Item",
@@ -23,9 +40,28 @@
     "ui.work_items_def_uncertain_plain": "Could not verify whether the definition was recorded. Use Refresh to check the project, or copy your draft for safekeeping. Do not submit again.",
     "ui.work_items_def_missing_receipt_plain": "No recording result was received. Use Refresh to check the project, or copy your draft for safekeeping. Do not submit again.",
     "ui.work_items_def_native_detail": "Native detail",
-    "ui.work_items_def_retained_draft": "Retained draft"
+    "ui.work_items_def_retained_draft": "Retained draft",
+    "ui.work_items_handoff_not_ready": "The goal could not be opened for the assistant. Retry from Tickets.",
+    "ui.work_items_handoff_continue": "Continue the goal in this copy."
   },
   "zh": {
+    "ui.work_items_handoff_intent": "想让助手完成什么？",
+    "ui.work_items_handoff_design": "针对哪个设计？",
+    "ui.work_items_handoff_requirements": "要求（可选，每行一条）",
+    "ui.work_items_handoff_extract": "请助手从文档里找要求",
+    "ui.work_items_handoff_submit": "交给助手",
+    "ui.work_items_handoff_recording": "正在准备目标和助手对话…",
+    "ui.work_items_handoff_recorded": "目标和要求已保存。请使用空对话为此目标打开助手。",
+    "ui.work_items_handoff_open": "打开助手",
+    "ui.work_items_handoff_bound": "助手对话已打开，暂不能操作工作项。",
+    "ui.work_items_handoff_unverified": "无法核实这次更改。请先核查同一请求，再另行提交。",
+    "ui.work_items_handoff_unlinked": "无法核实目标；单独保存的要求在关联目标之前不会生效。",
+    "ui.work_items_handoff_partial": "目标尚未保存。这些要求已保存。再次提交以完成目标：",
+    "ui.work_items_handoff_finish": "完成此目标",
+    "ui.work_items_handoff_recheck": "再次核查此请求",
+    "ui.work_items_handoff_conversation": "助手已有正在进行的对话；请在那里开始新对话，再继续处理此目标。",
+    "ui.work_items_handoff_preset": "目标和填写的要求已保存。请通过目标下的工单开展工作：创建或打开该工单，为它创建贡献副本，在该副本中修改并保存。不要在目标的交付目标上保存或记录。",
+    "ui.work_items_handoff_extract_preset": "你希望从文档里找出要求。尚未开始提取。",
     "ui.work_items_new": "新建工作项",
     "ui.work_items_edit": "编辑定义",
     "ui.work_items_create": "创建工作项",
@@ -49,6 +85,8 @@
     "ui.work_items_def_uncertain_plain": "无法确认定义是否已记录。请点击“刷新”检查项目，或复制草稿以便保留。不要再次提交。",
     "ui.work_items_def_missing_receipt_plain": "未收到记录结果。请点击“刷新”检查项目，或复制草稿以便保留。不要再次提交。",
     "ui.work_items_def_native_detail": "本机诊断详情",
-    "ui.work_items_def_retained_draft": "保留的草稿"
+    "ui.work_items_def_retained_draft": "保留的草稿",
+    "ui.work_items_handoff_not_ready": "无法为助手打开该目标。请从零件工单重试。",
+    "ui.work_items_handoff_continue": "在这个副本中继续该目标。"
   }
 }

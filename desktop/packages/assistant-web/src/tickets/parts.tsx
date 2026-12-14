@@ -6,7 +6,7 @@ import type { ReactNode } from 'react';
 import { useState } from 'react';
 import type { TicketAttachment, TicketEvent, TicketsState, WorkItemsCheckout, WorkItemsError } from '../host';
 import { ask, pictureUrl } from '../host';
-import { ErrorNotice, type ErrorRetry } from './ErrorNotice';
+import { ErrorNotice, TechnicalDetails, type ErrorRetry } from './ErrorNotice';
 import { fill, goalWord, MAX_REASON, moment, stateWord } from './shared';
 import type { Words } from './shared';
 import { AttachmentCard } from '@/ds/components/AttachmentCard';
@@ -45,7 +45,7 @@ export function Filled({ text, values }: { text: string; values: Record<string, 
 }
 
 /** The open copy's header, in every Tickets view: list, detail, comparison and history. */
-export function CheckoutNote({ checkout, words, className = '', pending = false, error = null, context, retry }: {
+export function CheckoutNote({ checkout, words, className = '', pending = false, error = null, context, retry, goalTitle, canReturn }: {
   checkout?: WorkItemsCheckout | null; words: TicketsState['strings']; className?: string;
   /** The header read is still on a worker; known data may stay but is not current. */
   pending?: boolean;
@@ -54,7 +54,10 @@ export function CheckoutNote({ checkout, words, className = '', pending = false,
   context?: string;
   /** An exact read retry for this view; omitted means the generic Work Items refresh. */
   retry?: ErrorRetry | null;
+  goalTitle?: string;
+  canReturn?: boolean;
 }) {
+  const [returnRefused, setReturnRefused] = useState<string | null>(null);
   if (error) {
     return <section aria-label={words.workItemsCopyRegion} data-work-items-copy
       className={`rounded-md border border-border bg-card px-3 py-2 ${className}`}>
@@ -68,44 +71,24 @@ export function CheckoutNote({ checkout, words, className = '', pending = false,
       <p role="status" className="text-xs text-muted-foreground">{words.workItemsCopyReading}</p>
     </section>;
   }
-  const key = checkout.key ?? checkout.item;
-  let text: string | null = null;
-  let values: Record<string, string> = {};
-  switch (checkout.kind) {
-    case 'contribution':
-      if (checkout.label && key) {
-        text = words.workItemsCopyEditingContribution;
-        values = { label: checkout.label, key, root: checkout.root };
-      } else if (key) {
-        text = words.workItemsCopyEditingUnnamed;
-        values = { key, root: checkout.root };
-      }
-      break;
-    case 'task':
-      if (key) {
-        text = words.workItemsCopyEditingResult;
-        values = { key };
-      }
-      break;
-    case 'other': {
-      const branch = checkout.branch?.replace(/^refs\/heads\//, '') ?? '';
-      if (branch) {
-        text = words.workItemsCopyEditingBranch;
-        values = { branch };
-      }
-      break;
-    }
-    case 'detached':
-      text = words.workItemsCopyDetached;
-      values = { commit: checkout.head.slice(0, 7) };
-      break;
-  }
-  if (!text) return null;
+  if (checkout.kind === 'other' && !canReturn) return null;
   return (
-    <section aria-label={words.workItemsCopyRegion} data-work-items-copy
+    <section aria-label={words.workItemsCopyRegion} data-work-items-copy data-goal-copy
       className={`rounded-md border border-border bg-card px-3 py-2 ${className}`}>
-      <p data-work-items-checkout className="break-all text-xs text-muted-foreground"><Filled text={text} values={values} /></p>
+      <p data-work-items-checkout className="break-words text-sm">
+        {goalTitle ? <Filled text={words.workItemsCopyEditingGoal} values={{ goal: goalTitle }} /> : words.workItemsCopyEditing}
+      </p>
+      {canReturn && context && <Button size="sm" variant="ghost" onClick={() => {
+        setReturnRefused(null);
+        ask({ type: 'ticket_work_items_return_to_main', context }, ok => {
+          if (!ok) setReturnRefused(context);
+        });
+      }}>
+        {words.workItemsCopyReturnMain}
+      </Button>}
+      {returnRefused !== null && returnRefused === context && <p role="alert" className="text-sm">{words.workItemsCopyMainUnavailable}</p>}
       {pending && <p role="status" className="mt-1 text-xs text-muted-foreground">{words.workItemsCopyReading}</p>}
+      <TechnicalDetails text={[checkout.root, checkout.branch, checkout.head].filter(Boolean).join('\n')} words={words} />
     </section>
   );
 }

@@ -24,13 +24,17 @@ pub use super::panel_definition::{
 };
 pub use super::panel_preview::{ComparisonGeometry, ComparisonPicture, ComparisonPreviewJob};
 pub use super::panel_editor::{ThirdEditorProcess, ThirdEditorStatus};
-pub use super::panel_goal::{GoalClosure, GoalConfirmCompletion, GoalConfirmJob, GoalPublication, GoalPublicationCompletion, GoalPublicationJob, GoalReceipt, GoalReviewCompletion, GoalReviewJob, GoalReviewView, read_goal_history};
+pub use super::panel_goal::{GoalClosed, GoalClosure, GoalConfirmCompletion, GoalConfirmJob, GoalPublication, GoalPublicationCompletion, GoalPublicationJob, GoalReceipt, GoalReviewCompletion, GoalReviewJob, GoalReviewView, ClosureEvidence, ClosureEvidenceStatus, ClosureVerdict, close_goal, read_closure_evidence, read_goal_history};
+pub use super::panel_goal::read_goal_history_for_tip;
+pub use super::panel_goal::inbox_goal_outcomes;
+pub use super::panel_goal::{AcceptanceReview, DeliveryDestination, DeliveryEvidence, delivery_evidence};
 pub use super::panel_history_change::{
     DeliveryChange, DeliveryChangeConfirmCompletion, DeliveryChangeConfirmJob, DeliveryChangeOutcome,
     DeliveryChangePreview, DeliveryChangePreviewCompletion, DeliveryChangePreviewJob, DeliveryChangePublicationCompletion, DeliveryChangePublicationJob, DeliveryChangeWrite, DeliveryFile,
     DeliveryParent, DeliveryPathChange, DeliveryVersion,
 };
 pub use super::panel_history_snapshot::{
+    DecisionOptionEvidence, DecisionOptionModel, ReviewedDecisionOption, decision_option_evidence,
     DeliveryResultCompletion, DeliveryResultEvidence, DeliveryResultGeometry, DeliveryResultHeader,
     DeliveryResultJob, DeliveryResultModelCompletion, DeliveryResultModelJob, DeliveryResultModelRequest,
     DeliveryResultPicture, DeliveryResultRequest, DeliveryResultView, DeliverySnapshotActivity,
@@ -105,11 +109,15 @@ impl ComparisonFailure {
     }
 
     pub fn from_delivery(error: super::deliver::DeliveryError) -> Self {
-        Self {
-            identity: error.is_identity(),
-            error: PageError::new(Situation::from(&error), error.to_string()),
-            delivery_attempt: None,
-        }
+        use super::deliver::DeliveryError;
+        let page = match &error {
+            DeliveryError::ItemInGoal { title, .. } => super::PageError::refused_title(
+                super::RefusalReason::ItemInGoal, title, error.to_string()),
+            DeliveryError::GoalWorkNotAccepted { title } => super::PageError::refused_title(
+                super::RefusalReason::GoalWork, title, error.to_string()),
+            _ => PageError::new(Situation::from(&error), error.to_string()),
+        };
+        Self { identity: error.is_identity(), error: page, delivery_attempt: None }
     }
 }
 
@@ -124,6 +132,8 @@ pub struct Snapshot {
     /// The repository exists but has no commit yet: its Work Items baseline is missing.
     baseline_missing: bool,
     create_base: Option<DefinitionPin>,
+    #[serde(skip)]
+    delegation_designs: Vec<String>,
     definition_admission_error: Option<PageError>,
     definition_receipt: Option<DefinitionReceipt>,
     requirement_receipt: Option<RequirementReceipt>,
@@ -139,6 +149,17 @@ pub struct Snapshot {
     checkout_pending: bool,
     /// Why the header read failed or reached its budget. The page shows a read-only retry notice.
     checkout_error: Option<PageError>,
+}
+
+impl Snapshot {
+    pub fn delegation_designs(&self) -> &[String] {
+        &self.delegation_designs
+    }
+
+    pub fn main_delivery_target(&self) -> Option<&str> {
+        self.detail.as_ref()?.delivery_targets.iter().find(|target| target.main)
+            .map(|target| target.reference.as_str())
+    }
 }
 
 /// The open copy's Git checkout, so the page can say which copy is being edited.
@@ -191,6 +212,7 @@ struct HistoryReceipt {
     commit: String,
     path: String,
     actor: String,
+    recorded_at: Option<String>,
     actor_provenance: &'static str,
     target: String,
     source: String,
@@ -198,16 +220,28 @@ struct HistoryReceipt {
     decision: Option<String>,
     present: bool,
     undone: bool,
+    /// Who undid this delivery and when, read from the recorded undo commit.
+    undone_actor: Option<String>,
+    undone_at: Option<String>,
 }
 
 impl HistoryReceipt {
-    fn from_verified(receipt: Receipt) -> Option<Self> {
+    fn from_verified(git: &Git, receipt: Receipt) -> Option<Self> {
         let field = |name| receipt.event.extra.get(name)?.as_str().map(str::to_owned);
+        let recorded_at = git.text(&["show", "-s", "--format=%cI", &receipt.commit]).ok();
+        let undo = receipt.undone.then_some(receipt.undo_change.as_deref()).flatten();
+        let undone_at = undo.and_then(|commit| git.text(&["show", "-s", "--format=%cI", commit]).ok());
+        let undone_actor = undo.and_then(|commit| git.text(&["show", "-s", "--format=%B", commit]).ok())
+            .and_then(|message| message.lines().find_map(|line| {
+                line.strip_prefix("Work-Items-Actor: ").map(|actor| actor.trim().to_owned())
+            }));
         Some(Self {
             commit: receipt.commit, path: receipt.path, actor: receipt.event.actor,
+            recorded_at,
             actor_provenance: "reported_unverified",
             target: field("target")?, source: field("source")?, candidate: field("candidate")?,
             decision: field("decision"), present: receipt.present, undone: receipt.undone,
+            undone_actor, undone_at,
         })
     }
 }
@@ -245,7 +279,8 @@ impl HistoryJob {
             PanelHistoryResult::Incomplete => HistoryState::Incomplete,
             PanelHistoryResult::Verified(history) if history.receipts.is_empty() => HistoryState::Empty,
             PanelHistoryResult::Verified(history) => {
-                match history.receipts.into_iter().map(HistoryReceipt::from_verified).collect() {
+                let git = self.git.evidence_reads();
+                match history.receipts.into_iter().map(|receipt| HistoryReceipt::from_verified(&git, receipt)).collect() {
                     Some(receipts) => HistoryState::Receipts { receipts },
                     None => HistoryState::Incomplete,
                 }
@@ -256,7 +291,10 @@ impl HistoryJob {
 }
 
 #[cfg(feature = "test-support")]
-static TEST_BEFORE_CHANGE_LOCK: std::sync::Mutex<std::collections::BTreeMap<(PathBuf, bool), Box<dyn FnOnce() + Send>>> =
+type BeforeChangeHook = Box<dyn FnOnce() + Send>;
+
+#[cfg(feature = "test-support")]
+static TEST_BEFORE_CHANGE_LOCK: std::sync::Mutex<BTreeMap<(PathBuf, bool), BeforeChangeHook>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 #[cfg(feature = "test-support")]
@@ -397,6 +435,8 @@ impl WorkItemsReadRequest {
         let error = PageError::new(Situation::Unknown, "the Work Items read worker is unavailable");
         WorkItemsReadCompletion {
             contributions: self.selection.as_ref().map(|_| Err(error.clone())),
+            integrations: self.selection.as_ref().map(|_| Err(error.clone())),
+            delivery_targets: Vec::new(),
             checkout: Err(error),
             request: self,
             cache: ContributionCache::default(),
@@ -422,12 +462,15 @@ pub struct WorkItemsReadJob {
     claims: Vec<CheckoutClaim>,
     selection: Option<WorkItemsReadSelection>,
     cache: ContributionCache,
+    delivery_targets: Vec<DeliveryTarget>,
 }
 
 pub struct WorkItemsReadCompletion {
     request: WorkItemsReadRequest,
     checkout: Result<Option<Checkout>, PageError>,
     contributions: Option<Result<Vec<Contribution>, PageError>>,
+    integrations: Option<Result<Vec<super::integrate::PendingIntegration>, PageError>>,
+    delivery_targets: Vec<DeliveryTarget>,
     cache: ContributionCache,
 }
 
@@ -437,10 +480,12 @@ impl WorkItemsReadJob {
     }
 
     pub fn run(self) -> WorkItemsReadCompletion {
-        let WorkItemsReadJob { git, request, claims, selection, mut cache } = self;
+        let WorkItemsReadJob { git, request, claims, selection, mut cache, mut delivery_targets } = self;
         if let Some(error) = take_test_read_failure(&request.root) {
             return WorkItemsReadCompletion {
                 contributions: selection.as_ref().map(|_| Err(error.clone())),
+                integrations: selection.as_ref().map(|_| Err(error.clone())),
+                delivery_targets,
                 checkout: Err(error),
                 request,
                 cache,
@@ -453,7 +498,15 @@ impl WorkItemsReadJob {
             contributions_bounded(&bounded, &selection.id, &mut cache)
                 .map_err(|error| PageError::of_integration_read(&error))
         });
-        WorkItemsReadCompletion { request, checkout, contributions, cache }
+        let integrations = selection.as_ref().map(|selection| {
+            super::integrate::Integration::pending(&bounded, &selection.id)
+                .map_err(|error| PageError::of_integration_read(&error))
+        });
+        for branch in &mut delivery_targets {
+            branch.destination = Some(panel_goal::DeliveryDestination::read(&bounded, &branch.reference, &branch.tip,
+                branch.main.then_some(branch.reference.as_str())));
+        }
+        WorkItemsReadCompletion { request, checkout, contributions, integrations, delivery_targets, cache }
     }
 }
 
@@ -525,6 +578,10 @@ struct Detail {
     events: Vec<Event>,
     locations: Vec<Location>,
     contributions: Vec<Contribution>,
+    integrations: Vec<super::integrate::PendingIntegration>,
+    /// Why the saved-comparison scan failed, as a read-only retry notice.
+    #[serde(rename = "integrationsError")]
+    integrations_error: Option<PageError>,
     /// The contribution scan is still on a worker; known rows may stay but are not current.
     #[serde(rename = "contributionsPending")]
     contributions_pending: bool,
@@ -827,6 +884,14 @@ impl Panel {
     ) -> Result<DeliveryChangePreviewJob, DeliveryChangeOutcome> {
         use delivery_change::refused;
         let actor = panel_definition::actor(host).map_err(|_| refused(super::RefusalReason::SignIn, "sign in to review or confirm a delivery change"))?;
+        let work_actor = crate::work_items::actor::actor(host)
+            .map_err(|_| refused(super::RefusalReason::SignIn, "sign in to review or confirm a delivery change"))?;
+        let change = match &operation {
+            DeliveryChange::Undo => super::policy::Change::UndoDelivery,
+            DeliveryChange::Restore { .. } => super::policy::Change::RestoreFile,
+        };
+        super::policy::authorize(&work_actor, &change)
+            .map_err(|refusal| refused(super::RefusalReason::PersonOnly, refusal.to_string()))?;
         let history = self.delivery_history(context, generation).ok_or(DeliveryChangeOutcome::Stale)?;
         let receipt = history_receipt(history, commit, receipt_path)
             .ok_or_else(|| refused(super::RefusalReason::SelectItem, "choose a verified receipt in the displayed local history"))?;
@@ -839,6 +904,7 @@ impl Panel {
         }
         let request = delivery_change::Request {
             id: format::new_id(), context: context.into(), generation: generation.into(), actor: actor.into(),
+            trailers: work_actor.trailers(),
             item: history.request.item.clone(), target: history.request.target.clone(), tip: history.request.tip.clone(),
             commit: receipt.commit.clone(), receipt_path: receipt.path.clone(),
             receipt_parent: receipt.target.clone(), receipt_undone: receipt.undone, operation,
@@ -1047,6 +1113,14 @@ impl Panel {
         if !panel_definition::actor(host).is_ok_and(|actor| actor == request.actor) {
             return Err(delivery_change::refused(super::RefusalReason::SignIn, "the signed-in account changed; start a new delivery review"));
         }
+        let actor = crate::work_items::actor::actor(host)
+            .map_err(|_| delivery_change::refused(super::RefusalReason::SignIn, "sign in to review or confirm a delivery change"))?;
+        let change = match &request.operation {
+            DeliveryChange::Undo => super::policy::Change::UndoDelivery,
+            DeliveryChange::Restore { .. } => super::policy::Change::RestoreFile,
+        };
+        super::policy::authorize(&actor, &change)
+            .map_err(|refusal| delivery_change::refused(super::RefusalReason::PersonOnly, refusal.to_string()))?;
         if !self.delivery_history(&request.context, &request.generation).is_some_and(|history| {
             history.request.item == request.item && history.request.target == request.target && history.request.tip == request.tip
                 && history_receipt(history, &request.commit, &request.receipt_path).is_some_and(|receipt| {
@@ -1079,7 +1153,8 @@ impl Panel {
         }
         let git = self.store.as_ref().ok_or_else(|| PageError::refused(super::RefusalReason::ProjectUnavailable, "the local project is unavailable"))?.git();
         let request = panel_goal::Request {
-            id: format::new_id(), context: context.into(), item: item.into(), tip: tip.into(), actor: actor.into(),
+            id: format::new_id(), context: context.into(), item: item.into(), tip: tip.into(),
+            actor: actor.label(), trailers: actor.trailers(),
         };
         let job = GoalReviewJob::new(git, request.clone());
         self.goal_review = None;
@@ -1096,7 +1171,7 @@ impl Panel {
         let request = self.pending_goal.take().expect("matched pending goal review");
         let detail = self.goal_detail(&request.context, &request.item).map_err(|message| PageError::refused(super::RefusalReason::ItemUnavailable, message))?;
         let reference = WorkItems::task_ref_for(&request.item);
-        if goal_actor(host).map_err(|message| PageError::refused(super::RefusalReason::SignIn, message))? != request.actor
+        if goal_actor(host).map_err(|message| PageError::refused(super::RefusalReason::SignIn, message))?.label() != request.actor
             || !detail.locations.iter().any(|entry| entry.reference == reference && entry.tip == request.tip)
         {
             return Err(PageError::refused(super::RefusalReason::CheckoutChanged, "the signed-in account or displayed goal changed; start a new review"));
@@ -1126,17 +1201,20 @@ impl Panel {
         if review.view.tip != tip || review.view.tree != tree {
             return Err(GoalPublication::Stale);
         }
-        match goal_actor(host) {
-            Ok(actor) if actor == review.view.actor => {}
+        let actor = match goal_actor(host) {
+            Ok(actor) if actor.label() == review.view.actor => actor,
             _ => return Err(refused(super::RefusalReason::SignIn, "the signed-in account changed; start a new goal review")),
-        }
+        };
         if !review.view.can_confirm {
             return Err(refused(super::RefusalReason::NotReady, "the reviewed goal does not have a supported passing check"));
         }
+        super::policy::authorize(&actor, &super::policy::Change::NativeGoalClosure)
+            .map_err(|refusal| refused(super::RefusalReason::PersonOnly, refusal.to_string()))?;
         let store = self.store.as_ref().ok_or_else(|| refused(super::RefusalReason::ProjectUnavailable, "the local project is unavailable"))?;
         let request = panel_goal::Request {
             id: review.view.id.clone(), context: context.into(), item: item.into(),
-            tip: tip.into(), actor: review.view.actor.clone(),
+            tip: tip.into(), actor: actor.label(),
+            trailers: actor.trailers(),
         };
         let job = GoalConfirmJob::new(store.git(), request.clone(), review);
         self.pending_goal_confirmation = Some(request);
@@ -1207,7 +1285,7 @@ impl Panel {
         if !detail.locations.iter().any(|location| location.reference == reference && location.tip == request.tip) {
             return Err(GoalPublication::Stale);
         }
-        if !goal_actor(host).is_ok_and(|actor| request.actor == actor) {
+        if !goal_actor(host).is_ok_and(|actor| request.actor == actor.label()) {
             return Err(refused(super::RefusalReason::SignIn, "the signed-in account changed; start a new goal review"));
         }
         let Some(store) = &self.store else { return Err(refused(super::RefusalReason::ProjectUnavailable, "the local project is unavailable")) };
@@ -1228,6 +1306,12 @@ impl Panel {
         let review = self.goal_review.take().is_some();
         let confirmation = self.pending_goal_confirmation.take().is_some();
         self.pending_goal.take().is_some() || review || confirmation
+    }
+
+    pub fn shows_goal_version(&self, context: &str, item: &str, tip: &str) -> bool {
+        self.goal_detail(context, item).is_ok_and(|detail| {
+            detail.edit_target.as_ref().is_some_and(|pin| pin.tip == tip)
+        })
     }
 
     fn goal_detail(&self, context: &str, item: &str) -> Result<&Detail, String> {
@@ -1312,6 +1396,8 @@ impl Panel {
         request: &str,
     ) -> Result<ContributionStartJob, PageError> {
         contribution_actor(host).map_err(|message| PageError::refused(super::RefusalReason::SignIn, message))?;
+        let actor = crate::work_items::actor::actor(host)
+            .map_err(|_| PageError::refused(super::RefusalReason::SignIn, "sign in to start a contribution"))?;
         contribution_request_id(request).map_err(|message| PageError::refused(super::RefusalReason::InvalidInput, message))?;
         format::safe_id(item).map_err(|error| PageError::refused(super::RefusalReason::ItemUnavailable, error.to_string()))?;
         let detail = self.contribution_detail(context, item).map_err(|message| PageError::refused(super::RefusalReason::ItemNoLongerListed, message))?;
@@ -1330,6 +1416,11 @@ impl Panel {
             return Err(PageError::refused(super::RefusalReason::WaitForOperation, "a contribution is already being planned or started"));
         }
         let label = contribution_default_label(host, label).map_err(|message| PageError::refused(super::RefusalReason::SignIn, message))?;
+        super::policy::authorize(
+            &actor,
+            &super::policy::Change::StartContribution { label: &label },
+        )
+        .map_err(|refusal| PageError::refused(super::RefusalReason::ContributionLabel, refusal.to_string()))?;
         let git = self.store.as_ref().ok_or_else(|| PageError::refused(super::RefusalReason::ProjectUnavailable, "the local project is unavailable"))?.git().operation();
         let request = ContributionStartRequest {
             request: request.into(),
@@ -1338,6 +1429,7 @@ impl Panel {
             label,
             directory: directory.into(),
             task_tip: task_tip.into(),
+            actor,
         };
         self.pending_contribution_start = Some(request.clone());
         Ok(ContributionStartJob::new(git, request))
@@ -1628,6 +1720,75 @@ impl Panel {
         Ok(())
     }
 
+    /// Reopen or abandon the exact private checkpoint listed for the selected item.
+    /// A destination-bound checkpoint is inspection-only for a goal. An Abandon is pinned to
+    /// the saved state this page listed, so a stale page cannot discard another window's edit.
+    pub fn open_saved_comparison(&mut self, host: &Host, context: &str, id: &str, abandon: bool) -> Result<(), PageError> {
+        comparison_authorized(host).map_err(|message| PageError::refused(super::RefusalReason::SignIn, message))?;
+        let unavailable = || PageError::refused(super::RefusalReason::ItemUnavailable, "choose a saved comparison for the current item");
+        let store = self.store.as_ref().ok_or_else(unavailable)?;
+        let view = self.snapshot.as_mut().filter(|view| view.context == context && view.comparison.is_none()).ok_or_else(unavailable)?;
+        let detail = view.detail.as_mut().filter(|detail| detail.definition.is_some() && !detail.contributions_pending)
+            .ok_or_else(unavailable)?;
+        let record = detail.integrations.iter().find(|record| record.id == id).ok_or_else(unavailable)?;
+        if abandon {
+            let stale = || PageError::refused(super::RefusalReason::CheckoutChanged,
+                "this saved comparison changed in another window; refresh and choose it again");
+            let current = super::integrate::Integration::pending(store.git(), &detail.id)
+                .map_err(|error| PageError::of_integration_read(&error))?
+                .into_iter().find(|current| current.id == id).ok_or_else(stale)?;
+            if current.snapshot != record.snapshot {
+                return Err(stale());
+            }
+            super::integrate::Integration::abandon(store.root(), &detail.id, record)
+                .map_err(|error| PageError::of_integration_read(&error))?;
+            detail.integrations.retain(|record| record.id != id);
+        } else {
+            let branch = Branch { reference: record.source.clone(), tip: record.source_tip.clone() };
+            let formal = record.target != WorkItems::task_ref_for(&detail.id);
+            let mut comparison = Comparison::open(store, &detail.id, &branch,
+                (&record.target, &record.target_tip), formal, Some(id.into()))
+                .map_err(|error| PageError::of_integration_read(&error))?;
+            if formal && detail.definition.as_ref().is_some_and(|item| item.kind == "goal") {
+                comparison.make_read_only();
+            }
+            view.comparison = Some(comparison);
+        }
+        view.comparison_error = None;
+        view.comparison_identity = false;
+        self.delivery_snapshot.clear();
+        self.delivery_result.clear();
+        self.clear_delivery_change();
+        Ok(())
+    }
+
+    /// Pull the currently pinned destination into the goal's own task branch.
+    pub fn start_goal_update(&mut self, host: &Host, context: &str, source: &str, tip: &str) -> Result<(), PageError> {
+        comparison_authorized(host).map_err(|message| PageError::refused(super::RefusalReason::SignIn, message))?;
+        let unavailable = || PageError::refused(super::RefusalReason::ItemUnavailable, "open a goal with a current destination");
+        let store = self.store.as_ref().ok_or_else(unavailable)?;
+        let detail = self.snapshot.as_ref().filter(|view| view.context == context && view.comparison.is_none())
+            .and_then(|view| view.detail.as_ref()).ok_or_else(unavailable)?;
+        let pin = detail.edit_target.as_ref().ok_or_else(unavailable)?;
+        let definition = detail.definition.as_ref().filter(|item| item.kind == "goal").ok_or_else(unavailable)?;
+        let bytes = store.git().blob(&pin.tip, &Item::path(&definition.id)).map_err(|error| PageError::of_git_read(&error))?
+            .ok_or_else(unavailable)?;
+        let spec = super::kinds::goal(&bytes).map_err(|_| unavailable())?;
+        if !is_panel_destination(source) || spec.delivery_target.as_deref() != Some(source) {
+            return Err(unavailable());
+        }
+        let branch = Branch { reference: source.into(), tip: tip.into() };
+        let comparison = Comparison::start(store, &detail.id, &branch, (&pin.reference, &pin.tip), false)
+            .map_err(|error| PageError::of_integration_read(&error))?;
+        let view = self.snapshot.as_mut().expect("comparison page remains open");
+        view.comparison = Some(comparison);
+        view.comparison_error = None;
+        view.comparison_identity = false;
+        self.delivery_snapshot.clear();
+        self.delivery_result.clear();
+        self.clear_delivery_change();
+        Ok(())
+    }
     /// Start a distinct review from the owning task into a listed local destination.
     pub fn start_delivery(&mut self, host: &Host, context: &str, target: &str, expected: &str) -> Result<(), PageError> {
         comparison_authorized(host).map_err(|message| PageError::refused(super::RefusalReason::SignIn, message))?;
@@ -1659,9 +1820,10 @@ impl Panel {
 
     pub fn choose_comparison(&mut self, host: &Host, context: &str, id: &str, path: &str, choice: &str) -> Result<(), PageError> {
         comparison_authorized(host).map_err(|message| PageError::refused(super::RefusalReason::SignIn, message))?;
+        let root = self.root.clone().ok_or_else(|| PageError::refused(super::RefusalReason::ProjectUnavailable, "the project closed"))?;
         self.active_comparison(context, id)
             .map_err(|message| PageError::refused(super::RefusalReason::ComparisonClosed, message))?
-            .choose(path, choice)
+            .choose(&root, path, choice)
             .map_err(|error| PageError::of_integration_read(&error))
     }
 
@@ -1671,10 +1833,12 @@ impl Panel {
 
     /// The typed form the native page uses: a missing identity is marked, never parsed from text.
     pub fn prepare_comparison_failure(&mut self, host: &Host, context: &str, id: &str) -> Result<(), ComparisonFailure> {
-        let actor = comparison_account(host).map_err(|message| ComparisonFailure::message(super::RefusalReason::SignIn, message))?;
+        let actor = comparison_actor(host).map_err(|message| ComparisonFailure::message(super::RefusalReason::SignIn, message))?;
+        super::policy::authorize(&actor, &super::policy::Change::Integrate)
+            .map_err(|refusal| ComparisonFailure::message(super::RefusalReason::PersonOnly, refusal.to_string()))?;
         let root = self.root.clone().ok_or_else(|| ComparisonFailure::message(super::RefusalReason::ProjectUnavailable, "the project closed"))?;
         self.active_comparison(context, id).map_err(|message| ComparisonFailure::from_string(super::RefusalReason::ComparisonClosed, message))?
-            .prepare(&root, actor).map_err(ComparisonFailure::from_integration_read)
+            .prepare(&root, &actor).map_err(ComparisonFailure::from_integration_read)
     }
 
     /// Explicit approval from the signed-in native Tickets surface.
@@ -1687,7 +1851,9 @@ impl Panel {
     }
 
     pub fn confirm_delivery_outcome(&mut self, host: &Host, context: &str, id: &str, target_tip: &str, tree: &str) -> Result<ComparisonDeliveryOutcome, ComparisonFailure> {
-        let actor = comparison_account(host).map_err(|message| ComparisonFailure::message(super::RefusalReason::SignIn, message))?;
+        let actor = comparison_actor(host).map_err(|message| ComparisonFailure::message(super::RefusalReason::SignIn, message))?;
+        super::policy::authorize(&actor, &super::policy::Change::NativeDeliveryConfirm)
+            .map_err(|refusal| ComparisonFailure::message(super::RefusalReason::PersonOnly, refusal.to_string()))?;
         let root = self.root.clone().ok_or_else(|| ComparisonFailure::message(super::RefusalReason::ProjectUnavailable, "the project closed"))?;
         if self.comparison_matches(context, Some(id))
             && let Some(comparison) = self.snapshot.as_ref().and_then(|view| view.comparison.as_ref())
@@ -1695,14 +1861,18 @@ impl Panel {
             self.require_delivery_target_unheld(comparison.target_ref()).map_err(ComparisonFailure::from_page)?;
         }
         self.active_comparison(context, id).map_err(|message| ComparisonFailure::from_string(super::RefusalReason::ComparisonClosed, message))?
-            .confirm_delivery(&root, target_tip, tree, actor)
+            .confirm_delivery(&root, target_tip, tree, &actor)
     }
 
-    fn require_delivery_target_unheld(&self, target: &str) -> Result<(), PageError> {
+    pub fn require_delivery_target_unheld(&self, target: &str) -> Result<(), PageError> {
         if self.checkout_root().is_some_and(|root| self.uncertain_delivery_targets.contains(&(root, target.to_owned()))) {
             return Err(PageError::unverified_record("a delivery change may have been recorded; recover it before starting a new delivery"));
         }
         Ok(())
+    }
+
+    pub fn hold_delivery_target(&mut self, root: PathBuf, target: String) {
+        self.uncertain_delivery_targets.insert((root, target));
     }
 
     /// The checkout owned by this panel's current comparison.
@@ -1725,15 +1895,22 @@ impl Panel {
     }
 
     pub fn publish_comparison_outcome(&mut self, host: &Host, context: &str, id: &str, shown_commit: &str) -> Result<Option<CompletedPanelWrite>, ComparisonFailure> {
-        comparison_authorized(host).map_err(|message| ComparisonFailure::message(super::RefusalReason::SignIn, message))?;
+        let actor = comparison_actor(host).map_err(|message| ComparisonFailure::message(super::RefusalReason::SignIn, message))?;
+        super::policy::authorize(&actor, &super::policy::Change::PublishTask)
+            .map_err(|refusal| ComparisonFailure::message(super::RefusalReason::PersonOnly, refusal.to_string()))?;
         let root = self.root.clone().ok_or_else(|| ComparisonFailure::message(super::RefusalReason::ProjectUnavailable, "the project closed"))?;
         self.active_comparison(context, id).map_err(|message| ComparisonFailure::from_string(super::RefusalReason::ComparisonClosed, message))?
-            .publish(&root, shown_commit).map(|published| published.then_some(CompletedPanelWrite(root)))
+            .publish(&root, shown_commit, &actor).map(|published| published.then_some(CompletedPanelWrite(root)))
             .map_err(ComparisonFailure::from_integration)
     }
 
+    /// The page's "close" route. It never deletes the saved comparison.
     pub fn cancel_comparison(&mut self, context: &str, id: &str) -> Result<(), PageError> {
-        let root = self.root.clone().ok_or_else(|| PageError::refused(super::RefusalReason::ProjectUnavailable, "the project closed"))?;
+        self.close_comparison(context, id)
+    }
+
+    /// Close the comparison view. A saved comparison stays saved: only "Abandon" deletes it.
+    pub fn close_comparison(&mut self, context: &str, id: &str) -> Result<(), PageError> {
         let comparison = self.active_comparison(context, id)
             .map_err(|message| PageError::refused(super::RefusalReason::ComparisonClosed, message))?;
         if comparison.has_third_editor() {
@@ -1743,14 +1920,12 @@ impl Panel {
             ));
         }
         let refresh = comparison.was_published();
-        let result = comparison.cancel(&root)
-            .map_err(|error| PageError::of_integration_read(&error));
-        // A stale or edited scratch is preserved for recovery rather than
-        // being removed blindly. Closing the view still never moves a ref.
+        // A stale or edited scratch is preserved for reopening or an explicit Abandon.
+        // Closing the view never deletes the checkpoint and never moves a ref.
         if let Some(view) = self.snapshot.as_mut() {
             view.comparison = None;
         }
-        if refresh && result.is_ok() {
+        if refresh {
             // This internal reread must not drop a terminal reply the page
             // could not display while the comparison was open.
             let refusal = self.snapshot.as_mut().and_then(|view| view.comment
@@ -1760,7 +1935,7 @@ impl Panel {
                 view.comment = refusal;
             }
         }
-        result
+        Ok(())
     }
 
     pub fn comparison_error(&mut self, context: &str, error: Option<PageError>) {
@@ -1866,6 +2041,13 @@ impl Panel {
         self.submit_definition(host, context, request, DefinitionRequest::Create(draft))
     }
 
+    /// Feed the ordinary definition form the result of its multi-record create worker.
+    pub fn finish_delegated_definition(&mut self, context: &str, request: String, result: DefinitionResult) {
+        if let Some(view) = self.snapshot.as_mut().filter(|view| view.context == context) {
+            view.definition_receipt = Some(DefinitionReceipt { request, operation: DefinitionOperation::Create, result });
+        }
+    }
+
     /// Replace only the selected definition's title and description under the
     /// same exclusive-access requirement as creation.
     pub fn submit_edit(&mut self, host: &Host, context: &str, request: &str, draft: EditDefinition) {
@@ -1886,7 +2068,10 @@ impl Panel {
             request: request.into(), operation: draft.operation(), result: DefinitionResult::Stale,
         };
         let identity = panel_definition::actor(host).map_err(str::to_owned)
-            .and_then(|actor| draft.fingerprint(actor).map(|digest| (actor, digest)));
+            .and_then(|account| {
+                let actor = crate::work_items::actor::actor(host).map_err(str::to_owned)?;
+                draft.fingerprint(account).map(|digest| (actor, digest))
+            });
         match identity {
             Err(error) => receipt.result = DefinitionResult::refused(super::RefusalReason::SignIn, error),
             Ok((actor, fingerprint)) => {
@@ -1906,7 +2091,7 @@ impl Panel {
                     };
                     receipt.result = match (&self.store, displayed) {
                         _ if view.comparison.is_some() => DefinitionResult::refused(super::RefusalReason::CloseComparison, "close the open comparison before recording a definition"),
-                        (Some(store), Some(pin)) if pin == draft.pin() => panel_definition::record(store, actor, &draft)
+                        (Some(store), Some(pin)) if pin == draft.pin() => panel_definition::record(store, &actor, &draft)
                             .unwrap_or_else(|error| DefinitionResult::refused_error(&error)),
                         (Some(_), Some(_)) => DefinitionResult::Stale,
                         _ => DefinitionResult::refused(super::RefusalReason::SelectItem, "choose a writable local base or Work Item in this checkout"),
@@ -1956,7 +2141,10 @@ impl Panel {
         let mut wrote = None;
         let mut receipt = RequirementReceipt { request: request.into(), result: RequirementResult::Stale };
         let identity = panel_definition::actor(host).map_err(str::to_owned)
-            .and_then(|actor| draft.fingerprint(actor).map(|digest| (actor, digest)));
+            .and_then(|account| {
+                let actor = crate::work_items::actor::actor(host).map_err(str::to_owned)?;
+                draft.fingerprint(account).map(|digest| (actor, digest))
+            });
         match identity {
             Err(error) => receipt.result = RequirementResult::refused(super::RefusalReason::SignIn, error),
             Ok((actor, fingerprint)) => {
@@ -1973,7 +2161,7 @@ impl Panel {
                         .and_then(|detail| detail.edit_target.as_ref());
                     receipt.result = match (&self.store, displayed) {
                         _ if view.comparison.is_some() => RequirementResult::refused(super::RefusalReason::CloseComparison, "close the open comparison before recording a requirement"),
-                        (Some(store), Some(pin)) if pin == &draft.target => panel_definition::record_requirement(store, actor, &draft)
+                        (Some(store), Some(pin)) if pin == &draft.target => panel_definition::record_requirement(store, &actor, &draft)
                             .unwrap_or_else(|error| RequirementResult::refused_error(&error)),
                         (Some(_), Some(_)) => RequirementResult::Stale,
                         _ => RequirementResult::refused(super::RefusalReason::SelectItem, "choose a writable local goal in this checkout"),
@@ -2021,7 +2209,7 @@ impl Panel {
         let replayed = held.is_some();
         let result = if let Some(pending) = held {
             pending.result.clone()
-        } else if let Some(person) = host.account.as_ref().filter(|person| host.enabled && !person.account.trim().is_empty()) {
+        } else if host.account.as_ref().is_some_and(|person| host.enabled && !person.account.trim().is_empty()) {
             let reference = format!("refs/heads/task/{id}");
             let selected = view.detail.as_ref().filter(|detail| detail.id == id && detail.definition.is_some());
             let tip = selected.and_then(|detail| detail.locations.iter().find(|location| location.reference == reference));
@@ -2029,8 +2217,10 @@ impl Panel {
                 // A comment queued behind a delayed comparison still needs a reply.
                 _ if comparing => refuse(super::RefusalReason::CloseComparison, "close the open comparison before submitting a comment"),
                 (Some(store), Some(tip)) if tip.tip == seen => {
-                    let actor = if person.name.trim().is_empty() { person.account.trim() } else { person.name.trim() };
-                    record_comment(store, id, &reference, seen, actor, text)
+                    match crate::work_items::actor::actor(host) {
+                        Ok(actor) => record_comment(store, id, &reference, seen, &actor, text),
+                        Err(error) => refuse(super::RefusalReason::SignIn, error),
+                    }
                 }
                 (Some(_), Some(_)) => CommentResult::Stale,
                 _ => refuse(super::RefusalReason::SelectItem, "select a local Work Item without conflicting versions before submitting"),
@@ -2088,8 +2278,9 @@ impl Panel {
     }
 
     fn discard_open_comparison(&mut self) {
-        if let (Some(root), Some(comparison)) = (&self.root, self.snapshot.as_mut().and_then(|view| view.comparison.as_mut())) {
-            let _ = comparison.cancel(root);
+        // A saved comparison outlives this window: only the explicit Abandon deletes it.
+        if let Some(view) = self.snapshot.as_mut() {
+            view.comparison = None;
         }
     }
 
@@ -2134,7 +2325,7 @@ impl Panel {
     }
 
     /// Build one off-thread read for the current discovered items and selection.
-    fn schedule_read(&mut self, git: Git, selection: Option<&str>) -> bool {
+    fn schedule_read(&mut self, git: Git, selection: Option<&str>, delivery_targets: &[DeliveryTarget]) -> bool {
         let context = self.context.to_string();
         let root = git.root().to_path_buf();
         let claims = self.discovered.iter().map(|discovery| CheckoutClaim {
@@ -2165,6 +2356,7 @@ impl Panel {
             claims,
             selection,
             cache: self.contribution_cache.clone(),
+            delivery_targets: delivery_targets.to_vec(),
         });
         self.pending_read = Some(request);
         true
@@ -2213,6 +2405,20 @@ impl Panel {
                     }
                 }
                 detail.contributions_pending = false;
+                match completion.integrations {
+                    Some(Ok(rows)) => {
+                        detail.integrations = rows;
+                        detail.integrations_error = None;
+                    }
+                    Some(Err(error)) => {
+                        detail.integrations.clear();
+                        detail.integrations_error = Some(error);
+                    }
+                    None => {}
+                }
+                if !completion.delivery_targets.is_empty() {
+                    detail.delivery_targets = completion.delivery_targets;
+                }
             }
         }
         self.contribution_cache = completion.cache;
@@ -2241,7 +2447,7 @@ impl Panel {
             .ok_or_else(|| PageError::refused(super::RefusalReason::ProjectUnavailable, "the local project is unavailable"))?
             .git().operation();
         self.next_read();
-        let scheduled = self.schedule_read(git, None);
+        let scheduled = self.schedule_read(git, None, &[]);
         let view = self.snapshot.as_mut().expect("the checked snapshot remains present");
         view.checkout_pending = scheduled;
         if scheduled {
@@ -2273,12 +2479,12 @@ impl Panel {
         if self.started_contribution.as_ref().is_some_and(|started| started.item != id) {
             self.started_contribution = None;
         }
-        let mut next = detail(store, item, panel_definition::available(store.git()).is_ok());
+        let mut next = detail(store, item, panel_definition::available(store.git()).is_ok(), false);
         next.contributions = previous;
         next.contributions_pending = true;
         let git = store.git().operation();
         self.next_read();
-        let scheduled = self.schedule_read(git, Some(id));
+        let scheduled = self.schedule_read(git, Some(id), &next.delivery_targets);
         if !scheduled {
             next.contributions_pending = false;
         }
@@ -2377,7 +2583,7 @@ impl Panel {
         // header, the last header is not current: verify it with a fresh header-only read, or
         // show it as unavailable. An already verified header stays as it was.
         let git = self.store.as_ref().map(|store| store.git().operation());
-        let scheduled = header_pending && git.is_some_and(|git| self.schedule_read(git, None));
+        let scheduled = header_pending && git.is_some_and(|git| self.schedule_read(git, None, &[]));
         if let Some(view) = self.snapshot.as_mut() {
             view.checkout_pending = scheduled;
             if header_pending && !scheduled {
@@ -2416,7 +2622,7 @@ impl Panel {
             context: self.context.to_string(), items: Vec::new(), detail: None, error: None,
             read_version: self.snapshot.as_ref().map_or(0, |view| view.read_version),
             baseline_missing: false, comment: None,
-            create_base: None, definition_admission_error: None,
+            create_base: None, delegation_designs: Vec::new(), definition_admission_error: None,
             definition_receipt: self.snapshot.as_ref().and_then(|view| view.definition_receipt.clone()),
             requirement_receipt: self.snapshot.as_ref().and_then(|view| view.requirement_receipt.clone()),
             comparison: None, comparison_error: None, comparison_identity: false,
@@ -2441,10 +2647,11 @@ impl Panel {
                         let writable = view.definition_admission_error.is_none();
                         if writable {
                             view.create_base = panel_definition::create_base(store.git()).ok().flatten();
+                            view.delegation_designs = store.panel_designs().unwrap_or_default();
                         }
                         view.items = items.iter().map(Row::from).collect();
                         if let Some(detail) = id.and_then(|id| items.iter().find(|item| item.id == id))
-                            .map(|item| detail(&store, item, writable))
+                            .map(|item| detail(&store, item, writable, true))
                         {
                             let mut detail = detail;
                             if let Some(rows) = &previous_rows {
@@ -2463,7 +2670,8 @@ impl Panel {
                         // scan reads its label and the selected item's rows under one budget.
                         let git = store.git().operation();
                         self.discovered = items;
-                        let scheduled = self.schedule_read(git, id);
+                        let targets = view.detail.as_ref().map_or(&[][..], |detail| detail.delivery_targets.as_slice());
+                        let scheduled = self.schedule_read(git, id, targets);
                         view.checkout_pending = scheduled;
                         if let Some(detail) = view.detail.as_mut() {
                             detail.contributions_pending = scheduled;
@@ -2474,7 +2682,7 @@ impl Panel {
                         // The item list failed, but the open copy's header is still readable.
                         self.discovered.clear();
                         let git = store.git().operation();
-                        let scheduled = self.schedule_read(git, None);
+                        let scheduled = self.schedule_read(git, None, &[]);
                         view.checkout_pending = scheduled;
                     }
                 }
@@ -2535,8 +2743,8 @@ fn contribution_request_id(request: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn goal_actor(host: &Host) -> Result<&str, String> {
-    panel_definition::actor(host).map_err(|_| "sign in to review or confirm a goal".into())
+fn goal_actor(host: &Host) -> Result<crate::work_items::Actor, String> {
+    crate::work_items::actor::actor(host).map_err(|_| "sign in to review or confirm a goal".into())
 }
 
 fn comparison_account(host: &Host) -> Result<&str, String> {
@@ -2544,7 +2752,16 @@ fn comparison_account(host: &Host) -> Result<&str, String> {
         .map(|person| person.account.as_str()).ok_or_else(|| "sign in to prepare a local comparison".into())
 }
 
-fn record_comment(store: &WorkItems, id: &str, reference: &str, seen: &str, actor: &str, text: &str) -> CommentResult {
+fn comparison_actor(host: &Host) -> Result<crate::work_items::Actor, String> {
+    comparison_account(host)?;
+    crate::work_items::actor::actor(host)
+        .map_err(|_| "sign in to prepare a local comparison".to_string())
+}
+
+fn record_comment(store: &WorkItems, id: &str, reference: &str, seen: &str, actor: &crate::work_items::Actor, text: &str) -> CommentResult {
+    if let Err(refusal) = super::policy::authorize(actor, &super::policy::Change::Comment) {
+        return CommentResult::Refused { error: PageError::refused(super::RefusalReason::PersonOnly, refusal.to_string()), identity: false };
+    }
     let git = store.git();
     let write = || -> Result<CommentResult, super::ActionError> {
         let text = text.trim();
@@ -2569,9 +2786,10 @@ fn record_comment(store: &WorkItems, id: &str, reference: &str, seen: &str, acto
             return Err(super::ActionError::UnsafeConfiguration(configuration));
         }
         let path = Item::event_path(id, &format::new_id());
-        let bytes = format::event_bytes(&Event::new("comment", actor.into(), Some(text.into())))?;
+        let bytes = format::event_bytes(&Event::new("comment", actor.label(), Some(text.into())))?;
         let tree = git.tree_from(Some(seen), &[(path.clone(), Some(bytes.clone()))])?;
-        let commit = git.commit_object(&tree, &[seen.into()], "Work Items: record a local comment\n")?;
+        let message = format!("Work Items: record a local comment\n\n{}", actor.trailers());
+        let commit = git.commit_object(&tree, &[seen.into()], &message)?;
         if git.blob(&commit, &path)?.as_deref() != Some(bytes.as_slice()) {
             return Err(super::ActionError::Verification("the commit did not contain the comment".into()));
         }
@@ -2712,12 +2930,13 @@ impl From<&Discovery> for Row {
     }
 }
 
-fn detail(store: &WorkItems, discovery: &Discovery, writable: bool) -> Detail {
+fn detail(store: &WorkItems, discovery: &Discovery, writable: bool, check_delivery_membership: bool) -> Detail {
     let mut view = Detail {
         id: discovery.id.clone(), definition: None, edit_target: None,
         requirement_models: Vec::new(), requirement_error: None, volume_requirement: None,
         events: Vec::new(),
-        locations: locations(discovery), contributions: Vec::new(), contributions_pending: false,
+        locations: locations(discovery), contributions: Vec::new(), contributions_pending: false, integrations: Vec::new(),
+        integrations_error: None,
         contributions_error: None, delivery_targets: Vec::new(), probe_error: None, error: None,
         history_targets: HistoryTargets::Idle,
     };
@@ -2739,7 +2958,8 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool) -> Detail {
             }
         }
         view.definition = found.item.clone();
-        if view.definition.as_ref().is_some_and(|item| item.kind == "goal") {
+        let goal = view.definition.as_ref().is_some_and(|item| item.kind == "goal");
+        if goal {
             match panel_definition::requirement_models(store.git(), &found.tip) {
                 Ok(models) => view.requirement_models = models,
                 Err(error) if view.requirement_error.is_none() => {
@@ -2771,21 +2991,31 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool) -> Detail {
         }
         // These remain owner probes: each is one command under its own 1 s/1 budget.
         let checked_out = store.git().final_probe().text(&["symbolic-ref", "--quiet", "HEAD"]).ok();
-        match store.git().final_probe().refs(&["refs/heads"]) {
-            Ok(refs) => {
-                view.delivery_targets = refs.into_iter()
-                    .filter(|(reference, _)| is_panel_destination(reference))
-                    .map(|(reference, tip)| DeliveryTarget {
-                        open: checked_out.as_deref() == Some(reference.as_str()),
-                        reference,
-                        tip,
-                    }).collect();
-            }
-            Err(error) => {
-                view.probe_error.get_or_insert_with(|| PageError::of_git_read(&error));
+        let main = store.git().final_probe().main_worktree_ref().ok().flatten();
+        let may_deliver = found.item.as_ref().is_some_and(|item| {
+            !item.links.iter().any(|link| link.rel == "parent") || check_delivery_membership
+                && matches!(super::deliver::delivery_goal_ancestor(&store.git().evidence_reads(), &found.tip, item), Ok(None))
+        });
+        if may_deliver {
+            match store.git().final_probe().refs(&["refs/heads"]) {
+                Ok(refs) => {
+                    view.delivery_targets = refs.into_iter()
+                        .filter(|(reference, _)| is_panel_destination(reference))
+                        .map(|(reference, tip)| DeliveryTarget {
+                            open: checked_out.as_deref() == Some(reference.as_str()),
+                            main: main.as_deref() == Some(reference.as_str()),
+                            destination: None,
+                            reference,
+                            tip,
+                        }).collect();
+                }
+                Err(error) => {
+                    view.probe_error.get_or_insert_with(|| PageError::of_git_read(&error));
+                }
             }
         }
-        match store.events_at(&discovery.id, &found.tip) {
+        let events = if goal { store.panel_events_at(&discovery.id, &found.tip) } else { store.events_at(&discovery.id, &found.tip) };
+        match events {
             Ok(mut events) => {
                 for event in &mut events {
                     check::label_git_check(event);
@@ -2807,7 +3037,7 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool) -> Detail {
 mod tests {
     use super::*;
     use super::super::panel_compare::contributions;
-    use crate::work_items::{Action, Git, test_support::scratch_repo};
+    use crate::work_items::{Action, Event, Git, test_support::scratch_repo};
     use std::time::Duration;
 
     /// The keys the page declares for one interface (optionally one nested
@@ -2858,7 +3088,7 @@ mod tests {
         panel.root = Some(root.to_path_buf());
         panel.snapshot = Some(Snapshot {
             context: "current".into(), read_version: 0, items: Vec::new(), detail: None, error: None,
-            baseline_missing: false, create_base: None, definition_admission_error: None,
+            baseline_missing: false, create_base: None, delegation_designs: Vec::new(), definition_admission_error: None,
             definition_receipt: None, requirement_receipt: None, comment: None,
             comparison: None, comparison_error: Some(PageError::refused(crate::work_items::RefusalReason::SignIn, "identity")), comparison_identity: true,
             history: None, checkout: None, checkout_pending: false, checkout_error: None,
@@ -2870,6 +3100,33 @@ mod tests {
         panel.clear_comparison_identity(&root, "current");
         assert!(!panel.snapshot.as_ref().unwrap().comparison_identity);
         assert!(panel.snapshot.as_ref().unwrap().comparison_error.is_none());
+    }
+
+    #[test]
+    fn goal_work_refusals_name_the_goal_in_plain_words() {
+        use crate::work_items::deliver::DeliveryError;
+        let child = ComparisonFailure::from_delivery(DeliveryError::ItemInGoal {
+            title: "Ship the bracket".into(), kind: "ticket",
+        });
+        assert_eq!(child.error.localized(false), (
+            "This Work Item is part of the goal \u{2068}Ship the bracket\u{2069}.".to_string(),
+            "Add it to the goal, then accept the goal.".to_string(),
+        ));
+        assert_eq!(child.error.localized(true).0,
+            "此工作项属于目标 \u{2068}Ship the bracket\u{2069}。");
+        assert_eq!(child.error.situation(), Situation::Refused);
+        assert_eq!(child.error.details(),
+            "This ticket is part of the goal ‘Ship the bracket’. Merge it into the goal, then accept the goal.");
+        let work = ComparisonFailure::from_delivery(DeliveryError::GoalWorkNotAccepted {
+            title: "Ship the bracket".into(),
+        });
+        assert_eq!(work.error.localized(false).0,
+            "This change includes work of the goal \u{2068}Ship the bracket\u{2069} that has not been accepted.");
+        assert_eq!(work.error.localized(true), (
+            "此更改包含目标 \u{2068}Ship the bracket\u{2069} 尚未验收的工作。".to_string(),
+            "请将其添加到目标中，然后验收目标。".to_string(),
+        ));
+        assert_eq!(work.error.situation(), Situation::Refused);
     }
 
     #[test]
@@ -2893,7 +3150,7 @@ mod tests {
     #[test]
     fn work_items_detail_serializes_exactly_the_keys_the_host_page_declares() {
         let branch = |reference: &str, tip: &str| Branch { reference: reference.into(), tip: tip.into() };
-        let target = |reference: &str, tip: &str| DeliveryTarget { reference: reference.into(), tip: tip.into(), open: false };
+        let target = |reference: &str, tip: &str| DeliveryTarget { reference: reference.into(), tip: tip.into(), open: false, main: false, destination: None };
         let detail = Detail {
             id: "t01".into(),
             definition: Some(Item::new("t01".into(), "ticket", "Deliver the bracket".into())),
@@ -2906,6 +3163,7 @@ mod tests {
             events: vec![Event::new("comment", "alice".into(), Some("Ready".into()))],
             locations: vec![Location { reference: "refs/heads/task/t01".into(), tip: "a".repeat(40), error: None }],
             contributions_pending: false,
+            integrations: Vec::new(), integrations_error: None,
             contributions_error: None,
             contributions: vec![Contribution {
                 reference: "refs/heads/work/t01/one".into(), tip: "c".repeat(40),
@@ -2922,7 +3180,7 @@ mod tests {
         let keys: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
         assert_eq!(keys, host_declared_keys("WorkItemsSnapshot", Some("detail")));
         assert_eq!(value["deliveryTargets"], serde_json::json!([
-            {"reference": "refs/heads/release", "tip": "b".repeat(40), "open": false},
+            {"reference": "refs/heads/release", "tip": "b".repeat(40), "open": false, "destination": null},
         ]));
         let row_keys: Vec<_> = value["contributions"][0].as_object().unwrap().keys().cloned().collect();
         assert_eq!(row_keys, host_declared_keys("WorkItemsContribution", None));
@@ -2935,7 +3193,7 @@ mod tests {
     #[test]
     fn work_items_snapshot_serializes_exactly_the_keys_the_host_page_declares() {
         let snapshot = Snapshot {
-            context: "1".into(), read_version: 0, items: Vec::new(), detail: None, error: None, baseline_missing: false, create_base: None,
+            context: "1".into(), read_version: 0, items: Vec::new(), detail: None, error: None, baseline_missing: false, create_base: None, delegation_designs: Vec::new(),
             definition_admission_error: None, definition_receipt: None, requirement_receipt: None, comment: None,
             comparison: None, comparison_error: None, comparison_identity: false, history: None, checkout: None,
             checkout_pending: false, checkout_error: None,
@@ -2982,7 +3240,7 @@ mod tests {
             id: "id".into(), context: context.clone(), generation: "1".into(), item: "t01".into(),
             target: "refs/heads/main".into(), tip: "tip".into(), commit: "receipt".into(),
             receipt_path: "path".into(), receipt_parent: "parent".into(), receipt_undone: false,
-            actor: "actor".into(), operation: DeliveryChange::Undo,
+            actor: "actor".into(), trailers: String::new(), operation: DeliveryChange::Undo,
         };
         panel.record_delivery_outcome(&request, &DeliveryChangeOutcome::Recorded {
             target: "refs/heads/main".into(), commit: "c".into(), paths: vec![],
@@ -2999,7 +3257,7 @@ mod tests {
             id: "id".into(), context: "1".into(), generation: "1".into(), item: "item".into(),
             target: "refs/heads/main".into(), tip: "tip".into(), commit: "receipt".into(),
             receipt_path: "path".into(), receipt_parent: "parent".into(), receipt_undone: false,
-            actor: "actor".into(), operation: DeliveryChange::Undo,
+            actor: "actor".into(), trailers: String::new(), operation: DeliveryChange::Undo,
         };
         for outcome in [
             DeliveryChangeOutcome::NoChange,
@@ -3028,7 +3286,7 @@ mod tests {
             id: "id".into(), context: "1".into(), generation: "1".into(), item: "item".into(),
             target: "refs/heads/main".into(), tip: "tip".into(), commit: "receipt".into(),
             receipt_path: "path".into(), receipt_parent: "parent".into(), receipt_undone: false,
-            actor: "actor".into(), operation: DeliveryChange::Undo,
+            actor: "actor".into(), trailers: String::new(), operation: DeliveryChange::Undo,
         };
         let recorded = DeliveryChangeOutcome::Recorded {
             target: "refs/heads/main".into(), commit: "c".into(), paths: vec![],
@@ -3039,7 +3297,7 @@ mod tests {
         assert!(panel.delivery_results.is_empty(), "read/refresh must drop retained pins");
         panel.record_delivery_outcome(&request, &recorded);
         panel.snapshot = Some(Snapshot {
-            context: "1".into(), read_version: 0, items: Vec::new(), detail: None, error: None, baseline_missing: false, create_base: None,
+            context: "1".into(), read_version: 0, items: Vec::new(), detail: None, error: None, baseline_missing: false, create_base: None, delegation_designs: Vec::new(),
             definition_admission_error: None, definition_receipt: None, requirement_receipt: None, comment: None,
             comparison: None, comparison_error: None, comparison_identity: false, history: None, checkout: None,
             checkout_pending: false, checkout_error: None,
@@ -3061,7 +3319,7 @@ mod tests {
             id: "id".into(), context: "1".into(), generation: generation.into(), item: "item".into(),
             target: "refs/heads/main".into(), tip: "tip".into(), commit: "receipt".into(),
             receipt_path: "path".into(), receipt_parent: "parent".into(), receipt_undone: false,
-            actor: "actor".into(), operation: DeliveryChange::Undo,
+            actor: "actor".into(), trailers: String::new(), operation: DeliveryChange::Undo,
         };
         for index in 0..MAX_DELIVERY_RESULTS + 4 {
             panel.retain_delivery_result(
@@ -3474,7 +3732,7 @@ mod tests {
         let store = WorkItems::open(&root).unwrap();
         let discovery = store.discover().unwrap().into_iter().find(|item| item.id == "t01").unwrap();
         crate::work_items::git::set_test_fail_command_after("for-each-ref", 0);
-        let view = detail(&store, &discovery, true);
+        let view = detail(&store, &discovery, true, true);
         assert!(view.error.is_none(), "an optional probe hid the definition");
         assert_eq!(view.probe_error.as_ref().map(PageError::situation), Some(Situation::Unknown));
         assert_eq!(view.probe_error.as_ref().map(PageError::action), Some(Action::RetryRead));
@@ -3498,7 +3756,7 @@ mod tests {
         let store = WorkItems::open(&root).unwrap();
         let discovery = store.discover().unwrap().into_iter().find(|item| item.id == "goal").unwrap();
         crate::work_items::git::set_test_fail_command_after("ls-tree", 0);
-        let view = detail(&store, &discovery, true);
+        let view = detail(&store, &discovery, true, true);
         assert!(view.requirement_models.is_empty());
         assert_eq!(view.requirement_error.as_ref().map(PageError::situation), Some(Situation::Unknown));
         assert_eq!(view.requirement_error.as_ref().map(PageError::action), Some(Action::RetryRead));
@@ -3521,7 +3779,7 @@ mod tests {
         let store = WorkItems::open(&root).unwrap();
         let discovery = store.discover().unwrap().into_iter().find(|item| item.id == "goal").unwrap();
         crate::work_items::git::set_test_fail_command_after("for-each-ref", 0);
-        let view = detail(&store, &discovery, true);
+        let view = detail(&store, &discovery, true, true);
         assert!(view.error.is_none(), "an optional probe hides the goal view");
         assert_eq!(view.definition.as_ref().map(|item| item.id.as_str()), Some("goal"));
         assert!(view.edit_target.is_some(), "the goal pin was lost");
@@ -3537,7 +3795,7 @@ mod tests {
         let store = WorkItems::open(&root).unwrap();
         let discovery = store.discover().unwrap().into_iter().find(|item| item.id == "t01").unwrap();
         crate::work_items::git::set_test_fail_command_after("symbolic-ref", 0);
-        let view = detail(&store, &discovery, true);
+        let view = detail(&store, &discovery, true, true);
         assert!(view.edit_target.is_none());
         assert!(view.error.is_none(), "an optional probe hid the definition");
         assert_eq!(view.probe_error.as_ref().map(PageError::situation), Some(Situation::Unknown));
@@ -3627,6 +3885,287 @@ mod tests {
         assert_eq!(done["checkout"]["label"], "Alice", "{done}");
         drop(panel);
         remove_worktree(&git, &path);
+    }
+
+    #[test]
+    fn panel_accept_delivery_lists_no_destination_for_a_child() {
+        let (_owner, root, git, ticket_tip) = work_items_repo();
+        let goal = Item::new("parent-goal".into(), "goal", "Parent goal".into());
+        let mut ticket = format::parse_item(&git.blob(&ticket_tip, &Item::path("t01")).unwrap().unwrap()).unwrap();
+        ticket.links.push(format::Link { rel: "parent".into(), id: goal.id.clone(), extra: Default::default() });
+        let tree = git.tree_from(Some(&ticket_tip), &[
+            (Item::path(&goal.id), Some(format::item_bytes(&goal).unwrap())),
+            (Item::path(&ticket.id), Some(format::item_bytes(&ticket).unwrap())),
+        ]).unwrap();
+        let child = git.commit_object(&tree, &[ticket_tip], "Link ticket to goal").unwrap();
+        git.text(&["update-ref", "refs/heads/task/t01", &child]).unwrap();
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        assert!(panel.open(&context, "t01"));
+        panel.test_read_now();
+        let state = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+        assert_eq!(state["detail"]["deliveryTargets"], serde_json::json!([]),
+            "panel_accept_delivery: a child's detail must not offer a destination");
+    }
+
+    #[test]
+    fn panel_manual_actions_remain_distinct_after_reopening_an_assistant_conflict() {
+        let (_owner, root, git, task) = work_items_repo();
+        let (reference, copy) = contribution_branch(&git, &task, &format::new_id(), Some("Alice"));
+        let change = |base: &str, text: &[u8]| {
+            let tree = git.tree_from(Some(base), &[("notes.txt".into(), Some(text.into()))]).unwrap();
+            git.commit_object(&tree, &[base.into()], "Edit notes").unwrap()
+        };
+        let target = "refs/heads/task/t01";
+        let task_tip = change(&task, b"task\n");
+        let copy_tip = change(&copy, b"copy\n");
+        git.text(&["update-ref", target, &task_tip, &task]).unwrap();
+        git.text(&["update-ref", &reference, &copy_tip, &copy]).unwrap();
+        // The assistant prepares a comparison and releases its per-turn handle.
+        let mut integration = crate::work_items::Integration::start_pinned(
+            &root, (&reference, &copy_tip), (target, &task_tip),
+        ).unwrap();
+        integration.bind_review_item(Some("t01")).unwrap();
+        assert_eq!(integration.conflicts().unwrap().len(), 1);
+        let checkpoint = integration.checkpoint().unwrap();
+        let path = git.git_dir().join("intcad-work-items/worktrees").join(format!("{checkpoint}.json"));
+        assert!(path.is_file());
+
+        let (_copy_owner, linked) = linked_worktree(&git, reference.strip_prefix("refs/heads/").unwrap(), false, "resume-copy");
+        let mut panel = Panel::default();
+        panel.observe(Some(&linked));
+        let context = panel.context();
+        assert!(panel.open(&context, "t01"));
+        panel.test_read_now();
+        let host = Host { enabled: true, account: Some(crate::project::tickets::Person {
+            account: "native-account".into(), name: "Pat".into(),
+        }), ..Default::default() };
+        assert_eq!(serde_json::to_value(panel.snapshot().unwrap()).unwrap()["detail"]["integrations"][0]["id"], checkpoint);
+        panel.open_saved_comparison(&host, &context, &checkpoint, false).unwrap();
+        drop(panel);
+        assert!(path.is_file(), "closing the project keeps the resumed checkpoint");
+
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        assert!(panel.open(&context, "t01"));
+        panel.test_read_now();
+        panel.start_comparison(&host, &context, &reference, &copy_tip).unwrap();
+        let snapshot = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+        let id = snapshot["comparison"]["id"].as_str().unwrap();
+        assert_eq!(snapshot["comparison"]["formalDelivery"], false);
+        panel.cancel_comparison(&context, id).unwrap();
+        assert!(path.is_file(), "closing a comparison keeps its saved checkpoint");
+        panel.open_saved_comparison(&host, &context, &checkpoint, true).unwrap();
+        assert!(!path.exists(), "panel_manual_actions_remain_distinct: only the explicit Abandon retires the assistant's exact checkpoint");
+        assert_eq!(git.resolve(target).unwrap(), task_tip, "abandoning does not publish");
+        remove_worktree(&git, &linked);
+    }
+
+    #[test]
+    fn panel_abandons_a_saved_comparison_pinned_to_its_checkpoint() {
+        let (_owner, root, git, task) = work_items_repo();
+        let (reference, copy) = contribution_branch(&git, &task, &format::new_id(), Some("Alice"));
+        let change = |base: &str, text: &[u8]| {
+            let tree = git.tree_from(Some(base), &[("notes.txt".into(), Some(text.into()))]).unwrap();
+            git.commit_object(&tree, &[base.into()], "Edit notes").unwrap()
+        };
+        let target = "refs/heads/task/t01";
+        let task_tip = change(&task, b"task\n");
+        let copy_tip = change(&copy, b"copy\n");
+        git.text(&["update-ref", target, &task_tip, &task]).unwrap();
+        git.text(&["update-ref", &reference, &copy_tip, &copy]).unwrap();
+        let mut integration = crate::work_items::Integration::start_pinned(
+            &root, (&reference, &copy_tip), (target, &task_tip),
+        ).unwrap();
+        integration.bind_review_item(Some("t01")).unwrap();
+        let checkpoint = integration.checkpoint().unwrap();
+        // The item's own copy is open in a second window, so this checkout has no edit pin.
+        let (_copy_owner, linked) = linked_worktree(&git, "task/t01", false, "abandon-copy");
+        let host = Host { enabled: true, account: Some(crate::project::tickets::Person {
+            account: "native-account".into(), name: "Pat".into(),
+        }), ..Default::default() };
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        assert!(panel.open(&context, "t01"));
+        panel.test_read_now();
+        let state = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+        assert!(state["detail"]["editTarget"].is_null(), "the item's copy is open elsewhere");
+        assert_eq!(state["detail"]["integrations"][0]["id"], checkpoint);
+        panel.open_saved_comparison(&host, &context, &checkpoint, true).unwrap();
+        assert!(!git.git_dir().join(format!("intcad-work-items/worktrees/{checkpoint}.json")).exists(),
+            "the Abandon is pinned to the exact checkpoint, not to a definition edit");
+        remove_worktree(&git, &linked);
+    }
+
+    #[test]
+    fn panel_refuses_a_stale_abandon_and_side_change_and_keeps_the_import() {
+        let (_owner, root, git, task) = work_items_repo();
+        let (reference, copy) = contribution_branch(&git, &task, &format::new_id(), Some("Alice"));
+        let change = |base: &str, text: &[u8]| {
+            let tree = git.tree_from(Some(base), &[("notes.txt".into(), Some(text.into()))]).unwrap();
+            git.commit_object(&tree, &[base.into()], "Edit notes").unwrap()
+        };
+        let target = "refs/heads/task/t01";
+        let task_tip = change(&task, b"task\n");
+        let copy_tip = change(&copy, b"copy\n");
+        git.text(&["update-ref", target, &task_tip, &task]).unwrap();
+        git.text(&["update-ref", &reference, &copy_tip, &copy]).unwrap();
+        let mut integration = crate::work_items::Integration::start_pinned(
+            &root, (&reference, &copy_tip), (target, &task_tip),
+        ).unwrap();
+        integration.bind_review_item(Some("t01")).unwrap();
+        let checkpoint = integration.checkpoint().unwrap();
+        let host = Host { enabled: true, account: Some(crate::project::tickets::Person {
+            account: "native-account".into(), name: "Pat".into(),
+        }), ..Default::default() };
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        assert!(panel.open(&context, "t01"));
+        panel.test_read_now();
+        panel.open_saved_comparison(&host, &context, &checkpoint, false).unwrap();
+        let id = serde_json::to_value(panel.snapshot().unwrap()).unwrap()["comparison"]["id"]
+            .as_str().unwrap().to_owned();
+
+        // Another window imports an edit into the same saved comparison.
+        let mut other = crate::work_items::Integration::resume(&root, &checkpoint).unwrap();
+        let mode = other.conflicts().unwrap().into_iter().find(|conflict| conflict.path == "notes.txt")
+            .unwrap().stages[0].mode.clone();
+        other.stage_validated_model("notes.txt", &mode, b"imported in another window\n").unwrap();
+        other.checkpoint().unwrap();
+
+        // The page that saw the earlier state cannot discard the import.
+        assert!(panel.open_saved_comparison(&host, &context, &checkpoint, true).is_err(),
+            "a stale Abandon is refused");
+        assert!(git.git_dir().join(format!("intcad-work-items/worktrees/{checkpoint}.json")).is_file(),
+            "the refused Abandon deleted nothing");
+        // Nor can it change that file's side.
+        assert!(panel.choose_comparison(&host, &context, &id, "notes.txt", "current").is_err(),
+            "a stale side change is refused");
+        let after = crate::work_items::Integration::resume(&root, &checkpoint).unwrap();
+        assert!(after.conflicts().unwrap().iter().all(|conflict| conflict.path != "notes.txt"),
+            "the imported result is still saved");
+    }
+
+    #[test]
+    fn panel_saved_comparison_scan_failure_is_a_typed_read_notice() {
+        let (_owner, root, git, _task) = work_items_repo();
+        std::fs::create_dir_all(git.git_dir().join("intcad-work-items")).unwrap();
+        std::fs::write(git.git_dir().join("intcad-work-items/worktrees"), b"not a directory").unwrap();
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        assert!(panel.open(&context, "t01"));
+        panel.test_read_now();
+        let state = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+        assert_eq!(state["detail"]["integrationsError"]["action"], "retry_read", "{state}");
+        assert!(state["detail"]["integrationsError"]["situation"].is_string(), "a failed scan is a typed read notice");
+        assert_eq!(state["detail"]["integrations"].as_array().map(Vec::len), Some(0),
+            "an unreadable saved list is not an empty saved list");
+    }
+
+    #[test]
+    fn panel_history_names_who_undid_a_delivery_and_when() {
+        let (_owner, _root, git, task) = work_items_repo();
+        let message = "Work Items: undo delivery abc\n\nWork-Items-Reverts: abc\nWork-Items-Actor: bob\n";
+        let tree = git.commit_tree(&task).unwrap();
+        let undo = git.commit_object(&tree, std::slice::from_ref(&task), message).unwrap();
+        let mut event = Event::new("delivery", "alice".into(), None);
+        event.extra = serde_json::from_value(serde_json::json!({
+            "target": task, "source": task, "candidate": tree,
+        })).unwrap();
+        let receipt = HistoryReceipt::from_verified(&git, crate::work_items::deliver::Receipt {
+            event, path: ".intcad/work-items/t01/events/delivery.json".into(), commit: task.clone(),
+            present: true, undone: true, undo_change: Some(undo.clone()),
+        }).unwrap();
+        let value = serde_json::to_value(receipt).unwrap();
+        assert_eq!(value["actor"], "alice", "the delivery's own actor stays recorded");
+        assert_eq!(value["undoneActor"], "bob", "{value}");
+        assert!(value["undoneAt"].as_str().is_some_and(|at| !at.is_empty()), "{value}");
+    }
+
+    #[test]
+    fn panel_manual_actions_remain_distinct_for_goal_destination_conflicts() {
+        use super::super::{Actor, Integration, kinds};
+        let (_owner, root, git, task) = work_items_repo();
+        let goal_ref = "refs/heads/task/goal";
+        let destination = "refs/heads/release";
+        let mut goal = Item::new("goal".into(), "goal", "Goal".into());
+        kinds::set_goal(&mut goal, &kinds::GoalSpec {
+            delivery_target: Some(destination.into()), design_path: Some("Bracket.sc".into()),
+        });
+        let tree = git.tree_from(Some(&task), &[
+            (Item::path("goal"), Some(format::item_bytes(&goal).unwrap())),
+            ("notes.txt".into(), Some(b"goal\n".to_vec())),
+        ]).unwrap();
+        let goal_tip = git.commit_object(&tree, std::slice::from_ref(&task), "Goal revision").unwrap();
+        git.text(&["update-ref", goal_ref, &goal_tip]).unwrap();
+        let tree = git.tree_from(Some(&task), &[("notes.txt".into(), Some(b"main design\n".to_vec()))]).unwrap();
+        let destination_tip = git.commit_object(&tree, std::slice::from_ref(&task), "Destination revision").unwrap();
+        git.text(&["update-ref", destination, &destination_tip]).unwrap();
+        let mut outgoing = Integration::start(&root, goal_ref, destination).unwrap();
+        outgoing.bind_review_item(Some("goal")).unwrap();
+        assert_eq!(outgoing.conflicts().unwrap().len(), 1);
+        let saved = outgoing.checkpoint().unwrap();
+        let actor = Actor::human("native-account").unwrap();
+        let error = panel_goal::AcceptanceReview::open(&root, actor, "goal", &goal_tip, || true).err().unwrap();
+        assert_eq!(error.refusal(), Some(super::super::RefusalReason::ChooseEachFile));
+
+        let host = Host { enabled: true, account: Some(crate::project::tickets::Person {
+            account: "native-account".into(), name: "Pat".into(),
+        }), ..Default::default() };
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        assert!(panel.open(&context, "goal"));
+        panel.test_read_now();
+        panel.open_saved_comparison(&host, &context, &saved, false).unwrap();
+        let snapshot = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+        assert_eq!(snapshot["comparison"]["formalDelivery"], true);
+        assert_eq!(snapshot["comparison"]["targetTip"], destination_tip);
+        let id = snapshot["comparison"]["id"].as_str().unwrap();
+        assert!(panel.choose_comparison(&host, &context, id, "notes.txt", "current").is_err());
+        panel.close_comparison(&context, id).unwrap();
+        panel.test_read_now();
+        panel.open_saved_comparison(&host, &context, &saved, true).unwrap();
+
+        let child_ref = "refs/heads/task/t01";
+        let tree = git.tree_from(Some(&task), &[("notes.txt".into(), Some(b"ticket\n".to_vec()))]).unwrap();
+        let child_tip = git.commit_object(&tree, &[task], "Ticket revision").unwrap();
+        git.text(&["update-ref", child_ref, &child_tip]).unwrap();
+        let mut incoming = Integration::start(&root, child_ref, goal_ref).unwrap();
+        incoming.bind_review_item(Some("goal")).unwrap();
+        assert_eq!(incoming.conflicts().unwrap().len(), 1);
+        let saved = incoming.checkpoint().unwrap();
+        assert!(panel.open(&context, "t01"));
+        panel.test_read_now();
+        assert!(panel.open_saved_comparison(&host, &context, &saved, false).is_err());
+        assert!(panel.open(&context, "goal"));
+        panel.test_read_now();
+        panel.open_saved_comparison(&host, &context, &saved, false).unwrap();
+        let snapshot = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+        assert_eq!(snapshot["comparison"]["formalDelivery"], false);
+        assert_eq!(snapshot["comparison"]["targetRef"], goal_ref);
+        panel.cancel_comparison(&context, snapshot["comparison"]["id"].as_str().unwrap()).unwrap();
+
+        panel.start_goal_update(&host, &context, destination, &destination_tip).unwrap();
+        let snapshot = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+        let comparison = &snapshot["comparison"];
+        assert_eq!(comparison["targetRef"], goal_ref);
+        assert_eq!(comparison["formalDelivery"], false);
+        let id = comparison["id"].as_str().unwrap();
+        panel.choose_comparison(&host, &context, id, "notes.txt", "current").unwrap();
+        panel.prepare_comparison(&host, &context, id).unwrap();
+        let snapshot = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+        let candidate = snapshot["comparison"]["candidate"]["commit"].as_str().unwrap();
+        panel.publish_comparison_outcome(&host, &context, id, candidate).unwrap();
+        assert_eq!(git.resolve(goal_ref).unwrap(), candidate);
+        assert_eq!(git.resolve(destination).unwrap(), destination_tip);
+        panel_goal::AcceptanceReview::open(&root, Actor::human("native-account").unwrap(), "goal", candidate, || true)
+            .map_err(|error| error.to_string()).unwrap();
     }
 
     #[test]
@@ -3894,6 +4433,7 @@ mod tests {
         let request = super::panel_goal::Request {
             id: "id".into(), context: "context".into(), item: "goal".into(),
             tip: "tip".into(), actor: "actor".into(),
+            trailers: super::super::Actor::human("actor").unwrap().trailers(),
         };
         let receipt = GoalReceipt {
             commit: "commit".into(), reference: "refs/heads/task/goal".into(),
