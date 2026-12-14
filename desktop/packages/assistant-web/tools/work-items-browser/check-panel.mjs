@@ -308,7 +308,7 @@ await fixture(async function acceptAndDeliverOnce(page, push, language, strings)
   const entry = page.getByRole('button', { name: language === 'zh' ? '去验收' : 'Review delivery', exact: true });
   assert.equal(await entry.count(), 1, 'acceptAndDeliverOnce: a ready goal has one delivery review entry');
   await entry.click();
-  const sent = await page.evaluate(() => window.messages.find(message => message.type === 'ticket_work_items_goal_accept_review'));
+  const sent = await page.evaluate(() => window.messages.filter(message => message.type === 'ticket_work_items_goal_accept_review').at(-1));
   const shell = page.locator('[data-work-items-review]');
   await push({ workItems, workItemsInbox: inbox, workItemsGoalPage: 'page',
     workItemsGoal: { ...sent, status: 'failed', error: { refusal: 'choose_each_file', situation: 'foreign_changes' } } });
@@ -438,7 +438,7 @@ await fixture(async function deliveryWhyAndUndo(page, push, language, words) {
     item: goal.goal, commit: open.commit, receiptPath: open.receiptPath };
   const deliveredModel = { path: 'private/Bracket.sc', mode: '100644', object: 'private-object' };
   const inventory = { page: open.page, request: open.request, status: 'ready',
-    view: { request: snapshotPin, models: [{ ...deliveredModel, path: 'unrelated/Bracket.sc' },
+    view: { request: snapshotPin, models: [{ ...deliveredModel, path: 'unrelated/Bracket.sc' }, deliveredModel,
       { ...deliveredModel, path: 'snapshot-sentinel-7719/Part.sc' }], activity: [],
       notices: [{ path: 'notice-sentinel-7719/Part.sc', reason: 'json_blob_size' }] } };
   await push({ ...snapshotHistory, workItemsSnapshot: inventory });
@@ -542,7 +542,7 @@ async function openAcceptance(page, push, strings, review) {
   const inbox = { loaded: true, generation: 9, goals: [goal], requests: [] };
   await push({ workItems, workItemsInbox: inbox, workItemsGoalPage: 'page' });
   await page.getByRole('button', { name: strings.workItemsAcceptReview, exact: true }).click();
-  const sent = await page.evaluate(() => window.messages.find(message => message.type === 'ticket_work_items_goal_accept_review'));
+  const sent = await page.evaluate(() => window.messages.filter(message => message.type === 'ticket_work_items_goal_accept_review').at(-1));
   await push({ workItems, workItemsInbox: inbox, workItemsGoalPage: 'page',
     workItemsGoal: { ...sent, operation: 'accept_review', status: 'acceptance_ready', review } });
   return page.locator('[data-work-items-review]');

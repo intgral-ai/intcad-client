@@ -44,6 +44,13 @@ async function saveFailureOffersOneAction(browser, language) {
     });
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await page.waitForFunction(() => !!window.__assistantHost);
+    const scanBase = { view: 'tickets', project: true, dark: false, language, strings,
+      workItemsCanComment: true, workItemsContext: '1', tickets: [], selected: null, record: [], error: null };
+    const scanPush = async value => {
+      await page.evaluate(([base, next]) => window.__assistantHost.state({ ...base, ...next }), [scanBase, value]);
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    };
+    await scanWorkItemsSurfaces(page, scanPush, language, strings);
     const details = "fatal: Unable to create '/tmp/project/.git/index.lock': File exists";
     const zh = language === 'zh';
     const state = {
@@ -143,11 +150,6 @@ async function saveFailureOffersOneAction(browser, language) {
     await draft.waitFor();
     assert.equal(await draft.inputValue(), 'Keep my draft');
     assert.ok(!(await page.locator('body').innerText()).includes(id), 'orphan draft identifiers stay in details');
-    const push = async value => {
-      await page.evaluate(v => window.__assistantHost.state(v), value);
-      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    };
-    await scanWorkItemsSurfaces(page, push, language, strings);
     console.log(`saveFailureOffersOneAction (${language}): passed`);
   } finally {
     await page.close();
