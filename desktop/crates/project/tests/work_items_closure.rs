@@ -1664,7 +1664,7 @@ fn an_agent_goal_delivery_review_flows_through_the_integrate_command() {
         &project.root,
         &agent_actor(),
         GOAL,
-        &review["review"].as_str().unwrap(),
+        review["review"].as_str().unwrap(),
         &project.base,
     )
     .unwrap();
