@@ -1,6 +1,6 @@
 //! Definition writes dedicated to the native Tickets host.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::{RawValue, to_raw_value}};
@@ -434,28 +434,50 @@ pub(super) fn create_base(git: &Git) -> Result<Option<DefinitionPin>, GitError> 
         return Ok(None);
     }
     // A goal's own copy (its task branch, a contribution from it, a child's branch) carries
-    // the goal's work; new work starts from the destination, not from someone's copy.
-    if checkout_goal(git, &tip)?.is_some() {
+    // the goal's work; new work starts from the destination, not from someone's copy. The
+    // branch says whose copy it is: a destination may hold a delivered goal and still take
+    // new work.
+    if checkout_goal(git, &reference, &tip)?.is_some() {
         return Ok(None);
     }
     Ok(Some(DefinitionPin { reference, tip }))
 }
 
-/// The goal whose definition the checked-out tip carries, if the open copy belongs to one.
-/// Only the tip's own tree is read: no history walk and no link following.
-fn checkout_goal(git: &Git, tip: &str) -> Result<Option<String>, GitError> {
-    let entries = git.text(&["ls-tree", "-r", "-z", "--name-only", tip, "--", ".intcad/work-items"])?;
-    for path in entries.split_terminator('\0').take(1024) {
-        let Some(id) = format::definition_id(path) else { continue };
-        format::safe_id(id).map_err(|error| GitError::Repository(error.to_string()))?;
-        let Some(bytes) = git.blob(tip, path)? else { continue };
-        if let Ok(item) = format::parse_item(&bytes)
-            && item.kind == "goal"
-        {
-            return Ok(Some(item.title));
+/// The goal whose copy the checked-out branch is, decided from the branch name and the
+/// definition it names at the tip. A goal's own task branch, a child's branch whose parent
+/// chain reaches a goal, and a contribution copy of either are goal copies; any other branch,
+/// including a destination whose tree holds delivered goals, is not. Only tips are read.
+fn checkout_goal(git: &Git, reference: &str, tip: &str) -> Result<Option<String>, GitError> {
+    let item = if let Some(id) = reference.strip_prefix("refs/heads/task/") {
+        id
+    } else if let Some(rest) = reference.strip_prefix("refs/heads/work/") {
+        rest.split('/').next().unwrap_or_default()
+    } else {
+        return Ok(None);
+    };
+    if item.is_empty() {
+        return Ok(None);
+    }
+    let mut pending = vec![item.to_owned()];
+    let mut seen = BTreeSet::new();
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id.clone()) {
+            continue;
         }
+        let Some(found) = definition_at(git, tip, &id)? else { continue };
+        if found.kind == "goal" {
+            return Ok(Some(found.title));
+        }
+        pending.extend(found.links.into_iter().filter(|link| link.rel == "parent").map(|link| link.id));
     }
     Ok(None)
+}
+
+/// One definition at one tip, when the tree holds a readable one.
+fn definition_at(git: &Git, tip: &str, id: &str) -> Result<Option<Item>, GitError> {
+    format::safe_id(id).map_err(|error| GitError::Repository(error.to_string()))?;
+    let Some(bytes) = git.blob(tip, &Item::path(id))? else { return Ok(None) };
+    Ok(format::parse_item(&bytes).ok())
 }
 
 pub(super) fn edit_target(git: &Git, discovery: &Discovery) -> Result<Option<DefinitionPin>, WorkItemsError> {
@@ -800,7 +822,7 @@ pub(super) fn record(store: &WorkItems, actor: &Actor, request: &Request) -> Res
     let title = title.trim();
     let (id, bytes, creates, message) = match request {
         Request::Create(draft) => {
-            if let Some(title) = checkout_goal(git, parent)? {
+            if let Some(title) = checkout_goal(git, &pin.reference, parent)? {
                 return Ok(DefinitionResult::refused(super::RefusalReason::NewWorkFromMain,
                     format!("the open copy belongs to the goal ‘{title}’; create new work from the destination")));
             }
@@ -1128,7 +1150,7 @@ mod tests {
         };
         let delivered = create(&head, &[(Item::path("goal-copy"), Some(format::item_bytes(&goal).unwrap()))]);
         // The goal was delivered once, so the destination's own tree contains it too.
-        git.text(&["update-ref", "refs/heads/main", &delivered, &head]).unwrap();
+        git.text(&["update-ref", "refs/heads/main", &delivered]).unwrap();
         let child = { let mut child = Item::new("child-copy".into(), "ticket", "Rework".into());
             child.links.push(Link { rel: "parent".into(), id: "goal-copy".into(), extra: Default::default() });
             child };
@@ -1161,13 +1183,14 @@ mod tests {
             git.text(&["checkout", "-q", branch]).unwrap();
             assert!(create_base(&git).unwrap().is_none(), "{branch}: no create form on a goal copy");
             let before = git.text(&["for-each-ref"]).unwrap();
+            let files = git.status().unwrap();
             let draft = CreateDefinition { base: DefinitionPin { reference: branch.into(), tip: tip.clone() },
                 kind: DefinitionKind::Ticket, title: "New ticket".into(), description: String::new() };
             let result = record(&store, &actor(), &Request::Create(draft)).unwrap();
             assert!(matches!(result, DefinitionResult::Refused { .. }),
                 "{branch}: new work never starts on a goal copy");
             assert_eq!(git.text(&["for-each-ref"]).unwrap(), before, "{branch}: the refusal wrote nothing");
-            assert!(git.status().unwrap().is_empty(), "{branch}: the refusal changed no file");
+            assert_eq!(git.status().unwrap(), files, "{branch}: the refusal changed no file");
         }
 
         // A goal child keeps its own goal-linked route.
