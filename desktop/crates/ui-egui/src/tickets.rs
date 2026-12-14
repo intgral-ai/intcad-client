@@ -173,6 +173,10 @@ pub struct State {
     /// A reopen asked the host to recreate/load the page; only its own ready handshake clears it.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) page_reload_requested: bool,
+    /// The page was opened (first show or reopen) and no explicit close came since: only such a
+    /// generation's ready handshake may admit writes.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) page_open: bool,
     /// The shared web review shell has a review open; it drives placement for every review type.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) review_open: bool,
@@ -537,6 +541,7 @@ pub(crate) fn revoke_readiness(app: &mut SolveApp) {
 /// The Tickets page was closed explicitly: unload it and withdraw the admission at once.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn page_closed(app: &mut SolveApp) {
+    app.tickets.page_open = false;
     goal_page_reset(app, false);
     revoke_readiness(app);
 }
@@ -545,8 +550,17 @@ pub fn page_closed(app: &mut SolveApp) {
 /// `ready` handshake (load / reload / reopen alike); the host reloads the reused WebView.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn page_reopened(app: &mut SolveApp) {
+    app.tickets.page_open = true;
     goal_page_reset(app, false);
     app.tickets.page_reload_requested = true;
+}
+
+/// Whether the Tickets page was opened (first show or reopen) and not closed since. A `ready`
+/// message is the handshake of an opened generation only; a page hidden behind another panel
+/// stays open, an explicitly closed one does not.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn page_open(app: &SolveApp) -> bool {
+    app.tickets.page_open
 }
 
 /// The host takes one pending reload request for the Tickets WebView.
@@ -1465,6 +1479,10 @@ pub fn poll_goal(app: &mut SolveApp, ctx: &egui::Context) {
 /// Only this post-layout WebView path may finish a live review request.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn goal_frame(app: &mut SolveApp, ctx: &egui::Context, visible: bool, inbox_settled: bool) {
+    // The page placed in the window for the first time is an opened generation, as a reopen is.
+    if visible {
+        app.tickets.page_open = true;
+    }
     goal::visibility(app, visible);
     contribution::visibility(app, visible);
     goal::poll(app, ctx, inbox_settled && !ctx.will_discard());
@@ -1958,9 +1976,14 @@ pub fn start(app: &mut SolveApp, ctx: &egui::Context, id: &str, seen: u64) {
 }
 
 /// The conversation's card of a ticket the agent drafted: the right rail's Tickets panel opens on
-/// that ticket.
+/// that ticket through the same reactivation as the rail's row and a chat request.
 pub fn show(app: &mut SolveApp, id: &str) {
-    app.preferences.right_rail_open = crate::right_rail::Item::Tickets.id().to_string();
+    #[cfg(not(target_arch = "wasm32"))]
+    show_page(app);
+    #[cfg(target_arch = "wasm32")]
+    {
+        app.preferences.right_rail_open = crate::right_rail::Item::Tickets.id().to_string();
+    }
     app.tickets.selected = Some(id.to_string());
     app.tickets.goal = None;
     app.tickets.expanded = false;

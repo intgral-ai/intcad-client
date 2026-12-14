@@ -2381,7 +2381,6 @@ fn a_completed_scan_that_cannot_read_an_item_is_not_ready() {
     let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
     settle_ready_window(&mut usable);
     assert_eq!(usable.state()["workItemsReady"], true);
-    let before = usable.git.text(&["show-ref"]).unwrap();
     // A write the window admitted while it was ready waits for the person's approval.
     let request = ui::agent_chat::test_in_app_tool_request_live(&mut usable.app, scope, json!({
         "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
@@ -2400,6 +2399,7 @@ fn a_completed_scan_that_cannot_read_an_item_is_not_ready() {
     // read, so the bound goal's outcome is unknown.
     let head = usable.git.resolve("HEAD").unwrap();
     usable.git.text(&["update-ref", "refs/heads/task/lost", &head]).unwrap();
+    let before = usable.git.text(&["show-ref"]).unwrap();
     let scanned = usable.inbox(|inbox| inbox["goals"][0]["unknown"] == true);
     assert_eq!(scanned["goals"][0]["goal"], "goal");
     assert_ne!(usable.state()["workItemsReady"], true,

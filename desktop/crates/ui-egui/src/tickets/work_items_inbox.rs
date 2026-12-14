@@ -274,7 +274,8 @@ impl State {
 
     /// The one predicate behind both the human handler and Work Items readiness: the inbox is
     /// loaded, not mid-read or mid-write, writable, bound to this goal (and session when given),
-    /// and the goal's row is complete and writable.
+    /// and the goal's row is complete and writable. An item the scan could not read makes the
+    /// row incomplete, so neither this predicate nor the human handler answers for the goal.
     pub(super) fn goal_ready(&self, goal: &str, session: Option<u64>) -> bool {
         let Some(scope) = &self.scope else { return false };
         if scope.writer.is_none() || !self.snapshot.loaded {
@@ -732,6 +733,9 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
         let mut goal_incomplete = destinations_limited || goal_spec.is_none()
             || gate.as_ref().is_none_or(|gate| !gate.current)
             || target.as_ref().is_some_and(|target| incomplete_history.contains(&target.tip));
+        // A completed scan whose bounded inventory holds an item it cannot read cannot vouch
+        // for this goal: the row is incomplete, not merely unknown, so no response answers it.
+        goal_incomplete |= unreadable_items;
         let mut outstanding = false;
         let (linked, mut related) = gate::goal_scope(&tasks, item);
         if let Some(report) = &gate {

@@ -719,7 +719,11 @@ impl AssistantWeb {
             Some("ready") => {
                 self.told.clear();
                 if self.page == Page::Tickets {
-                    solidcraft_ui_egui::tickets::goal_page_reset(solve, true);
+                    // Only a generation that was opened (first show / reopen) is admitted: a late
+                    // handshake from the hidden page after an explicit close admits nothing.
+                    if solidcraft_ui_egui::tickets::page_open(solve) {
+                        solidcraft_ui_egui::tickets::goal_page_reset(solve, true);
+                    }
                 } else {
                     web::page_ready(solve);
                 }
