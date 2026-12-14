@@ -61,13 +61,15 @@ available through either controller command.
 
 `inputs.json` binds each source to its path relative to **desktop/** and its
 mode. It selects the private intake at `de4f00bde2822508f973250de0ae39d163e3e154`;
-this is input provenance, not a required value for current HEAD. Only
-`agent-package.mjs` and `remove-enterprise.mjs` have the archived line framing
-removed, and both resulting digests must match donor
-`70e6855475aa55906128f8b7fd022259fbf062a4`. All fifteen Agent modules,
-standalone pins, Node notice and both skill sets use the reviewed intake
-bytes. New unlisted files are not mounted. Stage/smoke and the workflow
-runtime are not inputs. The original entry points still exit 78.
+this is input provenance, not a required value for current HEAD.
+`agent-package.mjs` and `remove-enterprise.mjs` are pinned at the restored
+donor bytes of `70e6855475aa55906128f8b7fd022259fbf062a4`: the INT-1501
+entry-point hold was lifted on the owner's decision of 2026-12-14
+(intcad-client#204), so the files no longer carry the archived line framing.
+The controller still reconstructs framed bytes if a pin names a `donor`
+digest. All fifteen Agent modules, standalone pins, Node notice and both
+skill sets use the reviewed intake bytes. New unlisted files are not mounted.
+Stage/smoke and the workflow runtime are not inputs.
 
 The 713 distinct archive contents are verified against lock SHA-512s. The
 sorted, newline-separated lowercase hex digests (no final newline) must hash
