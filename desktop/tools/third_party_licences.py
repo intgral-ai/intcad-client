@@ -7,8 +7,9 @@ package (binary `intcad`) and the `solidcraft-cli` package (binary
 generator: walk the `cargo metadata` resolve graph from those two roots, read
 each crate's own licence files from its source directory, group identical
 texts, and print one section per distinct text. A nested git crate falls back
-to the licence files at the root of its pinned checkout, and
-`epaint_default_fonts` contributes the font notices it ships in `fonts/`.
+to the licence files at the `.git` boundary of its pinned checkout, and fails
+if that boundary is missing; `epaint_default_fonts` contributes the font
+notices it ships in `fonts/`.
 
 Unlike the original, a crate whose licence text cannot be found is an error
 unless it has an explicit, reviewed entry in EXCEPTIONS. Cargo's dependency
@@ -182,22 +183,16 @@ def licence_files(directory: Path, package: dict) -> list[str]:
     return texts
 
 
-def is_checkout_root(directory: Path) -> bool:
-    """Whether a directory is the root of a cargo git checkout."""
-    if (directory / ".git").exists():
-        return True
-    try:
-        manifest = (directory / "Cargo.toml").read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return False
-    return any(line.strip() == "[workspace]" for line in manifest.splitlines())
-
-
 def checkout_root(directory: Path) -> Path | None:
-    """The root of the cargo git checkout that contains a crate manifest."""
+    """The `.git` boundary of the cargo git checkout containing a crate manifest.
+
+    Cargo's checkouts under `$CARGO_HOME/git/checkouts/<repo>-<hash>/<rev>/`
+    carry a `.git` entry at the root. An intermediate workspace manifest is not
+    a checkout boundary and must not stop the search.
+    """
     current = directory
     while True:
-        if is_checkout_root(current):
+        if (current / ".git").exists():
             return current
         if current.parent == current:
             return None
@@ -223,7 +218,12 @@ def licence_texts(directory: Path, package: dict) -> list[str]:
 
     if not texts and (package.get("source") or "").startswith("git+"):
         root = checkout_root(directory)
-        if root is not None and root != directory:
+        if root is None:
+            raise LicenceError(
+                f"{name} {version}: no .git checkout boundary found above {directory}; "
+                "cannot locate the repository's licence files"
+            )
+        if root != directory:
             texts.extend(licence_files(root, {}))
     return texts
 

@@ -9,13 +9,14 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = ROOT / "tests/fixtures/third_party_licences"
-METADATA = FIXTURE / "metadata.json"
+SOURCE_FIXTURE = ROOT / "tests/fixtures/third_party_licences"
+MODULE_PATH = ROOT / "desktop/tools/third_party_licences.py"
 MODULE_PATH = ROOT / "desktop/tools/third_party_licences.py"
 RULE = "=" * 80
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
@@ -33,8 +34,22 @@ def load_module():
 licences = load_module()
 
 
-def fixture_metadata() -> dict:
-    return json.loads(METADATA.read_text(encoding="utf-8").replace("{root}", str(FIXTURE)))
+def build_fixture(with_git: bool = True):
+    """Copy the fixture tree so the test can create the untrackable .git marker."""
+    directory = tempfile.TemporaryDirectory(prefix="intcad-licences-")
+    fixture = Path(directory.name) / "third_party_licences"
+    shutil.copytree(SOURCE_FIXTURE, fixture)
+    if with_git:
+        (fixture / "checkout/nested/.git").write_text("gitdir: fixture\n", encoding="utf-8")
+    return directory, fixture
+
+
+_FIXTURE_DIRECTORY, FIXTURE = build_fixture()
+
+
+def fixture_metadata(root: Path | None = None) -> dict:
+    root = FIXTURE if root is None else root
+    return json.loads((root / "metadata.json").read_text(encoding="utf-8").replace("{root}", str(root)))
 
 
 def sections(text: str) -> list[tuple[str, str]]:
@@ -115,7 +130,7 @@ class RenderingTests(unittest.TestCase):
         self.assertEqual(1, len(git_sections))
         self.assertEqual("gitdep 1.0.0", git_sections[0][0])
 
-    def test_nested_git_crate_reads_licences_from_its_checkout_root(self) -> None:
+    def test_nested_git_crate_reads_licences_from_its_git_checkout_root(self) -> None:
         rendered = self.render()
         for text in (
             "Nested checkout MIT fixture text.",
@@ -125,6 +140,7 @@ class RenderingTests(unittest.TestCase):
             matches = [section for section in sections(rendered) if section[1] == text]
             self.assertEqual(1, len(matches), text)
             self.assertEqual("nested-git 1.1.0", matches[0][0])
+        self.assertNotIn("Nested workspace MIT fixture text.", rendered)
 
     def test_epaint_font_notices_are_read_from_the_crate(self) -> None:
         rendered = self.render()
@@ -174,6 +190,15 @@ class FailureTests(unittest.TestCase):
         message = str(caught.exception)
         self.assertIn("excepted 0.1.0", message)
         self.assertIn("EXCEPTIONS", message)
+
+    def test_git_crate_without_a_git_checkout_boundary_fails(self) -> None:
+        directory, root = build_fixture(with_git=False)
+        with directory:
+            with self.assertRaises(licences.LicenceError) as caught:
+                licences.render(licences.reachable(fixture_metadata(root)), EXCEPTION)
+        message = str(caught.exception)
+        self.assertIn("nested-git 1.1.0", message)
+        self.assertIn(".git", message)
 
     def test_exception_is_bound_to_the_locked_source(self) -> None:
         wrong_source = {("excepted", "0.1.0", "registry+https://wrong.invalid/index"): "reviewed"}

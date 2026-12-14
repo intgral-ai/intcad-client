@@ -87,7 +87,7 @@
       "license": "MIT OR Apache-2.0",
       "license_file": null,
       "repository": "https://example.invalid/nested",
-      "manifest_path": "{root}/checkout/nested/crates/nested/Cargo.toml",
+      "manifest_path": "{root}/checkout/nested/nested-workspace/crates/nested/Cargo.toml",
       "source": "git+https://example.invalid/nested?rev=123456#123456"
     },
     {
