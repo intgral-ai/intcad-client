@@ -10,7 +10,7 @@ use intcad_project::command;
 use intcad_project::project::tickets::{Host, Person};
 use intcad_project::work_items::{
     Actor, Check, CheckResult, CreateDraft, Event, Git, Item, Link, WorkItems, close_goal,
-    deliver_goal, format, gate, kinds,
+    deliver_goal_checked, format, gate, kinds,
 };
 use serde_json::{Value, json};
 use solidcraft_engine::Session;
@@ -185,6 +185,18 @@ fn human_actor() -> Actor {
 
 fn agent_actor() -> Actor {
     Actor::agent("alice", "claude").unwrap()
+}
+
+/// The admitted window writer: these fixtures exercise the writer itself, which every real
+/// window reaches with its live writer check.
+fn deliver_checked(
+    root: &std::path::Path,
+    actor: &Actor,
+    goal: &str,
+    review: &str,
+    target: &str,
+) -> Result<intcad_project::work_items::Delivery, intcad_project::work_items::DeliveryError> {
+    deliver_goal_checked(root, actor, goal, review, target, || true)
 }
 
 fn box_design(length: u32, width: u32, height: u32) -> Vec<u8> {
@@ -529,7 +541,7 @@ fn panel_accept_delivery_refuses_a_warning_in_the_locked_task_ref_scan() {
     let project = Project::new("panel-accept-strict-refs");
     let (_, candidate) = build_passing(&project, "refs/heads/main", false);
     std::fs::write(project.root.join(".git/refs/heads/task/unreadable"), "a broken ref\n").unwrap();
-    let result = deliver_goal(&project.root, &Actor::human("alice").unwrap(), GOAL, &candidate.review, &project.base);
+    let result = deliver_checked(&project.root, &Actor::human("alice").unwrap(), GOAL, &candidate.review, &project.base);
     assert!(result.is_err(), "panel_accept_delivery: an incomplete task ref list cannot authorize delivery");
     assert_eq!(project.git.resolve("main").unwrap(), project.base);
 }
@@ -647,7 +659,7 @@ fn panel_delivery_result_an_agent_closes_and_delivers_when_everything_passes() {
     assert_eq!(envelope_check.result, CheckResult::Pass);
     assert_eq!(envelope_check.extents_mm, Some([20.0, 30.0, 40.0]));
 
-    let delivery = deliver_goal(
+    let delivery = deliver_checked(
         &project.root,
         &agent_actor(),
         GOAL,
@@ -947,7 +959,7 @@ fn panel_delivery_result_an_agent_is_refused_on_a_miss_and_succeeds_after_a_waiv
     assert_eq!(verdict(&closure, ENVELOPE)["verdict"], "waived");
     assert_eq!(verdict(&closure, ENVELOPE)["decision"], decision);
 
-    let delivery = deliver_goal(
+    let delivery = deliver_checked(
         &project.root,
         &agent_actor(),
         GOAL,
@@ -1163,7 +1175,7 @@ fn delivery_goes_only_to_the_goals_target() {
 
     let refused = close_goal(&project.root, &agent_actor(), GOAL, &main_review.review).unwrap_err();
     assert_eq!(refused.to_string(), "this review is for another target");
-    let refused = deliver_goal(
+    let refused = deliver_checked(
         &project.root,
         &agent_actor(),
         GOAL,
@@ -1175,7 +1187,7 @@ fn delivery_goes_only_to_the_goals_target() {
 
     let release_review = project.freeze(GOAL, "refs/heads/release");
     close_goal(&project.root, &agent_actor(), GOAL, &release_review.review).unwrap();
-    let delivery = deliver_goal(
+    let delivery = deliver_checked(
         &project.root,
         &agent_actor(),
         GOAL,
@@ -1236,7 +1248,7 @@ fn a_moved_target_invalidates_the_review() {
         refused.to_string(),
         "the goal or its target changed; review it again"
     );
-    let refused = deliver_goal(
+    let refused = deliver_checked(
         &project.root,
         &agent_actor(),
         GOAL,
@@ -1283,7 +1295,7 @@ fn a_moved_target_invalidates_the_review() {
         refused.to_string(),
         "the goal or its target changed; review it again"
     );
-    let refused = deliver_goal(
+    let refused = deliver_checked(
         &project.root,
         &agent_actor(),
         GOAL,
@@ -1322,13 +1334,16 @@ fn a_moved_target_invalidates_the_review() {
 }
 
 #[test]
-fn non_route_delivery_reports_missing_closure_before_gate_blockers() {
+fn window_delivery_reports_the_gate_before_a_missing_closure() {
     let project = Project::new("blocked-no-closure");
     project.task(GOAL, &project.base, &goal(&[], Some("refs/heads/main")), human());
     let candidate = project.freeze(GOAL, "refs/heads/main");
-    let error = deliver_goal(&project.root, &agent_actor(), GOAL, &candidate.review, &project.base)
+    let error = deliver_checked(&project.root, &agent_actor(), GOAL, &candidate.review, &project.base)
         .unwrap_err();
-    assert_eq!(error.to_string(), "close the goal for this candidate before delivering");
+    assert!(
+        error.to_string().contains("the goal has no confirmed requirement"),
+        "{error}"
+    );
     assert_eq!(project.git.resolve("refs/heads/main").unwrap(), project.base);
 }
 
@@ -1336,7 +1351,7 @@ fn non_route_delivery_reports_missing_closure_before_gate_blockers() {
 fn an_agent_delivery_without_a_closure_is_refused() {
     let project = Project::new("no-closure");
     let (_, candidate) = build_passing(&project, "refs/heads/main", false);
-    let refused = deliver_goal(
+    let refused = deliver_checked(
         &project.root,
         &agent_actor(),
         GOAL,
@@ -1349,7 +1364,7 @@ fn an_agent_delivery_without_a_closure_is_refused() {
         "close the goal for this candidate before delivering"
     );
     close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
-    deliver_goal(
+    deliver_checked(
         &project.root,
         &agent_actor(),
         GOAL,
@@ -1363,7 +1378,7 @@ fn an_agent_delivery_without_a_closure_is_refused() {
 fn a_person_delivers_without_a_closure_and_says_approved() {
     let project = Project::new("person-delivers");
     let (_, candidate) = build_passing(&project, "refs/heads/main", false);
-    let delivery = deliver_goal(
+    let delivery = deliver_checked(
         &project.root,
         &human_actor(),
         GOAL,
@@ -1405,7 +1420,7 @@ fn a_goal_with_no_target_is_refused_for_both_actors() {
             refused.to_string(),
             "this goal has no delivery target; a person sets it"
         );
-        let refused = deliver_goal(
+        let refused = deliver_checked(
             &project.root,
             &actor,
             GOAL,
@@ -1452,7 +1467,7 @@ fn a_deleted_destination_is_refused_instead_of_redirected() {
             refused.to_string(),
             "the goal or its target changed; review it again"
         );
-        let refused = deliver_goal(
+        let refused = deliver_checked(
             &project.root,
             &actor,
             GOAL,
@@ -1485,7 +1500,7 @@ fn the_receipt_says_evidence_and_names_the_agent() {
     let project = Project::new("receipt");
     let (_, candidate) = build_passing(&project, "refs/heads/main", false);
     close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
-    let delivery = deliver_goal(
+    let delivery = deliver_checked(
         &project.root,
         &agent_actor(),
         GOAL,
@@ -1580,7 +1595,7 @@ fn a_persons_edit_of_a_confirmed_requirement_is_carried_to_the_goal() {
         "the goal holds the edited confirmed definition"
     );
 
-    let refused = deliver_goal(
+    let refused = deliver_checked(
         &project.root,
         &agent_actor(),
         &goal.item.id,
@@ -1645,19 +1660,16 @@ fn an_agent_goal_delivery_review_flows_through_the_integrate_command() {
     )
     .unwrap()
     .unwrap();
-    let delivered = command::execute(
-        &mut session,
-        &host,
-        "work_item.deliver_goal",
-        &json!({
-            "goal": GOAL, "review": review["review"],
-            "expectedTarget": project.base
-        }),
+    let delivered = deliver_checked(
+        &project.root,
+        &agent_actor(),
+        GOAL,
+        &review["review"].as_str().unwrap(),
+        &project.base,
     )
-    .unwrap()
     .unwrap();
-    assert_eq!(delivered["decision"], "evidence");
-    assert_ne!(closed["commit"], delivered["commit"]);
+    assert_eq!(project.receipt(&delivered).extra["decision"], "evidence");
+    assert_ne!(closed["commit"], delivered.commit);
 
     // The goal -> destination review is review-only; it never publishes onto a task.
     let refused = command::execute(
@@ -1762,7 +1774,7 @@ fn a_promisor_pack_blocks_delivery_before_publication() {
         .git_dir()
         .join("objects/pack/pack-unavailable.promisor");
     std::fs::write(&marker, []).unwrap();
-    let refused = deliver_goal(
+    let refused = deliver_checked(
         &project.root,
         &human_actor(),
         GOAL,
@@ -1780,7 +1792,7 @@ fn a_promisor_pack_blocks_delivery_before_publication() {
         "nothing is published before the evidence prerequisite holds"
     );
     std::fs::remove_file(marker).unwrap();
-    deliver_goal(
+    deliver_checked(
         &project.root,
         &human_actor(),
         GOAL,
@@ -1906,19 +1918,12 @@ fn the_goal_commands_close_and_deliver_on_evidence() {
             "expectedTarget": project.base
         }),
     )
-    .unwrap()
     .unwrap();
-    assert_eq!(delivered["actor"], "agent claude for alice");
-    assert_eq!(delivered["decision"], "evidence");
-    let receipt = project.receipt(&intcad_project::work_items::Delivery {
-        commit: delivered["commit"].as_str().unwrap().into(),
-        tree: delivered["tree"].as_str().unwrap().into(),
-        receipt: delivered["receipt"].as_str().unwrap().into(),
-        candidate: delivered["candidate"].as_str().unwrap().into(),
-        checked_out: false,
-        paths: Vec::new(),
-    });
-    assert_eq!(receipt.extra["decision"], "evidence");
+    let refused = delivered.expect_err("a command delivery is not the acceptance writer");
+    assert!(
+        refused.to_string().contains("acceptance review"),
+        "{refused}"
+    );
 }
 
 #[test]
@@ -2033,7 +2038,8 @@ fn window_budget_12_and_50() {
             let open = run("open decisions", "work_item.open_decisions", json!({"ids": linked}), &agent_host);
             assert_eq!(open["decisions"][0]["id"], decision.item.id);
             run("close", "work_item.close_goal", json!({"goal": GOAL, "review": candidate.review}), &agent_host);
-            run("deliver", "work_item.deliver_goal", json!({"goal": GOAL, "review": candidate.review, "expectedTarget": project.base}), &agent_host);
+            // Delivery is not a command-entry operation: it runs only through the acceptance
+            // writer, whose window budget is measured in the host's deliver_goal test.
             let confirmed = run("confirm", "work_item.confirm_requirement", json!({"id": proposed_id, "seen": proposal}), &human_host);
             assert_eq!(confirmed["carried"].as_array().unwrap().len(), linked.len());
             assert!(confirmed["skipped"].as_array().unwrap().is_empty(), "{confirmed}");

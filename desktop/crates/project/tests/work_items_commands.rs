@@ -5043,16 +5043,20 @@ fn window_contract_waiver_round_trip() {
     );
     assert_eq!(closed["report"]["blockers"], json!([]), "{closed}");
 
-    let delivered = call(
-        &mut session,
-        &agent,
-        "work_item.deliver_goal",
-        json!({
-            "goal": goal_id, "review": review_id,
-            "expectedTarget": review["expectedTarget"]
-        }),
-    );
-    assert_eq!(delivered["decision"], "evidence");
+    let actor = intcad_project::work_items::Actor::agent("alice", "claude").unwrap();
+    let delivered = intcad_project::work_items::deliver_goal_checked(
+        &path,
+        &actor,
+        &goal_id,
+        &review_id,
+        review["expectedTarget"].as_str().unwrap(),
+        || true,
+    )
+    .unwrap();
+    let receipt =
+        format::parse_event(&git.blob(&delivered.commit, &delivered.receipt).unwrap().unwrap())
+            .unwrap();
+    assert_eq!(receipt.extra["decision"], "evidence");
 
     // The historical closure still verifies after the target moves; the current
     // gate report is stale and cannot authorize another delivery.
@@ -5087,7 +5091,7 @@ fn window_contract_waiver_round_trip() {
     .unwrap()
     .unwrap_err();
     assert!(
-        refused.to_string().contains("review it again"),
+        refused.to_string().contains("acceptance review"),
         "{refused}"
     );
 

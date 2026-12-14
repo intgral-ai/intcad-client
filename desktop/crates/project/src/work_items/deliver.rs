@@ -656,6 +656,11 @@ fn deliver_goal_with_writer(
     acceptance: Option<(&[String], Option<&FrozenReview>)>,
     began: impl FnOnce(DeliveryProposal),
 ) -> Result<Delivery, DeliveryError> {
+    // A goal leaves only through its acceptance page: that writer supplies the acceptance pins.
+    // Every other caller, a person or an agent, is refused before this writer reads or writes.
+    if authorized.is_none() && acceptance.is_none() {
+        return Err(invalid("open the goal's acceptance review to deliver it"));
+    }
     format::safe_id(goal).map_err(|error| invalid(error.to_string()))?;
     let git = Git::open(root)?.exact_local_objects().with_strict_refs();
     let lock = Lock::acquire(&git)?;
