@@ -1120,8 +1120,9 @@ fn execute(
     } else if writes {
         match command::execute_window_write(&session, &host, command, &params, &admission) {
             Some(result) => result,
-            None => command::execute(&mut session, &host, command, &params)
-                .ok_or_else(|| WorkFailure::new(Reason::Unavailable))?,
+            // A window write must carry its admission to the shared boundary. An id that does
+            // not have a window writer is refused rather than run without one.
+            None => return Err(WorkFailure::new(Reason::Changed)),
         }
     } else {
         command::execute_window_record_read(&mut session, &host, command, &params)

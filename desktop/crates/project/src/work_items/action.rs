@@ -51,6 +51,20 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// Refuse a record write when the admitted writer was revoked after admission. Callers outside
+/// the window carry no admission and keep their own evidence checks.
+pub(crate) fn require_write_admission() -> Result<(), ActionError> {
+    let admit = WRITE_ADMISSION.with(|slot| slot.borrow().clone());
+    if let Some(admit) = admit
+        && !admit()
+    {
+        return Err(ActionError::Verification(
+            "the original writer is no longer authorized".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Run one window record write with its admitted writer. Nested scopes restore the previous
 /// admission, so the boundary never sees a stale predicate.
 pub fn with_write_admission<T>(admit: &WriteAdmission, run: impl FnOnce() -> T) -> T {
@@ -1551,6 +1565,7 @@ pub(super) fn commit_on_ref_expecting_held(
     };
     #[cfg(any(test, feature = "test-support"))]
     before_shared_commit();
+    require_write_admission()?;
     let tree = git.tree_from(parent.as_deref(), changes)?;
     if let Some(base) = &parent
         && base

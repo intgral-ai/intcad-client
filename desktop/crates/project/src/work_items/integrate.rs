@@ -50,6 +50,14 @@ fn before_integrate_checkpoint() {
     }
 }
 
+/// Refuse a window integration whose admitted writer was revoked after admission.
+fn require_write_admission() -> Result<(), IntegrationError> {
+    super::action::require_write_admission().map_err(|error| IntegrationError::Refused {
+        reason: super::RefusalReason::SignIn,
+        message: error.to_string(),
+    })
+}
+
 /// Why integration could not produce a candidate.
 #[derive(Debug)]
 pub enum IntegrationError {
@@ -469,6 +477,7 @@ impl Integration {
             })?;
         #[cfg(any(test, feature = "test-support"))]
         before_integrate_write();
+        require_write_admission()?;
         let id = format::new_id();
         let worktree = git.private("worktrees")?.join(&id);
         git.worktree_add_unpopulated(&worktree, &target_tip)?;
@@ -548,6 +557,7 @@ impl Integration {
         let bytes = serde_json::to_vec(&record).map_err(|error| IntegrationError::Io(error.to_string()))?;
         #[cfg(any(test, feature = "test-support"))]
         before_integrate_checkpoint();
+        require_write_admission()?;
         write_owned_file(&self.git, parent, name, &bytes, true)?;
         Ok(self.id.clone())
     }
@@ -886,6 +896,7 @@ impl Integration {
         {
             return Err(IntegrationError::Invalid("the validated model no longer matches a regular conflict path".into()));
         }
+        require_write_admission()?;
         let object = self.git.write_blob(bytes)?;
         run_text(&self.worktree, &["update-index", "--add", "--cacheinfo", &format!("{mode},{object},{path}")])?;
         self.last_snapshot = Some(snapshot(&self.worktree, &admin)?);
@@ -967,6 +978,7 @@ impl Integration {
                     .collect(),
             ));
         }
+        require_write_admission()?;
         let tree = run_text(&self.worktree, &["write-tree"])?;
         // Git can update its index's cache-tree extension while writing a tree.
         // Preserve this exact index if commit creation or review publication fails.
