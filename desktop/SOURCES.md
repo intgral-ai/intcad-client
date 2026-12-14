@@ -201,7 +201,7 @@ Use a fresh, isolated stage per invocation; never remove shared target paths.
 
 ### Private Agent construction and held packaging entry points
 
-`SOURCES.tsv` indexes all 48 separately approved private source inputs.
+`SOURCES.tsv` indexes all 56 separately approved private source inputs.
 The scoped provenance records retain the exact frozen and destination
 identities, credit and hold details:
 
@@ -213,6 +213,10 @@ identities, credit and hold details:
   are reused in place by the private construction controller.
 - [Windows x64 MSI (6 inputs)](packaging/windows/SOURCE-INTAKE.md):
   installer identity and source inputs; the package entry point is held.
+- [Microsoft Visual C++ runtime (8 inputs)](packaging/windows/SOURCE-INTAKE.md#microsoft-visual-c-runtime-materials):
+  terms, notice, licence page, payload receipt, staging helper, compliance
+  record and two probes, imported verbatim under the 2026-12-14 owner decision
+  (#204); no packaging entry point calls them yet.
 - [macOS ARM64 DMG (10 inputs)](packaging/macos/PROVENANCE.md):
   app identity and disk image inputs; the package entry point is held.
 

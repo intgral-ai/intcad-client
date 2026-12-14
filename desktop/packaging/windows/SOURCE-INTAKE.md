@@ -49,3 +49,81 @@ generated or imported by this intake. The historical receipt and runtime
 branches in the WiX source are not approval to activate them. Package build,
 inspection of emitted MSI tables, installation, and upgrade tests remain
 blocked pending separate approval and validation.
+
+The paragraphs above are scoped to that INT-1501 intake. The next section
+records the separate runtime-material intake and does not activate the package
+entry point either.
+
+## Microsoft Visual C++ runtime materials
+
+The owner decided on 2026-12-14 (#204) that a Windows package reaches a clean
+machine by shipping the Microsoft Visual C++ runtime app-local beside the
+built-in Agent, using the mechanism the client already has. Eight files from
+donor `packaging/windows/` are imported byte-for-byte; `SOURCES.tsv` records
+their frozen and working SHA-256 and their rights basis. The Microsoft terms,
+the payload receipt and the acceptance surfaces are the ones
+`vc-runtime-compliance.md` records, including the 2026-11-27 owner/PP
+confirmation of that terms text and payload table.
+
+Nothing here is an entry point. `package.ps1` is still the INT-1501 hold stub
+and `packaging/mastra/stage-agent.sh` still exits 78, so no client packaging
+step calls `vc-runtime.ps1`, either probe, or `INTCAD-LICENSE.rtf` yet. The
+protected release workflow on `main` is the caller that will.
+
+The imported files keep their donor text, so their path references still name
+monorepo locations. Resolved against this repository:
+
+| Reference in the imported files | Client location |
+| --- | --- |
+| `packaging/windows/<name>` (`vc-runtime-compliance.md`, `vc-runtime-files.json`, `VC-RUNTIME-TERMS.txt`, `VC-RUNTIME-NOTICE.txt`, `INTCAD-LICENSE.rtf`) | `desktop/packaging/windows/<name>`, the same file |
+| `packaging/windows/installed-check.ps1` (runs both probes and `vc-runtime.ps1 -Action Verify`) | Absent. That script verifies the whole installed product, not only the runtime; it is left out of this intake. |
+| `packaging/windows/package.ps1` (calls `vc-runtime.ps1 -Action Stage`, writes `vc-runtime-accepted.json`, passes `-d LicenseRtf=...` and `-d AssentPath=...`) | The working copy is the hold stub. A future caller must pass both WiX variables. |
+| `apps/solidcraft/src/runtime_assent.rs` | `desktop/apps/solidcraft/src/runtime_assent.rs` |
+| `packaging/windows/agent-runtime-probe.mjs` and `agent-acp-probe.mjs` | `desktop/packaging/windows/`, but only `installed-check.ps1` reads them, and that caller is absent here |
+| `mastra-agent/...` (`vc-runtime-receipt.json`, `licenses/VC-RUNTIME-NOTICE.txt`, `node_modules/@libsql/win32-x64-msvc/`, `node_modules/@ast-grep/napi-win32-x64-msvc/`) | Package layout, not a repository path. The mastra-agent stage produces the folder and `vc-runtime.ps1 -Action Stage` writes these paths into it. |
+| `stage/mastra-agent` (the `-Destination` example) | Any stage root the future caller chooses. The script strips the receipt targets' `mastra-agent/` prefix, so the destination is the agent folder itself. |
+| `scripts/ci/package_contents.py` and `scripts/ci/test_package_contents.py` | Absent: this repository has no `scripts/` tree, and its release content checks live outside it. Neither file reads these materials; both name `mastra-agent/...` package paths. |
+
+Left out, with reasons:
+
+- `installed-check.ps1`: the donor's installed-product verification (install,
+  network, firewall and lifecycle checks). Only its runtime section concerns
+  these files, and importing the whole script would bring unrelated holds and
+  donor repository paths into the client. Restoring that gate is a separate
+  change.
+- `package.ps1`: the donor runner. The client's copy is deliberately the
+  INT-1501 hold stub, so importing the donor runner would activate packaging.
+- `scripts/ci/package_contents.py` and its test: monorepo CI layout checks; no
+  client counterpart exists. Their `VC_RUNTIME_REQUIRED` tuple names the staged
+  `mastra-agent/...` paths, not these source files, so importing them would not
+  verify this intake either.
+- `webview2-runtime.ps1` and `signpath-artifact-configuration.xml`: unrelated to
+  the Microsoft Visual C++ runtime or the licence page.
+
+Consumer agreement checked at import time:
+
+- `desktop/crates/ui-egui/src/runtime_terms.rs:15-18` reads
+  `vc-runtime-receipt.json` and `VC-RUNTIME-TERMS.txt` inside `mastra-agent/`,
+  and `:100` reads `vc-runtime-accepted.json` beside the program.
+  `vc-runtime.ps1` copies the receipt to `<destination>/vc-runtime-receipt.json`
+  and the terms to `<destination>/VC-RUNTIME-TERMS.txt`, where the destination
+  is the `mastra-agent` folder, and `package.ps1` writes the assent record
+  beside the program. The names and locations agree.
+- `desktop/assets/platforms/windows/solidcraft.wxs:70` uses
+  `WixUILicenseRtf=$(var.LicenseRtf)`, `:72` and `:83` use
+  `INTCAD_RUNTIME_TERMS`, and `:175` installs `$(var.AssentPath)`.
+  `INTCAD-LICENSE.rtf` is the licence page text those variables name.
+
+Gaps found while checking, not fixed here:
+
+- `desktop/crates/ui-egui/src/runtime_terms.rs:96` refuses a start when
+  `mastra-agent/VC-RUNTIME-TERMS.txt` is missing, but the donor package content
+  check (`scripts/ci/package_contents.py`, `VC_RUNTIME_REQUIRED`) requires only
+  the two DLLs, the receipt and `licenses/VC-RUNTIME-NOTICE.txt`. This client
+  has no package content check of its own, so nothing verifies the shipped terms
+  file yet.
+- `desktop/assets/platforms/windows/solidcraft.wxs:70` and `:175` need
+  `LicenseRtf` and `AssentPath` whenever `HasMastraAgent=1`, and the build
+  comment at `:7` does not list them. The donor runner supplied both; the
+  client's hold stub supplies neither, so a caller that sets
+  `HasMastraAgent=1` before a runner exists would fail at the WiX build.
