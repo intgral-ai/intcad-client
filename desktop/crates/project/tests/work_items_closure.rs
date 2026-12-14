@@ -414,7 +414,7 @@ fn panel_accept_delivery_child_cannot_use_legacy_delivery() {
     let confirm = Confirm { item: child.into(), review: candidate.review, source: child_tip, target: project.base.clone(),
         target_ref: "refs/heads/main".into(), candidate: candidate.tree };
     let result = deliver(&project.root, &confirm, &human_actor(), "approved");
-    let error = result.err().expect("panel_accept_delivery: a child cannot publish the goal's inherited measured miss");
+    let error = result.expect_err("panel_accept_delivery: a child cannot publish the goal's inherited measured miss");
     assert_eq!(error.to_string(), "This ticket is part of the goal ‘Ship the bracket’. Merge it into the goal, then accept the goal.");
     assert_eq!(project.git.resolve("main").unwrap(), project.base);
 }
@@ -432,7 +432,7 @@ fn panel_accept_delivery_parentless_ticket_cannot_deliver_a_goal_copy() {
     let confirm = Confirm { item: "t01".into(), review: candidate.review, source: ticket_tip.clone(),
         target: project.base.clone(), target_ref: "refs/heads/main".into(), candidate: candidate.tree };
     let error = deliver(&project.root, &confirm, &human_actor(), "approved")
-        .err().expect("panel_accept_delivery: a parentless copy of the goal cannot deliver the goal's work");
+        .expect_err("panel_accept_delivery: a parentless copy of the goal cannot deliver the goal's work");
     assert!(error.to_string().contains("Ship the bracket"), "{error}");
     assert_eq!(project.git.resolve("main").unwrap(), project.base, "the refusal wrote nothing");
     assert_eq!(project.git.resolve("refs/heads/task/t01").unwrap(), ticket_tip);
@@ -453,7 +453,7 @@ fn panel_accept_delivery_reparented_ticket_cannot_deliver_a_goal_copy() {
     let confirm = Confirm { item: TICKET.into(), review: candidate.review, source: ticket_tip.clone(),
         target: project.base.clone(), target_ref: "refs/heads/main".into(), candidate: candidate.tree };
     let error = deliver(&project.root, &confirm, &human_actor(), "approved")
-        .err().expect("panel_accept_delivery: removing the parent link cannot let the goal's copy leave");
+        .expect_err("panel_accept_delivery: removing the parent link cannot let the goal's copy leave");
     assert!(error.to_string().contains("Ship the bracket"), "{error}");
     assert_eq!(project.git.resolve("main").unwrap(), project.base);
     assert_eq!(project.git.resolve(&WorkItems::task_ref_for(TICKET)).unwrap(), ticket_tip);
@@ -468,7 +468,7 @@ fn panel_accept_delivery_goal_cannot_use_legacy_delivery() {
     let confirm = Confirm { item: GOAL.into(), review: candidate.review, source: goal_tip.clone(),
         target: project.base.clone(), target_ref: "refs/heads/main".into(), candidate: candidate.tree };
     let error = deliver(&project.root, &confirm, &human_actor(), "approved")
-        .err().expect("panel_accept_delivery: a goal is delivered only through its acceptance page");
+        .expect_err("panel_accept_delivery: a goal is delivered only through its acceptance page");
     assert!(error.to_string().contains("acceptance"), "{error}");
     assert_eq!(project.git.resolve("main").unwrap(), project.base);
     assert_eq!(project.git.resolve(&WorkItems::task_ref_for(GOAL)).unwrap(), goal_tip);
@@ -515,7 +515,7 @@ fn panel_accept_delivery_goal_work_refusal_is_plain_text() {
     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     let tree = view["comparison"]["candidate"]["tree"].as_str().unwrap();
     let failure = panel.confirm_delivery_failure(&host, &context, &review, &project.base, tree)
-        .err().expect("panel_accept_delivery: the page refuses the same goal work the writer refuses");
+        .expect_err("panel_accept_delivery: the page refuses the same goal work the writer refuses");
     let (summary, next) = failure.error.localized(false);
     assert_eq!(summary, "This change includes work of the goal \u{2068}Ship the bracket\u{2069} that has not been accepted.");
     assert_eq!(next, "Add it to the goal, then accept the goal.");
