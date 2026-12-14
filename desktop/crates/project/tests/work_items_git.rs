@@ -720,7 +720,7 @@ fn recovery_keeps_the_pending_payload_when_the_original_is_intact() {
     interrupted_action_at_its_original_base(&git);
     let recovered = action::recover(&git).unwrap();
 
-    let [action::Recovery::OriginalIntact(id)] = recovered.as_slice() else {
+    let [action::Recovery::OriginalIntact { action: id, .. }] = recovered.as_slice() else {
         panic!("the original branch and index should permit automatic archival: {recovered:?}");
     };
     let pending = git.git_dir().join("intcad-work-items/pending").join(id);
