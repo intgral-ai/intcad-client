@@ -334,6 +334,7 @@ pub fn placement(app: &mut SolveApp, ctx: &egui::Context) -> Option<egui::Rect> 
     shown
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn placement_rect(app: &mut SolveApp, ctx: &egui::Context) -> Option<egui::Rect> {
     let (rect, layer) = app.tickets.web_place.take()?;
     if crate::app_modal_open(app) || crate::dialogs_save_mesh::popup_open(ctx)
@@ -1274,6 +1275,7 @@ pub fn test_lose_next_publication_completion(root: &std::path::Path) {
     goal::test_lose_next_publication_completion(&root.to_path_buf());
 }
 
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub fn test_panic_next_publication_worker(root: &std::path::Path) {
     let root = root.to_owned();

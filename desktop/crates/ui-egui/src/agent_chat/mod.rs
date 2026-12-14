@@ -1635,6 +1635,8 @@ pub fn connect(app: &mut SolveApp, ctx: &egui::Context) {
                 bridge_scope_check,
                 work_ready: Some(app.work_items_ready.clone()),
                 work_expected: Some(app.work_items_expected.clone()),
+                work_account: Some(app.work_items_account.clone()),
+                work_expected_account: Some(app.work_items_expected_account.clone()),
                 instructions,
                 connection_auth: Arc::new(std::sync::Mutex::new(None)),
                 frozen_binding: Arc::new(std::sync::Mutex::new(None)),
@@ -2674,7 +2676,8 @@ fn start_turn_with(app: &mut SolveApp, text: String, image: bool, at: Option<usi
         #[cfg(not(target_arch = "wasm32"))]
         b.set_bridge_scope_check(bridge_scope_check);
         #[cfg(not(target_arch = "wasm32"))]
-        b.set_work_ready(Some(app.work_items_ready.clone()), Some(app.work_items_expected.clone()));
+        b.set_work_ready(Some(app.work_items_ready.clone()), Some(app.work_items_expected.clone()),
+            Some(app.work_items_account.clone()), Some(app.work_items_expected_account.clone()));
         if let Some(active) = active {
             b.set_turn_control(active);
         }
@@ -3174,7 +3177,9 @@ pub fn test_in_app_tool_request(
     std::thread::spawn(move || {
         let flag = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(u64::from(ready)));
         let expected = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(u64::from(ready)));
-        let answer = host_bridge::test_in_app_server(tools, active, scope, flag, expected).handle(request);
+        let account = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let expected_account = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let answer = host_bridge::test_in_app_server(tools, active, scope, flag, expected, account, expected_account).handle(request);
         let _ = send.send(answer.expect("the fixture sends a request with an id"));
     });
     reply
@@ -3189,11 +3194,13 @@ pub fn test_in_app_tool_request_at_generation(
     let active = test_work_turn(app);
     let ready = app.work_items_ready.clone();
     let expected = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(generation));
+    let account = app.work_items_account.clone();
+    let expected_account = app.work_items_expected_account.clone();
     let (tools, queue) = std::sync::mpsc::channel();
     app.agent_chat.tools_rx = Some(queue);
     let (send, reply) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let answer = host_bridge::test_in_app_server(tools, active, scope, ready, expected).handle(request);
+        let answer = host_bridge::test_in_app_server(tools, active, scope, ready, expected, account, expected_account).handle(request);
         let _ = send.send(answer.expect("the fixture sends a request with an id"));
     });
     reply
@@ -3210,11 +3217,13 @@ pub fn test_in_app_tool_request_live(
     crate::tickets::pin_readiness_generation(app);
     let ready = app.work_items_ready.clone();
     let expected = app.work_items_expected.clone();
+    let account = app.work_items_account.clone();
+    let expected_account = app.work_items_expected_account.clone();
     let (tools, queue) = std::sync::mpsc::channel();
     app.agent_chat.tools_rx = Some(queue);
     let (send, reply) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let answer = host_bridge::test_in_app_server(tools, active, scope, ready, expected).handle(request);
+        let answer = host_bridge::test_in_app_server(tools, active, scope, ready, expected, account, expected_account).handle(request);
         let _ = send.send(answer.expect("the fixture sends a request with an id"));
     });
     reply
@@ -3479,13 +3488,14 @@ pub fn poll(app: &mut SolveApp, ctx: &egui::Context) {
         match bridge_scope_check {
             Some(check) => {
                 backend.set_bridge_scope_check(Some(check));
-                backend.set_work_ready(Some(app.work_items_ready.clone()), Some(app.work_items_expected.clone()));
+                backend.set_work_ready(Some(app.work_items_ready.clone()), Some(app.work_items_expected.clone()),
+                    Some(app.work_items_account.clone()), Some(app.work_items_expected_account.clone()));
             }
             // The account or its durable journal is no longer usable: a call already in the turn
             // must not keep the authority it was started with.
             None => {
                 backend.set_bridge_scope_check(None);
-                backend.set_work_ready(None, None);
+                backend.set_work_ready(None, None, None, None);
                 if bridge_was_authorized {
                     backend.retire_bridge_authority();
                 }

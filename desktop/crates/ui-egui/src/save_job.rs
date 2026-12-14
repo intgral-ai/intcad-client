@@ -690,7 +690,10 @@ pub fn tick(app: &mut SolveApp, wait: bool) {
     {
         // The save that the refusal asked for succeeded; the earlier refusal no longer applies.
         app.save_record.last = None;
-        app.save_record.last_checkout = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            app.save_record.last_checkout = None;
+        }
     }
     if session_uid == app.session.uid {
         app.finish_command(command, &r);

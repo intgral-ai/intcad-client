@@ -3331,6 +3331,7 @@ impl SolveApp {
         let _language = crate::i18n::scope(&self.preferences.language);
         #[cfg(not(target_arch = "wasm32"))]
         self.work_items_ready.store(crate::tickets::readiness_generation(self), std::sync::atomic::Ordering::Release);
+        #[cfg(not(target_arch = "wasm32"))]
         self.work_items_account.store(crate::tickets::account_pin(self), std::sync::atomic::Ordering::Release);
         self.frame_clock.record(ctx.input(|i| f64::from(i.unstable_dt)));
         panel_runtime::tick_app(self);
