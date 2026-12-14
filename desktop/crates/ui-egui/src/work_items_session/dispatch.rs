@@ -802,12 +802,15 @@ fn start_with_effect(
     } else {
         None
     };
+    // The worker runs within the folders of the request that started it (an agent's request is
+    // scoped to its folders; a person's own action has no scope), as the request itself would.
+    let scope = solidcraft_engine::io::vfs::current_scope();
     std::thread::Builder::new()
         .name("window-work".into())
         .spawn(move || {
             #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
             pause_worker(&owner.project());
-            let answer = execute(
+            let answer = solidcraft_engine::io::vfs::scoped(scope, || execute(
                 owner,
                 action,
                 phase_destination,
@@ -820,7 +823,7 @@ fn start_with_effect(
                 readiness,
                 turn,
                 started,
-            );
+            ));
             #[cfg(feature = "test-support")]
             measured.store(work_items::git::test_spawn_count(), Ordering::Relaxed);
             #[cfg(feature = "test-support")]
@@ -1393,16 +1396,21 @@ pub fn test_contribution_session(started: &ContributionStarted) -> Option<Sessio
     contribution_session(started)
 }
 
-// A decode or open failure cannot erase the receipt for the created copy. The design is opened
-// as a file is: its feature history evaluated and its component links resolved from its path,
-// so the view and model inspection have its geometry from the start.
+// A decode, open or evaluation failure cannot erase the receipt for the created copy. The design
+// is opened as a file is: its feature history evaluated and its component links resolved from its
+// path, so the view and model inspection have its geometry from the start. Within an agent's
+// folders the copy's own folder is added, as an opened design's folder is; anything else the
+// design names (a font) stays outside.
 fn contribution_session(started: &ContributionStarted) -> Option<Session> {
+    use solidcraft_engine::io::vfs;
     let path = started.design.to_str()?.to_owned();
     let design = std::fs::read(&started.design).ok()?;
     let doc = solidcraft_engine::io::read_design(&design).ok()?;
-    let mut session = Session::opened_at(doc, None, Some(&path));
-    session.mark_saved();
-    Some(session)
+    let scope = vfs::current_scope().map(|scope| scope.with_design_file(&path));
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        vfs::scoped(scope, || Session::opened_at(doc, None, Some(&path)))
+    }))
+    .ok()
 }
 
 fn check_complete(kind: Kind, value: &Value) -> Result<(), WorkFailure> {
@@ -1569,8 +1577,9 @@ pub(crate) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
 /// What `work_item.inspect` tells the assistant about one item: the summary a list gives, plus
 /// the item's own words and the typed members its kind defines (`work_items::kinds`), so the
 /// assistant can work to a requirement's bounds and source and follow a recorded choice. The
-/// project command refuses a definition whose typed members do not validate, so only validated
-/// members reach here; members of unknown kinds or newer writers are left out.
+/// project command marks a definition whose typed members do not validate, and window dispatch
+/// refuses it before this projection, so only validated members reach here; members of unknown
+/// kinds or newer writers are left out.
 fn inspected_item(raw: &Value, summary: Value) -> Value {
     let mut item = summary;
     if let Some(description) = raw["description"].as_str().filter(|text| !text.is_empty()) {

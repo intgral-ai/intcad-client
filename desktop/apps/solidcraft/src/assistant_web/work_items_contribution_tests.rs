@@ -279,6 +279,47 @@ fn window_work_contribution_rebind() {
 }
 
 #[test]
+fn window_work_contribution_opens_within_the_agents_folders() {
+    use solidcraft_engine::io::vfs;
+    let mut host = Contribution::new(true);
+    let outside = vfs::temp_dir().join(format!("intcad-contribution-outside-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&outside);
+    std::fs::create_dir_all(&outside).unwrap();
+    let font = outside.join("f.ttf");
+    std::fs::write(&font, solidcraft_engine::sketch::font_data(None).unwrap().bytes()).unwrap();
+    let mut design = Session::default();
+    design.execute("sketch.create", &json!({"plane": "XY"})).unwrap();
+    design.execute("sketch.text", &json!({"text": "A", "at": [0, 0], "font": font.to_string_lossy()})).unwrap();
+    design.execute("sketch.finish", &json!({})).unwrap();
+    let store = WorkItems::open(&host.root).unwrap();
+    let goal = store.create_as(
+        &intcad_project::work_items::Actor::human("test").unwrap(),
+        CreateDraft { kind: "goal".into(), title: "Text on the part".into(), ..Default::default() },
+    ).unwrap();
+    let bytes = solidcraft_engine::io::write_design(&design.doc);
+    let tree = host.git.tree_from(Some(&goal.commit), &[("Box.sc".into(), Some(bytes))]).unwrap();
+    let texted = host.git.commit_object(&tree, &[goal.commit], "Text design fixture").unwrap();
+    host.git.text(&["update-ref", &goal.branch, &texted]).unwrap();
+    ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
+    ui::work_items_session::bind(&mut host.app, &goal.item.id).unwrap();
+
+    // The agent's request runs within its folders; the work it starts must stay inside them.
+    let scope = vfs::PathScope::new([host.root.clone()]);
+    let result = vfs::scoped(Some(scope), || ui::agent_chat::test_run_work_command(
+        &mut host.app, &host.ctx, "work_item.start_contribution", json!({"item": goal.item.id}),
+    ));
+    let branch = format!("refs/heads/work/{}/", goal.item.id);
+    let directory = host.git.text(&["for-each-ref", "--format=%(worktreepath)", &branch]).unwrap();
+    host.worktrees.push(PathBuf::from(&directory));
+    let _ = std::fs::remove_dir_all(&outside);
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(host.app.session.path.as_deref(), PathBuf::from(&directory).join("Box.sc").to_str());
+    let warnings = host.app.session.model.results.iter()
+        .filter_map(|result| result.warning.clone()).collect::<Vec<_>>().join("; ");
+    assert!(warnings.contains("outside the folders this agent may use"), "the font outside was read: {warnings}");
+}
+
+#[test]
 fn window_work_contribution_exists_when_its_design_cannot_open() {
     let mut host = Contribution::new(true);
     let store = WorkItems::open(&host.root).unwrap();

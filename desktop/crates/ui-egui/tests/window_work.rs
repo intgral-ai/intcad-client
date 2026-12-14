@@ -434,3 +434,40 @@ fn an_opened_contribution_carries_its_evaluated_geometry() {
     assert!(session.model.results.iter().all(|result| result.error.is_none()));
     assert!(!session.is_dirty(), "a contribution opens as its saved design");
 }
+
+#[test]
+fn an_agent_opened_contribution_reads_no_font_outside_its_folders() {
+    use solidcraft_engine::io::vfs;
+    let base = vfs::temp_dir().join(format!("intcad-contribution-font-scope-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (root, out) = (base.join("root"), base.join("out"));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let font = out.join("f.ttf");
+    std::fs::write(&font, solidcraft_engine::sketch::font_data(None).unwrap().bytes()).unwrap();
+    let mut source = Session::default();
+    source.execute("sketch.create", &json!({"plane": "XY"})).unwrap();
+    source.execute("sketch.text", &json!({"text": "A", "at": [0, 0], "font": font.to_string_lossy()})).unwrap();
+    source.execute("sketch.finish", &json!({})).unwrap();
+    let design = root.join("text.solidcraft");
+    std::fs::write(&design, solidcraft_engine::io::write_design(&source.doc)).unwrap();
+    let started = ContributionStarted {
+        reference: "refs/heads/work/goal/one".into(),
+        start_commit: "0".repeat(40),
+        directory: root.clone(),
+        design: design.clone(),
+    };
+    let warnings = |session: &Session| {
+        session.model.results.iter().filter_map(|result| result.warning.clone()).collect::<Vec<_>>().join("; ")
+    };
+
+    // The person's own open reads the font; an agent's request, scoped to its folders, does not.
+    let own = window_work::dispatch::test_contribution_session(&started).expect("the design opens");
+    assert!(warnings(&own).is_empty(), "{}", warnings(&own));
+    let agent = vfs::scoped(Some(vfs::PathScope::new([base.join("elsewhere")])), || {
+        window_work::dispatch::test_contribution_session(&started)
+    })
+    .expect("the design opens for the agent");
+    let _ = std::fs::remove_dir_all(&base);
+    assert!(warnings(&agent).contains("outside the folders this agent may use"), "{}", warnings(&agent));
+}
