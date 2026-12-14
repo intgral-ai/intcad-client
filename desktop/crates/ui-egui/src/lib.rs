@@ -1192,6 +1192,10 @@ impl SolveApp {
     pub fn end_controlled_session(&mut self) {
         self.revoke_controlled_session();
         crate::save_job::clear_record_state(self);
+        // The turn belonged to the account that just ended: end it in the same truthful stopped
+        // state. Its queued and held requests cannot run, and no later result is reported to the
+        // next account as its own.
+        crate::agent_chat::cancel(self);
     }
 
     fn revoke_controlled_session(&mut self) {

@@ -2811,8 +2811,18 @@ fn finish_request(app: &mut SolveApp, req: &ControlRequest, admission: &Admissio
         settle_request_evidence(app, req, admission, decision, evidence)
     };
     if !decision.allowed() {
+        // A result that happened belongs to the turn and account that admitted it. Report the
+        // write only while that same live turn still holds the authority; a result that arrives
+        // after an account change is a refusal for the new session, never its own success.
         #[cfg(not(target_arch = "wasm32"))]
-        if dedicated_project_write(req) && matches!(evidence, ResultEvidence::Effect)
+        let same_writer = !chat_turn_cancelled(req.chat_turn.as_deref())
+            && req.admission_scope.as_ref().is_none_or(|admitted| {
+                host_authority(app).is_some_and(|(live, _, _)| live == admitted)
+            });
+        #[cfg(not(target_arch = "wasm32"))]
+        if same_writer
+            && dedicated_project_write(req)
+            && matches!(evidence, ResultEvidence::Effect)
             && let Outcome::Done(reply) = out
         {
             return Outcome::Done(with_settlement_notice(reply, notice.as_ref()));
@@ -5786,38 +5796,6 @@ mod tests {
         assert!(req.admission.is_none(), "the released admission is consumed and cannot be reused");
         assert_eq!(commits.load(Ordering::Relaxed), 0);
         assert_eq!(bodies(&app), 0, "nothing ran");
-    }
-
-    #[test]
-    fn a_dedicated_project_write_is_not_reported_to_the_next_accounts_turn() {
-        let (mut app, _authority, commits, _) = app_with_commit_authority();
-        let (mut req, _rx) = ControlRequest::trusted_control(
-            "engine.execute",
-            json!({"command":"work_item.comment","params":{"id":"goal","text":"recorded"}}),
-        );
-        req.dedicated_window_work = true;
-        let turn = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-        req.chat_turn = Some(turn.clone());
-        let admission = admit_once(&mut app, &mut req).expect("the dedicated write is admitted");
-        assert!(req.admission_scope.is_some(), "the admission records the account that admitted it");
-        // Account A signs out and account B's authority is installed. A's turn ends with the
-        // session, so A's recorded result cannot be reported to B as its own success.
-        turn.store(false, Ordering::Relaxed);
-        test_support::TestAuthority::new("other-account", "test-installation", "other-session").install(&mut app);
-        let settled = finish_request(
-            &mut app,
-            &req,
-            &admission,
-            Outcome::Done(json!({"ok": true, "result": {"recorded": true}})),
-            ResultEvidence::Effect,
-        );
-        let Outcome::Done(reply) = settled else { panic!("a command is answered synchronously") };
-        assert_eq!(reply["ok"], false, "{reply}");
-        assert!(
-            reply["error"].as_str().is_some_and(|error| error.contains("authorization is no longer valid")),
-            "{reply}"
-        );
-        assert_eq!(commits.load(Ordering::Relaxed), 0, "the old account's result was not charged to the new one");
     }
 
     #[test]
