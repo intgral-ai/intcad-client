@@ -1092,6 +1092,56 @@ mod tests {
     }
 
     #[test]
+    fn new_work_never_starts_from_a_goal_copy() {
+        let (_owner, root, git, head) = requirement_project();
+        let store = crate::work_items::WorkItems::open(&root).unwrap();
+        let goal = Item::new("goal-copy".into(), "goal", "Ship the bracket".into());
+        let create = |parent: &str, changes: &[(String, Option<Vec<u8>>)]| {
+            let tree = git.tree_from(Some(parent), changes).unwrap();
+            git.commit_object(&tree, &[parent.into()], "copy").unwrap()
+        };
+        let goal_tip = create(&head, &[(Item::path("goal-copy"), Some(format::item_bytes(&goal).unwrap()))]);
+        let child = { let mut child = Item::new("child-copy".into(), "ticket", "Rework".into());
+            child.links.push(Link { rel: "parent".into(), id: "goal-copy".into(), extra: Default::default() });
+            child };
+        let child_tip = create(&goal_tip, &[(Item::path("child-copy"), Some(format::item_bytes(&child).unwrap()))]);
+        let copy_tip = create(&goal_tip, &[("Bracket.sc".into(), Some(b"goal copy design".to_vec()))]);
+        let branches = [
+            ("refs/heads/task/goal-copy", goal_tip),
+            ("refs/heads/task/child-copy", child_tip),
+            ("refs/heads/work/goal-copy/copy-1", copy_tip),
+        ];
+        for (branch, tip) in &branches {
+            git.text(&["update-ref", branch, tip]).unwrap();
+        }
+        for (branch, tip) in branches {
+            git.text(&["checkout", "-q", "main"]).unwrap();
+            git.text(&["checkout", "-q", branch]).unwrap();
+            assert!(create_base(&git).unwrap().is_none(), "{branch}: no create form on a goal copy");
+            let before = git.text(&["for-each-ref"]).unwrap();
+            let draft = CreateDefinition { base: DefinitionPin { reference: branch.into(), tip: tip.clone() },
+                kind: DefinitionKind::Ticket, title: "New ticket".into(), description: String::new() };
+            let result = record(&store, &actor(), &Request::Create(draft)).unwrap();
+            assert!(matches!(result, DefinitionResult::Refused { .. }),
+                "{branch}: new work never starts on a goal copy");
+            assert_eq!(git.text(&["for-each-ref"]).unwrap(), before, "{branch}: the refusal wrote nothing");
+            assert!(git.status().unwrap().is_empty(), "{branch}: the refusal changed no file");
+        }
+        // The destination still takes new work.
+        git.text(&["checkout", "-q", "main"]).unwrap();
+        let pin = create_base(&git).unwrap().unwrap();
+        let draft = CreateDefinition { base: pin, kind: DefinitionKind::Ticket,
+            title: "Standalone ticket".into(), description: String::new() };
+        assert!(matches!(record(&store, &actor(), &Request::Create(draft)).unwrap(), DefinitionResult::Recorded { .. }),
+            "the destination still takes new work");
+        // A goal child keeps its own goal-linked route.
+        let child = { let mut child = Item::new("child-new".into(), "ticket", "Goal child".into());
+            child.links.push(Link { rel: "parent".into(), id: "goal-copy".into(), extra: Default::default() });
+            crate::work_items::CreateDraft { kind: "ticket".into(), title: child.title.clone(), links: child.links, ..Default::default() } };
+        assert!(store.create_as(&actor(), child).is_ok(), "a goal child keeps its existing route");
+    }
+
+    #[test]
     fn requirement_add_requires_a_configured_identity() {
         let (_owner, root, git, tip) = requirement_project();
         git.text(&["config", "user.name", ""]).unwrap();
