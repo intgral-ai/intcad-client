@@ -66,24 +66,25 @@ def parse(data):
             raise CabinetError("invalid cabinet member folder")
         members[name] = (member_size, offset, folder, attributes)
     directory_end = position
-    uncompressed = []
-    for start, blocks, _ in folder_rows:
-        if not directory_end <= start <= len(data):
-            raise CabinetError("invalid cabinet folder offset")
-        position, total = start, 0
+    ordered = sorted(enumerate(folder_rows), key=lambda row: row[1][0])
+    starts = [row[1][0] for row in ordered]
+    if any(not directory_end <= start <= len(data) for start in starts):
+        raise CabinetError("invalid cabinet folder offset")
+    if any(start >= following for start, following in zip(starts, starts[1:])):
+        raise CabinetError("overlapping cabinet folders")
+    sizes = [0] * folders
+    for order, (index, (start, blocks, _)) in enumerate(ordered):
+        limit = starts[order + 1] if order + 1 < len(starts) else len(data)
+        offset, total = start, 0
         for _ in range(blocks):
-            if position + BLOCK.size > len(data):
+            if offset + BLOCK.size > limit:
                 raise CabinetError("truncated cabinet data block")
-            _, payload, expand = BLOCK.unpack_from(data, position)
-            position += BLOCK.size + payload + data_reserve
-            if position > len(data):
+            _, payload, expand = BLOCK.unpack_from(data, offset)
+            offset += BLOCK.size + payload + data_reserve
+            if offset > limit:
                 raise CabinetError("invalid cabinet data block")
             total += expand
-        uncompressed.append((start, position, total))
-    ranges = sorted((start, end) for start, end, _ in uncompressed)
-    if any(end > start for (_, end), (start, _) in zip(ranges, ranges[1:])):
-        raise CabinetError("overlapping cabinet folders")
-    sizes = [row[2] for row in uncompressed]
+        sizes[index] = total
     if any(offset + member_size > sizes[folder]
            for member_size, offset, folder, _ in members.values()):
         raise CabinetError("cabinet member is out of bounds")

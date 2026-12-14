@@ -4,8 +4,9 @@ from pathlib import Path
 import shutil
 import struct
 import tempfile
+import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 from urllib.request import Request
 from zipfile import ZipFile
 
@@ -82,8 +83,8 @@ class NativeInstallerReadbackTests(unittest.TestCase):
             ],
             "Feature": [("Main", "1")],
             "FeatureComponents": [("Main", "SolidcraftApp"), ("Main", "SolidcraftCli")],
-            "File": [("SolidcraftExe", "SolidcraftApp", "1024"),
-                     ("SolidcraftCliExe", "SolidcraftCli", "512")],
+            "File": [("SolidcraftExe", "SolidcraftApp", "1024", "1"),
+                     ("SolidcraftCliExe", "SolidcraftCli", "512", "2")],
         }
         native.verify_msi_tables(tables, version)
         for name in ("Upgrade", "RegLocator", "FeatureComponents"):
@@ -178,18 +179,21 @@ class NativeInstallerReadbackTests(unittest.TestCase):
                 path.chmod(0o755)
             inventory = {"intcad.exe": metadata(b"desktop"), "intcad-cli.exe": metadata(b"cli")}
             mapping = {"WixDesktopFile": "intcad.exe", "WixCliFile": "intcad-cli.exe"}
-            rows = [("WixDesktopFile", "Main", "7"), ("WixCliFile", "Main", "3")]
+            rows = [("WixDesktopFile", "Main", "7", "1"), ("WixCliFile", "Main", "3", "2")]
+            media = [("1", "2", "#cab1.cab")]
             directories = [cabinets.parse(cabinet([("WixDesktopFile", b"desktop"),
                                                    ("WixCliFile", b"cli")]))]
-            native.verify_msi_cabinet(root, inventory, mapping, rows, directories)
+            native.verify_msi_cabinet(root, inventory, mapping, rows,
+                                      native.msi_media_plan(media, rows), directories)
             (root / "WixCliFile").write_bytes(b"bad")
             with self.assertRaisesRegex(native.Refused, "digest mismatch"):
-                native.verify_msi_cabinet(root, inventory, mapping, rows, directories)
+                native.verify_msi_cabinet(root, inventory, mapping, rows,
+                                          native.msi_media_plan(media, rows), directories)
             with self.assertRaisesRegex(native.Refused, "member mapping"):
                 native.verify_msi_cabinet(root, inventory, {"WixDesktopFile": "intcad.exe"},
-                                          rows, directories)
+                                          rows, native.msi_media_plan(media, rows), directories)
 
-    def test_msi_cabinet_readback_proves_empty_members_in_the_cabinet(self):
+    def test_msi_cabinet_readback_proves_every_member_in_its_cabinet(self):
         agent = AGENT["msi"]
         dollar = f"{agent}node_modules/vscode-languageserver-protocol/lib/common/protocol.$.js"
         empty = f"{agent}node_modules/hono/dist/cjs/utils/headers.js"
@@ -204,24 +208,39 @@ class NativeInstallerReadbackTests(unittest.TestCase):
                          dollar: metadata(b"binding", "0644")}
             mapping = {"WixDesktopFile": "intcad.exe", "WixEmptyFile": empty,
                        "WixDollarFile": dollar}
-            rows = [("WixDesktopFile", "Main", "7"), ("WixEmptyFile", "Main", "0"),
-                    ("WixDollarFile", "Main", "7")]
+            rows = [("WixDesktopFile", "Main", "7", "1"), ("WixEmptyFile", "Main", "0", "2"),
+                    ("WixDollarFile", "Main", "7", "3")]
+            media = [("1", "3", "#cab1.cab")]
+            plan = native.msi_media_plan(media, rows)
             directories = [cabinets.parse(cabinet([
                 ("WixDesktopFile", b"desktop"), ("WixDollarFile", b"binding"),
                 ("WixEmptyFile", b"")]))]
-            native.verify_msi_cabinet(root, inventory, mapping, rows, directories)
+            native.verify_msi_cabinet(root, inventory, mapping, rows, plan, directories)
             (root / "WixEmptyFile").unlink()
             with self.assertRaisesRegex(native.Refused, "missing installer members"):
-                native.verify_msi_cabinet(root, inventory, mapping, rows, directories)
+                native.verify_msi_cabinet(root, inventory, mapping, rows, plan, directories)
             (root / "WixEmptyFile").write_bytes(b"")
             (root / "WixEmptyFile").chmod(0o644)
-            with self.assertRaisesRegex(native.Refused, "empty MSI cabinet member"):
-                native.verify_msi_cabinet(root, inventory, mapping, rows, [
+            for members in ([("WixDesktopFile", b"desktop"), ("WixDollarFile", b"binding")],
+                            [("WixDesktopFile", b"desktop"), ("WixDollarFile", b"binding"),
+                             ("WixEmptyFile", b""), ("WixExtraFile", b"")],
+                            [("WixDesktopFile", b"desktop"), ("WixDollarFile", b"binding"),
+                             ("WixEmptyFile", b""), ("WixExtraFile", b"extra")],
+                            [("WixDesktopFile", b"desktop!"), ("WixDollarFile", b"binding"),
+                             ("WixEmptyFile", b"")]):
+                with self.subTest(members=[name for name, _ in members]), \
+                        self.assertRaisesRegex(native.Refused, "cabinet members differ"):
+                    native.verify_msi_cabinet(root, inventory, mapping, rows, plan, [
+                        cabinets.parse(cabinet(members))])
+            with self.assertRaisesRegex(native.Refused, "duplicate MSI cabinet member"):
+                native.verify_msi_cabinet(root, inventory, mapping, rows, plan, [
                     cabinets.parse(cabinet([("WixDesktopFile", b"desktop"),
-                                            ("WixDollarFile", b"binding")]))])
+                                            ("wixdesktopfile", b"desktop"),
+                                            ("WixDollarFile", b"binding"),
+                                            ("WixEmptyFile", b"")]))])
             (root / "WixDesktopFile").write_bytes(b"destkop")
             with self.assertRaisesRegex(native.Refused, "digest mismatch"):
-                native.verify_msi_cabinet(root, inventory, mapping, rows, directories)
+                native.verify_msi_cabinet(root, inventory, mapping, rows, plan, directories)
             (root / "WixDesktopFile").write_bytes(b"desktop")
 
     def test_msi_file_table_rows_must_match_the_approved_members(self):
@@ -233,23 +252,88 @@ class NativeInstallerReadbackTests(unittest.TestCase):
             inventory = {"intcad.exe": metadata(b"desktop"),
                          "mastra-agent/empty.js": EMPTY}
             mapping = {"WixDesktopFile": "intcad.exe", "WixEmptyFile": "mastra-agent/empty.js"}
-            rows = [("WixDesktopFile", "Main", "7"), ("WixEmptyFile", "Main", "0")]
+            rows = [("WixDesktopFile", "Main", "7", "1"), ("WixEmptyFile", "Main", "0", "2")]
+            plan = native.msi_media_plan([("1", "2", "#cab1.cab")], rows)
             directories = [cabinets.parse(cabinet([("WixDesktopFile", b"desktop"),
                                                    ("WixEmptyFile", b"")]))]
-            native.verify_msi_cabinet(root, inventory, mapping, rows, directories)
-            for rejected in (rows + [("WixOther", "Main", "1")],
-                             rows + [("WixDesktopFile", "Main", "7")],
+            native.verify_msi_cabinet(root, inventory, mapping, rows, plan, directories)
+            for rejected in (rows + [("WixOther", "Main", "1", "3")],
+                             rows + [("WixDesktopFile", "Main", "7", "3")],
                              rows[:1],
                              []):
                 with self.subTest(rows=rejected), \
                         self.assertRaisesRegex(native.Refused, "file table"):
-                    native.verify_msi_cabinet(root, inventory, mapping, rejected, directories)
+                    native.verify_msi_cabinet(root, inventory, mapping, rejected, plan, directories)
             with self.assertRaisesRegex(native.Refused, "file size mismatch"):
                 native.verify_msi_cabinet(root, inventory, mapping,
-                                          [("WixDesktopFile", "Main", "6"),
-                                           ("WixEmptyFile", "Main", "0")], directories)
+                                          [("WixDesktopFile", "Main", "6", "1"),
+                                           ("WixEmptyFile", "Main", "0", "2")],
+                                          plan, directories)
             with self.assertRaisesRegex(native.Refused, "duplicate MSI cabinet member"):
-                native.verify_msi_cabinet(root, inventory, mapping, rows, directories * 2)
+                native.verify_msi_cabinet(root, inventory, mapping, rows,
+                                          native.msi_media_plan(
+                                              [("1", "1", "#cab1.cab"),
+                                               ("2", "2", "#cab2.cab")], rows),
+                                          directories * 2)
+
+    def test_msi_file_placement_follows_the_media_table(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name, raw, mode in (("WixDesktopFile", b"desktop", 0o755),
+                                    ("WixCliFile", b"cli", 0o755)):
+                (root / name).write_bytes(raw)
+                (root / name).chmod(mode)
+            inventory = {"intcad.exe": metadata(b"desktop"), "intcad-cli.exe": metadata(b"cli")}
+            mapping = {"WixDesktopFile": "intcad.exe", "WixCliFile": "intcad-cli.exe"}
+            rows = [("WixDesktopFile", "Main", "7", "1"), ("WixCliFile", "Main", "3", "2")]
+            plan = native.msi_media_plan([("1", "1", "#cab1.cab"), ("2", "2", "#cab2.cab")], rows)
+            self.assertEqual(plan[1], {"WixDesktopFile": 0, "WixCliFile": 1})
+            desktop = cabinets.parse(cabinet([("WixDesktopFile", b"desktop")]))
+            cli = cabinets.parse(cabinet([("WixCliFile", b"cli")]))
+            native.verify_msi_cabinet(root, inventory, mapping, rows, plan, [desktop, cli])
+            with self.assertRaisesRegex(native.Refused, "cabinet placement"):
+                native.verify_msi_cabinet(root, inventory, mapping, rows, plan, [cli, desktop])
+
+    def test_msi_media_must_be_embedded_and_ordered(self):
+        rows = [("WixDesktopFile", "Main", "7", "3")]
+        for media, message in (([("1", "1", "cab1.cab")], "not an embedded cabinet"),
+                               ([("2", "3", "#cab1.cab"), ("1", "1", "#cab2.cab")], "media order"),
+                               ([("1", "2", "#cab1.cab"), ("2", "2", "#cab2.cab")], "media order"),
+                               ([("1", "2", "#cab1.cab")], "not covered by the media table"),
+                               ([("1", "one", "#cab1.cab")], "media order"),
+                               ([], "media table")):
+            with self.subTest(media=media), self.assertRaisesRegex(native.Refused, message):
+                native.msi_media_plan(media, rows)
+
+    def test_msi_media_is_validated_before_the_decompile_extraction(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            stage, kit = root / "stage", root / "kit"
+            stage.mkdir()
+            kit.mkdir()
+            (stage / "intcad.exe").write_bytes(b"desktop")
+            (stage / "intcad.exe").chmod(0o755)
+            kit_files = {name: b"tool" for name in
+                         native.MSI_RECIPE_INPUTS | {"wix.exe", "package.wxs"}}
+            for name, raw in kit_files.items():
+                (kit / name).write_bytes(raw)
+                (kit / name).chmod(0o755)
+            tables = {"Media": [("1", "1", "cab1.cab")],
+                      "File": [("WixDesktopFile", "Main", "7", "1")]}
+
+            def build(argv, *, work):
+                Path(argv[argv.index("-o") + 1]).write_bytes(
+                    bytes.fromhex("d0cf11e0a1b11ae1"))
+
+            with patch.object(native, "verify_msi_tables"), \
+                    patch.object(native, "read_tables", return_value=tables), \
+                    patch.object(native, "_run_wix", side_effect=build) as run:
+                with self.assertRaisesRegex(native.Refused, "not an embedded cabinet"):
+                    native.produce_msi(stage, {"intcad.exe": metadata(b"desktop")},
+                                       {"WixDesktopFile": "intcad.exe"}, kit,
+                                       {name: metadata(raw) for name, raw in kit_files.items()},
+                                       "0.1.4", root / "test.msi")
+                self.assertEqual([call.args[0][1] for call in run.call_args_list], ["build"])
 
     def test_msi_refuses_a_changed_wix_kit_before_any_tool_runs(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -436,3 +520,17 @@ class MsiCabinetDirectoryTests(unittest.TestCase):
         struct.pack_into("<I", data, 44, 6)  # cbFile beyond the folder payload
         with self.assertRaises(cabinets.CabinetError):
             cabinets.parse(bytes(data))
+
+    def test_directory_rejects_many_folders_over_the_same_range_fast(self):
+        folders, count = 4096, 1
+        coff_files = 36 + 8 * folders
+        directory = struct.pack("<IIHHHH", 0, 0, 0, 0, 0, 0x20) + b"DataFile\0"
+        start = coff_files + len(directory)
+        header = struct.pack("<4sIIIIIBBHHHHH", b"MSCF", 0, start + 8, 0,
+                             coff_files, 0, 3, 1, folders, count, 0, 0, 0)
+        data = header + struct.pack("<IHH", start, 0xFFFF, 0) * folders + directory + \
+            struct.pack("<IHH", 0, 0, 0)
+        began = time.monotonic()
+        with self.assertRaises(cabinets.CabinetError):
+            cabinets.parse(data)
+        self.assertLess(time.monotonic() - began, 0.5)

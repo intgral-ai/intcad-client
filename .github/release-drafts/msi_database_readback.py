@@ -14,7 +14,7 @@ TABLES = {
     "InstallExecuteSequence": ("Action", "Condition", "Sequence"),
     "Feature": ("Feature", "Level"),
     "FeatureComponents": ("Feature_", "Component_"),
-    "File": ("File", "Component_", "FileSize"),
+    "File": ("File", "Component_", "FileSize", "Sequence"),
     "Media": ("DiskId", "LastSequence", "Cabinet"),
 }
 STREAM = re.compile(r"[A-Za-z0-9_.-]{1,64}")
