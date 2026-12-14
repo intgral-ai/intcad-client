@@ -289,6 +289,17 @@ pub fn plan_contribution(
     })
 }
 
+/// Pre-fix: the selected design is not consulted; the manifest's first design is required.
+pub fn plan_contribution_with_design(
+    git: &Git,
+    item_id: &str,
+    label: &str,
+    directory: Option<&Path>,
+    _design: Option<&str>,
+) -> Result<ContributionPlan, ContributionError> {
+    plan_contribution(git, item_id, label, directory)
+}
+
 /// Create the contribution branch and its worktree. The plan is re-validated under the writer
 /// lock; the new ref is created only if absent and removed again if the worktree cannot be added.
 pub fn start_contribution(
@@ -437,6 +448,8 @@ fn start_contribution_tracked(
         return Err(refused(super::RefusalReason::CheckoutChanged, "the original writer or checkout changed before starting the contribution"));
     }
     begin();
+    #[cfg(any(test, feature = "test-support"))]
+    before_contribution_ref();
     if super::action::require_write_admission(git).is_err() {
         return Err(refused(super::RefusalReason::CheckoutChanged, "the original writer or checkout changed before starting the contribution"));
     }
@@ -445,6 +458,8 @@ fn start_contribution_tracked(
         new: commit.clone(),
         old: "0".repeat(commit.len()),
     })?;
+    #[cfg(any(test, feature = "test-support"))]
+    after_contribution_ref();
     let branch = plan
         .reference
         .strip_prefix("refs/heads/")
@@ -843,6 +858,38 @@ pub(super) fn registered_copy(
         return None;
     }
     Some(ContributionCopy { directory: entry.path, design: design_path })
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// Run once, immediately before a contribution publish rechecks its writer. Test-only.
+    static BEFORE_CONTRIBUTION_REF: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// Run once, immediately after a contribution publishes its ref. Test-only.
+    static AFTER_CONTRIBUTION_REF: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_before_contribution_ref(hook: Box<dyn FnOnce()>) {
+    BEFORE_CONTRIBUTION_REF.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_after_contribution_ref(hook: Box<dyn FnOnce()>) {
+    AFTER_CONTRIBUTION_REF.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn before_contribution_ref() {
+    let hook = BEFORE_CONTRIBUTION_REF.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook { hook(); }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn after_contribution_ref() {
+    let hook = AFTER_CONTRIBUTION_REF.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook { hook(); }
 }
 
 #[cfg(test)]
@@ -1608,5 +1655,88 @@ mod tests {
             "the start commit is still found by shape after the task contains it"
         );
         fixture.cleanup(&plan);
+    }
+
+    /// Move the task branch to a version whose manifest lists no design at all.
+    fn without_primary_design(fixture: &Fixture) -> String {
+        let manifest = fixture.root.join(".intcad/project.toml");
+        let original = std::fs::read_to_string(&manifest).unwrap();
+        let without = original.lines()
+            .filter(|line| !line.trim_start().starts_with("designs"))
+            .collect::<Vec<_>>().join("\n") + "\n";
+        let tree = fixture.git.tree_from(
+            Some(&fixture.task_tip),
+            &[(".intcad/project.toml".into(), Some(without.into_bytes()))],
+        ).unwrap();
+        let moved = fixture.git.commit_object(&tree, &[fixture.task_tip.clone()], "drop design\n").unwrap();
+        fixture.git.text(&["update-ref", &fixture.reference, &moved, &fixture.task_tip]).unwrap();
+        moved
+    }
+
+    #[test]
+    fn plan_uses_the_selected_design_when_the_manifest_lists_none() {
+        let fixture = Fixture::new();
+        without_primary_design(&fixture);
+        let error = plan_contribution(&fixture.git, &fixture.item, "Alice", None).unwrap_err();
+        assert!(error.to_string().contains("design"), "{error}");
+        let plan = plan_contribution_with_design(
+            &fixture.git, &fixture.item, "Alice", None, Some("Bracket.sc"),
+        ).unwrap();
+        assert_eq!(plan.item, fixture.item);
+        assert_eq!(plan.task_tip, fixture.git.ref_target(&fixture.reference).unwrap().unwrap());
+        let error = plan_contribution_with_design(
+            &fixture.git, &fixture.item, "Alice", None, Some("Missing.sc"),
+        ).unwrap_err();
+        assert!(error.to_string().contains("recorded design"), "{error}");
+    }
+
+    #[test]
+    fn a_revocation_just_before_publishing_the_contribution_ref_leaves_no_ref() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let fixture = Fixture::new();
+        let plan = fixture.plan("Alice", None);
+        let revoked = Arc::new(AtomicBool::new(false));
+        let hook = revoked.clone();
+        set_test_before_contribution_ref(Box::new(move || hook.store(true, Ordering::Release)));
+        let admission: action::WriteAdmission = {
+            let revoked = revoked.clone();
+            Arc::new(move || !revoked.load(Ordering::Acquire))
+        };
+        let error = action::with_write_admission(&admission, || {
+            let scoped = Git::open(&fixture.root).unwrap();
+            start_contribution(&scoped, &human(), &plan)
+        })
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            ContributionError::Refused { reason: super::super::RefusalReason::CheckoutChanged, .. }
+        ), "{error}");
+        assert!(fixture.git.ref_target(&plan.reference).unwrap().is_none(), "a last-moment refusal published the ref");
+        assert!(!plan.directory.exists(), "a last-moment refusal created the checkout");
+    }
+
+    #[test]
+    fn a_revocation_after_publishing_the_contribution_ref_is_read_back() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let fixture = Fixture::new();
+        let plan = fixture.plan("Alice", None);
+        let revoked = Arc::new(AtomicBool::new(false));
+        let hook = revoked.clone();
+        set_test_after_contribution_ref(Box::new(move || hook.store(true, Ordering::Release)));
+        let admission: action::WriteAdmission = {
+            let revoked = revoked.clone();
+            Arc::new(move || !revoked.load(Ordering::Acquire))
+        };
+        let error = action::with_write_admission(&admission, || {
+            let scoped = Git::open(&fixture.root).unwrap();
+            start_contribution(&scoped, &human(), &plan)
+        })
+        .unwrap_err();
+        assert!(matches!(error, ContributionError::Action(ActionError::Verification(_))),
+            "a published ref is settled as a partial write, never as no effect: {error}");
+        assert!(fixture.git.ref_target(&plan.reference).unwrap().is_some(), "the published ref is read back");
+        assert!(!plan.directory.exists(), "the checkout was not created");
     }
 }

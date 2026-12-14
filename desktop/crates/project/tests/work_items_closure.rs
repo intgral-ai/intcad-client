@@ -1965,6 +1965,77 @@ fn checked_out_delivery_revoked_before_install_moves_nothing() {
 
 #[test]
 #[cfg(feature = "test-support")]
+fn a_revoked_writer_cannot_create_the_delivery_commit() {
+    use intcad_project::work_items::action::WriteAdmission;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let project = Project::new("delivery-revoked-commit");
+    let (_, candidate) = build_passing(&project, "refs/heads/main", false);
+    close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
+    let before = project.git.resolve("refs/heads/main").unwrap();
+    let commits = || {
+        project.git.text(&["cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)"])
+            .unwrap()
+            .lines()
+            .filter(|line| line.ends_with(" commit"))
+            .count()
+    };
+    let before_commits = commits();
+    let revoked = Arc::new(AtomicBool::new(false));
+    let hook = revoked.clone();
+    intcad_project::work_items::set_test_before_delivery_commit(Box::new(move || {
+        hook.store(true, Ordering::Release);
+    }));
+    let admission: WriteAdmission = {
+        let revoked = revoked.clone();
+        Arc::new(move || !revoked.load(Ordering::Acquire))
+    };
+    let refused = intcad_project::work_items::action::with_write_admission(&admission, || {
+        deliver_goal_checked(&project.root, &agent_actor(), GOAL, &candidate.review, &project.base)
+    })
+    .unwrap_err();
+    assert!(matches!(refused, intcad_project::work_items::DeliveryError::WriterRevoked), "{refused}");
+    assert_eq!(commits(), before_commits, "a revoked writer created the delivery commit");
+    assert_eq!(project.git.resolve("refs/heads/main").unwrap(), before,
+        "a revoked delivery commit moved the destination ref");
+}
+
+#[test]
+#[cfg(feature = "test-support")]
+fn checked_out_delivery_revoked_after_verification_moves_nothing() {
+    use intcad_project::work_items::action::WriteAdmission;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let project = Project::new("delivery-revoked-after-verification");
+    let (_, candidate) = build_passing(&project, "refs/heads/main", false);
+    close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
+    let before = project.git.resolve("refs/heads/main").unwrap();
+    let goal_before = project.git.resolve(&WorkItems::task_ref_for(GOAL)).unwrap();
+    let revoked = Arc::new(AtomicBool::new(false));
+    let hook = revoked.clone();
+    intcad_project::work_items::set_test_before_checkout_install(Box::new(move || {
+        hook.store(true, Ordering::Release);
+    }));
+    let admission: WriteAdmission = {
+        let revoked = revoked.clone();
+        Arc::new(move || !revoked.load(Ordering::Acquire))
+    };
+    let refused = intcad_project::work_items::action::with_write_admission(&admission, || {
+        deliver_goal_checked(&project.root, &agent_actor(), GOAL, &candidate.review, &project.base)
+    })
+    .unwrap_err();
+    assert!(!refused.to_string().is_empty(), "a revoked delivery must refuse before install");
+    assert_eq!(project.git.resolve("refs/heads/main").unwrap(), before,
+        "a refusal after verification moved the destination ref");
+    assert_eq!(project.git.resolve(&WorkItems::task_ref_for(GOAL)).unwrap(), goal_before);
+    assert_eq!(project.git.text(&["status", "--porcelain"]).unwrap(), "",
+        "a refusal after verification installed files");
+}
+
+#[test]
+#[cfg(feature = "test-support")]
 fn checked_out_delivery_revoked_after_install_completes() {
     use intcad_project::work_items::action::WriteAdmission;
     use std::sync::Arc;

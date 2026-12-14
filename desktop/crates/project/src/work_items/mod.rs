@@ -44,11 +44,13 @@ pub use action::{set_test_publication_failure, set_test_replace_failure};
 #[cfg(feature = "test-support")]
 pub use deliver::set_test_before_delivery_publication;
 #[cfg(feature = "test-support")]
-pub use deliver::set_test_before_delivery_objects;
+pub use deliver::{set_test_before_delivery_commit, set_test_before_delivery_objects};
+#[cfg(feature = "test-support")]
+pub use contribution::{set_test_after_contribution_ref, set_test_before_contribution_ref};
 #[cfg(feature = "test-support")]
 pub use action::set_test_before_shared_commit;
 #[cfg(feature = "test-support")]
-pub use action::{set_test_after_shared_tree, set_test_before_publication_install,
+pub use action::{set_test_after_shared_tree, set_test_before_checkout_install, set_test_before_publication_install,
     set_test_before_publication_ref, set_test_before_shared_ref};
 #[cfg(feature = "test-support")]
 pub use deliver::set_test_after_delivery_ref;

@@ -1244,6 +1244,8 @@ fn publish_checkout_tracked(
     if !original_is_intact(git, &journal, &backups)? {
         return Err(ActionError::Verification("the checked-out target changed; the publication was not installed".into()));
     }
+    #[cfg(any(test, feature = "test-support"))]
+    before_checkout_install();
     // Two-tree checkout refuses overwriting worktree changes instead of forcing a reset.
     checkout_two_trees(git, &update.old, &update.new)?;
     #[cfg(test)]
@@ -4280,6 +4282,9 @@ thread_local! {
     /// Run once after a checked-out publication verified its tree and before its ref update.
     static BEFORE_PUBLICATION_REF: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+    /// Run once after a checked-out publication verified the checkout and before it installs.
+    static BEFORE_CHECKOUT_INSTALL: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
     /// Run once after the shared writer built its tree and before it commits. Test-only.
     static AFTER_SHARED_TREE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
@@ -4291,6 +4296,11 @@ thread_local! {
 #[cfg(any(test, feature = "test-support"))]
 pub fn set_test_before_publication_install(hook: Box<dyn FnOnce()>) {
     BEFORE_PUBLICATION_INSTALL.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_before_checkout_install(hook: Box<dyn FnOnce()>) {
+    BEFORE_CHECKOUT_INSTALL.with(|slot| *slot.borrow_mut() = Some(hook));
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -4307,6 +4317,12 @@ fn before_publication_install() {
 #[cfg(any(test, feature = "test-support"))]
 fn before_publication_ref() {
     let hook = BEFORE_PUBLICATION_REF.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook { hook(); }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn before_checkout_install() {
+    let hook = BEFORE_CHECKOUT_INSTALL.with(|slot| slot.borrow_mut().take());
     if let Some(hook) = hook { hook(); }
 }
 

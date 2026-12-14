@@ -491,6 +491,8 @@ fn deliver_with_review_held(
             confirm.candidate
         )));
     }
+    #[cfg(any(test, feature = "test-support"))]
+    before_delivery_commit();
     let commit = git.commit_object(&tree, &frozen.parents, &message)?;
     #[cfg(test)]
     super::action::tests::interrupt_at("delivery-commit");
@@ -1773,6 +1775,9 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
     static BEFORE_DELIVERY_OBJECTS: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+    /// Run once after a delivery's receipt tree is verified and before its commit. Test-only.
+    static BEFORE_DELIVERY_COMMIT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Run once, immediately before a delivery writes its first object. Test-only.
@@ -1784,6 +1789,20 @@ pub fn set_test_before_delivery_objects(hook: Box<dyn FnOnce()>) {
 #[cfg(any(test, feature = "test-support"))]
 fn before_delivery_objects() {
     let hook = BEFORE_DELIVERY_OBJECTS.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+/// Run once, immediately before a delivery creates its commit. Test-only.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_before_delivery_commit(hook: Box<dyn FnOnce()>) {
+    BEFORE_DELIVERY_COMMIT.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn before_delivery_commit() {
+    let hook = BEFORE_DELIVERY_COMMIT.with(|slot| slot.borrow_mut().take());
     if let Some(hook) = hook {
         hook();
     }
