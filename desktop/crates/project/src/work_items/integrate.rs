@@ -881,7 +881,7 @@ impl Integration {
         self.finish_review_authorized(item, actor, message, || true)
     }
 
-    pub(super) fn finish_review_authorized(
+    pub(crate) fn finish_review_authorized(
         &mut self, item: Option<&str>, actor: &Actor, message: &str, authorized: impl FnOnce() -> bool,
     ) -> Result<Candidate, IntegrationError> {
         self.finish_review_record(item, actor, message, authorized, None)

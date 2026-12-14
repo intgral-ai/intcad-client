@@ -2865,6 +2865,7 @@ pub mod test_hooks {
 
     thread_local! {
         static BEFORE_EDIT_LOAD: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+        static BEFORE_CREATE: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
         static BEFORE_CHECKED_COMMIT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
         static BEFORE_CARRY_COMMIT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
         static AFTER_CONFIRMATION_COMMIT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
@@ -2874,6 +2875,19 @@ pub mod test_hooks {
     /// Run once, after a command loaded an item and before it calls the store edit.
     pub fn set_before_edit_load(hook: Box<dyn FnOnce()>) {
         BEFORE_EDIT_LOAD.with(|slot| *slot.borrow_mut() = Some(hook));
+    }
+
+    /// Run once, after a command opened its store and before it calls the store create.
+    pub fn set_before_create(hook: Box<dyn FnOnce()>) {
+        BEFORE_CREATE.with(|slot| *slot.borrow_mut() = Some(hook));
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn before_create() {
+        let hook = BEFORE_CREATE.with(|slot| slot.borrow_mut().take());
+        if let Some(hook) = hook {
+            hook();
+        }
     }
 
     #[allow(dead_code)]

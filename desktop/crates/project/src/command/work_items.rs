@@ -570,11 +570,12 @@ fn inspect(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 }
 
 fn create(s: &Session, host: &Host, p: &Value) -> Result<Value> {
-    create_in_scope(s, host, p, None, None)
+    create_in_scope(s, host, p, None, None, &|| true)
 }
 
 pub(super) fn create_in_scope(
     s: &Session, host: &Host, p: &Value, enclosing: Option<&str>, destination: Option<&str>,
+    admit: &dyn Fn() -> bool,
 ) -> Result<Value> {
     const ID: &str = "work_item.create";
     let root = root(s, host, p, ID)?;
@@ -616,6 +617,8 @@ pub(super) fn create_in_scope(
         extra,
     };
     let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
+    #[cfg(any(test, feature = "test-support"))]
+    work_items::store::test_hooks::before_create();
     let created = match enclosing.filter(|_| draft.kind == "goal") {
         Some(enclosing) => store.create_phase_goal(&actor, draft, enclosing,
             destination.ok_or_else(|| bad(ID, "review the enclosing goal's destination first"))?),
@@ -655,6 +658,12 @@ fn parse_links_for(p: &Value, command: &str) -> Result<Vec<Link>> {
 }
 
 fn comment(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    comment_in_scope(s, host, p, &|| true)
+}
+
+pub(super) fn comment_in_scope(
+    s: &Session, host: &Host, p: &Value, admit: &dyn Fn() -> bool,
+) -> Result<Value> {
     const ID: &str = "work_item.comment";
     let root = root(s, host, p, ID)?;
     only(p, ID, &["id", "actor", "text", "action", "path"])?;
@@ -682,10 +691,12 @@ fn comment(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 }
 
 fn edit(s: &Session, host: &Host, p: &Value) -> Result<Value> {
-    edit_in_scope(s, host, p, false)
+    edit_in_scope(s, host, p, false, &|| true)
 }
 
-pub(super) fn edit_in_scope(s: &Session, host: &Host, p: &Value, protect: bool) -> Result<Value> {
+pub(super) fn edit_in_scope(
+    s: &Session, host: &Host, p: &Value, protect: bool, admit: &dyn Fn() -> bool,
+) -> Result<Value> {
     const ID: &str = "work_item.edit";
     let root = root(s, host, p, ID)?;
     only(
@@ -848,6 +859,12 @@ fn verify_volume(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 }
 
 fn check(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    check_in_scope(s, host, p, &|| true)
+}
+
+pub(super) fn check_in_scope(
+    s: &Session, host: &Host, p: &Value, admit: &dyn Fn() -> bool,
+) -> Result<Value> {
     const ID: &str = "work_item.check";
     let root = root(s, host, p, ID)?;
     only(
@@ -969,6 +986,12 @@ fn confirm_requirement(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 }
 
 fn link_requirement(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    link_requirement_in_scope(s, host, p, &|| true)
+}
+
+pub(super) fn link_requirement_in_scope(
+    s: &Session, host: &Host, p: &Value, admit: &dyn Fn() -> bool,
+) -> Result<Value> {
     const ID: &str = "work_item.link_requirement";
     let root = root(s, host, p, ID)?;
     only(p, ID, &["goal", "requirement", "seen", "path"])?;
@@ -1009,6 +1032,12 @@ fn carry_requirement(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 }
 
 fn open_decision(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    open_decision_in_scope(s, host, p, &|| true)
+}
+
+pub(super) fn open_decision_in_scope(
+    s: &Session, host: &Host, p: &Value, admit: &dyn Fn() -> bool,
+) -> Result<Value> {
     const ID: &str = "work_item.open_decision";
     let root = root(s, host, p, ID)?;
     only(
@@ -1232,6 +1261,12 @@ fn migrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 }
 
 fn integrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    integrate_in_scope(s, host, p, &|| true)
+}
+
+pub(super) fn integrate_in_scope(
+    s: &Session, host: &Host, p: &Value, admit: &dyn Fn() -> bool,
+) -> Result<Value> {
     const ID: &str = "work_item.integrate";
     let root = root(s, host, p, ID)?;
     only(p, ID, &["source", "target", "integrationId", "item", "resolutions", "path"])?;
@@ -1311,7 +1346,12 @@ fn integrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
         );
     }
     let candidate = integration
-        .finish_review(None, &actor, &format!("Work Items: integrate {} into {}\n", integration.source_tip(), integration.target()))
+        .finish_review_authorized(
+            None,
+            &actor,
+            &format!("Work Items: integrate {} into {}\n", integration.source_tip(), integration.target()),
+            || admit(),
+        )
         .map_err(|error| bad("work_item.integrate", error.to_string()))?;
     reply(
         json!({

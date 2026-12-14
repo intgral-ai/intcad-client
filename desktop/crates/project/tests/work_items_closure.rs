@@ -1702,6 +1702,30 @@ fn an_agent_goal_delivery_review_flows_through_the_integrate_command() {
 
 #[cfg(feature = "test-support")]
 #[test]
+fn a_revoked_writer_cannot_create_delivery_objects() {
+    let project = Project::new("revoked-delivery-objects");
+    let (_goal_tip, candidate) = build_passing(&project, "refs/heads/main", false);
+    let revoked = std::cell::Cell::new(false);
+    intcad_project::work_items::set_test_before_delivery_objects(Box::new(|| revoked.set(true)));
+    let objects = || project.git.text(&["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"]).unwrap();
+    let before = objects();
+    let target = project.git.ref_target("refs/heads/main").unwrap();
+    let error = intcad_project::work_items::deliver_goal_checked(
+        &project.root,
+        &human_actor(),
+        GOAL,
+        &candidate.review,
+        &project.base,
+        || !revoked.get(),
+    )
+    .unwrap_err();
+    assert!(matches!(error, intcad_project::work_items::DeliveryError::WriterRevoked), "{error}");
+    assert_eq!(objects(), before, "a revoked writer created delivery objects");
+    assert_eq!(project.git.ref_target("refs/heads/main").unwrap(), target);
+}
+
+#[cfg(feature = "test-support")]
+#[test]
 fn window_contract_provenance_refuses_a_task_moved_during_delivery() {
     let project = Project::new("moved-task-delivery");
     let (_goal_tip, candidate) = build_passing(&project, "refs/heads/main", false);

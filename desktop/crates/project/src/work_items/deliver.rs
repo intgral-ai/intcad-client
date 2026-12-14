@@ -430,6 +430,8 @@ fn deliver_with_review_held(
     event.extra = extra;
     let bytes =
         format::event_bytes(&event).map_err(|error| DeliveryError::Io(error.to_string()))?;
+    #[cfg(any(test, feature = "test-support"))]
+    before_delivery_objects();
     let tree = git.tree_from(Some(&confirm.candidate), &[(path.clone(), Some(bytes))])?;
     let subject = format!(
         "Work Items: deliver {} to {} at {}",
@@ -1571,6 +1573,22 @@ fn conflict_paths(worktree: &Path) -> Result<Vec<String>, DeliveryError> {
 thread_local! {
     static BEFORE_DELIVERY_PUBLICATION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+    static BEFORE_DELIVERY_OBJECTS: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run once, immediately before a delivery writes its first object. Test-only.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_before_delivery_objects(hook: Box<dyn FnOnce()>) {
+    BEFORE_DELIVERY_OBJECTS.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn before_delivery_objects() {
+    let hook = BEFORE_DELIVERY_OBJECTS.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook {
+        hook();
+    }
 }
 
 /// Run once, immediately before a delivery's publication transaction. Test-only.

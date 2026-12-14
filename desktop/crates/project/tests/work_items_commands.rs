@@ -7318,6 +7318,63 @@ fn a_human_edit_without_seen_keeps_a_concurrent_person_s_edits() {
     std::fs::remove_dir_all(path).unwrap();
 }
 
+#[cfg(feature = "test-support")]
+#[test]
+fn the_window_writer_is_rechecked_before_create_and_edit_record() {
+    let (path, mut session) = project();
+    let human = signed_in("alice");
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let refs = || git.text(&["show-ref"]).unwrap();
+
+    // Create: the account changes after the command opened its store and before it records.
+    let before = refs();
+    let revoked = std::rc::Rc::new(std::cell::Cell::new(false));
+    let before_create = revoked.clone();
+    intcad_project::work_items::set_test_before_create(Box::new(move || before_create.set(true)));
+    let refused = command::execute_window_create(
+        &session,
+        &human,
+        &json!({"kind": "ticket", "title": "Second bracket"}),
+        "goal",
+        None,
+        &|| !revoked.get(),
+    )
+    .unwrap_err();
+    assert!(refused.to_string().contains("no longer authorized"), "{refused}");
+    assert_eq!(refs(), before, "a revoked writer created work");
+
+    // Edit: the same boundary, after the item was loaded.
+    let created = command::execute(
+        &mut session,
+        &human,
+        "work_item.create",
+        &json!({"kind": "ticket", "title": "Bracket"}),
+    )
+    .unwrap()
+    .unwrap();
+    let id = created["item"]["id"].as_str().unwrap().to_string();
+    let before = refs();
+    let revoked = std::rc::Rc::new(std::cell::Cell::new(false));
+    let before_edit = revoked.clone();
+    intcad_project::work_items::set_test_before_edit_load(Box::new(move || before_edit.set(true)));
+    let refused = command::execute_window_edit(
+        &session,
+        &human,
+        &json!({"id": id, "title": "Edited after the switch"}),
+        &|| !revoked.get(),
+    )
+    .unwrap_err();
+    assert!(refused.to_string().contains("no longer authorized"), "{refused}");
+    assert_eq!(refs(), before, "a revoked writer recorded an edit");
+    let tip = git.resolve(&format!("refs/heads/task/{id}")).unwrap();
+    let bytes = git.blob(&tip, &intcad_project::work_items::Item::path(&id)).unwrap().unwrap();
+    assert_ne!(
+        intcad_project::work_items::format::parse_item(&bytes).unwrap().title,
+        "Edited after the switch"
+    );
+    std::fs::remove_dir_all(path).unwrap();
+}
+
 #[test]
 fn an_agent_edit_needs_the_revision_it_read() {
     let (path, mut session) = project();

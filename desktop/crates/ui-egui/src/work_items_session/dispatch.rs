@@ -794,14 +794,18 @@ fn execute(
     }
     let goal = lease.goal();
     let writes = action.writes();
-    let check_writer = || {
-        if !checkout.verifies_opened(root)
-            || !copy.verifies_opened(lease.copy())
-            || !lease
+    // The writer predicate the project's write boundary rechecks; `check_writer` also records
+    // that this worker started a write.
+    let writer_ok = || {
+        checkout.verifies_opened(root)
+            && copy.verifies_opened(lease.copy())
+            && lease
                 .branch()
                 .is_some_and(|branch| super::save_branch_matches(lease.copy(), branch))
-            || writer.as_ref().is_some_and(|writer| !writer.may_start())
-        {
+            && writer.as_ref().is_none_or(|writer| writer.may_start())
+    };
+    let check_writer = || {
+        if !writer_ok() {
             Err(WorkFailure::new(Reason::Changed))
         } else {
             if writes {
@@ -1100,18 +1104,26 @@ fn execute(
     check_writer()?;
     let params = Value::Object(params);
     let value = if kind == Kind::Create {
-        command::execute_window_create(&session, &host, &params, goal, phase_destination.as_deref())
+        command::execute_window_create(
+            &session, &host, &params, goal, phase_destination.as_deref(), &writer_ok,
+        )
     } else if kind == Kind::Edit {
-        command::execute_window_edit(&session, &host, &params)
+        command::execute_window_edit(&session, &host, &params, &writer_ok)
     } else if writes {
-        command::execute(&mut session, &host, command, &params)
-            .ok_or_else(|| WorkFailure::new(Reason::Unavailable))?
+        match command::execute_window_write(&session, &host, command, &params, &writer_ok) {
+            Some(result) => result,
+            None => command::execute(&mut session, &host, command, &params)
+                .ok_or_else(|| WorkFailure::new(Reason::Unavailable))?,
+        }
     } else {
         command::execute_window_record_read(&mut session, &host, command, &params)
             .ok_or_else(|| WorkFailure::new(Reason::Unavailable))?
     }
     .map_err(|error| {
         WorkFailure::new(match (kind, error) {
+            // The project's write boundary rechecks this writer; a refusal while it is revoked
+            // means the write never recorded, not that its outcome is unknown.
+            _ if writes && !writer_ok() => Reason::Changed,
             (Kind::Edit, solidcraft_engine::EngineError::Refused { .. }) => {
                 Reason::PersonMustDecide
             }
