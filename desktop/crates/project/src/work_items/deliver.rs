@@ -631,6 +631,7 @@ pub(crate) enum DeliveryCaller<'a> {
     },
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn deliver_goal(
     root: &Path,
     actor: &Actor,
