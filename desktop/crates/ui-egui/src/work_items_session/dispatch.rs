@@ -960,11 +960,24 @@ fn execute(
             // Answer from this inventory: the command would discover every task ref again.
             let mut decisions = Vec::new();
             for id in gate::open_decisions(&tasks, &subjects) {
-                let item = tasks
+                let task = tasks
                     .iter()
                     .find(|task| task.id == id)
-                    .and_then(|task| task.item.as_ref())
                     .ok_or_else(|| WorkFailure::new(Reason::Incomplete))?;
+                let item = task
+                    .item
+                    .as_ref()
+                    .filter(|item| item.kind == "decision")
+                    .ok_or_else(|| WorkFailure::new(Reason::Incomplete))?;
+                // A decision whose typed members do not parse is not an open choice to show:
+                // the former command path reported it as incomplete, never as a row.
+                let bytes = task
+                    .bytes
+                    .as_deref()
+                    .ok_or_else(|| WorkFailure::new(Reason::Incomplete))?;
+                if work_items::kinds::decision(bytes).is_err() {
+                    return Err(WorkFailure::new(Reason::Incomplete));
+                }
                 decisions.push(json!({ "item": item }));
             }
             return Ok(Outcome::Command(json!({ "decisions": decisions })));
