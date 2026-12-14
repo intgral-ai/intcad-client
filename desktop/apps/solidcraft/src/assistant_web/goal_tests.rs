@@ -2638,6 +2638,29 @@ fn a_late_ready_from_a_closed_tickets_page_is_ignored() {
 }
 
 #[test]
+fn a_stale_page_ready_does_not_make_a_reopened_page_ready() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    let _ = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    assert_eq!(usable.state()["workItemsReady"], true);
+    // The page the host is replacing is still alive: its own handshake waits in the inbox when
+    // the reopen lands, before the old view is destroyed.
+    usable.web.inbox.borrow_mut().push(r#"{"type":"ready","generation":"0"}"#.into());
+    ui::tickets::show_page(&mut usable.app);
+    usable.app.logic(&usable.ctx);
+    usable.web.logic(&mut usable.app, &usable.ctx);
+    assert!(usable.web.inbox.borrow().is_empty(), "the old page's queued ready was taken");
+    assert_ne!(usable.state()["workItemsReady"], true,
+        "a stale page's ready does not make the reopened page ready");
+    // The replacement page echoes the generation the host gave its own instance.
+    usable.web.receive(&mut usable.app, &usable.ctx, r#"{"type":"ready","generation":"1"}"#);
+    settle_ready_window(&mut usable);
+    assert_eq!(usable.state()["workItemsReady"], true, "the reopened page's own ready admits");
+}
+
+#[test]
 fn the_handoff_waits_for_readiness_and_starts_a_successor_in_the_copy() {
     use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
     let mut usable = Goal::new();
