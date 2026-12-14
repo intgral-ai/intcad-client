@@ -660,6 +660,15 @@ fn panel_comparison_pins_both_tips_and_never_freezes_unresolved_paths() {
     assert!(panel.prepare_comparison(&host, &context, comparison_id).is_err());
     panel.cancel_comparison(&context, comparison_id).unwrap();
     assert_eq!(git.text(&["for-each-ref", "refs/heads"]).unwrap(), refs);
+    // Closing keeps the private scratch so the comparison can be reopened; only an explicit
+    // Abandon retires it.
+    assert_ne!(git.text(&["worktree", "list", "--porcelain"]).unwrap(), head_worktrees);
+    assert!(panel.refresh(&context));
+    settle_read(&mut panel);
+    let state = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let saved = state["detail"]["integrations"].as_array().unwrap().last().unwrap()["id"]
+        .as_str().unwrap().to_owned();
+    panel.open_saved_comparison(&host, &context, &saved, true).unwrap();
     assert_eq!(git.text(&["worktree", "list", "--porcelain"]).unwrap(), head_worktrees);
     assert!(git.text(&["for-each-ref", "refs/intcad/candidates"]).unwrap().is_empty());
     assert_eq!(git.resolve("HEAD").unwrap(), head);
@@ -672,8 +681,16 @@ fn panel_comparison_pins_both_tips_and_never_freezes_unresolved_paths() {
     panel.cancel_comparison(&context, id).unwrap();
     assert_eq!(git.resolve(&source_ref).unwrap(), base);
     assert_eq!(git.resolve(&target_ref).unwrap(), target);
+    assert!(panel.refresh(&context));
+    settle_read(&mut panel);
+    let state = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let saved = state["detail"]["integrations"].as_array().unwrap().last().unwrap()["id"]
+        .as_str().unwrap().to_owned();
+    panel.open_saved_comparison(&host, &context, &saved, true).unwrap();
     assert_eq!(git.text(&["worktree", "list", "--porcelain"]).unwrap(), head_worktrees);
     git.text(&["update-ref", &source_ref, &source, &base]).unwrap();
+    assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     panel.start_comparison(&host, &context, &source_ref, &source).unwrap();
     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     let id = view["comparison"]["id"].as_str().unwrap();
@@ -1754,6 +1771,7 @@ fn panel_history_reads_a_pinned_checked_out_target_without_writing() {
         "commit": delivery.commit, "path": delivery.receipt, "actor": "reported-actor", "recordedAt": recorded_at,
         "actorProvenance": "reported_unverified", "target": parent, "source": source,
         "candidate": candidate.tree, "decision": "approved", "present": false, "undone": true,
+        "undoneActor": null, "undoneAt": recorded_at,
     }));
     assert_eq!(history_state(&panel)["tip"], tip);
     assert_eq!(std::fs::read(git.git_dir().join("index")).unwrap(), index);
