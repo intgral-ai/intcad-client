@@ -17,6 +17,7 @@ import io
 import json
 from pathlib import Path
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -480,11 +481,13 @@ class ReleaseFixture(unittest.TestCase):
             routes[f"{self.prefix()}/artifacts/{record['id']}/zip"] = self.blobs[name]
         return routes
 
-    def load(self, *, routes=None, now=NOW, **kwargs):
+    def load(self, *, routes=None, now=NOW, trusted_control_sha=None, **kwargs):
         self.reader = FakeReader(self.routes() if routes is None else routes)
         return package_inputs.load_release(
-            RUN_ID, self.reader, self.work, control=self.control, now=now,
-            **kwargs,
+            RUN_ID, self.reader, self.work, control=self.control,
+            trusted_control_sha=self.head_sha if trusted_control_sha is None
+            else trusted_control_sha,
+            now=now, **kwargs,
         )
 
     def refusal(self):
@@ -598,6 +601,44 @@ class LoadReleaseTests(ReleaseFixture):
         for job in self.jobs:
             job["head_sha"] = "a" * 40
         with self.assertRaisesRegex(package_inputs.Refused, "control commit"):
+            self.load(trusted_control_sha="a" * 40)
+
+    def test_release_head_must_equal_the_trusted_control_sha(self):
+        with self.assertRaisesRegex(package_inputs.Refused,
+                                    "trusted control revision"):
+            self.load(trusted_control_sha="f" * 40)
+
+    def test_trusted_control_sha_must_be_a_commit_id(self):
+        with self.assertRaisesRegex(package_inputs.Refused,
+                                    "trusted control SHA"):
+            self.load(trusted_control_sha="not-a-sha")
+
+    def test_control_repository_replace_objects_are_refused(self):
+        original = self.head_sha
+        evil = self.good_policy.replace(
+            f'ENGINE_REV = "{ENGINE_REVISION}"'.encode(),
+            b'ENGINE_REV = "' + b"7" * 40 + b'"\n',
+        )
+        (self.control / package_inputs.CONTROL_POLICY).write_bytes(evil)
+        git(self.control, "add", "-A")
+        git(self.control, "commit", "-qm", "replacement target")
+        evil_commit = git(self.control, "rev-parse", "HEAD")
+        git(self.control, "reset", "--hard", original)
+        git(self.control, "replace", original, evil_commit)
+
+        naive = subprocess.check_output(
+            ["git", "-C", str(self.control), "cat-file", "blob",
+             f"{original}:{package_inputs.CONTROL_POLICY.as_posix()}"],
+            stderr=subprocess.DEVNULL,
+        )
+        self.assertNotEqual(naive, self.good_policy)
+        self.assertEqual(
+            package_inputs._control_blob(
+                self.control, original, package_inputs.CONTROL_POLICY,
+            ),
+            self.good_policy,
+        )
+        with self.assertRaisesRegex(package_inputs.Refused, "replace objects"):
             self.load()
 
     def test_required_jobs_must_have_succeeded(self):
@@ -683,8 +724,8 @@ class LoadReleaseTests(ReleaseFixture):
         with self.assertRaisesRegex(package_inputs.Refused, "expires too soon"):
             package_inputs.load_release(
                 RUN_ID, FakeReader(self.routes()), self.directory / "later",
-                control=self.control, now=later,
-                min_lifetime=timedelta(hours=1),
+                control=self.control, trusted_control_sha=self.head_sha,
+                now=later, min_lifetime=timedelta(hours=1),
             )
 
     def test_artifact_without_a_valid_expiry_is_refused(self):
@@ -924,45 +965,134 @@ class LoadReleaseTests(ReleaseFixture):
         reader = FakeReader(self.routes())
         with patch.object(package_inputs.sys, "platform", "win32"), self.refusal():
             package_inputs.load_release(
-                RUN_ID, reader, self.work, control=self.control, now=NOW,
+                RUN_ID, reader, self.work, control=self.control,
+                trusted_control_sha=self.head_sha, now=NOW,
             )
 
 
-class VerifyCandidateTests(ReleaseFixture):
-    def test_clean_candidate_is_accepted_and_a_committed_change_is_refused(self):
+class ExportCandidateTests(ReleaseFixture):
+    def export(self, release, destination=None, repository=None):
+        return package_inputs.export_candidate(
+            self.source if repository is None else repository, release,
+            self.directory / "export" if destination is None else destination,
+        )
+
+    def test_export_materialises_committed_bytes_despite_working_tree_state(self):
         release = self.load()
-        package_inputs.verify_candidate(self.source, release)
-        (self.source / "desktop/other.txt").write_bytes(b"change\n")
+        git(self.source, "update-index", "--assume-unchanged",
+            "desktop/Cargo.toml")
+        (self.source / "desktop/Cargo.toml").write_bytes(b"[workspace]\n# local\n")
+        (self.source / ".gitignore").write_bytes(b"ignored.txt\n")
+        (self.source / "ignored.txt").write_bytes(b"ignored\n")
+        destination = self.directory / "export"
+        self.assertEqual(self.export(release, destination), destination)
+        self.assertEqual((destination / "desktop/Cargo.toml").read_bytes(),
+                         b"[workspace]\n")
+        self.assertEqual((destination / "desktop/Cargo.lock").read_bytes(),
+                         linux_fixture.LOCK)
+        self.assertFalse((destination / "ignored.txt").exists())
+        self.assertFalse((destination / ".gitignore").exists())
+
+    def test_export_disables_git_replacement_objects(self):
+        release = self.load()
+        original = release.binding["sourceRevision"]
+        (self.source / "desktop/Cargo.toml").write_bytes(b"# replacement\n")
         git(self.source, "add", ".")
-        git(self.source, "commit", "-qm", "other")
-        with self.assertRaisesRegex(package_inputs.Refused,
-                                    "approved source revision"):
-            package_inputs.verify_candidate(self.source, release)
+        git(self.source, "commit", "-qm", "replacement target")
+        replacement = git(self.source, "rev-parse", "HEAD")
+        git(self.source, "reset", "--hard", original)
+        git(self.source, "replace", original, replacement)
+        destination = self.directory / "export"
+        self.export(release, destination)
+        self.assertEqual((destination / "desktop/Cargo.toml").read_bytes(),
+                         b"[workspace]\n")
 
-    def test_uncommitted_tracked_change_is_refused(self):
+    def test_wrong_commit_is_refused(self):
         release = self.load()
-        (self.source / "desktop/Cargo.toml").write_bytes(b"[workspace]\n# drift\n")
-        with self.assertRaisesRegex(package_inputs.Refused, "uncommitted"):
-            package_inputs.verify_candidate(self.source, release)
+        drifted = replace(release, binding=release.binding | {
+            "sourceRevision": "9" * 40,
+        })
+        with self.assertRaisesRegex(package_inputs.Refused, "candidate commit"):
+            self.export(drifted)
 
-    def test_untracked_file_is_refused(self):
+    def test_wrong_tree_is_refused(self):
         release = self.load()
-        (self.source / "desktop/scratch.txt").write_bytes(b"untracked\n")
-        with self.assertRaisesRegex(package_inputs.Refused, "untracked"):
-            package_inputs.verify_candidate(self.source, release)
+        drifted = replace(release, binding=release.binding | {
+            "sourceTree": "9" * 40,
+        })
+        with self.assertRaisesRegex(package_inputs.Refused, "tree differs"):
+            self.export(drifted)
 
-    def test_lock_bytes_and_blob_must_equal_the_binding(self):
+    def test_wrong_lock_is_refused(self):
         release = self.load()
         drifted = replace(release, binding=release.binding | {
             "lockSha256": "sha256:" + "0" * 64,
         })
         with self.assertRaisesRegex(package_inputs.Refused, "approved lock"):
-            package_inputs.verify_candidate(self.source, drifted)
+            self.export(drifted)
 
-    def test_candidate_must_exist(self):
+    def test_non_empty_destination_is_refused(self):
         release = self.load()
-        with self.assertRaisesRegex(package_inputs.Refused, "missing"):
-            package_inputs.verify_candidate(self.directory / "absent", release)
+        destination = self.directory / "export"
+        destination.mkdir()
+        (destination / "stale").write_bytes(b"stale\n")
+        with self.assertRaisesRegex(package_inputs.Refused, "not empty"):
+            self.export(release, destination)
+
+    def test_candidate_repository_must_exist(self):
+        release = self.load()
+        with self.assertRaisesRegex(package_inputs.Refused, "repository is missing"):
+            self.export(release, repository=self.directory / "absent")
+
+    def test_hostile_archive_members_are_refused(self):
+        def member(name, *, kind="file", link=None):
+            info = tarfile.TarInfo(name)
+            if kind == "file":
+                info.size = 4
+            elif kind == "dir":
+                info.type = tarfile.DIRTYPE
+            elif kind == "symlink":
+                info.type = tarfile.SYMTYPE
+                info.linkname = link
+            elif kind == "device":
+                info.type = tarfile.CHRTYPE
+            return info
+
+        cases = {
+            "parent": (member("../escape.txt"), b"evil"),
+            "absolute": (member("/escape.txt"), b"evil"),
+            "symlink": (member("link", kind="symlink", link="/etc/passwd"), None),
+            "device": (member("dev", kind="device"), None),
+        }
+        for label, (info, content) in cases.items():
+            with self.subTest(label=label):
+                buffer = io.BytesIO()
+                with tarfile.open(fileobj=buffer, mode="w") as archive:
+                    archive.addfile(info, io.BytesIO(content) if content else None)
+                destination = self.directory / f"hostile-{label}"
+                destination.mkdir()
+                with self.assertRaisesRegex(package_inputs.Refused, "unsafe"):
+                    package_inputs._extract_tree(
+                        io.BytesIO(buffer.getvalue()), destination,
+                    )
+                self.assertFalse((self.directory / "escape.txt").exists())
+
+    def test_archive_extraction_keeps_regular_modes(self):
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w") as archive:
+            directory = tarfile.TarInfo("bin")
+            directory.type = tarfile.DIRTYPE
+            directory.mode = 0o755
+            archive.addfile(directory)
+            tool = tarfile.TarInfo("bin/tool")
+            tool.size = 3
+            tool.mode = 0o755
+            archive.addfile(tool, io.BytesIO(b"elf"))
+        destination = self.directory / "modes"
+        destination.mkdir()
+        package_inputs._extract_tree(io.BytesIO(buffer.getvalue()), destination)
+        self.assertEqual((destination / "bin/tool").read_bytes(), b"elf")
+        self.assertEqual((destination / "bin/tool").stat().st_mode & 0o777, 0o755)
 
 
 if __name__ == "__main__":

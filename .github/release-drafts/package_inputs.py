@@ -26,15 +26,24 @@ artifacts are the release inputs:
   authenticated archive. The producer's own ``GITHUB_*`` context is never
   synthesized.
 
-The caller must supply ``control``: a checkout whose object store contains the
-run's head SHA commit, which the producer already trusts. Every control file is
-read as a blob of that commit (``git cat-file blob <sha>:<path>``, with
-``git cat-file -e <sha>^{commit}`` required); working-tree edits are ignored and
-nothing in the control tree is imported or executed. The build policy constants
-are parsed as data with ``ast`` and only plain top-level literal assignments
-are accepted. ``verify_candidate`` checks a Client source checkout's commit,
-tree, clean working tree and ``desktop/Cargo.lock`` SHA-256 (blob and file)
-against the admitted binding before a later step uses it.
+The caller must supply ``control``, a checkout whose object store contains the
+trusted control revision, and ``trusted_control_sha``: the protected-main SHA
+the producer job itself runs at (its own ``GITHUB_SHA``, verified like the
+existing modules verify their workflow SHA). The release run's ``head_sha`` and
+``referenced_workflows`` SHA must equal it, so the producer runs at the same
+main revision as the release it serves; main must not move during a release,
+which the serialized release concurrency already implies. Every control file is
+read from ``control`` as a blob of that SHA with Git replacement objects
+disabled (``git --no-replace-objects``, ``GIT_NO_REPLACE_OBJECTS=1``); a
+repository with any ``refs/replace/`` entry is refused, ``<sha>^{commit}`` must
+resolve to the trusted SHA, working-tree edits are ignored, and nothing in the
+control tree is imported or executed. The build policy constants are parsed as
+data with ``ast`` and only plain top-level literal assignments are accepted.
+
+``export_candidate`` materialises the admitted commit's tree into a new, empty
+directory with ``git archive`` (replacement objects disabled) and verifies the
+exported ``desktop/Cargo.lock`` SHA-256 against the binding. Later steps use
+only the exported directory.
 
 This module reads only. It downloads into a private directory, does not run a
 packager, does not upload, and does not approve the waiting environment. The
@@ -48,8 +57,10 @@ import ast
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
+import tarfile
 import time
 from typing import Protocol
 from urllib.request import ProxyHandler, Request, build_opener
@@ -228,23 +239,30 @@ def load_release(
     work: Path,
     *,
     control: Path,
+    trusted_control_sha: str,
     now: datetime | None = None,
     min_lifetime: timedelta = MIN_LIFETIME,
 ) -> ReleaseInputs:
     """Return the verified inputs of one waiting protected release run.
 
-    ``control`` must be the checkout of the run's head SHA. ``now`` is the
-    caller's sampled UTC time; artifacts must have ``min_lifetime`` left.
+    ``trusted_control_sha`` is the producer job's own protected-main SHA; the
+    release run must name the same revision. ``control`` is a checkout whose
+    object store contains it. ``now`` is the caller's sampled UTC time;
+    artifacts must have ``min_lifetime`` left.
     """
     _require_posix()
     intake._require(intake._positive(run_id), "invalid release run ID")
     intake._require(isinstance(work, Path) and work.is_absolute(),
                     "release work directory must be absolute")
+    intake._require(intake._matches(intake.COMMIT, trusted_control_sha),
+                    "invalid trusted control SHA")
     now, min_lifetime = _sampled_time(now, min_lifetime)
 
     run = _document(reader, RUN_ROUTE.format(run_id=run_id), MAX_RUN_BYTES,
                     "release run record")
     state = _validate_run(run, run_id)
+    intake._require(state["workflow_sha"] == trusted_control_sha,
+                    "release run is not at the trusted control revision")
     _validate_jobs(
         _document(reader, JOBS_ROUTE.format(run_id=run_id), MAX_JOBS_BYTES,
                   "release jobs record"),
@@ -252,7 +270,8 @@ def load_release(
     )
     _require_gate(reader, run_id)
     approved = _approved_release(
-        control, run_id=run_id, workflow_sha=state["workflow_sha"],
+        control, trusted_control_sha, run_id=run_id,
+        workflow_sha=state["workflow_sha"],
     )
     context = {"run_id": run_id, "workflow_sha": state["workflow_sha"]}
     records = _artifact_listing(reader, run_id)
@@ -293,36 +312,40 @@ def load_release(
     )
 
 
-def verify_candidate(source: Path, release: ReleaseInputs) -> None:
-    """Require the Client checkout to be the admitted binding's exact source.
+def export_candidate(repository: Path, release: ReleaseInputs,
+                     destination: Path) -> Path:
+    """Materialise the admitted commit's tree into a new, empty directory.
 
-    The checkout must be clean, with no untracked files and no submodule drift,
-    and its commit, tree and raw ``desktop/Cargo.lock`` (blob and file) must
-    equal the admitted binding. It does not build, qualify or accept the
-    candidate.
+    The commit must exist in ``repository`` (with Git replacement objects
+    disabled), its tree and the exported ``desktop/Cargo.lock`` must equal the
+    binding, and ``destination`` must be new or empty. Working-tree state such
+    as ignored, ``assume-unchanged`` or ``skip-worktree`` files is irrelevant.
+    This does not build, qualify or accept the candidate.
     """
     _require_posix()
     intake._require(type(release) is ReleaseInputs, "invalid release inputs")
-    intake._require(isinstance(source, Path) and source.is_absolute()
-                    and source.is_dir(), "candidate checkout is missing")
+    intake._require(isinstance(repository, Path) and repository.is_absolute()
+                    and repository.is_dir(),
+                    "candidate repository is missing")
     binding = release.binding
-    revision = _git_revision(source, "HEAD", "candidate checkout")
-    intake._require(revision == binding["sourceRevision"],
-                    "candidate checkout is not the approved source revision")
-    intake._require(_git_revision(source, "HEAD^{tree}", "candidate checkout")
-                    == binding["sourceTree"],
-                    "candidate checkout tree differs from the approved source")
-    _require_clean_candidate(source)
-    blob = _git_blob(source, revision, SOURCE_LOCK, "candidate Desktop lock")
+    revision = binding["sourceRevision"]
+    resolved = _git_text(repository, "candidate commit", "rev-parse", "--verify",
+                         f"{revision}^{{commit}}").strip()
+    intake._require(resolved == revision, "candidate commit is unavailable")
+    tree = _git_text(repository, "candidate tree", "rev-parse", "--verify",
+                     f"{revision}^{{tree}}").strip()
+    intake._require(tree == binding["sourceTree"],
+                    "candidate tree differs from the approved source")
+    _prepare_destination(destination)
+    _archive_tree(repository, revision, destination)
     try:
-        raw = intake._read_regular(source / SOURCE_LOCK, MAX_SOURCE_BYTES,
-                                   "candidate Desktop lock")
+        raw = intake._read_regular(destination / SOURCE_LOCK, MAX_SOURCE_BYTES,
+                                   "exported Desktop lock")
     except FileNotFoundError:
-        raise Refused("candidate Desktop lock is missing") from None
+        raise Refused("exported Desktop lock is missing") from None
     intake._require(intake._sha(raw) == binding["lockSha256"],
-                    "candidate Desktop lock differs from the approved lock")
-    intake._require(intake._sha(blob) == binding["lockSha256"],
-                    "candidate Desktop lock blob differs from the approved lock")
+                    "exported Desktop lock differs from the approved lock")
+    return destination
 
 
 def _require_posix():
@@ -567,13 +590,14 @@ _POLICY_CONSTANTS = {
 _BARE_SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
-def _approved_release(control, *, run_id, workflow_sha):
-    """Return the owner-approved binding read from the control commit's blobs."""
+def _approved_release(control, trusted_control_sha, *, run_id, workflow_sha):
+    """Return the owner-approved binding read from the trusted control blobs."""
     intake._require(isinstance(control, Path) and control.is_absolute()
                     and control.is_dir(), "control checkout is missing")
-    _require_control_commit(control, workflow_sha)
+    _require_no_replace_refs(control)
+    _require_control_commit(control, trusted_control_sha)
     policy = _policy_constants(
-        _control_blob(control, workflow_sha, CONTROL_POLICY),
+        _control_blob(control, trusted_control_sha, CONTROL_POLICY),
     )
     source = {
         "ref": policy["SOURCE_REF"],
@@ -584,13 +608,15 @@ def _approved_release(control, *, run_id, workflow_sha):
     engine = policy["ENGINE_REV"]
     try:
         approved = admission_module.approved_admission_from_bytes(
-            _control_blob(control, workflow_sha, CONTROL_APPROVALS),
+            _control_blob(control, trusted_control_sha, CONTROL_APPROVALS),
             source_revision=source["revision"],
         )
     except admission_module.AdmissionError as error:
         raise Refused(str(error)) from None
-    qualification = _control_blob(control, workflow_sha, CONTROL_QUALIFICATION)
-    contract = _control_blob(control, workflow_sha, CONTROL_CONTRACT)
+    qualification = _control_blob(
+        control, trusted_control_sha, CONTROL_QUALIFICATION,
+    )
+    contract = _control_blob(control, trusted_control_sha, CONTROL_CONTRACT)
     intake._require(
         _BARE_SHA256.fullmatch(policy["LOCK_SHA256"]) is not None
         and _BARE_SHA256.fullmatch(policy["QUALIFICATION_SHA256"]) is not None
@@ -669,54 +695,42 @@ def _policy_bindings(node):
             yield alias.asname or alias.name
 
 
-def _require_control_commit(control, revision):
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(control), "cat-file", "-e",
-             f"{revision}^{{commit}}"],
-            capture_output=True, timeout=GIT_TIMEOUT,
-        )
-    except (OSError, subprocess.SubprocessError):
-        raise Refused("control commit is unavailable") from None
-    intake._require(result.returncode == 0, "control commit is unavailable")
+def _require_no_replace_refs(control):
+    refs = _git_text(control, "control replace refs", "for-each-ref",
+                     "--format=%(refname)", "refs/replace/")
+    intake._require(not refs.strip(), "control repository uses replace objects")
+
+
+def _require_control_commit(control, trusted_control_sha):
+    resolved = _git_text(
+        control, "control commit", "rev-parse", "--verify",
+        f"{trusted_control_sha}^{{commit}}",
+    ).strip()
+    intake._require(resolved == trusted_control_sha,
+                    "control commit is not the trusted revision")
 
 
 def _control_blob(control, revision, relative):
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(control), "cat-file", "blob",
-             f"{revision}:{relative.as_posix()}"],
-            capture_output=True, timeout=GIT_TIMEOUT,
-        )
-    except (OSError, subprocess.SubprocessError):
-        raise Refused(f"control file {relative.as_posix()!r} is unavailable") \
-            from None
-    intake._require(result.returncode == 0
-                    and 0 < len(result.stdout) <= MAX_CONTROL_BYTES,
+    raw = _git_bytes(control, f"control file {relative.as_posix()!r}",
+                     "cat-file", "blob", f"{revision}:{relative.as_posix()}")
+    intake._require(0 < len(raw) <= MAX_CONTROL_BYTES,
                     f"control file {relative.as_posix()!r} is unavailable")
-    return result.stdout
+    return raw
 
 
-def _require_clean_candidate(source):
-    status = _git_text(
-        source, "candidate checkout status",
-        "status", "--porcelain", "--untracked-files=all", "--ignored=no",
-    )
-    intake._require(not status.strip(),
-                    "candidate checkout has uncommitted or untracked files")
-    submodules = _git_text(
-        source, "candidate submodules", "submodule", "status", "--recursive",
-    )
-    intake._require(
-        all(line.startswith(" ") for line in submodules.splitlines()),
-        "candidate checkout has submodule drift")
+def _git_environment():
+    environment = dict(os.environ)
+    environment["GIT_NO_REPLACE_OBJECTS"] = "1"
+    environment["GIT_TERMINAL_PROMPT"] = "0"
+    return environment
 
 
 def _git_text(path, label, *arguments):
     try:
         result = subprocess.run(
-            ["git", "-C", str(path), *arguments],
+            ["git", "--no-replace-objects", "-C", str(path), *arguments],
             capture_output=True, text=True, timeout=GIT_TIMEOUT,
+            env=_git_environment(),
         )
     except (OSError, subprocess.SubprocessError):
         raise Refused(f"{label} is unavailable") from None
@@ -724,25 +738,90 @@ def _git_text(path, label, *arguments):
     return result.stdout
 
 
-def _git_blob(path, revision, relative, label):
+def _git_bytes(path, label, *arguments):
     try:
         result = subprocess.run(
-            ["git", "-C", str(path), "cat-file", "blob",
-             f"{revision}:{relative.as_posix()}"],
+            ["git", "--no-replace-objects", "-C", str(path), *arguments],
             capture_output=True, timeout=GIT_TIMEOUT,
+            env=_git_environment(),
         )
     except (OSError, subprocess.SubprocessError):
-        raise Refused(f"{label} is missing") from None
-    intake._require(result.returncode == 0 and 0 < len(result.stdout),
-                    f"{label} is missing")
+        raise Refused(f"{label} is unavailable") from None
+    intake._require(result.returncode == 0, f"{label} is unavailable")
     return result.stdout
 
 
-def _git_revision(path, expression, label):
-    revision = _git_text(path, f"{label} revision", "rev-parse", expression).strip()
-    intake._require(intake._matches(intake.COMMIT, revision),
-                    f"{label} revision is invalid")
-    return revision
+def _prepare_destination(destination):
+    intake._require(isinstance(destination, Path) and destination.is_absolute()
+                    and not destination.is_symlink(),
+                    "candidate destination must be a new absolute directory")
+    try:
+        destination.mkdir(mode=0o700)
+    except FileExistsError:
+        intake._require(destination.is_dir(),
+                        "candidate destination is not a directory")
+        intake._require(not any(destination.iterdir()),
+                        "candidate destination is not empty")
+    except OSError:
+        raise Refused("candidate destination cannot be created") from None
+
+
+def _archive_tree(repository, revision, destination):
+    try:
+        process = subprocess.Popen(
+            ["git", "--no-replace-objects", "-C", str(repository),
+             "archive", "--format=tar", revision],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            env=_git_environment(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        raise Refused("candidate archive is unavailable") from None
+    try:
+        _extract_tree(process.stdout, destination)
+    finally:
+        process.stdout.close()
+        try:
+            code = process.wait(timeout=GIT_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+            raise Refused("candidate archive timed out") from None
+    intake._require(code == 0, "candidate archive failed")
+
+
+def _extract_tree(stream, destination):
+    seen = set()
+    try:
+        with tarfile.open(fileobj=stream, mode="r|") as archive:
+            for member in archive:
+                name = member.name
+                parts = name.split("/")
+                intake._require(
+                    bool(name) and not name.startswith("/")
+                    and "\\" not in name and "\x00" not in name
+                    and all(part not in ("", ".", "..") for part in parts)
+                    and name not in seen,
+                    "candidate archive member is unsafe")
+                seen.add(name)
+                target = destination.joinpath(*parts)
+                if member.isdir():
+                    target.mkdir(parents=True, exist_ok=True)
+                    target.chmod(stat.S_IMODE(member.mode))
+                    continue
+                intake._require(member.isreg() and not member.issparse(),
+                                "candidate archive member is unsafe")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                source = archive.extractfile(member)
+                intake._require(source is not None,
+                                "candidate archive member is unreadable")
+                with source, target.open("xb") as output:
+                    size, _ = producer._measure(
+                        source, output, byte_limit=member.size)
+                intake._require(size == member.size,
+                                "candidate archive member size mismatch")
+                target.chmod(stat.S_IMODE(member.mode))
+    except (tarfile.TarError, OSError, EOFError, producer.Refused) as error:
+        raise Refused("candidate archive is invalid") from error
 
 
 def _release_documents(path, context, approved):
