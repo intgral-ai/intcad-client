@@ -303,11 +303,13 @@ fn window_work_contribution_opens_within_the_agents_folders() {
     ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
     ui::work_items_session::bind(&mut host.app, &goal.item.id).unwrap();
 
-    // The agent's request runs within its folders; the work it starts must stay inside them.
-    let scope = vfs::PathScope::new([host.root.clone()]);
-    let result = vfs::scoped(Some(scope), || ui::agent_chat::test_run_work_command(
+    // The agent's request names its folders; the work it starts must stay inside them. No
+    // ambient scope is set: the request's own `allow_paths` must reach the worker.
+    assert!(vfs::current_scope().is_none());
+    let result = ui::agent_chat::test_run_work_command_in(
         &mut host.app, &host.ctx, "work_item.start_contribution", json!({"item": goal.item.id}),
-    ));
+        &[host.root.clone()],
+    );
     let branch = format!("refs/heads/work/{}/", goal.item.id);
     let directory = host.git.text(&["for-each-ref", "--format=%(worktreepath)", &branch]).unwrap();
     host.worktrees.push(PathBuf::from(&directory));

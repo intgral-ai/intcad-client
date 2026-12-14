@@ -3240,12 +3240,32 @@ pub fn test_pump_work_command(
     command: &str,
     params: Value,
 ) -> std::sync::mpsc::Receiver<crate::control::ControlResponse> {
+    test_pump_work_request(app, json!({"command": command, "params": params}))
+}
+
+/// [`test_pump_work_command`] with the folders an agent's request names (`allow_paths`), as the
+/// built-in agent's requests carry them.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_run_work_command_in(
+    app: &mut SolveApp,
+    ctx: &egui::Context,
+    command: &str,
+    params: Value,
+    allow_paths: &[std::path::PathBuf],
+) -> Value {
+    app.preferences.ai_permissions = agents::Mode::All;
+    let allow: Vec<_> = allow_paths.iter().map(|path| path.to_string_lossy().into_owned()).collect();
+    let reply = test_pump_work_request(app, json!({"command": command, "params": params, "allow_paths": allow}));
+    test_wait_work_reply(app, ctx, command, reply)
+}
+
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+fn test_pump_work_request(app: &mut SolveApp, request: Value) -> std::sync::mpsc::Receiver<crate::control::ControlResponse> {
     test_work_turn(app);
     crate::work_items_session::dispatch::test_ready(app);
     // The fixture models a ready local window; the pump still attaches its actual chat turn.
-    let (mut req, reply) = ControlRequest::trusted_gui(
-        "engine.execute", json!({"command": command, "params": params}),
-    );
+    let (mut req, reply) = ControlRequest::trusted_gui("engine.execute", request);
     req.dedicated_window_work = true;
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -3457,6 +3477,16 @@ pub fn test_pump_in_app_tools(app: &mut SolveApp) -> Option<u64> {
 pub fn test_run_work_command(app: &mut SolveApp, ctx: &egui::Context, command: &str, params: Value) -> Value {
     app.preferences.ai_permissions = agents::Mode::All;
     let reply = test_pump_work_command(app, command, params);
+    test_wait_work_reply(app, ctx, command, reply)
+}
+
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+fn test_wait_work_reply(
+    app: &mut SolveApp,
+    ctx: &egui::Context,
+    command: &str,
+    reply: std::sync::mpsc::Receiver<crate::control::ControlResponse>,
+) -> Value {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     loop {
         app.logic(ctx);

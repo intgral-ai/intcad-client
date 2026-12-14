@@ -670,11 +670,21 @@ pub(crate) fn submit(app: &mut SolveApp, mut req: ControlRequest) {
         control::start_work_save_admitted(app, req, lease, readiness);
         return;
     }
+    // The worker runs within the folders the request names (`allow_paths`), as the control
+    // channel runs a request; this route does not pass through that dispatcher.
+    let scope = match control::request_scope(app, &req.params) {
+        Ok(scope) => scope,
+        Err(_) => {
+            control::release_unstarted(app, &mut req);
+            let _ = req.reply.send(WorkFailure::new(Reason::Invalid).response(app));
+            return;
+        }
+    };
     let turn = req.chat_turn.clone();
     let Some(reply) = control::admit_window_work(app, req) else {
         return;
     };
-    match start_with_effect(app, lease, action, phase_destination, readiness, turn.clone(), reply.started_flag()) {
+    match start_with_effect(app, lease, action, phase_destination, readiness, turn.clone(), reply.started_flag(), scope) {
         Ok(()) => {
             let worker = app
                 .work_items_session
@@ -709,6 +719,7 @@ fn start_with_effect(
     readiness: u64,
     turn: Option<Arc<AtomicBool>>,
     started: Arc<AtomicBool>,
+    scope: Option<solidcraft_engine::io::vfs::PathScope>,
 ) -> Result<(), WorkFailure> {
     let fixture_ready = fixture_ready(app);
     if !ready(app) || (readiness == 0 && !fixture_ready)
@@ -802,9 +813,8 @@ fn start_with_effect(
     } else {
         None
     };
-    // The worker runs within the folders of the request that started it (an agent's request is
-    // scoped to its folders; a person's own action has no scope), as the request itself would.
-    let scope = solidcraft_engine::io::vfs::current_scope();
+    // The worker runs within the folders of the request that started it (`scope`, from its
+    // `allow_paths`), as the request itself would.
     std::thread::Builder::new()
         .name("window-work".into())
         .spawn(move || {
