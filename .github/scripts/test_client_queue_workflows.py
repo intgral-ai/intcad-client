@@ -56,6 +56,7 @@ class ClientQueueWorkflowTests(unittest.TestCase):
         self.assert_read_only_checkout(workflow, "${{ github.sha }}", "ubuntu-24.04")
         self.assertEqual(re.findall(r"(?m)^        run: (.*)$", workflow), [
             "python3 -B tests/test_product_attribution.py",
+            "python3 -B tests/test_third_party_licences.py",
             "python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'",
         ])
         self.assertNotRegex(workflow, r"(?m)^ +continue-on-error:|^        if:")
