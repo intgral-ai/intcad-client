@@ -2261,6 +2261,42 @@ fn window_work_save_third_result_editor_saves_and_imports_its_assigned_model() {
 }
 
 #[test]
+fn page_state_carries_the_signed_in_actor_labels() {
+    let mut host = Host::new("self-actor");
+    let state = host.state();
+    assert_eq!(state["workItemsSelfActor"], json!({"human": "alice", "agent": null}),
+        "a signed-in person's actor labels travel with the page");
+    host.app.tickets.host.agent = Some("claude".into());
+    assert_eq!(host.state()["workItemsSelfActor"]["agent"], "agent claude for alice",
+        "the assistant's label for this account is the one the app records");
+    let mut signed_out = Host::signed_out("self-actor-out");
+    assert_eq!(signed_out.state()["workItemsSelfActor"], serde_json::Value::Null,
+        "signed out, no actor can be this session's own");
+}
+
+#[test]
+fn tickets_page_words_avoid_git_jargon_in_delivery_and_history_labels() {
+    let mut host = Host::new("plain-words");
+    let state = host.state();
+    let strings = &state["strings"];
+    let keys = ["workItemsDeliveryTarget", "workItemsDeliveryHeading", "workItemsDeliveryPrepare",
+        "workItemsDeliveryFrozen", "workItemsDeliveryNoChanges", "workItemsDeliveryModels",
+        "workItemsDeliveryValidated", "workItemsHistoryScope", "workItemsHistoryBranch",
+        "workItemsHistoryChoose", "workItemsHistoryReload", "workItemsHistoryPresent",
+        "workItemsHistoryAbsent"];
+    for key in keys {
+        let text = strings[key].as_str().unwrap_or_else(|| panic!("{key} is missing"));
+        let lower = text.to_lowercase();
+        for word in ["branch", "commit", " tip", " tree", "frozen", "receipt", "checkout", "candidate", "blob", "hash"] {
+            assert!(!lower.contains(word), "{key} names Git as {word:?}: {text}");
+        }
+        for word in ["分支", "提交", "顶端", "检出", "冻结", "回执", "候选", "对象"] {
+            assert!(!text.contains(word), "{key} names Git as {word:?}: {text}");
+        }
+    }
+}
+
+#[test]
 fn record_third_result_editor_save_never_records() {
     let mut host = Host::new("third-editor");
     let base = host.count();

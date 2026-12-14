@@ -3972,6 +3972,56 @@ mod tests {
     }
 
     #[test]
+    fn panel_refuses_a_stale_abandon_and_side_change_and_keeps_the_import() {
+        let (_owner, root, git, task) = work_items_repo();
+        let (reference, copy) = contribution_branch(&git, &task, &format::new_id(), Some("Alice"));
+        let change = |base: &str, text: &[u8]| {
+            let tree = git.tree_from(Some(base), &[("notes.txt".into(), Some(text.into()))]).unwrap();
+            git.commit_object(&tree, &[base.into()], "Edit notes").unwrap()
+        };
+        let target = "refs/heads/task/t01";
+        let task_tip = change(&task, b"task\n");
+        let copy_tip = change(&copy, b"copy\n");
+        git.text(&["update-ref", target, &task_tip, &task]).unwrap();
+        git.text(&["update-ref", &reference, &copy_tip, &copy]).unwrap();
+        let mut integration = crate::work_items::Integration::start_pinned(
+            &root, (&reference, &copy_tip), (target, &task_tip),
+        ).unwrap();
+        integration.bind_review_item(Some("t01")).unwrap();
+        let checkpoint = integration.checkpoint().unwrap();
+        let host = Host { enabled: true, account: Some(crate::project::tickets::Person {
+            account: "native-account".into(), name: "Pat".into(),
+        }), ..Default::default() };
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        assert!(panel.open(&context, "t01"));
+        panel.test_read_now();
+        panel.open_saved_comparison(&host, &context, &checkpoint, false).unwrap();
+        let id = serde_json::to_value(panel.snapshot().unwrap()).unwrap()["comparison"]["id"]
+            .as_str().unwrap().to_owned();
+
+        // Another window imports an edit into the same saved comparison.
+        let mut other = crate::work_items::Integration::resume(&root, &checkpoint).unwrap();
+        let mode = other.conflicts().unwrap().into_iter().find(|conflict| conflict.path == "notes.txt")
+            .unwrap().stages[0].mode.clone();
+        other.stage_validated_model("notes.txt", &mode, b"imported in another window\n").unwrap();
+        other.checkpoint().unwrap();
+
+        // The page that saw the earlier state cannot discard the import.
+        assert!(panel.open_saved_comparison(&host, &context, &checkpoint, true).is_err(),
+            "a stale Abandon is refused");
+        assert!(git.git_dir().join(format!("intcad-work-items/worktrees/{checkpoint}.json")).is_file(),
+            "the refused Abandon deleted nothing");
+        // Nor can it change that file's side.
+        assert!(panel.choose_comparison(&host, &context, &id, "notes.txt", "current").is_err(),
+            "a stale side change is refused");
+        let after = crate::work_items::Integration::resume(&root, &checkpoint).unwrap();
+        assert!(after.conflicts().unwrap().iter().all(|conflict| conflict.path != "notes.txt"),
+            "the imported result is still saved");
+    }
+
+    #[test]
     fn panel_saved_comparison_scan_failure_is_a_typed_read_notice() {
         let (_owner, root, git, _task) = work_items_repo();
         std::fs::create_dir_all(git.git_dir().join("intcad-work-items")).unwrap();

@@ -317,7 +317,15 @@ await fixture(async function acceptAndDeliverOnce(page, push, language, strings)
     'acceptAndDeliverOnce: a page that could not open a review never claims a reason was recorded');
   assert.equal(await shell.getByRole('button', { name: strings.workItemsManualHandBack }).count(), 0,
     'acceptAndDeliverOnce: with no bound assistant session there is no hand-back action');
+  const doItMyself = shell.getByRole('button', { name: strings.workItemsManualUpdate });
+  assert.equal(await doItMyself.count(), 1,
+    'acceptAndDeliverOnce: the conflict still offers the manual step that brings the destination in');
+  await doItMyself.click();
+  const manualUpdate = page.locator('[data-work-items-review]');
+  assert.equal(await manualUpdate.getByText(strings.workItemsManualUpdate, { exact: true }).count(), 1,
+    'acceptAndDeliverOnce: the manual entry opens its own review');
   assert.equal(await page.evaluate(() => window.messages.some(message => message.type === 'ticket_work_items_resume_goal')), false);
+  await manualUpdate.getByRole('button', { name: strings.workItemsManualBack }).click();
   const review = { id: 'frozen', item: goal.goal, tip: goal.seen, title: goal.title, mainDestination: true, destinationTip: 'target-tip',
     canAccept: true, rows: [{ id: 'measured', title: 'Maximum width', verdict: 'pass', manual: false },
       { id: 'manual', title: 'Inspect finish', verdict: 'uncovered', manual: true }] };
@@ -386,9 +394,16 @@ await fixture(async function deliveryWhyAndUndo(page, push, language, words) {
   const history = { ...read, status: 'receipts', generation: 'native-history', receipts: [
     { commit: 'another-delivery', path: 'private/another' },
     { commit: pinned.commit, path: pinned.path, target: 'private-parent', actor: 'Alice', present: true, undone: false },
+    { commit: 'legacy-undo', path: 'private/legacy', target: 'private-parent', actor: 'hostile-deliverer-5522',
+      recordedAt: '2024-01-01T00:00:00Z', present: true, undone: true },
   ] };
   const ready = { ...input, workItems: { ...listed, history }, answered: [{ ask: read.ask, n: 2, ok: true }] };
   await push(ready);
+  const historyText = await page.locator('#work-item-history').locator('..').innerText();
+  assert.equal(historyText.includes(strings.workItemsActorNotRecorded), true,
+    'deliveryWhyAndUndo: an undo with no recorded actor says so');
+  assert.equal(historyText.includes('hostile-deliverer-5522'), false,
+    'deliveryWhyAndUndo: the delivery person and time are not credited for an unknown undo');
   const undo = await message('ticket_work_items_delivery_change_preview');
   assert.equal(undo.generation, history.generation);
   assert.equal(undo.commit, pinned.commit);
@@ -445,3 +460,32 @@ await fixture(async function deliveryWhyAndUndo(page, push, language, words) {
 });
 
 await fixture(manualActionsRemainAvailable);
+
+await fixture(async function actorIdsStayInTechnicalDetails(page, push, language, strings) {
+  const self = { human: 'hostile-account-7719', agent: 'agent helper for hostile-account-7719' };
+  const events = [
+    { type: 'comment', actor: 'hostile-account-7719', text: 'mine' },
+    { type: 'comment', actor: 'agent helper for hostile-account-7719', text: 'assistant' },
+    { type: 'comment', actor: 'other-account-9002', text: 'other' },
+    { type: 'comment', actor: 'legacy-person@example.invalid', text: 'legacy' },
+  ];
+  const detail = { id: 't01', definition: { kind: 'ticket', title: 'Bracket' }, locations: [], events, error: null };
+  const workItems = { context: '1', items: [{ id: 't01', kind: 'ticket', title: 'Bracket', locations: [] }], detail, error: null };
+  const shell = () => page.locator('[data-work-items-review]');
+  await push({ workItems, workItemsSelfActor: self, workItemsCanComment: false });
+  const visible = await shell().innerText();
+  for (const id of ['hostile-account-7719', 'other-account-9002', 'legacy-person@example.invalid']) {
+    assert.equal(visible.includes(id), false, `actorIdsStayInTechnicalDetails: ${id} stays in the details`);
+  }
+  for (const word of [strings.workItemsActorYou, strings.workItemsActorAssistantForYou, strings.workItemsActorAnother]) {
+    assert.equal(await shell().getByText(word, { exact: true }).count() > 0, true,
+      `actorIdsStayInTechnicalDetails: ${word} names the actor`);
+  }
+  const details = shell().getByRole('button', { name: strings.workItemsTechnicalDetails }).first();
+  await details.click();
+  assert.equal((await shell().innerText()).includes('hostile-account-7719'), true,
+    'actorIdsStayInTechnicalDetails: the raw account id is copyable in the details');
+  await push({ workItems, workItemsSelfActor: null, workItemsCanComment: false });
+  assert.equal(await shell().getByText(strings.workItemsActorAnAccount, { exact: true }).count() > 0, true,
+    'actorIdsStayInTechnicalDetails: signed out names an account, never an id');
+});
