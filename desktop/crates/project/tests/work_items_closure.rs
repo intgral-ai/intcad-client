@@ -982,7 +982,7 @@ fn panel_delivery_result_does_not_guess_an_unpinned_legacy_closure() {
     let project = Project::new("unpinned-closure");
     let (_, candidate) = build_passing(&project, "refs/heads/main", false);
     close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
-    let delivery = deliver_goal(&project.root, &agent_actor(), GOAL, &candidate.review, &project.base).unwrap();
+    let delivery = deliver_checked(&project.root, &agent_actor(), GOAL, &candidate.review, &project.base).unwrap();
     let mut event = project.receipt(&delivery);
     assert!(event.extra.remove("closure_commit").is_some(), "the delivery pinned its closure");
     let parents = project.git.parents(&delivery.commit).unwrap();
@@ -1012,7 +1012,7 @@ fn panel_delivery_result_reads_a_manual_waiver_from_its_decision() {
         "the finish is acceptable",
         Some(kinds::Waiver { candidate_tree: candidate.tree.clone(), requirements: vec![manual.to_string()] })).unwrap();
     close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
-    let delivery = deliver_goal(&project.root, &agent_actor(), GOAL, &candidate.review, &project.base).unwrap();
+    let delivery = deliver_checked(&project.root, &agent_actor(), GOAL, &candidate.review, &project.base).unwrap();
     let history = intcad_project::work_items::deliver::latest_receipt_for_tip(
         &project.git, GOAL, "refs/heads/main", &delivery.commit).unwrap().unwrap();
     let evidence = serde_json::to_value(intcad_project::work_items::panel::delivery_evidence(&project.git, GOAL, &history)).unwrap();
