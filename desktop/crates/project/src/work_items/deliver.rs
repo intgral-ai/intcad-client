@@ -432,6 +432,13 @@ fn deliver_with_review_held(
         format::event_bytes(&event).map_err(|error| DeliveryError::Io(error.to_string()))?;
     #[cfg(any(test, feature = "test-support"))]
     before_delivery_objects();
+    // The first durable effect is object creation below. Recheck the admitted writer here, as
+    // every other writer does under its lock, so a sign-out during the preflight writes nothing.
+    if let Some(pins) = &goal_pins
+        && !(pins.authorized)()
+    {
+        return Err(DeliveryError::WriterRevoked);
+    }
     let tree = git.tree_from(Some(&confirm.candidate), &[(path.clone(), Some(bytes))])?;
     let subject = format!(
         "Work Items: deliver {} to {} at {}",

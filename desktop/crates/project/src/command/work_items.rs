@@ -569,6 +569,15 @@ fn inspect(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     reply(value, "work_item.inspect")
 }
 
+/// A write admitted for a native writer rechecks that writer just before it records.
+fn admit_or_refuse(admit: &dyn Fn() -> bool, command: &str) -> Result<()> {
+    if admit() {
+        Ok(())
+    } else {
+        Err(bad(command, "the original writer is no longer authorized"))
+    }
+}
+
 fn create(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     create_in_scope(s, host, p, None, None, &|| true)
 }
@@ -619,6 +628,7 @@ pub(super) fn create_in_scope(
     let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
     #[cfg(any(test, feature = "test-support"))]
     work_items::store::test_hooks::before_create();
+    admit_or_refuse(admit, ID)?;
     let created = match enclosing.filter(|_| draft.kind == "goal") {
         Some(enclosing) => store.create_phase_goal(&actor, draft, enclosing,
             destination.ok_or_else(|| bad(ID, "review the enclosing goal's destination first"))?),
@@ -672,6 +682,7 @@ pub(super) fn comment_in_scope(
     let text = str_(p, "text").ok_or_else(|| bad(ID, "missing `text`"))?;
     let action = str_(p, "action");
     let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
+    admit_or_refuse(admit, ID)?;
     let commit = store
         .comment(id, &actor, text, action)
         .map_err(|error| bad(ID, error.to_string()))?;
@@ -771,6 +782,7 @@ pub(super) fn edit_in_scope(
         return Err(bad(ID, "the definition changed before this edit"));
     }
     let why = str_(p, "why");
+    admit_or_refuse(admit, ID)?;
     let edited = store
         .edit_as(&actor, &item, Some(seen), why)
         .map_err(|error| bad(ID, error.to_string()))?;
@@ -940,6 +952,7 @@ pub(super) fn check_in_scope(
             .map_err(|error| bad("work_item.check", error.to_string()))?,
     };
     let action = str_(p, "action");
+    admit_or_refuse(admit, ID)?;
     let commit = work_items::check::record_report(&root, item, &actor, &check, action)
         .map_err(|error| bad(ID, error.to_string()))?;
     let label = if commit.recorded {
@@ -1000,6 +1013,7 @@ pub(super) fn link_requirement_in_scope(
         str_(p, name).ok_or_else(|| bad(ID, format!("missing `{name}`")))
     };
     let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
+    admit_or_refuse(admit, ID)?;
     let commit = store
         .link_requirement(
             &actor,
@@ -1067,6 +1081,7 @@ pub(super) fn open_decision_in_scope(
     )
     .map_err(|error| bad(ID, format!("`alternatives`: {error}")))?;
     let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
+    admit_or_refuse(admit, ID)?;
     let created = store
         .open_decision(&actor, title, description, &resolves, alternatives)
         .map_err(|error| bad(ID, error.to_string()))?;
@@ -1309,6 +1324,7 @@ pub(super) fn integrate_in_scope(
             return Err(bad(ID, format!("duplicate resolution for `{path}`")));
         }
     }
+    admit_or_refuse(admit, ID)?;
     let mut integration = if let Some(id) = optional_text("integrationId")? {
         if p.get("source").is_some() || p.get("target").is_some() {
             return Err(bad(ID, "resume with `integrationId` instead of `source` and `target`"));

@@ -167,8 +167,14 @@ impl AcceptanceReview {
         &self, root: &Path, checked: &[String], admit: impl FnOnce() -> Result<(), action::ActionError>,
     ) -> (super::panel::DeliveryChangeOutcome, String) {
         let admit = std::cell::Cell::new(Some(admit));
+        let admitted = std::cell::Cell::new(None);
+        let authorized = || {
+            *admitted.get_or_insert_with(|| {
+                admit.take().expect("acceptance authorizes its writer once")().is_ok()
+            })
+        };
         super::deliver::publish_acceptance(root, &self.actor, &self.item, &self.id, &self.frozen, checked,
-            &|| admit.take().expect("acceptance authorizes its writer once")().is_ok())
+            &authorized)
     }
 
     pub fn accept_later(
