@@ -122,7 +122,20 @@ fn panel_decision_returns_to_goal_and_resumes_once() {
         _ => None,
     }).collect();
     assert_eq!(turns.len(), 1, "exactly one continuation turn: {turns:?}");
-    assert!(turns[0].contains("The person chose reviewed"), "{turns:?}");
+    assert_eq!(turns[0], "The person chose Reviewed shape. Continue.",
+        "the continuation names the reviewed option's title");
+    assert!(!turns[0].contains("reviewed"), "the option's internal id is not shown: {turns:?}");
+    assert_eq!(saved["lastResponse"]["optionTitle"], "Reviewed shape",
+        "the recorded choice keeps its title for a retry");
+    // A stalled retry sends the recorded choice again, not the acceptance-conflict sentence.
+    assert_eq!(ui::agent_chat::test_queue_continuation(&mut fixture.app, "waiting"), true);
+    ui::agent_chat::test_expire_handoff(&mut fixture.app);
+    ui::agent_chat::test_poll_goal_handoff(&mut fixture.app, &fixture.ctx);
+    let context = fixture.state()["workItemsContext"].clone();
+    fixture.send(json!({"type":"ticket_work_items_continue_goal","context":context,"goal":goal})).unwrap();
+    assert_eq!(ui::agent_chat::test_handoff_text(&fixture.app).as_deref(),
+        Some("The person chose Reviewed shape. Continue."),
+        "a retried recorded choice names its title");
 }
 
 #[test]
@@ -842,8 +855,10 @@ fn panel_delegate_pending_is_read_only_for_the_next_account() {
             std::thread::yield_now();
         }
         let state = fixture.state();
-        assert_eq!(state["workItemsDelegatedDefinitionPending"], "earlier",
+        assert_eq!(state["workItemsDelegatedDefinitionPending"]["request"], "earlier",
             "panel_delegate_pending: preserve Alice's unresolved request across account switch");
+        assert_eq!(state["workItemsDelegatedDefinitionPending"]["description"], "Pending goal",
+            "panel_delegate_pending: the stopped request keeps the text that finishes it");
         draft["context"] = state["workItemsContext"].clone();
         draft["draft"]["design"] = json!("Box.sc");
         assert!(fixture.send(draft.clone()).is_err());
@@ -864,6 +879,41 @@ fn panel_delegate_pending_is_read_only_for_the_next_account() {
         assert_eq!(fixture.git.text(&["for-each-ref", "refs/heads/task"]).unwrap().lines().count(), if written { 2 } else { 1 });
         assert!(!fixture.app.agent_chat.open);
     }
+}
+
+#[test]
+fn a_stopped_handoff_keeps_its_draft_when_tickets_reopens() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    let (_, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    let context = usable.state()["workItemsContext"].clone();
+    usable.send(json!({"type":"ticket_work_items_delegate_goal","context":context,"request":"stopped",
+        "draft":{"description":"Improve the bracket","design":"Missing.sc","requirements":["Keep the holes"],"extract":true}})).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let stopped = loop {
+        usable.app.logic(&usable.ctx);
+        ui::tickets::poll_background(&mut usable.app, &usable.ctx);
+        let state = usable.state();
+        let pending = &state["workItemsDelegatedDefinitionPending"];
+        if pending["request"] == "stopped" { break pending.clone(); }
+        assert!(Instant::now() < deadline, "the stopped handoff was not kept: {}", state["workItems"]);
+        std::thread::yield_now();
+    };
+    assert_eq!(stopped["description"], "Improve the bracket",
+        "the stopped request keeps the text that would finish it");
+    assert_eq!(stopped["design"], "Missing.sc");
+    assert_eq!(stopped["requirements"], json!(["Keep the holes"]));
+    assert_eq!(stopped["extract"], true);
+    // Closing and reopening Tickets keeps the action and the text it would resubmit.
+    ui::tickets::test_close_page(&mut usable.app);
+    ui::tickets::page_reopened(&mut usable.app);
+    settle_ready_window(&mut usable);
+    let reopened = usable.state();
+    assert_eq!(reopened["workItemsDelegatedDefinitionPending"]["request"], "stopped",
+        "reopening Tickets keeps the handoff that can be finished");
+    assert_eq!(reopened["workItemsDelegatedDefinitionPending"]["description"], "Improve the bracket");
 }
 
 #[test]
@@ -2203,15 +2253,22 @@ fn a_stalled_choice_shows_stopped_and_continues_once() {
     bind_window_goal(&mut usable);
     let (_, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
     settle_ready_window(&mut usable);
-    // No assistant is ready, so the recorded choice's continuation cannot be queued.
+    // No assistant is ready, so the continuation cannot be queued: say how, never success.
     let context = usable.state()["workItemsContext"].clone();
-    usable.send(json!({"type":"ticket_work_items_continue_goal","context":context,"goal":"goal"})).unwrap();
+    assert!(usable.send(json!({"type":"ticket_work_items_continue_goal","context":context,"goal":"goal"})).is_err(),
+        "a continuation the queue refused is not reported as success");
     let stalled = usable.inbox(|inbox| inbox["continuationStalled"] == true);
     assert_eq!(stalled["continuationStalled"], true,
         "a choice whose continuation was refused is stalled, not silent");
-    // The same action starts exactly one continuation once the assistant is ready.
+    assert_eq!(usable.state()["strings"]["workItemsGoalContinueUnavailable"],
+        "The assistant is not connected. Open the Assistant, then press Let the assistant continue again.",
+        "the stopped goal says exactly how to resume");
+    // The same action starts exactly one continuation once the assistant is ready, with the
+    // sentence that matches the situation: nothing was chosen here.
     ready_assistant(&mut usable);
     usable.send(json!({"type":"ticket_work_items_continue_goal","context":context,"goal":"goal"})).unwrap();
+    assert_eq!(ui::agent_chat::test_handoff_text(&usable.app).as_deref(), Some("Continue the goal."),
+        "a bare stop asks to continue the goal, not to accept a review");
     settle_ready_window(&mut usable);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     loop {
@@ -2219,7 +2276,7 @@ fn a_stalled_choice_shows_stopped_and_continues_once() {
             ui::agent_chat::Item::User { text, .. } => Some(text.clone()),
             _ => None,
         }).collect();
-        if prompts.iter().any(|text| text.contains("accepted this review")) {
+        if prompts.iter().any(|text| text == "Continue the goal.") {
             assert_eq!(prompts.len(), 1, "exactly one continuation: {prompts:?}");
             break;
         }
@@ -2292,7 +2349,7 @@ fn the_acceptance_conflict_asks_the_bound_assistant_to_bring_the_changes() {
     let (_, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
     settle_ready_window(&mut usable);
     let context = usable.state()["workItemsContext"].clone();
-    usable.send(json!({"type":"ticket_work_items_continue_goal","context":context,"goal":"goal"})).unwrap();
+    usable.send(json!({"type":"ticket_work_items_continue_goal","context":context,"goal":"goal","conflict":true})).unwrap();
     settle_ready_window(&mut usable);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     loop {
@@ -2300,7 +2357,8 @@ fn the_acceptance_conflict_asks_the_bound_assistant_to_bring_the_changes() {
             ui::agent_chat::Item::User { text, .. } => Some(text.clone()),
             _ => None,
         }).collect();
-        if prompts.iter().any(|text| text.contains("main design's changes")) {
+        if prompts.iter().any(|text| text == "Bring the main design's changes into the goal, then continue.") {
+            assert_eq!(prompts.len(), 1, "exactly one continuation: {prompts:?}");
             break;
         }
         assert!(std::time::Instant::now() < deadline, "the acceptance continuation started: {prompts:?}");
