@@ -2374,6 +2374,61 @@ fn an_incomplete_inbox_row_is_not_ready() {
 }
 
 #[test]
+fn a_completed_scan_that_cannot_read_an_item_is_not_ready() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    assert_eq!(usable.state()["workItemsReady"], true);
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    // A write the window admitted while it was ready waits for the person's approval.
+    let request = ui::agent_chat::test_in_app_tool_request_live(&mut usable.app, scope, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
+            "arguments":{"kind":"ticket","title":"Unreadable scan"}}
+    }));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let held = loop {
+        if let Some(id) = ui::agent_chat::test_pump_in_app_tools(&mut usable.app) {
+            break id;
+        }
+        usable.app.logic(&usable.ctx);
+        assert!(std::time::Instant::now() < deadline, "the bridge never asked for approval");
+        std::thread::yield_now();
+    };
+    // A task whose definition is gone from its tip: the scan completes, but the item cannot be
+    // read, so the bound goal's outcome is unknown.
+    let head = usable.git.resolve("HEAD").unwrap();
+    usable.git.text(&["update-ref", "refs/heads/task/lost", &head]).unwrap();
+    let scanned = usable.inbox(|inbox| inbox["goals"][0]["unknown"] == true);
+    assert_eq!(scanned["goals"][0]["goal"], "goal");
+    assert_ne!(usable.state()["workItemsReady"], true,
+        "a completed scan that cannot read an item is not ready");
+    ui::agent_chat::approve(&mut usable.app, held, true);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let refused = loop {
+        usable.app.logic(&usable.ctx);
+        if let Ok(result) = request.try_recv() {
+            break result;
+        }
+        assert!(std::time::Instant::now() < deadline, "the queued call never answered");
+        std::thread::yield_now();
+    };
+    assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_NOT_AVAILABLE",
+        "the write is refused with the readiness code: {refused}");
+    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the refused write changed nothing");
+    // The next completed scan reads everything again, and readiness comes back.
+    usable.git.text(&["update-ref", "-d", "refs/heads/task/lost"]).unwrap();
+    usable.inbox(|inbox| inbox["goals"][0]["unknown"] == false);
+    settle_ready_window(&mut usable);
+    assert_eq!(usable.state()["workItemsReady"], true);
+    // A scan still running only pauses: the last completed readiness stays.
+    ui::tickets::work_items_inbox::test_stalled_inbox_read(&mut usable.app);
+    usable.app.logic(&usable.ctx);
+    assert_eq!(usable.state()["workItemsReady"], true, "a running scan changes nothing");
+}
+
+#[test]
 fn an_assistant_save_closed_before_the_disk_write_writes_nothing() {
     use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
     let mut usable = Goal::new();
@@ -2454,6 +2509,56 @@ fn closing_and_reopening_the_rail_restores_readiness_in_a_new_generation() {
         &mut usable.app, &usable.ctx, request, None,
     );
     assert_eq!(refused["error"]["code"], -32602, "the old turn is not revived: {refused}");
+}
+
+#[test]
+fn the_ticket_card_reopens_tickets_through_the_one_reactivation_path() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    let _ = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    assert_eq!(usable.state()["workItemsReady"], true);
+    // An explicit close unloads the page and withdraws admission.
+    usable.app.preferences.right_rail_open = String::new();
+    ui::tickets::page_closed(&mut usable.app);
+    usable.app.logic(&usable.ctx);
+    assert_ne!(usable.state()["workItemsReady"], true, "a close ends readiness");
+    // The conversation's card of a drafted ticket goes through the same reopen as the rail.
+    ui::agent_chat::web::act(&mut usable.app, &usable.ctx, r#"{"type":"ticket_show","id":"T-1"}"#).unwrap();
+    assert_eq!(usable.app.preferences.right_rail_open, "tickets");
+    assert_eq!(usable.app.tickets.selected.as_deref(), Some("T-1"));
+    assert_eq!(ui::tickets::take_page_reload(&mut usable.app), true,
+        "the card asks the host to reload the page, as the rail does");
+    assert_ne!(usable.state()["workItemsReady"], true,
+        "the reopened page is not ready before its own handshake");
+    usable.web.receive(&mut usable.app, &usable.ctx, r#"{"type":"ready"}"#);
+    settle_ready_window(&mut usable);
+    assert_eq!(usable.state()["workItemsReady"], true, "the reopened page's handshake admits again");
+}
+
+#[test]
+fn a_late_ready_from_a_closed_tickets_page_is_ignored() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    let _ = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    assert_eq!(usable.state()["workItemsReady"], true);
+    usable.app.preferences.right_rail_open = String::new();
+    ui::tickets::page_closed(&mut usable.app);
+    usable.app.logic(&usable.ctx);
+    assert_ne!(usable.state()["workItemsReady"], true, "a close ends readiness");
+    // The hidden page finishes its load after the close; no generation was opened for it.
+    usable.web.receive(&mut usable.app, &usable.ctx, r#"{"type":"ready"}"#);
+    usable.app.logic(&usable.ctx);
+    assert_ne!(usable.state()["workItemsReady"], true, "a closed page's late ready admits nothing");
+    // Only a page opened again is admitted, by its own ready handshake.
+    ui::tickets::show_page(&mut usable.app);
+    assert_eq!(ui::tickets::take_page_reload(&mut usable.app), true);
+    usable.web.receive(&mut usable.app, &usable.ctx, r#"{"type":"ready"}"#);
+    settle_ready_window(&mut usable);
+    assert_eq!(usable.state()["workItemsReady"], true);
 }
 
 #[test]
