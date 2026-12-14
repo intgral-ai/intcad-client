@@ -793,9 +793,10 @@ export interface WorkItemsGoalProgress {
   legacy?: boolean;
   readOnly?: boolean;
   scanLayout?: { outcome?: 'closed' | 'delivered' | 'undone' | 'returned' | null; allTasksIntegrated: boolean;
-    passed?: number; waived?: number; integrated?: number; assistantClosureReady?: boolean };
+    passed?: number; waived?: number; integrated?: number; acceptanceReady?: boolean; assistantClosureReady?: boolean };
   unknown?: boolean;
   satisfied: boolean;
+  acceptanceReady: boolean;
   assistantClosureReady: boolean;
   requirements: {
     item: string; seen?: string | null; title: string; description?: string; verdict: GoalVerdict; confirmed?: boolean | null;

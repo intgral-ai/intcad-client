@@ -526,10 +526,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
       targetTip={flowGoal?.target ? flowGoal.target.tip : inbox?.loaded ? null : undefined} native={goalReply} words={words}
       blocked={owned || goalBusy || refreshing || !!inbox?.refreshing || !!flowGoal?.unknown}
       assistantBound={!!flowGoal?.assistantAvailable && !!flowGoal.session}
-      onContinue={flowGoal ? () => {
-        post({ type: 'ticket_work_items_continue_goal', context, goal: flowGoal.goal });
-        openAssistant(flowGoal);
-      } : undefined}
+      onContinue={flowGoal ? () => post({ type: 'ticket_work_items_continue_goal', context, goal: flowGoal.goal }) : undefined}
       onHandBack={flowGoal?.assistantAvailable && flowGoal.session ? () => openAssistant(flowGoal) : undefined}
       onDoItMyself={flowGoal?.target?.tip ? () => setManualPage({ goal: flowGoal.goal, kind: 'update' }) : undefined}
       onClose={() => {

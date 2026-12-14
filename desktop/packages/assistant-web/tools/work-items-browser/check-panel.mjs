@@ -184,7 +184,7 @@ await fixture(async function goalHomeAndFlow(page, push, language) {
     requirements: [{ item: 'confirmed', title: 'Keep it light', verdict: 'pass', confirmed: true }],
   });
   const undone = progress('undone-internal-id', 'Undone goal', { outcome: { kind: 'undone' } });
-  const handDone = progress('hand-done-internal-id', 'Hand-finished goal', { acceptanceReady: true, target: { name: 'main' },
+  const handDone = progress('hand-done-internal-id', 'Hand-built bracket', { acceptanceReady: true, target: { name: 'main' },
     requirements: [{ item: 'hand-check', title: 'Check the finish', verdict: 'pass', confirmed: true }] });
   const missing = progress('missing-destination', 'Choose a destination', { seen: 'old', targetChoices: [{ name: 'main', main: true }] });
   const fetched = { id: 'fetched', title: 'Goal from another copy', kind: 'goal', locations: [{ reference: 'refs/remotes/origin/task/fetched' }] };

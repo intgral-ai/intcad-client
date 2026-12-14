@@ -868,6 +868,9 @@ fn observe_work_items(app: &mut SolveApp) {
 /// The Tickets WebView lifecycle, independently of the Assistant's page.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn goal_page_reset(app: &mut SolveApp, ready: bool) {
+    // The shared review shell belongs to the page that opened it: closing, reloading or
+    // reopening Tickets ends it even when the unmount never reaches the host.
+    app.tickets.review_open = false;
     goal::reset(&mut app.tickets, ready);
     contribution::reset(&mut app.tickets, ready);
     if !ready {

@@ -323,7 +323,8 @@ impl GateReport {
         }).map(|(id, _, _)| id.as_str()).collect()
     }
 
-    pub(super) fn ready_for_human_acceptance(&self) -> bool {
+    /// The gate's own answer to whether a person can open acceptance for this candidate.
+    pub fn ready_for_human_acceptance(&self) -> bool {
         self.current && self.unintegrated_tickets.is_empty() && self.open_decisions.is_empty()
             && self.unreadable_items.is_empty()
             && self.requirements.iter().all(|(_, verdict, check)| {

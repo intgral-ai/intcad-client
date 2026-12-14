@@ -44,6 +44,8 @@ function describeGoal(goal: Goal, request: Request | undefined, words: Words, st
   };
   const outcome = goal.outcome?.kind ?? goal.scanLayout?.outcome;
   const integrated = goal.scanLayout?.allTasksIntegrated ?? goal.tasks.every(task => task.integrated);
+  // The gate says whether a person can open acceptance; child-task progress cannot tell us.
+  const acceptanceReady = goal.scanLayout?.acceptanceReady ?? goal.acceptanceReady;
   if (outcome === 'delivered') return { kind: 'result', group: 'completed', state: words.workItemsGoalDelivered, action: words.workItemsGoalViewResult, step: 3, secondary: true };
   if (request?.kind === 'confirm') return { kind: 'confirm', group: 'pending', state: request.title, action: words.workItemsGoalConfirmRequirements, step: 0 };
   if (request?.kind === 'choose') return { kind: 'choose', group: 'pending', state: request.title, action: words.workItemsGoalDecide, step: 2 };
@@ -57,9 +59,7 @@ function describeGoal(goal: Goal, request: Request | undefined, words: Words, st
     state: goal.session && goal.assistantAvailable ? words.workItemsGoalUndone : words.workItemsGoalStopped, step: 3 };
   if (outcome === 'returned') return { ...stopped,
     state: goal.session && goal.assistantAvailable ? words.workItemsAcceptFeedbackRecorded : words.workItemsAcceptStopped, step: 3 };
-  if (outcome === 'closed' || (!goal.session && goal.tasks.length > 0 && integrated
-    && goal.requirements.every(row => row.verdict === 'pass' || row.verdict === 'waived'
-      || (row.confirmed && row.constraint?.kind === 'manual')))) {
+  if (outcome === 'closed' || acceptanceReady) {
     return { kind: 'review', group: 'active', state: words.workItemsGoalReviewReady, action: words.workItemsGoalReviewWork, step: 3 };
   }
   const step = !integrated ? 1 : goal.requirements.length ? 2 : 0;

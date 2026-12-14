@@ -57,6 +57,7 @@ pub struct GoalProgress {
     pub tasks: Vec<TaskProgress>,
     pub open_tickets: Vec<String>,
     pub satisfied: bool,
+    pub acceptance_ready: bool,
     pub assistant_closure_ready: bool,
     pub unknown: bool,
     pub candidate_tree: Option<String>,
@@ -76,6 +77,7 @@ pub struct ScanLayout {
     passed: usize,
     waived: usize,
     integrated: usize,
+    acceptance_ready: bool,
     assistant_closure_ready: bool,
 }
 
@@ -416,6 +418,7 @@ pub(super) fn page(app: &mut SolveApp) -> InboxSnapshot {
                     passed: goal.requirements.iter().filter(|row| row.confirmed == Some(true) && row.verdict == Verdict::Pass).count(),
                     waived: goal.requirements.iter().filter(|row| row.confirmed == Some(true) && row.verdict == Verdict::Waived).count(),
                     integrated: goal.tasks.iter().filter(|task| task.integrated).count(),
+                    acceptance_ready: goal.acceptance_ready,
                     assistant_closure_ready: goal.assistant_closure_ready,
                 });
             }
@@ -475,6 +478,7 @@ fn suppress_success(snapshot: &mut InboxSnapshot) {
 fn suppress_goal_success(goal: &mut GoalProgress) {
     goal.unknown = true;
     goal.satisfied = false;
+    goal.acceptance_ready = false;
     goal.assistant_closure_ready = false;
     goal.outcome = None;
     goal.candidate_tree = None;
@@ -851,6 +855,10 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
             for request in &mut requests[first_request..] { request.answerable = false; }
         }
         let satisfied = !outstanding && !goal_unknown && target.is_some() && gate.as_ref().is_some_and(|gate| gate.satisfied);
+        // The gate's own answer: a person may open acceptance even without child tasks, and a
+        // manual requirement the gate has not measured still needs their confirmation.
+        let acceptance_ready = !legacy && !goal_unknown && target.is_some()
+            && gate.as_ref().is_some_and(|gate| gate.ready_for_human_acceptance());
         let assistant_closure_ready = !legacy && satisfied
             && gate.as_ref().is_some_and(|gate| gate.summary().assistant_can_close());
         let task_rows = linked.iter().filter_map(|id| {
@@ -875,7 +883,7 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
             assistant_available: scope.assistant_available,
             session, current_ticket, editing_here, legacy, read_only, scan_layout: None, requirements, tasks: task_rows,
             open_tickets: gate.map_or(linked, |gate| gate.unintegrated_tickets),
-            satisfied, assistant_closure_ready, unknown: goal_unknown, candidate_tree, reviewed_waivers,
+            satisfied, acceptance_ready, assistant_closure_ready, unknown: goal_unknown, candidate_tree, reviewed_waivers,
             target, target_choices: targets.clone(), outcome: outcome.filter(|_| !goal_unknown),
             incomplete: goal_incomplete,
         });
