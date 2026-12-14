@@ -26,11 +26,15 @@ artifacts are the release inputs:
   authenticated archive. The producer's own ``GITHUB_*`` context is never
   synthesized.
 
-The caller must supply ``control``: the checkout of the run's head SHA that the
-producer already trusts. ``load_release`` refuses unless
-``git -C control rev-parse HEAD`` equals the run's head SHA. ``verify_candidate``
-checks a Client source checkout's commit, tree and ``desktop/Cargo.lock``
-SHA-256 against the admitted binding before a later step uses it.
+The caller must supply ``control``: a checkout whose object store contains the
+run's head SHA commit, which the producer already trusts. Every control file is
+read as a blob of that commit (``git cat-file blob <sha>:<path>``, with
+``git cat-file -e <sha>^{commit}`` required); working-tree edits are ignored and
+nothing in the control tree is imported or executed. The build policy constants
+are parsed as data with ``ast`` and only plain top-level literal assignments
+are accepted. ``verify_candidate`` checks a Client source checkout's commit,
+tree, clean working tree and ``desktop/Cargo.lock`` SHA-256 (blob and file)
+against the admitted binding before a later step uses it.
 
 This module reads only. It downloads into a private directory, does not run a
 packager, does not upload, and does not approve the waiting environment. The
@@ -40,8 +44,7 @@ those links stay caller-trusted exactly as the existing lanes document.
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from importlib.util import module_from_spec, spec_from_file_location
-import hashlib
+import ast
 import os
 from pathlib import Path
 import re
@@ -293,20 +296,24 @@ def load_release(
 def verify_candidate(source: Path, release: ReleaseInputs) -> None:
     """Require the Client checkout to be the admitted binding's exact source.
 
-    This checks the commit, tree and raw ``desktop/Cargo.lock`` digest only.
-    It does not build, qualify or accept the candidate.
+    The checkout must be clean, with no untracked files and no submodule drift,
+    and its commit, tree and raw ``desktop/Cargo.lock`` (blob and file) must
+    equal the admitted binding. It does not build, qualify or accept the
+    candidate.
     """
     _require_posix()
     intake._require(type(release) is ReleaseInputs, "invalid release inputs")
     intake._require(isinstance(source, Path) and source.is_absolute()
                     and source.is_dir(), "candidate checkout is missing")
     binding = release.binding
-    intake._require(_git_revision(source, "HEAD", "candidate checkout")
-                    == binding["sourceRevision"],
+    revision = _git_revision(source, "HEAD", "candidate checkout")
+    intake._require(revision == binding["sourceRevision"],
                     "candidate checkout is not the approved source revision")
     intake._require(_git_revision(source, "HEAD^{tree}", "candidate checkout")
                     == binding["sourceTree"],
                     "candidate checkout tree differs from the approved source")
+    _require_clean_candidate(source)
+    blob = _git_blob(source, revision, SOURCE_LOCK, "candidate Desktop lock")
     try:
         raw = intake._read_regular(source / SOURCE_LOCK, MAX_SOURCE_BYTES,
                                    "candidate Desktop lock")
@@ -314,6 +321,8 @@ def verify_candidate(source: Path, release: ReleaseInputs) -> None:
         raise Refused("candidate Desktop lock is missing") from None
     intake._require(intake._sha(raw) == binding["lockSha256"],
                     "candidate Desktop lock differs from the approved lock")
+    intake._require(intake._sha(blob) == binding["lockSha256"],
+                    "candidate Desktop lock blob differs from the approved lock")
 
 
 def _require_posix():
@@ -544,29 +553,49 @@ def _download(reader, record, name, limit, destination, context, *, now,
     return destination
 
 
+_POLICY_CONSTANTS = {
+    "SOURCE_REF": str,
+    "SOURCE_COMMIT": str,
+    "SOURCE_TREE": str,
+    "LOCK_SHA256": str,
+    "ENGINE_REV": str,
+    "QUALIFICATION_RUN": int,
+    "QUALIFICATION_ATTEMPT": int,
+    "QUALIFICATION_ARTIFACT": int,
+    "QUALIFICATION_SHA256": str,
+}
+_BARE_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
 def _approved_release(control, *, run_id, workflow_sha):
-    """Return the owner-approved binding built from the trusted control tree."""
+    """Return the owner-approved binding read from the control commit's blobs."""
     intake._require(isinstance(control, Path) and control.is_absolute()
                     and control.is_dir(), "control checkout is missing")
-    intake._require(_git_revision(control, "HEAD", "control checkout")
-                    == workflow_sha,
-                    "control checkout is not at the release workflow SHA")
-    policy = _control_policy(control)
+    _require_control_commit(control, workflow_sha)
+    policy = _policy_constants(
+        _control_blob(control, workflow_sha, CONTROL_POLICY),
+    )
     source = {
-        "ref": getattr(policy, "SOURCE_REF", None),
-        "revision": getattr(policy, "SOURCE_COMMIT", None),
-        "tree": getattr(policy, "SOURCE_TREE", None),
-        "lockSha256": _prefixed(getattr(policy, "LOCK_SHA256", None)),
+        "ref": policy["SOURCE_REF"],
+        "revision": policy["SOURCE_COMMIT"],
+        "tree": policy["SOURCE_TREE"],
+        "lockSha256": "sha256:" + policy["LOCK_SHA256"],
     }
-    engine = getattr(policy, "ENGINE_REV", None)
+    engine = policy["ENGINE_REV"]
     try:
-        qualification = _control_bytes(control, CONTROL_QUALIFICATION)
-        approved = admission_module.load_approved_admission(
-            control / CONTROL_APPROVALS, source_revision=source["revision"],
+        approved = admission_module.approved_admission_from_bytes(
+            _control_blob(control, workflow_sha, CONTROL_APPROVALS),
+            source_revision=source["revision"],
         )
     except admission_module.AdmissionError as error:
         raise Refused(str(error)) from None
-    contract = _control_bytes(control, CONTROL_CONTRACT)
+    qualification = _control_blob(control, workflow_sha, CONTROL_QUALIFICATION)
+    contract = _control_blob(control, workflow_sha, CONTROL_CONTRACT)
+    intake._require(
+        _BARE_SHA256.fullmatch(policy["LOCK_SHA256"]) is not None
+        and _BARE_SHA256.fullmatch(policy["QUALIFICATION_SHA256"]) is not None
+        and policy["QUALIFICATION_ATTEMPT"] == 1,
+        "control build policy carries invalid digest or attempt constants")
     intake._require(intake._matches(intake.COMMIT, engine)
                     and approved.platform_pins.record.source_revision == engine,
                     "control policy and approval name different Engine revisions")
@@ -576,8 +605,8 @@ def _approved_release(control, *, run_id, workflow_sha):
                         source["lockSha256"]),
                     "control policy and approval name different Client sources")
     intake._require(
-        "sha256:" + hashlib.sha256(qualification).hexdigest()
-        == _prefixed(getattr(policy, "QUALIFICATION_SHA256", None)),
+        intake._sha(qualification)
+        == "sha256:" + policy["QUALIFICATION_SHA256"],
         "control qualification record differs from its pinned digest")
     intake._require(intake._sha(contract) == approved.contract_sha256,
                     "release contract differs from the approved digest")
@@ -588,47 +617,129 @@ def _approved_release(control, *, run_id, workflow_sha):
         )
     except admission_module.AdmissionError as error:
         raise Refused(str(error)) from None
-    return {"binding": expected, "approved": approved, "engine": engine}
+    return {"binding": expected, "approved": approved}
 
 
-def _control_policy(control):
-    path = control / CONTROL_POLICY
-    intake._require(path.is_file() and not path.is_symlink(),
-                    "control build policy is missing")
-    spec = spec_from_file_location("_intcad_release_control_policy", path)
-    if spec is None or spec.loader is None:
-        raise Refused("control build policy cannot be loaded")
-    module = module_from_spec(spec)
+def _policy_constants(raw):
+    """Parse only the needed top-level literal constants; never execute code."""
     try:
-        spec.loader.exec_module(module)
-    except Exception:
-        raise Refused("control build policy cannot be loaded") from None
-    return module
+        tree = ast.parse(raw)
+    except (SyntaxError, ValueError):
+        raise Refused("control build policy is not valid data") from None
+    values = {}
+    for node in tree.body:
+        for name in _policy_bindings(node):
+            if name not in _POLICY_CONSTANTS:
+                continue
+            intake._require(
+                isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id == name and name not in values,
+                f"control build policy constant {name} is not one literal "
+                "assignment")
+            intake._require(isinstance(node.value, ast.Constant),
+                            f"control build policy constant {name} is not a "
+                            "literal")
+            values[name] = node.value.value
+    for name, kind in _POLICY_CONSTANTS.items():
+        intake._require(name in values and type(values[name]) is kind,
+                        f"control build policy constant {name} is missing or "
+                        "invalid")
+    return values
 
 
-def _control_bytes(control, relative):
-    path = control / relative
-    try:
-        return intake._read_regular(path, MAX_CONTROL_BYTES, str(relative))
-    except FileNotFoundError:
-        raise Refused(f"control file {str(relative)!r} is missing") from None
+def _policy_bindings(node):
+    if isinstance(node, ast.Assign):
+        for target in node.targets:
+            nodes = target.elts if isinstance(target, (ast.Tuple, ast.List)) \
+                else [target]
+            for element in nodes:
+                if isinstance(element, ast.Name):
+                    yield element.id
+    elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+        if isinstance(node.target, ast.Name):
+            yield node.target.id
+    elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        yield node.name
+    elif isinstance(node, ast.Import):
+        for alias in node.names:
+            yield alias.asname or alias.name.split(".", 1)[0]
+    elif isinstance(node, ast.ImportFrom):
+        for alias in node.names:
+            yield alias.asname or alias.name
 
 
-def _prefixed(value):
-    return None if type(value) is not str else "sha256:" + value
-
-
-def _git_revision(path, expression, label):
+def _require_control_commit(control, revision):
     try:
         result = subprocess.run(
-            ["git", "-C", str(path), "rev-parse", expression],
+            ["git", "-C", str(control), "cat-file", "-e",
+             f"{revision}^{{commit}}"],
+            capture_output=True, timeout=GIT_TIMEOUT,
+        )
+    except (OSError, subprocess.SubprocessError):
+        raise Refused("control commit is unavailable") from None
+    intake._require(result.returncode == 0, "control commit is unavailable")
+
+
+def _control_blob(control, revision, relative):
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(control), "cat-file", "blob",
+             f"{revision}:{relative.as_posix()}"],
+            capture_output=True, timeout=GIT_TIMEOUT,
+        )
+    except (OSError, subprocess.SubprocessError):
+        raise Refused(f"control file {relative.as_posix()!r} is unavailable") \
+            from None
+    intake._require(result.returncode == 0
+                    and 0 < len(result.stdout) <= MAX_CONTROL_BYTES,
+                    f"control file {relative.as_posix()!r} is unavailable")
+    return result.stdout
+
+
+def _require_clean_candidate(source):
+    status = _git_text(
+        source, "candidate checkout status",
+        "status", "--porcelain", "--untracked-files=all", "--ignored=no",
+    )
+    intake._require(not status.strip(),
+                    "candidate checkout has uncommitted or untracked files")
+    submodules = _git_text(
+        source, "candidate submodules", "submodule", "status", "--recursive",
+    )
+    intake._require(
+        all(line.startswith(" ") for line in submodules.splitlines()),
+        "candidate checkout has submodule drift")
+
+
+def _git_text(path, label, *arguments):
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(path), *arguments],
             capture_output=True, text=True, timeout=GIT_TIMEOUT,
         )
     except (OSError, subprocess.SubprocessError):
-        raise Refused(f"{label} revision is unavailable") from None
-    intake._require(result.returncode == 0,
-                    f"{label} revision is unavailable")
-    revision = result.stdout.strip()
+        raise Refused(f"{label} is unavailable") from None
+    intake._require(result.returncode == 0, f"{label} is unavailable")
+    return result.stdout
+
+
+def _git_blob(path, revision, relative, label):
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(path), "cat-file", "blob",
+             f"{revision}:{relative.as_posix()}"],
+            capture_output=True, timeout=GIT_TIMEOUT,
+        )
+    except (OSError, subprocess.SubprocessError):
+        raise Refused(f"{label} is missing") from None
+    intake._require(result.returncode == 0 and 0 < len(result.stdout),
+                    f"{label} is missing")
+    return result.stdout
+
+
+def _git_revision(path, expression, label):
+    revision = _git_text(path, f"{label} revision", "rev-parse", expression).strip()
     intake._require(intake._matches(intake.COMMIT, revision),
                     f"{label} revision is invalid")
     return revision
@@ -653,33 +764,18 @@ def _release_documents(path, context, approved):
     intake._require(binding == approved["binding"],
                     "release binding differs from the approved release")
     admission = intake._json(raw_admission, "release admission")
-    intake._require(type(admission) is dict
-                    and type(admission.get("engineRevision")) is str,
-                    "invalid release admission record")
+    intake._require(type(admission) is dict, "invalid release admission record")
     binding_sha256 = intake._sha(raw_binding)
-    expected = approved["binding"]
-    intake._validate_admission(
-        raw_binding, raw_admission, binding_sha256=binding_sha256,
-        context={
-            "run_id": context["run_id"], "attempt": 1,
-            "workflow_sha": context["workflow_sha"],
-        },
-        expected={
-            "qualification_sha256": expected["qualificationSha256"],
-            "engine_revision": approved["engine"],
-            "source_revision": expected["sourceRevision"],
-            "source_tree": expected["sourceTree"],
-            "lock_sha256": expected["lockSha256"],
-        },
-    )
-    pins = approved["approved"].platform_pins
-    platform = admission["platform"]
-    intake._require(
-        (platform["workflowId"], platform["gateJobId"], platform["artifactId"],
-         platform["archiveSha256"])
-        == (pins.workflow_id, pins.gate_job_id, pins.artifact_id,
-            pins.archive_sha256),
-        "release admission Platform evidence differs from the approval")
+    try:
+        expected = admission_module.admission_record(
+            approved["approved"], binding, raw_binding,
+            run_id=context["run_id"], run_attempt=1,
+            workflow_sha=context["workflow_sha"],
+        )
+    except admission_module.AdmissionError as error:
+        raise Refused(str(error)) from None
+    intake._require(admission == expected,
+                    "release admission differs from the approved admission")
     return binding, binding_sha256, admission
 
 

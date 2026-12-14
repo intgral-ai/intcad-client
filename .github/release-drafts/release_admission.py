@@ -265,9 +265,16 @@ def _parse_approval(value):
 
 def load_approved_admission(path, *, source_revision):
     """Return the one owner approval for the admitted Client source revision."""
+    raw = _regular_bytes(path, MAX_APPROVAL_BYTES, "release admission approvals")
+    return approved_admission_from_bytes(raw, source_revision=source_revision)
+
+
+def approved_admission_from_bytes(raw, *, source_revision):
+    """Return the one owner approval for the source revision in these bytes."""
     _require(type(source_revision) is str and _GIT_SHA.fullmatch(source_revision) is not None,
              "invalid admitted source revision")
-    raw = _regular_bytes(path, MAX_APPROVAL_BYTES, "release admission approvals")
+    _require(type(raw) is bytes and 0 < len(raw) <= MAX_APPROVAL_BYTES,
+             "invalid release admission approvals")
     try:
         value = json.loads(
             raw.decode("utf-8"), object_pairs_hook=_unique_object, parse_constant=_reject_constant,

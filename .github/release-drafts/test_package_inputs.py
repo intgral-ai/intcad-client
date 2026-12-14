@@ -3,12 +3,14 @@
 The fixtures are synthetic bytes and API-shaped GitHub responses in private
 temporary directories. Every response mirrors the fields of the real run
 ``48718769342`` (jobs prefixed with the caller job name, artifact
-``expires_at``, ``referenced_workflows``, ``pending_deployments``). No test
+``expires_at``, ``referenced_workflows``, ``pending_deployments``). Control
+files are committed to a private repository and read as commit blobs. No test
 opens a network connection, reads a real credential, downloads a real
 artifact, uploads a package or approves a release.
 """
 
 from copy import deepcopy
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import hashlib
 import io
@@ -171,6 +173,8 @@ class ReleaseFixture(unittest.TestCase):
         self.directory = Path(temporary.name)
         self.work = self.directory / "inputs"
         self.metadata_overrides = {}
+        self.control_writes = {}
+        self.control_removed = set()
 
         self.source = self.directory / "source"
         (self.source / "desktop").mkdir(parents=True)
@@ -184,32 +188,50 @@ class ReleaseFixture(unittest.TestCase):
         self.lock_sha256 = hashlib.sha256(linux_fixture.LOCK).hexdigest()
 
         self.control = self.directory / "control"
-        self.qualification = b'{"fixture":"desktop build qualification"}\n'
-        self.contract = b'{"fixture":"client release formats"}\n'
-        self.write("scripts", package_inputs.CONTROL_POLICY,
-                   self.policy_text().encode())
-        self.write("scripts", package_inputs.CONTROL_QUALIFICATION,
-                   self.qualification)
-        self.write("drafts", package_inputs.CONTROL_APPROVALS,
-                   encode({"schemaVersion": 1,
-                           "kind": "intcad-client-platform-eligibility-approvals",
-                           "approvals": [self.approval()]}))
-        self.write("drafts", package_inputs.CONTROL_CONTRACT, self.contract)
-        git(self.control, "init", "-q")
-        git(self.control, "add", ".")
-        git(self.control, "commit", "-qm", "fixture")
+        self.control.mkdir()
+        self.good_qualification = b'{"fixture":"desktop build qualification"}\n'
+        self.good_contract = b'{"fixture":"client release formats"}\n'
+        self.good_policy = self.policy_text().encode()
+        self.good_approvals = {
+            "schemaVersion": 1,
+            "kind": "intcad-client-platform-eligibility-approvals",
+            "approvals": [self.approval()],
+        }
+        self.approved = release_admission.approved_admission_from_bytes(
+            encode(self.good_approvals), source_revision=self.source_revision,
+        )
+        self.build()
+
+    # ----- control tree and fixture state -----------------------------------
+
+    def build(self):
+        """Commit the control files and rebuild all state at the new head SHA."""
+        files = {
+            package_inputs.CONTROL_POLICY: self.good_policy,
+            package_inputs.CONTROL_QUALIFICATION: self.good_qualification,
+            package_inputs.CONTROL_APPROVALS: encode(self.good_approvals),
+            package_inputs.CONTROL_CONTRACT: self.good_contract,
+        }
+        files.update(self.control_writes)
+        for relative in self.control_removed:
+            files.pop(relative, None)
+            (self.control / relative).unlink(missing_ok=True)
+        for relative, raw in files.items():
+            path = self.control / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(raw)
+        if not (self.control / ".git").exists():
+            git(self.control, "init", "-q")
+        git(self.control, "add", "-A")
+        git(self.control, "commit", "--allow-empty", "-qm", "fixture")
         self.head_sha = git(self.control, "rev-parse", "HEAD")
 
-        self.approved = release_admission.load_approved_admission(
-            self.control / package_inputs.CONTROL_APPROVALS,
-            source_revision=self.source_revision,
-        )
+        self.metadata_overrides = {}
         self.binding = release_admission.build_release_binding(
             self.approved, repository_id=REPOSITORY_ID, run_id=RUN_ID,
             run_attempt=1, workflow_sha=self.head_sha,
         )
         self.binding_raw = encode(self.binding)
-
         inventory = linux_fixture.base_inventory(
             run_id=RUN_ID, run_attempt=1, workflow_sha=self.head_sha,
             engine=ENGINE_REVISION,
@@ -255,7 +277,6 @@ class ReleaseFixture(unittest.TestCase):
             kind: archive({"receipt.json": raw})
             for kind, raw in self.native_receipts.items()
         }
-
         self.run = {
             "id": RUN_ID, "path": ".github/workflows/desktop-release.yml",
             "event": "workflow_dispatch", "head_branch": "main",
@@ -326,6 +347,12 @@ class ReleaseFixture(unittest.TestCase):
             DMG_PAYLOAD_NAME: self.native_archives["dmg"],
         }
 
+    def rebuild(self, *, writes=None, removed=()):
+        if writes:
+            self.control_writes.update(writes)
+        self.control_removed.update(removed)
+        self.build()
+
     def approval(self):
         return {
             "source": {
@@ -335,7 +362,7 @@ class ReleaseFixture(unittest.TestCase):
             },
             "release": {
                 "version": payload.PRODUCT_VERSION,
-                "contractSha256": sha(self.contract),
+                "contractSha256": sha(self.good_contract),
             },
             "platform": deepcopy(PLATFORM_PINS),
         }
@@ -352,14 +379,15 @@ class ReleaseFixture(unittest.TestCase):
             "QUALIFICATION_ATTEMPT = 1\n"
             "QUALIFICATION_ARTIFACT = 16444314125\n"
             f'QUALIFICATION_SHA256 = '
-            f'"{hashlib.sha256(self.qualification).hexdigest()}"\n'
+            f'"{hashlib.sha256(self.good_qualification).hexdigest()}"\n'
         )
 
-    def write(self, group, relative, raw):
-        path = self.control / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(raw)
-        return path
+    def policy_override(self, field, value):
+        lines = self.good_policy.decode().splitlines()
+        return ("\n".join(
+            f'{field} = "{value}"' if line.startswith(f"{field} = ") else line
+            for line in lines
+        ) + "\n").encode()
 
     def linux_zip(self, binaries=None):
         binaries = self.binaries if binaries is None else binaries
@@ -561,7 +589,7 @@ class LoadReleaseTests(ReleaseFixture):
         with self.refusal():
             self.load()
 
-    def test_control_checkout_must_be_the_release_workflow_sha(self):
+    def test_control_commit_must_exist(self):
         self.run["head_sha"] = "a" * 40
         self.run["referenced_workflows"][0] = {
             "path": f"{package_inputs.CALLED_WORKFLOW}@{'a' * 40}",
@@ -569,7 +597,7 @@ class LoadReleaseTests(ReleaseFixture):
         }
         for job in self.jobs:
             job["head_sha"] = "a" * 40
-        with self.assertRaisesRegex(package_inputs.Refused, "control checkout"):
+        with self.assertRaisesRegex(package_inputs.Refused, "control commit"):
             self.load()
 
     def test_required_jobs_must_have_succeeded(self):
@@ -732,45 +760,93 @@ class LoadReleaseTests(ReleaseFixture):
         with self.assertRaisesRegex(package_inputs.Refused, "approved release"):
             self.load()
 
-    def test_admission_source_must_equal_the_approved_source(self):
-        self.admission["source"]["revision"] = "9" * 40
-        self.replace(ADMISSION_NAME, ADMISSION_ARTIFACT, self.admission_zip())
-        with self.assertRaisesRegex(package_inputs.Refused, "admission source"):
-            self.load()
-
-    def test_admission_binding_digest_must_match_the_binding_bytes(self):
-        self.admission["bindingSha256"] = sha(b"another binding")
-        self.replace(ADMISSION_NAME, ADMISSION_ARTIFACT, self.admission_zip())
-        with self.assertRaisesRegex(package_inputs.Refused, "binding mismatch"):
-            self.load()
-
-    def test_admission_qualification_must_equal_the_approval(self):
-        self.admission["qualificationSha256"] = sha(b"another qualification")
-        self.replace(ADMISSION_NAME, ADMISSION_ARTIFACT, self.admission_zip())
-        with self.assertRaisesRegex(package_inputs.Refused, "qualification"):
-            self.load()
-
-    def test_admission_engine_must_equal_the_control_policy(self):
-        self.admission["engineRevision"] = "e" * 40
-        self.replace(ADMISSION_NAME, ADMISSION_ARTIFACT, self.admission_zip())
-        with self.assertRaisesRegex(package_inputs.Refused, "Engine"):
-            self.load()
-
-    def test_admission_platform_ids_must_equal_the_approval(self):
-        for field in ("workflowId", "gateJobId", "artifactId"):
-            with self.subTest(field=field):
+    def test_admission_must_equal_the_approved_admission(self):
+        for mutate in (
+            lambda admission: admission["source"].update(revision="9" * 40),
+            lambda admission: admission.update(
+                bindingSha256=sha(b"another binding")),
+            lambda admission: admission.update(
+                qualificationSha256=sha(b"another qualification")),
+            lambda admission: admission.update(engineRevision="e" * 40),
+            lambda admission: admission["platform"].update(runId=1),
+            lambda admission: admission["platform"].update(workflowId=1),
+            lambda admission: admission["platform"].update(gateJobId=1),
+            lambda admission: admission["platform"].update(artifactId=1),
+        ):
+            with self.subTest(mutate=mutate):
                 self.setUp()
-                self.admission["platform"][field] += 1
+                mutate(self.admission)
                 self.replace(ADMISSION_NAME, ADMISSION_ARTIFACT,
                              self.admission_zip())
-                with self.assertRaisesRegex(package_inputs.Refused, "Platform"):
+                with self.assertRaisesRegex(package_inputs.Refused,
+                                            "approved admission"):
                     self.load()
 
-    def test_contract_bytes_must_equal_the_approved_digest(self):
-        self.write("drafts", package_inputs.CONTROL_CONTRACT,
-                   b'{"fixture":"another contract"}\n')
-        with self.assertRaisesRegex(package_inputs.Refused, "contract"):
+    def test_control_files_come_from_the_commit_not_the_working_tree(self):
+        pollution = {
+            package_inputs.CONTROL_POLICY: self.policy_override(
+                "ENGINE_REV", "7" * 40),
+            package_inputs.CONTROL_APPROVALS: encode({
+                "schemaVersion": 1,
+                "kind": "intcad-client-platform-eligibility-approvals",
+                "approvals": [],
+            }),
+            package_inputs.CONTROL_CONTRACT: b'{"working tree":"pollution"}\n',
+            package_inputs.CONTROL_QUALIFICATION: b'{"working tree":"pollution"}\n',
+        }
+        for relative, raw in pollution.items():
+            (self.control / relative).write_bytes(raw)
+        self.assertEqual(self.load().workflow_sha, self.head_sha)
+
+    def test_policy_constant_must_be_a_literal_assignment(self):
+        broken = self.good_policy.replace(
+            f'SOURCE_TREE = "{self.source_tree}"'.encode(),
+            b"SOURCE_TREE = compute_tree()\n",
+        )
+        self.rebuild(writes={package_inputs.CONTROL_POLICY: broken})
+        with self.assertRaisesRegex(package_inputs.Refused, "not a literal"):
             self.load()
+
+    def test_policy_constant_must_be_assigned_once(self):
+        broken = self.good_policy + f'SOURCE_TREE = "{self.source_tree}"\n'.encode()
+        self.rebuild(writes={package_inputs.CONTROL_POLICY: broken})
+        with self.assertRaisesRegex(package_inputs.Refused,
+                                    "one literal assignment"):
+            self.load()
+
+    def test_policy_must_declare_every_needed_constant(self):
+        broken = b"\n".join(
+            line for line in self.good_policy.splitlines()
+            if not line.startswith(b"SOURCE_TREE = ")
+        ) + b"\n"
+        self.rebuild(writes={package_inputs.CONTROL_POLICY: broken})
+        with self.assertRaisesRegex(package_inputs.Refused, "SOURCE_TREE"):
+            self.load()
+
+    def test_control_policy_is_never_executed(self):
+        marker = self.directory / "policy-ran"
+        hostile = (
+            '"""Fixture policy with import-time side effects."""\n'
+            "import pathlib\n"
+            "import module_that_does_not_exist\n"
+            f'pathlib.Path({str(marker)!r}).write_text("ran")\n'
+            'raise SystemExit("must not run")\n'
+        ).encode() + self.good_policy
+        self.rebuild(writes={package_inputs.CONTROL_POLICY: hostile})
+        self.assertEqual(self.load().workflow_sha, self.head_sha)
+        self.assertFalse(marker.exists())
+
+    def test_control_file_missing_from_the_commit_is_refused(self):
+        for relative in (package_inputs.CONTROL_APPROVALS,
+                         package_inputs.CONTROL_CONTRACT,
+                         package_inputs.CONTROL_QUALIFICATION,
+                         package_inputs.CONTROL_POLICY):
+            with self.subTest(relative=str(relative)):
+                self.setUp()
+                self.rebuild(removed=(relative,))
+                with self.assertRaisesRegex(package_inputs.Refused,
+                                            "unavailable"):
+                    self.load()
 
     def test_approvals_must_name_the_control_source(self):
         approval = self.approval() | {"source": {
@@ -778,11 +854,11 @@ class LoadReleaseTests(ReleaseFixture):
             "tree": self.source_tree,
             "lockSha256": "sha256:" + self.lock_sha256,
         }}
-        self.write("drafts", package_inputs.CONTROL_APPROVALS, encode({
+        self.rebuild(writes={package_inputs.CONTROL_APPROVALS: encode({
             "schemaVersion": 1,
             "kind": "intcad-client-platform-eligibility-approvals",
             "approvals": [approval],
-        }))
+        })})
         with self.assertRaisesRegex(package_inputs.Refused, "no approved"):
             self.load()
 
@@ -794,28 +870,19 @@ class LoadReleaseTests(ReleaseFixture):
         ):
             with self.subTest(field=field):
                 self.setUp()
-                self.write("scripts", package_inputs.CONTROL_POLICY,
-                           self.policy_override(field, value))
+                self.rebuild(writes={
+                    package_inputs.CONTROL_POLICY:
+                        self.policy_override(field, value),
+                })
                 with self.assertRaisesRegex(package_inputs.Refused, message):
                     self.load()
 
-    def policy_override(self, field, value):
-        lines = self.policy_text().splitlines()
-        return ("\n".join(
-            f'{field} = "{value}"' if line.startswith(f"{field} = ") else line
-            for line in lines
-        ) + "\n").encode()
-
-    def test_missing_control_file_is_refused(self):
-        for relative in (package_inputs.CONTROL_APPROVALS,
-                         package_inputs.CONTROL_CONTRACT,
-                         package_inputs.CONTROL_QUALIFICATION,
-                         package_inputs.CONTROL_POLICY):
-            with self.subTest(relative=str(relative)):
-                self.setUp()
-                (self.control / relative).unlink()
-                with self.refusal():
-                    self.load()
+    def test_contract_bytes_must_equal_the_approved_digest(self):
+        self.rebuild(writes={
+            package_inputs.CONTROL_CONTRACT: b'{"fixture":"another contract"}\n',
+        })
+        with self.assertRaisesRegex(package_inputs.Refused, "contract"):
+            self.load()
 
     def test_changed_linux_binary_is_refused_by_the_payload_verifier(self):
         first = self.binaries["intcad"]
@@ -862,10 +929,9 @@ class LoadReleaseTests(ReleaseFixture):
 
 
 class VerifyCandidateTests(ReleaseFixture):
-    def test_candidate_must_be_the_admitted_commit_tree_and_lock(self):
+    def test_clean_candidate_is_accepted_and_a_committed_change_is_refused(self):
         release = self.load()
         package_inputs.verify_candidate(self.source, release)
-
         (self.source / "desktop/other.txt").write_bytes(b"change\n")
         git(self.source, "add", ".")
         git(self.source, "commit", "-qm", "other")
@@ -873,16 +939,25 @@ class VerifyCandidateTests(ReleaseFixture):
                                     "approved source revision"):
             package_inputs.verify_candidate(self.source, release)
 
-    def test_candidate_lock_bytes_must_equal_the_binding(self):
+    def test_uncommitted_tracked_change_is_refused(self):
         release = self.load()
-        lock = self.source / "desktop/Cargo.lock"
-        lock.write_bytes(linux_fixture.LOCK + b"# drift\n")
-        with self.assertRaisesRegex(package_inputs.Refused,
-                                    "approved lock"):
+        (self.source / "desktop/Cargo.toml").write_bytes(b"[workspace]\n# drift\n")
+        with self.assertRaisesRegex(package_inputs.Refused, "uncommitted"):
             package_inputs.verify_candidate(self.source, release)
-        lock.unlink()
-        with self.assertRaisesRegex(package_inputs.Refused, "lock is missing"):
+
+    def test_untracked_file_is_refused(self):
+        release = self.load()
+        (self.source / "desktop/scratch.txt").write_bytes(b"untracked\n")
+        with self.assertRaisesRegex(package_inputs.Refused, "untracked"):
             package_inputs.verify_candidate(self.source, release)
+
+    def test_lock_bytes_and_blob_must_equal_the_binding(self):
+        release = self.load()
+        drifted = replace(release, binding=release.binding | {
+            "lockSha256": "sha256:" + "0" * 64,
+        })
+        with self.assertRaisesRegex(package_inputs.Refused, "approved lock"):
+            package_inputs.verify_candidate(self.source, drifted)
 
     def test_candidate_must_exist(self):
         release = self.load()
