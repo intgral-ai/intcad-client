@@ -25,8 +25,16 @@ class StageAgentOverlap(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.work, ignore_errors=True)
         bin_dir = self.work / "bin"
         bin_dir.mkdir()
+        real_node = shutil.which("node")
+        if real_node is None:
+            self.skipTest("node is needed: the script resolves paths with it")
+        # Pass the folder check, which these stand-in folders would fail; run everything else.
         node = bin_dir / "node"
-        node.write_text("#!/bin/sh\nexit 0\n")
+        node.write_text(
+            "#!/bin/sh\n"
+            'case "$1" in *agent-package.mjs) exit 0 ;; esac\n'
+            f'exec "{real_node}" "$@"\n'
+        )
         node.chmod(0o755)
         self.env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
 
@@ -36,17 +44,48 @@ class StageAgentOverlap(unittest.TestCase):
         (folder / "marker").write_text("keep")
         return folder
 
-    def stage(self, source: Path, dest: Path | str) -> subprocess.CompletedProcess[str]:
+    def stage(self, source: Path | str, dest: Path | str, *, cwd: Path | None = None,
+              env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             ["bash", str(STAGE), "--target", "x86_64-unknown-linux-gnu", "--from", str(source), "--dest", str(dest)],
-            env=self.env, capture_output=True, text=True, check=False,
+            env=env or self.env, cwd=cwd, capture_output=True, text=True, check=False,
         )
 
-    def assert_refused(self, source: Path, dest: Path | str) -> None:
-        result = self.stage(source, dest)
+    def assert_refused(self, source: Path | str, dest: Path | str, *, kept: Path | None = None,
+                       cwd: Path | None = None, env: dict[str, str] | None = None) -> None:
+        kept = kept or Path(source)
+        before = sorted(str(p.relative_to(kept)) for p in kept.rglob("*"))
+        result = self.stage(source, dest, cwd=cwd, env=env)
         self.assertNotEqual(0, result.returncode)
         self.assertIn("overlaps the built folder", result.stderr)
-        self.assertTrue((source / "marker").is_file(), "the built folder was removed")
+        self.assertTrue((kept / "marker").is_file(), "the built folder was removed")
+        after = sorted(str(p.relative_to(kept)) for p in kept.rglob("*"))
+        self.assertEqual(before, after, "a refused request changed the built folder")
+
+    def test_a_relative_source_under_cdpath_is_refused(self) -> None:
+        self.built("g/built")
+        env = {**self.env, "CDPATH": "."}
+        self.assert_refused("built", "built", kept=self.work / "g/built", cwd=self.work / "g", env=env)
+
+    def test_a_source_named_through_a_link_and_dotdot_is_refused(self) -> None:
+        source = self.built("h/real/built")
+        (self.work / "h/real/inner").mkdir()
+        (self.work / "h/link").symlink_to(self.work / "h/real/inner")
+        (self.work / "h/built").mkdir()  # the folder a logical reading of link/../built would name
+        # Physically link/.. is h/real, so the source is h/real/built; logically it is h/built.
+        self.assert_refused(f"{self.work / 'h/link'}/../built", self.work / "h/real", kept=source)
+
+    def test_a_destination_holding_a_source_link_is_refused(self) -> None:
+        target = self.built("i/elsewhere/built")
+        (self.work / "i/stage").mkdir()
+        (self.work / "i/stage/source").symlink_to(target)
+        self.assert_refused(self.work / "i/stage/source", self.work / "i/stage", kept=target)
+        self.assertTrue((self.work / "i/stage/source").is_symlink(), "the source link was removed")
+
+    def test_a_refused_nested_destination_creates_nothing_in_the_built_folder(self) -> None:
+        source = self.built("j/built")
+        self.assert_refused(source, source / "a/b/c")
+        self.assertFalse((source / "a").exists())
 
     def test_the_built_folder_itself_is_refused(self) -> None:
         source = self.built("a/built")
