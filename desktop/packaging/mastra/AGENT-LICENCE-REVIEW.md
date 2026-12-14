@@ -18,6 +18,45 @@ once, packages without a licence file get the upstream text recorded in
 Packaging still copies the builder's file; switching it to this output is a
 separate change.
 
+A run on one target accepts table entries that the target does not use (the
+other targets' native packages), so it cannot show that the table is free of
+stale entries. Only the run on all three targets fails on an entry that no
+target uses. Sign-off, and the notice that ships, must therefore come from
+the three-target union run:
+
+```sh
+python3 -B desktop/tools/agent_licences.py \
+  --output MASTRA-AGENT-THIRD-PARTY-LICENSES.txt \
+  <builds>/agent-linux-x64 <builds>/agent-win-x64 <builds>/agent-macos-arm64
+```
+
+Add `--fail-on-open` once no open exception is meant to remain.
+
+### Root files read
+
+The root files of all 349 packages on the three builds were listed. Compared
+without case, these names are read as licence files: `LICENSE` (888 files
+over the three builds), `LICENSE.md` (72), `LICENSE.txt` (24), `LICENCE.md`
+(3) and `LICENSE-MIT` (3). These are read as notice files and printed in a
+separate part of the output, each under its file name:
+`thirdpartynotices.txt` (12: `vscode-jsonrpc` 8.2.1 and 10.0.0,
+`vscode-languageserver-protocol` 3.18.5, `vscode-languageserver-types`
+3.18.5) and `CopyrightNotice.txt` (3: `tslib` 2.9.1). That is five installed
+packages with notice files on each target. The
+`vscode-languageserver-protocol` notice holds a DefinitelyTyped MIT notice;
+the builder's own file leaves all of these out. No package root has a file
+named `NOTICE*`, `COPYING*`, `UNLICENSE*`, `AUTHORS`, `PATENTS` or a
+directory of licences. No other root file name was judged notice-like; the
+nearest, left out, are `CODEOWNERS` and `SECURITY.md`. Files below the
+package root (for example inside `dist/`) and notices inside source files
+were not listed.
+
+A notice file does not count as a licence file: a package with a notice but
+no licence file would still need a table entry. No package is in that state.
+A folder in `node_modules` without a `package.json` is not a package and is
+skipped (none exists in the three builds); a `package.json` that cannot be
+read as a JSON object fails the run.
+
 Each target has 349 installed packages and 19 without a licence file at the
 package root. The union has 344 distinct name-and-version pairs, and 23
 exceptions: 17 common to all targets and two native packages per target.
@@ -61,6 +100,41 @@ Points a reviewer should know:
   compiled into the native binaries (`@ast-grep/napi-*`, `@libsql/*`) or the
   tokenizer data in `js-tiktoken`.
 
+## The three open packages
+
+"Checked" means the files of the npm package, the root of the upstream
+repository at the release commit and at the default branch, and the README.
+Other places (source file headers, the publishers' sites, other branches)
+were not searched. The same versions are in all three targets.
+
+| Package | `package.json` | npm registry metadata | Installed at | Required by |
+|---|---|---|---|---|
+| `@standard-community/standard-json` 0.4.1 | `MIT` | `MIT` | `node_modules/@standard-community/standard-json` | `hono-openapi` 1.6.0 (dependency); `@standard-community/standard-openapi` 0.2.12 (peer dependency) |
+| `@standard-community/standard-openapi` 0.2.12 | `MIT` | `MIT` | `node_modules/hono-openapi/node_modules/@standard-community/standard-openapi` | `hono-openapi` 1.6.0 (dependency) |
+| `promise-limit` 2.7.0 | `ISC` | `ISC` | `node_modules/promise-limit` | `@libsql/client` 0.18.0 (dependency) |
+
+- **The two `@standard-community` packages.** `hono-openapi` 1.6.0 is their
+  only dependant and is itself a declared dependency of `@mastra/core` 1.84.0
+  only. `hono-openapi/dist/index.js` and `index.cjs` import both packages. No
+  `.js`, `.cjs` or `.mjs` file outside `hono-openapi` in `node_modules`, and
+  no file in `agent/`, contains the string `hono-openapi`. By that search the
+  three packages are declared but not loaded by anything in the agent
+  folder. The builder already has a way to leave out a package and everything
+  only it leads to (`LEFT_OUT` in `agent-package.mjs`, by the lock file's
+  graph), so removal looks feasible as a builder change. It has not been
+  tried: no build or smoke run was made without them, and a path that builds
+  the module name at run time would not show in a text search.
+- **`promise-limit`.** `@libsql/client/lib-esm/http.js` and `ws.js` (and the
+  `lib-cjs` copies) import it with a static `import`. `lib-esm/node.js`, the
+  package's entry under Node, imports both files statically.
+  `@mastra/libsql` 1.31.0 imports `@libsql/client` statically, and
+  `@mastra/code-sdk` 1.19.1 imports `@mastra/libsql` statically in
+  `dist/index.js` and `dist/utils/storage-factory.js`. So it is loaded
+  whenever the agent loads the SDK's storage. Leaving it out would make
+  `@libsql/client` fail to load; removal would need `@libsql/client` patched
+  or replaced, or the whole libSQL storage path left out. Its library code
+  is one file, `index.js` (88 lines), with no licence or copyright line.
+
 ## Licences other than MIT, ISC, BSD and Apache-2.0
 
 The same versions and the same licence files are in all three targets.
@@ -74,8 +148,10 @@ The same versions and the same licence files are in all three targets.
 | `tslib` 2.9.1 | `0BSD` | `LICENSE.txt` | None. |
 
 The three BlueOak files are byte-identical (SHA-256 `8a1af140…e004`). The
-generated notice carries all five texts, which meets the notice conditions
-when that file ships with the package.
+generated notice carries all five licence files in full, and `tslib`'s
+`CopyrightNotice.txt`. Whether shipping that file satisfies each licence's
+notice condition is a legal judgement that was not made here; it also depends
+on the file reaching the installed package, which has not been read back.
 
 ## Node.js notice
 
@@ -132,10 +208,12 @@ was changed. Proposed line, to replace the open row once the owner decides:
 
 ## Decisions for the owner
 
-1. Ship three packages whose publishers state a licence but publish no
-   licence text anywhere (`@standard-community/standard-json`,
+1. Ship three packages whose publishers state a licence but for which no
+   licence text was found in the npm package or in the root of the upstream
+   repository (`@standard-community/standard-json`,
    `@standard-community/standard-openapi`, `promise-limit`), listed as open
-   exceptions; or ask the publishers for a text; or remove the packages.
+   exceptions; or ask the publishers for a text; or remove the packages. The
+   facts for each are under "The three open packages".
 2. Accept licence texts taken from the upstream repositories for the 20
    resolved packages, including the first-tag rule used for the three AWS
    packages and the short `vercel/ai` notice.
@@ -150,4 +228,8 @@ was changed. Proposed line, to replace the open row once the owner decides:
    matters.
 7. Decide the Linux UAPI row: accept the proposed line, or keep the hold.
 8. Replace the builder's `THIRD-PARTY-LICENSES.txt` with the generator's
-   output in release packages, or keep the builder's file.
+   output in release packages, or keep the builder's file. The builder's file
+   does not carry the five packages' notice files
+   (`thirdpartynotices.txt`, `CopyrightNotice.txt`); the generator's output
+   does. Keeping the builder's file means shipping without them unless the
+   builder is changed too.

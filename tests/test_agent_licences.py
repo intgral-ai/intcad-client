@@ -63,6 +63,14 @@ def agent(root: Path, target: str, native: str) -> Path:
     package(modules, "gamma/node_modules/delta", "delta", "0.9.0", [{"type": "MIT"}, {"type": "ISC"}], {"COPYING": "Delta copying"})
     package(modules, "bare", "bare", "1.2.3", "MIT", {"README.md": "bare\n"})
     package(modules, "inline", "inline", "4.0.0", "MIT", {"README.md": "# inline\n\nLicense\n-------\n\n" + README_LICENCE + "\n[link]: x\n"})
+    package(
+        modules,
+        "noticed",
+        "noticed",
+        "6.0.0",
+        "MIT",
+        {"LICENSE.txt": MIT, "thirdpartynotices.txt": "Third party fixture\r\n", "CopyrightNotice.txt": "Copyright fixture"},
+    )
     package(modules, "unknown-holder", "unknown-holder", "0.1.0", "ISC", {"index.js": ""})
     package(modules, f"@native/{native}", f"@native/{native}", "5.0.0", "MIT", {"index.node": b"\x00\xff"})
     # Not packages: a dot folder, a plain file and a folder without package.json.
@@ -175,6 +183,7 @@ class ScanTests(Fixture):
                 "gamma/node_modules/alpha",
                 "gamma/node_modules/delta",
                 "inline",
+                "noticed",
                 "unknown-holder",
             ],
         )
@@ -188,9 +197,44 @@ class ScanTests(Fixture):
     def test_licence_files_are_matched_by_name_any_case_and_normalised(self) -> None:
         by_path = {package["path"]: package for package in licences.read_agent(self.linux)["packages"]}
         self.assertEqual(by_path["@scope/beta"]["files"], [MIT])
-        self.assertEqual(by_path["gamma"]["files"], ["Apache fixture text", "Gamma notice"])
+        self.assertEqual(by_path["gamma"]["files"], ["Apache fixture text"])
         self.assertEqual(by_path["gamma/node_modules/delta"]["files"], ["Delta copying"])
         self.assertEqual(by_path["bare"]["files"], [])
+
+    def test_notice_files_are_kept_apart_from_licence_files(self) -> None:
+        by_path = {package["path"]: package for package in licences.read_agent(self.linux)["packages"]}
+        self.assertEqual(by_path["gamma"]["notices"], [("NOTICE.txt", "Gamma notice")])
+        self.assertEqual(by_path["noticed"]["files"], [MIT])
+        self.assertEqual(
+            by_path["noticed"]["notices"],
+            [("CopyrightNotice.txt", "Copyright fixture"), ("thirdpartynotices.txt", "Third party fixture")],
+        )
+        self.assertEqual(by_path["alpha"]["notices"], [])
+
+    def test_notice_names_are_recognised_and_other_root_files_are_not(self) -> None:
+        for name in ("NOTICE", "notice.md", "NOTICES.txt", "thirdpartynotices.txt", "ThirdPartyNotices", "THIRD-PARTY-NOTICES.md", "CopyrightNotice.txt", "COPYRIGHT"):
+            self.assertTrue(licences.NOTICE_FILE.search(name), name)
+            self.assertFalse(licences.LICENCE_FILE.match(name), name)
+        for name in ("LICENSE", "licence.md", "LICENSE-MIT", "COPYING", "UNLICENSE"):
+            self.assertTrue(licences.LICENCE_FILE.match(name), name)
+            self.assertFalse(licences.NOTICE_FILE.search(name), name)
+        for name in ("README.md", "CODEOWNERS", "SECURITY.md", "CHANGELOG.md", "package.json", "index.js"):
+            self.assertFalse(licences.NOTICE_FILE.search(name) or licences.LICENCE_FILE.match(name), name)
+
+    def test_a_folder_without_package_json_is_not_a_package(self) -> None:
+        (self.linux / "node_modules/not-a-package/LICENSE").write_text(MIT, encoding="utf-8")
+        (self.linux / "node_modules/@scope/loose").mkdir()
+        paths = [package["path"] for package in licences.read_agent(self.linux)["packages"]]
+        self.assertNotIn("not-a-package", paths)
+        self.assertNotIn("@scope/loose", paths)
+
+    def test_a_package_json_that_cannot_be_read_as_an_object_is_an_error(self) -> None:
+        manifest = self.linux / "node_modules/gamma/node_modules/delta/package.json"
+        for content in (b"{not json", b"[]", b'"text"', b"\xff\xfe"):
+            with self.subTest(content=content):
+                manifest.write_bytes(content)
+                with self.assertRaisesRegex(licences.LicenceError, r"node_modules/gamma/node_modules/delta/package\.json: "):
+                    licences.read_agent(self.linux)
 
     def test_a_licence_file_that_is_not_utf8_is_an_error(self) -> None:
         (self.linux / "node_modules/alpha/LICENSE").write_bytes(b"\xff\xfe")
@@ -206,7 +250,7 @@ class ScanTests(Fixture):
 class RenderTests(Fixture):
     def test_one_target_lists_every_package_once_with_its_declared_licence(self) -> None:
         text = self.render(self.linux)
-        self.assertIn("Target: linux (9 installed packages, 8 distinct name and version).\n", text)
+        self.assertIn("Target: linux (10 installed packages, 9 distinct name and version).\n", text)
         inventory = text.split(RULE)[0]
         for line in (
             "@native/linux 5.0.0  (MIT)\n",
@@ -221,9 +265,29 @@ class RenderTests(Fixture):
 
     def test_identical_texts_are_printed_once_for_the_packages_they_cover(self) -> None:
         found = dict(sections(self.render(self.linux)))
-        self.assertEqual(found["@scope/beta 2.0.0, alpha 1.0.0"], MIT)
-        self.assertEqual(found["gamma 3.0.0"], "Gamma notice")
+        self.assertEqual(found["@scope/beta 2.0.0, alpha 1.0.0, noticed 6.0.0"], MIT)
+        self.assertEqual(found["gamma 3.0.0"], "Apache fixture text")
         self.assertEqual(found["delta 0.9.0"], "Delta copying")
+
+    def test_notices_are_printed_in_their_own_part_and_name_their_file(self) -> None:
+        text = self.render(self.linux)
+        found = dict(sections(text))
+        self.assertEqual(found["gamma 3.0.0\nNotice file: NOTICE.txt"], "Gamma notice")
+        self.assertEqual(found["noticed 6.0.0\nNotice file: CopyrightNotice.txt"], "Copyright fixture")
+        self.assertEqual(found["noticed 6.0.0\nNotice file: thirdpartynotices.txt"], "Third party fixture")
+        licence_part = text.index("Licence texts shipped in the packages")
+        notice_part = text.index("Notice files shipped in the packages")
+        upstream_part = text.index("Packages that ship no licence file.")
+        self.assertLess(licence_part, text.index("\nApache fixture text\n"))
+        self.assertLess(text.index("\nApache fixture text\n"), notice_part)
+        self.assertLess(notice_part, text.index("\nGamma notice\n"))
+        self.assertLess(text.index("\nThird party fixture\n"), upstream_part)
+        self.assertEqual(text.count("Gamma notice"), 1)
+
+    def test_a_notice_does_not_stand_in_for_a_missing_licence_file(self) -> None:
+        (self.linux / "node_modules/gamma/LICENSE").unlink()
+        with self.assertRaisesRegex(licences.LicenceError, r"gamma 3\.0\.0 \(Apache-2\.0\) in node_modules/gamma: no licence file and no entry"):
+            self.render(self.linux)
 
     def test_resolved_exceptions_carry_the_stored_text_and_its_source(self) -> None:
         text = self.render(self.linux)
@@ -253,7 +317,7 @@ class RenderTests(Fixture):
 
     def test_the_union_marks_packages_carried_for_some_targets_only(self) -> None:
         text = self.render(self.linux, self.win)
-        self.assertIn("Union of 2 targets, 9 distinct name and version:\n  linux: 9 installed packages\n  win: 9 installed packages\n", text)
+        self.assertIn("Union of 2 targets, 10 distinct name and version:\n  linux: 10 installed packages\n  win: 10 installed packages\n", text)
         self.assertIn("@native/linux 5.0.0  (MIT)  [only linux]\n", text)
         self.assertIn("@native/win 5.0.0  (MIT)  [only win]\n", text)
         self.assertIn("alpha 1.0.0  (MIT)\n", text)

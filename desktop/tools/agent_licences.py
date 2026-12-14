@@ -8,13 +8,20 @@ target; with several it describes their union and says which packages are
 carried only for some targets.
 
 Packages are found the way the builder finds them: every folder with a
-`package.json` in `node_modules`, scoped and nested copies included. For each
-one the file gives its name, version, the licence its `package.json` declares
-and the licence files at the package root (names starting with licence,
-license, copying, notice or unlicense, any case). Identical texts are printed
-once with the packages they cover.
+`package.json` in `node_modules`, scoped and nested copies included. A folder
+without a `package.json` is not a package and is skipped; a `package.json`
+that cannot be read as a JSON object is an error. For each package the file
+gives its name, version, the licence its `package.json` declares and the
+licence files at the package root (names starting with licence, license,
+copying or unlicense, any case). Identical texts are printed once with the
+packages they cover.
 
-A package with no such file is an error unless it has a reviewed entry in
+Notice files at the package root (names starting with notice or copyright, or
+containing "third party notices" with or without separators, any case) are
+carried in a part of their own, each under the name of its file. A notice
+does not stand in for a licence file.
+
+A package with no licence file is an error unless it has a reviewed entry in
 `desktop/packaging/mastra/agent-licence-exceptions.json`. A `resolved` entry
 points at a text stored in the repository together with the upstream URL,
 commit and SHA-256 it was taken from; the stored bytes are checked against
@@ -41,7 +48,8 @@ import sys
 from pathlib import Path
 
 FILE = "MASTRA-AGENT-THIRD-PARTY-LICENSES.txt"
-LICENCE_FILE = re.compile(r"^(licen[sc]e|copying|notice|unlicense)", re.IGNORECASE)
+LICENCE_FILE = re.compile(r"^(licen[sc]e|copying|unlicense)", re.IGNORECASE)
+NOTICE_FILE = re.compile(r"^(notice|copyright)|third[-_ .]?party[-_ .]?notices", re.IGNORECASE)
 DEFAULT_TABLE = Path(__file__).resolve().parents[1] / "packaging/mastra/agent-licence-exceptions.json"
 RULE = "=" * 80
 # The one Intcad file in the agent that is adapted from a third-party file.
@@ -89,19 +97,26 @@ def scan(modules: Path) -> list[dict]:
                 manifest_path = folder / "package.json"
                 if not manifest_path.is_file():
                     continue
+                relative = prefix + folder.relative_to(directory).as_posix()
                 try:
                     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-                except (OSError, ValueError):
-                    continue
+                except (OSError, ValueError) as error:
+                    raise LicenceError(f"node_modules/{relative}/package.json: cannot be read ({error})") from error
                 if not isinstance(manifest, dict):
-                    continue
-                relative = prefix + folder.relative_to(directory).as_posix()
+                    raise LicenceError(f"node_modules/{relative}/package.json: not a JSON object")
                 texts = []
+                notices = []
                 for path in sorted(folder.iterdir(), key=lambda path: path.name):
-                    if LICENCE_FILE.match(path.name) and path.is_file() and not path.is_symlink():
-                        text = normalise(path.read_bytes(), f"node_modules/{relative}/{path.name}")
-                        if text:
-                            texts.append(text)
+                    licence = LICENCE_FILE.match(path.name)
+                    if not (licence or NOTICE_FILE.search(path.name)) or not path.is_file() or path.is_symlink():
+                        continue
+                    text = normalise(path.read_bytes(), f"node_modules/{relative}/{path.name}")
+                    if not text:
+                        continue
+                    if licence:
+                        texts.append(text)
+                    else:
+                        notices.append((path.name, text))
                 found.append(
                     {
                         "name": str(manifest.get("name") or folder.relative_to(directory).as_posix()),
@@ -110,6 +125,7 @@ def scan(modules: Path) -> list[dict]:
                         "path": relative,
                         "folder": folder,
                         "files": texts,
+                        "notices": notices,
                     }
                 )
                 nested = folder / "node_modules"
@@ -223,13 +239,16 @@ def merge(agents: list[dict], exceptions: dict[tuple[str, str], dict], require_a
             key = (package["name"], package["version"])
             record = merged.setdefault(
                 key,
-                {"name": key[0], "version": key[1], "licenses": [], "files": [], "targets": [], "paths": [], "folders": []},
+                {"name": key[0], "version": key[1], "licenses": [], "files": [], "notices": [], "targets": [], "paths": [], "folders": []},
             )
             if package["license"] not in record["licenses"]:
                 record["licenses"].append(package["license"])
             for text in package["files"]:
                 if text not in record["files"]:
                     record["files"].append(text)
+            for notice in package["notices"]:
+                if notice not in record["notices"]:
+                    record["notices"].append(notice)
             if agent["target"] not in record["targets"]:
                 record["targets"].append(agent["target"])
             if package["path"] not in record["paths"]:
@@ -321,8 +340,24 @@ def render(agents: list[dict], exceptions: dict[tuple[str, str], dict], require_
     for record in records:
         for text in record["files"]:
             by_text.setdefault(text, []).append(f"{record['name']} {record['version']}")
+    if by_text:
+        out += f"\n{RULE}\nLicence texts shipped in the packages\n{RULE}\n"
     for names, text in sorted(((names, text) for text, names in by_text.items()), key=lambda item: (item[0], item[1])):
         out += f"\n{RULE}\n{wrap(', '.join(names))}\n{RULE}\n\n{text}\n"
+
+    by_notice: dict[tuple[str, str], list[str]] = {}
+    for record in records:
+        for notice in record["notices"]:
+            by_notice.setdefault(notice, []).append(f"{record['name']} {record['version']}")
+    if by_notice:
+        out += (
+            f"\n{RULE}\n"
+            "Notice files shipped in the packages. These are the copyright and third-party notices the\n"
+            "packages carry beside their licence; they are not the packages' licence texts.\n"
+            f"{RULE}\n"
+        )
+    for names, (file_name, text) in sorted(((names, notice) for notice, names in by_notice.items()), key=lambda item: (item[0], item[1])):
+        out += f"\n{RULE}\n{wrap(', '.join(names))}\nNotice file: {file_name}\n{RULE}\n\n{text}\n"
 
     resolved = [record for record in records if record["exception"] and record["exception"]["status"] == "resolved"]
     if resolved:
@@ -369,14 +404,15 @@ def render(agents: list[dict], exceptions: dict[tuple[str, str], dict], require_
 
 
 def summary(agents: list[dict], exceptions: dict[tuple[str, str], dict]) -> str:
-    """One line per target: installed packages and packages without a licence file."""
+    """One line per target: installed packages, missing licence files and notices carried."""
     lines = []
     for agent in sorted(agents, key=lambda agent: agent["target"]):
         without = sorted({(package["name"], package["version"]) for package in agent["packages"] if not package["files"]})
         still_open = [key for key in without if exceptions.get(key, {}).get("status") == "open"]
         lines.append(
             f"licences: {agent['target']}: {len(agent['packages'])} packages, "
-            f"{len(without)} without a licence file ({len(still_open)} open)"
+            f"{len(without)} without a licence file ({len(still_open)} open), "
+            f"{sum(1 for package in agent['packages'] if package['notices'])} with notice files"
         )
     return "\n".join(lines)
 
