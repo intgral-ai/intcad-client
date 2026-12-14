@@ -1761,6 +1761,38 @@ fn window_work_end_to_end_signed_out() {
 }
 
 #[test]
+fn panel_readiness_requires_real_human_controls() {
+    // The Plan 2 "ready" stub is not a human entry. With no Tickets page loaded and activated
+    // for this window, a Work Items write must be refused and nothing may move, even though
+    // the test helper marks the dispatch ready.
+    let mut fixture = Goal::new();
+    let before = fixture.git.text(&["show-ref"]).unwrap();
+    let refused = ui::agent_chat::test_run_work_command(&mut fixture.app, &fixture.ctx,
+        "work_item.create", json!({"kind":"ticket","title":"Not admitted without a page"}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(refused["errorDetails"]["code"].as_str().is_some_and(|code| code.starts_with("WORK_") || code == "AUTH_REQUIRED"), "{refused}");
+    assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), before, "the refused write changed no ref");
+    assert_eq!(fixture.git.text(&["status", "--porcelain"]).unwrap(), "", "the refused write changed no file");
+
+    // The Tickets entry being off is also not readiness.
+    fixture.app.preferences.part_tickets = false;
+    let before = fixture.git.text(&["show-ref"]).unwrap();
+    let refused = ui::agent_chat::test_run_work_command(&mut fixture.app, &fixture.ctx,
+        "work_item.create", json!({"kind":"ticket","title":"Not admitted with the entry off"}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), before);
+
+    // A real, opted-in window with usable human controls still answers a pending confirmation.
+    fixture.app.preferences.part_tickets = true;
+    let mut journey = WindowJourney::new(fixture);
+    let proposed = journey.write("create", json!({"kind":"requirement","title":"From the brief"}));
+    assert_eq!(proposed["ok"], true, "{proposed}");
+    let id = proposed["item"]["id"].as_str().unwrap();
+    journey.respond(id, ui::tickets::work_items_inbox::HumanAction::Confirm);
+    assert_eq!(journey.gate()["confirmedRequirements"], 1, "the person's real handler confirmed it");
+}
+
+#[test]
 fn window_work_end_to_end_replayed_comment_request() {
     let mut journey = WindowJourney::new(Goal::new());
     let args = json!({"id":"goal","text":"One note","action":"same-request"});
