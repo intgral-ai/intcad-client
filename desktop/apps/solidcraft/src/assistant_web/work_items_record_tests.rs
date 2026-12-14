@@ -4526,6 +4526,10 @@ fn window_work_saved_not_recorded_when_the_capture_is_superseded() {
 
 fn bind_window_save(host: &mut Host) -> (ui::work_items_session::Binding, ui::work_items_session::WorkLease) {
     ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
+    // The assistant saves only on the goal's own copy, never on the destination.
+    host.git_text(&["update-ref", "refs/heads/task/g01", "HEAD"]);
+    host.git_text(&["checkout", "-q", "task/g01"]);
+    ui::work_items_session::dispatch::test_ready(&mut host.app);
     let binding = ui::work_items_session::bind(&mut host.app, "g01").unwrap();
     let lease = ui::work_items_session::admit(&mut host.app, &binding).unwrap();
     host.change_design();

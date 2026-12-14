@@ -443,6 +443,33 @@ pub(super) fn create_base(git: &Git) -> Result<Option<DefinitionPin>, GitError> 
     Ok(Some(DefinitionPin { reference, tip }))
 }
 
+/// The id of the goal whose copy the checked-out branch is, or `None` for a destination.
+pub fn goal_copy_id(git: &Git, reference: &str, tip: &str) -> Result<Option<String>, GitError> {
+    let item = if let Some(id) = reference.strip_prefix("refs/heads/task/") {
+        id
+    } else if let Some(rest) = reference.strip_prefix("refs/heads/work/") {
+        rest.split('/').next().unwrap_or_default()
+    } else {
+        return Ok(None);
+    };
+    if item.is_empty() {
+        return Ok(None);
+    }
+    let mut pending = vec![item.to_owned()];
+    let mut seen = BTreeSet::new();
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let Some(found) = definition_at(git, tip, &id)? else { continue };
+        if found.kind == "goal" {
+            return Ok(Some(found.id));
+        }
+        pending.extend(found.links.into_iter().filter(|link| link.rel == "parent").map(|link| link.id));
+    }
+    Ok(None)
+}
+
 /// The goal whose copy the checked-out branch is, decided from the branch name and the
 /// definition it names at the tip. A goal's own task branch, a child's branch whose parent
 /// chain reaches a goal, and a contribution copy of either are goal copies; any other branch,

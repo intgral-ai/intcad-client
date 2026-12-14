@@ -265,6 +265,14 @@ impl State {
         self.scope.as_ref().is_some_and(|scope| scope.live.copy().is_some())
     }
 
+    /// Whether the bound goal's control session is the one this inbox serves right now.
+    pub(super) fn goal_controls_ready(&self, goal: &str) -> bool {
+        self.human_controls_ready()
+            && self.scope.as_ref().is_some_and(|scope| {
+                scope.session.as_ref().is_some_and(|(bound, _)| bound == goal)
+            })
+    }
+
     pub(super) fn decision_open(&self) -> bool {
         self.decision.as_ref().is_some_and(|review| review.visible)
     }

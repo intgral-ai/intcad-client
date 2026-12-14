@@ -573,6 +573,9 @@ pub struct SolveApp {
     pub(crate) work_items_ready: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// The page generation the current turn was admitted under; 0 when no turn is pinned.
     pub(crate) work_items_expected: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// The last readiness key, so a change mints a new admission id.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) work_items_key: Option<crate::tickets::ReadinessKey>,
     /// The signed-in account epoch, refreshed each frame and pinned at the turn start.
     pub(crate) work_items_account: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub(crate) work_items_expected_account: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -922,6 +925,8 @@ impl SolveApp {
     pub fn new(mut session: Session, services: Services) -> Self {
         let work_items_ready = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let work_items_expected = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        #[cfg(not(target_arch = "wasm32"))]
+        let work_items_key = None;
         let work_items_account = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let work_items_expected_account = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         #[cfg(test)]
@@ -939,6 +944,8 @@ impl SolveApp {
         let mut app = SolveApp {
             work_items_ready,
             work_items_expected,
+            #[cfg(not(target_arch = "wasm32"))]
+            work_items_key,
             work_items_account,
             work_items_expected_account,
             work_item_editor: None,
@@ -3330,9 +3337,8 @@ impl SolveApp {
         // key must build its translated hint in the user's language, not in English.
         let _language = crate::i18n::scope(&self.preferences.language);
         #[cfg(not(target_arch = "wasm32"))]
-        self.work_items_ready.store(crate::tickets::readiness_generation(self), std::sync::atomic::Ordering::Release);
         #[cfg(not(target_arch = "wasm32"))]
-        self.work_items_account.store(crate::tickets::account_pin(self), std::sync::atomic::Ordering::Release);
+        crate::tickets::refresh_readiness(self);
         self.frame_clock.record(ctx.input(|i| f64::from(i.unstable_dt)));
         panel_runtime::tick_app(self);
         crate::file_tree::drain_documents(self, ctx);

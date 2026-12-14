@@ -2860,6 +2860,22 @@ pub fn start_work_save(app: &mut SolveApp, mut req: ControlRequest, lease: crate
         return;
     }
     req.dedicated_window_work = true;
+    // A save records the assistant's work only on the bound goal's own copy, and only while the
+    // human entry can still answer. A resumed bridge save is rechecked here too.
+    let unavailable = if !crate::work_items_session::dispatch::ready(app) {
+        Some("ui.window_work_action_unavailable")
+    } else if !crate::work_items_session::dispatch::lease_is_goal_copy(&lease) {
+        Some("ui.window_work_action_goal_copy")
+    } else {
+        None
+    };
+    if let Some(key) = unavailable {
+        release_unstarted(app, &mut req);
+        let result = WorkSaveResult::Refused(key);
+        result.show(app);
+        let _ = req.reply.send(result.response(app));
+        return;
+    }
     // Paid native saves use the bridge worker that owns the durable intent and original
     // credentials. An ordinary control connection cannot turn its admission into this route.
     if !free_entry(req.entry) && req.bridge_effect.is_none() {

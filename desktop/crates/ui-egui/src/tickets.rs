@@ -439,24 +439,75 @@ pub fn test_page_activation(app: &mut SolveApp) -> String {
     page_activation(app).to_string()
 }
 
-/// The live readiness of this window's human entry: signed in, the Tickets entry enabled, the
-/// page loaded and activated in this generation, and its human controls able to respond.
+/// Everything a Work Items write admission depends on: the window's page activation, the bound
+/// goal page's generation, the signed-in account epoch, and the bound conversation. Any change
+/// mints a new admission id, so a write admitted under the old one is revoked.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn work_items_ready(app: &SolveApp) -> bool {
-    let signed_in = app.tickets.host.enabled
-        && app.tickets.host.account.as_ref().is_some_and(|person| !person.account.trim().is_empty());
-    let entry = app.preferences.part_tickets;
-    let shown = app.tickets.page_shown;
-    let page = app.tickets.work_items.snapshot().is_some();
-    let handlers = app.tickets.work_items_inbox.human_controls_ready();
-    let activated = app.tickets.page_activation.0 != 0;
-    signed_in && entry && shown && page && handlers && activated
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ReadinessKey {
+    activation: u64,
+    goal_page: u64,
+    account: u64,
+    session: u64,
+    goal: String,
 }
 
-/// The page generation readiness is pinned to: the activation while ready, else 0.
+#[cfg(not(target_arch = "wasm32"))]
+static NEXT_ADMISSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The live readiness of this window's human entry: signed in, the Tickets entry enabled, the
+/// page placed and activated in this generation, its snapshot loaded, its human controls able to
+/// respond, the bound goal's page loaded, and the bound goal present in the current inbox.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn readiness_key(app: &SolveApp) -> Option<ReadinessKey> {
+    let signed_in = app.tickets.host.enabled
+        && app.tickets.host.account.as_ref().is_some_and(|person| !person.account.trim().is_empty());
+    if !signed_in || !app.preferences.part_tickets || !app.tickets.page_shown
+        || app.tickets.work_items.snapshot().is_none() || !app.tickets.work_items_inbox.human_controls_ready()
+        || app.tickets.page_activation.0 == 0
+    {
+        return None;
+    }
+    let binding = app.work_items_session.active_binding()?;
+    let goal_page: u64 = app.tickets.work_items_goal.page()?.parse().ok()?;
+    if !app.tickets.work_items_inbox.goal_controls_ready(binding.goal()) {
+        return None;
+    }
+    Some(ReadinessKey {
+        activation: app.tickets.page_activation.0,
+        goal_page,
+        account: work_items_record::account_epoch(app).value(),
+        session: binding.session(),
+        goal: binding.goal().to_owned(),
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_items_ready(app: &SolveApp) -> bool {
+    readiness_key(app).is_some()
+}
+
+/// Recompute the live admission id once a frame (or before a pin). The id is 0 while the window
+/// cannot admit, and changes whenever any readiness input changes.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn refresh_readiness(app: &mut SolveApp) {
+    let key = readiness_key(app);
+    if key != app.work_items_key {
+        app.work_items_key = key;
+        let id = if app.work_items_key.is_some() {
+            NEXT_ADMISSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+        } else {
+            0
+        };
+        app.work_items_ready.store(id, std::sync::atomic::Ordering::Release);
+    }
+    app.work_items_account.store(account_pin(app), std::sync::atomic::Ordering::Release);
+}
+
+/// The id a write admission is pinned to: non-zero only while the window can admit.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn readiness_generation(app: &SolveApp) -> u64 {
-    if work_items_ready(app) { app.tickets.page_activation.0 } else { 0 }
+    app.work_items_ready.load(std::sync::atomic::Ordering::Acquire)
 }
 
 /// The signed-in account epoch, as the bridge pins it.
@@ -465,9 +516,10 @@ pub(crate) fn account_pin(app: &SolveApp) -> u64 {
     work_items_record::account_epoch(app).value()
 }
 
-/// Pin the current page generation for the turn about to start.
+/// Pin the current admission id for the turn about to start.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn pin_readiness_generation(app: &mut SolveApp) -> u64 {
+pub fn pin_readiness_generation(app: &mut SolveApp) -> u64 {
+    refresh_readiness(app);
     let generation = readiness_generation(app);
     app.work_items_expected.store(generation, std::sync::atomic::Ordering::Release);
     app.work_items_expected_account.store(account_pin(app), std::sync::atomic::Ordering::Release);

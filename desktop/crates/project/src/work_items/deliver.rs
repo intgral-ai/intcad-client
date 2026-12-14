@@ -640,6 +640,7 @@ pub fn deliver_goal_checked(
 /// Publish the exact candidate reviewed by a person. The exact stored review is required, so a
 /// caller cannot skip the acceptance evidence. Only genuinely manual rows can be confirmed here;
 /// failed or unsupported measurements still need a reviewed waiver.
+#[cfg(any(test, feature = "test-support"))]
 pub fn accept_and_deliver_goal(
     root: &Path, actor: &Actor, goal: &str, review: &str, expected_target: &str, checked: &[String],
 ) -> Result<Delivery, DeliveryError> {

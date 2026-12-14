@@ -1644,9 +1644,11 @@ pub(super) fn commit_on_ref_expecting_held(
         });
     }
     let parents: Vec<String> = parent.iter().cloned().collect();
+    require_write_admission(git)?;
     let commit = git.commit_object(&tree, &parents, message)?;
     #[cfg(any(test, feature = "test-support"))]
     before_shared_ref();
+    require_write_admission(git)?;
     let update = RefUpdate {
         name: ref_name.into(),
         new: commit.clone(),
@@ -2121,7 +2123,7 @@ pub fn record_saved(git: &Git, snapshot: &SavedSnapshot, message: &str) -> Recor
     record_saved_checked(git, snapshot, message, || true)
 }
 
-fn record_saved_checked(git: &Git, snapshot: &SavedSnapshot, message: &str, authorized: impl FnOnce() -> bool) -> RecordOutcome {
+fn record_saved_checked(git: &Git, snapshot: &SavedSnapshot, message: &str, authorized: impl Fn() -> bool) -> RecordOutcome {
     if git.root() != snapshot.root {
         return not_recorded(
             "the saved design belongs to a different project checkout; reopen it and save again",
@@ -2172,7 +2174,7 @@ pub fn record_saved_as(git: &Git, snapshot: &SavedSnapshot, message: &str, actor
     record_saved_as_checked(git, snapshot, message, actor, || true)
 }
 
-pub fn record_saved_as_checked(git: &Git, snapshot: &SavedSnapshot, message: &str, actor: &super::Actor, authorized: impl FnOnce() -> bool) -> RecordOutcome {
+pub fn record_saved_as_checked(git: &Git, snapshot: &SavedSnapshot, message: &str, actor: &super::Actor, authorized: impl Fn() -> bool) -> RecordOutcome {
     match super::attributed_message(message, actor) {
         Ok(message) => record_saved_checked(git, snapshot, &message, authorized),
         Err(reason) => not_recorded(reason, false),
@@ -2488,7 +2490,7 @@ fn record_adoption(
     expected: Option<(&str, &str)>,
     requests: Vec<(String, Option<String>)>,
     message: &str,
-    authorized: impl FnOnce() -> bool,
+    authorized: impl Fn() -> bool,
 ) -> RecordOutcome {
     if let Err(error) = require_checkout_idle(git, CheckoutAdmission::BeforeLock) {
         return record_admission_failure(error);
@@ -2801,6 +2803,9 @@ fn record_adoption(
             return Ok(RecordOutcome::NoChange);
         }
         verify_adoption_tree(git, &base_tree, &tree, &plans)?;
+        if !authorized() {
+            return Err(ActionError::Verification("the original writer is no longer authorized".into()));
+        }
         let commit = git.commit_object(&tree, std::slice::from_ref(&base), message)?;
         journal.commit = Some(commit.clone());
         journal.tree = Some(tree.clone());
@@ -2816,6 +2821,9 @@ fn record_adoption(
         }
         if git.resolve(&branch_ref)? != base {
             return Err(ActionError::Verification("the branch changed before publication".into()));
+        }
+        if !authorized() {
+            return Err(ActionError::Verification("the original writer is no longer authorized".into()));
         }
         let update = RefUpdate {
             name: branch_ref.clone(),

@@ -63,6 +63,7 @@ pub use store::test_hooks::set_before_create as set_test_before_create;
 pub use store::test_hooks::set_before_closure_commit as set_test_before_closure_commit;
 #[cfg(any(test, feature = "test-support"))]
 pub use action::set_test_fail_after_ref;
+pub use panel_definition::goal_copy_id as goal_copy;
 #[cfg(any(test, feature = "test-support"))]
 pub use action::test_sha256;
 pub use action::{

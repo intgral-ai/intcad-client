@@ -45,6 +45,8 @@ const AGENT_CONTRIBUTION_LABEL: &str =
     "an agent starts a contribution under its own name";
 /// The refusal for changing what kind of Work Item a branch holds.
 pub(crate) const KIND_CHANGE: &str = "a Work Item's kind cannot change";
+/// A Work Item never changes parents: a ticket belongs to the goal that created it.
+pub(crate) const PARENT_FIXED: &str = "a Work Item's parent links are fixed at creation";
 
 /// One Work Item change whose write the policy must allow or refuse.
 #[derive(Clone, Copy, Debug)]

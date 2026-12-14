@@ -14,7 +14,7 @@ use super::format::{self, Event, FormatError, Item, KINDS, Link};
 use super::git::{self, Git, GitError, Version};
 use super::kinds;
 use super::lock;
-use super::policy::{self, Change, KIND_CHANGE, Refusal};
+use super::policy::{self, Change, KIND_CHANGE, PARENT_FIXED, Refusal};
 
 /// The most alternatives one decision may offer.
 const MAX_DECISION_ALTERNATIVES: usize = 16;
@@ -1705,6 +1705,9 @@ impl WorkItems {
         if after.kind != item.kind {
             return Err(StoreError::Refused(KIND_CHANGE.into()));
         }
+        if parents(&before) != parents(&after) {
+            return Err(StoreError::Refused(PARENT_FIXED.into()));
+        }
         policy::authorize(
             actor,
             &Change::Edit {
@@ -2638,15 +2641,13 @@ fn commit_reviewed_pinned(
 }
 
 /// The same reviewed-tip commit while the caller already holds the project writer lock.
-pub(super) fn commit_reviewed_locked(
-    git: &Git,
-    lock: &super::lock::Lock,
-    ref_name: &str,
-    reviewed_tip: &str,
-    changes: &[(String, Option<Vec<u8>>)],
-    message: &str,
-) -> Result<Commit, StoreError> {
-    commit_reviewed_with_lock(git, lock, ref_name, reviewed_tip, changes, message, &[], |_| {})
+fn parents(item: &Item) -> Vec<(String, String)> {
+    let mut links: Vec<_> = item.links.iter()
+        .filter(|link| link.rel == "parent")
+        .map(|link| (link.id.clone(), serde_json::to_string(&link.extra).unwrap_or_default()))
+        .collect();
+    links.sort();
+    links
 }
 
 #[allow(clippy::too_many_arguments)]

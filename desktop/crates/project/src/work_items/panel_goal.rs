@@ -1687,13 +1687,18 @@ fn close_goal_locked(
         return Err(WorkItemsError::WriterRevoked);
     }
     let candidate = format!("refs/intcad/candidates/{review}");
-    let commit = if acceptance.is_some() {
-        let mut pins: Vec<_> = task_refs_before.iter().filter(|(name, _)| name != &reference)
-            .map(|(name, tip)| (name.as_str(), tip.as_str())).collect();
-        pins.extend([(candidate.as_str(), frozen.commit.as_str()), (&frozen.target_ref, &frozen.target)]);
-        store::commit_reviewed_with_lock(&git, &lock, &reference, &goal_tip, &changes, &message, &pins, began)?
-    } else {
-        store::commit_reviewed_locked(&git, &lock, &reference, &goal_tip, &changes, &message)?
+    // The destination and the exact evidence the precheck read stay pinned in the transaction.
+    let mut pins: Vec<_> = task_refs_before.iter().filter(|(name, _)| name != &reference)
+        .map(|(name, tip)| (name.as_str(), tip.as_str())).collect();
+    pins.extend([(candidate.as_str(), frozen.commit.as_str()), (&frozen.target_ref, &frozen.target)]);
+    let commit = match store::commit_reviewed_with_lock(&git, &lock, &reference, &goal_tip, &changes, &message, &pins, began) {
+        Ok(commit) => commit,
+        // The transaction pins refused: a checked ref moved after the precheck. Nothing landed.
+        Err(store::StoreError::Conflict { .. })
+        | Err(store::StoreError::Action(super::ActionError::Git(_))) => {
+            return Err(work_item_refused("the Work Items evidence changed during closure; try again"));
+        }
+        Err(error) => return Err(error.into()),
     };
     Ok(GoalClosed {
         commit: commit.commit,

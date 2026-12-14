@@ -308,6 +308,11 @@ impl WindowWork {
         self.active.is_some()
     }
 
+    /// The bound conversation, if this window holds one.
+    pub fn active_binding(&self) -> Option<&Binding> {
+        self.active.as_ref()
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn release_owned_by(&mut self, conversation: &std::sync::Arc<()>) {
         if self.owner.as_ref().is_some_and(|owner| std::sync::Arc::ptr_eq(owner, conversation)) {

@@ -1405,7 +1405,7 @@ fn window_work_binding_belongs_to_one_conversation_even_on_the_same_design() {
 
 #[test]
 fn window_work_recorded_save_notice_follows_its_design_and_account() {
-    let mut journey = WindowJourney::new(Goal::new());
+    let mut journey = WindowJourney::new_on_goal_copy(Goal::new());
     journey.fixture.app.session.execute("solid.sphere", &json!({"diameter":1})).unwrap();
     let saved = journey.write("save", json!({}));
     assert_eq!(saved["result"]["status"], "recorded", "{saved}");
@@ -1423,6 +1423,16 @@ fn window_work_recorded_save_notice_follows_its_design_and_account() {
 impl WindowJourney {
     fn new(mut fixture: Goal) -> Self {
         bind_window_goal(&mut fixture);
+        Self::from_bound(fixture)
+    }
+
+    /// The assistant works in the goal's own copy, as a real goal conversation does.
+    fn new_on_goal_copy(mut fixture: Goal) -> Self {
+        bind_window_goal_on_copy(&mut fixture);
+        Self::from_bound(fixture)
+    }
+
+    fn from_bound(mut fixture: Goal) -> Self {
         let (_, scope) = super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount::install_in(
             &mut fixture.app, &fixture.root, "alice",
         );
@@ -1795,7 +1805,7 @@ fn panel_readiness_requires_real_human_controls() {
     // the page state carries the live readiness the Assistant admission reads.
     let mut usable = Goal::new();
     bind_window_goal(&mut usable);
-    usable.frame(vec![], false, |_| {});
+    settle_ready_window(&mut usable);
     assert_eq!(usable.state()["workItemsReady"], true, "a usable human entry is ready");
 
     // A window that never showed the page is not ready, and it admits nothing.
@@ -1827,8 +1837,8 @@ fn panel_readiness_admits_only_through_the_live_in_app_bridge() {
     // and records it.
     let mut usable = Goal::new();
     bind_window_goal(&mut usable);
-    usable.frame(vec![], false, |_| {});
     let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
     let before = usable.git.text(&["show-ref"]).unwrap();
     let request = ui::agent_chat::test_in_app_tool_request_live(&mut usable.app, scope.clone(), create());
     let admitted = settle_bridge_tool(&mut usable.app, &usable.ctx, request, Some(true));
@@ -1870,8 +1880,7 @@ fn a_stale_page_generation_refuses_a_bridged_write() {
     use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
     let mut usable = Goal::new();
     bind_window_goal(&mut usable);
-    usable.frame(vec![], false, |_| {});
-    usable.app.logic(&usable.ctx);
+    settle_ready_window(&mut usable);
     let generation = ui::tickets::test_readiness_generation(&usable.app);
     assert_ne!(generation, 0, "the page is ready before the turn");
     let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
@@ -1893,8 +1902,7 @@ fn a_page_closed_mid_turn_refuses_a_bridged_write() {
     use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
     let mut usable = Goal::new();
     bind_window_goal(&mut usable);
-    usable.frame(vec![], false, |_| {});
-    usable.app.logic(&usable.ctx);
+    settle_ready_window(&mut usable);
     let generation = ui::tickets::test_readiness_generation(&usable.app);
     let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
     ui::tickets::test_close_page(&mut usable.app);
@@ -1914,11 +1922,12 @@ fn an_account_switched_mid_turn_refuses_a_bridged_write() {
     use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
     let mut usable = Goal::new();
     bind_window_goal(&mut usable);
-    usable.frame(vec![], false, |_| {});
-    usable.app.logic(&usable.ctx);
-    let generation = ui::tickets::test_readiness_generation(&usable.app);
+    settle_ready_window(&mut usable);
     let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
-    // The account changes after admission; the turn was authorized for alice.
+    settle_ready_window(&mut usable);
+    // The turn and its admission were authorized for alice.
+    let generation = ui::tickets::pin_readiness_generation(&mut usable.app);
+    // The account changes after admission.
     SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "bob");
     usable.app.logic(&usable.ctx);
     let before = usable.git.text(&["show-ref"]).unwrap();
@@ -1926,8 +1935,26 @@ fn an_account_switched_mid_turn_refuses_a_bridged_write() {
         "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
             "arguments":{"kind":"ticket","title":"Switched account"}}
     }));
-    let refused = settle_bridge_tool(&mut usable.app, &usable.ctx, request, None);
-    assert!(refused["error"].is_object() || refused["result"]["isError"] == true, "{refused}");
+    // Whether the bridge withholds the tool or the window refuses it after approval, the write
+    // is typed and nothing moves.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let mut approved = false;
+    let refused = loop {
+        if let Some(id) = ui::agent_chat::test_pump_in_app_tools(&mut usable.app) {
+            ui::agent_chat::approve(&mut usable.app, id, true);
+            approved = true;
+        }
+        usable.app.logic(&usable.ctx);
+        if let Ok(result) = request.try_recv() {
+            break result;
+        }
+        assert!(std::time::Instant::now() < deadline, "the switched-account request never answered");
+        std::thread::yield_now();
+    };
+    let _ = approved;
+    assert!(refused["error"].is_object() || refused["result"]["isError"] == true
+        || refused["result"]["structuredContent"]["errorDetails"]["code"] == "WORK_CHANGED",
+        "the switched account refused: {refused}");
     assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the switched-account write changed no ref");
 }
 
@@ -1940,8 +1967,7 @@ fn panel_readiness_is_revoked_by_a_page_reload() {
     bind_window_goal(&mut usable);
     usable.frame(vec![], false, |_| {});
     let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
-    usable.frame(vec![], false, |_| {});
-    usable.app.logic(&usable.ctx);
+    settle_ready_window(&mut usable);
     let generation = ui::tickets::test_readiness_generation(&usable.app);
     assert_ne!(generation, 0, "the page is ready before the reload");
     // A real reload turns the page generation over; the old generation is no longer ready.
@@ -1963,8 +1989,8 @@ fn a_worker_paused_before_its_first_write_refuses_after_the_page_closes() {
     use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
     let mut usable = Goal::new();
     bind_window_goal(&mut usable);
-    usable.frame(vec![], false, |_| {});
     let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
     let before = usable.git.text(&["show-ref"]).unwrap();
     let request = ui::agent_chat::test_in_app_tool_request_live(&mut usable.app, scope, json!({
         "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
@@ -1984,8 +2010,8 @@ fn a_worker_paused_before_its_first_write_refuses_after_the_turn_is_cancelled() 
     use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
     let mut usable = Goal::new();
     bind_window_goal(&mut usable);
-    usable.frame(vec![], false, |_| {});
     let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
     let before = usable.git.text(&["show-ref"]).unwrap();
     let request = ui::agent_chat::test_in_app_tool_request_live(&mut usable.app, scope, json!({
         "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
@@ -2008,20 +2034,24 @@ fn the_assistant_saves_only_on_the_goals_own_copy() {
     // On the destination the save is refused in plain words and nothing is recorded there.
     let mut destination = Goal::new();
     bind_window_goal_at(&mut destination, false);
-    destination.frame(vec![], false, |_| {});
     let (_, scope) = SaveBridgeAccount::install_in(&mut destination.app, &destination.root, "alice");
+    settle_ready_window(&mut destination);
     let before = destination.git.text(&["show-ref"]).unwrap();
     let request = ui::agent_chat::test_in_app_tool_request_live(&mut destination.app, scope, save());
     let refused = settle_bridge_tool(&mut destination.app, &destination.ctx, request, Some(true));
-    let message = refused["result"]["structuredContent"]["errorDetails"]["message"].as_str().unwrap_or_default();
+    let structured = &refused["result"]["structuredContent"];
+    let message = structured["errorDetails"]["message"].as_str()
+        .or_else(|| structured["error"].as_str())
+        .or_else(|| structured["result"]["message"].as_str())
+        .unwrap_or_default();
     assert!(message.contains("goal's own copy"), "the refusal says where to work: {refused}");
     assert_eq!(destination.git.text(&["show-ref"]).unwrap(), before, "nothing is recorded on the destination");
 
     // On the goal's own copy the same save records.
     let mut copy = Goal::new();
-    bind_window_goal(&mut copy);
-    copy.frame(vec![], false, |_| {});
+    bind_window_goal_on_copy(&mut copy);
     let (_, scope) = SaveBridgeAccount::install_in(&mut copy.app, &copy.root, "alice");
+    settle_ready_window(&mut copy);
     let before = copy.git.resolve("refs/heads/task/goal").unwrap();
     let request = ui::agent_chat::test_in_app_tool_request_live(&mut copy.app, scope, save());
     let saved = settle_bridge_tool(&mut copy.app, &copy.ctx, request, Some(true));
@@ -2200,27 +2230,18 @@ fn window_work_successful_retry_clears_the_unapproved_notice() {
 }
 
 #[test]
-fn window_work_tab_switch_keeps_the_created_contribution_in_its_original_design() {
+fn window_work_tab_switch_revokes_an_unstarted_contribution() {
     let mut fixture = Goal::new();
     bind_window_goal(&mut fixture);
     fixture.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
     let reply = ui::agent_chat::test_pump_work_command(&mut fixture.app, "work_item.start_contribution", json!({}));
     assert!(matches!(reply.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
-    // The pump admitted the worker, but its result has not run on the owner yet.
+    // Leaving the design ends the turn before the contribution wrote its first object.
     open_other_work_design(&mut fixture);
     let result = settle_work_reply(&mut fixture, reply);
     let created = fixture.git.text(&["for-each-ref", "--format=%(worktreepath)", "refs/heads/work/goal/"]).unwrap();
-    assert_eq!(created.lines().count(), 1, "{created}");
-    fixture.worktrees.push(PathBuf::from(created));
-    assert_eq!(result["status"], "created_not_opened", "{result}");
-    let notice = "open the copy from the contribution list in Tickets";
-    assert!(!shows_design_notice(&mut fixture, notice), "B displayed A's contribution result");
-    ui::documents::switch(&mut fixture.app, 0);
-    assert!(shows_design_notice(&mut fixture, notice), "A did not display how to open its contribution");
-    fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
-    assert!(!shows_design_notice(&mut fixture, notice), "Bob saw Alice's contribution result");
-    fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("alice")));
-    assert!(shows_design_notice(&mut fixture, notice), "Alice lost the contribution result after changing accounts");
+    assert_eq!(created.lines().count(), 0, "the revoked contribution left no copy: {created} {result}");
+    assert_eq!(result["errorDetails"]["code"], "WORK_NOT_AVAILABLE", "{result}");
 }
 
 #[test]
@@ -2310,6 +2331,10 @@ fn window_work_open_decisions_refuses_a_malformed_decision() {
 }
 
 fn bind_window_goal(fixture: &mut Goal) {
+    bind_window_goal_at(fixture, false);
+}
+
+fn bind_window_goal_on_copy(fixture: &mut Goal) {
     bind_window_goal_at(fixture, true);
 }
 
@@ -2329,6 +2354,14 @@ fn bind_window_goal_at(fixture: &mut Goal, goal_copy: bool) {
     }
     ui::tickets::set_host_agent(&mut fixture.app, Some("fixture-agent"));
     ui::work_items_session::bind(&mut fixture.app, "goal").unwrap();
+}
+
+/// Paint the page and let its inbox load, so the window is genuinely ready.
+fn settle_ready_window(fixture: &mut Goal) {
+    fixture.frame(vec![], false, |_| {});
+    // The page state observes the inbox scope that the readiness predicate reads.
+    let _ = fixture.state();
+    fixture.app.logic(&fixture.ctx);
 }
 
 /// Approve the one bridge call, hold its worker on `root`, run `while_paused`, then release it.

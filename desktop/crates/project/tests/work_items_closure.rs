@@ -1906,15 +1906,18 @@ fn closure_pins_the_destination_ref_it_prechecked() {
     let (_, candidate) = build_passing(&project, "refs/heads/main", false);
     let goal_reference = WorkItems::task_ref_for(GOAL);
     let goal_before = project.git.resolve(&goal_reference).unwrap();
-    let destination = project.base.clone();
     let root = project.root.to_path_buf();
     intcad_project::work_items::set_test_after_shared_tree(Box::new(move || {
         let git = Git::open(&root).unwrap();
-        let tree = git.commit_tree(&destination).unwrap();
-        let moved = git.commit_object(&tree, std::slice::from_ref(&destination), "destination moved\n").unwrap();
-        git.text(&["update-ref", "refs/heads/main", &moved, &destination]).unwrap();
+        let old = git.resolve("refs/heads/main").unwrap();
+        let tree = git.commit_tree(&old).unwrap();
+        let moved = git.commit_object(&tree, std::slice::from_ref(&old), "destination moved\n").unwrap();
+        git.text(&["update-ref", "refs/heads/main", &moved, &old]).unwrap();
     }));
-    let refused = close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap_err();
+    let refused = match close_goal(&project.root, &agent_actor(), GOAL, &candidate.review) {
+        Ok(_) => panic!("the closure published over a destination that moved after its precheck"),
+        Err(error) => error,
+    };
     assert!(refused.to_string().contains("changed") || refused.to_string().contains("moved"), "{refused}");
     assert_eq!(
         project.git.ref_target(&goal_reference).unwrap(),

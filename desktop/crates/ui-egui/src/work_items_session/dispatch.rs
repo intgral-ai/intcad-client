@@ -424,12 +424,63 @@ pub(crate) fn ready(app: &SolveApp) -> bool {
 }
 
 #[cfg(feature = "test-support")]
-pub(crate) fn test_ready(app: &mut SolveApp) {
+pub fn test_ready(app: &mut SolveApp) {
     app.work_items_session.dispatch.ready = true;
+}
+
+/// Whether the admitted checkout is the bound goal's own copy (its task branch, a child's
+/// branch, or a contribution from one), never the destination or an unrelated branch.
+pub(crate) fn lease_is_goal_copy(lease: &WorkLease) -> bool {
+    let Some(branch) = lease.branch() else { return false };
+    // The bound goal's own task branch is always its copy.
+    if branch == format!("task/{}", lease.goal()) {
+        return true;
+    }
+    let reference = format!("refs/heads/{branch}");
+    let Ok(git) = work_items::Git::open_bounded(
+        lease.copy(),
+        Instant::now() + Duration::from_secs(60),
+        2048,
+    ) else {
+        return false;
+    };
+    let Ok(Some(tip)) = git.ref_target(&reference) else { return false };
+    work_items::goal_copy(&git, &reference, &tip)
+        .is_ok_and(|goal| goal.as_deref() == Some(lease.goal()))
 }
 
 pub(crate) fn recognized(command: &str) -> Option<bool> {
     Kind::from_command(command).map(|kind| kind.effect() != ToolEffect::Read)
+}
+
+/// The live admission id, or 0 off the native window.
+fn current_readiness(app: &SolveApp) -> u64 {
+    #[cfg(feature = "test-support")]
+    if app.work_items_session.dispatch.ready {
+        // A fixture models an already usable window without a painted page.
+        return 1;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        crate::tickets::readiness_generation(app)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = app;
+        0
+    }
+}
+
+fn fixture_ready(app: &SolveApp) -> bool {
+    #[cfg(feature = "test-support")]
+    {
+        app.work_items_session.dispatch.ready
+    }
+    #[cfg(not(feature = "test-support"))]
+    {
+        let _ = app;
+        false
+    }
 }
 
 /// Capture the lease before an approval can outlive the context that displayed it.
@@ -437,6 +488,8 @@ pub(crate) struct Pending {
     action: WorkAction,
     lease: WorkLease,
     document: solidcraft_engine::DocumentStamp,
+    /// The admission id this request was captured under; a change revokes the approval.
+    readiness: u64,
     pin: SelectionPin,
     phase_destination: Option<String>,
     origin: Option<(crate::tickets::WorkItemsRootKey, String)>,
@@ -456,6 +509,9 @@ impl Pending {
             || self.pin != selection_pin(app, &self.lease, self.action.kind())
         {
             return Err(WorkFailure::new(Reason::Changed));
+        }
+        if self.readiness == 0 || current_readiness(app) != self.readiness {
+            return Err(WorkFailure::new(Reason::Unavailable));
         }
         check_save_lease(app, &self.lease).map_err(|_| WorkFailure::new(Reason::Changed))
     }
@@ -544,6 +600,7 @@ pub(crate) fn capture(app: &mut SolveApp, params: &Value) -> Result<Pending, Wor
         action,
         lease,
         document: app.session.document_stamp(),
+        readiness: current_readiness(app),
     })
 }
 
@@ -581,6 +638,7 @@ pub(crate) fn submit(app: &mut SolveApp, mut req: ControlRequest) {
         action,
         lease,
         phase_destination,
+        readiness,
         ..
     } = match pending {
         Ok(pending) => pending,
@@ -599,7 +657,7 @@ pub(crate) fn submit(app: &mut SolveApp, mut req: ControlRequest) {
     let Some(reply) = control::admit_window_work(app, req) else {
         return;
     };
-    match start_with_effect(app, lease, action, phase_destination, reply.started_flag()) {
+    match start_with_effect(app, lease, action, phase_destination, readiness, turn.clone(), reply.started_flag()) {
         Ok(()) => {
             let worker = app
                 .work_items_session
@@ -631,9 +689,14 @@ fn start_with_effect(
     lease: WorkLease,
     action: WorkAction,
     phase_destination: Option<String>,
+    readiness: u64,
+    turn: Option<Arc<AtomicBool>>,
     started: Arc<AtomicBool>,
 ) -> Result<(), WorkFailure> {
-    if !ready(app) {
+    let fixture_ready = fixture_ready(app);
+    if !ready(app) || (readiness == 0 && !fixture_ready)
+        || (!fixture_ready && current_readiness(app) != readiness)
+    {
         return Err(WorkFailure::new(Reason::Unavailable));
     }
     check_save_lease(app, &lease).map_err(|_| WorkFailure::new(Reason::Changed))?;
@@ -708,6 +771,12 @@ fn start_with_effect(
     #[cfg(feature = "test-support")]
     let measured = spawns.clone();
     let (writes, kind) = (action.writes(), action.kind());
+    let live_readiness = {
+        #[cfg(not(target_arch = "wasm32"))]
+        { app.work_items_ready.clone() }
+        #[cfg(target_arch = "wasm32")]
+        { Arc::new(std::sync::atomic::AtomicU64::new(0)) }
+    };
     let contribution_origin = if kind == Kind::StartContribution {
         app.session
             .path
@@ -730,6 +799,10 @@ fn start_with_effect(
                 writer,
                 worker_checkout,
                 worker_copy,
+                live_readiness,
+                readiness,
+                fixture_ready,
+                turn,
                 started,
             );
             #[cfg(feature = "test-support")]
@@ -823,6 +896,7 @@ fn gate_failure(report: work_items::gate::GateReport) -> WorkFailure {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute(
     lease: WorkLease,
     action: WorkAction,
@@ -832,6 +906,10 @@ fn execute(
     writer: Option<crate::account::RecordWriter>,
     checkout: crate::tickets::WorkItemsRootKey,
     copy: crate::tickets::WorkItemsRootKey,
+    live_readiness: Arc<std::sync::atomic::AtomicU64>,
+    expected_readiness: u64,
+    fixture_ready: bool,
+    turn: Option<Arc<AtomicBool>>,
     started: Arc<AtomicBool>,
 ) -> Result<Outcome, WorkFailure> {
     let root = lease.project();
@@ -843,13 +921,26 @@ fn execute(
     // The writer predicate the project's shared record boundary rechecks. It owns its copies so
     // it can travel with the command; `check_writer` also records that this worker started a
     // write.
+    let readiness_ok = {
+        let live_readiness = live_readiness.clone();
+        let turn = turn.clone();
+        move || {
+            let ready = fixture_ready
+                || (expected_readiness != 0
+                    && live_readiness.load(Ordering::Acquire) == expected_readiness);
+            let live = turn.as_ref().is_none_or(|turn| turn.load(Ordering::Relaxed));
+            ready && live
+        }
+    };
     let admission: work_items::action::WriteAdmission = {
         let checkout = checkout.clone();
         let copy = copy.clone();
         let lease = lease.clone();
         let writer = writer.clone();
+        let readiness_ok = readiness_ok.clone();
         std::sync::Arc::new(move || {
-            checkout.verifies_opened(lease.project())
+            readiness_ok()
+                && checkout.verifies_opened(lease.project())
                 && copy.verifies_opened(lease.copy())
                 && lease
                     .branch()
@@ -857,14 +948,25 @@ fn execute(
                 && writer.as_ref().is_none_or(|writer| writer.may_start())
         })
     };
-    let writer_ok = || admission();
-    let check_writer = || {
-        if !writer_ok() {
-            Err(WorkFailure::new(Reason::Changed))
-        } else {
-            if writes {
+    // The marker sits on the admission boundary itself: every durable step that passes the
+    // admission has started, so a later Git error reads Recorded/Uncertain, never "no effect".
+    let admitted: work_items::action::WriteAdmission = {
+        let admission = admission.clone();
+        let started = started.clone();
+        std::sync::Arc::new(move || {
+            let ok = admission();
+            if ok && writes {
                 started.store(true, Ordering::Release);
             }
+            ok
+        })
+    };
+    let check_writer = || {
+        if !readiness_ok() {
+            Err(WorkFailure::new(Reason::Unavailable))
+        } else if !admitted() {
+            Err(WorkFailure::new(Reason::Changed))
+        } else {
             Ok(())
         }
     };
@@ -902,7 +1004,7 @@ fn execute(
             });
         }
         use work_items::DeliveryError;
-        return work_items::action::with_write_admission(&admission, || {
+        return work_items::action::with_write_admission(&admitted, || {
             work_items::deliver_goal_checked(
                 root,
                 lease.actor(),
@@ -1173,12 +1275,12 @@ fn execute(
     let params = Value::Object(params);
     let value = if kind == Kind::Create {
         command::execute_window_create(
-            &session, &host, &params, goal, phase_destination.as_deref(), &admission,
+            &session, &host, &params, goal, phase_destination.as_deref(), &admitted,
         )
     } else if kind == Kind::Edit {
-        command::execute_window_edit(&session, &host, &params, &admission)
+        command::execute_window_edit(&session, &host, &params, &admitted)
     } else if writes {
-        match command::execute_window_write(&session, &host, command, &params, &admission) {
+        match command::execute_window_write(&session, &host, command, &params, &admitted) {
             Some(result) => result,
             // A window write must carry its admission to the shared boundary. An id that does
             // not have a window writer is refused rather than run without one.
@@ -1192,7 +1294,7 @@ fn execute(
         WorkFailure::new(match (kind, error) {
             // The project's write boundary rechecks this writer; a refusal while it is revoked
             // means the write never recorded, not that its outcome is unknown.
-            _ if writes && !writer_ok() => Reason::Changed,
+            _ if writes && !admitted() => Reason::Changed,
             (Kind::Edit, solidcraft_engine::EngineError::Refused { .. }) => {
                 Reason::PersonMustDecide
             }
