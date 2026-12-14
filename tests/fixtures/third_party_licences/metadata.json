@@ -1,0 +1,173 @@
+{
+  "packages": [
+    {
+      "id": "app",
+      "name": "solidcraft",
+      "version": "0.1.0",
+      "license": "MIT OR Apache-2.0",
+      "license_file": null,
+      "repository": null,
+      "manifest_path": "{root}/crates/app/Cargo.toml",
+      "source": null
+    },
+    {
+      "id": "cli",
+      "name": "solidcraft-cli",
+      "version": "0.1.0",
+      "license": "MIT OR Apache-2.0",
+      "license_file": null,
+      "repository": null,
+      "manifest_path": "{root}/crates/cli/Cargo.toml",
+      "source": null
+    },
+    {
+      "id": "local",
+      "name": "solidcraft-local",
+      "version": "0.1.0",
+      "license": "MIT OR Apache-2.0",
+      "license_file": null,
+      "repository": null,
+      "manifest_path": "{root}/crates/local/Cargo.toml",
+      "source": null
+    },
+    {
+      "id": "alpha",
+      "name": "alpha",
+      "version": "0.1.0",
+      "license": "MIT OR Apache-2.0",
+      "license_file": null,
+      "repository": "https://example.invalid/alpha",
+      "manifest_path": "{root}/crates/alpha/Cargo.toml",
+      "source": "registry+https://github.com/rust-lang/crates.io-index"
+    },
+    {
+      "id": "beta",
+      "name": "beta",
+      "version": "0.1.0",
+      "license": "Apache-2.0 OR MIT",
+      "license_file": null,
+      "repository": "https://example.invalid/beta",
+      "manifest_path": "{root}/crates/beta/Cargo.toml",
+      "source": "registry+https://github.com/rust-lang/crates.io-index"
+    },
+    {
+      "id": "gamma",
+      "name": "gamma",
+      "version": "0.2.0",
+      "license": null,
+      "license_file": "COPYING.md",
+      "repository": "https://example.invalid/gamma",
+      "manifest_path": "{root}/crates/gamma/Cargo.toml",
+      "source": "registry+https://github.com/rust-lang/crates.io-index"
+    },
+    {
+      "id": "delta",
+      "name": "delta",
+      "version": "0.1.0",
+      "license": "MIT/Apache-2.0",
+      "license_file": null,
+      "repository": "https://example.invalid/delta",
+      "manifest_path": "{root}/crates/delta/Cargo.toml",
+      "source": "registry+https://github.com/rust-lang/crates.io-index"
+    },
+    {
+      "id": "gitdep",
+      "name": "gitdep",
+      "version": "1.0.0",
+      "license": "Apache-2.0",
+      "license_file": null,
+      "repository": "https://example.invalid/gitdep",
+      "manifest_path": "{root}/crates/gitdep/Cargo.toml",
+      "source": "git+https://example.invalid/gitdep?rev=abcdef#abcdef"
+    },
+    {
+      "id": "nested-git",
+      "name": "nested-git",
+      "version": "1.1.0",
+      "license": "MIT OR Apache-2.0",
+      "license_file": null,
+      "repository": "https://example.invalid/nested",
+      "manifest_path": "{root}/checkout/nested/nested-workspace/crates/nested/Cargo.toml",
+      "source": "git+https://example.invalid/nested?rev=123456#123456"
+    },
+    {
+      "id": "epaint_default_fonts",
+      "name": "epaint_default_fonts",
+      "version": "0.36.2",
+      "license": "(MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0",
+      "license_file": null,
+      "repository": "https://example.invalid/epaint",
+      "manifest_path": "{root}/crates/epaint_default_fonts/Cargo.toml",
+      "source": "registry+https://github.com/rust-lang/crates.io-index"
+    },
+    {
+      "id": "build-tool",
+      "name": "build-tool",
+      "version": "2.0.0",
+      "license": "MIT",
+      "license_file": null,
+      "repository": "https://example.invalid/build-tool",
+      "manifest_path": "{root}/crates/build-tool/Cargo.toml",
+      "source": "registry+https://github.com/rust-lang/crates.io-index"
+    },
+    {
+      "id": "dev-only",
+      "name": "dev-only",
+      "version": "3.0.0",
+      "license": "MIT",
+      "license_file": null,
+      "repository": "https://example.invalid/dev-only",
+      "manifest_path": "{root}/crates/dev-only/Cargo.toml",
+      "source": "registry+https://github.com/rust-lang/crates.io-index"
+    },
+    {
+      "id": "excepted",
+      "name": "excepted",
+      "version": "0.1.0",
+      "license": "MIT",
+      "license_file": null,
+      "repository": "https://example.invalid/excepted",
+      "manifest_path": "{root}/crates/excepted/Cargo.toml",
+      "source": "registry+https://github.com/rust-lang/crates.io-index"
+    }
+  ],
+  "workspace_members": ["app", "cli", "local"],
+  "resolve": {
+    "nodes": [
+      {
+        "id": "app",
+        "deps": [
+          {"name": "alpha", "pkg": "alpha", "dep_kinds": [{"kind": null, "target": null}]},
+          {"name": "delta", "pkg": "delta", "dep_kinds": [{"kind": null, "target": null}]},
+          {"name": "epaint_default_fonts", "pkg": "epaint_default_fonts", "dep_kinds": [{"kind": null, "target": null}]},
+          {"name": "build-tool", "pkg": "build-tool", "dep_kinds": [{"kind": "build", "target": null}]},
+          {"name": "dev-only", "pkg": "dev-only", "dep_kinds": [{"kind": "dev", "target": null}]},
+          {"name": "solidcraft-local", "pkg": "local", "dep_kinds": [{"kind": null, "target": null}]}
+        ]
+      },
+      {
+        "id": "cli",
+        "deps": [
+          {"name": "beta", "pkg": "beta", "dep_kinds": [{"kind": null, "target": null}]},
+          {"name": "gitdep", "pkg": "gitdep", "dep_kinds": [{"kind": null, "target": null}]},
+          {"name": "nested-git", "pkg": "nested-git", "dep_kinds": [{"kind": null, "target": null}]},
+          {"name": "excepted", "pkg": "excepted", "dep_kinds": [{"kind": null, "target": null}]}
+        ]
+      },
+      {"id": "local", "deps": []},
+      {
+        "id": "alpha",
+        "deps": [{"name": "gamma", "pkg": "gamma", "dep_kinds": [{"kind": null, "target": null}]}]
+      },
+      {"id": "beta", "deps": []},
+      {"id": "gamma", "deps": []},
+      {"id": "delta", "deps": []},
+      {"id": "gitdep", "deps": []},
+      {"id": "nested-git", "deps": []},
+      {"id": "epaint_default_fonts", "deps": []},
+      {"id": "build-tool", "deps": []},
+      {"id": "dev-only", "deps": []},
+      {"id": "excepted", "deps": []}
+    ]
+  }
+}
