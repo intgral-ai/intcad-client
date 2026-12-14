@@ -1901,6 +1901,108 @@ fn a_promisor_pack_blocks_delivery_before_publication() {
 
 #[test]
 #[cfg(feature = "test-support")]
+fn closure_revoked_before_its_ref_moves_nothing() {
+    use intcad_project::work_items::action::WriteAdmission;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let project = Project::new("closure-revoked");
+    let (_, candidate) = build_passing(&project, "refs/heads/main", false);
+    let reference = WorkItems::task_ref_for(GOAL);
+    let before = project.git.resolve(&reference).unwrap();
+    let revoked = Arc::new(AtomicBool::new(false));
+    let hook = revoked.clone();
+    intcad_project::work_items::set_test_before_shared_ref(Box::new(move || {
+        hook.store(true, Ordering::Release);
+    }));
+    let admission: WriteAdmission = {
+        let revoked = revoked.clone();
+        Arc::new(move || !revoked.load(Ordering::Acquire))
+    };
+    let refused = intcad_project::work_items::action::with_write_admission(&admission, || {
+        close_goal(&project.root, &agent_actor(), GOAL, &candidate.review)
+    })
+    .unwrap_err();
+    assert!(!refused.to_string().is_empty(), "a revoked closure must refuse");
+    assert_eq!(
+        project.git.resolve(&reference).unwrap(),
+        before,
+        "a revoked closure moved the goal ref"
+    );
+}
+
+#[test]
+#[cfg(feature = "test-support")]
+fn checked_out_delivery_revoked_before_its_ref_moves_nothing() {
+    use intcad_project::work_items::action::WriteAdmission;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let project = Project::new("delivery-revoked");
+    let (_, candidate) = build_passing(&project, "refs/heads/main", false);
+    close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
+    let before = project.git.resolve("refs/heads/main").unwrap();
+    let revoked = Arc::new(AtomicBool::new(false));
+    let hook = revoked.clone();
+    intcad_project::work_items::set_test_before_publication_ref(Box::new(move || {
+        hook.store(true, Ordering::Release);
+    }));
+    let admission: WriteAdmission = {
+        let revoked = revoked.clone();
+        Arc::new(move || !revoked.load(Ordering::Acquire))
+    };
+    let refused = intcad_project::work_items::action::with_write_admission(&admission, || {
+        deliver_goal_checked(&project.root, &agent_actor(), GOAL, &candidate.review, &project.base)
+    })
+    .unwrap_err();
+    assert!(!refused.to_string().is_empty(), "a revoked delivery must refuse");
+    assert_eq!(
+        project.git.resolve("refs/heads/main").unwrap(),
+        before,
+        "a revoked checked-out delivery moved the destination ref"
+    );
+}
+
+#[test]
+#[cfg(feature = "test-support")]
+fn reconcile_delivery_reads_the_exact_receipt_no_effect_and_uncertain() {
+    use intcad_project::work_items::{DeliveryAttempt, ReconciledDelivery, reconcile_delivery};
+
+    let project = Project::new("delivery-reconcile");
+    let (_, candidate) = build_passing(&project, "refs/heads/main", false);
+    close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
+    let live: intcad_project::work_items::action::WriteAdmission = std::sync::Arc::new(|| true);
+    let delivery = intcad_project::work_items::action::with_write_admission(&live, || {
+        deliver_goal_checked(&project.root, &agent_actor(), GOAL, &candidate.review, &project.base)
+    }).unwrap();
+    let recorded = reconcile_delivery(&project.root, GOAL, &DeliveryAttempt {
+        target: "refs/heads/main".into(),
+        commit: delivery.commit.clone(),
+        receipt: delivery.receipt.clone(),
+        checked_out: delivery.checked_out,
+    });
+    assert!(matches!(recorded, ReconciledDelivery::Recorded(_)), "the exact receipt reads recorded");
+
+    let no_effect = reconcile_delivery(&project.root, GOAL, &DeliveryAttempt {
+        target: "refs/heads/main".into(),
+        commit: project.base.clone(),
+        receipt: "refs/intcad/deliveries/absent".into(),
+        checked_out: false,
+    });
+    assert!(matches!(no_effect, ReconciledDelivery::NoEffect), "an unchanged destination with no receipt is no effect");
+
+    intcad_project::work_items::set_test_delivery_readback_fail(&project.root);
+    let uncertain = reconcile_delivery(&project.root, GOAL, &DeliveryAttempt {
+        target: "refs/heads/main".into(),
+        commit: delivery.commit,
+        receipt: delivery.receipt,
+        checked_out: false,
+    });
+    assert!(matches!(uncertain, ReconciledDelivery::Uncertain), "an unreadable read-back is uncertain");
+}
+
+#[test]
+#[cfg(feature = "test-support")]
 fn closure_pins_the_destination_ref_it_prechecked() {
     let project = Project::new("closure-destination-pin");
     let (_, candidate) = build_passing(&project, "refs/heads/main", false);

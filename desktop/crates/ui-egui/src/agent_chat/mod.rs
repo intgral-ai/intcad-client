@@ -3194,6 +3194,15 @@ pub fn test_in_app_tool_request(
     reply
 }
 
+/// The in-app bridge under the expected id a turn pinned earlier (pre-fix: the live helper).
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_in_app_tool_request_with_expected(
+    app: &mut SolveApp, scope: intcad_entitlement::AuthenticatedHostScope, request: Value,
+) -> std::sync::mpsc::Receiver<Value> {
+    test_in_app_tool_request_live(app, scope, request)
+}
+
 /// The live in-app bridge with an explicit page generation, so a stale pin is driven.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 #[doc(hidden)]

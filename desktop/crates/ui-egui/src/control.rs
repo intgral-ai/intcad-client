@@ -2946,6 +2946,14 @@ fn save_refusal_key(error: crate::work_items_session::BindError) -> &'static str
     }
 }
 
+/// Host tests: start a save (pre-fix: the admission id is ignored).
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_start_work_save_admitted(
+    app: &mut SolveApp, req: ControlRequest, lease: crate::work_items_session::WorkLease, _readiness: u64,
+) {
+    start_work_save(app, req, lease);
+}
+
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub fn test_forwarded_work_save(scope: &AuthenticatedHostScope) -> (ControlRequest, std::sync::mpsc::Receiver<ControlResponse>) {
     let operation = mint_operation().expect("fixture operation id");

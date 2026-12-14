@@ -637,6 +637,38 @@ pub fn deliver_goal_checked(
     )
 }
 
+/// The publication the writer started (pre-fix: never handed to the Assistant).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeliveryAttempt {
+    pub target: String,
+    pub commit: String,
+    pub receipt: String,
+    pub checked_out: bool,
+}
+
+/// What the exact read-back of a started publication proves.
+pub enum ReconciledDelivery {
+    Recorded(Delivery),
+    NoEffect,
+    Uncertain,
+}
+
+/// Pre-fix: the Assistant delivery discards its publication proposal.
+pub fn deliver_goal_checked_with(
+    root: &Path, actor: &Actor, goal: &str, review: &str, expected_target: &str,
+    _began: impl FnOnce(DeliveryAttempt),
+) -> Result<Delivery, DeliveryError> {
+    deliver_goal_checked(root, actor, goal, review, expected_target)
+}
+
+/// Pre-fix: no read-back exists.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_delivery_readback_fail(_root: &Path) {}
+
+pub fn reconcile_delivery(_root: &Path, _goal: &str, _attempt: &DeliveryAttempt) -> ReconciledDelivery {
+    ReconciledDelivery::Uncertain
+}
+
 /// Publish the exact candidate reviewed by a person. The exact stored review is required, so a
 /// caller cannot skip the acceptance evidence. Only genuinely manual rows can be confirmed here;
 /// failed or unsupported measurements still need a reviewed waiver.

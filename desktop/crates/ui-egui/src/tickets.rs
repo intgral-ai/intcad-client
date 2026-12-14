@@ -545,6 +545,24 @@ pub fn test_close_page(app: &mut SolveApp) {
     app.tickets.page_shown = false;
 }
 
+/// Host tests: the shared live admission handle.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_readiness_handle(app: &SolveApp) -> std::sync::Arc<std::sync::atomic::AtomicU64> {
+    app.work_items_ready.clone()
+}
+
+/// Host tests: the id a turn pinned (the current pin, before the fix: same as live).
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_expected_readiness(app: &SolveApp) -> u64 {
+    app.work_items_expected.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// The Tickets page was closed: the pre-fix behavior only hides it.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn page_closed(app: &mut SolveApp) {
+    app.tickets.page_shown = false;
+}
+
 /// Host tests: the live page generation the bridge admits under (0 when not ready).
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub fn test_readiness_generation(app: &SolveApp) -> u64 {

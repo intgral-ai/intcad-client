@@ -48,6 +48,8 @@ pub use deliver::set_test_before_delivery_objects;
 #[cfg(feature = "test-support")]
 pub use action::set_test_before_shared_commit;
 #[cfg(feature = "test-support")]
+pub use action::{set_test_before_publication_install, set_test_before_publication_ref};
+#[cfg(feature = "test-support")]
 pub use action::{set_test_after_shared_tree, set_test_before_shared_ref};
 #[cfg(feature = "test-support")]
 pub use deliver::set_test_after_delivery_ref;
@@ -63,6 +65,8 @@ pub use store::test_hooks::set_before_create as set_test_before_create;
 pub use store::test_hooks::set_before_closure_commit as set_test_before_closure_commit;
 #[cfg(any(test, feature = "test-support"))]
 pub use action::set_test_fail_after_ref;
+#[cfg(feature = "test-support")]
+pub use deliver::set_test_delivery_readback_fail;
 pub use panel_definition::goal_copy_id as goal_copy;
 #[cfg(any(test, feature = "test-support"))]
 pub use action::test_sha256;
@@ -80,7 +84,8 @@ pub use contribution::{
     ContributionError, ContributionPlan, ContributionStarted, plan_contribution,
     start_contribution,
 };
-pub use deliver::{Confirm, Delivery, DeliveryError, History, deliver_goal_checked};
+pub use deliver::{Confirm, Delivery, DeliveryAttempt, DeliveryError, History, ReconciledDelivery,
+    deliver_goal_checked, reconcile_delivery};
 pub use format::{Event, FormatError, Item, Link};
 pub use gate::{evaluate, GateReport, RequirementVerdict};
 pub use git::{Git, GitError};

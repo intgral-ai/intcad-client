@@ -4230,6 +4230,14 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// Pre-fix: a publication-ref hook exists but no publication calls it.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_before_publication_ref(_hook: Box<dyn FnOnce()>) {}
+
+/// Pre-fix: a publication-install hook exists but no publication calls it.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_before_publication_install(_hook: Box<dyn FnOnce()>) {}
+
 /// Run once, immediately before the shared record writer creates its first object. Test-only.
 #[cfg(any(test, feature = "test-support"))]
 pub fn set_test_before_shared_commit(hook: Box<dyn FnOnce()>) {
