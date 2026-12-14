@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# INT-1501: staging is held for private source intake.
-exit 78
-
 # Put the built-in agent's folder into a package tree, after checking it.
 #
 # The folder (`mastra-agent`: a Node program, the agent's entry files, Mastra Code's SDK without

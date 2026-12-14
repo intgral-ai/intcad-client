@@ -187,8 +187,9 @@ target paths. It lists absent or invalid inputs but does not authenticate
 staged bytes. No file presence or environment flag lifts the hold; preflight
 does not build, stage, run hooks or product executables, download tools, or
 create `DIST`. The Agent payload, legacy Mastra workflow, and release
-automation were not imported. The separately approved Agent assembly and
-validation entry points described below remain held for direct invocation.
+automation were not imported. The Agent assembly, staging and validation
+entry points described below were restored on the owner's decision of
+2026-12-14 (intcad-client#204).
 
 Before enabling a producer, review and verify both real Rust executables,
 `intcad` and `intcad-cli`, from the same approved desktop revision on the
@@ -199,15 +200,15 @@ tool identities before any packaging, including nfpm (historical version
 `2.47.0`) and AppImage tooling; there is no trusted AppImage pin in this intake.
 Use a fresh, isolated stage per invocation; never remove shared target paths.
 
-### Private Agent construction and held packaging entry points
+### Private Agent construction and packaging entry points
 
 `SOURCES.tsv` indexes all 48 separately approved private source inputs.
 The scoped provenance records retain the exact frozen and destination
 identities, credit and hold details:
 
 - [Built-in Agent (24 inputs)](packaging/mastra/AGENT-SOURCE-INTAKE.md):
-  standalone source and lock only. Stage, assembly, pruning and smoke entry
-  points are held. Desktop dispatch is unchanged.
+  standalone source and lock. Its stage, assembly, pruning and smoke entry
+  points are restored to the donor bytes. Desktop dispatch is unchanged.
 - [Agent checking skills (8 inputs)](packaging/mastra/AGENT-SKILLS-INTAKE.md):
   Eight checking files are now present. The seven existing MCP Markdown files
   are reused in place by the private construction controller.
@@ -218,8 +219,8 @@ identities, credit and hold details:
 
 The subsequent INT-1510 construction decision admits one
 [offline Linux x64 controller](packages/mastra-runtime/private-linux/README.md).
-It reconstructs two pinned donor scripts in a disposable snapshot. The direct
-entry points, installer and distribution holds remain. Construction is not
+It pins the two restored builder scripts and builds in a disposable
+snapshot. The installer and distribution holds remain. Construction is not
 approval for staging, installed execution, or redistribution.
 
 The frozen contract remains:

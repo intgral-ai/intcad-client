@@ -86,14 +86,12 @@
       "sha256": "00bee44bea50437ffbbf5251d6f9f0b7448e3f1cc8442c8c8d54551c85306259"
     },
     "packages/mastra-runtime/scripts/agent-package.mjs": {
-      "donor": "ea34acc1fc4769ebdcd0c7249202bd4fbfc3f0ad900a29b5449e355488ce69e1",
       "mode": "644",
-      "sha256": "adbd289010771ff8b9851288229b78fc7b256e13e2ad538432864c93c318c156"
+      "sha256": "ea34acc1fc4769ebdcd0c7249202bd4fbfc3f0ad900a29b5449e355488ce69e1"
     },
     "packages/mastra-runtime/scripts/remove-enterprise.mjs": {
-      "donor": "d89612eca2799726e5d876cafb5785f3774110b343b0e75e3f3f28fec32c62ab",
       "mode": "644",
-      "sha256": "c87334ae633fe22ea17dc9e3272240c04a4cd074ea14529432acc727cd43d189"
+      "sha256": "d89612eca2799726e5d876cafb5785f3774110b343b0e75e3f3f28fec32c62ab"
     },
     "packaging/mastra/NODE-LICENSE.txt": {
       "mode": "644",
