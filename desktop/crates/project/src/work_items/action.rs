@@ -47,8 +47,6 @@ use super::lock::{Lock, LockError, Presence};
 pub type WriteAdmission = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
 
 use std::sync::atomic::{AtomicU64, Ordering};
-#[cfg(any(test, feature = "test-support"))]
-use std::sync::atomic::AtomicUsize;
 use std::sync::{Mutex, OnceLock};
 
 /// Every live window write scope, keyed by the token its `Git` handles carry. A handle moved to
@@ -58,11 +56,11 @@ static WINDOW_WRITES: OnceLock<Mutex<std::collections::BTreeMap<u64, WriteAdmiss
     OnceLock::new();
 static NEXT_WINDOW_WRITE: AtomicU64 = AtomicU64::new(1);
 
-#[cfg(any(test, feature = "test-support"))]
-static ADMISSION_CHECKS: AtomicUsize = AtomicUsize::new(0);
-
 thread_local! {
     static WINDOW_WRITE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// Per-thread so concurrent tests cannot reset or inflate one another's proof.
+    #[cfg(any(test, feature = "test-support"))]
+    static ADMISSION_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn window_writes() -> &'static Mutex<std::collections::BTreeMap<u64, WriteAdmission>> {
@@ -92,7 +90,7 @@ pub(crate) fn require_write_admission(git: &Git) -> Result<(), ActionError> {
         return Ok(());
     };
     #[cfg(any(test, feature = "test-support"))]
-    ADMISSION_CHECKS.fetch_add(1, Ordering::Relaxed);
+    ADMISSION_CHECKS.with(|count| count.set(count.get() + 1));
     let Some(admit) = window_write_admission(token) else {
         // The scope ended (or the write reached this boundary on another thread after it
         // ended). Never run a window write unchecked.
@@ -112,13 +110,13 @@ pub(crate) fn require_write_admission(git: &Git) -> Result<(), ActionError> {
 /// Host tests: how many window-write boundaries consulted their admitted writer.
 #[cfg(any(test, feature = "test-support"))]
 pub fn test_admission_checks() -> usize {
-    ADMISSION_CHECKS.load(Ordering::Relaxed)
+    ADMISSION_CHECKS.with(std::cell::Cell::get)
 }
 
 /// Host tests: reset the boundary counter.
 #[cfg(any(test, feature = "test-support"))]
 pub fn reset_test_admission_checks() {
-    ADMISSION_CHECKS.store(0, Ordering::Relaxed);
+    ADMISSION_CHECKS.with(|count| count.set(0));
 }
 
 /// Run one window record write with its admitted writer. Nested scopes restore the previous
