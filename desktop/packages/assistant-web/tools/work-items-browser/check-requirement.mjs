@@ -45,8 +45,9 @@ await fixture(async function delegatedGoalEditorFoldsTechnicalDetails(page, push
       detail: { id: goal.goal, definition: { id: goal.goal, title: goal.title, kind: 'goal' }, editTarget: pin, locations: [pin], events: [] } },
   });
   await page.getByText(zh ? '自己动手' : 'Do it myself', { exact: true }).click();
-  await page.getByRole('button', { name: zh ? '编辑定义' : 'Edit definition', exact: true }).click();
-  const form = page.locator('form').filter({ has: page.locator('#work-item-title') });
+  await page.getByRole('button', { name: zh ? '修改目标描述' : 'Edit goal description', exact: true }).click();
+  const form = page.locator('[data-work-items-review]');
+  assert.equal(await form.locator('#work-item-description').count(), 1);
   assert.equal(await form.getByText('private-hash', { exact: true }).filter({ visible: true }).count(), 0,
     'delegatedGoalEditorFoldsTechnicalDetails: the saved revision is not shown as ordinary text');
 });
@@ -69,7 +70,7 @@ await fixture(async function standaloneRequirement(page, push, language) {
   await form.locator('#standalone-requirement-title').fill('Limit volume');
   await form.getByRole('checkbox').check();
   await form.locator('#standalone-requirement-max').fill('100');
-  await form.getByRole('button', { name: add, exact: true }).click();
+  await page.locator('[data-work-items-review]').getByRole('button', { name: add, exact: true }).click();
   const sent = await page.evaluate(() => window.messages.find(message => message.type === 'ticket_work_items_requirement_write'));
   assert.deepEqual(sent.draft, {
     operation: 'create', goal: 'goal', seen: 'goal-tip', title: 'Limit volume',

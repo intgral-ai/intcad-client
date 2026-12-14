@@ -4613,9 +4613,13 @@ fn tickets_page_detail_lists_each_local_delivery_target_and_opens_the_exact_one(
     let release = goal.git.resolve("refs/heads/release").unwrap();
     assert_eq!(main, release, "both local destinations name the same checked-in design");
     let state = goal.state();
+    let updated_at = goal.git.text(&["show", "-s", "--format=%cI", &release]).unwrap();
+    let updated_by = goal.git.text(&["show", "-s", "--format=%an", &release]).unwrap();
     assert_eq!(state["workItems"]["detail"]["deliveryTargets"], json!([
-        {"reference": "refs/heads/main", "tip": main, "open": true},
-        {"reference": "refs/heads/release", "tip": release, "open": false},
+        {"reference": "refs/heads/main", "tip": main, "open": true,
+            "destination": {"main": true, "designName": "Box", "updatedAt": null, "updatedBy": null}},
+        {"reference": "refs/heads/release", "tip": release, "open": false,
+            "destination": {"main": false, "designName": "Box", "updatedAt": updated_at, "updatedBy": updated_by}},
     ]));
     assert_eq!(state["workItemsMainDeliveryTarget"], "refs/heads/main");
     goal.post(json!({

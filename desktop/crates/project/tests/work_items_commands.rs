@@ -1717,6 +1717,7 @@ fn panel_history_reads_a_pinned_checked_out_target_without_writing() {
         target: parent.clone(), candidate: candidate.tree.clone(), review: candidate.review,
     }, &human_actor("reported-actor"), "approved").unwrap();
     let receipt_bytes = git.blob(&delivery.commit, &delivery.receipt).unwrap().unwrap();
+    let recorded_at = git.text(&["show", "-s", "--format=%cI", &delivery.commit]).unwrap();
     let comment = Item::event_path(&item, "later-comment");
     std::fs::write(root.join(&comment), br#"{"v":1,"type":"comment","actor":"other","text":"later"}"#).unwrap();
     git.text(&["add", "--", &comment]).unwrap();
@@ -1750,7 +1751,7 @@ fn panel_history_reads_a_pinned_checked_out_target_without_writing() {
     assert_eq!(history_state(&panel)["status"], "receipts");
     let row = &history_state(&panel)["receipts"][0];
     assert_eq!(row, &json!({
-        "commit": delivery.commit, "path": delivery.receipt, "actor": "reported-actor",
+        "commit": delivery.commit, "path": delivery.receipt, "actor": "reported-actor", "recordedAt": recorded_at,
         "actorProvenance": "reported_unverified", "target": parent, "source": source,
         "candidate": candidate.tree, "decision": "approved", "present": false, "undone": true,
     }));
