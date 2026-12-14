@@ -4700,6 +4700,7 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsGoalLegacy", "ui.work_items_goal_legacy"),
         ("workItemsGoalStopped", "ui.work_items_goal_stopped"),
         ("workItemsGoalContinue", "ui.work_items_goal_continue"),
+        ("workItemsGoalContinueMissed", "ui.work_items_goal_continue_missed"),
         ("workItemsGoalWorking", "ui.work_items_goal_working"),
         ("workItemsGoalProgress", "ui.work_items_goal_progress"),
         ("workItemsGoalConfirmRequirements", "ui.work_items_goal_confirm_requirements"),

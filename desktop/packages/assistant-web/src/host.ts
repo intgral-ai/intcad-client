@@ -518,7 +518,7 @@ export type TicketStringKey =
   | 'workItemsManualUpdate' | 'workItemsManualSaved' | 'workItemsManualResume' | 'workItemsManualAbandon'
   | 'workItemsManualHandBack' | 'workItemsAcceptDestinationChanged' | 'workItemsAcceptAskAssistant'
   | 'workItemsGoalCompleted' | 'workItemsGoalHere' | 'workItemsGoalLegacy' | 'workItemsGoalStopped'
-  | 'workItemsGoalContinue' | 'workItemsGoalWorking' | 'workItemsGoalProgress' | 'workItemsGoalConfirmRequirements'
+  | 'workItemsGoalContinue' | 'workItemsGoalContinueMissed' | 'workItemsGoalWorking' | 'workItemsGoalProgress' | 'workItemsGoalConfirmRequirements'
   | 'workItemsGoalDecide' | 'workItemsGoalReviewWork' | 'workItemsGoalViewResult' | 'workItemsGoalDelivered'
   | 'workItemsAcceptReview' | 'workItemsAcceptDeliver' | 'workItemsAcceptLater' | 'workItemsAcceptDecline'
   | 'workItemsAcceptAppChecks' | 'workItemsAcceptManualChecks' | 'workItemsAcceptMain'
@@ -701,6 +701,8 @@ export interface WorkItemsUnrecorded {
 export interface WorkItemsInbox {
   generation?: number;
   humanControlsReady?: boolean;
+  /** A recorded choice's continuation did not start; the bound goal offers to continue. */
+  continuationStalled?: boolean;
   readOnly?: boolean;
   loaded: boolean;
   refreshing?: boolean;

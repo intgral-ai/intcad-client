@@ -2282,17 +2282,26 @@ pub(crate) fn start_goal_handoff(app: &mut SolveApp, ctx: &egui::Context, goal: 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn queue_goal_continuation(app: &mut SolveApp) {
     let text = crate::i18n::tr_reading("ui.work_items_handoff_continue").to_owned();
-    queue_goal_continuation_with(app, text);
+    let _ = queue_goal_continuation_with(app, text);
 }
 
 /// Queue one continuation turn with a specific prompt, through the same waiting-handoff path.
+/// Returns whether the choice will continue; a refused queue is reported as stopped, not silent.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn queue_goal_continuation_with(app: &mut SolveApp, text: String) {
-    // A continuation needs a live assistant session; a bare page test has none.
-    if app.agent_chat.backend.is_none() || app.agent_chat.goal_handoff.is_some() {
-        return;
+pub(crate) fn queue_goal_continuation_with(app: &mut SolveApp, text: String) -> bool {
+    // One waiting continuation already carries this turn.
+    if app.agent_chat.goal_handoff.is_some() {
+        return true;
     }
-    let Some(binding) = app.work_items_session.active_binding().cloned() else { return };
+    // A continuation needs a live assistant session; a bare page test has none.
+    if app.agent_chat.backend.is_none() {
+        crate::tickets::work_items_inbox::note_continuation_stalled(app, true);
+        return false;
+    }
+    let Some(binding) = app.work_items_session.active_binding().cloned() else {
+        crate::tickets::work_items_inbox::note_continuation_stalled(app, true);
+        return false;
+    };
     app.agent_chat.goal_handoff = Some(PendingGoalHandoff {
         binding,
         text,
@@ -2300,6 +2309,8 @@ pub(crate) fn queue_goal_continuation_with(app: &mut SolveApp, text: String) {
         deadline: std::time::Instant::now() + std::time::Duration::from_secs(30),
         continuation: true,
     });
+    crate::tickets::work_items_inbox::note_continuation_stalled(app, false);
+    true
 }
 
 /// Start a waiting handoff turn only once its bound session is ready. A bounded wait ends with a
@@ -2312,6 +2323,18 @@ pub(crate) fn poll_goal_handoff_frame(app: &mut SolveApp, ctx: &egui::Context) {
 #[cfg(not(target_arch = "wasm32"))]
 fn poll_goal_handoff(app: &mut SolveApp, ctx: &egui::Context) {
     let Some(pending) = app.agent_chat.goal_handoff.as_ref() else { return };
+    // A continuation that did not start inside its bounded wait is reported as stopped, not
+    // silently dropped, even if the assistant's current message is still running.
+    if std::time::Instant::now() >= pending.deadline {
+        let pending = app.agent_chat.goal_handoff.take().expect("an expired handoff");
+        if pending.continuation {
+            crate::tickets::work_items_inbox::note_continuation_stalled(app, true);
+        } else {
+            let _ = crate::work_items_session::end(app, &pending.binding);
+            app.agent_chat.notice(Phrase::id("ui.work_items_handoff_not_ready"), true);
+        }
+        return;
+    }
     // A continuation starts after the current message ends: it must not replace its turn.
     if pending.continuation && app.agent_chat.turn.as_ref().is_some_and(|turn| turn.active.load(std::sync::atomic::Ordering::Relaxed)) {
         ctx.request_repaint_after(std::time::Duration::from_millis(50));
@@ -2324,15 +2347,11 @@ fn poll_goal_handoff(app: &mut SolveApp, ctx: &egui::Context) {
         if send_with(app, ctx, pending.text, Some(Context::default())).is_err() {
             let _ = crate::work_items_session::end(app, &pending.binding);
             app.agent_chat.notice(Phrase::id("ui.work_items_handoff_not_ready"), true);
-        }
-        let _ = pending.continuation;
-        return;
-    }
-    if std::time::Instant::now() >= pending.deadline {
-        let pending = app.agent_chat.goal_handoff.take().expect("an expired handoff");
-        if !pending.continuation {
-            let _ = crate::work_items_session::end(app, &pending.binding);
-            app.agent_chat.notice(Phrase::id("ui.work_items_handoff_not_ready"), true);
+            if pending.continuation {
+                crate::tickets::work_items_inbox::note_continuation_stalled(app, true);
+            }
+        } else if pending.continuation {
+            crate::tickets::work_items_inbox::note_continuation_stalled(app, false);
         }
         return;
     }

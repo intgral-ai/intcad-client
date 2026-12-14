@@ -94,6 +94,11 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
     if (undo) preview({ operation: 'undo' });
   }, [undo, preview]);
   useLayoutEffect(() => {
+    // The merge undo keeps the delivery target's parent. On its own that is the only earlier
+    // version, so the choice starts there instead of blank.
+    if (review?.parents.length === 2) setMainline('1');
+  }, [review?.parents.length]);
+  useLayoutEffect(() => {
     if (invalidPin) onPinExpired();
   }, [invalidPin, onPinExpired]);
   useLayoutEffect(() => {
@@ -168,12 +173,11 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
         {inspectionRetired && <p role="status">{words.workItemsDeliveryReviewAgain}</p>}
       </>}
       {ready && <>
-        {targetParent && <label className="block space-y-1">
-          <span>{words.workItemsDeliveryPreviousVersion}</span>
-          <select className={fieldClass} value={mainline} onChange={event => setMainline(event.target.value)}>
-            <option value="">—</option>
-            <option value="1">{words.workItemsDeliveryPreviousVersion}</option>
-          </select>
+        {targetParent && <label className="flex items-start gap-2">
+          <input type="radio" name="undo-parent" value="1" checked={mainline === '1'}
+            onChange={() => setMainline('1')}
+            onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); setMainline('1'); } }} />
+          {words.workItemsDeliveryPreviousVersion}
         </label>}
         <label className="flex items-start gap-2">
           <input type="checkbox" checked={exclusive} onChange={event => setExclusive(event.target.checked)}

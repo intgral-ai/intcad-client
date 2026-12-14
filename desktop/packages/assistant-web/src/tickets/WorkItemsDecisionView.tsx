@@ -61,7 +61,7 @@ export function WorkItemsDecisionView({ decision, context, words, refreshing }: 
       <div className="grid gap-3 md:grid-cols-2">
         {decision.options.map(row => <section key={row.id} data-work-items-option className="min-w-0 space-y-2 rounded-md border border-border p-3">
           <label className="flex items-start gap-2 font-semibold">
-            <input type="radio" name="decision-option" value={row.id} checked={option === row.id}
+            <input type="radio" value={row.id} checked={option === row.id}
               aria-disabled={!canChoose || !row.ready} onChange={() => { if (canChoose && row.ready) setOption(row.id); }}
               onKeyDown={event => {
                 if (event.key === 'Enter') {

@@ -18,6 +18,8 @@ pub struct InboxSnapshot {
     pub requests: Vec<HumanRequest>,
     pub read_only: bool,
     pub human_controls_ready: bool,
+    /// A recorded choice's continuation did not start; the bound goal offers to continue.
+    pub continuation_stalled: bool,
     pub loaded: bool,
     pub unknown: bool,
     pub refreshing: bool,
@@ -251,6 +253,7 @@ pub(super) struct State {
     requested: bool,
     scope: Option<Scope>,
     snapshot: InboxSnapshot,
+    continuation_stalled: bool,
     refs: Option<Refs>,
     next: Option<Instant>,
     reading: Option<(u64, mpsc::Receiver<Result<Option<Projection>, StoreError>>)>,
@@ -374,10 +377,16 @@ fn observe(app: &mut SolveApp) {
             if let Some(rail) = review.previous_rail { app.preferences.right_rail_open = rail; }
         }
         state.snapshot = InboxSnapshot { generation: generation(), read_only: live.writer.is_none(), ..Default::default() };
+        state.continuation_stalled = false;
         state.refs = None;
         state.next = None;
         state.scope = Some(live);
     }
+}
+
+/// Remember whether the last recorded choice's continuation started.
+pub fn note_continuation_stalled(app: &mut SolveApp, stalled: bool) {
+    app.tickets.work_items_inbox.continuation_stalled = stalled;
 }
 
 /// Ask for the shared projection and return only the last owner-reconciled snapshot.
@@ -387,6 +396,7 @@ pub(super) fn page(app: &mut SolveApp) -> InboxSnapshot {
     let state = &app.tickets.work_items_inbox;
     let mut snapshot = state.snapshot.clone();
     snapshot.human_controls_ready = state.scope.as_ref().is_some_and(|scope| scope.live.copy().is_some());
+    snapshot.continuation_stalled = state.continuation_stalled;
     snapshot.words = request_words();
     for goal in &mut snapshot.goals {
         if goal.outcome.as_ref().and_then(|outcome| outcome.delivery.as_ref())

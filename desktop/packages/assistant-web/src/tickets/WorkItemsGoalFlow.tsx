@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { Button } from '@/ds/components/Button';
+import { post } from '../host';
 import type { TicketsState, WorkItemsGoalProgress, WorkItemsInbox } from '../host';
 import { fill } from './shared';
 import { WorkItemsRequestCards } from './WorkItemsRequestCard';
@@ -19,16 +20,16 @@ function counts(goal: Goal) {
   };
 }
 
-type GoalAction = 'new' | 'retry' | 'result' | 'confirm' | 'choose' | 'setTarget' | 'noTarget' | 'review' | 'progress' | 'openAssistant' | 'carry';
+type GoalAction = 'new' | 'retry' | 'result' | 'confirm' | 'choose' | 'setTarget' | 'noTarget' | 'review' | 'progress' | 'openAssistant' | 'carry' | 'continue';
 type Group = 'pending' | 'active' | 'completed';
 type NextStep = { kind: GoalAction; group: Group; state: string; action: string; step: number; secondary?: boolean; verifying?: boolean };
 
-export function goalNextStep(goal: Goal, request: Request | undefined, words: Words): NextStep {
-  const next = describeGoal(goal, request, words);
+export function goalNextStep(goal: Goal, request: Request | undefined, words: Words, stalled?: boolean): NextStep {
+  const next = describeGoal(goal, request, words, stalled);
   return goal.scanLayout ? { ...next, verifying: true } : next;
 }
 
-function describeGoal(goal: Goal, request: Request | undefined, words: Words): NextStep {
+function describeGoal(goal: Goal, request: Request | undefined, words: Words, stalled?: boolean): NextStep {
   if (goal.legacy) return { kind: 'new', group: 'active', state: words.workItemsGoalLegacy, action: words.workItemsGoalNew, step: 0 };
   if (request?.kind === 'setTarget' && !goal.readOnly) {
     if (!goal.targetChoices?.length) {
@@ -46,6 +47,8 @@ function describeGoal(goal: Goal, request: Request | undefined, words: Words): N
   if (outcome === 'delivered') return { kind: 'result', group: 'completed', state: words.workItemsGoalDelivered, action: words.workItemsGoalViewResult, step: 3, secondary: true };
   if (request?.kind === 'confirm') return { kind: 'confirm', group: 'pending', state: request.title, action: words.workItemsGoalConfirmRequirements, step: 0 };
   if (request?.kind === 'choose') return { kind: 'choose', group: 'pending', state: request.title, action: words.workItemsGoalDecide, step: 2 };
+  // A recorded choice whose continuation did not start: say so, and offer to continue.
+  if (stalled) return { kind: 'continue', group: 'active', state: words.workItemsGoalStopped, action: words.workItemsGoalContinue, step: 3 };
   // Task 11 switches the stopped/undone label and action together when continuation is enabled.
   const stopped = goal.designPath
     ? { kind: 'openAssistant', group: 'active', action: words.workItemsHandoffOpen } as const
@@ -87,11 +90,14 @@ export function GoalHome({ inbox, otherGoals, words, canCreate, canWrite, open, 
   context: string;
   open: (id: string) => void; openResult: (id: string) => void; openAssistant: (goal: Goal) => void; create: (goal?: Goal) => void; retry: () => void;
 }) {
-  const cards = inbox.goals.map(goal => ({ goal, next: goalNextStep(goal, goalRequest(inbox, goal), words) }));
+  const cards = inbox.goals.map(goal => {
+    const stalled = !!inbox.continuationStalled && goal.session != null;
+    return { goal, stalled, next: goalNextStep(goal, goalRequest(inbox, goal), words, stalled) };
+  });
   const active = cards.filter(({ next }) => next.group !== 'completed')
     .sort((a, b) => Number(b.next.group === 'pending') - Number(a.next.group === 'pending'));
   const finished = cards.filter(({ next }) => next.group === 'completed');
-  const card = ({ goal, next }: typeof cards[number]) => {
+  const card = ({ goal, next, stalled }: typeof cards[number]) => {
     const task = goal.tasks.find(task => task.item === goal.currentTicket);
     const shared = inbox.humanControlsReady && inbox.words && inbox.requests.some(request => request.goal === goal.goal &&
       (request.kind !== 'setTarget' || goal.targetChoices?.length));
@@ -104,10 +110,11 @@ export function GoalHome({ inbox, otherGoals, words, canCreate, canWrite, open, 
       <p className={`break-words text-sm ${next.verifying ? 'text-muted-foreground' : ''}`} aria-busy={next.verifying}>
         {next.state}{next.verifying && <span className="sr-only"> {words.workItemsGoalProblem}</span>}
       </p>
+      {stalled && <p className="break-words text-sm">{words.workItemsGoalContinueMissed}</p>}
       {task && <p className="break-words text-xs">{task.title}</p>}
       <p aria-busy={next.verifying} className="text-xs text-muted-foreground">{progressText(goal, words).join(' · ')}</p>
       <WorkItemsRequestCards inbox={inbox} goal={goal} context={context} />
-      {!shared && next.action && (!['new', 'setTarget', 'openAssistant'].includes(next.kind) || canWrite) && <Button size="sm" variant={next.secondary ? 'ghost' : 'primary'}
+      {!shared && next.action && (!['new', 'setTarget', 'openAssistant', 'continue'].includes(next.kind) || canWrite) && <Button size="sm" variant={next.secondary ? 'ghost' : 'primary'}
         disabled={next.kind === 'new' && !canCreate}
         aria-disabled={next.verifying && next.kind === 'result' ? true : undefined}
         onClick={() => {
@@ -116,6 +123,7 @@ export function GoalHome({ inbox, otherGoals, words, canCreate, canWrite, open, 
             case 'retry': return retry();
             case 'result': return next.verifying ? undefined : openResult(goal.goal);
             case 'openAssistant': return next.verifying ? undefined : openAssistant(goal);
+            case 'continue': return post({ type: 'ticket_work_items_continue_goal', context, goal: goal.goal });
             default: return open(goal.goal);
           }
         }}>{next.action}</Button>}
@@ -141,11 +149,11 @@ export function GoalHome({ inbox, otherGoals, words, canCreate, canWrite, open, 
   </div>;
 }
 
-export function WorkItemsGoalFlow({ goal, request, words, language, nextAction }: {
-  goal: Goal; request?: Request; words: Words; language: string; nextAction?: ReactNode;
+export function WorkItemsGoalFlow({ goal, request, words, language, nextAction, stalled }: {
+  goal: Goal; request?: Request; words: Words; language: string; nextAction?: ReactNode; stalled?: boolean;
 }) {
   const actorName = useActorName();
-  const next = goalNextStep(goal, request, words);
+  const next = goalNextStep(goal, request, words, stalled);
   const verdict = {
     pending: words.workItemsGoalCheckPending, pass: words.workItemsGoalCheckPass, miss: words.workItemsGoalCheckMiss,
     waived: words.workItemsGoalCheckWaived, uncovered: words.workItemsGoalCheckUncovered, unknown: words.workItemsGoalCheckUnknown,
@@ -209,6 +217,7 @@ export function WorkItemsGoalFlow({ goal, request, words, language, nextAction }
   ];
   return <section data-goal-flow className="space-y-2">
     <p className="break-words text-sm" role="status">{next.state}</p>
+    {stalled && <p className="break-words text-sm">{words.workItemsGoalContinueMissed}</p>}
     {goal.designName && <p className="break-words text-sm"><bdi>{goal.designName}</bdi></p>}
     {steps.map((step, index) => {
       const body = <div className="space-y-2 pt-2 text-sm">{step.content}</div>;

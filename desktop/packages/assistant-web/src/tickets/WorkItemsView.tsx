@@ -612,7 +612,8 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
     && row.locations.every(location => location.reference.startsWith('refs/remotes/'));
   const otherGoals = inbox ? items.filter(row => row.kind === 'goal' && !inbox.goals.some(goal => goal.goal === row.id))
     .map(row => ({ id: row.id, title: row.title, fetched: fetched(row) })) : [];
-  const next = flowGoal && goalNextStep(flowGoal, flowRequest, words);
+  const stalled = !!inbox?.continuationStalled && flowGoal?.session != null;
+  const next = flowGoal && goalNextStep(flowGoal, flowRequest, words, stalled);
   const acceptanceBlocked = goalBlocks || owned || waiting || refreshing || !!inbox?.refreshing || !!flowGoal?.unknown;
   const openAcceptance = () => {
     if (!goalPage || !goalPin || !flowGoal || !canComment || goalReadOnly || acceptanceBlocked) return;
@@ -661,6 +662,8 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
         blocked={owned || goalBlocks} words={words} />;
       case 'openAssistant': return canWrite && <Button size="sm" disabled={owned || goalBlocks}
         onClick={() => openAssistant(flowGoal)}>{next.action}</Button>;
+      case 'continue': return canWrite && <Button size="sm" variant="primary" disabled={owned || goalBlocks}
+        onClick={() => post({ type: 'ticket_work_items_continue_goal', context, goal: flowGoal.goal })}>{next.action}</Button>;
       default: return null;
     }
   };
@@ -907,7 +910,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
             {detail.probeError && !detail.error && <ErrorNotice error={detail.probeError} words={words} context={context} />}
             {detail.definition?.description && <p className="whitespace-pre-wrap break-words text-sm">{detail.definition.description}</p>}
             {flowGoal && <WorkItemsGoalFlow goal={flowGoal} request={flowRequest} words={words} language={language}
-              nextAction={goalAction()} />}
+              nextAction={goalAction()} stalled={stalled} />}
             {flowGoal && inbox && <WorkItemsRequestCards inbox={inbox} goal={flowGoal} context={context} />}
             {goalReadOnly && !flowGoal && !detail.error && <p role="status">{fetched(detail) ? words.workItemsGoalFetched : words.workItemsGoalProblem}</p>}
             {!goalReadOnly && <Manual className="space-y-3">
