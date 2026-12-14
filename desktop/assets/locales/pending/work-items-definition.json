@@ -38,7 +38,9 @@
     "ui.work_items_def_uncertain_plain": "Could not verify whether the definition was recorded. Use Refresh to check the project, or copy your draft for safekeeping. Do not submit again.",
     "ui.work_items_def_missing_receipt_plain": "No recording result was received. Use Refresh to check the project, or copy your draft for safekeeping. Do not submit again.",
     "ui.work_items_def_native_detail": "Native detail",
-    "ui.work_items_def_retained_draft": "Retained draft"
+    "ui.work_items_def_retained_draft": "Retained draft",
+    "ui.work_items_handoff_not_ready": "The goal could not be opened for the assistant. Retry from Tickets.",
+    "ui.work_items_handoff_continue": "Continue the goal in this copy."
   },
   "zh": {
     "ui.work_items_handoff_intent": "想让助手完成什么？",
@@ -79,6 +81,8 @@
     "ui.work_items_def_uncertain_plain": "无法确认定义是否已记录。请点击“刷新”检查项目，或复制草稿以便保留。不要再次提交。",
     "ui.work_items_def_missing_receipt_plain": "未收到记录结果。请点击“刷新”检查项目，或复制草稿以便保留。不要再次提交。",
     "ui.work_items_def_native_detail": "本机诊断详情",
-    "ui.work_items_def_retained_draft": "保留的草稿"
+    "ui.work_items_def_retained_draft": "保留的草稿",
+    "ui.work_items_handoff_not_ready": "无法为助手打开该目标。请从零件工单重试。",
+    "ui.work_items_handoff_continue": "在这个副本中继续该目标。"
   }
 }

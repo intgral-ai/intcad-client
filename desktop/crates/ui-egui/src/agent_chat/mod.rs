@@ -439,10 +439,23 @@ struct ModelRevert {
     saved: Option<String>,
 }
 
+/// A handoff waiting for the human entry to be ready before its turn starts.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
+pub(crate) struct PendingGoalHandoff {
+    binding: crate::work_items_session::Binding,
+    text: String,
+    deadline: std::time::Instant,
+    continuation: bool,
+}
+
 #[derive(Default)]
 pub struct AgentChat {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) conversation: Arc<()>,
+    /// A handoff (or its successor turn) waiting for readiness of its bound session.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) goal_handoff: Option<PendingGoalHandoff>,
     /// The panel is shown (View menu, the application bar's chat button, Ctrl+Shift+A).
     pub open: bool,
     /// Only while dispatching this conversation's own admitted tool request. Window state:
@@ -2252,12 +2265,57 @@ pub(crate) fn start_goal_handoff(app: &mut SolveApp, ctx: &egui::Context, goal: 
         .map_err(|_| Phrase::id("ui.work_items_handoff_recorded"))?;
     app.agent_chat.open = true;
     // Keep the Tickets page loaded behind the conversation: the person can answer from the chat
-    // card, and the admitted handoff needs the same human entry to stay usable.
-    let sent = send_with(app, ctx, text, Some(Context::default()));
-    if sent.is_err() {
-        let _ = crate::work_items_session::end(app, &binding);
+    // card, and the admitted handoff needs the same human entry to stay usable. The turn starts
+    // once readiness for this new session is true; until then it waits, then says so plainly.
+    app.agent_chat.goal_handoff = Some(PendingGoalHandoff {
+        binding,
+        text,
+        deadline: std::time::Instant::now() + std::time::Duration::from_secs(8),
+        continuation: false,
+    });
+    ctx.request_repaint_after(std::time::Duration::from_millis(50));
+    Ok(())
+}
+
+/// Start one successor turn in the rebound contribution copy, with the same bounded wait the
+/// handoff uses for its first turn.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn queue_goal_continuation(app: &mut SolveApp) {
+    if app.agent_chat.goal_handoff.is_some() {
+        return;
     }
-    sent
+    let Some(binding) = app.work_items_session.active_binding().cloned() else { return };
+    app.agent_chat.goal_handoff = Some(PendingGoalHandoff {
+        binding,
+        text: crate::i18n::tr_reading("ui.work_items_handoff_continue").to_owned(),
+        deadline: std::time::Instant::now() + std::time::Duration::from_secs(8),
+        continuation: true,
+    });
+}
+
+/// Start a waiting handoff turn only once its bound session is ready. A bounded wait ends with a
+/// plain notice (Retry from Tickets), never a silent first turn with no tools.
+#[cfg(not(target_arch = "wasm32"))]
+fn poll_goal_handoff(app: &mut SolveApp, ctx: &egui::Context) {
+    let Some(pending) = app.agent_chat.goal_handoff.as_ref() else { return };
+    let ready = crate::tickets::work_items_ready(app)
+        && app.work_items_session.active_binding() == Some(&pending.binding);
+    if ready {
+        let pending = app.agent_chat.goal_handoff.take().expect("a waiting handoff");
+        if send_with(app, ctx, pending.text, Some(Context::default())).is_err() {
+            let _ = crate::work_items_session::end(app, &pending.binding);
+            app.agent_chat.notice(Phrase::id("ui.work_items_handoff_not_ready"), true);
+        }
+        let _ = pending.continuation;
+        return;
+    }
+    if std::time::Instant::now() >= pending.deadline {
+        let pending = app.agent_chat.goal_handoff.take().expect("an expired handoff");
+        let _ = crate::work_items_session::end(app, &pending.binding);
+        app.agent_chat.notice(Phrase::id("ui.work_items_handoff_not_ready"), true);
+        return;
+    }
+    ctx.request_repaint_after(std::time::Duration::from_millis(50));
 }
 
 /// [`send`], with `only` as the message's whole context when given (Ask Here: exactly the
@@ -2437,6 +2495,10 @@ pub fn new_chat(app: &mut SolveApp) {
     }
     decline_all(app, "the chat was cleared");
     end_turn(app);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        app.agent_chat.goal_handoff = None;
+    }
     #[cfg(not(target_arch = "wasm32"))]
     {
         crate::work_items_session::release_conversation(app);
@@ -2785,6 +2847,10 @@ pub(crate) fn attach_dropped(app: &mut SolveApp, paths: impl Iterator<Item = std
 pub fn cancel(app: &mut SolveApp) {
     // Revoke writes before any provider/permission callback, even if it never reports an end.
     // The terminal event still owns finish_turn and its undo bookkeeping.
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        app.agent_chat.goal_handoff = None;
+    }
     if let Some(turn) = &app.agent_chat.turn {
         turn.active.store(false, std::sync::atomic::Ordering::Relaxed);
     }
@@ -3134,6 +3200,10 @@ pub fn test_pump_work_command(
         "engine.execute", json!({"command": command, "params": params}),
     );
     req.dedicated_window_work = true;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        req.work_admission = Some(crate::tickets::readiness_generation(app));
+    }
     let (send, recv) = std::sync::mpsc::channel();
     send.send(req).ok().unwrap();
     app.agent_chat.tools_rx = Some(recv);
@@ -3161,17 +3231,19 @@ fn test_work_turn(app: &mut SolveApp) -> Arc<std::sync::atomic::AtomicBool> {
     active
 }
 
-/// Host tests: the handoff path (pre-fix sends immediately).
+/// Host tests: start the real handoff path (waiting for readiness, then its first turn).
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 #[doc(hidden)]
 pub fn test_start_goal_handoff(app: &mut SolveApp, ctx: &egui::Context, goal: &str) -> Result<(), Phrase> {
     start_goal_handoff(app, ctx, goal, false)
 }
 
-/// Host tests: the waiting-handoff poll (pre-fix has no waiting state).
+/// Host tests: run the waiting-handoff poll exactly as the panel does each frame.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 #[doc(hidden)]
-pub fn test_poll_goal_handoff(_app: &mut SolveApp, _ctx: &egui::Context) {}
+pub fn test_poll_goal_handoff(app: &mut SolveApp, ctx: &egui::Context) {
+    poll_goal_handoff(app, ctx);
+}
 
 /// Host tests: the current turn's active flag.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
@@ -3184,6 +3256,10 @@ pub fn test_turn_flag(app: &SolveApp) -> Option<std::sync::Arc<std::sync::atomic
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 #[doc(hidden)]
 pub fn test_stop_turn(app: &mut SolveApp) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        app.agent_chat.goal_handoff = None;
+    }
     if let Some(turn) = &app.agent_chat.turn {
         turn.active.store(false, std::sync::atomic::Ordering::Relaxed);
     }
@@ -3402,14 +3478,14 @@ fn pump_tools(app: &mut SolveApp) {
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 if project_command.is_some() {
-                    req.window_work = Some(crate::work_items_session::dispatch::capture(app, &req.params));
+                    req.window_work = Some(crate::work_items_session::dispatch::capture(app, &req.params, req.work_admission));
                 }
                 hand_over(app, req);
             }
             gate::Verdict::Ask(title) => {
                 #[cfg(not(target_arch = "wasm32"))]
                 let title = if project_command.is_some() {
-                    req.window_work = Some(crate::work_items_session::dispatch::capture(app, &req.params));
+                    req.window_work = Some(crate::work_items_session::dispatch::capture(app, &req.params, req.work_admission));
                     crate::work_items_session::dispatch::approval_title(app, &tool)
                 } else { title };
                 let chat = &mut app.agent_chat;
@@ -3518,6 +3594,8 @@ pub fn poll(app: &mut SolveApp, ctx: &egui::Context) {
         }
         return;
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    poll_goal_handoff(app, ctx);
     take_loaded(app, ctx);
     // The host's current stamp is the final authority for §9.3: a user or turn edit after the
     // captured snapshot must make the passing report historical, even if no new prompt ran.

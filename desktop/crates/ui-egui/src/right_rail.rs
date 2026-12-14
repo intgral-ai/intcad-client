@@ -160,6 +160,12 @@ pub(crate) fn toggle(app: &mut SolveApp, item: Item) {
         // Assistant) keeps the loaded page hidden and usable.
         crate::tickets::page_closed(app);
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if next == Item::Tickets.id() && previous != Some(Item::Tickets) {
+        // The WebView is reused, so showing the page again has no fresh ready handshake: the
+        // reopen itself mints the new generation.
+        crate::tickets::page_reopened(app);
+    }
 }
 
 /// The stored panel width, in range: a preferences file can hold anything.

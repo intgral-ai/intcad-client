@@ -588,7 +588,7 @@ fn check_conversation(app: &SolveApp) -> Result<(), WorkFailure> {
     Ok(())
 }
 
-pub(crate) fn capture(app: &mut SolveApp, params: &Value) -> Result<Pending, WorkFailure> {
+pub(crate) fn capture(app: &mut SolveApp, params: &Value, admission: Option<u64>) -> Result<Pending, WorkFailure> {
     check_conversation(app)?;
     let binding = app
         .work_items_session
@@ -617,7 +617,7 @@ pub(crate) fn capture(app: &mut SolveApp, params: &Value) -> Result<Pending, Wor
         action,
         lease,
         document: app.session.document_stamp(),
-        readiness: current_readiness(app),
+        readiness: admission.unwrap_or(0),
     })
 }
 
@@ -1499,6 +1499,7 @@ pub(crate) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
                 });
             if opened {
                 if rebind_opened_contribution(app, &worker.lease, &started).is_ok() {
+                    crate::agent_chat::queue_goal_continuation(app);
                     Ok(json!({}))
                 } else {
                     let message = crate::i18n::Locale::for_language(&app.preferences.language)

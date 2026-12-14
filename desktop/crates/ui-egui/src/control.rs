@@ -87,6 +87,10 @@ pub struct ControlRequest {
     /// Chat requests already admitted by the gate may outlive a tab switch. This turn's
     /// validity follows them through queues, computation and cursor animation.
     pub(crate) chat_turn: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// The Work Items admission id the bridge's turn was pinned to. The window never captures
+    /// a newer one for a queued call; a missing or stale pin refuses.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) work_admission: Option<u64>,
     /// Original document precondition and tab context, pinned at first host admission.
     pub(crate) guarded: Option<crate::execution_guard::GuardedAdmission>,
     /// Where this request entered Intcad. Only the host's named constructors set it from the
@@ -315,6 +319,8 @@ impl ControlRequest {
             bridge_effect: None,
             started: Default::default(),
             chat_turn: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            work_admission: None,
             guarded: None,
             entry,
             operation,
@@ -380,6 +386,8 @@ impl ControlRequest {
             bridge_effect: None,
             started: Default::default(),
             chat_turn: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            work_admission: None,
             guarded: None,
             entry,
             operation,
@@ -417,6 +425,8 @@ impl ControlRequest {
             bridge_effect: None,
             started: Default::default(),
             chat_turn: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            work_admission: None,
             guarded: None,
             entry: EntryCategory::GuiBridgeMcp,
             operation: None,
@@ -475,6 +485,8 @@ impl ControlRequest {
             bridge_effect: None,
             started: Default::default(),
             chat_turn: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            work_admission: None,
             guarded: None,
             entry: EntryCategory::Unknown,
             operation: None,
@@ -596,6 +608,8 @@ pub(crate) fn reissue(parts: Reissue, method: impl Into<String>, params: Value) 
         bridge_effect,
         started: Default::default(),
         chat_turn: None,
+        #[cfg(not(target_arch = "wasm32"))]
+        work_admission: None,
         guarded: None,
         entry,
         operation,

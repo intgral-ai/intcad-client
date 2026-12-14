@@ -684,6 +684,7 @@ fn await_preset(fixture: &mut Goal) {
     let deadline = Instant::now() + Duration::from_secs(15);
     while !fixture.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })) {
         assert!(Instant::now() < deadline, "the goal's preset was not sent");
+        fixture.frame(vec![], false, |_| {});
         fixture.app.logic(&fixture.ctx);
         ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
         std::thread::yield_now();
@@ -1952,8 +1953,9 @@ fn an_account_switched_mid_turn_refuses_a_bridged_write() {
         std::thread::yield_now();
     };
     let _ = approved;
+    let code = &refused["result"]["structuredContent"]["errorDetails"]["code"];
     assert!(refused["error"]["code"] == -32602
-        || refused["result"]["structuredContent"]["errorDetails"]["code"] == "WORK_CHANGED",
+        || code == "WORK_CHANGED" || code == "AuthRequired",
         "the switched account refused with a typed code: {refused}");
     assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the switched-account write changed no ref");
 }

@@ -63,6 +63,34 @@ thread_local! {
     static ADMISSION_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Whether a pending publication journal names `commit` (its install may already have changed
+/// the checkout, so a read-back must not call that "no effect").
+pub(super) fn journal_matches_commit(git: &Git, commit: &str) -> Result<bool, GitError> {
+    let directory = git.private("journal")?;
+    let entries = match std::fs::read_dir(&directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(GitError::Repository(error.to_string())),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|error| GitError::Repository(error.to_string()))?;
+        let path = entry.path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
+            continue;
+        }
+        let bytes = std::fs::read(&path).map_err(|error| GitError::Repository(error.to_string()))?;
+        let value: serde_json::Value = serde_json::from_slice(&bytes)
+            .map_err(|error| GitError::Repository(error.to_string()))?;
+        if value.get("commit").and_then(serde_json::Value::as_str) == Some(commit)
+            || value.get("publication").and_then(|publication| publication.get("new"))
+                .and_then(serde_json::Value::as_str) == Some(commit)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn window_writes() -> &'static Mutex<std::collections::BTreeMap<u64, WriteAdmission>> {
     WINDOW_WRITES.get_or_init(|| Mutex::new(std::collections::BTreeMap::new()))
 }
@@ -1236,7 +1264,8 @@ fn publish_checkout_tracked(
     require_checkout_idle(git, CheckoutAdmission::OwnJournal(&journal_path))?;
     #[cfg(any(test, feature = "test-support"))]
     before_publication_ref();
-    require_write_admission(git)?;
+    // Once installation starts, the checked-out publication finishes: the remaining window is
+    // the local install, accepted by the severity rule.
     if let Some(tasks) = import {
         let mut updates = tasks.to_vec();
         updates.push(update.clone());

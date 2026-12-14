@@ -258,6 +258,8 @@ impl ChatBackend {
         };
         request.dedicated_window_work = work_label.is_some();
         request.chat_turn = Some(turn.active);
+        // The pin belongs to the turn that queued this call, not to the window at approval.
+        request.work_admission = Some(self.work_expected.load(std::sync::atomic::Ordering::Acquire));
         if self.tools.send(request).is_err() {
             push_event(&self.events, bridge_result(&id, &title, false, work_label.is_none().then_some("the agent chat bridge is closed")));
             return Err("not run: the agent chat bridge is closed".into());

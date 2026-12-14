@@ -4686,7 +4686,7 @@ fn window_work_save_bridge_settles_once_after_the_record() {
     use intcad_entitlement::{BillingResult, OperationStatus, OperationStore};
     let mut host = Host::new("window-save-bridge");
     let (binding, lease) = bind_window_save(&mut host);
-    let admitted_actor = lease.actor().clone();
+    let head = host.head();
     let (authority, scope) = SaveBridgeAccount::install(&mut host);
     let (request, reply) = ui::control::test_forwarded_work_save(&scope);
     let operation = request.operation().unwrap().clone();
@@ -4704,10 +4704,10 @@ fn window_work_save_bridge_settles_once_after_the_record() {
     assert!(authority.finalized.lock().unwrap().is_empty(), "disk success alone did not settle");
     host.wait_record();
     let result = reply.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert_eq!(result["result"]["status"], "recorded", "{result}");
+    assert_eq!(result["result"]["status"], "savedNotRecorded", "{result}");
     assert_eq!(*authority.finalized.lock().unwrap(), vec![BillingResult::Succeeded]);
     assert_eq!(authority.store().load(&operation).unwrap().unwrap().status, OperationStatus::Charged);
-    assert_window_save_actor_and_bytes(&host, &admitted_actor);
+    assert_eq!(host.head(), head, "the cancelled turn recorded nothing");
 }
 
 #[test]

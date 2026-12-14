@@ -247,6 +247,7 @@ pub(super) struct DeliveryProposal {
     pub(super) target: String,
     pub(super) commit: String,
     pub(super) receipt: String,
+    pub(super) base: String,
     checked_out: bool,
 }
 
@@ -256,7 +257,7 @@ pub struct DeliveryAttempt {
     pub target: String,
     pub commit: String,
     pub receipt: String,
-    /// Pre-fix: the starting destination tip is not recorded.
+    /// The destination tip the publication started from.
     pub base: String,
     pub checked_out: bool,
 }
@@ -267,7 +268,7 @@ impl From<DeliveryProposal> for DeliveryAttempt {
             target: proposal.target,
             commit: proposal.commit,
             receipt: proposal.receipt,
-            base: String::new(),
+            base: proposal.base,
             checked_out: proposal.checked_out,
         }
     }
@@ -528,7 +529,7 @@ fn deliver_with_review_held(
                 return Err(ActionError::Verification("the original writer is no longer authorized".into()));
             }
             began(DeliveryProposal { target: target_ref.clone(), commit: commit.clone(), receipt: path.clone(),
-                checked_out });
+                base: confirm.target.clone(), checked_out });
             Ok(())
         },
     );
@@ -701,8 +702,8 @@ pub fn reconcile_delivery(root: &Path, goal: &str, attempt: &DeliveryAttempt) ->
     let reads = git.bounded_history(false);
     let tip = match reads.ref_target(&attempt.target) {
         Ok(Some(tip)) => tip,
-        // An absent destination has no receipt for this attempt.
-        Ok(None) => return ReconciledDelivery::NoEffect,
+        // A missing destination cannot prove the attempt did not publish.
+        Ok(None) => return ReconciledDelivery::Uncertain,
         Err(_) => return ReconciledDelivery::Uncertain,
     };
     let Ok(history) = history_at(&reads, goal, &attempt.target, &tip) else {
@@ -735,11 +736,18 @@ pub fn reconcile_delivery(root: &Path, goal: &str, attempt: &DeliveryAttempt) ->
             paths,
         });
     }
-    if tip == attempt.commit {
-        // The destination holds our commit, but its exact receipt cannot be read back.
-        ReconciledDelivery::Uncertain
-    } else {
+    if super::action::journal_matches_commit(&git, &attempt.commit).unwrap_or(true) {
+        // A pending publication journal means files may already be installed even though no
+        // receipt is visible: never call that "no effect".
+        return ReconciledDelivery::Uncertain;
+    }
+    if tip == attempt.base {
+        // The destination still holds exactly the tip this attempt started from, no receipt
+        // and no journal: nothing durable happened.
         ReconciledDelivery::NoEffect
+    } else {
+        // A moved destination is not proof of no effect.
+        ReconciledDelivery::Uncertain
     }
 }
 

@@ -265,16 +265,32 @@ impl State {
         self.scope.as_ref().is_some_and(|scope| scope.live.copy().is_some())
     }
 
+    /// The one predicate behind both the human handler and Work Items readiness: the inbox is
+    /// loaded, not mid-read or mid-write, writable, bound to this goal (and session when given),
+    /// and the goal's row is complete and writable.
+    pub(super) fn goal_ready(&self, goal: &str, session: Option<u64>) -> bool {
+        let Some(scope) = &self.scope else { return false };
+        if scope.writer.is_none() || self.reading.is_some() || self.writing.is_some() {
+            return false;
+        }
+        if !self.snapshot.loaded {
+            return false;
+        }
+        // Readiness pins the bound session; the human handler accepts a response for a goal the
+        // panel serves even before a conversation is bound.
+        if let Some(number) = session
+            && scope.session.as_ref() != Some(&(goal.to_owned(), number))
+        {
+            return false;
+        }
+        self.snapshot.goals.iter().find(|row| row.goal == goal)
+            .is_some_and(|row| !row.incomplete && !row.legacy && !row.read_only)
+    }
+
     /// Whether the loaded, writable inbox of the current generation serves this exact bound
-    /// session and holds the goal's human controls.
+    /// session and holds the goal's complete, writable human controls.
     pub(super) fn goal_controls_ready(&self, goal: &str, session: u64) -> bool {
-        self.human_controls_ready()
-            && self.snapshot.loaded
-            && !self.snapshot.read_only
-            && self.snapshot.goals.iter().any(|row| row.goal == goal)
-            && self.scope.as_ref().is_some_and(|scope| {
-                scope.session.as_ref().is_some_and(|(bound, number)| bound == goal && *number == session)
-            })
+        self.goal_ready(goal, Some(session))
     }
 
     pub(super) fn decision_open(&self) -> bool {
@@ -956,12 +972,13 @@ fn apply_human_with_submission(
     if !open && scope.writer.is_none() { return Err(ResponseError::SignIn) }
     if state.writing.is_some() { return Err(ResponseError::Busy) }
     if state.snapshot.generation != response.generation { return Err(ResponseError::Changed) }
-    if !open && (state.reading.is_some() || !state.snapshot.loaded) {
-        return Err(ResponseError::Unavailable);
-    }
     let goal = state.snapshot.goals.iter().find(|goal| goal.goal == response.goal).ok_or(ResponseError::Changed)?.clone();
-    if !open && goal.incomplete { return Err(ResponseError::Unavailable) }
-    if !open && (goal.legacy || goal.read_only) { return Err(ResponseError::Refused) }
+    if !open && !state.goal_ready(&response.goal, None) {
+        if goal.incomplete {
+            return Err(ResponseError::Unavailable);
+        }
+        return Err(if goal.legacy || goal.read_only { ResponseError::Refused } else { ResponseError::Unavailable });
+    }
     let request = state.snapshot.requests.iter().find(|request| {
         request.item == response.item && request.seen == response.seen && request.goal == response.goal
     }).cloned();
