@@ -1209,6 +1209,9 @@ fn publish_checkout_tracked(
     ensure_target_checkout(git, &update.name)?;
     require_publication_base(git, &update.name, &update.old)?;
     require_checkout_idle(git, CheckoutAdmission::OwnJournal(&journal_path))?;
+    #[cfg(any(test, feature = "test-support"))]
+    before_publication_install();
+    require_write_admission(git)?;
     if !original_is_intact(git, &journal, &backups)? {
         return Err(ActionError::Verification("the checked-out target changed; the publication was not installed".into()));
     }
@@ -1231,6 +1234,9 @@ fn publish_checkout_tracked(
     }
     ensure_target_checkout(git, &update.name)?;
     require_checkout_idle(git, CheckoutAdmission::OwnJournal(&journal_path))?;
+    #[cfg(any(test, feature = "test-support"))]
+    before_publication_ref();
+    require_write_admission(git)?;
     if let Some(tasks) = import {
         let mut updates = tasks.to_vec();
         updates.push(update.clone());
@@ -4230,14 +4236,6 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Pre-fix: a publication-ref hook exists but no publication calls it.
-#[cfg(any(test, feature = "test-support"))]
-pub fn set_test_before_publication_ref(_hook: Box<dyn FnOnce()>) {}
-
-/// Pre-fix: a publication-install hook exists but no publication calls it.
-#[cfg(any(test, feature = "test-support"))]
-pub fn set_test_before_publication_install(_hook: Box<dyn FnOnce()>) {}
-
 /// Run once, immediately before the shared record writer creates its first object. Test-only.
 #[cfg(any(test, feature = "test-support"))]
 pub fn set_test_before_shared_commit(hook: Box<dyn FnOnce()>) {
@@ -4246,12 +4244,40 @@ pub fn set_test_before_shared_commit(hook: Box<dyn FnOnce()>) {
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
+    /// Run once before a checked-out publication installs its files. Test-only.
+    static BEFORE_PUBLICATION_INSTALL: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// Run once after a checked-out publication verified its tree and before its ref update.
+    static BEFORE_PUBLICATION_REF: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
     /// Run once after the shared writer built its tree and before it commits. Test-only.
     static AFTER_SHARED_TREE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
     /// Run once after the shared writer committed and before it updates the ref. Test-only.
     static BEFORE_SHARED_REF: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_before_publication_install(hook: Box<dyn FnOnce()>) {
+    BEFORE_PUBLICATION_INSTALL.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_before_publication_ref(hook: Box<dyn FnOnce()>) {
+    BEFORE_PUBLICATION_REF.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn before_publication_install() {
+    let hook = BEFORE_PUBLICATION_INSTALL.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook { hook(); }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn before_publication_ref() {
+    let hook = BEFORE_PUBLICATION_REF.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook { hook(); }
 }
 
 #[cfg(any(test, feature = "test-support"))]

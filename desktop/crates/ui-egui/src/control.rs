@@ -2848,7 +2848,18 @@ fn finish_request(app: &mut SolveApp, req: &ControlRequest, admission: &Admissio
 /// The native, window-approved save seam. Generic execute, batch and script cannot supply
 /// a lease. The eventual result goes to the original reply channel even if chat has closed.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn start_work_save(app: &mut SolveApp, mut req: ControlRequest, lease: crate::work_items_session::WorkLease) {
+pub fn start_work_save(app: &mut SolveApp, req: ControlRequest, lease: crate::work_items_session::WorkLease) {
+    let readiness = crate::tickets::readiness_generation(app);
+    start_work_save_admitted(app, req, lease, readiness);
+}
+
+/// The save continuation carries the admission id its request was captured under, all the way
+/// through the durable bridge and the disk worker.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn start_work_save_admitted(
+    app: &mut SolveApp, mut req: ControlRequest, lease: crate::work_items_session::WorkLease,
+    readiness: u64,
+) {
     if req.method != "engine.execute"
         || !is_command(execute_command(&req.params), "file.save")
         || req.params.get("params").is_some_and(|p| !p.as_object().is_some_and(|p| p.is_empty()))
@@ -2860,9 +2871,12 @@ pub fn start_work_save(app: &mut SolveApp, mut req: ControlRequest, lease: crate
         return;
     }
     req.dedicated_window_work = true;
-    // A save records the assistant's work only on the bound goal's own copy, and only while the
-    // human entry can still answer. A resumed bridge save is rechecked here too.
-    let unavailable = if !crate::work_items_session::dispatch::ready(app) {
+    // A save records the assistant's work only on the bound goal's own copy, and only under the
+    // admission its request was captured under. A resumed bridge save keeps that original id, so
+    // closing and reopening the page never revives it.
+    let unavailable = if !crate::work_items_session::dispatch::ready(app)
+        || !crate::work_items_session::dispatch::admission_current(app, readiness)
+    {
         Some("ui.window_work_action_unavailable")
     } else if !crate::work_items_session::dispatch::lease_is_goal_copy(&lease) {
         Some("ui.window_work_action_goal_copy")
@@ -2882,7 +2896,7 @@ pub fn start_work_save(app: &mut SolveApp, mut req: ControlRequest, lease: crate
         let checked = crate::work_items_session::check_save_lease(app, &lease);
         if req.entry == EntryCategory::GuiBridgeMcp && checked.is_ok() {
             let save = PendingWorkSave {
-                lease, session_uid: app.session.uid, document: app.session.document_stamp(),
+                lease, readiness, session_uid: app.session.uid, document: app.session.document_stamp(),
                 design: app.session.path.clone(),
             };
             queue_bridge_request(app, req, Some(save));
@@ -2906,7 +2920,9 @@ pub fn start_work_save(app: &mut SolveApp, mut req: ControlRequest, lease: crate
     let completion = WorkSaveCompletion { req, admission, origin };
     if crate::execution_guard::check_application(app, &completion.req).is_err() {
         completion.finish(app, WorkSaveResult::Refused("ui.window_work_save_context_changed"));
-    } else if let Err(error) = crate::save_job::start_for_work_with_turn(app, lease, completion.req.chat_turn.clone()) {
+    } else if let Err(error) = crate::save_job::start_for_work_with_turn_admitted(
+        app, lease, completion.req.chat_turn.clone(), readiness,
+    ) {
         completion.finish(app, WorkSaveResult::Refused(save_refusal_key(error)));
     } else {
         crate::save_job::attach_work_completion(app, completion);
@@ -2916,6 +2932,7 @@ pub fn start_work_save(app: &mut SolveApp, mut req: ControlRequest, lease: crate
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct PendingWorkSave {
     lease: crate::work_items_session::WorkLease,
+    readiness: u64,
     session_uid: u64,
     document: solidcraft_engine::DocumentStamp,
     design: Option<String>,
@@ -2933,7 +2950,7 @@ pub(crate) fn resume_work_save(app: &mut SolveApp, mut req: ControlRequest, save
         let _ = req.reply.send(result.response(app));
         return;
     }
-    start_work_save(app, req, save.lease);
+    start_work_save_admitted(app, req, save.lease, save.readiness);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2946,12 +2963,12 @@ fn save_refusal_key(error: crate::work_items_session::BindError) -> &'static str
     }
 }
 
-/// Host tests: start a save (pre-fix: the admission id is ignored).
+/// Host tests: start a save under an explicit admission id (the continuation's id).
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub fn test_start_work_save_admitted(
-    app: &mut SolveApp, req: ControlRequest, lease: crate::work_items_session::WorkLease, _readiness: u64,
+    app: &mut SolveApp, req: ControlRequest, lease: crate::work_items_session::WorkLease, readiness: u64,
 ) {
-    start_work_save(app, req, lease);
+    start_work_save_admitted(app, req, lease, readiness);
 }
 
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]

@@ -250,6 +250,36 @@ pub(super) struct DeliveryProposal {
     checked_out: bool,
 }
 
+/// The publication the writer started, kept by a caller that must read its outcome back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeliveryAttempt {
+    pub target: String,
+    pub commit: String,
+    pub receipt: String,
+    pub checked_out: bool,
+}
+
+impl From<DeliveryProposal> for DeliveryAttempt {
+    fn from(proposal: DeliveryProposal) -> Self {
+        Self {
+            target: proposal.target,
+            commit: proposal.commit,
+            receipt: proposal.receipt,
+            checked_out: proposal.checked_out,
+        }
+    }
+}
+
+/// What the exact read-back of a started publication proves.
+pub enum ReconciledDelivery {
+    /// The destination holds this commit and its exact receipt (or history still holds it).
+    Recorded(Delivery),
+    /// The destination ref is unchanged and no receipt exists: nothing durable happened.
+    NoEffect,
+    /// The read-back could not prove either, or the commit landed without its receipt.
+    Uncertain,
+}
+
 pub(super) fn deliver_panel(root: &Path, confirm: &Confirm, shown: &FrozenReview, actor: &Actor) -> Result<Delivery, DeliveryAttemptError> {
     policy::authorize(actor, &Change::LegacyDeliver).map_err(|refusal| DeliveryAttemptError {
         error: DeliveryError::Invalid(refusal.to_string()), proposal: None,
@@ -617,6 +647,14 @@ pub(crate) fn deliver_goal(
 pub fn deliver_goal_checked(
     root: &Path, actor: &Actor, goal: &str, review: &str, expected_target: &str,
 ) -> Result<Delivery, DeliveryError> {
+    deliver_goal_checked_with(root, actor, goal, review, expected_target, |_| {})
+}
+
+/// The Assistant's delivery, keeping the publication attempt it began for exact read-back.
+pub fn deliver_goal_checked_with(
+    root: &Path, actor: &Actor, goal: &str, review: &str, expected_target: &str,
+    began: impl FnOnce(DeliveryAttempt),
+) -> Result<Delivery, DeliveryError> {
     if !actor.is_agent() {
         return Err(invalid(
             "only the Assistant delivers a goal on evidence; a person accepts it in the Tickets panel",
@@ -627,46 +665,78 @@ pub fn deliver_goal_checked(
             "the Assistant delivers only through its admitted window; retry from the chat",
         ));
     };
-    deliver_goal(
+    deliver_goal_with_writer(
         root,
         actor,
         goal,
         review,
         expected_target,
         DeliveryCaller::AssistantEvidence { authorized: &|| admitted() },
+        |proposal| began(proposal.into()),
     )
 }
 
-/// The publication the writer started (pre-fix: never handed to the Assistant).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DeliveryAttempt {
-    pub target: String,
-    pub commit: String,
-    pub receipt: String,
-    pub checked_out: bool,
-}
-
-/// What the exact read-back of a started publication proves.
-pub enum ReconciledDelivery {
-    Recorded(Delivery),
-    NoEffect,
-    Uncertain,
-}
-
-/// Pre-fix: the Assistant delivery discards its publication proposal.
-pub fn deliver_goal_checked_with(
-    root: &Path, actor: &Actor, goal: &str, review: &str, expected_target: &str,
-    _began: impl FnOnce(DeliveryAttempt),
-) -> Result<Delivery, DeliveryError> {
-    deliver_goal_checked(root, actor, goal, review, expected_target)
-}
-
-/// Pre-fix: no read-back exists.
+/// Read a started Assistant delivery back through the foundation's exact-receipt mechanism.
 #[cfg(any(test, feature = "test-support"))]
-pub fn set_test_delivery_readback_fail(_root: &Path) {}
+static TEST_DELIVERY_READBACK_FAIL: std::sync::Mutex<std::collections::BTreeSet<std::path::PathBuf>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
 
-pub fn reconcile_delivery(_root: &Path, _goal: &str, _attempt: &DeliveryAttempt) -> ReconciledDelivery {
-    ReconciledDelivery::Uncertain
+/// Host tests: make the next exact delivery read-back at `root` unreadable.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_delivery_readback_fail(root: &Path) {
+    TEST_DELIVERY_READBACK_FAIL.lock().unwrap().insert(root.to_path_buf());
+}
+
+pub fn reconcile_delivery(root: &Path, goal: &str, attempt: &DeliveryAttempt) -> ReconciledDelivery {
+    #[cfg(any(test, feature = "test-support"))]
+    if TEST_DELIVERY_READBACK_FAIL.lock().unwrap().remove(root) {
+        return ReconciledDelivery::Uncertain;
+    }
+    let Ok(base) = Git::open(root) else { return ReconciledDelivery::Uncertain };
+    let git = base.exact_local_objects().with_strict_refs();
+    let reads = git.bounded_history(false);
+    let tip = match reads.ref_target(&attempt.target) {
+        Ok(Some(tip)) => tip,
+        // An absent destination has no receipt for this attempt.
+        Ok(None) => return ReconciledDelivery::NoEffect,
+        Err(_) => return ReconciledDelivery::Uncertain,
+    };
+    let Ok(history) = history_at(&reads, goal, &attempt.target, &tip) else {
+        return ReconciledDelivery::Uncertain;
+    };
+    let exact = history.receipts.iter().any(|receipt| {
+        receipt.commit == attempt.commit
+            && receipt.path == attempt.receipt
+            && receipt.present
+            && !receipt.undone
+    });
+    if exact {
+        let Ok(tree) = git.commit_tree(&attempt.commit) else {
+            return ReconciledDelivery::Uncertain;
+        };
+        let Ok(parents) = git.parents(&attempt.commit) else {
+            return ReconciledDelivery::Uncertain;
+        };
+        let paths = parents.first().and_then(|parent| {
+            git.text(&["diff-tree", "--no-commit-id", "--name-only", "-r", "-z", parent, &attempt.commit])
+                .ok()
+        }).map(|text| text.split_terminator('\0').filter(|path| !path.is_empty()).map(str::to_owned).collect())
+            .unwrap_or_default();
+        return ReconciledDelivery::Recorded(Delivery {
+            commit: attempt.commit.clone(),
+            tree: tree.clone(),
+            receipt: attempt.receipt.clone(),
+            candidate: tree,
+            checked_out: attempt.checked_out,
+            paths,
+        });
+    }
+    if tip == attempt.commit {
+        // The destination holds our commit, but its exact receipt cannot be read back.
+        ReconciledDelivery::Uncertain
+    } else {
+        ReconciledDelivery::NoEffect
+    }
 }
 
 /// Publish the exact candidate reviewed by a person. The exact stored review is required, so a

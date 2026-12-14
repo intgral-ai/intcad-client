@@ -456,21 +456,22 @@ pub(crate) struct ReadinessKey {
 static NEXT_ADMISSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The live readiness of this window's human entry: signed in, the Tickets entry enabled, the
-/// page placed and activated in this generation, its snapshot loaded, its human controls able to
-/// respond, the bound goal's page loaded, and the bound goal present in the current inbox.
+/// page loaded and activated in this generation (it may be hidden behind another panel), its
+/// snapshot loaded, the bound goal's page loaded, and the loaded, writable inbox of the current
+/// generation serving the bound session and holding the goal's human controls.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn readiness_key(app: &SolveApp) -> Option<ReadinessKey> {
     let signed_in = app.tickets.host.enabled
         && app.tickets.host.account.as_ref().is_some_and(|person| !person.account.trim().is_empty());
-    if !signed_in || !app.preferences.part_tickets || !app.tickets.page_shown
-        || app.tickets.work_items.snapshot().is_none() || !app.tickets.work_items_inbox.human_controls_ready()
+    if !signed_in || !app.preferences.part_tickets
+        || app.tickets.work_items.snapshot().is_none()
         || app.tickets.page_activation.0 == 0
     {
         return None;
     }
     let binding = app.work_items_session.active_binding()?;
     let goal_page: u64 = app.tickets.work_items_goal.page()?.parse().ok()?;
-    if !app.tickets.work_items_inbox.goal_controls_ready(binding.goal()) {
+    if !app.tickets.work_items_inbox.goal_controls_ready(binding.goal(), binding.session()) {
         return None;
     }
     Some(ReadinessKey {
@@ -482,6 +483,14 @@ pub(crate) fn readiness_key(app: &SolveApp) -> Option<ReadinessKey> {
     })
 }
 
+/// Signed in with the Tickets entry on, for panel decisions that must not depend on the inbox.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn panel_signed_in(app: &SolveApp) -> bool {
+    app.tickets.host.enabled
+        && app.tickets.host.account.as_ref().is_some_and(|person| !person.account.trim().is_empty())
+        && app.preferences.part_tickets
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn work_items_ready(app: &SolveApp) -> bool {
     readiness_key(app).is_some()
@@ -491,6 +500,14 @@ pub(crate) fn work_items_ready(app: &SolveApp) -> bool {
 /// cannot admit, and changes whenever any readiness input changes.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn refresh_readiness(app: &mut SolveApp) {
+    #[cfg(feature = "test-support")]
+    if crate::work_items_session::dispatch::fixture_ready(app) {
+        // A fixture models a ready window without a painted page; the id stays 1 so a test can
+        // revoke it exactly as a real close does.
+        app.work_items_ready.store(1, std::sync::atomic::Ordering::Release);
+        app.work_items_account.store(account_pin(app), std::sync::atomic::Ordering::Release);
+        return;
+    }
     let key = readiness_key(app);
     if key != app.work_items_key {
         app.work_items_key = key;
@@ -502,6 +519,20 @@ pub(crate) fn refresh_readiness(app: &mut SolveApp) {
         app.work_items_ready.store(id, std::sync::atomic::Ordering::Release);
     }
     app.work_items_account.store(account_pin(app), std::sync::atomic::Ordering::Release);
+}
+
+/// Withdraw the admission now: every worker pin and every bridge pin stops matching this frame.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn revoke_readiness(app: &mut SolveApp) {
+    app.work_items_key = None;
+    app.work_items_ready.store(0, std::sync::atomic::Ordering::Release);
+}
+
+/// The Tickets page was closed explicitly: unload it and withdraw the admission at once.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn page_closed(app: &mut SolveApp) {
+    goal_page_reset(app, false);
+    revoke_readiness(app);
 }
 
 /// The id a write admission is pinned to: non-zero only while the window can admit.
@@ -542,25 +573,20 @@ pub fn test_reload_page(app: &mut SolveApp) {
 /// Host tests: close the Tickets page in this window.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub fn test_close_page(app: &mut SolveApp) {
-    app.tickets.page_shown = false;
+    // An explicit close unloads the page and withdraws the admission at once.
+    page_closed(app);
 }
 
-/// Host tests: the shared live admission handle.
+/// Host tests: the shared live admission handle, so a fixture can revoke it mid-worker.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub fn test_readiness_handle(app: &SolveApp) -> std::sync::Arc<std::sync::atomic::AtomicU64> {
     app.work_items_ready.clone()
 }
 
-/// Host tests: the id a turn pinned (the current pin, before the fix: same as live).
+/// Host tests: the id a turn pinned, without consulting the live one.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub fn test_expected_readiness(app: &SolveApp) -> u64 {
     app.work_items_expected.load(std::sync::atomic::Ordering::Acquire)
-}
-
-/// The Tickets page was closed: the pre-fix behavior only hides it.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn page_closed(app: &mut SolveApp) {
-    app.tickets.page_shown = false;
 }
 
 /// Host tests: the live page generation the bridge admits under (0 when not ready).
@@ -817,6 +843,9 @@ fn observe_work_items(app: &mut SolveApp) {
 pub fn goal_page_reset(app: &mut SolveApp, ready: bool) {
     goal::reset(&mut app.tickets, ready);
     contribution::reset(&mut app.tickets, ready);
+    if !ready {
+        revoke_readiness(app);
+    }
 }
 
 /// Explicit account transitions revoke even if the new sign-in has the same label.
@@ -829,6 +858,7 @@ pub(crate) fn goal_account_changed(app: &mut SolveApp) {
     crate::save_job::clear_record_state(app);
     // An explicit sign-out or switch moves the bound conversation's generation now.
     crate::work_items_session::tick(app);
+    revoke_readiness(app);
 }
 
 #[cfg(not(target_arch = "wasm32"))]

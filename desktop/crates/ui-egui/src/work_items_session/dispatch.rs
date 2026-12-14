@@ -426,6 +426,8 @@ pub(crate) fn ready(app: &SolveApp) -> bool {
 #[cfg(feature = "test-support")]
 pub fn test_ready(app: &mut SolveApp) {
     app.work_items_session.dispatch.ready = true;
+    #[cfg(not(target_arch = "wasm32"))]
+    app.work_items_ready.store(1, std::sync::atomic::Ordering::Release);
 }
 
 /// Whether the admitted checkout is the bound goal's own copy (its task branch, a child's
@@ -447,6 +449,21 @@ pub(crate) fn lease_is_goal_copy(lease: &WorkLease) -> bool {
     let Ok(Some(tip)) = git.ref_target(&reference) else { return false };
     work_items::goal_copy(&git, &reference, &tip)
         .is_ok_and(|goal| goal.as_deref() == Some(lease.goal()))
+}
+
+/// Whether the panel can offer the assistant for a bound conversation, without consulting the
+/// inbox snapshot the panel itself produces.
+pub(crate) fn panel_available(app: &SolveApp) -> bool {
+    #[cfg(feature = "test-support")]
+    if app.work_items_session.dispatch.ready {
+        return true;
+    }
+    crate::tickets::panel_signed_in(app) && app.work_items_session.session_active()
+}
+
+/// Whether a pinned admission id is still the live one (fixtures may stage a ready window).
+pub(crate) fn admission_current(app: &SolveApp, id: u64) -> bool {
+    fixture_ready(app) || (id != 0 && current_readiness(app) == id)
 }
 
 pub(crate) fn recognized(command: &str) -> Option<bool> {
@@ -471,7 +488,7 @@ fn current_readiness(app: &SolveApp) -> u64 {
     }
 }
 
-fn fixture_ready(app: &SolveApp) -> bool {
+pub(crate) fn fixture_ready(app: &SolveApp) -> bool {
     #[cfg(feature = "test-support")]
     {
         app.work_items_session.dispatch.ready
@@ -650,7 +667,7 @@ pub(crate) fn submit(app: &mut SolveApp, mut req: ControlRequest) {
     };
     if action.kind() == Kind::Save {
         req.params = json!({"command":"file.save","params":{}});
-        control::start_work_save(app, req, lease);
+        control::start_work_save_admitted(app, req, lease, readiness);
         return;
     }
     let turn = req.chat_turn.clone();
@@ -801,7 +818,6 @@ fn start_with_effect(
                 worker_copy,
                 live_readiness,
                 readiness,
-                fixture_ready,
                 turn,
                 started,
             );
@@ -908,7 +924,6 @@ fn execute(
     copy: crate::tickets::WorkItemsRootKey,
     live_readiness: Arc<std::sync::atomic::AtomicU64>,
     expected_readiness: u64,
-    fixture_ready: bool,
     turn: Option<Arc<AtomicBool>>,
     started: Arc<AtomicBool>,
 ) -> Result<Outcome, WorkFailure> {
@@ -925,11 +940,9 @@ fn execute(
         let live_readiness = live_readiness.clone();
         let turn = turn.clone();
         move || {
-            let ready = fixture_ready
-                || (expected_readiness != 0
-                    && live_readiness.load(Ordering::Acquire) == expected_readiness);
-            let live = turn.as_ref().is_none_or(|turn| turn.load(Ordering::Relaxed));
-            ready && live
+            expected_readiness != 0
+                && live_readiness.load(Ordering::Acquire) == expected_readiness
+                && turn.as_ref().is_none_or(|turn| turn.load(Ordering::Relaxed))
         }
     };
     let admission: work_items::action::WriteAdmission = {
@@ -986,13 +999,17 @@ fn execute(
         };
         if kind == Kind::CloseGoal {
             use work_items::{StoreError, WorkItemsError};
-            return work_items::close_goal_checked(
-                root,
-                lease.actor(),
-                goal,
-                &review.id,
-                authorized,
-            )
+            // The closure opens its own Git; running it inside this scope makes that handle
+            // carry the token, so the shared commit rechecks the admission before commit and ref.
+            return work_items::action::with_write_admission(&admitted, || {
+                work_items::close_goal_checked(
+                    root,
+                    lease.actor(),
+                    goal,
+                    &review.id,
+                    authorized,
+                )
+            })
             .map(|_| Outcome::Command(json!({})))
             .map_err(|error| match error {
                 WorkItemsError::GateBlocked(report, _) => gate_failure(*report),
@@ -1003,25 +1020,50 @@ fn execute(
                 _ => WorkFailure::new(Reason::Unverified),
             });
         }
-        use work_items::DeliveryError;
-        return work_items::action::with_write_admission(&admitted, || {
-            work_items::deliver_goal_checked(
+        use work_items::{DeliveryError, ReconciledDelivery};
+        let proposal: Arc<std::sync::Mutex<Option<work_items::DeliveryAttempt>>> =
+            Arc::new(std::sync::Mutex::new(None));
+        let recorded = {
+            let proposal = proposal.clone();
+            move |attempt: work_items::DeliveryAttempt| {
+                if let Ok(mut slot) = proposal.lock() {
+                    *slot = Some(attempt);
+                }
+            }
+        };
+        let result = work_items::action::with_write_admission(&admitted, || {
+            work_items::deliver::deliver_goal_checked_with(
                 root,
                 lease.actor(),
                 goal,
                 &review.id,
                 &review.expected,
+                recorded,
             )
-        })
-        .map(Outcome::Delivered)
-        .map_err(|error| match error {
-            DeliveryError::GateBlocked(report, _) => gate_failure(*report),
-            DeliveryError::WriterRevoked
-            | DeliveryError::Stale { .. }
-            | DeliveryError::Invalid(_) => WorkFailure::new(Reason::Changed),
-            DeliveryError::Git(_) => git_failure(),
-            _ => WorkFailure::new(Reason::Unverified),
         });
+        let attempt = proposal.lock().ok().and_then(|mut slot| slot.take());
+        return match result {
+            Ok(delivery) => Ok(Outcome::Delivered(delivery)),
+            Err(error) => {
+                // Once the publication began, the exact read-back decides: recorded, no effect,
+                // or uncertain. It never turns a started publication into "no effect" by guess.
+                if let Some(attempt) = attempt {
+                    return match work_items::deliver::reconcile_delivery(root, goal, &attempt) {
+                        ReconciledDelivery::Recorded(delivery) => Ok(Outcome::Delivered(delivery)),
+                        ReconciledDelivery::NoEffect => Err(WorkFailure::new(Reason::Changed)),
+                        ReconciledDelivery::Uncertain => Err(WorkFailure::new(Reason::Unverified)),
+                    };
+                }
+                Err(match error {
+                    DeliveryError::GateBlocked(report, _) => gate_failure(*report),
+                    DeliveryError::WriterRevoked
+                    | DeliveryError::Stale { .. }
+                    | DeliveryError::Invalid(_) => WorkFailure::new(Reason::Changed),
+                    DeliveryError::Git(_) => git_failure(),
+                    _ => WorkFailure::new(Reason::Unverified),
+                })
+            }
+        };
     }
     command::require_local_record_objects(root).map_err(read_failure)?;
     let git = Git::open_bounded(root, Instant::now() + Duration::from_secs(60), 2048)

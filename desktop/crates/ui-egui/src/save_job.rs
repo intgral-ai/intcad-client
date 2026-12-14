@@ -217,6 +217,8 @@ struct WorkSave {
     session_uid: u64,
     #[cfg(not(target_arch = "wasm32"))]
     completion: Option<crate::control::WorkSaveCompletion>,
+    #[cfg(not(target_arch = "wasm32"))]
+    admission: Option<(std::sync::Arc<std::sync::atomic::AtomicU64>, u64)>,
 }
 
 /// Whether a save still writing belongs to an open design in this checkout. A save in another
@@ -266,7 +268,12 @@ pub fn end_test_save(app: &mut SolveApp) {
 /// One unit of background record work. A newer save replaces a queued older one.
 #[derive(Clone)]
 enum RecordTask {
-    Snapshot { snapshot: intcad_project::work_items::SavedSnapshot, owner: Option<(intcad_project::work_items::Actor, crate::account::RecordWriter)> },
+    Snapshot {
+        snapshot: intcad_project::work_items::SavedSnapshot,
+        owner: Option<(intcad_project::work_items::Actor, crate::account::RecordWriter)>,
+        /// The admission the save was captured under, checked at adoption's durable stages.
+        admission: Option<(std::sync::Arc<std::sync::atomic::AtomicU64>, u64)>,
+    },
     Resnapshot { root: PathBuf, path: PathBuf, writer: crate::account::RecordWriter },
     Current { root: PathBuf, writer: Option<crate::account::RecordWriter> },
 }
@@ -378,6 +385,15 @@ pub(crate) fn start_for_work_with_turn(
     app: &mut SolveApp, lease: crate::work_items_session::WorkLease,
     turn: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 ) -> Result<(), crate::work_items_session::BindError> {
+    let readiness = crate::tickets::readiness_generation(app);
+    start_for_work_with_turn_admitted(app, lease, turn, readiness)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn start_for_work_with_turn_admitted(
+    app: &mut SolveApp, lease: crate::work_items_session::WorkLease,
+    turn: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>, readiness: u64,
+) -> Result<(), crate::work_items_session::BindError> {
     use crate::work_items_session::{BindError, check_save_lease};
     check_save_lease(app, &lease)?;
     let writer = app.account.record_writer().ok_or(BindError::SignedOut)?;
@@ -396,6 +412,7 @@ pub(crate) fn start_for_work_with_turn(
         account: crate::tickets::work_items_account_epoch(app),
         session_uid: app.session.uid,
         completion: None,
+        admission: Some((app.work_items_ready.clone(), readiness)),
     };
     start_with_writer(app, "file.save", serde_json::json!({}), Some(writer), Some(work))
         .then_some(()).ok_or(BindError::SaveUnavailable)
@@ -754,7 +771,7 @@ pub fn after_save(app: &mut SolveApp, capture: SavedCapture) {
     match capture {
         None => {}
         Some(Ok(snapshot)) => {
-            start_record(app, RecordTask::Snapshot { snapshot, owner: None });
+            start_record(app, RecordTask::Snapshot { snapshot, owner: None, admission: None });
         }
         Some(Err(error)) => {
             let Some(root) = current_root(app) else { return };
@@ -783,7 +800,11 @@ fn after_work_save(app: &mut SolveApp, capture: SavedCapture, work: WorkSave) {
             && app.save_record.running.is_none() && app.save_record.queued.is_none() =>
         {
             app.save_record.identity_retry = None;
-            let task = RecordTask::Snapshot { snapshot, owner: Some((work.actor.clone(), work.writer.clone())) };
+            let task = RecordTask::Snapshot {
+                snapshot,
+                owner: Some((work.actor.clone(), work.writer.clone())),
+                admission: work.admission.clone(),
+            };
             let checkout = work.target.checkout.clone();
             work.report(app, RecordStateView::Recording);
             work.notice(app, "ui.window_work_save_recording");
@@ -1078,7 +1099,9 @@ fn run_record_task(
 ) -> Result<intcad_project::work_items::RecordOutcome, intcad_project::work_items::PageError> {
     use intcad_project::work_items::{Git, RecordOutcome, record_current_changes, snapshot_saved};
     let outcome = match task {
-        RecordTask::Snapshot { snapshot, owner } => run_snapshot(snapshot, checkout, owner.as_ref())?,
+        RecordTask::Snapshot { snapshot, owner, admission } => {
+            run_snapshot(snapshot, checkout, owner.as_ref(), admission.as_ref())?
+        }
         RecordTask::Resnapshot { root, path, writer } => {
             if !checkout.verifies_opened(root) {
                 return Err(crate::tickets::work_items_checkout_changed_error());
@@ -1088,7 +1111,7 @@ fn run_record_task(
                 return Err(record_writer_gone());
             }
             match snapshot_saved(path) {
-                Ok(Some(snapshot)) if same_checkout(&snapshot.root, root) => run_snapshot(&snapshot, checkout, None)?,
+                Ok(Some(snapshot)) if same_checkout(&snapshot.root, root) => run_snapshot(&snapshot, checkout, None, None)?,
                 Ok(Some(_)) => RecordOutcome::Superseded,
                 Ok(None) => RecordOutcome::NotRecorded {
                     published: false,
@@ -1135,6 +1158,7 @@ fn run_record_task(
 fn run_snapshot(
     snapshot: &intcad_project::work_items::SavedSnapshot, checkout: &crate::tickets::WorkItemsRootKey,
     owner: Option<&(intcad_project::work_items::Actor, crate::account::RecordWriter)>,
+    admission: Option<&(std::sync::Arc<std::sync::atomic::AtomicU64>, u64)>,
 ) -> Result<intcad_project::work_items::RecordOutcome, intcad_project::work_items::PageError> {
     use intcad_project::work_items::{Git, RecordOutcome, record_saved, snapshot_saved};
     let Ok(git) = Git::open(&snapshot.root) else {
@@ -1152,11 +1176,20 @@ fn run_snapshot(
     let message = format!("Save {}", snapshot.path);
     let outcome = if let Some((actor, writer)) = owner {
         // An admitted capture records its exact bytes once. A new snapshot would require
-        // a new admission; neither an account change nor a moving tip can transfer this one.
-        if !writer.may_start() {
+        // a new admission; neither an account change, a page close/reopen nor a moving tip can
+        // transfer this one.
+        let admitted = || {
+            writer.may_start()
+                && admission.is_none_or(|(live, id)| {
+                    *id != 0 && live.load(std::sync::atomic::Ordering::Acquire) == *id
+                })
+        };
+        if !admitted() {
             return Err(record_writer_gone());
         }
-        return Ok(intcad_project::work_items::action::record_saved_as_checked(&git, snapshot, &message, actor, || writer.may_start()));
+        return Ok(intcad_project::work_items::action::record_saved_as_checked(
+            &git, snapshot, &message, actor, admitted,
+        ));
     } else {
         record_saved(&git, snapshot, &message)
     };

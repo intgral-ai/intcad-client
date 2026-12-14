@@ -2251,9 +2251,8 @@ pub(crate) fn start_goal_handoff(app: &mut SolveApp, ctx: &egui::Context, goal: 
     let binding = crate::work_items_session::bind(app, goal)
         .map_err(|_| Phrase::id("ui.work_items_handoff_recorded"))?;
     app.agent_chat.open = true;
-    if crate::right_rail::open(app) == Some(crate::right_rail::Item::Tickets) {
-        crate::right_rail::toggle(app, crate::right_rail::Item::Tickets);
-    }
+    // Keep the Tickets page loaded behind the conversation: the person can answer from the chat
+    // card, and the admitted handoff needs the same human entry to stay usable.
     let sent = send_with(app, ctx, text, Some(Context::default()));
     if sent.is_err() {
         let _ = crate::work_items_session::end(app, &binding);
@@ -3194,13 +3193,25 @@ pub fn test_in_app_tool_request(
     reply
 }
 
-/// The in-app bridge under the expected id a turn pinned earlier (pre-fix: the live helper).
+/// The in-app bridge under the expected id a turn pinned earlier (it never re-pins).
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 #[doc(hidden)]
 pub fn test_in_app_tool_request_with_expected(
     app: &mut SolveApp, scope: intcad_entitlement::AuthenticatedHostScope, request: Value,
 ) -> std::sync::mpsc::Receiver<Value> {
-    test_in_app_tool_request_live(app, scope, request)
+    let active = test_work_turn(app);
+    let ready = app.work_items_ready.clone();
+    let expected = app.work_items_expected.clone();
+    let account = app.work_items_account.clone();
+    let expected_account = app.work_items_expected_account.clone();
+    let (tools, queue) = std::sync::mpsc::channel();
+    app.agent_chat.tools_rx = Some(queue);
+    let (send, reply) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let answer = host_bridge::test_in_app_server(tools, active, scope, ready, expected, account, expected_account).handle(request);
+        let _ = send.send(answer.expect("the fixture sends a request with an id"));
+    });
+    reply
 }
 
 /// The live in-app bridge with an explicit page generation, so a stale pin is driven.
@@ -3496,18 +3507,14 @@ pub fn poll(app: &mut SolveApp, ctx: &egui::Context) {
     let bridge_scope_check = desktop_bridge_scope_check(app);
     #[cfg(not(target_arch = "wasm32"))]
     let bridge_was_authorized = std::mem::replace(&mut app.agent_chat.bridge_authorized, bridge_scope_check.is_some());
-    #[cfg(not(target_arch = "wasm32"))]
-    if bridge_scope_check.is_some() {
-        crate::tickets::pin_readiness_generation(app);
-    }
     if let Some(backend) = app.agent_chat.backend.as_mut() {
         backend.set_document(&stamp.document_id, stamp.revision);
         #[cfg(not(target_arch = "wasm32"))]
         match bridge_scope_check {
             Some(check) => {
+                // The turn's admission was pinned once when it started; a reload or any other
+                // key change revokes it, and the assistant needs a new turn to adopt one.
                 backend.set_bridge_scope_check(Some(check));
-                backend.set_work_ready(Some(app.work_items_ready.clone()), Some(app.work_items_expected.clone()),
-                    Some(app.work_items_account.clone()), Some(app.work_items_expected_account.clone()));
             }
             // The account or its durable journal is no longer usable: a call already in the turn
             // must not keep the authority it was started with.

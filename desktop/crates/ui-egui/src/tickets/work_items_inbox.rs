@@ -265,11 +265,15 @@ impl State {
         self.scope.as_ref().is_some_and(|scope| scope.live.copy().is_some())
     }
 
-    /// Whether the bound goal's control session is the one this inbox serves right now.
-    pub(super) fn goal_controls_ready(&self, goal: &str) -> bool {
+    /// Whether the loaded, writable inbox of the current generation serves this exact bound
+    /// session and holds the goal's human controls.
+    pub(super) fn goal_controls_ready(&self, goal: &str, session: u64) -> bool {
         self.human_controls_ready()
+            && self.snapshot.loaded
+            && !self.snapshot.read_only
+            && self.snapshot.goals.iter().any(|row| row.goal == goal)
             && self.scope.as_ref().is_some_and(|scope| {
-                scope.session.as_ref().is_some_and(|(bound, _)| bound == goal)
+                scope.session.as_ref().is_some_and(|(bound, number)| bound == goal && *number == session)
             })
     }
 
@@ -328,7 +332,7 @@ fn scope(app: &mut SolveApp) -> Scope {
     let live = work_items_session::context(app);
     let session = app.work_items_session.inbox_session(&live, &app.agent_chat.conversation);
     let writer = app.account.record_writer();
-    Scope { live, session, writer, assistant_available: work_items_session::dispatch::ready(app) }
+    Scope { live, session, writer, assistant_available: work_items_session::dispatch::panel_available(app) }
 }
 
 fn generation() -> u64 {

@@ -527,10 +527,10 @@ fn pin_is_selected(state: &super::State, request: &Request) -> bool {
 }
 
 pub(super) fn visibility(app: &mut SolveApp, shown: bool) {
-    let was_visible = std::mem::replace(&mut app.tickets.work_items_goal.visible, shown);
-    if was_visible && !visible(app) && !finishing_confirmed_change_on_quit(app) {
-        invalidate_from_design(&mut app.tickets, app.session.path.as_deref());
-    }
+    // Hiding the page (another rail item or the Assistant) is not revocation: the controller
+    // keeps a loaded, activated Tickets page usable while a goal is bound. Only an explicit
+    // close (`tickets::page_closed`) or an unload (`goal_page_reset(false)`) revokes it.
+    app.tickets.work_items_goal.visible = shown;
 }
 
 fn finishing_confirmed_change_on_quit(app: &SolveApp) -> bool {
