@@ -505,7 +505,7 @@ export type TicketStringKey =
   | 'workItemsRecordInspect' | 'workItemsRecordInspectClose' | 'workItemsRecordBase' | 'workItemsRecordCurrent' | 'workItemsRecordCheckSettled'
   | 'workItemsRecordManual' | 'workItemsRecordRecoveryError' | 'workItemsRecordSignIn' | 'workItemsRecordSignInSummary' | 'workItemsRecordSignInNext'
   | 'workItemsSignInUnavailable'
-  | 'workItemsRecoveryCompleted' | 'workItemsRecoveryUndone' | 'workItemsRecoveryRunning'
+  | 'workItemsRecoveryCompleted' | 'workItemsRecoveryUndone' | 'workItemsRecoveryNotApplied' | 'workItemsRecoveryRunning'
   | 'workItemsRecoveryWaiting' | 'workItemsRecoveryForce' | 'workItemsRecoveryForceWarning'
   | 'workItemsRecoveryRestore' | 'workItemsRecoveryKeep' | 'workItemsRecoveryKept' | 'workItemsPublishOpenTask'
   | 'workItemsRecoveryReplace' | 'workItemsRecoveryDiffer' | 'workItemsRecoveryManualOnly'
@@ -681,7 +681,7 @@ export interface WorkItemsUnrecorded {
   /** A live or interrupted writer lock; staleness is decided natively, never by the page. */
   lock?: { pid: number | null; error: WorkItemsError | null } | null;
   /** Checked-out publications an interrupted recovery finished and/or restored. */
-  recovered?: { completed: boolean; undone: boolean } | null;
+  recovered?: { completed: boolean; undone: boolean; notApplied?: boolean } | null;
   /** A recovery scan waiting for this checkout's save, record job or file load. */
   recoveryWait?: { waiting: boolean; canForce: boolean } | null;
   /** The native Recover action is running on a worker. */

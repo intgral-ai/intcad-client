@@ -684,6 +684,14 @@ pub fn tick(app: &mut SolveApp, wait: bool) {
     if let Some(copy) = &copy {
         adopt_saved_copy(app, session_uid, copy);
     }
+    if r.is_ok()
+        && let Some(failed) = app.save_record.last.as_ref()
+        && matches!(failed.view, RecordStateView::SaveFailed(_))
+    {
+        // The save that the refusal asked for succeeded; the earlier refusal no longer applies.
+        app.save_record.last = None;
+        app.save_record.last_checkout = None;
+    }
     if session_uid == app.session.uid {
         app.finish_command(command, &r);
     } else {

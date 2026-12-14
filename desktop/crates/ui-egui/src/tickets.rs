@@ -4547,6 +4547,7 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsRecordManual", "ui.work_items_record_manual"),
         ("workItemsRecordRecoveryError", "ui.work_items_record_recovery_error"),
         ("workItemsRecoveryCompleted", "ui.work_items_recovery_completed"),
+        ("workItemsRecoveryNotApplied", "ui.work_items_recovery_not_applied"),
         ("workItemsRecoveryUndone", "ui.work_items_recovery_undone"),
         ("workItemsRecoveryWaiting", "ui.work_items_recovery_waiting"),
         ("workItemsRecoveryForce", "ui.work_items_recovery_force"),

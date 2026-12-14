@@ -151,6 +151,8 @@ pub struct RecoveryWait {
 pub struct RecoveryNotice {
     pub completed: bool,
     pub undone: bool,
+    /// A confirmed publication was settled without writing anything.
+    pub not_applied: bool,
 }
 
 /// An interrupted publication recovery running on a worker, so the owner never blocks on Git.
@@ -1419,10 +1421,11 @@ pub(crate) fn apply_recovery(state: &mut State, outcomes: Vec<Recovery>) -> (Opt
                 notice.undone = true;
                 reload_paths.extend(paths);
             }
+            Recovery::OriginalIntact { publication: true, .. } => notice.not_applied = true,
             _ => {}
         }
     }
-    ((notice.completed || notice.undone).then_some(notice), reload_paths)
+    ((notice.completed || notice.undone || notice.not_applied).then_some(notice), reload_paths)
 }
 
 /// The installed design paths in recovery outcomes, so a late recovery for another checkout can

@@ -3243,7 +3243,11 @@ pub enum Recovery {
     /// The saved adoption's commit was verified and its journal removed.
     AdoptionRecorded { action: String, commit: String },
     /// The action had not committed; the original work-tree bytes were already intact.
-    OriginalIntact(String),
+    OriginalIntact {
+        action: String,
+        /// The settled journal belonged to a publication the person had confirmed.
+        publication: bool,
+    },
     /// A checked-out publication was finished after an interruption. `paths` are the files the
     /// publication installed, for the owner's guarded reload.
     PublicationCompleted { action: String, paths: Vec<String> },
@@ -4431,7 +4435,7 @@ fn recover_journals(git: &Git) -> Result<Vec<Recovery>, ActionError> {
         {
             let pending = git.private(&format!("pending/{}", journal.action))?;
             archive_action(git, &journal, &path, &backups, &staging, &pending)?;
-            outcomes.push(Recovery::OriginalIntact(journal.action));
+            outcomes.push(Recovery::OriginalIntact { action: journal.action, publication: journal.publication.is_some() });
             continue;
         }
         // Neither state can be proven. Preserve both for a person and never overwrite a file.
@@ -6464,7 +6468,7 @@ pub(super) mod tests {
                 assert_eq!(git.resolve("HEAD").unwrap(), head);
                 assert_eq!(git.ref_target(&task).unwrap(), tip);
             } else {
-                assert!(matches!(&outcomes[..], [Recovery::OriginalIntact(_)]));
+                assert!(matches!(&outcomes[..], [Recovery::OriginalIntact { .. }]));
                 assert!(!marker.exists());
                 assert_eq!(git.resolve("HEAD").unwrap(), base);
                 assert!(git.ref_target(&task).unwrap().is_none());
@@ -6599,7 +6603,7 @@ pub(super) mod tests {
             let outcomes = recover(&git).unwrap();
             assert!(!lock.exists());
             let archive = match (stop, external, outcomes.as_slice()) {
-                ("publication-journal", false, [Recovery::OriginalIntact(id)]) => Some(git.private("pending").unwrap().join(id)),
+                ("publication-journal", false, [Recovery::OriginalIntact { action: id, publication: true }]) => Some(git.private("pending").unwrap().join(id)),
                 ("publication-ref", false, [Recovery::PublicationCompleted { .. }]) => None,
                 (_, true, [Recovery::Manual { directory, .. }]) => Some(directory.clone()),
                 _ => panic!("{stop}: {outcomes:?}"),
@@ -7025,7 +7029,7 @@ pub(super) mod tests {
             let outcome = crate::work_items::lock::ignore_guard_identity_for_test(|| recover(&git)).unwrap();
             assert!(!lock.exists(), "recovery releases the reclaimed writer lock");
             let archive = match (stop, outcome.as_slice()) {
-                ("before-install", [Recovery::OriginalIntact(id)]) => Some(git.private("pending").unwrap().join(id)),
+                ("before-install", [Recovery::OriginalIntact { action: id, publication: false }]) => Some(git.private("pending").unwrap().join(id)),
                 ("after-ref", [Recovery::Cleaned(_)]) => None,
                 ("installed:first.txt" | "installed:second.txt" | "before-ref",
                     [Recovery::Manual { directory, .. }]) => Some(directory.clone()),
@@ -7248,7 +7252,7 @@ pub(super) mod tests {
                 let outcomes = recover(&git).unwrap();
                 match stop {
                     "publication-ref" => assert!(matches!(outcomes.as_slice(), [Recovery::PublicationCompleted { .. }]), "{label}/{stop}: {outcomes:?}"),
-                    _ => assert!(matches!(outcomes.as_slice(), [Recovery::OriginalIntact(_)]), "{label}/{stop}: {outcomes:?}"),
+                    _ => assert!(matches!(outcomes.as_slice(), [Recovery::OriginalIntact { .. }]), "{label}/{stop}: {outcomes:?}"),
                 }
                 assert_eq!(std::fs::read(root.join(".~Box.sc.lock")).unwrap(), b"editor lock");
                 assert_eq!(std::fs::read(root.join("Box.sc.bak")).unwrap(), b"editor backup");

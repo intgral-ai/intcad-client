@@ -1579,7 +1579,7 @@ fn recover(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     let listed: Vec<Value> = outcomes.iter().map(|outcome| match outcome {
         work_items::action::Recovery::Cleaned(action)
         | work_items::action::Recovery::AdoptionRecorded { action, .. } => json!({"action": action, "outcome": "cleaned"}),
-        work_items::action::Recovery::OriginalIntact(action) => json!({"action": action, "outcome": "original_intact"}),
+        work_items::action::Recovery::OriginalIntact { action, publication } => json!({"action": action, "outcome": "original_intact", "publication": publication}),
         work_items::action::Recovery::PublicationCompleted { action, paths } => json!({"action": action, "outcome": "publication_completed", "paths": paths}),
         work_items::action::Recovery::PublicationRestored { action, paths } => json!({"action": action, "outcome": "publication_restored", "paths": paths}),
         work_items::action::Recovery::SavedNotRecorded { action, paths } => json!({"action": action, "outcome": "saved_not_recorded", "paths": paths}),

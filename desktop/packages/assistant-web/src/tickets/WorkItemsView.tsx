@@ -171,6 +171,8 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
     || (unrecorded.recoveryArchives?.length ?? 0) > 0 || !!unrecorded.keptArchive
     || !!unrecorded.error || !!unrecorded.lock || !!unrecorded.recovered || !!unrecorded.recoveryWait?.waiting
     || recoveryRunning);
+  // A failed read derives none of the unrecorded states: only saved changes get that heading.
+  const unrecordedHeading = !!unrecorded && (unrecorded.paths.length > 0 || unrecorded.manual.length > 0);
   const recordNow = () => post({ type: 'ticket_work_items_record_now', context });
   const recoverLock = () => post({ type: 'ticket_work_items_lock_recover', context });
   const recoverAnyway = () => post({ type: 'ticket_work_items_recovery_force', context });
@@ -730,9 +732,9 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
           </div>
         )}
         {banner && unrecorded && (
-          <section role="status" data-work-items-unrecorded aria-label={words.workItemsRecordUnrecordedTitle}
+          <section role="status" data-work-items-unrecorded aria-label={unrecordedHeading ? words.workItemsRecordUnrecordedTitle : undefined}
             className="mb-3 space-y-2 rounded-md border border-border bg-card px-3 py-2 text-sm">
-            {(unrecorded.paths.length > 0 || unrecorded.manual.length > 0 || !!unrecorded.error) && <h2 className="text-sm font-semibold">{words.workItemsRecordUnrecordedTitle}</h2>}
+            {unrecordedHeading && <h2 className="text-sm font-semibold">{words.workItemsRecordUnrecordedTitle}</h2>}
             {recoveryRunning && <p role="status" data-work-items-recovery-running>{words.workItemsRecoveryRunning}</p>}
             {unrecorded.recoveryWait?.waiting && <div role="status" data-work-items-recovery-wait className="space-y-1">
               <p>{words.workItemsRecoveryWaiting}</p>
@@ -780,6 +782,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
             </div> : null}
             {unrecorded.recovered?.completed && <p role="status" data-work-items-recovery>{words.workItemsRecoveryCompleted}</p>}
             {unrecorded.recovered?.undone && <p role="status" data-work-items-recovery>{words.workItemsRecoveryUndone}</p>}
+            {unrecorded.recovered?.notApplied && <p role="status" data-work-items-recovery>{words.workItemsRecoveryNotApplied}</p>}
             {unrecorded.lock && !recordBusy && <div role="status" data-work-items-lock className="flex flex-wrap items-center gap-2">
               <p className="min-w-0 flex-1 break-words text-sm">{words.workItemsLockNotice}</p>
               {canComment && <Button size="sm" disabled={owned} onClick={recoverLock}>{words.workItemsLockRecover}</Button>}

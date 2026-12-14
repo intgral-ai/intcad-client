@@ -1185,8 +1185,8 @@ fn panel_save_failure_clears_when_the_design_is_saved() {
     host.save("file.save_as", json!({"path": destination, "overwrite": true}));
     assert!(ui::save_job::record_status(&host.app).is_some(), "the failed Save As is shown");
     host.save("file.save", json!({}));
-    assert!(ui::save_job::record_status(&host.app).is_none(),
-        "a successful save clears the earlier 'not saved' refusal");
+    let shown = host.state()["workItemsRecord"].to_string();
+    assert!(!shown.contains("not been saved"), "a successful save clears the earlier 'not saved' refusal: {shown}");
 }
 
 #[test]

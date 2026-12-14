@@ -41,7 +41,8 @@ export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, s
   const review = storedReview?.context === context && storedReview.item === item
     && storedReview.tip === sheet?.tip && storedReview.reference === `refs/heads/task/${item}` ? storedReview : undefined;
   const pending = shown && (!reply || reply.status === 'pending');
-  const pinChanged = shown && !publication && !pending && sheet.tip !== pin?.tip;
+  // A missing pin is a read that did not land, never a changed version.
+  const pinChanged = shown && !publication && !pending && !!pin && sheet.tip !== pin.tip;
   const stale = publication?.status === 'stale' || reply?.status === 'stale'
     || (reply?.status === 'ready' && reply.stale) || pinChanged || (shown && sheet.request === staleRequest);
 

@@ -1918,7 +1918,7 @@ mod delivery_tests {
                     assert_eq!(std::fs::read(root.join("Box.sc")).unwrap(), created_design(&root));
                 }
                 "publication-journal" => {
-                    assert!(matches!(outcomes.as_slice(), [Recovery::OriginalIntact(_)]), "{stop}: {outcomes:?}");
+                    assert!(matches!(outcomes.as_slice(), [Recovery::OriginalIntact { .. }]), "{stop}: {outcomes:?}");
                     assert_eq!(git.resolve("refs/heads/main").unwrap(), base);
                     assert_eq!(std::fs::read(root.join("Box.sc")).unwrap(), created_design(&root));
                 }
