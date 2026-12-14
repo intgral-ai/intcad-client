@@ -348,6 +348,25 @@ enum Outcome {
     Delivered(Delivery),
 }
 
+#[cfg(feature = "test-support")]
+static AFTER_WINDOW_WRITE: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>> =
+    std::sync::Mutex::new(None);
+
+/// Host tests: run once on the worker thread after its write returns and before it reports the
+/// result, so a test can change the account across that gap.
+#[cfg(feature = "test-support")]
+pub(crate) fn test_after_window_write(callback: impl FnOnce() + Send + 'static) {
+    assert!(AFTER_WINDOW_WRITE.lock().unwrap().replace(Box::new(callback)).is_none());
+}
+
+#[cfg(feature = "test-support")]
+fn after_window_write() {
+    let hook = AFTER_WINDOW_WRITE.lock().unwrap().take();
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
 pub(crate) fn ready(app: &SolveApp) -> bool {
     #[cfg(feature = "test-support")]
     {
@@ -669,6 +688,8 @@ fn start_with_effect(
             );
             #[cfg(feature = "test-support")]
             measured.store(work_items::git::test_spawn_count(), Ordering::Relaxed);
+            #[cfg(feature = "test-support")]
+            after_window_write();
             let _ = send.send(answer);
         })
         .map_err(|_| WorkFailure::new(Reason::Unavailable))?;
@@ -773,14 +794,18 @@ fn execute(
     }
     let goal = lease.goal();
     let writes = action.writes();
-    let check_writer = || {
-        if !checkout.verifies_opened(root)
-            || !copy.verifies_opened(lease.copy())
-            || !lease
+    // The writer predicate the project's write boundary rechecks; `check_writer` also records
+    // that this worker started a write.
+    let writer_ok = || {
+        checkout.verifies_opened(root)
+            && copy.verifies_opened(lease.copy())
+            && lease
                 .branch()
                 .is_some_and(|branch| super::save_branch_matches(lease.copy(), branch))
-            || writer.as_ref().is_some_and(|writer| !writer.may_start())
-        {
+            && writer.as_ref().is_none_or(|writer| writer.may_start())
+    };
+    let check_writer = || {
+        if !writer_ok() {
             Err(WorkFailure::new(Reason::Changed))
         } else {
             if writes {
@@ -896,8 +921,20 @@ fn execute(
             .as_str()
             .ok_or_else(|| WorkFailure::new(Reason::Invalid))?;
         let found = store.load(id).map_err(read_failure)?;
+        // Pin the definition to the version read and refuse a typed member that does not parse:
+        // a partial item would state a version whose kind cannot be interpreted.
+        let item = found
+            .item
+            .ok_or_else(|| WorkFailure::new(Reason::Incomplete))?;
+        let bytes = git
+            .blob(&found.tip, &work_items::Item::path(id))
+            .map_err(read_failure)?
+            .ok_or_else(|| WorkFailure::new(Reason::Incomplete))?;
+        if command::typed_view(&item, &bytes).1.is_some() {
+            return Err(WorkFailure::new(Reason::Incomplete));
+        }
         return Ok(Outcome::Command(
-            json!({"item": found.item, "version": found.tip}),
+            json!({"item": item, "version": found.tip}),
         ));
     }
     if matches!(
@@ -912,32 +949,29 @@ fn execute(
         }
         let (_, mut subjects) = gate::goal_scope(&tasks, &goal_item);
         if kind == Kind::OpenDecisions {
-            params.insert("ids".into(), json!(subjects));
-        } else {
-            let related_decisions = tasks
-                .iter()
-                .filter_map(|task| task.item.as_ref())
-                .filter(|item| {
-                    item.kind == "decision"
-                        && item
-                            .links
-                            .iter()
-                            .any(|link| link.rel == "resolves" && subjects.contains(&link.id))
-                })
-                .map(|item| item.id.clone())
-                .collect::<Vec<_>>();
-            subjects.extend(related_decisions);
-            let allowed = |value: &Value| value.as_str().is_some_and(|id| subjects.contains(id));
-            let permitted = match kind {
-                Kind::Check => allowed(&params["item"]),
-                Kind::OpenDecision => params["resolves"]
-                    .as_array()
-                    .is_some_and(|items| !items.is_empty() && items.iter().all(allowed)),
-                _ => allowed(&params["id"]),
-            };
-            if !permitted {
-                return Err(WorkFailure::new(Reason::Invalid));
+            // Answer from this inventory: the command would discover every task ref again.
+            let mut decisions = Vec::new();
+            for id in gate::open_decisions(&tasks, &subjects) {
+                let item = tasks
+                    .iter()
+                    .find(|task| task.id == id)
+                    .and_then(|task| task.item.as_ref())
+                    .ok_or_else(|| WorkFailure::new(Reason::Incomplete))?;
+                decisions.push(json!({ "item": item }));
             }
+            return Ok(Outcome::Command(json!({ "decisions": decisions })));
+        }
+        subjects.extend(gate::open_decisions(&tasks, &subjects));
+        let allowed = |value: &Value| value.as_str().is_some_and(|id| subjects.contains(id));
+        let permitted = match kind {
+            Kind::Check => allowed(&params["item"]),
+            Kind::OpenDecision => params["resolves"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty() && items.iter().all(allowed)),
+            _ => allowed(&params["id"]),
+        };
+        if !permitted {
+            return Err(WorkFailure::new(Reason::Invalid));
         }
     }
     let mut reviewed_item = None;
@@ -1070,18 +1104,26 @@ fn execute(
     check_writer()?;
     let params = Value::Object(params);
     let value = if kind == Kind::Create {
-        command::execute_window_create(&session, &host, &params, goal, phase_destination.as_deref())
+        command::execute_window_create(
+            &session, &host, &params, goal, phase_destination.as_deref(), &writer_ok,
+        )
     } else if kind == Kind::Edit {
-        command::execute_window_edit(&session, &host, &params)
+        command::execute_window_edit(&session, &host, &params, &writer_ok)
     } else if writes {
-        command::execute(&mut session, &host, command, &params)
-            .ok_or_else(|| WorkFailure::new(Reason::Unavailable))?
+        match command::execute_window_write(&session, &host, command, &params, &writer_ok) {
+            Some(result) => result,
+            None => command::execute(&mut session, &host, command, &params)
+                .ok_or_else(|| WorkFailure::new(Reason::Unavailable))?,
+        }
     } else {
         command::execute_window_record_read(&mut session, &host, command, &params)
             .ok_or_else(|| WorkFailure::new(Reason::Unavailable))?
     }
     .map_err(|error| {
         WorkFailure::new(match (kind, error) {
+            // The project's write boundary rechecks this writer; a refusal while it is revoked
+            // means the write never recorded, not that its outcome is unknown.
+            _ if writes && !writer_ok() => Reason::Changed,
             (Kind::Edit, solidcraft_engine::EngineError::Refused { .. }) => {
                 Reason::PersonMustDecide
             }

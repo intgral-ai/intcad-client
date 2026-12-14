@@ -927,6 +927,9 @@ impl AgentChat {
             b.shutdown(wait);
         }
         for h in self.held.drain(..) {
+            if let Some(turn) = &h.req.chat_turn {
+                turn.store(false, std::sync::atomic::Ordering::Relaxed);
+            }
             let _ = h.req.reply.send(json!({"ok": false, "error": "the agent chat stopped"}));
         }
         for i in &mut self.items {

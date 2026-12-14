@@ -2811,8 +2811,18 @@ fn finish_request(app: &mut SolveApp, req: &ControlRequest, admission: &Admissio
         settle_request_evidence(app, req, admission, decision, evidence)
     };
     if !decision.allowed() {
+        // A result that happened belongs to the turn and account that admitted it. Report the
+        // write only while that same live turn still holds the authority; a result that arrives
+        // after an account change is a refusal for the new session, never its own success.
         #[cfg(not(target_arch = "wasm32"))]
-        if dedicated_project_write(req) && matches!(evidence, ResultEvidence::Effect)
+        let same_writer = !chat_turn_cancelled(req.chat_turn.as_deref())
+            && req.admission_scope.as_ref().is_none_or(|admitted| {
+                host_authority(app).is_some_and(|(live, _, _)| live == admitted)
+            });
+        #[cfg(not(target_arch = "wasm32"))]
+        if same_writer
+            && dedicated_project_write(req)
+            && matches!(evidence, ResultEvidence::Effect)
             && let Outcome::Done(reply) = out
         {
             return Outcome::Done(with_settlement_notice(reply, notice.as_ref()));

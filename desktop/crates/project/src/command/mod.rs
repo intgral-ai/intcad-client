@@ -11,6 +11,7 @@ mod ticket_target;
 mod work_items;
 
 pub use ticket_target::{TicketTarget, TicketTargetError};
+pub use work_items::typed_view;
 
 type Run = fn(&mut Session, &Host, &Value) -> Result<Value>;
 
@@ -168,13 +169,35 @@ pub fn execute_window_record_read(session: &mut Session, host: &Host, id: &str, 
 /// Create a Work Item under the goal supplied by the native window, not the tool.
 pub fn execute_window_create(
     session: &Session, host: &Host, params: &Value, enclosing: &str, destination: Option<&str>,
+    admit: &dyn Fn() -> bool,
 ) -> Result<Value> {
-    work_items::create_in_scope(session, host, params, Some(enclosing), destination)
+    work_items::create_in_scope(session, host, params, Some(enclosing), destination, admit)
 }
 
 /// Keep the native assistant's edit restrictions out of the ordinary project command.
-pub fn execute_window_edit(session: &Session, host: &Host, params: &Value) -> Result<Value> {
-    work_items::edit_in_scope(session, host, params, true)
+pub fn execute_window_edit(
+    session: &Session, host: &Host, params: &Value, admit: &dyn Fn() -> bool,
+) -> Result<Value> {
+    work_items::edit_in_scope(session, host, params, true, admit)
+}
+
+/// The window's generic record writes, each rechecking the admitted writer before it records.
+/// `None` leaves dispatch to another route.
+pub fn execute_window_write(
+    session: &Session, host: &Host, id: &str, params: &Value, admit: &dyn Fn() -> bool,
+) -> Option<Result<Value>> {
+    match resolve_id(id)? {
+        "work_item.check" => Some(work_items::check_in_scope(session, host, params, admit)),
+        "work_item.comment" => Some(work_items::comment_in_scope(session, host, params, admit)),
+        "work_item.integrate" => Some(work_items::integrate_in_scope(session, host, params, admit)),
+        "work_item.link_requirement" => {
+            Some(work_items::link_requirement_in_scope(session, host, params, admit))
+        }
+        "work_item.open_decision" => {
+            Some(work_items::open_decision_in_scope(session, host, params, admit))
+        }
+        _ => None,
+    }
 }
 
 /// Run a recognized private command. `None` leaves dispatch to the caller; a refusal

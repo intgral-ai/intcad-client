@@ -378,7 +378,9 @@ fn recorded_event_actor(
 }
 
 /// The typed view of one item, or the reason its typed members cannot be read.
-fn typed_view(item: &Item, bytes: &[u8]) -> (Value, Option<String>) {
+/// The typed member view and, when it does not parse, the reason. Shared with the window's
+/// inspect so both routes refuse the same malformed definition.
+pub fn typed_view(item: &Item, bytes: &[u8]) -> (Value, Option<String>) {
     match item.kind.as_str() {
         "requirement" => match kinds::requirement(bytes) {
             Ok(spec) => {
@@ -567,12 +569,22 @@ fn inspect(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     reply(value, "work_item.inspect")
 }
 
+/// A write admitted for a native writer rechecks that writer just before it records.
+fn admit_or_refuse(admit: &dyn Fn() -> bool, command: &str) -> Result<()> {
+    if admit() {
+        Ok(())
+    } else {
+        Err(bad(command, "the original writer is no longer authorized"))
+    }
+}
+
 fn create(s: &Session, host: &Host, p: &Value) -> Result<Value> {
-    create_in_scope(s, host, p, None, None)
+    create_in_scope(s, host, p, None, None, &|| true)
 }
 
 pub(super) fn create_in_scope(
     s: &Session, host: &Host, p: &Value, enclosing: Option<&str>, destination: Option<&str>,
+    admit: &dyn Fn() -> bool,
 ) -> Result<Value> {
     const ID: &str = "work_item.create";
     let root = root(s, host, p, ID)?;
@@ -614,6 +626,9 @@ pub(super) fn create_in_scope(
         extra,
     };
     let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
+    #[cfg(any(test, feature = "test-support"))]
+    work_items::store::test_hooks::before_create();
+    admit_or_refuse(admit, ID)?;
     let created = match enclosing.filter(|_| draft.kind == "goal") {
         Some(enclosing) => store.create_phase_goal(&actor, draft, enclosing,
             destination.ok_or_else(|| bad(ID, "review the enclosing goal's destination first"))?),
@@ -653,6 +668,12 @@ fn parse_links_for(p: &Value, command: &str) -> Result<Vec<Link>> {
 }
 
 fn comment(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    comment_in_scope(s, host, p, &|| true)
+}
+
+pub(super) fn comment_in_scope(
+    s: &Session, host: &Host, p: &Value, admit: &dyn Fn() -> bool,
+) -> Result<Value> {
     const ID: &str = "work_item.comment";
     let root = root(s, host, p, ID)?;
     only(p, ID, &["id", "actor", "text", "action", "path"])?;
@@ -661,6 +682,7 @@ fn comment(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     let text = str_(p, "text").ok_or_else(|| bad(ID, "missing `text`"))?;
     let action = str_(p, "action");
     let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
+    admit_or_refuse(admit, ID)?;
     let commit = store
         .comment(id, &actor, text, action)
         .map_err(|error| bad(ID, error.to_string()))?;
@@ -680,10 +702,12 @@ fn comment(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 }
 
 fn edit(s: &Session, host: &Host, p: &Value) -> Result<Value> {
-    edit_in_scope(s, host, p, false)
+    edit_in_scope(s, host, p, false, &|| true)
 }
 
-pub(super) fn edit_in_scope(s: &Session, host: &Host, p: &Value, protect: bool) -> Result<Value> {
+pub(super) fn edit_in_scope(
+    s: &Session, host: &Host, p: &Value, protect: bool, admit: &dyn Fn() -> bool,
+) -> Result<Value> {
     const ID: &str = "work_item.edit";
     let root = root(s, host, p, ID)?;
     only(
@@ -758,6 +782,7 @@ pub(super) fn edit_in_scope(s: &Session, host: &Host, p: &Value, protect: bool) 
         return Err(bad(ID, "the definition changed before this edit"));
     }
     let why = str_(p, "why");
+    admit_or_refuse(admit, ID)?;
     let edited = store
         .edit_as(&actor, &item, Some(seen), why)
         .map_err(|error| bad(ID, error.to_string()))?;
@@ -846,6 +871,12 @@ fn verify_volume(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 }
 
 fn check(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    check_in_scope(s, host, p, &|| true)
+}
+
+pub(super) fn check_in_scope(
+    s: &Session, host: &Host, p: &Value, admit: &dyn Fn() -> bool,
+) -> Result<Value> {
     const ID: &str = "work_item.check";
     let root = root(s, host, p, ID)?;
     only(
@@ -921,6 +952,7 @@ fn check(s: &Session, host: &Host, p: &Value) -> Result<Value> {
             .map_err(|error| bad("work_item.check", error.to_string()))?,
     };
     let action = str_(p, "action");
+    admit_or_refuse(admit, ID)?;
     let commit = work_items::check::record_report(&root, item, &actor, &check, action)
         .map_err(|error| bad(ID, error.to_string()))?;
     let label = if commit.recorded {
@@ -967,6 +999,12 @@ fn confirm_requirement(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 }
 
 fn link_requirement(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    link_requirement_in_scope(s, host, p, &|| true)
+}
+
+pub(super) fn link_requirement_in_scope(
+    s: &Session, host: &Host, p: &Value, admit: &dyn Fn() -> bool,
+) -> Result<Value> {
     const ID: &str = "work_item.link_requirement";
     let root = root(s, host, p, ID)?;
     only(p, ID, &["goal", "requirement", "seen", "path"])?;
@@ -975,6 +1013,7 @@ fn link_requirement(s: &Session, host: &Host, p: &Value) -> Result<Value> {
         str_(p, name).ok_or_else(|| bad(ID, format!("missing `{name}`")))
     };
     let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
+    admit_or_refuse(admit, ID)?;
     let commit = store
         .link_requirement(
             &actor,
@@ -1007,6 +1046,12 @@ fn carry_requirement(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 }
 
 fn open_decision(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    open_decision_in_scope(s, host, p, &|| true)
+}
+
+pub(super) fn open_decision_in_scope(
+    s: &Session, host: &Host, p: &Value, admit: &dyn Fn() -> bool,
+) -> Result<Value> {
     const ID: &str = "work_item.open_decision";
     let root = root(s, host, p, ID)?;
     only(
@@ -1036,6 +1081,7 @@ fn open_decision(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     )
     .map_err(|error| bad(ID, format!("`alternatives`: {error}")))?;
     let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
+    admit_or_refuse(admit, ID)?;
     let created = store
         .open_decision(&actor, title, description, &resolves, alternatives)
         .map_err(|error| bad(ID, error.to_string()))?;
@@ -1230,6 +1276,12 @@ fn migrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 }
 
 fn integrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    integrate_in_scope(s, host, p, &|| true)
+}
+
+pub(super) fn integrate_in_scope(
+    s: &Session, host: &Host, p: &Value, admit: &dyn Fn() -> bool,
+) -> Result<Value> {
     const ID: &str = "work_item.integrate";
     let root = root(s, host, p, ID)?;
     only(p, ID, &["source", "target", "integrationId", "item", "resolutions", "path"])?;
@@ -1272,6 +1324,7 @@ fn integrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
             return Err(bad(ID, format!("duplicate resolution for `{path}`")));
         }
     }
+    admit_or_refuse(admit, ID)?;
     let mut integration = if let Some(id) = optional_text("integrationId")? {
         if p.get("source").is_some() || p.get("target").is_some() {
             return Err(bad(ID, "resume with `integrationId` instead of `source` and `target`"));
@@ -1309,7 +1362,12 @@ fn integrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
         );
     }
     let candidate = integration
-        .finish_review(None, &actor, &format!("Work Items: integrate {} into {}\n", integration.source_tip(), integration.target()))
+        .finish_review_authorized(
+            None,
+            &actor,
+            &format!("Work Items: integrate {} into {}\n", integration.source_tip(), integration.target()),
+            admit,
+        )
         .map_err(|error| bad("work_item.integrate", error.to_string()))?;
     reply(
         json!({
