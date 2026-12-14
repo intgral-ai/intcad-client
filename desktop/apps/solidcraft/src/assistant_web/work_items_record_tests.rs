@@ -2266,7 +2266,7 @@ fn page_state_carries_the_signed_in_actor_labels() {
     let state = host.state();
     assert_eq!(state["workItemsSelfActor"], json!({"human": "alice", "agent": null}),
         "a signed-in person's actor labels travel with the page");
-    host.app.tickets.host.agent = Some("claude".into());
+    ui::tickets::set_host_agent(&mut host.app, Some("claude"));
     assert_eq!(host.state()["workItemsSelfActor"]["agent"], "agent claude for alice",
         "the assistant's label for this account is the one the app records");
     let mut signed_out = Host::signed_out("self-actor-out");
