@@ -135,13 +135,8 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
         {kind === 'result' ? words.workItemsResultClose : words.workItemsSnapshotClose}
       </Button>
       <p className="text-sm text-muted-foreground">{kind === 'result' ? words.workItemsResultScope : words.workItemsSnapshotScope}</p>
-      {snapshot && !resultView && <details className="text-xs">
-        <summary>{words.workItemsTechnicalDetails}</summary>
-        <dl className="space-y-2">
-          <Field label={words.workItemsSnapshotCommit} value={snapshot.commit} />
-          <Field label={words.workItemsHistoryPath} value={snapshot.receiptPath} />
-        </dl>
-      </details>}
+      {snapshot && !resultView && <TechnicalDetails words={words}
+        text={`${words.workItemsSnapshotCommit}: ${snapshot.commit}\n${words.workItemsHistoryPath}: ${snapshot.receiptPath}`} />}
       {resultView && <>
         <dl className="space-y-2">
           <Field label={words.workItemsResultOperation}
@@ -149,19 +144,15 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
           {resultView.header.operation === 'restore' && <Field label={words.workItemsResultRestoreVersion}
             value={resultView.header.version === 'delivery' ? words.workItemsResultVersionDelivery : words.workItemsResultVersionParent} />}
         </dl>
-        <details className="space-y-2 rounded-md border border-border p-3">
-          <summary className="text-sm font-semibold">{words.workItemsTechnicalDetails}</summary>
-          <dl className="space-y-2">
-            {resultView.header.operation === 'restore' && <Field label={words.workItemsResultRestorePath} value={resultView.header.path} />}
-            <Field label={words.workItemsResultParent} value={resultView.header.parent} />
-            <Field label={words.workItemsResultCommit} value={resultView.header.commit} />
-          </dl>
-          <h2 className="text-sm font-semibold">{words.workItemsResultChangedPaths}</h2>
-          {resultView.header.paths.length > 0 && <ul className="space-y-1 text-xs">
-            {resultView.header.paths.map(path => <li className="break-all whitespace-pre-wrap font-mono" key={path}>{path}</li>)}
-          </ul>}
+        <div className="space-y-2 rounded-md border border-border p-3">
+          <TechnicalDetails words={words} text={[
+            resultView.header.operation === 'restore' ? `${words.workItemsResultRestorePath}: ${resultView.header.path}` : null,
+            `${words.workItemsResultParent}: ${resultView.header.parent}`,
+            `${words.workItemsResultCommit}: ${resultView.header.commit}`,
+            ...(resultView.header.paths.length > 0 ? [`${words.workItemsResultChangedPaths}:`, ...resultView.header.paths] : []),
+          ].filter(Boolean).join('\n')} />
           <Evidence evidence={resultView.evidence} overflow={resultView.evidenceOverflow} words={words} />
-        </details>
+        </div>
       </>}
       {view && deliveredDesignPath === undefined && !!models?.length && <div className="space-y-1">
         <label htmlFor="work-items-snapshot-model" className="block text-xs font-medium">
@@ -180,13 +171,8 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
           retry={retryDiagnosis ? { run: retryDiagnosis } : null} />}
       </div>
       {view && selected && <>
-        <details className="text-xs">
-          <summary>{words.workItemsTechnicalDetails}</summary>
-          <dl>
-            <Field label={kind === 'result' ? words.workItemsResultPath : words.workItemsSnapshotPath} value={selected.model.path} />
-            <Field label={words.workItemsGoalBlob} value={selected.model.object} />
-          </dl>
-        </details>
+        <TechnicalDetails words={words}
+          text={`${kind === 'result' ? words.workItemsResultPath : words.workItemsSnapshotPath}: ${selected.model.path}\n${words.workItemsGoalBlob}: ${selected.model.object}`} />
         {exactModel && modelReply?.status === 'ready' && (snapshot ?
           <WorkItemsModelPreview key={selected.request} picture={modelReply.png} title={modelName(selected.model.path)}
             words={words} onMotion={motion => post({ type: 'ticket_work_items_snapshot_camera', page, context,
@@ -237,11 +223,8 @@ function Definition({ details, title, technicalDetails }: {
     <h2 id="work-items-snapshot-definition" className="text-sm font-semibold">{title}</h2>
     <p className="break-words text-sm font-medium">{details.title}</p>
     {details.description && <p className="whitespace-pre-wrap break-words text-sm">{details.description}</p>}
-    {!!details.links?.length && <details className="text-xs">
-      <summary>{technicalDetails}</summary>
-      <ul className="space-y-1">{details.links.map((link, index) =>
-        <li className="break-all font-mono" key={index}>{link.rel}: {link.id}</li>)}</ul>
-    </details>}
+    {!!details.links?.length && <TechnicalDetails words={{ workItemsTechnicalDetails: technicalDetails } as Words}
+      text={details.links.map(link => `${link.rel}: ${link.id}`).join('\n')} />}
   </section>;
 }
 

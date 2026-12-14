@@ -165,3 +165,17 @@ export function whyNotAssistant(ticket: Full, state: TicketsState, tickets: Full
   const busy = tickets.find(other => other.state === 'in_progress' && other.worker === 'assistant');
   return busy ? fill(state.strings.whyBusy, { id: busy.id }) : null;
 }
+
+/** The plain label for a design path: its file name; when two rows would share one name, the
+ * folder name is added. Full paths belong only in collapsed technical details. */
+export function designNames(paths: string[]): Map<string, string> {
+  const nameOf = (path: string) => path.split('/').pop() ?? path;
+  const count = new Map<string, number>();
+  for (const path of paths) count.set(nameOf(path), (count.get(nameOf(path)) ?? 0) + 1);
+  return new Map(paths.map(path => {
+    const name = nameOf(path);
+    if ((count.get(name) ?? 0) < 2) return [path, name] as const;
+    const folder = path.split('/').slice(-2, -1)[0] ?? '';
+    return [path, folder ? `${name} · ${folder}` : name] as const;
+  }));
+}

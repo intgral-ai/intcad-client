@@ -7,7 +7,7 @@ import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
 import { ErrorNotice, TechnicalDetails } from './ErrorNotice';
 import { WorkItemsReview } from './WorkItemsReview';
-import { fill } from './shared';
+import { designNames, fill } from './shared';
 
 export function WorkItemsComparisonView({ view, checkout, context, words, canChoose, error, identity, checkoutPending, checkoutError, thirdEditor, thirdBusy, thirdRetained, accessNotices, activation, goalDesign, goalReview, targetLabel }: {
   view: WorkItemsComparison; checkout?: WorkItemsCheckout | null; context: string; words: TicketsState['strings']; canChoose: boolean; error?: WorkItemsError | null;
@@ -23,6 +23,7 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
 }) {
   const comparison = view.id;
   const candidate = view.candidate;
+  const names = designNames(view.conflicts.map(entry => entry.path));
   const previewOrder = (a: { path: string }, b: { path: string }) => Number(b.path === goalDesign) - Number(a.path === goalDesign);
   const formalDelivery = view.formalDelivery === true;
   const cancel = () => post({ type: 'ticket_work_items_compare_cancel', context, comparison, keepSaved: goalReview });
@@ -163,9 +164,10 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
               {!goalReview && <Button size="sm" variant="primary" disabled={publish.disabled} onClick={publish.run}>{publish.label}</Button>}
             </>)}
         </div>}
-        {view.conflicts.slice().sort(previewOrder).map(path => <section key={path.path} className="space-y-2 rounded-lg border border-border p-3" aria-label={path.path}>
+        {view.conflicts.slice().sort(previewOrder).map(path => <section key={path.path} className="space-y-2 rounded-lg border border-border p-3" aria-label={names.get(path.path)}>
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="min-w-0 flex-1 break-all text-sm font-semibold">{path.path}</h2>
+            <h2 className="min-w-0 flex-1 break-words text-sm font-semibold">{names.get(path.path)}</h2>
+            <TechnicalDetails words={words} text={path.path} />
             <Badge variant="neutral" emphasis="subtle" size="sm">{path.choice
               ? path.choice === 'current' ? words.workItemsKeepCurrent : path.choice === 'incoming' ? words.workItemsTakeIncoming : words.workItemsThirdChoice
               : words.workItemsUnresolved}</Badge>
@@ -176,7 +178,7 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
               const image = view.preview;
               const showImage = image && image.path === path.path && image.stage === side.stage
                 && image.revision === side.revision && image.object === stage?.object;
-              const label = `${side.name}: ${path.path}`;
+              const label = `${side.name}: ${names.get(path.path)}`;
               return <div key={side.stage} className="min-w-0 space-y-1 rounded border border-border bg-card p-2">
                 <h3 className="text-xs font-semibold">{side.name}</h3>
                 {stage ? <TechnicalDetails words={words} text={`${stage.object} · ${stage.mode}`} />

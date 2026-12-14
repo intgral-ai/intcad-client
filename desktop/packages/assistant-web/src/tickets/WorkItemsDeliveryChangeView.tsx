@@ -4,8 +4,9 @@ import { post } from '../host';
 import type {
   TicketsState, WorkItemsDeliveryChange, WorkItemsDeliveryPreview, WorkItemsDeliveryResult, WorkItemsError, WorkItemsHistoryReceipt,
 } from '../host';
-import { ErrorNotice } from './ErrorNotice';
+import { ErrorNotice, TechnicalDetails } from './ErrorNotice';
 import { snapshotRequestId, WorkItemsSnapshotView } from './WorkItemsSnapshotView';
+import { designNames } from './shared';
 import { GitIdentity } from './GitIdentity';
 import { WorkItemsReview } from './WorkItemsReview';
 import type { ResultAttempt } from './WorkItemsSnapshotView';
@@ -270,7 +271,8 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
           <h2 className="font-medium">{words.workItemsChangePaths}</h2>
           <ul className="space-y-2">
             {review.paths.map(entry => <li key={entry.path} className="rounded border border-border p-2">
-              <p className="break-all whitespace-pre-wrap font-mono">{entry.path}</p>
+              <p className="break-words">{designNames(review.paths.map(change => change.path)).get(entry.path)}</p>
+              <TechnicalDetails text={entry.path} words={words} />
               <details><summary>{words.workItemsTechnicalDetails}</summary><dl className="space-y-1">
                 <Pin label={words.workItemsChangeBefore} value={entry.before ? `${entry.before.mode} ${entry.before.object}` : words.workItemsFileAbsent} />
                 <Pin label={words.workItemsChangeAfter} value={entry.after ? `${entry.after.mode} ${entry.after.object}` : words.workItemsFileAbsent} />

@@ -441,7 +441,8 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
     }
     if (!inHistory && returnFromHistory.current) {
       const trigger = historyButton.current;
-      (trigger && !trigger.matches(':disabled') ? trigger : heading.current)?.focus();
+      const reachable = trigger && !trigger.matches(':disabled') && trigger.getClientRects().length > 0;
+      (reachable ? trigger : heading.current)?.focus();
       returnFromHistory.current = false;
     }
   }, [historyItem, inHistory]);
@@ -825,7 +826,10 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
           <p>{words.workItemsDefRecorded}</p>
           <TechnicalDetails text={`${recorded.item}\n${recorded.reference}\n${recorded.commit}`} words={words} />
         </div>}
-        {thirdRetained && <p role="status" className="break-all text-xs">{words.workItemsThirdRetained} <code>{thirdRetained}</code></p>}
+        {thirdRetained && <div role="status" className="text-xs">
+          <p>{words.workItemsThirdRetained}</p>
+          <TechnicalDetails text={thirdRetained} words={words} />
+        </div>}
         {view.comparisonError && <div className="space-y-2">
           <ErrorNotice error={view.comparisonError} words={words} context={context} />
           {view.comparisonIdentity && <GitIdentity context={context} words={words} />}
@@ -1095,12 +1099,19 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
               {links.map((link, i) => {
                 const volume = link.rel === 'requires' && detail?.volumeRequirement?.id === link.id
                   ? detail.volumeRequirement : null;
+                const related = byId.get(link.id);
+                const relation = link.rel === 'parent' ? words.workItemsRelationParent
+                  : link.rel === 'requires' ? words.workItemsRelationRequires
+                  : link.rel === 'resolves' ? words.workItemsRelationResolves : words.workItemsRelationOther;
                 return <li key={`${link.rel}/${link.id}/${i}`} className="break-words">
                   {volume
                     ? fill(words.workItemsRequirementRequires, {
-                        title: volume.title, max: String(volume.maxMm3), path: volume.path,
+                        title: volume.title, max: String(volume.maxMm3), path: volume.path.split('/').pop() ?? volume.path,
                       })
-                    : <>{link.rel}: {byId.has(link.id) ? <button type="button" className="underline" disabled={waiting || reply?.status === 'uncertain' || comparisonPending || inGoal} onClick={() => { setSubmitted(null); open(link.id); }}>{byId.get(link.id)?.key ?? link.id}</button> : <code>{link.id}</code>}</>}
+                    : <>{relation}: {related
+                      ? <button type="button" className="underline" disabled={waiting || reply?.status === 'uncertain' || comparisonPending || inGoal} onClick={() => { setSubmitted(null); open(link.id); }}>{related.title || related.key || words.workItemsRelationOther}</button>
+                      : <span>{words.workItemsRelationOther}</span>}</>}
+                  <TechnicalDetails text={`${link.rel}: ${link.id}`} words={words} />
                 </li>;
               })}
             </ul> : null}
