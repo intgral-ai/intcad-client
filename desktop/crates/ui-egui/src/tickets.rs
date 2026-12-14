@@ -167,6 +167,9 @@ pub struct State {
     page_activation: PageActivation,
     #[cfg(not(target_arch = "wasm32"))]
     assistant_page_activation: PageActivation,
+    /// The Tickets page was placed in this window on the last frame it was drawn.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) page_shown: bool,
     #[cfg(not(target_arch = "wasm32"))]
     write_refusals: Vec<serde_json::Value>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -324,6 +327,14 @@ pub(crate) fn open_large(app: &SolveApp) -> bool {
 /// the rest), and only a menu, a popup or a dialog of the app hides it.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn placement(app: &mut SolveApp, ctx: &egui::Context) -> Option<egui::Rect> {
+    let shown = placement_rect(app, ctx);
+    // The page is "shown" only while the rail is actually placing it this frame; closing the
+    // rail or hiding the page withdraws the human entry.
+    app.tickets.page_shown = shown.is_some();
+    shown
+}
+
+fn placement_rect(app: &mut SolveApp, ctx: &egui::Context) -> Option<egui::Rect> {
     let (rect, layer) = app.tickets.web_place.take()?;
     if crate::app_modal_open(app) || crate::dialogs_save_mesh::popup_open(ctx)
         || crate::ui_kit::web_view_hidden(ctx, rect)
@@ -425,6 +436,20 @@ pub(crate) fn assistant_page_activation(app: &SolveApp) -> String {
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub fn test_page_activation(app: &mut SolveApp) -> String {
     page_activation(app).to_string()
+}
+
+/// The live readiness of this window's human entry: signed in, the Tickets entry enabled, the
+/// page loaded and activated in this generation, and its human controls able to respond.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_items_ready(app: &SolveApp) -> bool {
+    let signed_in = app.tickets.host.enabled
+        && app.tickets.host.account.as_ref().is_some_and(|person| !person.account.trim().is_empty());
+    let entry = app.preferences.part_tickets;
+    let shown = app.tickets.page_shown;
+    let page = app.tickets.work_items.snapshot().is_some();
+    let handlers = app.tickets.work_items_inbox.human_controls_ready();
+    let activated = app.tickets.page_activation.0 != 0;
+    signed_in && entry && shown && page && handlers && activated
 }
 
 /// Before a write, prove the captured checkout still exists even between identity probes.
@@ -1206,6 +1231,10 @@ pub fn test_delivery_change_held(app: &SolveApp, root: &std::path::Path, target:
 
 /// Make the next admitted publication worker stop without a result, for host tests.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_lose_next_publication_completion(root: &std::path::Path) {
+    goal::test_lose_next_publication_completion(&root.to_path_buf());
+}
+
 pub fn test_panic_next_publication_worker(root: &std::path::Path) {
     let root = root.to_owned();
     goal::test_panic_next_publication(&root);
@@ -2873,6 +2902,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "ticketActivation": app.tickets.page_activation.0.to_string(),
             "ticketWriteRefusals": app.tickets.write_refusals,
             "workItemsCanComment": !read_only && app.tickets.host.enabled && work_items_record::readable_checkout(app).is_some(),
+            "workItemsReady": work_items_ready(app),
             "workItemsSelfActor": app.tickets.host.account.as_ref().filter(|_| app.tickets.host.enabled).map(|person| serde_json::json!({
                 "human": person.account,
                 "agent": app.tickets.host.agent.as_ref().map(|agent| format!("agent {agent} for {}", person.account)),

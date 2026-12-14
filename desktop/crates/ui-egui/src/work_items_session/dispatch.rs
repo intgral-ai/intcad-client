@@ -367,15 +367,28 @@ fn after_window_write() {
     }
 }
 
-pub(crate) fn ready(app: &SolveApp) -> bool {
-    #[cfg(feature = "test-support")]
+/// The live readiness the admission reads: a real, usable human panel for this window.
+pub(crate) fn live_ready(app: &SolveApp) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
     {
-        app.work_items_session.dispatch.ready
+        crate::tickets::work_items_ready(app)
     }
-    #[cfg(not(feature = "test-support"))]
+    #[cfg(target_arch = "wasm32")]
     {
         let _ = app;
         false
+    }
+}
+
+pub(crate) fn ready(app: &SolveApp) -> bool {
+    #[cfg(feature = "test-support")]
+    {
+        // Fixtures may stage a ready window explicitly; production always reads the live state.
+        app.work_items_session.dispatch.ready || live_ready(app)
+    }
+    #[cfg(not(feature = "test-support"))]
+    {
+        live_ready(app)
     }
 }
 

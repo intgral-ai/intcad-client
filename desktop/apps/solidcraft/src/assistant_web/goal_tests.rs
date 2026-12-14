@@ -139,6 +139,35 @@ fn panel_accept_delivery_reconciles_interruption() {
 }
 
 #[test]
+fn panel_accept_delivery_reconciles_a_lost_acknowledgement_after_the_write() {
+    let mut fixture = acceptance_goal();
+    let main = fixture.git.resolve("main").unwrap();
+    let request = fixture.request("accept_review", "acceptance");
+    fixture.send(request).unwrap();
+    fixture.settle();
+    let reply = fixture.state()["workItemsGoal"].clone();
+    assert_eq!(reply["status"], "acceptance_ready", "{reply}");
+    let mut accept = fixture.request("accept_deliver", "deliver");
+    accept["type"] = json!("ticket_work_items_accept_deliver");
+    accept["review"] = reply["review"]["id"].clone();
+    accept["checked"] = json!([]);
+    ui::tickets::test_lose_next_publication_completion(&fixture.root);
+    fixture.send(accept).unwrap();
+    fixture.settle_publication();
+    // The accepted delivery wrote its receipt; only the answer was lost.
+    let after = fixture.git.resolve("main").unwrap();
+    assert_ne!(after, main, "the accepted delivery wrote its receipt");
+    let receipts = intcad_project::work_items::deliver::history(&fixture.root, "goal", "refs/heads/main", &after)
+        .unwrap().receipts;
+    assert_eq!(receipts.len(), 1);
+    assert!(receipts[0].present && !receipts[0].undone, "the exact delivery receipt is present");
+    let reply = fixture.state()["workItemsGoal"].clone();
+    let status = reply["result"]["status"].as_str().unwrap_or("");
+    assert!(status == "recorded" || status == "uncertain",
+        "a lost acknowledgement after the write reads as recorded or uncertain, never a refusal: {reply}");
+}
+
+#[test]
 fn panel_accept_delivery_records_only_the_action_the_person_chose() {
     for action in ["deliver", "later", "decline"] {
         let mut fixture = acceptance_goal();
@@ -1786,6 +1815,55 @@ fn panel_readiness_requires_real_human_controls() {
     // Signed out is not readiness.
     let mut signed_out = Goal::bare_signed_out();
     assert_ne!(signed_out.state()["workItemsReady"], true, "a signed-out window is not ready");
+}
+
+#[test]
+fn panel_readiness_admits_only_through_the_live_in_app_bridge() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let create = || json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
+        "arguments":{"kind":"ticket","title":"Through the human entry"}}});
+
+    // A usable window admits a goal write through the in-app bridge, still behind approval,
+    // and records it.
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    usable.frame(vec![], false, |_| {});
+    let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    let request = ui::agent_chat::test_in_app_tool_request_live(&mut usable.app, scope.clone(), create());
+    let admitted = settle_bridge_tool(&mut usable.app, &usable.ctx, request, Some(true));
+    assert_ne!(admitted["result"]["isError"], true, "{admitted}");
+    assert_ne!(usable.git.text(&["show-ref"]).unwrap(), before, "the admitted write recorded");
+
+    // No human page: the live bridge offers no Work Items tool and nothing moves.
+    let mut closed = Goal::new();
+    let (_, closed_scope) = SaveBridgeAccount::install_in(&mut closed.app, &closed.root, "alice");
+    let before = closed.git.text(&["show-ref"]).unwrap();
+    let request = ui::agent_chat::test_in_app_tool_request_live(&mut closed.app, closed_scope, create());
+    let refused = settle_bridge_tool(&mut closed.app, &closed.ctx, request, None);
+    assert!(refused["error"].is_object() || refused["result"]["isError"] == true, "{refused}");
+    assert_eq!(closed.git.text(&["show-ref"]).unwrap(), before, "the refused write changed no ref");
+
+    // The Tickets entry off is not readiness either.
+    let mut disabled = Goal::new();
+    bind_window_goal(&mut disabled);
+    disabled.frame(vec![], false, |_| {});
+    disabled.app.preferences.part_tickets = false;
+    let (_, disabled_scope) = SaveBridgeAccount::install_in(&mut disabled.app, &disabled.root, "alice");
+    let before = disabled.git.text(&["show-ref"]).unwrap();
+    let request = ui::agent_chat::test_in_app_tool_request_live(&mut disabled.app, disabled_scope, create());
+    let refused = settle_bridge_tool(&mut disabled.app, &disabled.ctx, request, None);
+    assert!(refused["error"].is_object() || refused["result"]["isError"] == true, "{refused}");
+    assert_eq!(disabled.git.text(&["show-ref"]).unwrap(), before);
+
+    // The generic execute route stays held even in a ready window.
+    let generic = ui::agent_chat::test_in_app_tool_request_live(&mut usable.app, scope, json!({
+        "jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"execute",
+            "arguments":{"command":"work_item.create","params":{"kind":"ticket","title":"Generic"}}}}));
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    let refused = settle_bridge_tool(&mut usable.app, &usable.ctx, generic, None);
+    assert!(refused["error"].is_object() || refused["result"]["isError"] == true, "{refused}");
+    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the generic route wrote nothing");
 }
 
 #[test]

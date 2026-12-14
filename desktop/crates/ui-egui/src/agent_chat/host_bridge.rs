@@ -195,7 +195,7 @@ struct ChatBackend {
     helper: Option<String>,
     /// The ACP worker binds each request to the stamp captured by the owning window.
     acp_document: Option<DocumentStamp>,
-    work_ready: bool,
+    work_ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl ChatBackend {
@@ -369,7 +369,7 @@ impl Backend for ChatBackend {
     }
 
     fn host_tools(&self) -> Vec<Value> {
-        if self.work_ready && self.provenance.is_some() {
+        if self.work_ready.load(std::sync::atomic::Ordering::Acquire) && self.provenance.is_some() {
             crate::work_items_session::dispatch::tool_catalog().collect()
         } else {
             Vec::new()
@@ -377,7 +377,7 @@ impl Backend for ChatBackend {
     }
 
     fn call_host_tool(&mut self, name: &str, args: &Value) -> Option<Value> {
-        if !self.work_ready {
+        if !self.work_ready.load(std::sync::atomic::Ordering::Acquire) {
             return None;
         }
         let label = crate::work_items_session::dispatch::tool_label(name)?;
@@ -395,7 +395,7 @@ impl Backend for ChatBackend {
 #[cfg(feature = "test-support")]
 pub(super) fn test_in_app_server(
     tools: Sender<ControlRequest>, active: Arc<AtomicBool>, scope: AuthenticatedHostScope,
-    work_ready: bool,
+    work_ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Server {
     let state = Arc::new(BridgeState { turn: Mutex::new(None), generation: AtomicU64::new(0) });
     state.begin(active);
@@ -414,6 +414,7 @@ pub(super) fn test_in_app_server(
 pub(crate) fn serve_acp_cad(
     tools: Sender<ControlRequest>,
     check: Option<BridgeScopeCheck>,
+    ready: Arc<AtomicBool>,
     active: Arc<AtomicBool>,
     document: DocumentStamp,
     working_dir: std::path::PathBuf,
@@ -433,7 +434,7 @@ pub(crate) fn serve_acp_cad(
         forwarded: None,
         helper: None,
         acp_document: Some(document),
-        work_ready: false,
+        work_ready: ready,
     };
     let mut server = if provenance.is_some() { Server::with_forwarded_authority(Box::new(backend)) } else { Server::new(Box::new(backend)) }
         .with_path_scope(Some(solidcraft_mcp::agent_scope([working_dir])));
@@ -468,7 +469,7 @@ pub(crate) fn acp_backend_for_tests(tools: Sender<ControlRequest>, stamp: Docume
         forwarded: None,
         helper: None,
         acp_document: Some(stamp),
-        work_ready: false,
+        work_ready: Arc::new(AtomicBool::new(false)),
     })
 }
 
@@ -526,19 +527,20 @@ impl HostBridge {
         if let Some(provenance) = provenance {
             let _ = slot.set(provenance);
         }
-        Self::open_lane(tools, slot, None)
+        Self::open_lane(tools, slot, None, Arc::new(AtomicBool::new(false)))
     }
 
     /// Run the host's live credential check on the MCP worker immediately before choosing the
     /// server's authority. A missing or failed check preserves the default closed server.
-    pub(crate) fn open_checked(tools: Sender<ControlRequest>, check: Option<BridgeScopeCheck>) -> Result<Self, String> {
-        Self::open_lane(tools, Arc::new(OnceLock::new()), check)
+    pub(crate) fn open_checked(tools: Sender<ControlRequest>, check: Option<BridgeScopeCheck>, ready: Arc<AtomicBool>) -> Result<Self, String> {
+        Self::open_lane(tools, Arc::new(OnceLock::new()), check, ready)
     }
 
-    fn open_lane(tools: Sender<ControlRequest>, provenance: Arc<OnceLock<HostProvenance>>, check: Option<BridgeScopeCheck>) -> Result<Self, String> {
+    fn open_lane(tools: Sender<ControlRequest>, provenance: Arc<OnceLock<HostProvenance>>, check: Option<BridgeScopeCheck>,
+        ready: Arc<AtomicBool>) -> Result<Self, String> {
         #[cfg(not(unix))]
         {
-            let _ = (tools, provenance, check);
+            let _ = (tools, provenance, check, ready);
             return Err("the Mastra bridge lane is unavailable on this platform".into());
         }
         #[cfg(unix)]
@@ -565,7 +567,7 @@ impl HostBridge {
                 helper: None,
                 acp_document: None,
                 // Plan 3 supplies the native readiness check and human controls.
-                work_ready: false,
+                work_ready: ready,
             };
             let reported = Arc::clone(&error);
             let close_state = Arc::clone(&state);

@@ -37,6 +37,21 @@ fn take_test_panic_publication(root: &PathBuf) -> bool {
     TEST_PANIC_NEXT_PUBLICATION.lock().expect("test panic publication roots").remove(root)
 }
 
+/// Host tests: let the next admitted publication write, then lose its answer.
+#[cfg(feature = "test-support")]
+static TEST_LOSE_PUBLICATION_COMPLETION: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+#[cfg(feature = "test-support")]
+pub(super) fn test_lose_next_publication_completion(root: &PathBuf) {
+    TEST_LOSE_PUBLICATION_COMPLETION.lock().expect("test lost publication completions").insert(root.clone());
+}
+
+#[cfg(feature = "test-support")]
+fn take_test_lose_publication_completion(root: &PathBuf) -> bool {
+    TEST_LOSE_PUBLICATION_COMPLETION.lock().expect("test lost publication completions").remove(root)
+}
+
 #[cfg(feature = "test-support")]
 static TEST_FAIL_PUBLICATION_SPAWN: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
@@ -1004,6 +1019,12 @@ fn spawn_publication(
                 if let Some(after_writer_check) = after_writer_check { after_writer_check(); }
             }, run)
         };
+        #[cfg(feature = "test-support")]
+        if take_test_lose_publication_completion(&panic_root) {
+            // The write happened; only its acknowledgement is lost. The owner reconciles.
+            repaint.request_repaint();
+            return;
+        }
         let _ = send.send(completion);
         repaint.request_repaint();
     });

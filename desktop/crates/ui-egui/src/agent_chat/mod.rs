@@ -1633,6 +1633,7 @@ pub fn connect(app: &mut SolveApp, ctx: &egui::Context) {
                 // Only the installed, provable desktop authority can bind charged bridge tools.
                 // Without it the bridge retains its closed MCP authority.
                 bridge_scope_check,
+                work_ready: Some(app.work_items_ready.clone()),
                 instructions,
                 connection_auth: Arc::new(std::sync::Mutex::new(None)),
                 frozen_binding: Arc::new(std::sync::Mutex::new(None)),
@@ -2669,6 +2670,7 @@ fn start_turn_with(app: &mut SolveApp, text: String, image: bool, at: Option<usi
         b.set_document(&stamp.document_id, stamp.revision);
         #[cfg(not(target_arch = "wasm32"))]
         b.set_bridge_scope_check(bridge_scope_check);
+        b.set_work_ready(Some(app.work_items_ready.clone()));
         if let Some(active) = active {
             b.set_turn_control(active);
         }
@@ -3166,6 +3168,27 @@ pub fn test_in_app_tool_request(
     app.agent_chat.tools_rx = Some(queue);
     let (send, reply) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(ready));
+        let answer = host_bridge::test_in_app_server(tools, active, scope, flag).handle(request);
+        let _ = send.send(answer.expect("the fixture sends a request with an id"));
+    });
+    reply
+}
+
+/// The same in-app bridge request, but its Work Items tools follow the live native readiness
+/// of the window instead of a caller-supplied flag.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_in_app_tool_request_live(
+    app: &mut SolveApp, scope: intcad_entitlement::AuthenticatedHostScope, request: Value,
+) -> std::sync::mpsc::Receiver<Value> {
+    let active = test_work_turn(app);
+    let live = crate::work_items_session::dispatch::live_ready(app);
+    let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(live));
+    let (tools, queue) = std::sync::mpsc::channel();
+    app.agent_chat.tools_rx = Some(queue);
+    let (send, reply) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let answer = host_bridge::test_in_app_server(tools, active, scope, ready).handle(request);
         let _ = send.send(answer.expect("the fixture sends a request with an id"));
     });
@@ -3425,11 +3448,15 @@ pub fn poll(app: &mut SolveApp, ctx: &egui::Context) {
         backend.set_document(&stamp.document_id, stamp.revision);
         #[cfg(not(target_arch = "wasm32"))]
         match bridge_scope_check {
-            Some(check) => backend.set_bridge_scope_check(Some(check)),
+            Some(check) => {
+                backend.set_bridge_scope_check(Some(check));
+                backend.set_work_ready(Some(app.work_items_ready.clone()));
+            }
             // The account or its durable journal is no longer usable: a call already in the turn
             // must not keep the authority it was started with.
             None => {
                 backend.set_bridge_scope_check(None);
+                backend.set_work_ready(None);
                 if bridge_was_authorized {
                     backend.retire_bridge_authority();
                 }

@@ -260,6 +260,11 @@ pub(super) struct State {
 }
 
 impl State {
+    /// Whether this window's human controls can answer a request right now.
+    pub(super) fn human_controls_ready(&self) -> bool {
+        self.scope.as_ref().is_some_and(|scope| scope.live.copy().is_some())
+    }
+
     pub(super) fn decision_open(&self) -> bool {
         self.decision.as_ref().is_some_and(|review| review.visible)
     }
