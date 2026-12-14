@@ -103,7 +103,7 @@ licence texts, the receipt and the probes name the files inside it:
 | `mastra-agent/node_modules/@libsql/win32-x64-msvc/VCRUNTIME140.dll` | `vc-runtime-files.json` target | `vc-runtime.ps1 -Action Stage` from the licensed `VC\Redist` tree |
 | `mastra-agent/node_modules/@ast-grep/napi/` | `agent-runtime-probe.mjs` (`require('@ast-grep/napi')`) | Held builder's install of the same lock (`@ast-grep/napi-win32-x64-msvc` optional dependency) |
 | `mastra-agent/node_modules/@ast-grep/napi-win32-x64-msvc/VCRUNTIME140.dll` | `vc-runtime-files.json` target | `vc-runtime.ps1 -Action Stage` from the licensed `VC\Redist` tree |
-| `LICENSE-MIT`, `LICENSE-APACHE`, `THIRD-PARTY-LICENSES.txt` in the installation folder | `INTCAD-LICENSE.rtf`, `VC-RUNTIME-TERMS.txt` §intro | Missing from this repository. `solidcraft.wxs:154-157` installs them from `$(var.BinDir)`, and the Linux stage already requires them at the package root (`desktop/packaging/linux/package.sh:109`), so the Windows stage must receive them the same way. |
+| `LICENSE-MIT`, `LICENSE-APACHE`, `THIRD-PARTY-LICENSES.txt` in the installation folder | `INTCAD-LICENSE.rtf`, `VC-RUNTIME-TERMS.txt` §intro | Missing from this repository. `desktop/packaging/linux/package.sh:109` requires these as source files at the desktop root (`$ROOT`); that is a source prerequisite and says nothing about a package layout. For Windows, `solidcraft.wxs:154`, `:155` and `:157` install them from `$(var.BinDir)`, so the Windows stage must place them in `BinDir`. |
 
 The probes' remaining paths are process-local, not package paths: they pass
 `process.cwd()` as the agent folder, `agent-runtime-probe.mjs` builds
@@ -156,17 +156,23 @@ receipt path, not by the terms file:
 > Corporation under separate terms, not by the Intcad authors.
 
 Nothing on the page says `VC-RUNTIME-TERMS.txt` is the text being accepted,
-while `VC-RUNTIME-TERMS.txt` §7 makes selecting "I accept" in the installer the
-acceptance of that text. The page also mis-renders the path it does give: the
-file contains `mastra-agent\\\vc-runtime-receipt.json` (three backslashes, then
-`v`), so `\v` starts RTF hidden text; a LibreOffice render of the unchanged file
-shows `mastra-agent\runtime-receipt.json`, a file that does not exist. The
+while §7 of that file makes selecting "I accept" in the installer the
+acceptance of it. The page also renders its receipt path wrong. The RTF holds
+`mastra-agent\\\vc-runtime-receipt.json`: the first two backslashes are an
+escaped literal backslash, and the third opens the control word `\vc`, which is
+not an RTF keyword and is ignored, with the hyphen that ends it dropped by the
+renderer. A LibreOffice render of the unchanged file therefore shows
+`mastra-agent\runtime-receipt.json`, naming a file that does not exist. The
 imported bytes stay unchanged here.
 
 Requirement before activation: the MSI licence page must present the confirmed
-`VC-RUNTIME-TERMS.txt` text, or explicitly incorporate it, and the rendered page
-must be verified after that change. That changes the text the owner and PP
-confirmed on 2026-11-27, so it needs their confirmation of the new wording.
+`VC-RUNTIME-TERMS.txt` text, or explicitly incorporate that file, and the
+rendered page must be verified after the change. Two approvals are involved and
+only one is new. PP's 2026-11-27 confirmation covers the text of
+`VC-RUNTIME-TERMS.txt`, and incorporating that file unchanged does not alter it.
+The new MSI licence-page wording — the text that presents or incorporates the
+terms — needs the owner's and PP's confirmation in its own right before the page
+ships.
 
 Requirements for the release workflow that will call these files:
 
