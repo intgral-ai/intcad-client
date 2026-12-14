@@ -1634,6 +1634,7 @@ pub fn connect(app: &mut SolveApp, ctx: &egui::Context) {
                 // Without it the bridge retains its closed MCP authority.
                 bridge_scope_check,
                 work_ready: Some(app.work_items_ready.clone()),
+                work_expected: Some(app.work_items_expected.clone()),
                 instructions,
                 connection_auth: Arc::new(std::sync::Mutex::new(None)),
                 frozen_binding: Arc::new(std::sync::Mutex::new(None)),
@@ -2666,11 +2667,14 @@ fn start_turn_with(app: &mut SolveApp, text: String, image: bool, at: Option<usi
     let active = app.agent_chat.turn.as_ref().map(|turn| Arc::clone(&turn.active));
     #[cfg(not(target_arch = "wasm32"))]
     let bridge_scope_check = desktop_bridge_scope_check(app);
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::tickets::pin_readiness_generation(app);
     if let Some(b) = app.agent_chat.backend.as_mut() {
         b.set_document(&stamp.document_id, stamp.revision);
         #[cfg(not(target_arch = "wasm32"))]
         b.set_bridge_scope_check(bridge_scope_check);
-        b.set_work_ready(Some(app.work_items_ready.clone()));
+        #[cfg(not(target_arch = "wasm32"))]
+        b.set_work_ready(Some(app.work_items_ready.clone()), Some(app.work_items_expected.clone()));
         if let Some(active) = active {
             b.set_turn_control(active);
         }
@@ -3168,8 +3172,28 @@ pub fn test_in_app_tool_request(
     app.agent_chat.tools_rx = Some(queue);
     let (send, reply) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(ready));
-        let answer = host_bridge::test_in_app_server(tools, active, scope, flag).handle(request);
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(u64::from(ready)));
+        let expected = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(u64::from(ready)));
+        let answer = host_bridge::test_in_app_server(tools, active, scope, flag, expected).handle(request);
+        let _ = send.send(answer.expect("the fixture sends a request with an id"));
+    });
+    reply
+}
+
+/// The live in-app bridge with an explicit page generation, so a stale pin is driven.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_in_app_tool_request_at_generation(
+    app: &mut SolveApp, scope: intcad_entitlement::AuthenticatedHostScope, generation: u64, request: Value,
+) -> std::sync::mpsc::Receiver<Value> {
+    let active = test_work_turn(app);
+    let ready = app.work_items_ready.clone();
+    let expected = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(generation));
+    let (tools, queue) = std::sync::mpsc::channel();
+    app.agent_chat.tools_rx = Some(queue);
+    let (send, reply) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let answer = host_bridge::test_in_app_server(tools, active, scope, ready, expected).handle(request);
         let _ = send.send(answer.expect("the fixture sends a request with an id"));
     });
     reply
@@ -3183,13 +3207,14 @@ pub fn test_in_app_tool_request_live(
     app: &mut SolveApp, scope: intcad_entitlement::AuthenticatedHostScope, request: Value,
 ) -> std::sync::mpsc::Receiver<Value> {
     let active = test_work_turn(app);
-    let live = crate::work_items_session::dispatch::live_ready(app);
-    let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(live));
+    crate::tickets::pin_readiness_generation(app);
+    let ready = app.work_items_ready.clone();
+    let expected = app.work_items_expected.clone();
     let (tools, queue) = std::sync::mpsc::channel();
     app.agent_chat.tools_rx = Some(queue);
     let (send, reply) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let answer = host_bridge::test_in_app_server(tools, active, scope, ready).handle(request);
+        let answer = host_bridge::test_in_app_server(tools, active, scope, ready, expected).handle(request);
         let _ = send.send(answer.expect("the fixture sends a request with an id"));
     });
     reply
@@ -3444,19 +3469,23 @@ pub fn poll(app: &mut SolveApp, ctx: &egui::Context) {
     let bridge_scope_check = desktop_bridge_scope_check(app);
     #[cfg(not(target_arch = "wasm32"))]
     let bridge_was_authorized = std::mem::replace(&mut app.agent_chat.bridge_authorized, bridge_scope_check.is_some());
+    #[cfg(not(target_arch = "wasm32"))]
+    if bridge_scope_check.is_some() {
+        crate::tickets::pin_readiness_generation(app);
+    }
     if let Some(backend) = app.agent_chat.backend.as_mut() {
         backend.set_document(&stamp.document_id, stamp.revision);
         #[cfg(not(target_arch = "wasm32"))]
         match bridge_scope_check {
             Some(check) => {
                 backend.set_bridge_scope_check(Some(check));
-                backend.set_work_ready(Some(app.work_items_ready.clone()));
+                backend.set_work_ready(Some(app.work_items_ready.clone()), Some(app.work_items_expected.clone()));
             }
             // The account or its durable journal is no longer usable: a call already in the turn
             // must not keep the authority it was started with.
             None => {
                 backend.set_bridge_scope_check(None);
-                backend.set_work_ready(None);
+                backend.set_work_ready(None, None);
                 if bridge_was_authorized {
                     backend.retire_bridge_authority();
                 }

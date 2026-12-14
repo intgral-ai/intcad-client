@@ -339,6 +339,12 @@ pub struct State {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct AccountEpoch(u64);
 
+impl AccountEpoch {
+    pub(crate) fn value(self) -> u64 {
+        self.0
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct CompletionStamp {
     sequence: u64,

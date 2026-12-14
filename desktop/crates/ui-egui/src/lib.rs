@@ -570,7 +570,12 @@ pub fn app_modal_open(app: &SolveApp) -> bool {
 pub struct SolveApp {
     /// The live Work Items readiness of this window, refreshed each frame and read by the
     /// in-app Assistant's bridge on its worker.
-    pub(crate) work_items_ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) work_items_ready: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// The page generation the current turn was admitted under; 0 when no turn is pinned.
+    pub(crate) work_items_expected: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// The signed-in account epoch, refreshed each frame and pinned at the turn start.
+    pub(crate) work_items_account: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    pub(crate) work_items_expected_account: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// Common panel foundation, internal opt-in; stays on the app across document tabs.
     pub(crate) panel_runtime: Option<panel_runtime::AppPanelRuntime>,
     pub blur: blur::State,
@@ -915,7 +920,10 @@ impl Drop for SolveApp {
 
 impl SolveApp {
     pub fn new(mut session: Session, services: Services) -> Self {
-        let work_items_ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let work_items_ready = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let work_items_expected = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let work_items_account = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let work_items_expected_account = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         #[cfg(test)]
         let image_host = Some(solidcraft_engine::render::job::CpuHost::cooperative());
         #[cfg(not(test))]
@@ -930,6 +938,9 @@ impl SolveApp {
         let tree = browser::TreeState::for_session(session.uid);
         let mut app = SolveApp {
             work_items_ready,
+            work_items_expected,
+            work_items_account,
+            work_items_expected_account,
             work_item_editor: None,
             panel_runtime: None,
             viewport_status: Default::default(),
@@ -3319,7 +3330,8 @@ impl SolveApp {
         // key must build its translated hint in the user's language, not in English.
         let _language = crate::i18n::scope(&self.preferences.language);
         #[cfg(not(target_arch = "wasm32"))]
-        self.work_items_ready.store(crate::tickets::work_items_ready(self), std::sync::atomic::Ordering::Release);
+        self.work_items_ready.store(crate::tickets::readiness_generation(self), std::sync::atomic::Ordering::Release);
+        self.work_items_account.store(crate::tickets::account_pin(self), std::sync::atomic::Ordering::Release);
         self.frame_clock.record(ctx.input(|i| f64::from(i.unstable_dt)));
         panel_runtime::tick_app(self);
         crate::file_tree::drain_documents(self, ctx);

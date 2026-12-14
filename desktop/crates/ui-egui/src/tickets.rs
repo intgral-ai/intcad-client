@@ -452,6 +452,45 @@ pub(crate) fn work_items_ready(app: &SolveApp) -> bool {
     signed_in && entry && shown && page && handlers && activated
 }
 
+/// The page generation readiness is pinned to: the activation while ready, else 0.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn readiness_generation(app: &SolveApp) -> u64 {
+    if work_items_ready(app) { app.tickets.page_activation.0 } else { 0 }
+}
+
+/// The signed-in account epoch, as the bridge pins it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn account_pin(app: &SolveApp) -> u64 {
+    work_items_record::account_epoch(app).value()
+}
+
+/// Pin the current page generation for the turn about to start.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn pin_readiness_generation(app: &mut SolveApp) -> u64 {
+    let generation = readiness_generation(app);
+    app.work_items_expected.store(generation, std::sync::atomic::Ordering::Release);
+    app.work_items_expected_account.store(account_pin(app), std::sync::atomic::Ordering::Release);
+    generation
+}
+
+/// Host tests: reload the page under the same window, so a pinned generation goes stale.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_bump_page_activation(app: &mut SolveApp) {
+    app.tickets.page_activation.0 = app.tickets.page_activation.0.wrapping_add(1).max(1);
+}
+
+/// Host tests: close the Tickets page in this window.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_close_page(app: &mut SolveApp) {
+    app.tickets.page_shown = false;
+}
+
+/// Host tests: the live page generation the bridge admits under (0 when not ready).
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_readiness_generation(app: &SolveApp) -> u64 {
+    app.work_items_ready.load(std::sync::atomic::Ordering::Acquire)
+}
+
 /// Before a write, prove the captured checkout still exists even between identity probes.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn verify_page_activation(app: &mut SolveApp, activation: u64) -> bool {
@@ -1235,6 +1274,7 @@ pub fn test_lose_next_publication_completion(root: &std::path::Path) {
     goal::test_lose_next_publication_completion(&root.to_path_buf());
 }
 
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub fn test_panic_next_publication_worker(root: &std::path::Path) {
     let root = root.to_owned();
     goal::test_panic_next_publication(&root);

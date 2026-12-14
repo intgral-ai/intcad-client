@@ -694,7 +694,9 @@ pub struct MastraConfig {
     /// It never comes from the runtime or a request body.
     pub bridge_scope_check: Option<intcad_entitlement::BridgeScopeCheck>,
     /// The live Work Items readiness, shared with the app that updates it each frame.
-    pub work_ready: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    pub work_ready: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
+    /// The page generation the current turn is admitted under (shared, set per prompt).
+    pub work_expected: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
     /// Chat instructions copied into every new session.
     pub instructions: String,
     /// Set on the host worker when a `connection.describe` call answers; polled by the panel as
@@ -849,8 +851,10 @@ impl MastraBackend {
         if config.bridge.is_some() {
             let tools = config.tools.clone().ok_or_else(|| Phrase::id("ui.mastra_bridge_unavailable"))?;
             let work_ready = config.work_ready.clone()
-                .unwrap_or_else(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
-            match HostBridge::open_checked(tools, config.bridge_scope_check.take(), work_ready) {
+                .unwrap_or_else(|| std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)));
+            let work_expected = config.work_expected.clone()
+                .unwrap_or_else(|| std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)));
+            match HostBridge::open_checked(tools, config.bridge_scope_check.take(), work_ready, work_expected) {
                 Ok(bridge) => {
                     let fd = bridge.child_fd();
                     launch.args.push(std::ffi::OsString::from(format!("--bridge-fd={fd}")));

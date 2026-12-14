@@ -242,7 +242,8 @@ pub trait ChatBackend {
     /// A fresh desktop-owned check for the private bridge of the next prompt.
     fn set_bridge_scope_check(&mut self, _check: Option<intcad_entitlement::BridgeScopeCheck>) {}
     /// The app's live Work Items readiness, so a bridged call never outlives a usable panel.
-    fn set_work_ready(&mut self, _ready: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>) {}
+    fn set_work_ready(&mut self, _ready: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
+        _expected: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>) {}
     /// Whether the turn that just ended gave the desktop a tool call that may have changed the
     /// design. Such a turn is not sent again by itself after a sign-in.
     fn turn_had_bridge_effect(&self) -> bool {

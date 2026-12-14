@@ -195,7 +195,10 @@ struct ChatBackend {
     helper: Option<String>,
     /// The ACP worker binds each request to the stamp captured by the owning window.
     acp_document: Option<DocumentStamp>,
-    work_ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    work_ready: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    work_expected: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    work_account: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    work_expected_account: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl ChatBackend {
@@ -369,7 +372,11 @@ impl Backend for ChatBackend {
     }
 
     fn host_tools(&self) -> Vec<Value> {
-        if self.work_ready.load(std::sync::atomic::Ordering::Acquire) && self.provenance.is_some() {
+        let live = self.work_ready.load(std::sync::atomic::Ordering::Acquire);
+        let expected = self.work_expected.load(std::sync::atomic::Ordering::Acquire);
+        let account = self.work_account.load(std::sync::atomic::Ordering::Acquire);
+        let expected_account = self.work_expected_account.load(std::sync::atomic::Ordering::Acquire);
+        if expected != 0 && live == expected && account == expected_account && self.provenance.is_some() {
             crate::work_items_session::dispatch::tool_catalog().collect()
         } else {
             Vec::new()
@@ -377,7 +384,11 @@ impl Backend for ChatBackend {
     }
 
     fn call_host_tool(&mut self, name: &str, args: &Value) -> Option<Value> {
-        if !self.work_ready.load(std::sync::atomic::Ordering::Acquire) {
+        let live = self.work_ready.load(std::sync::atomic::Ordering::Acquire);
+        let expected = self.work_expected.load(std::sync::atomic::Ordering::Acquire);
+        let account = self.work_account.load(std::sync::atomic::Ordering::Acquire);
+        let expected_account = self.work_expected_account.load(std::sync::atomic::Ordering::Acquire);
+        if expected == 0 || live != expected || account != expected_account {
             return None;
         }
         let label = crate::work_items_session::dispatch::tool_label(name)?;
@@ -395,14 +406,17 @@ impl Backend for ChatBackend {
 #[cfg(feature = "test-support")]
 pub(super) fn test_in_app_server(
     tools: Sender<ControlRequest>, active: Arc<AtomicBool>, scope: AuthenticatedHostScope,
-    work_ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    work_ready: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    work_expected: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    work_account: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    work_expected_account: std::sync::Arc<std::sync::atomic::AtomicU64>,
 ) -> Server {
     let state = Arc::new(BridgeState { turn: Mutex::new(None), generation: AtomicU64::new(0) });
     state.begin(active);
     Server::with_forwarded_authority(Box::new(ChatBackend {
         tools, state, events: Arc::default(), next_call: Arc::default(),
         provenance: Some(HostProvenance::new(scope)), forwarded: None, helper: None, acp_document: None,
-        work_ready,
+        work_ready, work_expected, work_account, work_expected_account,
     }))
 }
 
@@ -414,7 +428,10 @@ pub(super) fn test_in_app_server(
 pub(crate) fn serve_acp_cad(
     tools: Sender<ControlRequest>,
     check: Option<BridgeScopeCheck>,
-    ready: Arc<AtomicBool>,
+    ready: Arc<std::sync::atomic::AtomicU64>,
+    expected: Arc<std::sync::atomic::AtomicU64>,
+    account: Arc<std::sync::atomic::AtomicU64>,
+    expected_account: Arc<std::sync::atomic::AtomicU64>,
     active: Arc<AtomicBool>,
     document: DocumentStamp,
     working_dir: std::path::PathBuf,
@@ -435,6 +452,9 @@ pub(crate) fn serve_acp_cad(
         helper: None,
         acp_document: Some(document),
         work_ready: ready,
+        work_expected: expected,
+        work_account: account,
+        work_expected_account: expected_account,
     };
     let mut server = if provenance.is_some() { Server::with_forwarded_authority(Box::new(backend)) } else { Server::new(Box::new(backend)) }
         .with_path_scope(Some(solidcraft_mcp::agent_scope([working_dir])));
@@ -469,7 +489,10 @@ pub(crate) fn acp_backend_for_tests(tools: Sender<ControlRequest>, stamp: Docume
         forwarded: None,
         helper: None,
         acp_document: Some(stamp),
-        work_ready: Arc::new(AtomicBool::new(false)),
+        work_ready: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        work_expected: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        work_account: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        work_expected_account: Arc::new(std::sync::atomic::AtomicU64::new(0)),
     })
 }
 
@@ -527,20 +550,26 @@ impl HostBridge {
         if let Some(provenance) = provenance {
             let _ = slot.set(provenance);
         }
-        Self::open_lane(tools, slot, None, Arc::new(AtomicBool::new(false)))
+        Self::open_lane(tools, slot, None, Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            Arc::new(std::sync::atomic::AtomicU64::new(0)))
     }
 
     /// Run the host's live credential check on the MCP worker immediately before choosing the
     /// server's authority. A missing or failed check preserves the default closed server.
-    pub(crate) fn open_checked(tools: Sender<ControlRequest>, check: Option<BridgeScopeCheck>, ready: Arc<AtomicBool>) -> Result<Self, String> {
-        Self::open_lane(tools, Arc::new(OnceLock::new()), check, ready)
+    pub(crate) fn open_checked(tools: Sender<ControlRequest>, check: Option<BridgeScopeCheck>,
+        ready: Arc<std::sync::atomic::AtomicU64>, expected: Arc<std::sync::atomic::AtomicU64>,
+        account: Arc<std::sync::atomic::AtomicU64>, expected_account: Arc<std::sync::atomic::AtomicU64>) -> Result<Self, String> {
+        Self::open_lane(tools, Arc::new(OnceLock::new()), check, ready, expected, account, expected_account)
     }
 
     fn open_lane(tools: Sender<ControlRequest>, provenance: Arc<OnceLock<HostProvenance>>, check: Option<BridgeScopeCheck>,
-        ready: Arc<AtomicBool>) -> Result<Self, String> {
+        ready: Arc<std::sync::atomic::AtomicU64>, expected: Arc<std::sync::atomic::AtomicU64>,
+        account: Arc<std::sync::atomic::AtomicU64>, expected_account: Arc<std::sync::atomic::AtomicU64>) -> Result<Self, String> {
         #[cfg(not(unix))]
         {
-            let _ = (tools, provenance, check, ready);
+            let _ = (tools, provenance, check, ready, expected, account, expected_account);
             return Err("the Mastra bridge lane is unavailable on this platform".into());
         }
         #[cfg(unix)]
@@ -568,6 +597,9 @@ impl HostBridge {
                 acp_document: None,
                 // Plan 3 supplies the native readiness check and human controls.
                 work_ready: ready,
+        work_expected: expected,
+        work_account: account,
+        work_expected_account: expected_account,
             };
             let reported = Arc::clone(&error);
             let close_state = Arc::clone(&state);

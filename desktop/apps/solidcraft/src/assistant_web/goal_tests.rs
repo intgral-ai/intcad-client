@@ -1856,7 +1856,6 @@ fn panel_readiness_admits_only_through_the_live_in_app_bridge() {
     assert!(refused["error"].is_object() || refused["result"]["isError"] == true, "{refused}");
     assert_eq!(disabled.git.text(&["show-ref"]).unwrap(), before);
 
-    // The generic execute route stays held even in a ready window.
     let generic = ui::agent_chat::test_in_app_tool_request_live(&mut usable.app, scope, json!({
         "jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"execute",
             "arguments":{"command":"work_item.create","params":{"kind":"ticket","title":"Generic"}}}}));
@@ -1864,6 +1863,72 @@ fn panel_readiness_admits_only_through_the_live_in_app_bridge() {
     let refused = settle_bridge_tool(&mut usable.app, &usable.ctx, generic, None);
     assert!(refused["error"].is_object() || refused["result"]["isError"] == true, "{refused}");
     assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the generic route wrote nothing");
+}
+
+#[test]
+fn a_stale_page_generation_refuses_a_bridged_write() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    usable.frame(vec![], false, |_| {});
+    usable.app.logic(&usable.ctx);
+    let generation = ui::tickets::test_readiness_generation(&usable.app);
+    assert_ne!(generation, 0, "the page is ready before the turn");
+    let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    // The page reloads under the same window before the admitted call runs.
+    ui::tickets::test_bump_page_activation(&mut usable.app);
+    usable.app.logic(&usable.ctx);
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    let request = ui::agent_chat::test_in_app_tool_request_at_generation(&mut usable.app, scope, generation, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
+            "arguments":{"kind":"ticket","title":"Stale page"}}
+    }));
+    let refused = settle_bridge_tool(&mut usable.app, &usable.ctx, request, None);
+    assert!(refused["error"].is_object() || refused["result"]["isError"] == true, "{refused}");
+    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the stale write changed no ref");
+}
+
+#[test]
+fn a_page_closed_mid_turn_refuses_a_bridged_write() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    usable.frame(vec![], false, |_| {});
+    usable.app.logic(&usable.ctx);
+    let generation = ui::tickets::test_readiness_generation(&usable.app);
+    let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    ui::tickets::test_close_page(&mut usable.app);
+    usable.app.logic(&usable.ctx);
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    let request = ui::agent_chat::test_in_app_tool_request_at_generation(&mut usable.app, scope, generation, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
+            "arguments":{"kind":"ticket","title":"Closed page"}}
+    }));
+    let refused = settle_bridge_tool(&mut usable.app, &usable.ctx, request, None);
+    assert!(refused["error"].is_object() || refused["result"]["isError"] == true, "{refused}");
+    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the closed-page write changed no ref");
+}
+
+#[test]
+fn an_account_switched_mid_turn_refuses_a_bridged_write() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    usable.frame(vec![], false, |_| {});
+    usable.app.logic(&usable.ctx);
+    let generation = ui::tickets::test_readiness_generation(&usable.app);
+    let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    // The account changes after admission; the turn was authorized for alice.
+    SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "bob");
+    usable.app.logic(&usable.ctx);
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    let request = ui::agent_chat::test_in_app_tool_request_at_generation(&mut usable.app, scope, generation, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
+            "arguments":{"kind":"ticket","title":"Switched account"}}
+    }));
+    let refused = settle_bridge_tool(&mut usable.app, &usable.ctx, request, None);
+    assert!(refused["error"].is_object() || refused["result"]["isError"] == true, "{refused}");
+    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the switched-account write changed no ref");
 }
 
 #[test]
