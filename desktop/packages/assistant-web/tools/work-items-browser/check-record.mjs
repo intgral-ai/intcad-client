@@ -4,6 +4,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
+import { scanWorkItemsSurfaces } from './scan.mjs';
 
 const { chromium } = createRequire(import.meta.url)(process.env.WORK_ITEMS_PLAYWRIGHT);
 const dist = resolve(process.argv[2]);
@@ -142,6 +143,11 @@ async function saveFailureOffersOneAction(browser, language) {
     await draft.waitFor();
     assert.equal(await draft.inputValue(), 'Keep my draft');
     assert.ok(!(await page.locator('body').innerText()).includes(id), 'orphan draft identifiers stay in details');
+    const push = async value => {
+      await page.evaluate(v => window.__assistantHost.state(v), value);
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    };
+    await scanWorkItemsSurfaces(page, push, language, strings);
     console.log(`saveFailureOffersOneAction (${language}): passed`);
   } finally {
     await page.close();

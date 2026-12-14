@@ -27,6 +27,7 @@ function withSentinels(state) {
       const detail = workItems.detail;
       detail.editTarget = { reference: SENTINELS.ref, tip: SENTINELS.hash };
       detail.locations = [{ reference: SENTINELS.ref, tip: SENTINELS.hash }];
+      if (detail.definition) detail.definition.links = [{ rel: SENTINELS.rel, id: SENTINELS.id }];
       detail.links = [{ rel: SENTINELS.rel, id: SENTINELS.id }];
       detail.events = [{ type: 'comment', actor: SENTINELS.account, text: 'a note' }];
     }
@@ -37,7 +38,8 @@ function withSentinels(state) {
       comparison.targetRef = SENTINELS.ref;
       comparison.targetTip = SENTINELS.hash;
       comparison.base = SENTINELS.hash;
-      comparison.conflicts = [];
+      if (!comparison.conflicts) comparison.conflicts = [];
+      comparison.conflicts = [{ path: SENTINELS.project, stages: [], choice: null }];
     }
   }
   value.workItemsThirdRetained = SENTINELS.file;
@@ -98,6 +100,9 @@ async function scanCopies(page, strings) {
     if ((await copies.count()) === 0 || expanded !== 'true') {
       throw new Error('a technical disclosure has no keyboard-reachable Copy');
     }
+    const label = await copies.last().getAttribute('aria-label');
+    const text = (await copies.last().innerText()).trim();
+    if (!label && !text) throw new Error('a technical Copy control has no accessible label');
     await copies.last().focus();
     await page.keyboard.press('Enter');
     await toggle.focus();
@@ -123,6 +128,14 @@ export async function scanWorkItemsSurfaces(page, push, language, strings) {
         items: [{ id: 'bracket', kind: 'ticket', title: 'Finish the bracket', locations: [] }], detail: detail('ticket'),
         comparison: { id: 'cmp', item: 'bracket', sourceRef: '', sourceTip: '', targetRef: '', targetTip: '', base: '',
           conflicts: [], choicesLocked: false, candidate: null, published: false, formalDelivery: false, deliveryBlocked: false } } }],
+    ['prepared delivery', { ...base, workItems: { context: '1', error: null,
+        items: [{ id: 'bracket', kind: 'ticket', title: 'Finish the bracket', locations: [] }], detail: detail('ticket'),
+        comparison: { id: 'cmp', item: 'bracket', sourceRef: SENTINELS.ref, sourceTip: SENTINELS.hash,
+          targetRef: SENTINELS.ref, targetTip: SENTINELS.hash, base: SENTINELS.hash, conflicts: [], choicesLocked: true,
+          candidate: { commit: SENTINELS.hash, tree: SENTINELS.hash,
+            files: [{ path: SENTINELS.project, mode: '100644', object: SENTINELS.hash, canPreview: false }],
+            models: [{ path: SENTINELS.project, mode: '100644', object: SENTINELS.hash, canPreview: false }] },
+          published: false, formalDelivery: true, deliveryBlocked: false } } }],
     ['notice', { ...base, workItems: { context: '1', items: [], detail: null, error: null } }],
   ];
   for (const [label, state] of surfaces) {

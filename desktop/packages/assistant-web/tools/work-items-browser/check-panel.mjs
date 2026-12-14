@@ -409,6 +409,8 @@ await fixture(async function deliveryWhyAndUndo(page, push, language, words) {
       target: pinned.target, commit: pinned.commit, receiptPath: pinned.path, parents: [{ number: 1, commit: 'private-parent' }], paths: [] } } });
   const dialog = page.locator('[data-work-items-review]');
   assert.doesNotMatch(await dialog.innerText(), /private-|refs\/heads/);
+  assert.equal((await dialog.innerText()).includes('restore-sentinel-7719'), false,
+    'deliveryWhyAndUndo: the restore path stays inside the details');
   await dialog.getByRole('checkbox').check();
   await dialog.getByRole('button', { name: words.workItemsChangeConfirmUndo }).click();
   const confirm = await message('ticket_work_items_delivery_change_confirm');
@@ -436,7 +438,9 @@ await fixture(async function deliveryWhyAndUndo(page, push, language, words) {
     item: goal.goal, commit: open.commit, receiptPath: open.receiptPath };
   const deliveredModel = { path: 'private/Bracket.sc', mode: '100644', object: 'private-object' };
   const inventory = { page: open.page, request: open.request, status: 'ready',
-    view: { request: snapshotPin, models: [{ ...deliveredModel, path: 'unrelated/Bracket.sc' }, deliveredModel], activity: [], notices: [] } };
+    view: { request: snapshotPin, models: [{ ...deliveredModel, path: 'unrelated/Bracket.sc' },
+      { ...deliveredModel, path: 'snapshot-sentinel-7719/Part.sc' }], activity: [],
+      notices: [{ path: 'notice-sentinel-7719/Part.sc', reason: 'json_blob_size' }] } };
   await push({ ...snapshotHistory, workItemsSnapshot: inventory });
   const selectedExactModel = await page.waitForFunction(() => window.messages.some(
     message => message.type === 'ticket_work_items_snapshot_model' && message.path === 'private/Bracket.sc'),
@@ -573,7 +577,13 @@ await fixture(async function goalJourneyByWheelTabEnter(page, push, language, st
   const manual = { id: 'finish', title: 'Inspect finish', verdict: 'uncovered', manual: true };
   const review = { id: 'frozen', item: 'bracket', tip: 'goal-tip', title: 'Finish the bracket',
     mainDestination: true, destinationTip: 'target-tip', canAccept: true, rows: [...rows, manual] };
-  const shell = await openAcceptance(page, push, strings, review);
+  let shell = await openAcceptance(page, push, strings, review);
+  // Backing out before submitting writes nothing.
+  await page.keyboard.press('Escape');
+  assert.equal(await page.evaluate(() => window.messages.some(message =>
+    message.type === 'ticket_work_items_accept_deliver' || message.type === 'ticket_work_items_accept_later')),
+    false, 'goalJourneyByWheelTabEnter: Escape before submitting writes nothing');
+  shell = await openAcceptance(page, push, strings, review);
   await page.mouse.move(512, 360);
   await page.mouse.wheel(0, 4000);
   const manualRow = shell.getByRole('checkbox', { name: 'Inspect finish', exact: true });
