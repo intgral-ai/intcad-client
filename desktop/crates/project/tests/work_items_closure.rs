@@ -988,7 +988,7 @@ fn panel_delivery_result_reads_a_manual_waiver_from_its_decision() {
     let project = Project::new("manual-waiver");
     let manual = "surface-finish";
     let tip = project.task(manual, &project.base, &confirmed(manual, kinds::Constraint::Manual), human());
-    let goal_tip = project.task(GOAL, &tip, &goal(&[manual], Some("refs/heads/main")), human());
+    project.task(GOAL, &tip, &goal(&[manual], Some("refs/heads/main")), human());
     let candidate = project.freeze(GOAL, "refs/heads/main");
     let opened = project.store.open_decision(&agent_actor(), "Return the finish", "",
         &[GOAL.to_string(), manual.to_string()],
