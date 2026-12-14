@@ -1366,7 +1366,7 @@ pub(super) fn integrate_in_scope(
             None,
             &actor,
             &format!("Work Items: integrate {} into {}\n", integration.source_tip(), integration.target()),
-            || admit(),
+            admit,
         )
         .map_err(|error| bad("work_item.integrate", error.to_string()))?;
     reply(
