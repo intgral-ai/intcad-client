@@ -24,6 +24,10 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
   const comparison = view.id;
   const candidate = view.candidate;
   const names = designNames(view.conflicts.map(entry => entry.path));
+  const candidateNames = designNames([
+    ...(candidate?.files ?? []).map(file => file.path),
+    ...(candidate?.models ?? []).map(file => file.path),
+  ]);
   const previewOrder = (a: { path: string }, b: { path: string }) => Number(b.path === goalDesign) - Number(a.path === goalDesign);
   const formalDelivery = view.formalDelivery === true;
   const cancel = () => post({ type: 'ticket_work_items_compare_cancel', context, comparison, keepSaved: goalReview });
@@ -114,7 +118,8 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
           {candidate.files?.length === 0 && <p className="text-xs">{words.workItemsDeliveryNoChanges}</p>}
           <ul className="space-y-2 text-xs">
             {candidate.files?.map(file => <li key={file.path} className="space-y-1 border-t border-border pt-2">
-              <p className="break-all font-medium">{file.path}</p>
+              <p className="break-words font-medium">{candidateNames.get(file.path)}</p>
+              <TechnicalDetails words={words} text={file.path} />
               {file.object ? <TechnicalDetails words={words} text={file.object} /> : <p>{words.workItemsFileAbsent}</p>}
             </li>)}
           </ul>
@@ -124,16 +129,18 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
             {candidate.models.slice().sort(previewOrder).map(file => {
               const image = view.preview;
               const showImage = image?.stage === 4 && image.path === file.path && image.revision === candidate.commit && image.object === file.object;
+              const name = candidateNames.get(file.path);
               return <div key={file.path} className="space-y-1 border-t border-border pt-2 text-xs">
-                <p className="break-all font-medium">{file.path}</p>
+                <p className="break-words font-medium">{name}</p>
+                <TechnicalDetails words={words} text={file.path} />
                 {file.object ? <TechnicalDetails words={words} text={file.object} /> : <p>{words.workItemsFileAbsent}</p>}
                 {file.canPreview && <Button size="sm" variant="ghost" disabled={view.previewPending}
-                  aria-label={`${words.workItemsPreviewGeometry}: ${file.path}`}
+                  aria-label={`${words.workItemsPreviewGeometry}: ${name}`}
                   onClick={() => preview(file.path, 4)}>
                   {words.workItemsPreviewGeometry}
                 </Button>}
                 {showImage && <img width={320} height={240} className="block h-auto max-w-full rounded"
-                  src={`data:image/png;base64,${image.png}`} alt={file.path} />}
+                  src={`data:image/png;base64,${image.png}`} alt={name} />}
               </div>;
             })}
           </section>}

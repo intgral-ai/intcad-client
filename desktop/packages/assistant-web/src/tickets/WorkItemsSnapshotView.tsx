@@ -7,6 +7,7 @@ import type {
   DeliveredSnapshotRefusal, DeliveredViewReply, TicketsState,
 } from '../host';
 import { ErrorNotice, TechnicalDetails, useActorName } from './ErrorNotice';
+import { designNames } from './shared';
 import { WorkItemsModelPreview } from './WorkItemsModelPreview';
 
 export type SnapshotAttempt = Omit<DeliveredSnapshotPin, 'id'> & { kind: 'snapshot'; page: string; request: string };
@@ -181,12 +182,12 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
             src={`data:image/png;base64,${modelReply.png}`} alt={words.workItemsSnapshotPicture} />)}
       </>}
       {resultView?.definition && <Definition details={resultView.definition} title={words.workItemsResultDefinition}
-        technicalDetails={words.workItemsTechnicalDetails} />}
+        technicalDetails={words.workItemsTechnicalDetails} detailsWords={words} />}
       {resultView && !resultView.definition &&
         <p className="rounded-md border border-border p-3 text-sm">
           {resultView.header.partial ? words.workItemsResultDefinitionAbsentRestore : words.workItemsResultDefinitionAbsent}
         </p>}
-      {details && <Definition details={details} title={words.workItemsSnapshotDefinition} technicalDetails={words.workItemsTechnicalDetails} />}
+      {details && <Definition details={details} title={words.workItemsSnapshotDefinition} technicalDetails={words.workItemsTechnicalDetails} detailsWords={words} />}
       {view && <section aria-labelledby="work-items-snapshot-activity" className="space-y-2 rounded-md border border-border p-3">
         <h2 id="work-items-snapshot-activity" className="text-sm font-semibold">
           {kind === 'result' ? words.workItemsResultActivity : words.workItemsSnapshotActivity}
@@ -201,8 +202,8 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
       {view && (view.notices.length > 0 || view.noticesOverflow) &&
         <details className="space-y-2 rounded-md border border-border p-3">
           <summary className="text-sm font-semibold">{words.workItemsSnapshotNotices}</summary>
-          <ul className="space-y-2 text-xs">{view.notices.map(notice => <li className="break-all" key={notice.path}>
-            <p className="whitespace-pre-wrap font-mono">{notice.path}</p>
+          <ul className="space-y-2 text-xs">{view.notices.map(notice => <li className="break-words" key={notice.path}>
+            <TechnicalDetails text={notice.path} words={words} />
             <p>{notice.reason === 'json_blob_size' ? words.workItemsSnapshotJsonBlobSize
               : notice.reason === 'json_parser_limit' ? words.workItemsSnapshotJsonParserLimit : words.workItemsSnapshotJsonUnreadable}</p>
           </li>)}</ul>
@@ -216,30 +217,32 @@ function modelName(path: string) {
   return (path.split('/').at(-1) ?? path).replace(/\.[^.]+$/, '');
 }
 
-function Definition({ details, title, technicalDetails }: {
-  details: NonNullable<DeliveredResultView['definition']>; title: string; technicalDetails: string;
+function Definition({ details, title, technicalDetails, detailsWords }: {
+  details: NonNullable<DeliveredResultView['definition']>; title: string; technicalDetails: string; detailsWords: Words;
 }) {
   return <section aria-labelledby="work-items-snapshot-definition" className="space-y-2 rounded-md border border-border p-3">
     <h2 id="work-items-snapshot-definition" className="text-sm font-semibold">{title}</h2>
     <p className="break-words text-sm font-medium">{details.title}</p>
     {details.description && <p className="whitespace-pre-wrap break-words text-sm">{details.description}</p>}
-    {!!details.links?.length && <TechnicalDetails words={{ workItemsTechnicalDetails: technicalDetails } as Words}
+    {!!details.links?.length && <TechnicalDetails words={detailsWords}
       text={details.links.map(link => `${link.rel}: ${link.id}`).join('\n')} />}
   </section>;
 }
 
 function Evidence({ evidence, overflow, words }: { evidence: DeliveredResultEvidence[]; overflow: boolean; words: Words }) {
   const actorName = useActorName();
+  const names = designNames(evidence.map(entry => entry.path));
   return <section aria-labelledby="work-items-result-evidence" className="space-y-2 rounded-md border border-border p-3">
     <h2 id="work-items-result-evidence" className="text-sm font-semibold">{words.workItemsResultEvidence}</h2>
     <p className="text-xs text-muted-foreground">{words.workItemsResultActorNote}</p>
     {evidence.length > 0 ? <ul className="space-y-3">{evidence.map(entry => <li key={entry.path} className="space-y-1 border-t border-border pt-2 text-xs">
-      <p className="break-all whitespace-pre-wrap font-mono">{entry.path}</p>
+      <p className="break-words font-medium">{names.get(entry.path) ?? entry.path.split('/').pop()}</p>
+      <TechnicalDetails text={entry.path} words={words} />
       <p>{entry.kind === 'goal_closure' ? words.workItemsResultClosureClaim
         : entry.kind === 'check_measurement' ? words.workItemsResultCheckClaim : entry.kind}</p>
       <dl><Field label={words.workItemsGoalActorUnverified} value={actorName(entry.actor, words)} /></dl>
       {entry.actor && <TechnicalDetails text={entry.actor} words={words} />}
-      {entry.requirement && <dl><Field label={words.workItemsGoalRequirement} value={entry.requirement} /></dl>}
+      {entry.requirement && <><p>{words.workItemsGoalRequirement}</p><TechnicalDetails text={entry.requirement} words={words} /></>}
       <Applicability applicability={entry.applicability} words={words} />
     </li>)}</ul> : <p className="text-sm">{words.workItemsResultNoEvidence}</p>}
     {overflow && <p className="text-sm">{words.workItemsResultEvidenceOverflow}</p>}
