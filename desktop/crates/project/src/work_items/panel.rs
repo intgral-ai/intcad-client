@@ -3005,7 +3005,7 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool, check_delive
 mod tests {
     use super::*;
     use super::super::panel_compare::contributions;
-    use crate::work_items::{Action, Git, test_support::scratch_repo};
+    use crate::work_items::{Action, Event, Git, test_support::scratch_repo};
     use std::time::Duration;
 
     /// The keys the page declares for one interface (optionally one nested
@@ -3904,9 +3904,87 @@ mod tests {
         let id = snapshot["comparison"]["id"].as_str().unwrap();
         assert_eq!(snapshot["comparison"]["formalDelivery"], false);
         panel.cancel_comparison(&context, id).unwrap();
-        assert!(!path.exists(), "panel_manual_actions_remain_distinct: abandoning the reopened comparison must retire the assistant's exact checkpoint");
+        assert!(path.is_file(), "closing a comparison keeps its saved checkpoint");
+        panel.open_saved_comparison(&host, &context, &checkpoint, true).unwrap();
+        assert!(!path.exists(), "panel_manual_actions_remain_distinct: only the explicit Abandon retires the assistant's exact checkpoint");
         assert_eq!(git.resolve(target).unwrap(), task_tip, "abandoning does not publish");
         remove_worktree(&git, &linked);
+    }
+
+    #[test]
+    fn panel_abandons_a_saved_comparison_pinned_to_its_checkpoint() {
+        let (_owner, root, git, task) = work_items_repo();
+        let (reference, copy) = contribution_branch(&git, &task, &format::new_id(), Some("Alice"));
+        let change = |base: &str, text: &[u8]| {
+            let tree = git.tree_from(Some(base), &[("notes.txt".into(), Some(text.into()))]).unwrap();
+            git.commit_object(&tree, &[base.into()], "Edit notes").unwrap()
+        };
+        let target = "refs/heads/task/t01";
+        let task_tip = change(&task, b"task\n");
+        let copy_tip = change(&copy, b"copy\n");
+        git.text(&["update-ref", target, &task_tip, &task]).unwrap();
+        git.text(&["update-ref", &reference, &copy_tip, &copy]).unwrap();
+        let mut integration = crate::work_items::Integration::start_pinned(
+            &root, (&reference, &copy_tip), (target, &task_tip),
+        ).unwrap();
+        integration.bind_review_item(Some("t01")).unwrap();
+        let checkpoint = integration.checkpoint().unwrap();
+        // The item's own copy is open in a second window, so this checkout has no edit pin.
+        let (_copy_owner, linked) = linked_worktree(&git, "t01", false, "abandon-copy");
+        let host = Host { enabled: true, account: Some(crate::project::tickets::Person {
+            account: "native-account".into(), name: "Pat".into(),
+        }), ..Default::default() };
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        assert!(panel.open(&context, "t01"));
+        panel.test_read_now();
+        let state = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+        assert!(state["detail"]["editTarget"].is_null(), "the item's copy is open elsewhere");
+        assert_eq!(state["detail"]["integrations"][0]["id"], checkpoint);
+        panel.open_saved_comparison(&host, &context, &checkpoint, true).unwrap();
+        assert!(!git.git_dir().join(format!("intcad-work-items/worktrees/{checkpoint}.json")).exists(),
+            "the Abandon is pinned to the exact checkpoint, not to a definition edit");
+        remove_worktree(&git, &linked);
+    }
+
+    #[test]
+    fn panel_saved_comparison_scan_failure_is_a_typed_read_notice() {
+        let (_owner, root, git, _task) = work_items_repo();
+        std::fs::create_dir_all(git.git_dir().join("intcad-work-items")).unwrap();
+        std::fs::write(git.git_dir().join("intcad-work-items/worktrees"), b"not a directory").unwrap();
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        assert!(panel.open(&context, "t01"));
+        panel.test_read_now();
+        let state = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+        assert_eq!(state["detail"]["integrationsError"]["action"], "retry_read", "{state}");
+        assert!(state["detail"]["integrationsError"]["situation"].is_string(), "a failed scan is a typed read notice");
+        assert_eq!(state["detail"]["integrations"].as_array().map(Vec::len), Some(0),
+            "an unreadable saved list is not an empty saved list");
+    }
+
+    #[test]
+    fn panel_history_names_who_undid_a_delivery_and_when() {
+        let (_owner, _root, git, task) = work_items_repo();
+        let actor = crate::work_items::Actor::human("bob").unwrap();
+        let message = crate::work_items::actor::attributed_message(
+            "Work Items: undo delivery abc\n\nWork-Items-Reverts: abc", &actor).unwrap();
+        let tree = git.commit_tree(&task).unwrap();
+        let undo = git.commit_object(&tree, std::slice::from_ref(&task), &message).unwrap();
+        let mut event = Event::new("delivery", "alice".into(), None);
+        event.extra = serde_json::from_value(serde_json::json!({
+            "target": task, "source": task, "candidate": tree,
+        })).unwrap();
+        let receipt = HistoryReceipt::from_verified(&git, crate::work_items::deliver::Receipt {
+            event, path: ".intcad/work-items/t01/events/delivery.json".into(), commit: task.clone(),
+            present: true, undone: true, undo_change: Some(undo.clone()),
+        }).unwrap();
+        let value = serde_json::to_value(receipt).unwrap();
+        assert_eq!(value["actor"], "alice", "the delivery's own actor stays recorded");
+        assert_eq!(value["undoneActor"], "bob", "{value}");
+        assert!(value["undoneAt"].as_str().is_some_and(|at| !at.is_empty()), "{value}");
     }
 
     #[test]

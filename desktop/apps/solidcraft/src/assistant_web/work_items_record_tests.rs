@@ -2241,10 +2241,22 @@ fn window_work_save_third_result_editor_saves_and_imports_its_assigned_model() {
     assert!(panel.accept_third_edit(&other, &context, comparison).is_err());
     assert_eq!(std::fs::read(&edit).unwrap(), saved, "a refused import must retain the person's edit");
     panel.accept_third_edit(&person, &context, comparison).unwrap();
-    panel.prepare_comparison(&person, &context, comparison).unwrap();
+    // Leaving and reopening the saved comparison keeps the imported result.
+    panel.cancel_comparison(&context, comparison).unwrap();
+    assert!(panel.open(&context, &item));
+    let job = panel.take_read_job().unwrap();
+    assert!(panel.complete_read(job.run()));
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let saved_id = view["detail"]["integrations"][0]["id"].as_str()
+        .expect("closing the comparison keeps it in the saved list").to_owned();
+    panel.open_saved_comparison(&person, &context, &saved_id, false).unwrap();
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let reopened = view["comparison"]["id"].as_str().unwrap().to_owned();
+    panel.prepare_comparison(&person, &context, &reopened).unwrap();
     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     let candidate = view["comparison"]["candidate"]["commit"].as_str().unwrap();
-    assert_eq!(git.blob(candidate, "Box.sc").unwrap().unwrap(), saved);
+    assert_eq!(git.blob(candidate, "Box.sc").unwrap().unwrap(), saved,
+        "the imported edit survives leaving and reopening the comparison");
     assert_eq!(git.text(&["for-each-ref", "refs/heads"]).unwrap(), refs);
 }
 

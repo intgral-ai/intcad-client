@@ -313,8 +313,10 @@ await fixture(async function acceptAndDeliverOnce(page, push, language, strings)
   await push({ workItems, workItemsInbox: inbox, workItemsGoalPage: 'page',
     workItemsGoal: { ...sent, status: 'failed', error: { refusal: 'choose_each_file', situation: 'foreign_changes' } } });
   assert.equal(await shell.getByText(strings.workItemsAcceptDestinationChanged, { exact: true }).count(), 1);
-  await shell.getByRole('button', { name: strings.workItemsManualHandBack }).click();
-  assert.equal(await shell.getByText(strings.workItemsAcceptStopped, { exact: true }).count(), 1);
+  assert.equal(await shell.getByText(strings.workItemsAcceptStopped, { exact: true }).count(), 0,
+    'acceptAndDeliverOnce: a page that could not open a review never claims a reason was recorded');
+  assert.equal(await shell.getByRole('button', { name: strings.workItemsManualHandBack }).count(), 0,
+    'acceptAndDeliverOnce: with no bound assistant session there is no hand-back action');
   assert.equal(await page.evaluate(() => window.messages.some(message => message.type === 'ticket_work_items_resume_goal')), false);
   const review = { id: 'frozen', item: goal.goal, tip: goal.seen, title: goal.title, mainDestination: true, destinationTip: 'target-tip',
     canAccept: true, rows: [{ id: 'measured', title: 'Maximum width', verdict: 'pass', manual: false },
