@@ -46,6 +46,10 @@ pub use deliver::set_test_before_delivery_publication;
 #[cfg(feature = "test-support")]
 pub use deliver::set_test_before_delivery_objects;
 #[cfg(feature = "test-support")]
+pub use action::set_test_before_shared_commit;
+#[cfg(feature = "test-support")]
+pub use integrate::{set_test_after_integrate_tree, set_test_before_integrate_checkpoint, set_test_before_integrate_write};
+#[cfg(feature = "test-support")]
 pub use store::test_hooks::set_before_checked_commit as set_test_before_edit_commit;
 #[cfg(feature = "test-support")]
 pub use store::test_hooks::set_before_edit_load as set_test_before_edit_load;
@@ -71,7 +75,7 @@ pub use contribution::{
     ContributionError, ContributionPlan, ContributionStarted, plan_contribution,
     start_contribution,
 };
-pub use deliver::{Confirm, Delivery, DeliveryError, History, deliver_goal, deliver_goal_checked};
+pub use deliver::{Confirm, Delivery, DeliveryError, History, deliver_goal_checked};
 pub use format::{Event, FormatError, Item, Link};
 pub use gate::{evaluate, GateReport, RequirementVerdict};
 pub use git::{Git, GitError};

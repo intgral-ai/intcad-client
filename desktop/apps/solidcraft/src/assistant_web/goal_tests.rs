@@ -1970,17 +1970,51 @@ fn settle_work_reply(fixture: &mut Goal, reply: std::sync::mpsc::Receiver<Value>
     }
 }
 
-/// Replace one typed member on the goal's branch, keeping the definition parseable as an item.
-fn set_goal_member(fixture: &mut Goal, member: &str, value: serde_json::Value) {
-    let tip = fixture.git.resolve(GOAL_REF).unwrap();
-    let path = Item::path("goal");
+/// Replace one typed member on an item's branch, keeping the definition parseable as an item.
+fn set_item_member(fixture: &mut Goal, id: &str, member: &str, value: serde_json::Value) {
+    let reference = format!("refs/heads/task/{id}");
+    let tip = fixture.git.resolve(&reference).unwrap();
+    let path = Item::path(id);
     let bytes = fixture.git.blob(&tip, &path).unwrap().unwrap();
     let mut definition: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     definition[member] = value;
     let bytes = serde_json::to_vec_pretty(&definition).unwrap();
     let tree = fixture.git.tree_from(Some(&tip), &[(path, Some(bytes))]).unwrap();
-    let changed = fixture.git.commit_object(&tree, &[tip.clone()], "malformed goal member").unwrap();
-    fixture.git.text(&["update-ref", GOAL_REF, &changed, &tip]).unwrap();
+    let changed = fixture.git.commit_object(&tree, &[tip.clone()], "malformed item member").unwrap();
+    fixture.git.text(&["update-ref", &reference, &changed, &tip]).unwrap();
+}
+
+fn set_goal_member(fixture: &mut Goal, member: &str, value: serde_json::Value) {
+    set_item_member(fixture, "goal", member, value);
+}
+
+#[test]
+fn window_work_open_decisions_refuses_a_malformed_decision() {
+    use intcad_project::work_items::{Actor, WorkItems, kinds::Alternative};
+    let mut fixture = Goal::new();
+    let store = WorkItems::open(&fixture.root).unwrap();
+    let decision = store
+        .open_decision(
+            &Actor::human("alice").unwrap(),
+            "Choose the handle",
+            "",
+            &["goal".into()],
+            vec![Alternative {
+                id: "straight".into(),
+                title: "Straight".into(),
+                candidate: None,
+                review: None,
+                note: String::new(),
+            }],
+        )
+        .unwrap();
+    bind_window_goal(&mut fixture);
+    set_item_member(&mut fixture, &decision.item.id, "alternatives", json!(7));
+    let run = ui::agent_chat::test_run_work_command;
+    let refused = run(&mut fixture.app, &fixture.ctx, "work_item.open_decisions", json!({}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["errorDetails"]["code"], "INCOMPLETE_PROJECT", "{refused}");
+    assert!(refused.get("decisions").is_none(), "a malformed Decision leaked: {refused}");
 }
 
 fn bind_window_goal(fixture: &mut Goal) {

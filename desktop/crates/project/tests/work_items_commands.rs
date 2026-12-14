@@ -5044,14 +5044,16 @@ fn window_contract_waiver_round_trip() {
     assert_eq!(closed["report"]["blockers"], json!([]), "{closed}");
 
     let actor = intcad_project::work_items::Actor::agent("alice", "claude").unwrap();
-    let delivered = intcad_project::work_items::deliver_goal_checked(
-        &path,
-        &actor,
-        &goal_id,
-        &review_id,
-        review["expectedTarget"].as_str().unwrap(),
-        || true,
-    )
+    let live: intcad_project::work_items::action::WriteAdmission = std::sync::Arc::new(|| true);
+    let delivered = intcad_project::work_items::action::with_write_admission(&live, || {
+        intcad_project::work_items::deliver_goal_checked(
+            &path,
+            &actor,
+            &goal_id,
+            &review_id,
+            review["expectedTarget"].as_str().unwrap(),
+        )
+    })
     .unwrap();
     let receipt =
         format::parse_event(&git.blob(&delivered.commit, &delivered.receipt).unwrap().unwrap())
@@ -7320,58 +7322,342 @@ fn a_human_edit_without_seen_keeps_a_concurrent_person_s_edits() {
 
 #[cfg(feature = "test-support")]
 #[test]
-fn the_window_writer_is_rechecked_before_create_and_edit_record() {
+fn window_record_writes_recheck_the_admitted_writer_at_the_shared_boundary() {
+    use intcad_project::work_items::action::WriteAdmission;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     let (path, mut session) = project();
     let human = signed_in("alice");
     let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let objects = || {
+        git.text(&["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"])
+            .unwrap()
+    };
     let refs = || git.text(&["show-ref"]).unwrap();
-
-    // Create: the account changes after the command opened its store and before it records.
-    let before = refs();
-    let revoked = std::rc::Rc::new(std::cell::Cell::new(false));
-    let before_create = revoked.clone();
-    intcad_project::work_items::set_test_before_create(Box::new(move || before_create.set(true)));
-    let refused = command::execute_window_create(
-        &session,
+    let create = |session: &mut Session, host, body: serde_json::Value| {
+        command::execute(session, host, "work_item.create", &body).unwrap().unwrap()
+    };
+    let goal = create(&mut session, &human, json!({"kind": "goal", "title": "Bracket goal"}))
+        ["item"]["id"].as_str().unwrap().to_string();
+    let requirement = create(
+        &mut session,
         &human,
-        &json!({"kind": "ticket", "title": "Second bracket"}),
-        "goal",
-        None,
-        &|| !revoked.get(),
-    )
-    .unwrap_err();
-    assert!(refused.to_string().contains("no longer authorized"), "{refused}");
-    assert_eq!(refs(), before, "a revoked writer created work");
+        json!({"kind": "requirement", "title": "Size",
+            "requirement": {"constraint": {"envelope": {"path": "Bracket.sc", "max_mm": [20.0, 30.0, 40.0]}}}}),
+    )["item"]["id"].as_str().unwrap().to_string();
+    let ticket = create(&mut session, &human, json!({"kind": "ticket", "title": "Bracket"}))
+        ["item"]["id"].as_str().unwrap().to_string();
+    let goal_tip = git.resolve(&format!("refs/heads/task/{goal}")).unwrap();
 
-    // Edit: the same boundary, after the item was loaded.
-    let created = command::execute(
+    // The account changes after admission and before the shared writer creates its first object.
+    let refused_after_switch = |run: &dyn Fn(&WriteAdmission) -> Result<serde_json::Value, solidcraft_engine::EngineError>| {
+        let revoked = Arc::new(AtomicBool::new(false));
+        let hook = revoked.clone();
+        intcad_project::work_items::set_test_before_shared_commit(Box::new(move || {
+            hook.store(true, Ordering::Release)
+        }));
+        let admission: WriteAdmission = {
+            let revoked = revoked.clone();
+            Arc::new(move || !revoked.load(Ordering::Acquire))
+        };
+        let before_objects = objects();
+        let before_refs = refs();
+        intcad_project::work_items::action::reset_test_admission_checks();
+        let refused = run(&admission).unwrap_err();
+        assert!(refused.to_string().contains("no longer authorized"), "{refused}");
+        assert!(
+            intcad_project::work_items::action::test_admission_checks() > 0,
+            "the shared boundary never consulted the admitted writer"
+        );
+        assert_eq!(objects(), before_objects, "a refused write created an object");
+        assert_eq!(refs(), before_refs, "a refused write moved a ref");
+    };
+
+    refused_after_switch(&|admit| {
+        command::execute_window_create(
+            &session,
+            &human,
+            &json!({"kind": "ticket", "title": "Second bracket"}),
+            &goal,
+            None,
+            admit,
+        )
+    });
+    refused_after_switch(&|admit| {
+        command::execute_window_edit(
+            &session,
+            &human,
+            &json!({"id": ticket, "title": "Edited after the switch"}),
+            admit,
+        )
+    });
+    let write = |id: &str, params: serde_json::Value, admit: &WriteAdmission| {
+        command::execute_window_write(&session, &human, id, &params, admit)
+            .expect("a window record write")
+    };
+    for (id, params) in [
+        ("work_item.comment", json!({"id": goal, "text": "Recorded after the switch"})),
+        ("work_item.check", json!({"item": ticket, "paths": ["Bracket.sc"], "result": "pass"})),
+        ("work_item.link_requirement", json!({"goal": goal, "requirement": requirement, "seen": goal_tip})),
+        ("work_item.open_decision", json!({"title": "Choose", "resolves": [goal],
+            "alternatives": [{"id": "a", "title": "A", "note": "n"}]})),
+    ] {
+        refused_after_switch(&|admit| write(id, params.clone(), admit));
+    }
+
+    // The same boundary still records when the writer is live.
+    let live: WriteAdmission = Arc::new(|| true);
+    intcad_project::work_items::action::reset_test_admission_checks();
+    let recorded = write(
+        "work_item.comment",
+        json!({"id": goal, "text": "The writer stayed signed in"}),
+        &live,
+    )
+    .unwrap();
+    assert_eq!(recorded["recorded"], true, "{recorded}");
+    assert!(intcad_project::work_items::action::test_admission_checks() > 0);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn window_integration_rechecks_the_admitted_writer_before_it_writes() {
+    use intcad_project::work_items::action::WriteAdmission;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let (path, mut session) = project();
+    let human = signed_in("alice");
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let objects = || {
+        git.text(&["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"])
+            .unwrap()
+    };
+    let refs = || git.text(&["show-ref"]).unwrap();
+    let ticket = command::execute(
         &mut session,
         &human,
         "work_item.create",
         &json!({"kind": "ticket", "title": "Bracket"}),
     )
     .unwrap()
-    .unwrap();
-    let id = created["item"]["id"].as_str().unwrap().to_string();
-    let before = refs();
-    let revoked = std::rc::Rc::new(std::cell::Cell::new(false));
-    let before_edit = revoked.clone();
-    intcad_project::work_items::set_test_before_edit_load(Box::new(move || before_edit.set(true)));
-    let refused = command::execute_window_edit(
-        &session,
-        &human,
-        &json!({"id": id, "title": "Edited after the switch"}),
-        &|| !revoked.get(),
-    )
-    .unwrap_err();
+    .unwrap()["item"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let target = format!("refs/heads/task/{ticket}");
+    let tip = git.resolve(&target).unwrap();
+    git.text(&["checkout", "-qb", "clean", &tip]).unwrap();
+    std::fs::write(path.join("clean.txt"), b"clean\n").unwrap();
+    git.text(&["add", "--", "clean.txt"]).unwrap();
+    git.text(&["commit", "-qm", "clean contribution"]).unwrap();
+    git.text(&["checkout", "-q", "main"]).unwrap();
+    git.text(&["checkout", "-qb", "conflict", &tip]).unwrap();
+    std::fs::write(path.join("Bracket.sc"), b"incoming\n").unwrap();
+    git.text(&["add", "--", "Bracket.sc"]).unwrap();
+    git.text(&["commit", "-qm", "incoming change"]).unwrap();
+    git.text(&["checkout", "-q", "main"]).unwrap();
+    let moved_tree = git
+        .tree_from(Some(&tip), &[("Bracket.sc".into(), Some(b"current\n".to_vec()))])
+        .unwrap();
+    let moved = git.commit_object(&moved_tree, &[tip.clone()], "current change").unwrap();
+    git.text(&["update-ref", &target, &moved, &tip]).unwrap();
+
+    let run = |source: &str, admit: &WriteAdmission| {
+        command::execute_window_write(
+            &session,
+            &human,
+            "work_item.integrate",
+            &json!({"source": source, "target": target, "item": ticket}),
+            admit,
+        )
+        .expect("a window record write")
+    };
+    let revoked_after_admission = || {
+        let revoked = Arc::new(AtomicBool::new(false));
+        let hook = revoked.clone();
+        intcad_project::work_items::set_test_before_integrate_write(Box::new(move || {
+            hook.store(true, Ordering::Release)
+        }));
+        let admission: WriteAdmission = {
+            let revoked = revoked.clone();
+            Arc::new(move || !revoked.load(Ordering::Acquire))
+        };
+        admission
+    };
+    for source in ["clean", "conflict"] {
+        let admission = revoked_after_admission();
+        let before_objects = objects();
+        let before_refs = refs();
+        intcad_project::work_items::action::reset_test_admission_checks();
+        let refused = run(source, &admission).unwrap_err();
+        assert!(refused.to_string().contains("no longer authorized"), "{source}: {refused}");
+        assert!(
+            intcad_project::work_items::action::test_admission_checks() > 0,
+            "{source}: the boundary never consulted the admitted writer"
+        );
+        assert_eq!(objects(), before_objects, "{source}: a refused integration created an object");
+        assert_eq!(refs(), before_refs, "{source}: a refused integration moved a ref");
+    }
+
+    // The conflicting merge is scratch work; the checkpoint it would record is not.
+    let revoked = Arc::new(AtomicBool::new(false));
+    let hook = revoked.clone();
+    intcad_project::work_items::set_test_before_integrate_checkpoint(Box::new(move || {
+        hook.store(true, Ordering::Release)
+    }));
+    let admission: WriteAdmission = {
+        let revoked = revoked.clone();
+        Arc::new(move || !revoked.load(Ordering::Acquire))
+    };
+    let before_refs = refs();
+    intcad_project::work_items::action::reset_test_admission_checks();
+    let refused = run("conflict", &admission).unwrap_err();
     assert!(refused.to_string().contains("no longer authorized"), "{refused}");
-    assert_eq!(refs(), before, "a revoked writer recorded an edit");
-    let tip = git.resolve(&format!("refs/heads/task/{id}")).unwrap();
-    let bytes = git.blob(&tip, &intcad_project::work_items::Item::path(&id)).unwrap().unwrap();
-    assert_ne!(
-        intcad_project::work_items::format::parse_item(&bytes).unwrap().title,
-        "Edited after the switch"
+    assert!(intcad_project::work_items::action::test_admission_checks() > 0);
+    assert_eq!(refs(), before_refs, "a refused integration moved a ref");
+    let worktrees = git.private("worktrees").unwrap();
+    assert!(
+        !std::fs::read_dir(worktrees)
+            .unwrap()
+            .flatten()
+            .any(|entry| entry.path().extension().is_some_and(|ext| ext == "json")),
+        "a refused integration recorded a conflict checkpoint"
     );
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn window_integration_refuses_after_the_candidate_tree_is_written() {
+    use intcad_project::work_items::action::WriteAdmission;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let (path, mut session) = project();
+    let human = signed_in("alice");
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let ticket = command::execute(
+        &mut session,
+        &human,
+        "work_item.create",
+        &json!({"kind": "ticket", "title": "Bracket"}),
+    )
+    .unwrap()
+    .unwrap()["item"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let target = format!("refs/heads/task/{ticket}");
+    let tip = git.resolve(&target).unwrap();
+    git.text(&["checkout", "-qb", "clean", &tip]).unwrap();
+    std::fs::write(path.join("clean.txt"), b"clean\n").unwrap();
+    git.text(&["add", "--", "clean.txt"]).unwrap();
+    git.text(&["commit", "-qm", "clean contribution"]).unwrap();
+    git.text(&["checkout", "-q", "main"]).unwrap();
+
+    let revoked = Arc::new(AtomicBool::new(false));
+    let hook = revoked.clone();
+    intcad_project::work_items::set_test_after_integrate_tree(Box::new(move || {
+        hook.store(true, Ordering::Release)
+    }));
+    let admission: WriteAdmission = {
+        let revoked = revoked.clone();
+        Arc::new(move || !revoked.load(Ordering::Acquire))
+    };
+    let refs = || git.text(&["show-ref"]).unwrap();
+    let before_refs = refs();
+    let refused = command::execute_window_write(
+            &session,
+            &human,
+            "work_item.integrate",
+            &json!({"source": "clean", "target": target, "item": ticket}),
+            &admission,
+        )
+        .expect("a window record write")
+        .unwrap_err();
+    assert!(refused.to_string().contains("no longer authorized"), "{refused}");
+    assert_eq!(refs(), before_refs, "a refused integration moved a ref");
+    assert!(
+        git.refs(&["refs/intcad/candidates"]).unwrap().is_empty(),
+        "a refused integration published a candidate ref"
+    );
+    if let Ok(reviews) = git.private("reviews") {
+        assert!(
+            !std::fs::read_dir(reviews)
+                .unwrap()
+                .flatten()
+                .any(|entry| entry.path().extension().is_some_and(|ext| ext == "json")),
+            "a refused integration recorded a frozen review"
+        );
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn window_integration_cancel_removes_the_checkpoint() {
+    use intcad_project::work_items::action::WriteAdmission;
+    use std::sync::Arc;
+
+    let (path, mut session) = project();
+    let human = signed_in("alice");
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let ticket = command::execute(
+        &mut session,
+        &human,
+        "work_item.create",
+        &json!({"kind": "ticket", "title": "Bracket"}),
+    )
+    .unwrap()
+    .unwrap()["item"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let target = format!("refs/heads/task/{ticket}");
+    let tip = git.resolve(&target).unwrap();
+    git.text(&["checkout", "-qb", "conflict", &tip]).unwrap();
+    std::fs::write(path.join("Bracket.sc"), b"incoming\n").unwrap();
+    git.text(&["add", "--", "Bracket.sc"]).unwrap();
+    git.text(&["commit", "-qm", "incoming change"]).unwrap();
+    git.text(&["checkout", "-q", "main"]).unwrap();
+    let moved_tree = git
+        .tree_from(Some(&tip), &[("Bracket.sc".into(), Some(b"current\n".to_vec()))])
+        .unwrap();
+    let moved = git.commit_object(&moved_tree, &[tip], "current change").unwrap();
+    let target_tip = git.ref_target(&target).unwrap();
+    git.text(&["update-ref", &target, &moved, &target_tip.unwrap()]).unwrap();
+
+    let live: WriteAdmission = Arc::new(|| true);
+    let started = command::execute_window_write(
+            &session,
+            &human,
+            "work_item.integrate",
+            &json!({"source": "conflict", "target": target, "item": ticket}),
+            &live,
+        )
+        .expect("a window record write")
+        .unwrap();
+    let id = started["integrationId"].as_str().expect("a conflict checkpoint").to_string();
+    let checkpoint = git.private("worktrees").unwrap().join(format!("{id}.json"));
+    assert!(checkpoint.exists(), "the conflicting integration recorded its checkpoint");
+    let refs = || git.text(&["show-ref"]).unwrap();
+    let before_refs = refs();
+    intcad_project::work_items::action::reset_test_admission_checks();
+    let cancelled = command::execute_window_write(
+            &session,
+            &human,
+            "work_item.integrate_cancel",
+            &json!({"integrationId": id}),
+            &live,
+        )
+        .expect("a window record write")
+        .unwrap();
+    assert_eq!(cancelled["cancelled"], true, "{cancelled}");
+    assert!(!checkpoint.exists(), "a cancelled integration kept its checkpoint");
+    assert_eq!(refs(), before_refs, "cancelling moved a ref");
+    assert!(intcad_project::work_items::action::test_admission_checks() > 0);
     std::fs::remove_dir_all(path).unwrap();
 }
 

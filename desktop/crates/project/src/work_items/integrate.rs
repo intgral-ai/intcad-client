@@ -14,6 +14,67 @@ use super::format;
 use super::git::{Git, GitError, RefUpdate, UNSAFE_SCRATCH_CONFIG, untrusted_configuration};
 use super::lock::{Lock, LockError};
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static BEFORE_INTEGRATE_WRITE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    static BEFORE_INTEGRATE_CHECKPOINT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    static AFTER_INTEGRATE_TREE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run once, immediately before an integration's first write. Test-only.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_before_integrate_write(hook: Box<dyn FnOnce()>) {
+    BEFORE_INTEGRATE_WRITE.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+/// Run once, immediately before a conflict checkpoint is recorded. Test-only.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_before_integrate_checkpoint(hook: Box<dyn FnOnce()>) {
+    BEFORE_INTEGRATE_CHECKPOINT.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+/// Run once, immediately after the candidate tree is written and before its review is
+/// recorded. Test-only.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_after_integrate_tree(hook: Box<dyn FnOnce()>) {
+    AFTER_INTEGRATE_TREE.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn after_integrate_tree() {
+    let hook = AFTER_INTEGRATE_TREE.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn before_integrate_write() {
+    let hook = BEFORE_INTEGRATE_WRITE.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn before_integrate_checkpoint() {
+    let hook = BEFORE_INTEGRATE_CHECKPOINT.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+/// Refuse a window integration whose admitted writer was revoked after admission.
+fn require_write_admission(git: &Git) -> Result<(), IntegrationError> {
+    super::action::require_write_admission(git).map_err(|error| IntegrationError::Refused {
+        reason: super::RefusalReason::SignIn,
+        message: error.to_string(),
+    })
+}
+
 /// Why integration could not produce a candidate.
 #[derive(Debug)]
 pub enum IntegrationError {
@@ -180,7 +241,7 @@ pub struct Candidate {
 
 /// Local record of the refs and object IDs presented for review.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct FrozenReview {
+pub(crate) struct FrozenReview {
     pub item: Option<String>,
     pub source_ref: String,
     pub source: String,
@@ -431,6 +492,9 @@ impl Integration {
                 source: source.clone(),
                 target: target.clone(),
             })?;
+        #[cfg(any(test, feature = "test-support"))]
+        before_integrate_write();
+        require_write_admission(&git)?;
         let id = format::new_id();
         let worktree = git.private("worktrees")?.join(&id);
         git.worktree_add_unpopulated(&worktree, &target_tip)?;
@@ -508,6 +572,9 @@ impl Integration {
         let name = path.file_name().and_then(|name| name.to_str())
             .ok_or_else(|| IntegrationError::Invalid("the checkpoint path is not UTF-8".into()))?;
         let bytes = serde_json::to_vec(&record).map_err(|error| IntegrationError::Io(error.to_string()))?;
+        #[cfg(any(test, feature = "test-support"))]
+        before_integrate_checkpoint();
+        require_write_admission(&self.git)?;
         write_owned_file(&self.git, parent, name, &bytes, true)?;
         Ok(self.id.clone())
     }
@@ -846,6 +913,7 @@ impl Integration {
         {
             return Err(IntegrationError::Invalid("the validated model no longer matches a regular conflict path".into()));
         }
+        require_write_admission(&self.git)?;
         let object = self.git.write_blob(bytes)?;
         run_text(&self.worktree, &["update-index", "--add", "--cacheinfo", &format!("{mode},{object},{path}")])?;
         self.last_snapshot = Some(snapshot(&self.worktree, &admin)?);
@@ -878,13 +946,14 @@ impl Integration {
 
     /// Freeze a delivery review for one particular item. A generic candidate cannot be delivered.
     pub fn finish_review(&mut self, item: Option<&str>, actor: &Actor, message: &str) -> Result<Candidate, IntegrationError> {
-        self.finish_review_authorized(item, actor, message, || true)
+        self.finish_review_record(item, actor, message, None, None)
     }
 
+    /// The panel passes its own live admission; the shared record boundary is checked as well.
     pub(crate) fn finish_review_authorized(
-        &mut self, item: Option<&str>, actor: &Actor, message: &str, authorized: impl FnOnce() -> bool,
+        &mut self, item: Option<&str>, actor: &Actor, message: &str, authorized: impl Fn() -> bool,
     ) -> Result<Candidate, IntegrationError> {
-        self.finish_review_record(item, actor, message, authorized, None)
+        self.finish_review_record(item, actor, message, Some(&authorized), None)
     }
 
     pub(super) fn finish_panel_review(
@@ -894,11 +963,12 @@ impl Integration {
         if panel.common_dir()? != self.git.common_dir()? {
             return Err(IntegrationError::Invalid("the comparison belongs to another project".into()));
         }
-        self.finish_review_record(Some(item), actor, message, || true, Some(&panel))
+        self.finish_review_record(Some(item), actor, message, None, Some(&panel))
     }
 
     fn finish_review_record(
-        &mut self, item: Option<&str>, actor: &Actor, message: &str, authorized: impl FnOnce() -> bool,
+        &mut self, item: Option<&str>, actor: &Actor, message: &str,
+        authorized: Option<&dyn Fn() -> bool>,
         panel: Option<&Git>,
     ) -> Result<Candidate, IntegrationError> {
         super::policy::authorize(actor, &super::policy::Change::Integrate)
@@ -927,7 +997,10 @@ impl Integration {
                     .collect(),
             ));
         }
+        require_write_admission(&self.git)?;
         let tree = run_text(&self.worktree, &["write-tree"])?;
+        #[cfg(any(test, feature = "test-support"))]
+        after_integrate_tree();
         // Git can update its index's cache-tree extension while writing a tree.
         // Preserve this exact index if commit creation or review publication fails.
         self.last_snapshot = Some(snapshot(&self.worktree, &admin)?);
@@ -953,7 +1026,10 @@ impl Integration {
         reviewer.require_identity()?;
         let message = super::actor::attributed_message(message, actor)
             .map_err(|error| IntegrationError::Invalid(error.into()))?;
-        if !authorized() {
+        require_write_admission(&self.git)?;
+        if let Some(authorized) = authorized
+            && !authorized()
+        {
             return Err(IntegrationError::Refused {
                 reason: super::RefusalReason::SignIn,
                 message: "sign in again before preparing this delivery review".into(),
@@ -973,8 +1049,10 @@ impl Integration {
             parents: parents.clone(),
         };
         let bytes = serde_json::to_vec(&record).map_err(|error| IntegrationError::Io(error.to_string()))?;
+        require_write_admission(&self.git)?;
         let reviews = reviewer.private("reviews")?;
         write_owned_file(reviewer, &reviews, &format!("{review}.json"), &bytes, false)?;
+        require_write_admission(&self.git)?;
         if let Err(error) = self.git.update_refs_guarded(
             &[super::git::RefUpdate { name: candidate_ref, new: commit.clone(), old: "0".repeat(40) }],
             &[(&self.source, &self.source_tip), (&self.target, &self.target_tip)],
@@ -1001,6 +1079,7 @@ impl Integration {
         if self.lock.is_none() {
             return Ok(());
         }
+        require_write_admission(&self.git)?;
         self.verify_before_edit()?;
         self.close()?;
         Ok(())

@@ -41,6 +41,104 @@ use super::format::{self, FormatError};
 use super::git::{Git, GitError, RefUpdate, StatusEntry, UNSAFE_CHECKOUT_CONFIG};
 use super::lock::{Lock, LockError, Presence};
 
+/// The live writer predicate an admitted window write carries to the shared record boundary.
+/// The window builds it from the writer it captured at admission; the boundary calls it just
+/// before the first object is created.
+pub type WriteAdmission = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+/// Every live window write scope, keyed by the token its `Git` handles carry. A handle moved to
+/// another thread still names its scope; once the scope ends the token is gone and the boundary
+/// fails closed.
+static WINDOW_WRITES: OnceLock<Mutex<std::collections::BTreeMap<u64, WriteAdmission>>> =
+    OnceLock::new();
+static NEXT_WINDOW_WRITE: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    static WINDOW_WRITE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// Per-thread so concurrent tests cannot reset or inflate one another's proof.
+    #[cfg(any(test, feature = "test-support"))]
+    static ADMISSION_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn window_writes() -> &'static Mutex<std::collections::BTreeMap<u64, WriteAdmission>> {
+    WINDOW_WRITES.get_or_init(|| Mutex::new(std::collections::BTreeMap::new()))
+}
+
+fn window_write_admission(token: u64) -> Option<WriteAdmission> {
+    window_writes().lock().ok()?.get(&token).cloned()
+}
+
+/// The token a `Git` handle opened now would carry. `None` outside a window write.
+pub(crate) fn current_window_write() -> Option<u64> {
+    WINDOW_WRITE.with(std::cell::Cell::get)
+}
+
+/// The predicate installed for this thread's window write. The delivery writer uses it for its
+/// own pre-object checks.
+pub(crate) fn current_write_admission() -> Option<WriteAdmission> {
+    window_write_admission(current_window_write()?)
+}
+
+/// Refuse a record write whose admitted writer is no longer authorized. A handle opened inside
+/// a window write carries its scope token; the token is honored on any thread while the scope
+/// is live, and a token whose scope has ended fails closed.
+pub(crate) fn require_write_admission(git: &Git) -> Result<(), ActionError> {
+    let Some(token) = git.window_write() else {
+        return Ok(());
+    };
+    #[cfg(any(test, feature = "test-support"))]
+    ADMISSION_CHECKS.with(|count| count.set(count.get() + 1));
+    let Some(admit) = window_write_admission(token) else {
+        // The scope ended (or the write reached this boundary on another thread after it
+        // ended). Never run a window write unchecked.
+        return Err(ActionError::Verification(
+            "the original writer is no longer authorized".into(),
+        ));
+    };
+    if admit() {
+        Ok(())
+    } else {
+        Err(ActionError::Verification(
+            "the original writer is no longer authorized".into(),
+        ))
+    }
+}
+
+/// Host tests: how many window-write boundaries consulted their admitted writer.
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_admission_checks() -> usize {
+    ADMISSION_CHECKS.with(std::cell::Cell::get)
+}
+
+/// Host tests: reset the boundary counter.
+#[cfg(any(test, feature = "test-support"))]
+pub fn reset_test_admission_checks() {
+    ADMISSION_CHECKS.with(|count| count.set(0));
+}
+
+/// Run one window record write with its admitted writer. Nested scopes restore the previous
+/// scope, so the boundary never sees a stale token.
+pub fn with_write_admission<T>(admit: &WriteAdmission, run: impl FnOnce() -> T) -> T {
+    let token = NEXT_WINDOW_WRITE.fetch_add(1, Ordering::Relaxed);
+    window_writes().lock().unwrap().insert(token, admit.clone());
+    let previous = WINDOW_WRITE.with(|slot| slot.replace(Some(token)));
+    struct Restore {
+        previous: Option<u64>,
+        token: u64,
+    }
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = window_writes().lock().map(|mut scopes| scopes.remove(&self.token));
+            WINDOW_WRITE.with(|slot| slot.replace(self.previous));
+        }
+    }
+    let _restore = Restore { previous, token };
+    run()
+}
+
 /// Why an action was not recorded.
 #[derive(Debug)]
 pub enum ActionError {
@@ -1525,6 +1623,9 @@ pub(super) fn commit_on_ref_expecting_held(
         (None, Some(base)) => Some(git.resolve(base)?),
         (None, None) => None,
     };
+    #[cfg(any(test, feature = "test-support"))]
+    before_shared_commit();
+    require_write_admission(git)?;
     let tree = git.tree_from(parent.as_deref(), changes)?;
     if let Some(base) = &parent
         && base
@@ -4111,6 +4212,26 @@ fn current_worktree_bytes(git: &Git, path: &str) -> Result<Option<Vec<u8>>, Acti
     Ok(Some(bytes))
 }
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static BEFORE_SHARED_COMMIT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run once, immediately before the shared record writer creates its first object. Test-only.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_before_shared_commit(hook: Box<dyn FnOnce()>) {
+    BEFORE_SHARED_COMMIT.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn before_shared_commit() {
+    let hook = BEFORE_SHARED_COMMIT.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
 #[cfg(feature = "test-support")]
 thread_local! {
     static TEST_FAIL_PUBLICATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -5389,6 +5510,30 @@ pub(super) mod tests {
 
     fn test_actor() -> crate::work_items::Actor {
         crate::work_items::Actor::human("alice").unwrap()
+    }
+
+    #[test]
+    fn a_window_write_scope_still_checks_after_a_thread_hop_and_fails_closed_after_it_ends() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let admit: WriteAdmission = std::sync::Arc::new(|| true);
+        with_write_admission(&admit, || {
+            let live = Git::open(&root).unwrap();
+            assert!(require_write_admission(&live).is_ok(), "a live scope checks its predicate");
+        });
+        let stale = with_write_admission(&admit, || Git::open(&root).unwrap());
+        let hopped = with_write_admission(&admit, || {
+            let git = Git::open(&root).unwrap();
+            std::thread::scope(|scope| {
+                scope.spawn(|| require_write_admission(&git)).join().unwrap()
+            })
+        });
+        assert!(hopped.is_ok(), "the scope token travels with the handle to another thread");
+        assert!(
+            require_write_admission(&stale).is_err(),
+            "a scope that ended must fail closed, not run unchecked"
+        );
+        let outside = Git::open(&root).unwrap();
+        assert!(require_write_admission(&outside).is_ok(), "a non-window writer stays allowed");
     }
 
     #[cfg(feature = "test-support")]

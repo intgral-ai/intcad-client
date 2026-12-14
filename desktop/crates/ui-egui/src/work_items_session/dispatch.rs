@@ -794,16 +794,24 @@ fn execute(
     }
     let goal = lease.goal();
     let writes = action.writes();
-    // The writer predicate the project's write boundary rechecks; `check_writer` also records
-    // that this worker started a write.
-    let writer_ok = || {
-        checkout.verifies_opened(root)
-            && copy.verifies_opened(lease.copy())
-            && lease
-                .branch()
-                .is_some_and(|branch| super::save_branch_matches(lease.copy(), branch))
-            && writer.as_ref().is_none_or(|writer| writer.may_start())
+    // The writer predicate the project's shared record boundary rechecks. It owns its copies so
+    // it can travel with the command; `check_writer` also records that this worker started a
+    // write.
+    let admission: work_items::action::WriteAdmission = {
+        let checkout = checkout.clone();
+        let copy = copy.clone();
+        let lease = lease.clone();
+        let writer = writer.clone();
+        std::sync::Arc::new(move || {
+            checkout.verifies_opened(lease.project())
+                && copy.verifies_opened(lease.copy())
+                && lease
+                    .branch()
+                    .is_some_and(|branch| super::save_branch_matches(lease.copy(), branch))
+                && writer.as_ref().is_none_or(|writer| writer.may_start())
+        })
     };
+    let writer_ok = || admission();
     let check_writer = || {
         if !writer_ok() {
             Err(WorkFailure::new(Reason::Changed))
@@ -848,14 +856,15 @@ fn execute(
             });
         }
         use work_items::DeliveryError;
-        return work_items::deliver_goal_checked(
-            root,
-            lease.actor(),
-            goal,
-            &review.id,
-            &review.expected,
-            authorized,
-        )
+        return work_items::action::with_write_admission(&admission, || {
+            work_items::deliver_goal_checked(
+                root,
+                lease.actor(),
+                goal,
+                &review.id,
+                &review.expected,
+            )
+        })
         .map(Outcome::Delivered)
         .map_err(|error| match error {
             DeliveryError::GateBlocked(report, _) => gate_failure(*report),
@@ -952,11 +961,24 @@ fn execute(
             // Answer from this inventory: the command would discover every task ref again.
             let mut decisions = Vec::new();
             for id in gate::open_decisions(&tasks, &subjects) {
-                let item = tasks
+                let task = tasks
                     .iter()
                     .find(|task| task.id == id)
-                    .and_then(|task| task.item.as_ref())
                     .ok_or_else(|| WorkFailure::new(Reason::Incomplete))?;
+                let item = task
+                    .item
+                    .as_ref()
+                    .filter(|item| item.kind == "decision")
+                    .ok_or_else(|| WorkFailure::new(Reason::Incomplete))?;
+                // A decision whose typed members do not parse is not an open choice to show:
+                // the former command path reported it as incomplete, never as a row.
+                let bytes = task
+                    .bytes
+                    .as_deref()
+                    .ok_or_else(|| WorkFailure::new(Reason::Incomplete))?;
+                if work_items::kinds::decision(bytes).is_err() {
+                    return Err(WorkFailure::new(Reason::Incomplete));
+                }
                 decisions.push(json!({ "item": item }));
             }
             return Ok(Outcome::Command(json!({ "decisions": decisions })));
@@ -1105,15 +1127,16 @@ fn execute(
     let params = Value::Object(params);
     let value = if kind == Kind::Create {
         command::execute_window_create(
-            &session, &host, &params, goal, phase_destination.as_deref(), &writer_ok,
+            &session, &host, &params, goal, phase_destination.as_deref(), &admission,
         )
     } else if kind == Kind::Edit {
-        command::execute_window_edit(&session, &host, &params, &writer_ok)
+        command::execute_window_edit(&session, &host, &params, &admission)
     } else if writes {
-        match command::execute_window_write(&session, &host, command, &params, &writer_ok) {
+        match command::execute_window_write(&session, &host, command, &params, &admission) {
             Some(result) => result,
-            None => command::execute(&mut session, &host, command, &params)
-                .ok_or_else(|| WorkFailure::new(Reason::Unavailable))?,
+            // A window write must carry its admission to the shared boundary. An id that does
+            // not have a window writer is refused rather than run without one.
+            None => return Err(WorkFailure::new(Reason::Changed)),
         }
     } else {
         command::execute_window_record_read(&mut session, &host, command, &params)
@@ -1310,6 +1333,9 @@ pub(crate) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
         Ok(_) => Err(WorkFailure::new(Reason::Changed)),
         Err(error) => Err(error),
     };
+    if worker.kind == Kind::IntegrateCancel && result.is_ok() {
+        app.work_items_session.dispatch.integration = None;
+    }
     if worker.writes && !delivered {
         crate::tickets::finish_window_write(app, worker.checkout, worker.account, effect);
     }
