@@ -1921,6 +1921,58 @@ fn the_goal_commands_close_and_deliver_on_evidence() {
     assert_eq!(receipt.extra["decision"], "evidence");
 }
 
+#[test]
+fn goal_delivery_outside_the_acceptance_writer_is_refused_for_every_caller() {
+    use intcad_project::work_items::deliver::accept_and_deliver_goal;
+    for agent in [false, true] {
+        let project = Project::new(if agent { "deliver-command-agent" } else { "deliver-command-human" });
+        let (_goal_tip, candidate) = build_passing(&project, "refs/heads/main", false);
+        let mut session = Session::default();
+        session.path = Some(project.root.join("Bracket.sc").to_string_lossy().into_owned());
+        let host = command_host(agent.then_some("claude"));
+        let closed = command::execute(
+            &mut session,
+            &host,
+            "work_item.close_goal",
+            &json!({"goal": GOAL, "review": candidate.review}),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(closed["report"]["satisfied"], true, "{closed}");
+        let refs = project.git.text(&["show-ref"]).unwrap();
+        let target = project.git.ref_target("refs/heads/main").unwrap();
+        let status = project.git.text(&["status", "--porcelain"]).unwrap();
+        let delivered = command::execute(
+            &mut session,
+            &host,
+            "work_item.deliver_goal",
+            &json!({"goal": GOAL, "review": candidate.review, "expectedTarget": project.base}),
+        )
+        .unwrap();
+        assert!(
+            delivered.is_err(),
+            "a {agent} command delivery did not go through acceptance: {delivered:?}"
+        );
+        let refused = delivered.unwrap_err();
+        assert!(refused.to_string().contains("acceptance review"), "{refused}");
+        assert_eq!(project.git.text(&["show-ref"]).unwrap(), refs, "a refused command delivery moved a ref");
+        assert_eq!(project.git.ref_target("refs/heads/main").unwrap(), target);
+        assert_eq!(project.git.text(&["status", "--porcelain"]).unwrap(), status);
+    }
+
+    let project = Project::new("deliver-acceptance-only");
+    let (_goal_tip, candidate) = build_passing(&project, "refs/heads/main", false);
+    let delivered = accept_and_deliver_goal(
+        &project.root, &human_actor(), GOAL, &candidate.review, &project.base, &[],
+    )
+    .unwrap();
+    assert_eq!(
+        project.git.ref_target("refs/heads/main").unwrap().unwrap(),
+        delivered.commit,
+        "acceptance still delivers"
+    );
+}
+
 #[cfg(feature = "test-support")]
 #[test]
 fn window_budget_12_and_50() {
