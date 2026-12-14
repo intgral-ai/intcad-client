@@ -1169,7 +1169,11 @@ fn panel_save_failure_tracks_the_save_as_destination() {
     let status = ui::save_job::record_status(&host.app).unwrap();
     assert_eq!(status.root, host.root);
     assert_eq!(status.path.as_deref(), untitled_destination.to_str());
-    assert!(!host.app.status.as_ref().unwrap().0.contains(untitled_destination.to_str().unwrap()));
+    assert!(host.state()["workItemsRecord"].is_null(),
+        "an untitled design has no project file, so the panel shows no banner for it");
+    let message = host.app.status.as_ref().unwrap().0.clone();
+    assert!(!message.contains(untitled_destination.to_str().unwrap()), "the native message names no path");
+    assert!(message.starts_with("Save As:"), "the native message names the failed save: {message}");
 }
 
 #[test]
