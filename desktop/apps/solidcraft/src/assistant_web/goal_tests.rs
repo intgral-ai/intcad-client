@@ -1851,7 +1851,7 @@ fn panel_readiness_admits_only_through_the_live_in_app_bridge() {
     let before = closed.git.text(&["show-ref"]).unwrap();
     let request = ui::agent_chat::test_in_app_tool_request_live(&mut closed.app, closed_scope, create());
     let refused = settle_bridge_tool(&mut closed.app, &closed.ctx, request, None);
-    assert!(refused["error"].is_object() || refused["result"]["isError"] == true, "{refused}");
+    assert_eq!(refused["error"]["code"], -32602, "no human page withholds the tool: {refused}");
     assert_eq!(closed.git.text(&["show-ref"]).unwrap(), before, "the refused write changed no ref");
 
     // The Tickets entry off is not readiness either.
@@ -1893,7 +1893,7 @@ fn a_stale_page_generation_refuses_a_bridged_write() {
             "arguments":{"kind":"ticket","title":"Stale page"}}
     }));
     let refused = settle_bridge_tool(&mut usable.app, &usable.ctx, request, None);
-    assert!(refused["error"].is_object() || refused["result"]["isError"] == true, "{refused}");
+    assert_eq!(refused["error"]["code"], -32602, "a stale generation is withheld: {refused}");
     assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the stale write changed no ref");
 }
 
@@ -1913,7 +1913,7 @@ fn a_page_closed_mid_turn_refuses_a_bridged_write() {
             "arguments":{"kind":"ticket","title":"Closed page"}}
     }));
     let refused = settle_bridge_tool(&mut usable.app, &usable.ctx, request, None);
-    assert!(refused["error"].is_object() || refused["result"]["isError"] == true, "{refused}");
+    assert_eq!(refused["error"]["code"], -32602, "a closed page is withheld: {refused}");
     assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the closed-page write changed no ref");
 }
 
@@ -1952,9 +1952,9 @@ fn an_account_switched_mid_turn_refuses_a_bridged_write() {
         std::thread::yield_now();
     };
     let _ = approved;
-    assert!(refused["error"].is_object() || refused["result"]["isError"] == true
+    assert!(refused["error"]["code"] == -32602
         || refused["result"]["structuredContent"]["errorDetails"]["code"] == "WORK_CHANGED",
-        "the switched account refused: {refused}");
+        "the switched account refused with a typed code: {refused}");
     assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the switched-account write changed no ref");
 }
 
@@ -2150,9 +2150,8 @@ fn panel_readiness_is_revoked_by_a_page_reload() {
         &mut usable.app, scope, generation, create(),
     );
     let refused = settle_bridge_tool(&mut usable.app, &usable.ctx, request, None);
-    assert!(refused["error"].is_object() || refused["result"]["isError"] == true,
-        "a stale generation is a typed refusal: {refused}");
-    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the stale write changed no ref");
+    assert_eq!(refused["error"]["code"], -32602, "a reloaded page is withheld: {refused}");
+    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the reloaded write changed no ref");
 }
 
 #[test]
@@ -2174,6 +2173,187 @@ fn a_worker_paused_before_its_first_write_refuses_after_the_page_closes() {
     assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_NOT_AVAILABLE",
         "a closed page refuses the paused write: {refused}");
     assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the paused write created nothing");
+}
+
+#[test]
+fn a_call_queued_before_a_reload_is_refused_after_approval() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    let request = ui::agent_chat::test_in_app_tool_request_live(&mut usable.app, scope, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
+            "arguments":{"kind":"ticket","title":"Queued before the reload"}}
+    }));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let id = loop {
+        if let Some(id) = ui::agent_chat::test_pump_in_app_tools(&mut usable.app) {
+            break id;
+        }
+        usable.app.logic(&usable.ctx);
+        assert!(std::time::Instant::now() < deadline, "the bridge never asked for approval");
+        std::thread::yield_now();
+    };
+    // The page reloads while the call waits for its approval.
+    ui::tickets::test_reload_page(&mut usable.app);
+    usable.app.logic(&usable.ctx);
+    ui::agent_chat::approve(&mut usable.app, id, true);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let refused = loop {
+        usable.app.logic(&usable.ctx);
+        if let Ok(result) = request.try_recv() {
+            break result;
+        }
+        assert!(std::time::Instant::now() < deadline, "the queued call never answered");
+        std::thread::yield_now();
+    };
+    assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_NOT_AVAILABLE",
+        "a queued call keeps its own pin: {refused}");
+    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the queued write changed nothing");
+}
+
+#[test]
+fn an_incomplete_inbox_row_is_not_ready() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    let (_, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    assert_eq!(usable.state()["workItemsReady"], true);
+    ui::tickets::work_items_inbox::test_final_probe_timeout(&mut usable.app, &usable.ctx);
+    usable.app.logic(&usable.ctx);
+    let _ = usable.state();
+    assert_ne!(usable.state()["workItemsReady"], true, "an incomplete goal row is not ready");
+}
+
+#[test]
+fn an_assistant_save_closed_before_the_disk_write_writes_nothing() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut usable = Goal::new();
+    bind_window_goal_on_copy(&mut usable);
+    let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    let before_bytes = std::fs::read(usable.app.session.path.as_ref().unwrap()).unwrap();
+    let live = ui::tickets::test_readiness_handle(&usable.app);
+    ui::save_job::test_before_save(move || {
+        live.store(0, std::sync::atomic::Ordering::Release);
+    });
+    let before = usable.git.resolve("refs/heads/task/goal").unwrap();
+    usable.app.session.execute("solid.sphere", &json!({"diameter": 3})).unwrap();
+    let request = ui::agent_chat::test_in_app_tool_request_live(&mut usable.app, scope, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.save","arguments":{}}
+    }));
+    let result = settle_bridge_tool(&mut usable.app, &usable.ctx, request, Some(true));
+    assert_eq!(result["result"]["structuredContent"]["result"]["status"], "notSaved", "{result}");
+    assert_eq!(std::fs::read(usable.app.session.path.as_ref().unwrap()).unwrap(), before_bytes,
+        "a closed page wrote nothing to disk");
+    assert_eq!(usable.git.resolve("refs/heads/task/goal").unwrap(), before, "nothing was recorded");
+}
+
+#[test]
+fn an_assistant_save_cancelled_after_the_disk_write_is_saved_not_recorded() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut usable = Goal::new();
+    bind_window_goal_on_copy(&mut usable);
+    let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    let before_bytes = std::fs::read(usable.app.session.path.as_ref().unwrap()).unwrap();
+    usable.app.session.execute("solid.sphere", &json!({"diameter": 3})).unwrap();
+    let request = ui::agent_chat::test_in_app_tool_request_live(&mut usable.app, scope, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.save","arguments":{}}
+    }));
+    let turn = ui::agent_chat::test_turn_flag(&usable.app).expect("the save has a chat turn");
+    ui::save_job::test_after_save_writer_check(move || {
+        turn.store(false, std::sync::atomic::Ordering::Release);
+    });
+    let before = usable.git.resolve("refs/heads/task/goal").unwrap();
+    let result = settle_bridge_tool(&mut usable.app, &usable.ctx, request, Some(true));
+    assert_eq!(result["result"]["structuredContent"]["result"]["status"], "savedNotRecorded", "{result}");
+    assert_ne!(std::fs::read(usable.app.session.path.as_ref().unwrap()).unwrap(), before_bytes,
+        "the disk write happened");
+    assert_eq!(usable.git.resolve("refs/heads/task/goal").unwrap(), before,
+        "the cancelled turn recorded nothing");
+}
+
+#[test]
+fn closing_and_reopening_the_rail_restores_readiness_in_a_new_generation() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    let before = ui::tickets::pin_readiness_generation(&mut usable.app);
+    assert_ne!(before, 0);
+    ui::tickets::page_closed(&mut usable.app);
+    usable.app.logic(&usable.ctx);
+    assert_ne!(usable.state()["workItemsReady"], true, "a close ends readiness");
+    ui::tickets::page_reopened(&mut usable.app);
+    settle_ready_window(&mut usable);
+    let after = ui::tickets::test_readiness_generation(&usable.app);
+    assert_ne!(after, 0, "a reopen is ready again");
+    assert_ne!(after, before, "a reopen mints a new generation");
+    let request = ui::agent_chat::test_in_app_tool_request_with_expected(&mut usable.app, scope, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
+            "arguments":{"kind":"ticket","title":"Old turn after reopen"}}
+    }));
+    let refused = super::work_items_record_tests::settle_bridge_tool(
+        &mut usable.app, &usable.ctx, request, None,
+    );
+    assert_eq!(refused["error"]["code"], -32602, "the old turn is not revived: {refused}");
+}
+
+#[test]
+fn the_handoff_waits_for_readiness_and_starts_a_successor_in_the_copy() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    // The goal has its destination and agent; the session starts through the handoff itself.
+    let existing = bind_window_goal(&mut usable);
+    ui::work_items_session::end(&mut usable.app, &existing).unwrap();
+    let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    // The handoff is asked for before the new session's inbox has loaded.
+    ui::agent_chat::test_start_goal_handoff(&mut usable.app, &usable.ctx, "goal").unwrap();
+    assert!(!usable.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })),
+        "no first turn starts before readiness");
+    settle_ready_window(&mut usable);
+    assert_eq!(usable.state()["workItemsReady"], true, "the new session became ready");
+    ui::agent_chat::test_poll_goal_handoff(&mut usable.app, &usable.ctx);
+    let prompts: Vec<String> = usable.app.agent_chat.items.iter().filter_map(|item| match item {
+        ui::agent_chat::Item::User { text, .. } => Some(text.clone()),
+        _ => None,
+    }).collect();
+    assert!(prompts.iter().any(|text| text.contains("contribution copy")),
+        "the handoff's first turn started with the goal prompt: {prompts:?}");
+    // The assistant creates a ticket and starts its contribution copy.
+    let create = ui::agent_chat::test_in_app_tool_request_live(&mut usable.app, scope.clone(), json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
+            "arguments":{"kind":"ticket","title":"Handoff copy ticket"}}
+    }));
+    let created = settle_bridge_tool(&mut usable.app, &usable.ctx, create, Some(true));
+    let ticket = created["result"]["structuredContent"]["item"]["id"].as_str().unwrap().to_string();
+    let start = ui::agent_chat::test_in_app_tool_request_live(&mut usable.app, scope.clone(), json!({
+        "jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"work_item.start_contribution",
+            "arguments":{"item":ticket}}
+    }));
+    let started = settle_bridge_tool(&mut usable.app, &usable.ctx, start, Some(true));
+    assert_eq!(started["result"]["isError"], false, "{started}");
+    settle_ready_window(&mut usable);
+    usable.frame(vec![], false, |_| {});
+    let prompts: Vec<String> = usable.app.agent_chat.items.iter().filter_map(|item| match item {
+        ui::agent_chat::Item::User { text, .. } => Some(text.clone()),
+        _ => None,
+    }).collect();
+    assert!(prompts.iter().any(|text| text.contains("Continue the goal in this copy")),
+        "the successor turn started in the copy: {prompts:?}");
+    // The copy's save records there.
+    usable.app.session.execute("solid.sphere", &json!({"diameter": 2})).unwrap();
+    let save = ui::agent_chat::test_in_app_tool_request_live(&mut usable.app, scope, json!({
+        "jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"work_item.save","arguments":{}}
+    }));
+    let saved = settle_bridge_tool(&mut usable.app, &usable.ctx, save, Some(true));
+    assert_eq!(saved["result"]["structuredContent"]["result"]["status"], "recorded", "{saved}");
 }
 
 #[test]

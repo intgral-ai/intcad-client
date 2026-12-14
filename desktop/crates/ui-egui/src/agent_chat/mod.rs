@@ -3161,6 +3161,25 @@ fn test_work_turn(app: &mut SolveApp) -> Arc<std::sync::atomic::AtomicBool> {
     active
 }
 
+/// Host tests: the handoff path (pre-fix sends immediately).
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_start_goal_handoff(app: &mut SolveApp, ctx: &egui::Context, goal: &str) -> Result<(), Phrase> {
+    start_goal_handoff(app, ctx, goal, false)
+}
+
+/// Host tests: the waiting-handoff poll (pre-fix has no waiting state).
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_poll_goal_handoff(_app: &mut SolveApp, _ctx: &egui::Context) {}
+
+/// Host tests: the current turn's active flag.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_turn_flag(app: &SolveApp) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+    app.agent_chat.turn.as_ref().map(|turn| std::sync::Arc::clone(&turn.active))
+}
+
 /// Host tests: stop the current message without revoking the bridge admission.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 #[doc(hidden)]

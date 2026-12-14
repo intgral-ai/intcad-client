@@ -256,6 +256,8 @@ pub struct DeliveryAttempt {
     pub target: String,
     pub commit: String,
     pub receipt: String,
+    /// Pre-fix: the starting destination tip is not recorded.
+    pub base: String,
     pub checked_out: bool,
 }
 
@@ -265,6 +267,7 @@ impl From<DeliveryProposal> for DeliveryAttempt {
             target: proposal.target,
             commit: proposal.commit,
             receipt: proposal.receipt,
+            base: String::new(),
             checked_out: proposal.checked_out,
         }
     }

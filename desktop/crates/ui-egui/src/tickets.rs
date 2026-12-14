@@ -528,6 +528,10 @@ pub(crate) fn revoke_readiness(app: &mut SolveApp) {
     app.work_items_ready.store(0, std::sync::atomic::Ordering::Release);
 }
 
+/// Pre-fix: showing the reused WebView again has no fresh generation.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn page_reopened(_app: &mut SolveApp) {}
+
 /// The Tickets page was closed explicitly: unload it and withdraw the admission at once.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn page_closed(app: &mut SolveApp) {

@@ -1933,12 +1933,44 @@ fn closure_revoked_before_its_ref_moves_nothing() {
 
 #[test]
 #[cfg(feature = "test-support")]
-fn checked_out_delivery_revoked_before_its_ref_moves_nothing() {
+fn checked_out_delivery_revoked_before_install_moves_nothing() {
     use intcad_project::work_items::action::WriteAdmission;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     let project = Project::new("delivery-revoked");
+    let (_, candidate) = build_passing(&project, "refs/heads/main", false);
+    close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
+    let before = project.git.resolve("refs/heads/main").unwrap();
+    let revoked = Arc::new(AtomicBool::new(false));
+    let hook = revoked.clone();
+    intcad_project::work_items::set_test_before_publication_install(Box::new(move || {
+        hook.store(true, Ordering::Release);
+    }));
+    let admission: WriteAdmission = {
+        let revoked = revoked.clone();
+        Arc::new(move || !revoked.load(Ordering::Acquire))
+    };
+    let refused = intcad_project::work_items::action::with_write_admission(&admission, || {
+        deliver_goal_checked(&project.root, &agent_actor(), GOAL, &candidate.review, &project.base)
+    })
+    .unwrap_err();
+    assert!(!refused.to_string().is_empty(), "a revoked delivery must refuse before install");
+    assert_eq!(
+        project.git.resolve("refs/heads/main").unwrap(),
+        before,
+        "a pre-install refusal moved the destination ref"
+    );
+}
+
+#[test]
+#[cfg(feature = "test-support")]
+fn checked_out_delivery_revoked_after_install_completes() {
+    use intcad_project::work_items::action::WriteAdmission;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let project = Project::new("delivery-complete-after-install");
     let (_, candidate) = build_passing(&project, "refs/heads/main", false);
     close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
     let before = project.git.resolve("refs/heads/main").unwrap();
@@ -1951,16 +1983,13 @@ fn checked_out_delivery_revoked_before_its_ref_moves_nothing() {
         let revoked = revoked.clone();
         Arc::new(move || !revoked.load(Ordering::Acquire))
     };
-    let refused = intcad_project::work_items::action::with_write_admission(&admission, || {
+    let delivery = intcad_project::work_items::action::with_write_admission(&admission, || {
         deliver_goal_checked(&project.root, &agent_actor(), GOAL, &candidate.review, &project.base)
     })
-    .unwrap_err();
-    assert!(!refused.to_string().is_empty(), "a revoked delivery must refuse");
-    assert_eq!(
-        project.git.resolve("refs/heads/main").unwrap(),
-        before,
-        "a revoked checked-out delivery moved the destination ref"
-    );
+    .expect("installation that started finishes");
+    assert_ne!(project.git.resolve("refs/heads/main").unwrap(), before,
+        "the started installation advanced its destination");
+    assert_eq!(project.git.resolve("refs/heads/main").unwrap(), delivery.commit);
 }
 
 #[test]
@@ -1979,26 +2008,57 @@ fn reconcile_delivery_reads_the_exact_receipt_no_effect_and_uncertain() {
         target: "refs/heads/main".into(),
         commit: delivery.commit.clone(),
         receipt: delivery.receipt.clone(),
+        base: project.base.clone(),
         checked_out: delivery.checked_out,
     });
     assert!(matches!(recorded, ReconciledDelivery::Recorded(_)), "the exact receipt reads recorded");
 
+    let current = project.git.resolve("refs/heads/main").unwrap();
     let no_effect = reconcile_delivery(&project.root, GOAL, &DeliveryAttempt {
         target: "refs/heads/main".into(),
         commit: project.base.clone(),
         receipt: "refs/intcad/deliveries/absent".into(),
+        base: current.clone(),
         checked_out: false,
     });
     assert!(matches!(no_effect, ReconciledDelivery::NoEffect), "an unchanged destination with no receipt is no effect");
 
+    let moved = reconcile_delivery(&project.root, GOAL, &DeliveryAttempt {
+        target: "refs/heads/main".into(),
+        commit: project.base.clone(),
+        receipt: "refs/intcad/deliveries/absent".into(),
+        base: project.base.clone(),
+        checked_out: false,
+    });
+    assert!(matches!(moved, ReconciledDelivery::Uncertain), "a moved destination is never no effect");
+
     intcad_project::work_items::set_test_delivery_readback_fail(&project.root);
     let uncertain = reconcile_delivery(&project.root, GOAL, &DeliveryAttempt {
         target: "refs/heads/main".into(),
-        commit: delivery.commit,
-        receipt: delivery.receipt,
+        commit: delivery.commit.clone(),
+        receipt: delivery.receipt.clone(),
+        base: project.base.clone(),
         checked_out: false,
     });
     assert!(matches!(uncertain, ReconciledDelivery::Uncertain), "an unreadable read-back is uncertain");
+
+    let journal = Git::open(&project.root).unwrap().private("journal").unwrap()
+        .join("uncertain-delivery.json");
+    std::fs::write(&journal, serde_json::to_vec(&json!({
+        "kind": "install", "action": "test", "branch": "main", "base": current.clone(),
+        "commit": project.base.clone(), "tree": project.base.clone(), "paths": [],
+        "started_unix_nanos": 0,
+        "publication": {"reference": "refs/heads/main", "old": current, "new": project.base.clone()}
+    })).unwrap()).unwrap();
+    let journal_uncertain = reconcile_delivery(&project.root, GOAL, &DeliveryAttempt {
+        target: "refs/heads/main".into(),
+        commit: project.base.clone(),
+        receipt: "refs/intcad/deliveries/absent".into(),
+        base: project.git.resolve("refs/heads/main").unwrap(),
+        checked_out: false,
+    });
+    assert!(matches!(journal_uncertain, ReconciledDelivery::Uncertain),
+        "a pending journal is never no effect");
 }
 
 #[test]
