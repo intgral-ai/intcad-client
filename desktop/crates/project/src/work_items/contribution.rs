@@ -309,6 +309,13 @@ pub fn start_contribution_checked(
     }, || {}, |_| authorized())
 }
 
+/// Pre-fix: the recorded design is not consulted.
+pub fn start_contribution_checked_at(
+    git: &Git, actor: &Actor, plan: &ContributionPlan, _design: Option<&str>, authorized: impl Fn() -> bool,
+) -> Result<ContributionStarted, ContributionError> {
+    start_contribution_checked(git, actor, plan, authorized)
+}
+
 fn start_contribution_with(
     git: &Git,
     actor: &Actor,

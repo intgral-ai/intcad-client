@@ -321,6 +321,15 @@ pub fn test_fail_next_inbox_git_read(app: &mut SolveApp, argument: &str) {
     app.tickets.work_items_inbox.fail_next_read_arg = Some(argument.to_owned());
 }
 
+/// Host tests: hold the inbox mid-read.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_stalled_inbox_read(app: &mut SolveApp) {
+    let state = &mut app.tickets.work_items_inbox;
+    let (send, read) = mpsc::channel();
+    std::mem::forget(send);
+    state.reading = Some((state.snapshot.generation, read));
+}
+
 /// Feed the owner the error returned by a timed-out final ref probe.
 #[cfg(feature = "test-support")]
 #[doc(hidden)]

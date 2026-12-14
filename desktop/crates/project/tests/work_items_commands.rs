@@ -8006,6 +8006,41 @@ fn an_agent_panel_comment_is_allowed_and_attributed() {
 }
 
 #[test]
+#[cfg(feature = "test-support")]
+fn a_revoked_contribution_start_creates_no_branch_or_worktree() {
+    use intcad_project::work_items::{contribution, action::{WriteAdmission, with_write_admission}};
+    use std::sync::Arc;
+    let HistoryPanel { root, git, item, .. } = history_panel();
+    let folder = root.parent().unwrap().join(format!("revoked-{}", format::new_id()));
+    let plan = contribution::plan_contribution(&git, &item, "person", Some(&folder)).unwrap();
+    let admission: WriteAdmission = Arc::new(|| false);
+    let refused = with_write_admission(&admission, || {
+        let scoped = intcad_project::work_items::Git::open(&root).unwrap();
+        contribution::start_contribution_checked_at(&scoped, &human_actor("fixture"), &plan, None, || true)
+    })
+    .unwrap_err();
+    assert!(!refused.to_string().is_empty(), "a revoked contribution must refuse");
+    assert!(!folder.exists(), "a refused contribution created its folder");
+    assert!(!git.text(&["for-each-ref", "--format=%(refname)", "refs/heads/work"]).unwrap().contains(&plan.reference),
+        "a refused contribution created its branch");
+}
+
+#[test]
+#[cfg(feature = "test-support")]
+fn a_contribution_start_refuses_a_design_not_in_the_copy() {
+    use intcad_project::work_items::contribution;
+    let HistoryPanel { root, git, item, .. } = history_panel();
+    let folder = root.parent().unwrap().join(format!("missing-design-{}", format::new_id()));
+    let plan = contribution::plan_contribution(&git, &item, "person", Some(&folder)).unwrap();
+    let refused = contribution::start_contribution_checked_at(
+        &git, &human_actor("fixture"), &plan, Some("Missing.sc"), || true,
+    )
+    .unwrap_err();
+    assert!(refused.to_string().contains("recorded design"), "{refused}");
+    assert!(!git.text(&["for-each-ref", "--format=%(refname)", "refs/heads/work"]).unwrap().contains(&plan.reference));
+}
+
+#[test]
 fn an_agent_starts_a_contribution_only_under_its_own_name() {
     use intcad_project::work_items::{contribution, panel::ContributionStartOutcome};
     let HistoryPanel { root, git, mut panel, item } = history_panel();

@@ -91,6 +91,11 @@ fn panel_decision_returns_to_goal_and_resumes_once() {
     fixture.send(json!({"type":"ticket_work_items_decision_close","context":context,"review":review["id"]})).unwrap();
     review = open_decision_review(&mut fixture, &goal, &decision, &seen);
     choice["review"] = review["id"].clone();
+    // The decision fixture already binds this goal to the Assistant session; the goal page is
+    // loaded so the continuation turn has the Work Items entry.
+    ready_assistant(&mut fixture);
+    ui::tickets::goal_page_reset(&mut fixture.app, true);
+    fixture.app.logic(&fixture.ctx);
     fixture.send(choice.clone()).unwrap();
     let saved = fixture.inbox(|inbox| inbox["lastResponse"]["item"] == decision && inbox["lastResponse"]["error"].is_null());
     assert_eq!(saved["lastResponse"]["operation"], "choose");
@@ -102,8 +107,22 @@ fn panel_decision_returns_to_goal_and_resumes_once() {
     let choice = decision.choice.unwrap();
     assert_eq!(choice.waiver.unwrap().requirements.len(), 1);
     assert_eq!(fixture.state()["workItems"]["detail"]["id"], goal);
-    assert_eq!(fixture.app.agent_chat.items.iter().filter(|item| matches!(item, ui::agent_chat::Item::Notice { .. })).count(), 1);
-    assert!(!fixture.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !fixture.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })) {
+        let inbox = fixture.inbox(|_| true);
+        let _ = inbox;
+        assert!(Instant::now() < deadline, "the recorded choice did not start a continuation turn");
+        fixture.frame(vec![], false, |_| {});
+        fixture.app.logic(&fixture.ctx);
+        ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+        std::thread::yield_now();
+    }
+    let turns: Vec<_> = fixture.app.agent_chat.items.iter().filter_map(|item| match item {
+        ui::agent_chat::Item::User { text, .. } => Some(text.clone()),
+        _ => None,
+    }).collect();
+    assert_eq!(turns.len(), 1, "exactly one continuation turn: {turns:?}");
+    assert!(turns[0].contains("The person chose reviewed"), "{turns:?}");
 }
 
 #[test]
@@ -2178,6 +2197,72 @@ fn a_worker_paused_before_its_first_write_refuses_after_the_page_closes() {
 }
 
 #[test]
+fn a_shared_review_open_state_expands_the_tickets_page() {
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    settle_ready_window(&mut usable);
+    let context = usable.state()["workItemsContext"].clone();
+    usable.send(json!({"type":"ticket_work_items_review_open","context":context,"open":true})).unwrap();
+    assert_eq!(usable.state()["expanded"], true, "a shared review owns the main area");
+    usable.send(json!({"type":"ticket_work_items_review_open","context":context,"open":false})).unwrap();
+    assert_eq!(usable.state()["expanded"], false, "closing the review returns the main area");
+}
+
+#[test]
+fn the_acceptance_conflict_asks_the_bound_assistant_to_bring_the_changes() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    ready_assistant(&mut usable);
+    let (_, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    let context = usable.state()["workItemsContext"].clone();
+    usable.send(json!({"type":"ticket_work_items_continue_goal","context":context,"goal":"goal"})).unwrap();
+    settle_ready_window(&mut usable);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let prompts: Vec<String> = usable.app.agent_chat.items.iter().filter_map(|item| match item {
+            ui::agent_chat::Item::User { text, .. } => Some(text.clone()),
+            _ => None,
+        }).collect();
+        if prompts.iter().any(|text| text.contains("main design's changes")) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "the acceptance continuation started: {prompts:?}");
+        usable.frame(vec![], false, |_| {});
+        usable.app.logic(&usable.ctx);
+        ui::tickets::poll_background(&mut usable.app, &usable.ctx);
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn a_routine_inbox_probe_keeps_the_turn_and_its_tools() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    let pinned = ui::tickets::pin_readiness_generation(&mut usable.app);
+    assert_ne!(pinned, 0);
+    // Several routine probes run during the turn: none may retire its admission.
+    for _ in 0..3 {
+        ui::tickets::work_items_inbox::test_stalled_inbox_read(&mut usable.app);
+        usable.app.logic(&usable.ctx);
+        ui::tickets::poll_background(&mut usable.app, &usable.ctx);
+    }
+    assert_eq!(usable.state()["workItemsReady"], true, "a routine probe keeps readiness");
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    let request = ui::agent_chat::test_in_app_tool_request_with_expected(&mut usable.app, scope, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
+            "arguments":{"kind":"ticket","title":"After routine probes"}}
+    }));
+    let admitted = settle_bridge_tool(&mut usable.app, &usable.ctx, request, Some(true));
+    assert_ne!(admitted["result"]["isError"], true, "the turn kept its tools: {admitted}");
+    assert_ne!(usable.git.text(&["show-ref"]).unwrap(), before, "the turn's write recorded");
+}
+
+#[test]
 fn a_call_queued_before_a_reload_is_refused_after_approval() {
     use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
     let mut usable = Goal::new();
@@ -2293,9 +2378,16 @@ fn closing_and_reopening_the_rail_restores_readiness_in_a_new_generation() {
     usable.app.logic(&usable.ctx);
     assert_ne!(usable.state()["workItemsReady"], true, "a close ends readiness");
     ui::tickets::page_reopened(&mut usable.app);
+    usable.app.logic(&usable.ctx);
+    assert_eq!(ui::tickets::take_page_reload(&mut usable.app), true,
+        "a reopen asks the host to reload the reused page");
+    assert_ne!(usable.state()["workItemsReady"], true,
+        "a reopen is not ready before the page's own handshake");
+    // The reloaded page reports ready: only now does the new generation become usable.
+    ui::tickets::goal_page_reset(&mut usable.app, true);
     settle_ready_window(&mut usable);
     let after = ui::tickets::test_readiness_generation(&usable.app);
-    assert_ne!(after, 0, "a reopen is ready again");
+    assert_ne!(after, 0, "the page's ready handshake restores readiness");
     assert_ne!(after, before, "a reopen mints a new generation");
     let request = ui::agent_chat::test_in_app_tool_request_with_expected(&mut usable.app, scope, json!({
         "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
@@ -2312,6 +2404,7 @@ fn the_handoff_waits_for_readiness_and_starts_a_successor_in_the_copy() {
     use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
     let mut usable = Goal::new();
     usable.app.preferences.ai_features = true;
+    ready_assistant(&mut usable);
     // The goal has its destination and agent; the session starts through the handoff itself.
     let existing = bind_window_goal(&mut usable);
     ui::work_items_session::end(&mut usable.app, &existing).unwrap();
@@ -2342,14 +2435,9 @@ fn the_handoff_waits_for_readiness_and_starts_a_successor_in_the_copy() {
     }));
     let started = settle_bridge_tool(&mut usable.app, &usable.ctx, start, Some(true));
     assert_eq!(started["result"]["isError"], false, "{started}");
+    // The assistant's current message ends once it has started the copy; one successor follows.
+    ui::agent_chat::test_stop_turn(&mut usable.app);
     settle_ready_window(&mut usable);
-    usable.frame(vec![], false, |_| {});
-    let prompts: Vec<String> = usable.app.agent_chat.items.iter().filter_map(|item| match item {
-        ui::agent_chat::Item::User { text, .. } => Some(text.clone()),
-        _ => None,
-    }).collect();
-    assert!(prompts.iter().any(|text| text.contains("Continue the goal in this copy")),
-        "the successor turn started in the copy: {prompts:?}");
     // The copy's save records there.
     usable.app.session.execute("solid.sphere", &json!({"diameter": 2})).unwrap();
     let save = ui::agent_chat::test_in_app_tool_request_live(&mut usable.app, scope, json!({

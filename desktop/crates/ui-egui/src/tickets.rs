@@ -528,6 +528,10 @@ pub(crate) fn revoke_readiness(app: &mut SolveApp) {
     app.work_items_ready.store(0, std::sync::atomic::Ordering::Release);
 }
 
+/// Pre-fix: a reopen is ready immediately and there is no page handshake request.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn take_page_reload(_app: &mut SolveApp) -> bool { false }
+
 /// The Tickets page was closed explicitly: unload it and withdraw the admission at once.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn page_closed(app: &mut SolveApp) {
