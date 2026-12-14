@@ -487,7 +487,8 @@ fn panel_accept_delivery_standalone_ticket_still_delivers() {
     assert_eq!(project.git.resolve("main").unwrap(), delivery.commit, "a task made from the destination still delivers");
     assert_eq!(project.git.tree_from(Some(&delivery.commit), &[(delivery.receipt.clone(), None)]).unwrap(),
         confirm.candidate);
-    assert_eq!(confirm.source, project.git.parents(&delivery.commit).unwrap()[0]);
+    let receipt = format::parse_event(&project.git.blob(&delivery.commit, &delivery.receipt).unwrap().unwrap()).unwrap();
+    assert_eq!(receipt.extra["source"], confirm.source, "the receipt names the delivered task version");
 }
 
 #[test]
