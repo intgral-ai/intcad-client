@@ -39,6 +39,11 @@ pub enum DeliveryError {
     MissingCandidate(String),
     /// The same source's earlier delivery to this target is still undone.
     Undone { source: String, target: String },
+    /// The item belongs to a goal through its parent links, so it leaves only with that goal.
+    ItemInGoal { title: String, kind: &'static str },
+    /// The delivery adds or changes a goal's definition relative to the destination, so it
+    /// carries the goal's own work; that leaves only through the goal's acceptance page.
+    GoalWorkNotAccepted { title: String },
     /// A path could not be restored.
     Unresolved(Vec<String>),
     Io(String),
@@ -63,6 +68,14 @@ impl fmt::Display for DeliveryError {
             Self::Undone { source, target } => write!(
                 f,
                 "this task's delivery was undone for {source} to {target}; change the task and review it again, or restore the delivered files from its history"
+            ),
+            Self::ItemInGoal { title, kind } => write!(
+                f,
+                "This {kind} is part of the goal ‘{title}’. Merge it into the goal, then accept the goal."
+            ),
+            Self::GoalWorkNotAccepted { title } => write!(
+                f,
+                "This change includes work of the goal ‘{title}’ that has not been accepted. Merge it into the goal, then accept the goal."
             ),
             Self::Unresolved(paths) => write!(
                 f,
@@ -327,16 +340,23 @@ fn deliver_with_review_held(
             Err(CheckError::Missing(_)) if !required => continue,
             Err(error) => return Err(delivery_check(error)),
         };
-        if item.kind == "goal" && shown.is_some() && goal_pins.is_none() {
+        if item.kind == "goal" && goal_pins.is_none() {
             return Err(invalid("open the goal's acceptance review to deliver it"));
         }
         if let Some(title) = delivery_goal_ancestor(&reads, revision, &item).map_err(delivery_check)? {
             let kind = if item.kind == "ticket" { "ticket" } else { "Work Item" };
-            return Err(invalid(format!("This {kind} is part of the goal ‘{title}’. Merge it into the goal, then accept the goal.")));
+            return Err(DeliveryError::ItemInGoal { title, kind });
         }
     }
-    for path in super::action::checkout_write_set(git, &target_tip, &frozen.tree)? {
-        safe_path(&path)?;
+    let write_set = super::action::checkout_write_set(git, &target_tip, &frozen.tree)?;
+    for path in &write_set {
+        safe_path(path)?;
+    }
+    if goal_pins.is_none()
+        && let Some(title) = delivery_goal_write(&reads, &frozen.tree, &target_tip, &write_set)
+            .map_err(delivery_check)?
+    {
+        return Err(DeliveryError::GoalWorkNotAccepted { title });
     }
     if let Some(shown) = shown {
         if shown != &frozen || frozen.source_ref != format!("refs/heads/task/{}", confirm.item) {
@@ -516,6 +536,28 @@ pub(super) fn delivery_goal_ancestor(
         };
         if parent.kind == "goal" { return Ok(Some(parent.title)); }
         pending.extend(parent.links.into_iter().filter(|link| link.rel == "parent").map(|link| link.id));
+    }
+    Ok(None)
+}
+
+/// The goal whose definition this delivery adds or changes relative to the destination.
+///
+/// A ticket can be created from whatever branch is open, including a goal's own copy, and a
+/// copy has no parent link to refuse it. The change set still names every Work Item record it
+/// writes, so a goal definition in it is the goal's work; that leaves only through the goal's
+/// acceptance page. No history walk: only the candidate and destination trees are read.
+fn delivery_goal_write(
+    git: &Git, candidate: &str, destination: &str, write_set: &[String],
+) -> Result<Option<String>, CheckError> {
+    for path in write_set {
+        let Some(id) = format::definition_id(path) else { continue };
+        for revision in [candidate, destination] {
+            match check::read_definition_at(git, revision, id) {
+                Ok((item, _)) if item.kind == "goal" => return Ok(Some(item.title)),
+                Ok(_) | Err(CheckError::Missing(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
     }
     Ok(None)
 }

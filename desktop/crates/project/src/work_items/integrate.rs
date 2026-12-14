@@ -118,7 +118,8 @@ impl From<super::deliver::DeliveryError> for IntegrationError {
             DeliveryError::Io(message) => Self::Io(message),
             DeliveryError::Unresolved(paths) => Self::Unresolved(paths),
             other @ (DeliveryError::MissingCandidate(_) | DeliveryError::Stale { .. }
-                | DeliveryError::GateBlocked(..) | DeliveryError::WriterRevoked) => {
+                | DeliveryError::GateBlocked(..) | DeliveryError::WriterRevoked
+                | DeliveryError::ItemInGoal { .. } | DeliveryError::GoalWorkNotAccepted { .. }) => {
                 Self::Invalid(other.to_string())
             }
         }

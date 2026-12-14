@@ -304,6 +304,13 @@ pub fn event_bytes(event: &Event) -> Result<Vec<u8>, FormatError> {
     Ok(bytes)
 }
 
+/// The id of a definition path, when it is exactly `.intcad/work-items/<id>/item.json`.
+pub fn definition_id(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix(&format!(".intcad/{ROOT}/"))?;
+    let id = rest.strip_suffix(&format!("/{ITEM_FILE}"))?;
+    (!id.is_empty() && !id.contains('/')).then_some(id)
+}
+
 /// The id of an event file path, when it is under the item's event directory.
 pub fn event_id(path: &str, item_id: &str) -> Option<String> {
     let prefix = Item::event_dir(item_id);
@@ -438,6 +445,15 @@ mod tests {
         assert_eq!(next_key("ticket", &[]), "T01");
         assert_eq!(next_key("ticket", &["T01".into(), "T03".into()]), "T04");
         assert_eq!(next_key("goal", &["G02".into()]), "G03");
+    }
+
+    #[test]
+    fn definition_paths_are_identified_by_the_item_directory() {
+        let id = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
+        assert_eq!(definition_id(&Item::path(id)), Some(id));
+        assert_eq!(definition_id(&Item::event_path(id, "e1")), None);
+        assert_eq!(definition_id(".intcad/work-items/import/x.json"), None);
+        assert_eq!(definition_id(&format!(".intcad/work-items/{id}/events/notes/item.json")), None);
     }
 
     #[test]

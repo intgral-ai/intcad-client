@@ -368,6 +368,10 @@ pub enum RefusalReason {
     ConfirmReplacement,
     /// A merge parent must be chosen.
     SelectMainline,
+    /// The item belongs to a goal, so the goal must accept it first.
+    ItemInGoal,
+    /// The change carries a goal's own work, so the goal must accept it first.
+    GoalWork,
     /// Entered information is missing or invalid.
     InvalidInput,
     /// A specific reason was not recorded.
@@ -424,6 +428,8 @@ impl RefusalReason {
             Self::TryAgain => "try_again",
             Self::ConfirmReplacement => "confirm_replacement",
             Self::SelectMainline => "select_mainline",
+            Self::ItemInGoal => "item_in_goal",
+            Self::GoalWork => "goal_work",
             Self::InvalidInput => "invalid_input",
             Self::Unspecified => "unspecified",
         }
@@ -477,6 +483,8 @@ impl RefusalReason {
             "try_again" => Self::TryAgain,
             "confirm_replacement" => Self::ConfirmReplacement,
             "select_mainline" => Self::SelectMainline,
+            "item_in_goal" => Self::ItemInGoal,
+            "goal_work" => Self::GoalWork,
             "invalid_input" => Self::InvalidInput,
             "unspecified" => Self::Unspecified,
             _ => return None,
@@ -649,6 +657,14 @@ impl RefusalReason {
             Self::SelectMainline => (
                 "No version is selected.",
                 "尚未选择版本。",
+            ),
+            Self::ItemInGoal => (
+                "This Work Item is part of the goal {file}.",
+                "此工作项属于目标 {file}。",
+            ),
+            Self::GoalWork => (
+                "This change includes work of the goal {file} that has not been accepted.",
+                "此更改包含目标 {file} 尚未验收的工作。",
             ),
             Self::InvalidInput => (
                 "Some information is missing or not valid.",
@@ -823,6 +839,10 @@ impl RefusalReason {
                 "Choose the first version to keep the current side.",
                 "请选择第一个版本以保留当前侧。",
             ),
+            Self::ItemInGoal | Self::GoalWork => (
+                "Add it to the goal, then accept the goal.",
+                "请将其添加到目标中，然后验收目标。",
+            ),
             Self::InvalidInput => (
                 "Check what you entered, then try again.",
                 "请检查输入内容，然后重试。",
@@ -863,7 +883,7 @@ impl Situation {
 }
 
 impl RefusalReason {
-    pub const ALL: [Self; 48] = [
+    pub const ALL: [Self; 50] = [
         Self::SaveOrDiscardChanges, Self::FinishEditing, Self::WaitForSave, Self::SignIn,
         Self::AlreadyDone, Self::Folder, Self::FileChanged, Self::LineEndings, Self::PersonOnly,
         Self::CloseComparison, Self::SelectItem, Self::ProjectUnavailable, Self::CheckoutChanged,
@@ -875,6 +895,7 @@ impl RefusalReason {
         Self::NameTaken, Self::ChooseEachFile, Self::NothingToRecord, Self::NothingToRecover,
         Self::ItemNoLongerListed, Self::ComparisonClosed, Self::SelectVersion, Self::CannotUndo,
         Self::NotReady, Self::TryAgain, Self::ConfirmReplacement, Self::SelectMainline,
+        Self::ItemInGoal, Self::GoalWork,
         Self::InvalidInput, Self::Unspecified,
     ];
 
@@ -886,6 +907,7 @@ impl RefusalReason {
             | Self::ChooseEachFile | Self::SelectVersion | Self::CannotUndo
             | Self::ConfirmReplacement | Self::SelectMainline | Self::InvalidInput
             | Self::ContributionLabel | Self::NameTaken
+            | Self::ItemInGoal | Self::GoalWork
             | Self::SavedNotRecordedNoRetry | Self::SavedDesignName | Self::PublishOpenTask | Self::RecordNowNoRetry | Self::RecordOpenDesign
             | Self::RecordUnfinishedProject => Action::None,
             Self::RecordUnverified | Self::RecordFilesIncomplete => Action::Recover,
@@ -967,22 +989,30 @@ pub struct FileName(String);
 impl FileName {
     pub fn new(path: &str) -> Option<Self> {
         let file = path.rsplit(['/', '\\']).next().unwrap_or(path).trim();
-        let file: String = file.chars()
-            .filter(|character| {
-                !character.is_control()
-                    && !matches!(*character,
-                        '\u{061C}' | '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}'
-                        | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
-            })
-            .take(128)
-            .collect();
+        let file: String = file.chars().filter(|character| !is_hidden(*character)).take(128).collect();
         let file = file.trim();
         (!file.is_empty() && file != "." && file != "..").then(|| Self(file.to_owned()))
+    }
+
+    /// A Work Item title as one display name. A title is text, not a path: separators stay,
+    /// while control and bidi formatting characters are removed so it cannot break the sentence.
+    pub fn title(title: &str) -> Option<Self> {
+        let title: String = title.chars().filter(|character| !is_hidden(*character)).take(200).collect();
+        let title = title.trim();
+        (!title.is_empty()).then(|| Self(title.to_owned()))
     }
 
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// Characters that would break a one-line display name: control codes and bidi overrides.
+fn is_hidden(character: char) -> bool {
+    character.is_control()
+        || matches!(character,
+            '\u{061C}' | '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}'
+            | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
 }
 
 /// One page error: a typed situation, an optional closed-set refusal, the one action it offers,
@@ -1049,6 +1079,17 @@ impl PageError {
             refusal: Some(reason),
             action: reason.action(),
             file: FileName::new(file),
+            details: details.into(),
+        }
+    }
+
+    /// A rule refusal that names one Work Item title, which is text rather than a file path.
+    pub fn refused_title(reason: RefusalReason, title: &str, details: impl Into<String>) -> Self {
+        Self {
+            situation: Situation::Refused,
+            refusal: Some(reason),
+            action: reason.action(),
+            file: FileName::title(title),
             details: details.into(),
         }
     }
@@ -1496,6 +1537,9 @@ impl From<&DeliveryError> for Situation {
             DeliveryError::Lock(error) => Situation::of_lock(error),
             DeliveryError::Invalid(_) => Situation::Unknown,
             DeliveryError::Undone { .. } => Situation::DeliveryUndone,
+            DeliveryError::ItemInGoal { .. } | DeliveryError::GoalWorkNotAccepted { .. } => {
+                Situation::Refused
+            }
             DeliveryError::Io(_) => Situation::Incomplete,
             DeliveryError::Stale { .. } | DeliveryError::MissingCandidate(_) => Situation::Changed,
             DeliveryError::Unresolved(_) => Situation::ForeignChanges,
@@ -1593,6 +1637,21 @@ mod tests {
         assert_eq!(summary, "Your changes to \u{2068}Box.sc\u{2069} have not been saved.");
         assert_eq!(next, "Save or discard them, then try again.");
         assert!(error.details.contains("C:\\work\\Box.sc"));
+    }
+
+    #[test]
+    fn a_work_item_title_is_one_display_name_with_its_own_words() {
+        let error = PageError::refused_title(
+            RefusalReason::GoalWork,
+            "Ship 2/3 bracket\u{202E}",
+            "details",
+        );
+        let (summary, next) = error.localized(false);
+        assert_eq!(summary, "This change includes work of the goal \u{2068}Ship 2/3 bracket\u{2069} that has not been accepted.");
+        assert_eq!(next, "Add it to the goal, then accept the goal.");
+        assert_eq!(error.localized(true).0, "此更改包含目标 \u{2068}Ship 2/3 bracket\u{2069} 尚未验收的工作。");
+        assert_eq!(FileName::title("Ship\nbracket").unwrap().as_str(), "Shipbracket");
+        assert!(FileName::title(" \u{2066} ").is_none(), "a title of nothing but hidden characters names nothing");
     }
 
     #[test]

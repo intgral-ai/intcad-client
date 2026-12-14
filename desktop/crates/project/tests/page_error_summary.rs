@@ -552,6 +552,8 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
         DeliveryError::Invalid(text.clone()), DeliveryError::Undone { source: text.clone(), target: text.clone() },
         DeliveryError::Stale { reference: text.clone(), expected: text.clone(), found: text.clone() },
         DeliveryError::MissingCandidate(text.clone()), DeliveryError::Unresolved(vec![text.clone()]), DeliveryError::Io(text.clone()),
+        DeliveryError::ItemInGoal { title: text.clone(), kind: "ticket" },
+        DeliveryError::GoalWorkNotAccepted { title: text.clone() },
     ];
     for error in &delivery_all {
         let page = PageError::new(Situation::from(error), error.to_string());
@@ -567,7 +569,8 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
             DeliveryError::Git(_) | DeliveryError::Lock(_) | DeliveryError::Invalid(_)
             | DeliveryError::Undone { .. } | DeliveryError::Stale { .. }
             | DeliveryError::MissingCandidate(_) | DeliveryError::Unresolved(_) | DeliveryError::Io(_)
-            | DeliveryError::GateBlocked(..) | DeliveryError::WriterRevoked => {}
+            | DeliveryError::GateBlocked(..) | DeliveryError::WriterRevoked
+            | DeliveryError::ItemInGoal { .. } | DeliveryError::GoalWorkNotAccepted { .. } => {}
         }
     }
     for error in &delivery_all { delivery_exhaustive(error); }

@@ -109,11 +109,15 @@ impl ComparisonFailure {
     }
 
     pub fn from_delivery(error: super::deliver::DeliveryError) -> Self {
-        Self {
-            identity: error.is_identity(),
-            error: PageError::new(Situation::from(&error), error.to_string()),
-            delivery_attempt: None,
-        }
+        use super::deliver::DeliveryError;
+        let page = match &error {
+            DeliveryError::ItemInGoal { title, .. } => super::PageError::refused_title(
+                super::RefusalReason::ItemInGoal, title, error.to_string()),
+            DeliveryError::GoalWorkNotAccepted { title } => super::PageError::refused_title(
+                super::RefusalReason::GoalWork, title, error.to_string()),
+            _ => PageError::new(Situation::from(&error), error.to_string()),
+        };
+        Self { identity: error.is_identity(), error: page, delivery_attempt: None }
     }
 }
 
@@ -3064,6 +3068,33 @@ mod tests {
         panel.clear_comparison_identity(&root, "current");
         assert!(!panel.snapshot.as_ref().unwrap().comparison_identity);
         assert!(panel.snapshot.as_ref().unwrap().comparison_error.is_none());
+    }
+
+    #[test]
+    fn goal_work_refusals_name_the_goal_in_plain_words() {
+        use crate::work_items::deliver::DeliveryError;
+        let child = ComparisonFailure::from_delivery(DeliveryError::ItemInGoal {
+            title: "Ship the bracket".into(), kind: "ticket",
+        });
+        assert_eq!(child.error.localized(false), (
+            "This Work Item is part of the goal \u{2068}Ship the bracket\u{2069}.".to_string(),
+            "Add it to the goal, then accept the goal.".to_string(),
+        ));
+        assert_eq!(child.error.localized(true).0,
+            "此工作项属于目标 \u{2068}Ship the bracket\u{2069}。");
+        assert_eq!(child.error.situation(), Situation::Refused);
+        assert_eq!(child.error.details(),
+            "This ticket is part of the goal ‘Ship the bracket’. Merge it into the goal, then accept the goal.");
+        let work = ComparisonFailure::from_delivery(DeliveryError::GoalWorkNotAccepted {
+            title: "Ship the bracket".into(),
+        });
+        assert_eq!(work.error.localized(false).0,
+            "This change includes work of the goal \u{2068}Ship the bracket\u{2069} that has not been accepted.");
+        assert_eq!(work.error.localized(true), (
+            "此更改包含目标 \u{2068}Ship the bracket\u{2069} 尚未验收的工作。".to_string(),
+            "请将其添加到目标中，然后验收目标。".to_string(),
+        ));
+        assert_eq!(work.error.situation(), Situation::Refused);
     }
 
     #[test]
