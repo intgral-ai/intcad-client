@@ -278,9 +278,12 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, page, r
 }
 
 function Receipt({ receipt, words, children }: { receipt: WorkItemsHistoryReceipt; words: Words; children: React.ReactNode }) {
-  const date = receipt.recordedAt ? new Date(receipt.recordedAt) : null;
+  // An undone delivery's row names who undid it and when, not the original delivery's person.
+  const at = receipt.undone ? receipt.undoneAt : receipt.recordedAt;
+  const date = at ? new Date(at) : null;
   const when = date && Number.isFinite(date.valueOf())
     ? new Intl.DateTimeFormat(document.documentElement.lang || undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date) : null;
+  const who = receipt.undone && receipt.undoneActor ? receipt.undoneActor : receipt.actor;
   const fields = [
     [words.workItemsHistoryCommit, receipt.commit],
     [words.workItemsHistoryPath, receipt.path],
@@ -292,7 +295,7 @@ function Receipt({ receipt, words, children }: { receipt: WorkItemsHistoryReceip
   ];
   return (
     <li className="space-y-2 rounded-lg border border-border bg-card p-3 text-xs">
-      <p className="text-sm"><bdi>{receipt.actor}</bdi> · {when && `${when} · `}
+      <p className="text-sm"><bdi>{who}</bdi> · {when && `${when} · `}
         {receipt.undone ? words.workItemsHistoryUndone : words.workItemsGoalDelivered}</p>
       <TechnicalDetails words={words} text={fields.map(([label, value]) => `${label}: ${value}`).join('\n')} />
       <p>{receipt.present ? words.workItemsHistoryPresent : words.workItemsHistoryAbsent}</p>

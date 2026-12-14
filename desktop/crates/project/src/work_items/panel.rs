@@ -220,18 +220,28 @@ struct HistoryReceipt {
     decision: Option<String>,
     present: bool,
     undone: bool,
+    /// Who undid this delivery and when, read from the recorded undo commit.
+    undone_actor: Option<String>,
+    undone_at: Option<String>,
 }
 
 impl HistoryReceipt {
     fn from_verified(git: &Git, receipt: Receipt) -> Option<Self> {
         let field = |name| receipt.event.extra.get(name)?.as_str().map(str::to_owned);
         let recorded_at = git.text(&["show", "-s", "--format=%cI", &receipt.commit]).ok();
+        let undo = receipt.undone.then(|| receipt.undo_change.as_deref()).flatten();
+        let undone_at = undo.and_then(|commit| git.text(&["show", "-s", "--format=%cI", commit]).ok());
+        let undone_actor = undo.and_then(|commit| git.text(&["show", "-s", "--format=%B", commit]).ok())
+            .and_then(|message| message.lines().find_map(|line| {
+                line.strip_prefix("Work-Items-Actor: ").map(|actor| actor.trim().to_owned())
+            }));
         Some(Self {
             commit: receipt.commit, path: receipt.path, actor: receipt.event.actor,
             recorded_at,
             actor_provenance: "reported_unverified",
             target: field("target")?, source: field("source")?, candidate: field("candidate")?,
             decision: field("decision"), present: receipt.present, undone: receipt.undone,
+            undone_actor, undone_at,
         })
     }
 }
@@ -425,7 +435,7 @@ impl WorkItemsReadRequest {
         let error = PageError::new(Situation::Unknown, "the Work Items read worker is unavailable");
         WorkItemsReadCompletion {
             contributions: self.selection.as_ref().map(|_| Err(error.clone())),
-            integrations: Vec::new(),
+            integrations: self.selection.as_ref().map(|_| Err(error.clone())),
             delivery_targets: Vec::new(),
             checkout: Err(error),
             request: self,
@@ -459,7 +469,7 @@ pub struct WorkItemsReadCompletion {
     request: WorkItemsReadRequest,
     checkout: Result<Option<Checkout>, PageError>,
     contributions: Option<Result<Vec<Contribution>, PageError>>,
-    integrations: Vec<super::integrate::PendingIntegration>,
+    integrations: Option<Result<Vec<super::integrate::PendingIntegration>, PageError>>,
     delivery_targets: Vec<DeliveryTarget>,
     cache: ContributionCache,
 }
@@ -474,7 +484,7 @@ impl WorkItemsReadJob {
         if let Some(error) = take_test_read_failure(&request.root) {
             return WorkItemsReadCompletion {
                 contributions: selection.as_ref().map(|_| Err(error.clone())),
-                integrations: Vec::new(),
+                integrations: selection.as_ref().map(|_| Err(error.clone())),
                 delivery_targets,
                 checkout: Err(error),
                 request,
@@ -488,9 +498,10 @@ impl WorkItemsReadJob {
             contributions_bounded(&bounded, &selection.id, &mut cache)
                 .map_err(|error| PageError::of_integration_read(&error))
         });
-        let integrations = selection.as_ref().and_then(|selection| {
-            super::integrate::Integration::pending(&bounded, &selection.id).ok()
-        }).unwrap_or_default();
+        let integrations = selection.as_ref().map(|selection| {
+            super::integrate::Integration::pending(&bounded, &selection.id)
+                .map_err(|error| PageError::of_integration_read(&error))
+        });
         for branch in &mut delivery_targets {
             branch.destination = Some(panel_goal::DeliveryDestination::read(&bounded, &branch.reference, &branch.tip,
                 branch.main.then_some(branch.reference.as_str())));
@@ -568,6 +579,9 @@ struct Detail {
     locations: Vec<Location>,
     contributions: Vec<Contribution>,
     integrations: Vec<super::integrate::PendingIntegration>,
+    /// Why the saved-comparison scan failed, as a read-only retry notice.
+    #[serde(rename = "integrationsError")]
+    integrations_error: Option<PageError>,
     /// The contribution scan is still on a worker; known rows may stay but are not current.
     #[serde(rename = "contributionsPending")]
     contributions_pending: bool,
@@ -1713,7 +1727,7 @@ impl Panel {
         let unavailable = || PageError::refused(super::RefusalReason::ItemUnavailable, "choose a saved comparison for the current item");
         let store = self.store.as_ref().ok_or_else(unavailable)?;
         let view = self.snapshot.as_mut().filter(|view| view.context == context && view.comparison.is_none()).ok_or_else(unavailable)?;
-        let detail = view.detail.as_mut().filter(|detail| detail.edit_target.is_some() && !detail.contributions_pending)
+        let detail = view.detail.as_mut().filter(|detail| detail.definition.is_some() && !detail.contributions_pending)
             .ok_or_else(unavailable)?;
         let record = detail.integrations.iter().find(|record| record.id == id).ok_or_else(unavailable)?;
         if abandon {
@@ -1797,9 +1811,10 @@ impl Panel {
 
     pub fn choose_comparison(&mut self, host: &Host, context: &str, id: &str, path: &str, choice: &str) -> Result<(), PageError> {
         comparison_authorized(host).map_err(|message| PageError::refused(super::RefusalReason::SignIn, message))?;
+        let root = self.root.clone().ok_or_else(|| PageError::refused(super::RefusalReason::ProjectUnavailable, "the project closed"))?;
         self.active_comparison(context, id)
             .map_err(|message| PageError::refused(super::RefusalReason::ComparisonClosed, message))?
-            .choose(path, choice)
+            .choose(&root, path, choice)
             .map_err(|error| PageError::of_integration_read(&error))
     }
 
@@ -1880,12 +1895,13 @@ impl Panel {
             .map_err(ComparisonFailure::from_integration)
     }
 
+    /// The page's "close" route. It never deletes the saved comparison.
     pub fn cancel_comparison(&mut self, context: &str, id: &str) -> Result<(), PageError> {
-        self.close_comparison(context, id, false)
+        self.close_comparison(context, id)
     }
 
-    pub fn close_comparison(&mut self, context: &str, id: &str, keep_saved: bool) -> Result<(), PageError> {
-        let root = self.root.clone().ok_or_else(|| PageError::refused(super::RefusalReason::ProjectUnavailable, "the project closed"))?;
+    /// Close the comparison view. A saved comparison stays saved: only "Abandon" deletes it.
+    pub fn close_comparison(&mut self, context: &str, id: &str) -> Result<(), PageError> {
         let comparison = self.active_comparison(context, id)
             .map_err(|message| PageError::refused(super::RefusalReason::ComparisonClosed, message))?;
         if comparison.has_third_editor() {
@@ -1894,16 +1910,13 @@ impl Panel {
                 "close or cancel the third-result editor before closing the comparison",
             ));
         }
-        let refresh = comparison.was_published() || comparison.was_resumed();
-        let result = if keep_saved && comparison.was_resumed() { Ok(()) } else {
-            comparison.cancel(&root).map_err(|error| PageError::of_integration_read(&error))
-        };
-        // A stale or edited scratch is preserved for recovery rather than
-        // being removed blindly. Closing the view still never moves a ref.
+        let refresh = comparison.was_published();
+        // A stale or edited scratch is preserved for reopening or an explicit Abandon.
+        // Closing the view never deletes the checkpoint and never moves a ref.
         if let Some(view) = self.snapshot.as_mut() {
             view.comparison = None;
         }
-        if refresh && result.is_ok() {
+        if refresh {
             // This internal reread must not drop a terminal reply the page
             // could not display while the comparison was open.
             let refusal = self.snapshot.as_mut().and_then(|view| view.comment
@@ -1913,7 +1926,7 @@ impl Panel {
                 view.comment = refusal;
             }
         }
-        result
+        Ok(())
     }
 
     pub fn comparison_error(&mut self, context: &str, error: Option<PageError>) {
@@ -2256,10 +2269,9 @@ impl Panel {
     }
 
     fn discard_open_comparison(&mut self) {
-        if let (Some(root), Some(comparison)) = (&self.root, self.snapshot.as_mut().and_then(|view| view.comparison.as_mut()))
-            && !comparison.was_resumed()
-        {
-            let _ = comparison.cancel(root);
+        // A saved comparison outlives this window: only the explicit Abandon deletes it.
+        if let Some(view) = self.snapshot.as_mut() {
+            view.comparison = None;
         }
     }
 
@@ -2384,7 +2396,17 @@ impl Panel {
                     }
                 }
                 detail.contributions_pending = false;
-                detail.integrations = completion.integrations;
+                match completion.integrations {
+                    Some(Ok(rows)) => {
+                        detail.integrations = rows;
+                        detail.integrations_error = None;
+                    }
+                    Some(Err(error)) => {
+                        detail.integrations.clear();
+                        detail.integrations_error = Some(error);
+                    }
+                    None => {}
+                }
                 if !completion.delivery_targets.is_empty() {
                     detail.delivery_targets = completion.delivery_targets;
                 }
@@ -2905,6 +2927,7 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool, check_delive
         requirement_models: Vec::new(), requirement_error: None, volume_requirement: None,
         events: Vec::new(),
         locations: locations(discovery), contributions: Vec::new(), contributions_pending: false, integrations: Vec::new(),
+        integrations_error: None,
         contributions_error: None, delivery_targets: Vec::new(), probe_error: None, error: None,
         history_targets: HistoryTargets::Idle,
     };
@@ -3131,7 +3154,7 @@ mod tests {
             events: vec![Event::new("comment", "alice".into(), Some("Ready".into()))],
             locations: vec![Location { reference: "refs/heads/task/t01".into(), tip: "a".repeat(40), error: None }],
             contributions_pending: false,
-            integrations: Vec::new(),
+            integrations: Vec::new(), integrations_error: None,
             contributions_error: None,
             contributions: vec![Contribution {
                 reference: "refs/heads/work/t01/one".into(), tip: "c".repeat(40),
@@ -3930,7 +3953,7 @@ mod tests {
         integration.bind_review_item(Some("t01")).unwrap();
         let checkpoint = integration.checkpoint().unwrap();
         // The item's own copy is open in a second window, so this checkout has no edit pin.
-        let (_copy_owner, linked) = linked_worktree(&git, "t01", false, "abandon-copy");
+        let (_copy_owner, linked) = linked_worktree(&git, "task/t01", false, "abandon-copy");
         let host = Host { enabled: true, account: Some(crate::project::tickets::Person {
             account: "native-account".into(), name: "Pat".into(),
         }), ..Default::default() };
@@ -3968,9 +3991,7 @@ mod tests {
     #[test]
     fn panel_history_names_who_undid_a_delivery_and_when() {
         let (_owner, _root, git, task) = work_items_repo();
-        let actor = crate::work_items::Actor::human("bob").unwrap();
-        let message = crate::work_items::actor::attributed_message(
-            "Work Items: undo delivery abc\n\nWork-Items-Reverts: abc", &actor).unwrap();
+        let message = "Work Items: undo delivery abc\n\nWork-Items-Reverts: abc\nWork-Items-Actor: bob\n";
         let tree = git.commit_tree(&task).unwrap();
         let undo = git.commit_object(&tree, std::slice::from_ref(&task), &message).unwrap();
         let mut event = Event::new("delivery", "alice".into(), None);
@@ -4028,7 +4049,7 @@ mod tests {
         assert_eq!(snapshot["comparison"]["targetTip"], destination_tip);
         let id = snapshot["comparison"]["id"].as_str().unwrap();
         assert!(panel.choose_comparison(&host, &context, id, "notes.txt", "current").is_err());
-        panel.close_comparison(&context, id, true).unwrap();
+        panel.close_comparison(&context, id).unwrap();
         panel.test_read_now();
         panel.open_saved_comparison(&host, &context, &saved, true).unwrap();
 

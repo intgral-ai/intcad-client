@@ -577,12 +577,6 @@ impl Integration {
             && (self.target.as_str(), self.target_tip.as_str()) == target
     }
 
-    pub(super) fn cancel_checkpoint(root: &Path, id: &str) -> Result<(), IntegrationError> {
-        // Removing a private scratch needs its exact registration and contents,
-        // not a guarantee that the shared branches still have their old tips.
-        Self::resume_checked(root, id, false)?.close()
-    }
-
     fn resume_checked(root: &Path, id: &str, check_live_refs: bool) -> Result<Self, IntegrationError> {
         format::safe_id(id).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
         let mut git = Git::open(root)?.exact_local_objects();
@@ -834,6 +828,25 @@ impl Integration {
         let object = self.git.write_blob(bytes)?;
         run_text(&self.worktree, &["update-index", "--add", "--cacheinfo", &format!("{mode},{object},{path}")])?;
         self.last_snapshot = Some(snapshot(&self.worktree, &admin)?);
+        Ok(())
+    }
+
+    /// Put one path's merge conflict back after an imported result was staged over it. The
+    /// saved comparison keeps the person's import until they choose another side for that file.
+    pub(super) fn restore_conflict(&mut self, path: &str) -> Result<(), IntegrationError> {
+        safe_path(path).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
+        let admin = self.verify_before_edit()?;
+        let output = run_in(&self.worktree, &["--literal-pathspecs", "checkout", "-m", "--", path])?;
+        if !output.status.success() {
+            return Err(IntegrationError::Invalid(format!(
+                "`{path}` could not be put back into the comparison: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        self.last_snapshot = Some(snapshot(&self.worktree, &admin)?);
+        if !self.conflicts()?.iter().any(|conflict| conflict.path == path) {
+            return Err(IntegrationError::Invalid("the file is not a conflict in this comparison".into()));
+        }
         Ok(())
     }
 

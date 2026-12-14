@@ -287,7 +287,6 @@ pub(super) struct Comparison {
     pub(super) preview_error: Option<super::PageError>,
     #[serde(skip)]
     checkpoint: Option<String>,
-    resumed: bool,
     #[serde(skip)]
     read_only: bool,
     #[serde(skip)]
@@ -392,7 +391,6 @@ impl Comparison {
             }).collect();
             PathChoice { path: conflict.path, stages, choice: None, third: None }
         }).collect();
-        let resumed = saved.is_some();
         let checkpoint = match saved {
             Some(id) => id,
             None => integration.checkpoint()?,
@@ -402,7 +400,7 @@ impl Comparison {
             source_author: author(&source.tip), target_ref: target.0.into(), target_tip: target.1.into(),
             target_author: author(target.1), base, conflicts, choices_locked: false, candidate: None, published: false,
             formal_delivery, delivery: None, delivery_blocked: false,
-            preview: None, preview_pending: false, preview_error: None, checkpoint: Some(checkpoint), resumed,
+            preview: None, preview_pending: false, preview_error: None, checkpoint: Some(checkpoint),
             read_only: false, third_edit: None,
         })
     }
@@ -441,18 +439,25 @@ impl Comparison {
     }
 
     pub(super) fn accept_third_edit(&mut self, root: &Path, actor: &str) -> Result<(), String> {
-        let edit = self.third_edit.as_ref().ok_or("no third-result editor is open")?;
-        if edit.actor != actor {
-            return Err("sign in with the account that started this third-result edit before importing it".into());
-        }
-        let checkpoint = self.checkpoint.as_deref().ok_or("the result is already frozen")?;
-        let _pending = Integration::resume(root, checkpoint).map_err(|error| error.to_string())?;
-        let git = Git::open(root).map_err(|error| error.to_string())?.exact_local_objects();
-        let path = self.conflicts.iter_mut().find(|entry| entry.path == edit.path)
+        let checkpoint = self.checkpoint.as_deref().ok_or("the result is already frozen")?.to_owned();
+        let (path_name, mode, bytes) = {
+            let edit = self.third_edit.as_ref().ok_or("no third-result editor is open")?;
+            if edit.actor != actor {
+                return Err("sign in with the account that started this third-result edit before importing it".into());
+            }
+            let git = Git::open(root).map_err(|error| error.to_string())?.exact_local_objects();
+            let bytes = edit.saved_bytes(&git)?;
+            // Keep the imported result in the saved comparison's own index before the editor
+            // copy goes away, so leaving and reopening the comparison keeps it.
+            let mut integration = Integration::resume(root, &checkpoint).map_err(|error| error.to_string())?;
+            integration.stage_validated_model(&edit.path, &edit.mode, &bytes).map_err(|error| error.to_string())?;
+            integration.checkpoint().map_err(|error| error.to_string())?;
+            edit.cancel(&git)?;
+            (edit.path.clone(), edit.mode.clone(), bytes)
+        };
+        let path = self.conflicts.iter_mut().find(|entry| entry.path == path_name)
             .ok_or("the third result no longer matches a conflict in this comparison")?;
-        let bytes = edit.saved_bytes(&git)?;
-        edit.cancel(&git)?;
-        path.third = Some((edit.mode.clone(), bytes));
+        path.third = Some((mode, bytes));
         path.choice = Some(Side::Third);
         self.third_edit = None;
         Ok(())
@@ -492,7 +497,7 @@ impl Comparison {
             path: path.into(), stage, mode: pin.mode.clone(), object: pin.object.clone() })
     }
 
-    pub(super) fn choose(&mut self, path: &str, choice: &str) -> Result<(), IntegrationError> {
+    pub(super) fn choose(&mut self, root: &Path, path: &str, choice: &str) -> Result<(), IntegrationError> {
         self.require_writable()?;
         if self.choices_locked {
             return Err(IntegrationError::Invalid("the choices are fixed once preparation starts; cancel and reopen to change them".into()));
@@ -505,10 +510,19 @@ impl Comparison {
             "incoming" => Side::Incoming,
             _ => return Err(IntegrationError::Invalid("choose the current or incoming file".into())),
         };
-        let path = self.conflicts.iter_mut().find(|entry| entry.path == path)
+        let checkpoint = self.checkpoint.as_deref().map(str::to_owned);
+        let entry = self.conflicts.iter_mut().find(|entry| entry.path == path)
             .ok_or_else(|| IntegrationError::Invalid("the path is not on this comparison".into()))?;
-        path.choice = Some(side);
-        path.third = None;
+        let imported = entry.third.take().is_some();
+        entry.choice = Some(side);
+        if imported {
+            // The saved comparison already holds the imported result in its index; put the
+            // conflict back so the choice just made is the one the prepared result uses.
+            let checkpoint = checkpoint.ok_or_else(|| IntegrationError::Invalid("the result is already frozen".into()))?;
+            let mut integration = Integration::resume(root, &checkpoint)?;
+            integration.restore_conflict(path)?;
+            integration.checkpoint()?;
+        }
         Ok(())
     }
 
@@ -633,10 +647,6 @@ impl Comparison {
         self.published || self.delivery.is_some()
     }
 
-    pub(super) fn was_resumed(&self) -> bool {
-        self.resumed
-    }
-
     pub(super) fn target_ref(&self) -> &str {
         &self.target_ref
     }
@@ -654,18 +664,5 @@ impl Comparison {
     /// The Work Item this comparison supports.
     pub(super) fn item(&self) -> &str {
         &self.item
-    }
-
-    pub(super) fn cancel(&mut self, root: &Path) -> Result<(), IntegrationError> {
-        if self.has_third_editor() {
-            return Err(IntegrationError::Invalid("close or cancel the third-result editor before closing the comparison".into()));
-        }
-        if let Some(checkpoint) = &self.checkpoint {
-            Integration::cancel_checkpoint(root, checkpoint).map_err(|error| IntegrationError::Invalid(
-                format!("{error}; private comparison checkpoint `{checkpoint}` was preserved"),
-            ))?;
-            self.checkpoint = None;
-        }
-        Ok(())
     }
 }

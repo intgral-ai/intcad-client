@@ -37,9 +37,10 @@
     "ui.work_items_delivery_open": "Review delivery",
     "ui.work_items_delivery_heading": "Formal delivery review",
     "ui.work_items_delivery_prepare": "Freeze delivery candidate",
-    "ui.work_items_delivery_frozen": "Frozen delivery candidate · read-only",
+    "ui.work_items_delivery_frozen": "Reviewed delivery candidate · read-only",
     "ui.work_items_delivery_scope_plain": "Confirm only the result and destination shown here. This records a local delivery on this computer; it is not a measurement, and nothing is sent anywhere. Do not open the destination in another program during delivery.",
     "ui.work_items_delivery_confirm": "Confirm local delivery",
+    "ui.work_items_delivery_confirm_to": "Confirm local delivery to {name}",
     "ui.work_items_delivery_recorded_plain": "Delivery recorded in the local project. Nothing was sent anywhere.",
     "ui.work_items_delivery_blocked": "Close this review and refresh before confirming a new candidate.",
     "ui.work_items_delivery_no_changes": "The frozen tree matches the reviewed target tree.",
@@ -55,7 +56,7 @@
     "ui.work_items_third_running": "Save in the separate editor and close it before importing or discarding.",
     "ui.work_items_third_ready": "Editor closed. Import the saved model or discard the scratch.",
     "ui.work_items_third_failed": "Editor exited unsuccessfully. No result was imported.",
-    "ui.work_items_third_retained": "The previous comparison's scratch was kept at:",
+    "ui.work_items_third_retained": "Your edited copy was kept.",
     "ui.work_items_third_choice": "Use edited model"
   },
   "zh": {
@@ -96,9 +97,10 @@
     "ui.work_items_delivery_open": "审阅交付",
     "ui.work_items_delivery_heading": "正式交付审阅",
     "ui.work_items_delivery_prepare": "冻结交付候选",
-    "ui.work_items_delivery_frozen": "固定交付候选 · 只读",
+    "ui.work_items_delivery_frozen": "已审核的交付候选 · 只读",
     "ui.work_items_delivery_scope_plain": "只确认此处显示的结果和目标版本。此操作只在此电脑上记录本地交付，并不进行测量，也不会把任何内容发送到其他地方。交付期间，请勿在其他程序中打开目标版本。",
     "ui.work_items_delivery_confirm": "确认本地交付",
+    "ui.work_items_delivery_confirm_to": "确认交付到 {name}",
     "ui.work_items_delivery_recorded_plain": "已在本地项目中记录交付，没有向任何地方发送内容。",
     "ui.work_items_delivery_blocked": "请关闭本次审阅并刷新，再确认新的候选。",
     "ui.work_items_delivery_no_changes": "固定候选树与审阅时的目标树相同。",
@@ -114,7 +116,7 @@
     "ui.work_items_third_running": "请在独立编辑器中保存并关闭它，然后再导入或丢弃副本。",
     "ui.work_items_third_ready": "编辑器已关闭。可以导入保存的模型或丢弃副本。",
     "ui.work_items_third_failed": "编辑器异常退出，未导入结果。",
-    "ui.work_items_third_retained": "上一次对比的编辑副本保留在：",
+    "ui.work_items_third_retained": "你的编辑副本已保留。",
     "ui.work_items_third_choice": "使用编辑后的模型"
   }
 }

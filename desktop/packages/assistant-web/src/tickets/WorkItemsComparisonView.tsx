@@ -7,8 +7,9 @@ import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
 import { ErrorNotice, TechnicalDetails } from './ErrorNotice';
 import { WorkItemsReview } from './WorkItemsReview';
+import { fill } from './shared';
 
-export function WorkItemsComparisonView({ view, checkout, context, words, canChoose, error, identity, checkoutPending, checkoutError, thirdEditor, thirdBusy, thirdRetained, accessNotices, activation, goalDesign, goalReview }: {
+export function WorkItemsComparisonView({ view, checkout, context, words, canChoose, error, identity, checkoutPending, checkoutError, thirdEditor, thirdBusy, thirdRetained, accessNotices, activation, goalDesign, goalReview, targetLabel }: {
   view: WorkItemsComparison; checkout?: WorkItemsCheckout | null; context: string; words: TicketsState['strings']; canChoose: boolean; error?: WorkItemsError | null;
   identity?: boolean;
   checkoutPending?: boolean; checkoutError?: WorkItemsError | null;
@@ -17,6 +18,8 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
   activation?: string;
   goalDesign?: string | null;
   goalReview?: boolean;
+  /** The plain label of the destination this person picked, repeated on confirmation. */
+  targetLabel?: string;
 }) {
   const comparison = view.id;
   const candidate = view.candidate;
@@ -82,7 +85,10 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
         {error && identity && <GitIdentity context={context} words={words} />}
         {view.previewError && <ErrorNotice error={noticeError(view.previewError)} words={words} context={context} retry={retryPreview} />}
         {view.previewPending && <p role="status" className="text-sm">{words.workItemsPreviewPending}</p>}
-        {thirdRetained && <p role="status" className="break-all text-xs">{words.workItemsThirdRetained} <code>{thirdRetained}</code></p>}
+        {thirdRetained && <div role="status" className="text-xs">
+          <p>{words.workItemsThirdRetained}</p>
+          <TechnicalDetails words={words} text={thirdRetained} />
+        </div>}
         {thirdEditor && <div className="space-y-2 rounded-lg border border-border bg-card p-3">
           <p role="status" className="text-sm">{thirdEditor === 'running' ? words.workItemsThirdRunning
             : thirdEditor === 'ready' ? words.workItemsThirdReady : words.workItemsThirdFailed}</p>
@@ -140,7 +146,7 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
               ? <p role="status" className="text-xs">{words.workItemsDeliveryBlocked}</p>
               : candidate.models && <Button size="sm" variant="primary" disabled={!canChoose || !!thirdEditor}
                 onClick={() => post({ type: 'ticket_work_items_delivery_confirm', context, comparison, targetTip: view.targetTip, tree: candidate.tree })}>
-                {words.workItemsDeliveryConfirm}
+                {targetLabel ? fill(words.workItemsDeliveryConfirmTo, { name: targetLabel }) : words.workItemsDeliveryConfirm}
               </Button>}
           </>}
         </section>}

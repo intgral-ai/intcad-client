@@ -532,7 +532,10 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
     error={view.comparisonError} identity={view.comparisonIdentity}
     checkoutPending={view.checkoutPending} checkoutError={view.checkoutError}
     thirdEditor={thirdEditor} thirdBusy={thirdBusy} thirdRetained={thirdRetained} goalDesign={flowGoal?.designPath}
-    goalReview={!!flowGoal} />;
+    goalReview={!!flowGoal} targetLabel={(() => {
+      const target = detail?.deliveryTargets?.find(entry => entry.reference === view.comparison?.targetRef);
+      return target?.destination ? destinationName(words, target.destination) : undefined;
+    })()} />;
   if (inHistory) return <WorkItemsHistoryView accessNotices={accessNotices} view={view} item={historyItem} busy={scanBusy} words={words} answers={answers}
     manual={!!flowGoal && !deliveryOpening} restoreOnly={manualKind === 'restore'}
     opening={deliveryOpening} assistantAvailable={!!flowGoal?.assistantAvailable && !!flowGoal.session}
@@ -1015,6 +1018,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
               <p role="status" className="text-sm">{words.workItemsContributionReading}</p>
             )}
             {detail.contributionsError && <ErrorNotice error={detail.contributionsError} words={words} context={context} />}
+            {detail.integrationsError && <ErrorNotice error={detail.integrationsError} words={words} context={context} />}
             {view.comparisonError && <ErrorNotice error={view.comparisonError} words={words} context={context} />}
             {canComment && !goalReadOnly && flowGoal?.target && goalPage && goalPin && next?.kind !== 'result'
               && !['returned', 'undone'].includes(flowGoal.outcome?.kind ?? flowGoal.scanLayout?.outcome ?? '') && (

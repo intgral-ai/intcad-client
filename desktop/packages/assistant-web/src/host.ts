@@ -566,7 +566,7 @@ export type TicketStringKey =
   | 'workItemsPublishTask' | 'workItemsTaskPublished' | 'workItemsPublishScope' | 'workItemsCloseComparison'
   | 'workItemsDeliveryTarget' | 'workItemsDeliveryOpenInWindow' | 'workItemsDeliveryWindowUpdate'
   | 'workItemsDeliverySource' | 'workItemsDeliveryOpen' | 'workItemsDeliveryHeading' | 'workItemsDeliveryPrepare'
-  | 'workItemsDeliveryFrozen' | 'workItemsDeliveryScope' | 'workItemsDeliveryConfirm' | 'workItemsDeliveryRecorded'
+  | 'workItemsDeliveryFrozen' | 'workItemsDeliveryScope' | 'workItemsDeliveryConfirm' | 'workItemsDeliveryConfirmTo' | 'workItemsDeliveryRecorded'
   | 'workItemsDeliveryBlocked' | 'workItemsDeliveryNoChanges'
   | 'workItemsDeliveryModels' | 'workItemsDeliveryValidated'
   | 'workItemsHistoryOpen' | 'workItemsHistoryClose' | 'workItemsHistoryScope'
@@ -979,6 +979,9 @@ export interface WorkItemsHistoryReceipt {
   decision: string | null;
   present: boolean;
   undone: boolean;
+  /** Who undid this delivery and when, read from the recorded undo commit. */
+  undoneActor?: string | null;
+  undoneAt?: string | null;
 }
 export type WorkItemsHistory = WorkItemsHistoryRequest & { target: string; tip: string } & (
   | { status: 'pending' | 'stale' | 'limited' | 'incomplete' | 'empty' }
@@ -1077,6 +1080,8 @@ export interface WorkItemsSnapshot {
     locations: WorkItemLocation[];
     contributions?: WorkItemsContribution[];
     integrations?: { id: string; source: string; sourceTip: string; target: string; targetTip: string; current: boolean }[];
+    /** Why the saved-comparison scan failed; the page shows a read-only retry notice. */
+    integrationsError?: WorkItemsError | null;
     /** The contribution scan is still on a worker; known rows may stay but are not current. */
     contributionsPending?: boolean;
     /** Why the scan failed or reached its read budget; the page shows a read-only retry notice. */

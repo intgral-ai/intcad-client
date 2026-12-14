@@ -3701,7 +3701,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                 blocked_error = Some(blocker);
                 Err(details)
             } else if kind == "ticket_work_items_compare_cancel" {
-                app.tickets.work_items.close_comparison(context, id, action["keepSaved"].as_bool() == Some(true)).map_err(|error| {
+                app.tickets.work_items.close_comparison(context, id).map_err(|error| {
                     let details = error.details().to_string();
                     typed_error = Some(error);
                     details

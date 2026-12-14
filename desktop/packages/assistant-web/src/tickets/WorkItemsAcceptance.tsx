@@ -19,7 +19,6 @@ export function WorkItemsAcceptance({ opening, pin, targetTip, native, words, bl
   const [submitted, setSubmitted] = useState<{ request: string; operation: 'accept_deliver' | 'accept_later' | 'accept_decline' }>();
   const submitting = useRef(false);
   const [refused, setRefused] = useState(false);
-  const [stopped, setStopped] = useState(false);
   const request = submitted?.request ?? opening.request;
   const reply = native?.request === request && native.context === opening.context
     && native.item === opening.item && native.tip === opening.tip ? native : undefined;
@@ -51,15 +50,14 @@ export function WorkItemsAcceptance({ opening, pin, targetTip, native, words, bl
   const error = reply?.status === 'failed' ? reply.error : result && 'error' in result ? result.error : undefined;
   const conflict = !submitted && error?.refusal === 'choose_each_file';
   return <WorkItemsReview title={words.workItemsAcceptReview}
-    primary={conflict && !stopped ? { label: words.workItemsManualHandBack, disabled: blocked, run: () => {
-      if (onHandBack) { close(); onHandBack(); }
-      else setStopped(true);
+    primary={conflict && onHandBack ? { label: words.workItemsHandoffOpen, disabled: blocked, run: () => {
+      close();
+      onHandBack();
     } } : undefined}
     back={{ label: words.workItemsGoalClose, run: close, disabled: !!submitted && pending }}>
     {pending && <p role="status">{submitted ? words.workItemsGoalConfirming : words.workItemsGoalReading}</p>}
     {conflict ? <p role="status">{words.workItemsAcceptDestinationChanged}</p>
       : error && <ErrorNotice error={error} words={words} context={opening.context} />}
-    {stopped && <p role="status">{words.workItemsAcceptStopped}</p>}
     {!error && (refused || reply?.status === 'stale' || result?.status === 'stale') &&
       <p role="alert">{words.workItemsGoalStale}</p>}
     {result?.status === 'recorded' && <p role="status">{
