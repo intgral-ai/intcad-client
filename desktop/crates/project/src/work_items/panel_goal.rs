@@ -1694,8 +1694,12 @@ fn close_goal_locked(
     let commit = match store::commit_reviewed_with_lock(&git, &lock, &reference, &goal_tip, &changes, &message, &pins, began) {
         Ok(commit) => commit,
         // The transaction pins refused: a checked ref moved after the precheck. Nothing landed.
-        Err(store::StoreError::Conflict { .. })
-        | Err(store::StoreError::Action(super::ActionError::Git(_))) => {
+        Err(store::StoreError::Conflict { .. }) => {
+            return Err(work_item_refused("the Work Items evidence changed during closure; try again"));
+        }
+        Err(store::StoreError::Action(super::ActionError::Git(
+            super::GitError::Failed { command, .. } | super::GitError::Busy { command, .. },
+        ))) if command.contains("update-ref") => {
             return Err(work_item_refused("the Work Items evidence changed during closure; try again"));
         }
         Err(error) => return Err(error.into()),
