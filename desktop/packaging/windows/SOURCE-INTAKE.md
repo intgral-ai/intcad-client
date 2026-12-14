@@ -71,18 +71,44 @@ step calls `vc-runtime.ps1`, either probe, or `INTCAD-LICENSE.rtf` yet. The
 protected release workflow on `main` is the caller that will.
 
 The imported files keep their donor text, so their path references still name
-monorepo locations. Resolved against this repository:
+monorepo locations. The Windows runner these references describe is the donor's
+`package.ps1`; this client's `package.ps1` is the INT-1501 hold stub. Resolved
+against this repository:
 
-| Reference in the imported files | Client location |
+| Donor path reference | Client location |
 | --- | --- |
 | `packaging/windows/<name>` (`vc-runtime-compliance.md`, `vc-runtime-files.json`, `VC-RUNTIME-TERMS.txt`, `VC-RUNTIME-NOTICE.txt`, `INTCAD-LICENSE.rtf`) | `desktop/packaging/windows/<name>`, the same file |
-| `packaging/windows/installed-check.ps1` (runs both probes and `vc-runtime.ps1 -Action Verify`) | Absent. That script verifies the whole installed product, not only the runtime; it is left out of this intake. |
-| `packaging/windows/package.ps1` (calls `vc-runtime.ps1 -Action Stage`, writes `vc-runtime-accepted.json`, passes `-d LicenseRtf=...` and `-d AssentPath=...`) | The working copy is the hold stub. A future caller must pass both WiX variables. |
+| `packaging/windows/package.ps1` (stages the runtime, writes `vc-runtime-accepted.json`, passes `-d LicenseRtf=...` and `-d AssentPath=...`) | The working copy is the hold stub. The donor runner is not imported. |
+| `packaging/windows/installed-check.ps1` (runs both probes and `vc-runtime.ps1 -Action Verify`) | Absent. That script verifies the whole installed product, not only the runtime; it is left out. |
+| `packaging/windows/agent-runtime-probe.mjs`, `agent-acp-probe.mjs` | `desktop/packaging/windows/`, but only `installed-check.ps1` runs them, and that caller is absent here |
 | `apps/solidcraft/src/runtime_assent.rs` | `desktop/apps/solidcraft/src/runtime_assent.rs` |
-| `packaging/windows/agent-runtime-probe.mjs` and `agent-acp-probe.mjs` | `desktop/packaging/windows/`, but only `installed-check.ps1` reads them, and that caller is absent here |
-| `mastra-agent/...` (`vc-runtime-receipt.json`, `licenses/VC-RUNTIME-NOTICE.txt`, `node_modules/@libsql/win32-x64-msvc/`, `node_modules/@ast-grep/napi-win32-x64-msvc/`) | Package layout, not a repository path. The mastra-agent stage produces the folder and `vc-runtime.ps1 -Action Stage` writes these paths into it. |
 | `stage/mastra-agent` (the `-Destination` example) | Any stage root the future caller chooses. The script strips the receipt targets' `mastra-agent/` prefix, so the destination is the agent folder itself. |
-| `scripts/ci/package_contents.py` and `scripts/ci/test_package_contents.py` | Absent: this repository has no `scripts/` tree, and its release content checks live outside it. Neither file reads these materials; both name `mastra-agent/...` package paths. |
+| `scripts/ci/package_contents.py` and `scripts/ci/test_package_contents.py` | Absent: this repository has no `scripts/` tree, and its release content checks live outside it. |
+
+The imported files also name package paths, which are the install layout rather
+than repository paths. `mastra-agent` is the staged agent folder, and the
+licence texts, the receipt and the probes name the files inside it:
+
+| Package path | Named by | Client source |
+| --- | --- | --- |
+| `mastra-agent/vc-runtime-receipt.json` | `VC-RUNTIME-TERMS.txt` §intro, `VC-RUNTIME-NOTICE.txt`, `INTCAD-LICENSE.rtf`, `runtime_terms.rs:15` | `vc-runtime.ps1 -Action Stage` copies `vc-runtime-files.json` there. Helper present; caller absent. |
+| `mastra-agent/VC-RUNTIME-TERMS.txt` | `runtime_terms.rs:17` and `:96` | `vc-runtime.ps1 -Action Stage`. Helper present; caller absent. |
+| `mastra-agent/licenses/VC-RUNTIME-NOTICE.txt` | `VC-RUNTIME-TERMS.txt` §3 ("the notices listed in mastra-agent\licenses\"), donor `package_contents.py` | `vc-runtime.ps1 -Action Stage`. Helper present; caller absent. |
+| `mastra-agent/licenses/THIRD-PARTY-LICENSES.txt` | `VC-RUNTIME-TERMS.txt` §3 via the `licenses` folder | Held agent builder output (`desktop/packages/mastra-runtime/scripts/agent-package.mjs`, archived). The Linux stage still requires this path (`desktop/packaging/linux/package.sh:130`). |
+| `mastra-agent/licenses/NODE-LICENSE.txt` | same | Frozen notice at `desktop/packaging/mastra/NODE-LICENSE.txt`, copied by the held builder |
+| `mastra-agent/node.exe` | `VC-RUNTIME-NOTICE.txt` ("inside mastra-agent\ next to node.exe"), `VC-RUNTIME-TERMS.txt` §intro | Held builder's Node acquisition. No Node binary is in this repository; only its notice is. |
+| `mastra-agent/agent.json` | donor `package.ps1` (`HasMastraAgent` test), donor `package_contents.py` | Held agent builder output (`desktop/packages/mastra-runtime/private-linux/README.md` records it as generated) |
+| `mastra-agent/agent/main.mjs` | `agent-acp-probe.mjs` (spawned as `<cwd>/agent/main.mjs`), donor `package_contents.py` | Source `desktop/packages/mastra-runtime/agent/main.mjs`, staged by the held builder |
+| `mastra-agent/node_modules/@libsql/win32-x64-msvc/` | `vc-runtime-files.json` target, `agent-runtime-probe.mjs` (`require('@libsql/win32-x64-msvc')`) | Held builder's install of `desktop/packages/mastra-runtime/agent-package/package-lock.json` |
+| `mastra-agent/node_modules/@libsql/win32-x64-msvc/VCRUNTIME140.dll` | `vc-runtime-files.json` target | `vc-runtime.ps1 -Action Stage` from the licensed `VC\Redist` tree |
+| `mastra-agent/node_modules/@ast-grep/napi/` | `agent-runtime-probe.mjs` (`require('@ast-grep/napi')`) | Held builder's install of the same lock (`@ast-grep/napi-win32-x64-msvc` optional dependency) |
+| `mastra-agent/node_modules/@ast-grep/napi-win32-x64-msvc/VCRUNTIME140.dll` | `vc-runtime-files.json` target | `vc-runtime.ps1 -Action Stage` from the licensed `VC\Redist` tree |
+| `LICENSE-MIT`, `LICENSE-APACHE`, `THIRD-PARTY-LICENSES.txt` in the installation folder | `INTCAD-LICENSE.rtf`, `VC-RUNTIME-TERMS.txt` §intro | Missing from this repository. `solidcraft.wxs:154-157` installs them from `$(var.BinDir)`, and the Linux stage already requires them at the package root (`desktop/packaging/linux/package.sh:109`), so the Windows stage must receive them the same way. |
+
+The probes' remaining paths are process-local, not package paths: they pass
+`process.cwd()` as the agent folder, `agent-runtime-probe.mjs` builds
+`createRequire` on a `noop.cjs` anchor that need not exist, and
+`agent-acp-probe.mjs` spawns `process.execPath`, the installed `node.exe`.
 
 Left out, with reasons:
 
@@ -94,36 +120,62 @@ Left out, with reasons:
 - `package.ps1`: the donor runner. The client's copy is deliberately the
   INT-1501 hold stub, so importing the donor runner would activate packaging.
 - `scripts/ci/package_contents.py` and its test: monorepo CI layout checks; no
-  client counterpart exists. Their `VC_RUNTIME_REQUIRED` tuple names the staged
-  `mastra-agent/...` paths, not these source files, so importing them would not
-  verify this intake either.
+  client counterpart exists. Their `VC_RUNTIME_REQUIRED` tuple names staged
+  `mastra-agent/...` paths, so importing them would not verify this intake
+  either.
 - `webview2-runtime.ps1` and `signpath-artifact-configuration.xml`: unrelated to
   the Microsoft Visual C++ runtime or the licence page.
 
-Consumer agreement checked at import time:
+Consumer wiring checked at import time:
 
-- `desktop/crates/ui-egui/src/runtime_terms.rs:15-18` reads
-  `vc-runtime-receipt.json` and `VC-RUNTIME-TERMS.txt` inside `mastra-agent/`,
-  and `:100` reads `vc-runtime-accepted.json` beside the program.
-  `vc-runtime.ps1` copies the receipt to `<destination>/vc-runtime-receipt.json`
-  and the terms to `<destination>/VC-RUNTIME-TERMS.txt`, where the destination
-  is the `mastra-agent` folder, and `package.ps1` writes the assent record
-  beside the program. The names and locations agree.
-- `desktop/assets/platforms/windows/solidcraft.wxs:70` uses
-  `WixUILicenseRtf=$(var.LicenseRtf)`, `:72` and `:83` use
-  `INTCAD_RUNTIME_TERMS`, and `:175` installs `$(var.AssentPath)`.
-  `INTCAD-LICENSE.rtf` is the licence page text those variables name.
+- File names and locations agree. `runtime_terms.rs:15-18` expects
+  `mastra-agent/vc-runtime-receipt.json` and `mastra-agent/VC-RUNTIME-TERMS.txt`,
+  and `vc-runtime-accepted.json` beside the program (`:100`); `vc-runtime.ps1 -Action Stage`
+  writes the first two into the agent folder, with the imported
+  `vc-runtime-files.json` as the receipt's content. `runtime_terms.rs:54` takes
+  the runtime build from `files[0].sha256` of that receipt, lowercased.
+- The assent record's contract comes from the donor runner, not this client:
+  `70e6855:packaging/windows/package.ps1` writes, when `HasMastraAgent=1`,
+  `{"receipt": <files[0].sha256 of the staged vc-runtime-receipt.json>, "channel": "msi"}`
+  as compact UTF-8-without-BOM JSON, and passes `-d AssentPath=<that file>`.
+  `runtime_terms.rs:59-63` compares that `receipt` field with the receipt digest.
+  The client's hold stub produces no such file.
+- The WiX inputs are wired in the template, not in this repository's runner:
+  `solidcraft.wxs:70` points `WixUILicenseRtf` at `INTCAD-LICENSE.rtf`, `:72`
+  and `:83` use `INTCAD_RUNTIME_TERMS`, and `:175` installs `$(var.AssentPath)`.
 
-Gaps found while checking, not fixed here:
+Open gap: the licence page does not present the confirmed terms.
+`INTCAD-LICENSE.rtf` states a shortened agreement instead: "You may use the
+Runtime Files only as part of this Intcad installation, without modification or
+separate distribution." Its runtime paragraph identifies the runtime only by a
+receipt path, not by the terms file:
 
-- `desktop/crates/ui-egui/src/runtime_terms.rs:96` refuses a start when
-  `mastra-agent/VC-RUNTIME-TERMS.txt` is missing, but the donor package content
-  check (`scripts/ci/package_contents.py`, `VC_RUNTIME_REQUIRED`) requires only
-  the two DLLs, the receipt and `licenses/VC-RUNTIME-NOTICE.txt`. This client
-  has no package content check of its own, so nothing verifies the shipped terms
-  file yet.
-- `desktop/assets/platforms/windows/solidcraft.wxs:70` and `:175` need
-  `LicenseRtf` and `AssentPath` whenever `HasMastraAgent=1`, and the build
-  comment at `:7` does not list them. The donor runner supplied both; the
-  client's hold stub supplies neither, so a caller that sets
-  `HasMastraAgent=1` before a runner exists would fail at the WiX build.
+> This package also carries the unmodified Microsoft Visual C++ Runtime files it
+> needs (VCRUNTIME140.dll and any other files listed in
+> mastra-agent\runtime-receipt.json). They are licensed by Microsoft
+> Corporation under separate terms, not by the Intcad authors.
+
+Nothing on the page says `VC-RUNTIME-TERMS.txt` is the text being accepted,
+while `VC-RUNTIME-TERMS.txt` §7 makes selecting "I accept" in the installer the
+acceptance of that text. The page also mis-renders the path it does give: the
+file contains `mastra-agent\\\vc-runtime-receipt.json` (three backslashes, then
+`v`), so `\v` starts RTF hidden text; a LibreOffice render of the unchanged file
+shows `mastra-agent\runtime-receipt.json`, a file that does not exist. The
+imported bytes stay unchanged here.
+
+Requirement before activation: the MSI licence page must present the confirmed
+`VC-RUNTIME-TERMS.txt` text, or explicitly incorporate it, and the rendered page
+must be verified after that change. That changes the text the owner and PP
+confirmed on 2026-11-27, so it needs their confirmation of the new wording.
+
+Requirements for the release workflow that will call these files:
+
+- The Windows package content checks must require `mastra-agent/VC-RUNTIME-TERMS.txt`
+  in the MSI and in the portable ZIP, beside the two DLLs, the receipt and
+  `licenses/VC-RUNTIME-NOTICE.txt`. `runtime_terms.rs:96` refuses a start
+  without the terms file, while the donor's `scripts/ci/package_contents.py:56-61`
+  (`VC_RUNTIME_REQUIRED`) checks only the other four.
+- A caller that sets `HasMastraAgent=1` must pass both WiX inputs: `LicenseRtf`
+  (`solidcraft.wxs:70`) and `AssentPath` (`:175`). The donor runner supplied
+  both; the client hold stub supplies neither, and the template's build comment
+  (`:7`) does not list them.
