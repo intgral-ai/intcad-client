@@ -12,9 +12,37 @@ import native_package_readback as native
 import native_package_workflow as workflow
 
 
+EMPTY = {"sha256": "sha256:" + hashlib.sha256(b"").hexdigest(), "size": 0, "mode": "0644"}
+AGENT = {"msi": "mastra-agent/",
+         "dmg": "Intcad.app/Contents/Resources/mastra-agent/"}
+
+
 def metadata(raw, mode="0755"):
     return {"sha256": "sha256:" + hashlib.sha256(raw).hexdigest(),
             "size": len(raw), "mode": mode}
+
+
+def approval_archive(root, kind, files, kit=None, file_ids=None, content=None):
+    """Write a native approval archive whose member bytes match their pins."""
+    kit = {"hdiutil": metadata(b"xxxx")} if kit is None else kit
+    content = content or {}
+    binding = {"runId": 1}
+    approval = {"format": kind, "binding": binding, "files": files,
+                "kit": kit, "fileIds": file_ids or {}}
+    raw = json.dumps(approval).encode()
+    path = root / "approval.zip"
+    with ZipFile(path, "w") as archive:
+        archive.writestr("approval.json", raw)
+        for label, inventory in (("files", files), ("kit", kit)):
+            for name, fact in inventory.items():
+                if name in content:
+                    payload = content[name]
+                elif type(fact["size"]) is not int or fact["size"] == 0:
+                    payload = b""
+                else:
+                    payload = b"x" * fact["size"]
+                archive.writestr(f"{label}/{name}", payload)
+    return path, "sha256:" + hashlib.sha256(raw).hexdigest(), binding
 
 
 class NativeInstallerReadbackTests(unittest.TestCase):
@@ -31,7 +59,8 @@ class NativeInstallerReadbackTests(unittest.TestCase):
             ],
             "Feature": [("Main", "1")],
             "FeatureComponents": [("Main", "SolidcraftApp"), ("Main", "SolidcraftCli")],
-            "File": [("SolidcraftExe", "SolidcraftApp"), ("SolidcraftCliExe", "SolidcraftCli")],
+            "File": [("SolidcraftExe", "SolidcraftApp", "1024"),
+                     ("SolidcraftCliExe", "SolidcraftCli", "512")],
         }
         native.verify_msi_tables(tables, version)
         for name in ("Upgrade", "RegLocator", "FeatureComponents"):
@@ -126,12 +155,48 @@ class NativeInstallerReadbackTests(unittest.TestCase):
                 path.chmod(0o755)
             inventory = {"intcad.exe": metadata(b"desktop"), "intcad-cli.exe": metadata(b"cli")}
             mapping = {"WixDesktopFile": "intcad.exe", "WixCliFile": "intcad-cli.exe"}
-            native.verify_msi_cabinet(root, inventory, mapping)
+            sizes = {"WixDesktopFile": "7", "WixCliFile": "3"}
+            native.verify_msi_cabinet(root, inventory, mapping, sizes)
             (root / "WixCliFile").write_bytes(b"bad")
             with self.assertRaisesRegex(native.Refused, "digest mismatch"):
-                native.verify_msi_cabinet(root, inventory, mapping)
+                native.verify_msi_cabinet(root, inventory, mapping, sizes)
             with self.assertRaisesRegex(native.Refused, "member mapping"):
-                native.verify_msi_cabinet(root, inventory, {"WixDesktopFile": "intcad.exe"})
+                native.verify_msi_cabinet(root, inventory, {"WixDesktopFile": "intcad.exe"}, sizes)
+
+    def test_msi_cabinet_readback_compares_empty_agent_members_with_the_file_table(self):
+        agent = AGENT["msi"]
+        dollar = f"{agent}node_modules/vscode-languageserver-protocol/lib/common/protocol.$.js"
+        empty = f"{agent}node_modules/hono/dist/cjs/utils/headers.js"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "WixDesktopFile").write_bytes(b"desktop")
+            (root / "WixDesktopFile").chmod(0o755)
+            (root / "WixDollarFile").write_bytes(b"binding")
+            (root / "WixDollarFile").chmod(0o644)
+            inventory = {"intcad.exe": metadata(b"desktop"), empty: EMPTY,
+                         dollar: metadata(b"binding", "0644")}
+            mapping = {"WixDesktopFile": "intcad.exe", "WixEmptyFile": empty,
+                       "WixDollarFile": dollar}
+            sizes = {"WixDesktopFile": "7", "WixEmptyFile": "0", "WixDollarFile": "7"}
+            # WiX may leave a zero-byte member out of the extracted cabinet tree;
+            # the File table still proves the approved zero bytes.
+            native.verify_msi_cabinet(root, inventory, mapping, sizes)
+            (root / "WixEmptyFile").write_bytes(b"")
+            (root / "WixEmptyFile").chmod(0o644)
+            native.verify_msi_cabinet(root, inventory, mapping, sizes)
+            (root / "WixEmptyFile").write_bytes(b"x")
+            with self.assertRaisesRegex(native.Refused, "size, mode or link"):
+                native.verify_msi_cabinet(root, inventory, mapping, sizes)
+            (root / "WixEmptyFile").unlink()
+            with self.assertRaisesRegex(native.Refused, "file size mismatch"):
+                native.verify_msi_cabinet(root, inventory, mapping, sizes | {"WixEmptyFile": "1"})
+            with self.assertRaisesRegex(native.Refused, "file size mismatch"):
+                native.verify_msi_cabinet(root, inventory, mapping,
+                                          {key: size for key, size in sizes.items()
+                                           if key != "WixEmptyFile"})
+            (root / "WixDesktopFile").unlink()
+            with self.assertRaisesRegex(native.Refused, "missing installer members"):
+                native.verify_msi_cabinet(root, inventory, mapping, sizes)
 
     def test_msi_refuses_a_changed_wix_kit_before_any_tool_runs(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -214,3 +279,57 @@ class NativeInstallerReadbackTests(unittest.TestCase):
                     native.stage_native_payload(kind, payload, "sha256:" + "0" * 64,
                                                 pins, other_stage)
                 self.assertEqual(list(other_stage.iterdir()), [])
+
+
+class NativeApprovalInventoryTests(unittest.TestCase):
+    """The built-in agent folder is the only place empty and '$' names may exist."""
+
+    def extract(self, kind, files, kit=None, content=None):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path, digest, binding = approval_archive(root, kind, files, kit, content=content)
+        stage, tools = root / "stage", root / "kit"
+        stage.mkdir()
+        tools.mkdir()
+        workflow.extract_materials(path, digest, binding, kind, stage, tools)
+        return stage
+
+    def test_native_agent_folder_carries_empty_files_and_dollar_members(self):
+        for kind, prefix in AGENT.items():
+            with self.subTest(kind=kind):
+                dollar = f"{prefix}node_modules/vscode-languageserver-protocol/lib/common/protocol.$.js"
+                empty = f"{prefix}node_modules/hono/dist/cjs/utils/headers.js"
+                files = {f"{prefix}agent.json": metadata(b"{}", "0644"), empty: EMPTY,
+                         dollar: metadata(b"binding", "0644")}
+                stage = self.extract(kind, files, content={f"{prefix}agent.json": b"{}",
+                                                           dollar: b"binding"})
+                self.assertEqual((stage / empty).read_bytes(), b"")
+                self.assertEqual((stage / empty).stat().st_size, 0)
+                self.assertEqual((stage / dollar).read_bytes(), b"binding")
+
+    def test_empty_and_dollar_members_outside_the_agent_folder_are_refused(self):
+        outside = {"msi": "intcad.exe", "dmg": "Intcad.app/Contents/MacOS/Intcad"}
+        for kind, prefix in AGENT.items():
+            with self.subTest(kind=kind):
+                with self.assertRaisesRegex(workflow.intake.Refused, "invalid native member pin"):
+                    self.extract(kind, {outside[kind]: EMPTY})
+                with self.assertRaisesRegex(workflow.intake.Refused, "unsafe native member path"):
+                    self.extract(kind, {"lib/protocol.$.js": metadata(b"x")})
+                with self.assertRaisesRegex(workflow.intake.Refused, "unsafe native member path"):
+                    self.extract(kind, {f"{prefix}../protocol.$.js": metadata(b"x")})
+                with self.assertRaisesRegex(workflow.intake.Refused, "invalid native member pin"):
+                    self.extract(kind, {f"{prefix}agent.json": metadata(b"{}")},
+                                 kit={f"{prefix}empty.js": EMPTY})
+                with self.assertRaisesRegex(workflow.intake.Refused, "unsafe native member path"):
+                    self.extract(kind, {f"{prefix}agent.json": metadata(b"{}")},
+                                 kit={"protocol.$.js": metadata(b"x")})
+
+    def test_empty_agent_member_requires_the_empty_digest_and_readonly_mode(self):
+        for kind, prefix in AGENT.items():
+            with self.subTest(kind=kind):
+                name = f"{prefix}node_modules/node-domexception/.history/index_20210527203842.js"
+                with self.assertRaisesRegex(workflow.intake.Refused, "invalid native member pin"):
+                    self.extract(kind, {name: EMPTY | {"sha256": metadata(b"x")["sha256"]}})
+                with self.assertRaisesRegex(workflow.intake.Refused, "invalid native member pin"):
+                    self.extract(kind, {name: EMPTY | {"mode": "0755"}})
+                with self.assertRaisesRegex(workflow.intake.Refused, "invalid native member pin"):
+                    self.extract(kind, {name: EMPTY | {"size": "0"}})

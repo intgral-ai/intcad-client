@@ -19,6 +19,12 @@ from make_linux_tarball import Refused, _regular, _measure, _validate_binding
 LANES = {"msi": ("windows-2025", "windows-x64"), "dmg": ("macos-15", "macos-aarch64")}
 ZIP_LIMIT = native.MAX_NATIVE_ARCHIVE_BYTES
 NAME = re.compile(r"[A-Za-z0-9_.@+ -]+(?:/[A-Za-z0-9_.@+ -]+)*")
+# The built-in agent tree keeps runtime files Node needs as shipped: empty
+# modules and a '$' in a file name. Only that folder may carry them.
+AGENT_PREFIXES = {"msi": "mastra-agent/",
+                  "dmg": "Intcad.app/Contents/Resources/mastra-agent/"}
+AGENT_NAME = re.compile(r"[A-Za-z0-9_.@+ $-]+(?:/[A-Za-z0-9_.@+ $-]+)*")
+EMPTY_SHA256 = intake._sha(b"")
 
 
 class ClientArtifactRedirect(HTTPRedirectHandler):
@@ -95,6 +101,17 @@ def select_approval(raw, kind, context, binding_sha):
     return pin
 
 
+def _agent_member(kind, label, name):
+    """Report whether a files entry lives in the lane's built-in agent folder."""
+    return label == "files" and name.startswith(AGENT_PREFIXES[kind])
+
+
+def _agent_empty(fact):
+    """An agent file may be empty only as the empty digest in read-only mode."""
+    return (type(fact["size"]) is int and fact["size"] == 0
+            and fact["sha256"] == EMPTY_SHA256 and fact["mode"] == "0644")
+
+
 def extract_materials(path, approval_digest, binding, kind, stage, kit):
     with ZipFile(path) as archive:
         info = archive.getinfo("approval.json")
@@ -114,15 +131,20 @@ def extract_materials(path, approval_digest, binding, kind, stage, kit):
                             "invalid native inventory")
             folded = set()
             for name, fact in inventory.items():
+                relaxed = _agent_member(kind, label, name)
                 parts = name.split("/")
-                intake._require(NAME.fullmatch(name) and all(part not in ("", ".", "..")
-                                 and not part.endswith((" ", ".")) and
-                                 not getattr(os.path, "isreserved", lambda _: False)(part) for part in parts)
+                intake._require((AGENT_NAME if relaxed else NAME).fullmatch(name) and
+                                all(part not in ("", ".", "..")
+                                    and not part.endswith((" ", ".")) and
+                                    not getattr(os.path, "isreserved", lambda _: False)(part)
+                                    for part in parts)
                                 and name.casefold() not in folded, "unsafe native member path")
                 folded.add(name.casefold())
                 intake._require(type(fact) is dict and set(fact) == {"sha256", "size", "mode"} and
                                 intake._matches(intake.SHA, fact["sha256"]) and
-                                intake._positive(fact["size"]) and fact["size"] <= ZIP_LIMIT // 2 and
+                                (intake._positive(fact["size"]) or
+                                 (relaxed and _agent_empty(fact))) and
+                                fact["size"] <= ZIP_LIMIT // 2 and
                                 fact["mode"] in ("0644", "0755"), "invalid native member pin")
                 if label == "files" and name in native.BINARY_LAYOUTS[kind].values():
                     continue

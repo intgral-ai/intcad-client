@@ -56,9 +56,15 @@ def stage_native_payload(kind, path, digest, pins, stage):
         raise Refused("invalid native packaging payload") from error
 
 
-def verify_installer_tree(root, inventory):
-    """Verify every expected file in a private native install readback."""
+def verify_installer_tree(root, inventory, absent=()):
+    """Verify every expected file in a private native install readback.
+
+    ``absent`` lists approved empty members a cabinet readback may not
+    materialize; their zero bytes are compared against the MSI table instead.
+    """
     _require(stat.S_ISDIR(root.lstat().st_mode), "invalid installer readback directory")
+    _require(all(key in inventory and inventory[key]["size"] == 0 for key in absent),
+             "only empty members may be absent from a readback")
     directories = {str(parent) for name in inventory for parent in PurePosixPath(name).parents} - {"."}
     observed = set()
     for current, dirs, files in os.walk(root):
@@ -81,7 +87,7 @@ def verify_installer_tree(root, inventory):
                 _require(_measure(stream, byte_limit=facts["size"])[1] == facts["sha256"],
                          "installer member digest mismatch")
             observed.add(key)
-    _require(observed == inventory.keys(), "missing installer members")
+    _require(inventory.keys() - observed <= set(absent), "missing installer members")
 
 
 def _run_dmg_tool(argv, *, work):
@@ -119,14 +125,24 @@ def produce_dmg(stage, inventory, hdiutil, digest, output):
         raise Refused("DMG production or readback failed") from error
 
 
-def verify_msi_cabinet(extracted, inventory, file_ids):
-    """Bind WiX's extracted cabinet file IDs to the approved install paths."""
+def verify_msi_cabinet(extracted, inventory, file_ids, file_sizes):
+    """Bind WiX's extracted cabinet file IDs to the approved install paths.
+
+    The decompiled File table gives each member's real size, so approved empty
+    members still compare even when WiX leaves them out of the cabinet.
+    """
     _require(type(file_ids) is dict and len(file_ids) == len(inventory) and
              set(file_ids.values()) == set(inventory) and
              len({name.casefold() for name in file_ids}) == len(file_ids) and
              all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]{0,71}", name) for name in file_ids),
              "invalid MSI member mapping")
-    verify_installer_tree(extracted, {key: inventory[name] for key, name in file_ids.items()})
+    expected = {key: inventory[name] for key, name in file_ids.items()}
+    for key, facts in expected.items():
+        recorded = file_sizes.get(key, "")
+        _require(recorded.isdecimal() and int(recorded) == facts["size"],
+                 "MSI file size mismatch")
+    verify_installer_tree(extracted, expected,
+                          absent={key for key, facts in expected.items() if facts["size"] == 0})
 
 
 def msi_recipe_arguments(tools, stage, inventory, version):
@@ -210,7 +226,7 @@ def verify_msi_tables(tables, version):
              0 < sequence.get("AppSearch", 0) < sequence.get("CostFinalize", 0) <
              sequence.get("InstallValidate", 0),
              "MSI upgrade or install-directory search is not scheduled")
-    files = dict(tables["File"])
+    files = {name: component for name, component, _ in tables["File"]}
     _require(("Main", "1") in tables["Feature"] and all(
              name in files and ("Main", files[name]) in tables["FeatureComponents"]
              for name in ("SolidcraftExe", "SolidcraftCliExe")), "MSI main feature omits an executable")
@@ -261,7 +277,8 @@ def produce_msi(stage, inventory, file_ids, kit, kit_inventory, version, output)
                       *msi_recipe_arguments(tools, stage, inventory, version), "-o", msi], work=work)
             with _regular(msi) as stream:
                 _require(stream.read(8) == bytes.fromhex("d0cf11e0a1b11ae1"), "invalid MSI database header")
-            verify_msi_tables(read_tables(msi), version)
+            tables = read_tables(msi)
+            verify_msi_tables(tables, version)
             decompiled = work / "readback.wxs"
             _run_wix([wix, "msi", "decompile", "-x", extracted, "-o", decompiled, msi],
                      work=work)
@@ -269,7 +286,8 @@ def produce_msi(stage, inventory, file_ids, kit, kit_inventory, version, output)
                 raw = stream.read(16 * 1024 * 1024 + 1)
             _require(len(raw) <= 16 * 1024 * 1024, "MSI metadata exceeds byte limit")
             verify_msi_identity(raw, file_ids)
-            verify_msi_cabinet(extracted / "File", inventory, file_ids)
+            verify_msi_cabinet(extracted / "File", inventory, file_ids,
+                               {name: size for name, _, size in tables["File"]})
             os.link(msi, output)
         return output
     except (OSError, subprocess.SubprocessError) as error:

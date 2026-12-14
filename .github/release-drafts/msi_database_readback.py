@@ -13,7 +13,7 @@ TABLES = {
     "InstallExecuteSequence": ("Action", "Condition", "Sequence"),
     "Feature": ("Feature", "Level"),
     "FeatureComponents": ("Feature_", "Component_"),
-    "File": ("File", "Component_"),
+    "File": ("File", "Component_", "FileSize"),
 }
 
 
