@@ -3467,16 +3467,27 @@ fn tickets_goal_host_retired_history_cannot_replace_a_new_ready_review() {
 const DELIVERY_REF: &str = "refs/heads/main";
 
 fn delivered_history() -> (Goal, Value) {
-    use intcad_project::work_items::{deliver::{self, Confirm}, integrate::Integration};
+    use intcad_project::work_items::{actor, format::{self, Event}, integrate::Integration};
     let mut fixture = Goal::new();
     let git = fixture.git.clone();
     let base = git.resolve(DELIVERY_REF).unwrap();
+    let actor = intcad_project::work_items::Actor::human("original").unwrap();
     let review = Integration::start(&fixture.root, GOAL_REF, "main").unwrap()
-        .finish_review(Some("goal"), &intcad_project::work_items::Actor::human("original").unwrap(), "review\n").unwrap();
-    let delivery = deliver::deliver(&fixture.root, &Confirm {
-        item: "goal".into(), source: fixture.tip.clone(), target_ref: DELIVERY_REF.into(), target: base.clone(),
-        candidate: review.tree, review: review.review,
-    }, &intcad_project::work_items::Actor::human("original").unwrap(), "approved").unwrap();
+        .finish_review(Some("goal"), &actor, "review\n").unwrap();
+    // These history fixtures need a recorded goal result, not the acceptance gate's verdict.
+    // Record the same receipt the goal writer records for this candidate on the destination.
+    let mut receipt = Event::new("delivery", actor.label().to_string(), None);
+    receipt.extra = serde_json::from_value(json!({
+        "actor_provenance": "reported_unverified", "source_ref": GOAL_REF, "item": "goal",
+        "source": fixture.tip, "target_ref": DELIVERY_REF, "target": base,
+        "candidate": review.tree, "decision": "approved",
+    })).unwrap();
+    let path = Item::event_path("goal", &format::new_id());
+    let tree = git.tree_from(Some(&review.tree),
+        &[(path, Some(format::event_bytes(&receipt).unwrap()))]).unwrap();
+    let message = actor::attributed_message("Work Items: deliver goal to main", &actor).unwrap();
+    let delivery = git.commit_object(&tree, &review.parents, &message).unwrap();
+    git.text(&["update-ref", DELIVERY_REF, &delivery, &base]).unwrap();
     git.text(&["checkout", "--detach", &base]).unwrap();
     let context = fixture.state()["workItemsContext"].clone();
     fixture.post(json!({"type":"ticket_work_items_refresh","context":context}));
@@ -3489,7 +3500,7 @@ fn delivered_history() -> (Goal, Value) {
         std::thread::yield_now();
     }
     fixture.post(json!({"type":"ticket_work_items_history_read","context":context,
-        "item":"goal","target":DELIVERY_REF,"tip":delivery.commit}));
+        "item":"goal","target":DELIVERY_REF,"tip":delivery}));
     let history = loop {
         ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
         let history = fixture.state()["workItems"]["history"].clone();
