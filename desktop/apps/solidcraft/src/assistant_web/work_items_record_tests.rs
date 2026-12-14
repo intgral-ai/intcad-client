@@ -5396,15 +5396,7 @@ fn window_work_inbox_records_outcome_after_redirect() {
     let seen = store.load(&goal).unwrap().tip;
     // The fixture's route is the Assistant's admitted evidence writer, not a person without
     // acceptance pins.
-    let delivery = deliver::deliver_goal(
-        &host.root,
-        &actor,
-        &goal,
-        &review.review,
-        &main,
-        deliver::DeliveryCaller::AssistantEvidence { authorized: &|| true },
-    )
-    .unwrap();
+    let delivery = deliver::deliver_goal_checked(&host.root, &actor, &goal, &review.review, &main, || true).unwrap();
     assert_eq!(host.git_text(&["rev-parse", "main"]), delivery.commit);
     let receipts = deliver::history(&host.root, &goal, "refs/heads/main", &delivery.commit).unwrap();
     assert_eq!(receipts.receipts.len(), 1, "raw receipt: {}", host.git_text(&["show", &format!("{}:{}", delivery.commit, delivery.receipt)]));

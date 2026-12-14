@@ -581,7 +581,7 @@ fn delivery_goal_write(
 /// `approved`.
 /// Who may deliver a goal. A person delivers only through acceptance pins; the Assistant
 /// delivers only through the native writer admitted for its window. There is no third caller.
-pub enum DeliveryCaller<'a> {
+pub(crate) enum DeliveryCaller<'a> {
     HumanAcceptance {
         checked: &'a [String],
         shown: Option<&'a FrozenReview>,
@@ -592,7 +592,7 @@ pub enum DeliveryCaller<'a> {
     },
 }
 
-pub fn deliver_goal(
+pub(crate) fn deliver_goal(
     root: &Path,
     actor: &Actor,
     goal: &str,

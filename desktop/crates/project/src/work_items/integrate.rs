@@ -224,7 +224,7 @@ pub struct Candidate {
 
 /// Local record of the refs and object IDs presented for review.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct FrozenReview {
+pub(crate) struct FrozenReview {
     pub item: Option<String>,
     pub source_ref: String,
     pub source: String,
