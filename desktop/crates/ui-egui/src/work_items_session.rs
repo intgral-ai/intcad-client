@@ -25,6 +25,12 @@ pub fn test_last_worker_spawns(app: &SolveApp) -> usize {
     app.work_items_session.dispatch.last_spawns
 }
 
+/// Host tests: run once on the worker thread after its write returns and before it reports.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_after_window_write(callback: impl FnOnce() + Send + 'static) {
+    dispatch::test_after_window_write(callback);
+}
+
 /// A process-wide counter, never persisted. Each window takes one value for itself and another
 /// every time its identity context changes; a restarted window therefore can never reuse a
 /// binding's generation.

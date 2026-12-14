@@ -1846,6 +1846,64 @@ fn account_teardown_ends_the_working_chat_turn() {
 }
 
 #[test]
+fn a_window_write_completed_after_an_account_switch_is_not_reported_to_the_new_account() {
+    use std::sync::atomic::Ordering;
+    let mut host = Host::new("late-window-write");
+    let goal = inbox_goal(&host, "A recorded write");
+    ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
+    ui::work_items_session::bind(&mut host.app, &goal).unwrap();
+    let (billing, scope) = SaveBridgeAccount::install(&mut host);
+    let (entered_tx, entered) = std::sync::mpsc::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    ui::work_items_session::test_after_window_write(move || {
+        let _ = entered_tx.send(());
+        let _ = wait.recv();
+    });
+    let request = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope, true, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"work_item.comment","arguments":{"id":goal,"text":"Recorded by A"}}
+    }));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Some(id) = ui::agent_chat::test_pump_in_app_tools(&mut host.app) {
+            ui::agent_chat::approve(&mut host.app, id, true);
+        }
+        host.app.logic(&host.ctx);
+        if entered.try_recv().is_ok() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the window write never reached the account switch");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        WorkItems::open(&host.root).unwrap().events(&goal).unwrap().iter()
+            .any(|event| event.text.as_deref() == Some("Recorded by A")),
+        "A's write must have happened before the switch"
+    );
+    host.set_account(Some("bob"));
+    host.app.end_controlled_session();
+    billing.live.store(false, Ordering::Release);
+    let (bob_authority, _) = SaveBridgeAccount::install_for(&mut host, "bob");
+    release.send(()).unwrap();
+    let result = loop {
+        host.app.logic(&host.ctx);
+        if let Ok(result) = request.try_recv() {
+            break result;
+        }
+        assert!(Instant::now() < deadline, "the switched write never answered");
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    assert_eq!(
+        result["result"]["structuredContent"]["ok"],
+        false,
+        "A's recorded success was reported to B: {result}"
+    );
+    assert!(bob_authority.begun.lock().unwrap().is_empty(), "B's operation was not started");
+    let state: Value = serde_json::from_str(&ui::agent_chat::web::state(&mut host.app)).unwrap();
+    assert_eq!(state["stopped"], true, "the stopped state must be truthful");
+}
+
+#[test]
 fn record_failure_keeps_the_save_and_retry_records_after_the_other_change_is_removed() {
     let mut host = Host::new("failure");
     let base = host.count();

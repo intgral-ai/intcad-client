@@ -348,6 +348,25 @@ enum Outcome {
     Delivered(Delivery),
 }
 
+#[cfg(feature = "test-support")]
+static AFTER_WINDOW_WRITE: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>> =
+    std::sync::Mutex::new(None);
+
+/// Host tests: run once on the worker thread after its write returns and before it reports the
+/// result, so a test can change the account across that gap.
+#[cfg(feature = "test-support")]
+pub(crate) fn test_after_window_write(callback: impl FnOnce() + Send + 'static) {
+    assert!(AFTER_WINDOW_WRITE.lock().unwrap().replace(Box::new(callback)).is_none());
+}
+
+#[cfg(feature = "test-support")]
+fn after_window_write() {
+    let hook = AFTER_WINDOW_WRITE.lock().unwrap().take();
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
 pub(crate) fn ready(app: &SolveApp) -> bool {
     #[cfg(feature = "test-support")]
     {
@@ -669,6 +688,8 @@ fn start_with_effect(
             );
             #[cfg(feature = "test-support")]
             measured.store(work_items::git::test_spawn_count(), Ordering::Relaxed);
+            #[cfg(feature = "test-support")]
+            after_window_write();
             let _ = send.send(answer);
         })
         .map_err(|_| WorkFailure::new(Reason::Unavailable))?;
