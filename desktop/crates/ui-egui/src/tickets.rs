@@ -4654,6 +4654,7 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsDeliveryFrozen", "ui.work_items_delivery_frozen"),
         ("workItemsDeliveryScope", "ui.work_items_delivery_scope_plain"),
         ("workItemsDeliveryConfirm", "ui.work_items_delivery_confirm"),
+        ("workItemsDeliveryConfirmTo", "ui.work_items_delivery_confirm_to"),
         ("workItemsDeliveryRecorded", "ui.work_items_delivery_recorded_plain"),
         ("workItemsDeliveryBlocked", "ui.work_items_delivery_blocked"),
         ("workItemsDeliveryNoChanges", "ui.work_items_delivery_no_changes"),
