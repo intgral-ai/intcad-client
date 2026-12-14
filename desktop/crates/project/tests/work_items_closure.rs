@@ -196,7 +196,11 @@ fn deliver_checked(
     review: &str,
     target: &str,
 ) -> Result<intcad_project::work_items::Delivery, intcad_project::work_items::DeliveryError> {
-    deliver_goal_checked(root, actor, goal, review, target, || true)
+    assert!(actor.is_agent(), "the evidence writer is the Assistant's");
+    let live: intcad_project::work_items::action::WriteAdmission = std::sync::Arc::new(|| true);
+    intcad_project::work_items::action::with_write_admission(&live, || {
+        deliver_goal_checked(root, actor, goal, review, target)
+    })
 }
 
 fn box_design(length: u32, width: u32, height: u32) -> Vec<u8> {
@@ -541,7 +545,9 @@ fn panel_accept_delivery_refuses_a_warning_in_the_locked_task_ref_scan() {
     let project = Project::new("panel-accept-strict-refs");
     let (_, candidate) = build_passing(&project, "refs/heads/main", false);
     std::fs::write(project.root.join(".git/refs/heads/task/unreadable"), "a broken ref\n").unwrap();
-    let result = deliver_checked(&project.root, &Actor::human("alice").unwrap(), GOAL, &candidate.review, &project.base);
+    let result = intcad_project::work_items::deliver::accept_and_deliver_goal(
+        &project.root, &Actor::human("alice").unwrap(), GOAL, &candidate.review, &project.base, &[],
+    );
     assert!(result.is_err(), "panel_accept_delivery: an incomplete task ref list cannot authorize delivery");
     assert_eq!(project.git.resolve("main").unwrap(), project.base);
 }
@@ -1375,15 +1381,16 @@ fn an_agent_delivery_without_a_closure_is_refused() {
 }
 
 #[test]
-fn a_person_delivers_without_a_closure_and_says_approved() {
+fn a_person_delivers_only_through_acceptance_and_says_approved() {
     let project = Project::new("person-delivers");
     let (_, candidate) = build_passing(&project, "refs/heads/main", false);
-    let delivery = deliver_checked(
+    let delivery = intcad_project::work_items::deliver::accept_and_deliver_goal(
         &project.root,
         &human_actor(),
         GOAL,
         &candidate.review,
         &project.base,
+        &[],
     )
     .unwrap();
     let receipt = project.receipt(&delivery);
@@ -1420,13 +1427,16 @@ fn a_goal_with_no_target_is_refused_for_both_actors() {
             refused.to_string(),
             "this goal has no delivery target; a person sets it"
         );
-        let refused = deliver_checked(
-            &project.root,
-            &actor,
-            GOAL,
-            &candidate.review,
-            &project.base,
-        )
+        let refused = if actor.is_agent() {
+            let live: intcad_project::work_items::action::WriteAdmission = std::sync::Arc::new(|| true);
+            intcad_project::work_items::action::with_write_admission(&live, || {
+                deliver_goal_checked(&project.root, &actor, GOAL, &candidate.review, &project.base)
+            })
+        } else {
+            intcad_project::work_items::deliver::accept_and_deliver_goal(
+                &project.root, &actor, GOAL, &candidate.review, &project.base, &[],
+            )
+        }
         .unwrap_err();
         assert_eq!(
             refused.to_string(),
@@ -1467,13 +1477,16 @@ fn a_deleted_destination_is_refused_instead_of_redirected() {
             refused.to_string(),
             "the goal or its target changed; review it again"
         );
-        let refused = deliver_checked(
-            &project.root,
-            &actor,
-            GOAL,
-            &candidate.review,
-            &project.base,
-        )
+        let refused = if actor.is_agent() {
+            let live: intcad_project::work_items::action::WriteAdmission = std::sync::Arc::new(|| true);
+            intcad_project::work_items::action::with_write_admission(&live, || {
+                deliver_goal_checked(&project.root, &actor, GOAL, &candidate.review, &project.base)
+            })
+        } else {
+            intcad_project::work_items::deliver::accept_and_deliver_goal(
+                &project.root, &actor, GOAL, &candidate.review, &project.base, &[],
+            )
+        }
         .unwrap_err();
         assert_eq!(
             refused.to_string(),
@@ -1705,19 +1718,30 @@ fn an_agent_goal_delivery_review_flows_through_the_integrate_command() {
 fn a_revoked_writer_cannot_create_delivery_objects() {
     let project = Project::new("revoked-delivery-objects");
     let (_goal_tip, candidate) = build_passing(&project, "refs/heads/main", false);
-    let revoked = std::rc::Rc::new(std::cell::Cell::new(false));
+    close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
+    let revoked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let before_objects = revoked.clone();
-    intcad_project::work_items::set_test_before_delivery_objects(Box::new(move || before_objects.set(true)));
+    intcad_project::work_items::set_test_before_delivery_objects(Box::new(move || {
+        before_objects.store(true, std::sync::atomic::Ordering::Release)
+    }));
     let objects = || project.git.text(&["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"]).unwrap();
     let before = objects();
     let target = project.git.ref_target("refs/heads/main").unwrap();
-    let error = intcad_project::work_items::deliver_goal_checked(
-        &project.root,
-        &human_actor(),
-        GOAL,
-        &candidate.review,
-        &project.base,
-        || !revoked.get(),
+    let error = intcad_project::work_items::action::with_write_admission(
+        &{
+            let revoked = revoked.clone();
+            std::sync::Arc::new(move || !revoked.load(std::sync::atomic::Ordering::Acquire))
+                as intcad_project::work_items::action::WriteAdmission
+        },
+        || {
+            intcad_project::work_items::deliver_goal_checked(
+                &project.root,
+                &agent_actor(),
+                GOAL,
+                &candidate.review,
+                &project.base,
+            )
+        },
     )
     .unwrap_err();
     assert!(matches!(error, intcad_project::work_items::DeliveryError::WriterRevoked), "{error}");
@@ -1758,14 +1782,16 @@ fn window_contract_provenance_refuses_a_task_moved_during_delivery() {
             .unwrap();
     }));
     let main_before = project.git.ref_target("refs/heads/main").unwrap();
-    let refused = intcad_project::work_items::deliver_goal_checked(
-        &project.root,
-        &agent_actor(),
-        GOAL,
-        &candidate.review,
-        &project.base,
-        || true,
-    )
+    let live: intcad_project::work_items::action::WriteAdmission = std::sync::Arc::new(|| true);
+    let refused = intcad_project::work_items::action::with_write_admission(&live, || {
+        intcad_project::work_items::deliver_goal_checked(
+            &project.root,
+            &agent_actor(),
+            GOAL,
+            &candidate.review,
+            &project.base,
+        )
+    })
     .unwrap_err();
     assert!(
         refused.to_string().contains("changed during delivery"),
@@ -1797,12 +1823,13 @@ fn a_promisor_pack_blocks_delivery_before_publication() {
         .git_dir()
         .join("objects/pack/pack-unavailable.promisor");
     std::fs::write(&marker, []).unwrap();
-    let refused = deliver_checked(
+    let refused = intcad_project::work_items::deliver::accept_and_deliver_goal(
         &project.root,
         &human_actor(),
         GOAL,
         &candidate.review,
         &project.base,
+        &[],
     )
     .unwrap_err();
     assert!(
@@ -1815,12 +1842,13 @@ fn a_promisor_pack_blocks_delivery_before_publication() {
         "nothing is published before the evidence prerequisite holds"
     );
     std::fs::remove_file(marker).unwrap();
-    deliver_checked(
+    intcad_project::work_items::deliver::accept_and_deliver_goal(
         &project.root,
         &human_actor(),
         GOAL,
         &candidate.review,
         &project.base,
+        &[],
     )
     .unwrap();
 }
@@ -2016,7 +2044,6 @@ fn a_person_cannot_use_the_assistant_evidence_writer() {
         GOAL,
         &candidate.review,
         &project.base,
-        || true,
     )
     .unwrap_err();
     assert!(
@@ -2058,7 +2085,6 @@ fn assistant_delivery_consults_its_admitted_writer() {
             GOAL,
             &candidate.review,
             &project.base,
-            || true,
         )
         .unwrap()
     });

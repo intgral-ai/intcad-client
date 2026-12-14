@@ -856,14 +856,15 @@ fn execute(
             });
         }
         use work_items::DeliveryError;
-        return work_items::deliver_goal_checked(
-            root,
-            lease.actor(),
-            goal,
-            &review.id,
-            &review.expected,
-            authorized,
-        )
+        return work_items::action::with_write_admission(&admission, || {
+            work_items::deliver_goal_checked(
+                root,
+                lease.actor(),
+                goal,
+                &review.id,
+                &review.expected,
+            )
+        })
         .map(Outcome::Delivered)
         .map_err(|error| match error {
             DeliveryError::GateBlocked(report, _) => gate_failure(*report),
@@ -1332,6 +1333,9 @@ pub(crate) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
         Ok(_) => Err(WorkFailure::new(Reason::Changed)),
         Err(error) => Err(error),
     };
+    if worker.kind == Kind::IntegrateCancel && result.is_ok() {
+        app.work_items_session.dispatch.integration = None;
+    }
     if worker.writes && !delivered {
         crate::tickets::finish_window_write(app, worker.checkout, worker.account, effect);
     }

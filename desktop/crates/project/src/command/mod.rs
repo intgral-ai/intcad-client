@@ -200,6 +200,9 @@ pub fn execute_window_write(
         "work_item.check" => with(&|| work_items::check_in_scope(session, host, params)),
         "work_item.comment" => with(&|| work_items::comment_in_scope(session, host, params)),
         "work_item.integrate" => with(&|| work_items::integrate_in_scope(session, host, params)),
+        "work_item.integrate_cancel" => {
+            with(&|| work_items::integrate_cancel_in_scope(session, host, params))
+        }
         "work_item.link_requirement" => {
             with(&|| work_items::link_requirement_in_scope(session, host, params))
         }

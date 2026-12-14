@@ -5044,14 +5044,16 @@ fn window_contract_waiver_round_trip() {
     assert_eq!(closed["report"]["blockers"], json!([]), "{closed}");
 
     let actor = intcad_project::work_items::Actor::agent("alice", "claude").unwrap();
-    let delivered = intcad_project::work_items::deliver_goal_checked(
-        &path,
-        &actor,
-        &goal_id,
-        &review_id,
-        review["expectedTarget"].as_str().unwrap(),
-        || true,
-    )
+    let live: intcad_project::work_items::action::WriteAdmission = std::sync::Arc::new(|| true);
+    let delivered = intcad_project::work_items::action::with_write_admission(&live, || {
+        intcad_project::work_items::deliver_goal_checked(
+            &path,
+            &actor,
+            &goal_id,
+            &review_id,
+            review["expectedTarget"].as_str().unwrap(),
+        )
+    })
     .unwrap();
     let receipt =
         format::parse_event(&git.blob(&delivered.commit, &delivered.receipt).unwrap().unwrap())

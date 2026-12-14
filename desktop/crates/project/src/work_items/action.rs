@@ -94,7 +94,11 @@ pub(crate) fn require_write_admission(git: &Git) -> Result<(), ActionError> {
     #[cfg(any(test, feature = "test-support"))]
     ADMISSION_CHECKS.fetch_add(1, Ordering::Relaxed);
     let Some(admit) = window_write_admission(token) else {
-        return Ok(());
+        // The scope ended (or the write reached this boundary on another thread after it
+        // ended). Never run a window write unchecked.
+        return Err(ActionError::Verification(
+            "the original writer is no longer authorized".into(),
+        ));
     };
     if admit() {
         Ok(())
@@ -5510,8 +5514,11 @@ pub(super) mod tests {
     fn a_window_write_scope_still_checks_after_a_thread_hop_and_fails_closed_after_it_ends() {
         let root = crate::work_items::test_support::scratch_repo();
         let admit: WriteAdmission = std::sync::Arc::new(|| true);
+        with_write_admission(&admit, || {
+            let live = Git::open(&root).unwrap();
+            assert!(require_write_admission(&live).is_ok(), "a live scope checks its predicate");
+        });
         let stale = with_write_admission(&admit, || Git::open(&root).unwrap());
-        assert!(require_write_admission(&stale).is_ok(), "a live scope checks its predicate");
         let hopped = with_write_admission(&admit, || {
             let git = Git::open(&root).unwrap();
             std::thread::scope(|scope| {

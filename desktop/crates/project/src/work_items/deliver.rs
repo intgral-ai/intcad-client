@@ -434,6 +434,9 @@ fn deliver_with_review_held(
     before_delivery_objects();
     // The first durable effect is object creation below. Recheck the admitted writer here, as
     // every other writer does under its lock, so a sign-out during the preflight writes nothing.
+    if super::action::require_write_admission(git).is_err() {
+        return Err(DeliveryError::WriterRevoked);
+    }
     if let Some(pins) = &goal_pins
         && !(pins.authorized)()
     {
@@ -603,31 +606,46 @@ pub(crate) fn deliver_goal(
     deliver_goal_with_writer(root, actor, goal, review, expected_target, caller, |_| {})
 }
 
+/// The Assistant's evidence writer. Only an agent delivers this way, and only inside the
+/// window write scope that carries the live writer predicate.
 pub fn deliver_goal_checked(
-    root: &Path, actor: &Actor, goal: &str, review: &str, expected_target: &str, authorized: impl Fn() -> bool,
+    root: &Path, actor: &Actor, goal: &str, review: &str, expected_target: &str,
 ) -> Result<Delivery, DeliveryError> {
+    if !actor.is_agent() {
+        return Err(invalid(
+            "only the Assistant delivers a goal on evidence; a person accepts it in the Tickets panel",
+        ));
+    }
+    let Some(admitted) = super::action::current_write_admission() else {
+        return Err(invalid(
+            "the Assistant delivers only through its admitted window; retry from the chat",
+        ));
+    };
     deliver_goal(
         root,
         actor,
         goal,
         review,
         expected_target,
-        DeliveryCaller::AssistantEvidence { authorized: &authorized },
+        DeliveryCaller::AssistantEvidence { authorized: &|| admitted() },
     )
 }
 
-/// Publish the exact candidate reviewed by a person. Only genuinely manual rows can be
-/// confirmed here; failed or unsupported measurements still need a reviewed waiver.
+/// Publish the exact candidate reviewed by a person. The exact stored review is required, so a
+/// caller cannot skip the acceptance evidence. Only genuinely manual rows can be confirmed here;
+/// failed or unsupported measurements still need a reviewed waiver.
 pub fn accept_and_deliver_goal(
     root: &Path, actor: &Actor, goal: &str, review: &str, expected_target: &str, checked: &[String],
 ) -> Result<Delivery, DeliveryError> {
+    let git = Git::open(root)?.exact_local_objects().with_strict_refs();
+    let frozen = read_frozen_review(&git, goal, review)?;
     deliver_goal(
         root,
         actor,
         goal,
         review,
         expected_target,
-        DeliveryCaller::HumanAcceptance { checked, shown: None, authorized: &|| true },
+        DeliveryCaller::HumanAcceptance { checked, shown: Some(&frozen), authorized: &|| true },
     )
 }
 

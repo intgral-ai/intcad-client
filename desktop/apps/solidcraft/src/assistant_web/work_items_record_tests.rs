@@ -5394,9 +5394,11 @@ fn window_work_inbox_records_outcome_after_redirect() {
     panel::close_goal(&host.root, &actor, &goal, &review.review).unwrap();
     let closed = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
     let seen = store.load(&goal).unwrap().tip;
-    // The fixture's route is the Assistant's admitted evidence writer, not a person without
-    // acceptance pins.
-    let delivery = deliver::deliver_goal_checked(&host.root, &actor, &goal, &review.review, &main, || true).unwrap();
+    // The fixture delivers through the person's acceptance route, with the exact stored review.
+    let delivery = deliver::accept_and_deliver_goal(
+        &host.root, &actor, &goal, &review.review, &main, &[],
+    )
+    .unwrap();
     assert_eq!(host.git_text(&["rev-parse", "main"]), delivery.commit);
     let receipts = deliver::history(&host.root, &goal, "refs/heads/main", &delivery.commit).unwrap();
     assert_eq!(receipts.receipts.len(), 1, "raw receipt: {}", host.git_text(&["show", &format!("{}:{}", delivery.commit, delivery.receipt)]));

@@ -1341,6 +1341,10 @@ pub(super) fn integrate_in_scope(s: &Session, host: &Host, p: &Value) -> Result<
 }
 
 fn integrate_cancel(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    integrate_cancel_in_scope(s, host, p)
+}
+
+pub(super) fn integrate_cancel_in_scope(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     const ID: &str = "work_item.integrate_cancel";
     let root = root(s, host, p, ID)?;
     only(p, ID, &["integrationId", "path"])?;
