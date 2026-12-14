@@ -1705,8 +1705,9 @@ fn an_agent_goal_delivery_review_flows_through_the_integrate_command() {
 fn a_revoked_writer_cannot_create_delivery_objects() {
     let project = Project::new("revoked-delivery-objects");
     let (_goal_tip, candidate) = build_passing(&project, "refs/heads/main", false);
-    let revoked = std::cell::Cell::new(false);
-    intcad_project::work_items::set_test_before_delivery_objects(Box::new(|| revoked.set(true)));
+    let revoked = std::rc::Rc::new(std::cell::Cell::new(false));
+    let before_objects = revoked.clone();
+    intcad_project::work_items::set_test_before_delivery_objects(Box::new(move || before_objects.set(true)));
     let objects = || project.git.text(&["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"]).unwrap();
     let before = objects();
     let target = project.git.ref_target("refs/heads/main").unwrap();
