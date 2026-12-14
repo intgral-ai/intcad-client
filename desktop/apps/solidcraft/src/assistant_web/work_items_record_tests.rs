@@ -5389,9 +5389,13 @@ fn window_work_inbox_records_outcome_after_redirect() {
     let main = host.git_text(&["rev-parse", "main"]);
     host.git_text(&["branch", "next"]);
     let mut integration = Integration::start(&host.root, &WorkItems::task_ref_for(&goal), "refs/heads/main").unwrap();
-    let review = integration.finish_review(Some(&goal), &actor, "Review goal").unwrap();
+    let closing = integration.finish_review(Some(&goal), &actor, "Review goal").unwrap();
     drop(integration);
-    panel::close_goal(&host.root, &actor, &goal, &review.review).unwrap();
+    panel::close_goal(&host.root, &actor, &goal, &closing.review).unwrap();
+    // Acceptance reviews the closed goal's exact tip: freeze the review after the closure.
+    let mut integration = Integration::start(&host.root, &WorkItems::task_ref_for(&goal), "refs/heads/main").unwrap();
+    let review = integration.finish_review(Some(&goal), &actor, "Accept the goal").unwrap();
+    drop(integration);
     let closed = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
     let seen = store.load(&goal).unwrap().tip;
     // The fixture delivers through the person's acceptance route, with the exact stored review.
