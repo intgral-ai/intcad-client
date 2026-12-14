@@ -13,7 +13,7 @@ import { full, lines, MAX_TEXT, MAX_TITLE, refusalText } from './shared';
 import type { Full } from './shared';
 import { TicketView } from './TicketView';
 import { retireSessionToasts } from './steps';
-import { AccountEntry, LegacyErrorNotice, WorkItemsOwned, WorkItemsCanWrite } from './ErrorNotice';
+import { AccountEntry, LegacyErrorNotice, WorkItemsOwned, WorkItemsCanWrite, WorkItemsSelfActor } from './ErrorNotice';
 import { WorkItemsUnavailable, WorkItemsView } from './WorkItemsView';
 import { WorkItemsDecisionView } from './WorkItemsDecisionView';
 import { WorkItemsNotices } from './WorkItemsNotice';
