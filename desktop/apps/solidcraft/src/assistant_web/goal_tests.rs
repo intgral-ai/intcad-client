@@ -1257,6 +1257,79 @@ fn window_work_inspect_refuses_a_malformed_typed_definition() {
 }
 
 #[test]
+fn window_work_decision_lookup_reuses_the_inbox_inventory() {
+    use intcad_project::work_items::{
+        Actor, CreateDraft, WorkItems, kinds::Alternative,
+    };
+    for size in [12, 50] {
+        let mut fixture = Goal::new();
+        let store = WorkItems::open(&fixture.root).unwrap();
+        let actor = Actor::human("alice").unwrap();
+        let decision = store
+            .open_decision(
+                &actor,
+                "Review the volume",
+                "",
+                &["limit".into()],
+                vec![Alternative {
+                    id: "keep".into(),
+                    title: "Keep it".into(),
+                    candidate: None,
+                    review: None,
+                    note: String::new(),
+                }],
+            )
+            .unwrap();
+        for index in 1..size {
+            store
+                .create_as(
+                    &actor,
+                    CreateDraft {
+                        kind: "goal".into(),
+                        title: format!("Other goal {index}"),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        }
+        bind_window_goal(&mut fixture);
+        let inbox = fixture.inbox(|inbox| inbox["loaded"] == true);
+        let inbox_spawns = inbox["testSpawnCount"]
+            .as_u64()
+            .expect("the inbox reports its Git spawns") as usize;
+        let run = ui::agent_chat::test_run_work_command;
+        let listed = run(&mut fixture.app, &fixture.ctx, "work_item.open_decisions", json!({}));
+        assert_eq!(listed["ok"], true, "{listed}");
+        assert!(
+            listed["decisions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["id"] == decision.item.id),
+            "{listed}"
+        );
+        let lookup = ui::work_items_session::test_last_worker_spawns(&fixture.app);
+        let comment = run(
+            &mut fixture.app,
+            &fixture.ctx,
+            "work_item.comment",
+            json!({"id": "goal", "text": "budget"}),
+        );
+        assert_eq!(comment["ok"], true, "{comment}");
+        let write = ui::work_items_session::test_last_worker_spawns(&fixture.app);
+        eprintln!(
+            "{size} goals: inbox {inbox_spawns} Git spawns, Decision lookup {lookup}, same-scope write {write}"
+        );
+        assert!(inbox_spawns <= 250, "{size} goals: the inbox used {inbox_spawns} Git spawns");
+        assert!(lookup <= 250, "{size} goals: the Decision lookup used {lookup} Git spawns");
+        assert!(
+            lookup <= write,
+            "{size} goals: the Decision lookup scanned the inventory again ({lookup} > {write})"
+        );
+    }
+}
+
+#[test]
 fn window_work_bound_goal_scope_and_decisions() {
     use intcad_project::work_items::{Actor, CreateDraft, WorkItems};
     let mut journey = WindowJourney::new(Goal::new());
