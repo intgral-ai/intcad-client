@@ -1,0 +1,1 @@
+Gamma fixture copying text.
