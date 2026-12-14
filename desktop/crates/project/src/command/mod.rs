@@ -11,6 +11,7 @@ mod ticket_target;
 mod work_items;
 
 pub use ticket_target::{TicketTarget, TicketTargetError};
+pub use work_items::typed_view;
 
 type Run = fn(&mut Session, &Host, &Value) -> Result<Value>;
 

@@ -378,7 +378,9 @@ fn recorded_event_actor(
 }
 
 /// The typed view of one item, or the reason its typed members cannot be read.
-fn typed_view(item: &Item, bytes: &[u8]) -> (Value, Option<String>) {
+/// The typed member view and, when it does not parse, the reason. Shared with the window's
+/// inspect so both routes refuse the same malformed definition.
+pub fn typed_view(item: &Item, bytes: &[u8]) -> (Value, Option<String>) {
     match item.kind.as_str() {
         "requirement" => match kinds::requirement(bytes) {
             Ok(spec) => {

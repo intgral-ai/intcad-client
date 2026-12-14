@@ -896,8 +896,20 @@ fn execute(
             .as_str()
             .ok_or_else(|| WorkFailure::new(Reason::Invalid))?;
         let found = store.load(id).map_err(read_failure)?;
+        // Pin the definition to the version read and refuse a typed member that does not parse:
+        // a partial item would state a version whose kind cannot be interpreted.
+        let item = found
+            .item
+            .ok_or_else(|| WorkFailure::new(Reason::Incomplete))?;
+        let bytes = git
+            .blob(&found.tip, &work_items::Item::path(id))
+            .map_err(read_failure)?
+            .ok_or_else(|| WorkFailure::new(Reason::Incomplete))?;
+        if command::typed_view(&item, &bytes).1.is_some() {
+            return Err(WorkFailure::new(Reason::Incomplete));
+        }
         return Ok(Outcome::Command(
-            json!({"item": found.item, "version": found.tip}),
+            json!({"item": item, "version": found.tip}),
         ));
     }
     if matches!(
