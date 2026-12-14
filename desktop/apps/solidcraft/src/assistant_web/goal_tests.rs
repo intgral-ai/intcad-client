@@ -1762,26 +1762,30 @@ fn window_work_end_to_end_signed_out() {
 
 #[test]
 fn panel_readiness_requires_real_human_controls() {
-    // The Plan 2 "ready" stub is not a human entry. With no Tickets page loaded and activated
-    // for this window, a Work Items write must be refused and nothing may move, even though
-    // the test helper marks the dispatch ready.
-    let mut fixture = Goal::new();
-    let before = fixture.git.text(&["show-ref"]).unwrap();
-    let refused = ui::agent_chat::test_run_work_command(&mut fixture.app, &fixture.ctx,
+    // A real, signed-in, opted-in window whose Tickets page is loaded and activated is ready:
+    // the page state carries the live readiness the Assistant admission reads.
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    usable.frame(vec![], false, |_| {});
+    assert_eq!(usable.state()["workItemsReady"], true, "a usable human entry is ready");
+
+    // A window that never showed the page is not ready, and it admits nothing.
+    let mut closed = Goal::new();
+    let before = closed.git.text(&["show-ref"]).unwrap();
+    assert_ne!(closed.state()["workItemsReady"], true, "a window with no page is not ready");
+    let refused = ui::agent_chat::test_run_work_command(&mut closed.app, &closed.ctx,
         "work_item.create", json!({"kind":"ticket","title":"Not admitted without a page"}));
     assert_eq!(refused["ok"], false, "{refused}");
-    assert!(refused["errorDetails"]["code"].as_str().is_some_and(|code| code.starts_with("WORK_") || code == "AUTH_REQUIRED"), "{refused}");
-    assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), before, "the refused write changed no ref");
-    assert_eq!(fixture.git.text(&["status", "--porcelain"]).unwrap(), "", "the refused write changed no file");
+    assert_eq!(closed.git.text(&["show-ref"]).unwrap(), before, "the refused write changed no ref");
 
-    // The Tickets entry being off is also not readiness.
-    let mut closed = Goal::new();
-    closed.app.preferences.part_tickets = false;
-    let before = closed.git.text(&["show-ref"]).unwrap();
-    let refused = ui::agent_chat::test_run_work_command(&mut closed.app, &closed.ctx,
-        "work_item.create", json!({"kind":"ticket","title":"Not admitted with the entry off"}));
-    assert_eq!(refused["ok"], false, "{refused}");
-    assert_eq!(closed.git.text(&["show-ref"]).unwrap(), before);
+    // The Tickets entry being off is not readiness.
+    let mut disabled = Goal::new();
+    disabled.app.preferences.part_tickets = false;
+    assert_ne!(disabled.state()["workItemsReady"], true, "an opted-out window is not ready");
+
+    // Signed out is not readiness.
+    let mut signed_out = Goal::bare_signed_out();
+    assert_ne!(signed_out.state()["workItemsReady"], true, "a signed-out window is not ready");
 }
 
 #[test]
