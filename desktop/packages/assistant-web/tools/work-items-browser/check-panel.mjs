@@ -63,25 +63,37 @@ await fixture(async function decisionFromEitherSurface(page, push, language, str
       { id: 'wide', title: 'Wide', ready: true, canPreview: true,
         picture: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jvZ8AAAAASUVORK5CYII=',
         checks: [{ title: 'Maximum width', verdict: 'miss', waiver: true }] },
-      { id: 'narrow', title: 'Narrow', ready: false, canPreview: false, requirementChanged: true, checks: [] },
+      { id: 'narrow', title: 'Narrow', ready: true, canPreview: false, requirementChanged: false, checks: [] },
+      { id: 'blocked', title: 'Blocked', ready: false, canPreview: false, requirementChanged: true, checks: [] },
     ],
   };
   const state = { ...sidebar, workItemsDecision: ready };
   await push(state);
   const review = page.locator('[data-work-items-review]');
   const options = review.locator('[data-work-items-option]');
-  assert.equal(await options.count(), 2);
+  assert.equal(await options.count(), 3);
   assert.equal(await options.first().getByText('Maximum width', { exact: false }).count(), 1);
   assert.equal(await options.first().locator('img').count(), 1);
   assert.equal(await options.last().getByText(strings.workItemsDecisionNoPicture, { exact: true }).count(), 1);
   const changed = language === 'zh' ? '要求已更改。请重新检查此方案。' : 'A requirement changed. Check this option again.';
   assert.equal(await options.last().getByText(changed, { exact: true }).count(), 1,
     'decisionFromEitherSurface: explain why a changed requirement needs another check');
-  const optionRadio = options.first().getByRole('radio');
-  await optionRadio.focus();
+  const optionRadio = options.nth(1).getByRole('radio');
+  // The person starts from the page, not a focused control, and uses Tab and Enter only.
+  await page.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur());
+  const reach = async locator => {
+    for (let index = 0; index < 120; index += 1) {
+      await page.keyboard.press('Tab');
+      if (await locator.evaluate(node => node === document.activeElement)) return true;
+    }
+    return false;
+  };
+  assert.equal(await reach(optionRadio), true,
+    'decisionFromEitherSurface: Tab reaches the second option');
   await page.keyboard.press('Enter');
   assert.equal(await optionRadio.isChecked(), true,
-    'decisionFromEitherSurface: Enter selects the option radio');
+    'decisionFromEitherSurface: Enter selects the second option');
+  assert.equal(await options.first().getByRole('radio').isChecked(), false);
   const reason = review.getByRole('textbox');
   await reason.fill('Keep the wider mounting feet.');
   await push({ ...state, workItemsInbox: { ...inbox, loaded: false, refreshing: true } });
@@ -143,10 +155,10 @@ await fixture(async function decisionFromEitherSurface(page, push, language, str
   const choose = review.getByRole('button', { name: strings.workItemsDecisionChoose, exact: true });
   const chooseBox = await choose.boundingBox();
   assert.ok(chooseBox.y >= 0 && chooseBox.y + chooseBox.height <= 720);
-  await choose.focus();
+  assert.equal(await reach(choose), true, 'decisionFromEitherSurface: Tab reaches the choice');
   await page.keyboard.press('Enter');
   const chosen = await last('ticket_work_items_decision_choose');
-  assert.equal(chosen.option, 'wide');
+  assert.equal(chosen.option, 'narrow');
   assert.equal(chosen.review, ready.id);
   assert.equal(chosen.reason, 'Keep the wider mounting feet.');
   await review.getByRole('button', { name: strings.workItemsDecisionLater, exact: true }).click();
@@ -410,17 +422,36 @@ await fixture(async function deliveryWhyAndUndo(page, push, language, words) {
   const key = { page: undo.page, context: undo.context, item: undo.item, tip: undo.tip };
   await push({ ...ready, workItemsDeliveryChange: { ...key, operation: 'delivery_preview', request: undo.request,
     status: 'delivery_ready', review: { ...key, id: 'native-review', generation: history.generation, operation: 'undo',
-      target: pinned.target, commit: pinned.commit, receiptPath: pinned.path, parents: [{ number: 1, commit: 'private-parent' }], paths: [] } } });
+      target: pinned.target, commit: pinned.commit, receiptPath: pinned.path,
+      parents: [{ number: 1, commit: 'private-parent' }, { number: 2, commit: 'private-second' }], paths: [] } } });
   const dialog = page.locator('[data-work-items-review]');
   assert.doesNotMatch(await dialog.innerText(), /private-|refs\/heads/);
   assert.equal((await dialog.innerText()).includes('restore-sentinel-7719'), false,
     'deliveryWhyAndUndo: the restore path stays inside the details');
+  // Two earlier versions default to the version before delivery, and the whole undo is done from
+  // the page with Tab and Enter only.
+  await page.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur());
+  const reach = async locator => {
+    for (let index = 0; index < 120; index += 1) {
+      await page.keyboard.press('Tab');
+      if (await locator.evaluate(node => node === document.activeElement)) return true;
+    }
+    return false;
+  };
+  const parentChoice = dialog.locator('input[name="undo-parent"]');
+  assert.equal(await reach(parentChoice), true, 'deliveryWhyAndUndo: Tab reaches the previous-version choice');
+  assert.equal(await parentChoice.isChecked(), true,
+    'deliveryWhyAndUndo: two earlier versions default to the version before delivery');
+  await page.keyboard.press('Enter');
+  assert.equal(await parentChoice.isChecked(), true, 'deliveryWhyAndUndo: Enter keeps the version choice');
   const undoBox = dialog.getByRole('checkbox');
-  await undoBox.focus();
+  assert.equal(await reach(undoBox), true, 'deliveryWhyAndUndo: Tab reaches the exclusive checkbox');
   await page.keyboard.press('Enter');
   assert.equal(await undoBox.isChecked(), true,
     'deliveryWhyAndUndo: Enter ticks the undo checkbox');
-  await dialog.getByRole('button', { name: words.workItemsChangeConfirmUndo }).click();
+  const undoConfirm = dialog.getByRole('button', { name: words.workItemsChangeConfirmUndo });
+  assert.equal(await reach(undoConfirm), true, 'deliveryWhyAndUndo: Tab reaches Confirm undo');
+  await page.keyboard.press('Enter');
   const confirm = await message('ticket_work_items_delivery_change_confirm');
   await push({ ...ready, workItemsDeliveryChange: { ...key, operation: 'delivery_confirm', request: confirm.request,
     status: 'delivery_result', result: { status: 'recorded', target: pinned.target, commit: 'private-undo' } } });
@@ -638,4 +669,23 @@ await fixture(async function anUnappliedChangeIsSettledWithOneNotice(page, push,
       recovered: { completed: false, undone: false, notApplied: true } } });
   assert.equal(await page.locator('body').getByText(notice, { exact: true }).count(), 1,
     'anUnappliedChangeIsSettledWithOneNotice: a settled publication that never wrote says so once');
+});
+
+await fixture(async function stalledChoiceOffersContinue(page, push, language, strings) {
+  const goal = { goal: 'bracket', title: 'Bracket', session: 1, assistantAvailable: true,
+    requirements: [], tasks: [], satisfied: true };
+  const inbox = { loaded: true, generation: 3, humanControlsReady: true, continuationStalled: true,
+    goals: [goal], requests: [] };
+  const workItems = { context: '1', items: [{ id: 'bracket', title: 'Bracket', kind: 'goal', locations: [] }],
+    detail: { id: 'bracket', definition: { title: 'Bracket', kind: 'goal' }, locations: [], events: [] } };
+  await push({ workItems, workItemsInbox: inbox, workItemsGoalPage: 'stalled-page' });
+  const text = await page.locator('[data-goal-flow]').innerText();
+  assert.ok(text.includes(strings.workItemsGoalStopped),
+    'stalledChoiceOffersContinue: the goal shows Stopped');
+  assert.ok(text.includes(strings.workItemsGoalContinueMissed),
+    'stalledChoiceOffersContinue: the page says the assistant did not pick the choice up');
+  await page.getByRole('button', { name: strings.workItemsGoalContinue, exact: true }).click();
+  const sent = await page.evaluate(() => window.messages.filter(message =>
+    message.type === 'ticket_work_items_continue_goal').at(-1));
+  assert.equal(sent.goal, 'bracket', 'stalledChoiceOffersContinue: the action starts one continuation');
 });

@@ -2197,6 +2197,55 @@ fn a_worker_paused_before_its_first_write_refuses_after_the_page_closes() {
 }
 
 #[test]
+fn a_stalled_choice_shows_stopped_and_continues_once() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    let (_, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    // No assistant is ready, so the recorded choice's continuation cannot be queued.
+    let context = usable.state()["workItemsContext"].clone();
+    usable.send(json!({"type":"ticket_work_items_continue_goal","context":context,"goal":"goal"})).unwrap();
+    let stalled = usable.inbox(|inbox| inbox["continuationStalled"] == true);
+    assert_eq!(stalled["continuationStalled"], true,
+        "a choice whose continuation was refused is stalled, not silent");
+    // The same action starts exactly one continuation once the assistant is ready.
+    ready_assistant(&mut usable);
+    usable.send(json!({"type":"ticket_work_items_continue_goal","context":context,"goal":"goal"})).unwrap();
+    settle_ready_window(&mut usable);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let prompts: Vec<String> = usable.app.agent_chat.items.iter().filter_map(|item| match item {
+            ui::agent_chat::Item::User { text, .. } => Some(text.clone()),
+            _ => None,
+        }).collect();
+        if prompts.iter().any(|text| text.contains("accepted this review")) {
+            assert_eq!(prompts.len(), 1, "exactly one continuation: {prompts:?}");
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "the stalled choice did not continue: {prompts:?}");
+        usable.frame(vec![], false, |_| {});
+        usable.app.logic(&usable.ctx);
+        ui::tickets::poll_background(&mut usable.app, &usable.ctx);
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn a_continuation_past_its_deadline_stops_even_while_a_turn_runs() {
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    ready_assistant(&mut usable);
+    settle_ready_window(&mut usable);
+    assert_eq!(ui::agent_chat::test_queue_continuation(&mut usable.app, "Continue the goal."), true);
+    ui::agent_chat::test_hold_turn(&mut usable.app);
+    ui::agent_chat::test_expire_handoff(&mut usable.app);
+    ui::agent_chat::test_poll_goal_handoff(&mut usable.app, &usable.ctx);
+    assert_eq!(usable.state()["workItemsInbox"]["continuationStalled"], true,
+        "an expired continuation reports Stopped even with an active turn");
+}
+
+#[test]
 fn a_shared_review_open_state_expands_the_tickets_page() {
     let mut usable = Goal::new();
     bind_window_goal(&mut usable);

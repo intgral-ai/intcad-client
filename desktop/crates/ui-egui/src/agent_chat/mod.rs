@@ -3280,6 +3280,30 @@ pub fn test_handoff_pending(app: &SolveApp) -> Option<bool> {
     app.agent_chat.goal_handoff.as_ref().map(|handoff| handoff.continuation)
 }
 
+/// Host tests: queue a continuation and report whether it was accepted.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_queue_continuation(app: &mut SolveApp, text: &str) -> bool {
+    queue_goal_continuation_with(app, text.to_owned());
+    app.agent_chat.goal_handoff.is_some()
+}
+
+/// Host tests: hold an active turn so a continuation must wait.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_hold_turn(app: &mut SolveApp) {
+    let _ = test_work_turn(app);
+}
+
+/// Host tests: age the pending handoff past its deadline.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_expire_handoff(app: &mut SolveApp) {
+    if let Some(pending) = app.agent_chat.goal_handoff.as_mut() {
+        pending.deadline = std::time::Instant::now() - std::time::Duration::from_secs(1);
+    }
+}
+
 /// Host tests: the current turn's active flag.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 #[doc(hidden)]
