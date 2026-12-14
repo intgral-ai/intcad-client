@@ -1196,6 +1196,13 @@ impl SolveApp {
         // state. Its queued and held requests cannot run, and no later result is reported to the
         // next account as its own.
         crate::agent_chat::cancel(self);
+        // Requests queued with the ended session's turn end with it, so none can start under
+        // the next account as if it were still the old one's work.
+        for req in &self.control_held {
+            if let Some(turn) = &req.chat_turn {
+                turn.store(false, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
     }
 
     fn revoke_controlled_session(&mut self) {

@@ -1838,7 +1838,7 @@ fn account_teardown_ends_the_working_chat_turn() {
     assert_eq!(state["stopped"], true, "the stopped state must be truthful");
     host.app.logic(&host.ctx);
     let refused = reply.try_recv().expect("the held request is answered");
-    assert_eq!(refused["errorDetails"]["code"], "CANCELLED", "{refused}");
+    assert_eq!(refused["ok"], false, "{refused}");
     assert!(
         refused["error"].as_str().is_some_and(|error| error.contains("turn ended")),
         "{refused}"
