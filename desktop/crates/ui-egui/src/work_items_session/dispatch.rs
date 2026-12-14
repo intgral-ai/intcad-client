@@ -945,32 +945,29 @@ fn execute(
         }
         let (_, mut subjects) = gate::goal_scope(&tasks, &goal_item);
         if kind == Kind::OpenDecisions {
-            params.insert("ids".into(), json!(subjects));
-        } else {
-            let related_decisions = tasks
-                .iter()
-                .filter_map(|task| task.item.as_ref())
-                .filter(|item| {
-                    item.kind == "decision"
-                        && item
-                            .links
-                            .iter()
-                            .any(|link| link.rel == "resolves" && subjects.contains(&link.id))
-                })
-                .map(|item| item.id.clone())
-                .collect::<Vec<_>>();
-            subjects.extend(related_decisions);
-            let allowed = |value: &Value| value.as_str().is_some_and(|id| subjects.contains(id));
-            let permitted = match kind {
-                Kind::Check => allowed(&params["item"]),
-                Kind::OpenDecision => params["resolves"]
-                    .as_array()
-                    .is_some_and(|items| !items.is_empty() && items.iter().all(allowed)),
-                _ => allowed(&params["id"]),
-            };
-            if !permitted {
-                return Err(WorkFailure::new(Reason::Invalid));
+            // Answer from this inventory: the command would discover every task ref again.
+            let mut decisions = Vec::new();
+            for id in gate::open_decisions(&tasks, &subjects) {
+                let item = tasks
+                    .iter()
+                    .find(|task| task.id == id)
+                    .and_then(|task| task.item.as_ref())
+                    .ok_or_else(|| WorkFailure::new(Reason::Incomplete))?;
+                decisions.push(json!({ "item": item }));
             }
+            return Ok(Outcome::Command(json!({ "decisions": decisions })));
+        }
+        subjects.extend(gate::open_decisions(&tasks, &subjects));
+        let allowed = |value: &Value| value.as_str().is_some_and(|id| subjects.contains(id));
+        let permitted = match kind {
+            Kind::Check => allowed(&params["item"]),
+            Kind::OpenDecision => params["resolves"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty() && items.iter().all(allowed)),
+            _ => allowed(&params["id"]),
+        };
+        if !permitted {
+            return Err(WorkFailure::new(Reason::Invalid));
         }
     }
     let mut reviewed_item = None;
