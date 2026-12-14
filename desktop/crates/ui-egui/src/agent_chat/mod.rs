@@ -2281,14 +2281,23 @@ pub(crate) fn start_goal_handoff(app: &mut SolveApp, ctx: &egui::Context, goal: 
 /// handoff uses for its first turn.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn queue_goal_continuation(app: &mut SolveApp) {
-    if app.agent_chat.goal_handoff.is_some() {
+    let text = crate::i18n::tr_reading("ui.work_items_handoff_continue").to_owned();
+    queue_goal_continuation_with(app, text);
+}
+
+/// Queue one continuation turn with a specific prompt, through the same waiting-handoff path.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn queue_goal_continuation_with(app: &mut SolveApp, text: String) {
+    // A continuation needs a live assistant session; a bare page test has none.
+    if app.agent_chat.backend.is_none() || app.agent_chat.goal_handoff.is_some() {
         return;
     }
     let Some(binding) = app.work_items_session.active_binding().cloned() else { return };
     app.agent_chat.goal_handoff = Some(PendingGoalHandoff {
         binding,
-        text: crate::i18n::tr_reading("ui.work_items_handoff_continue").to_owned(),
-        deadline: std::time::Instant::now() + std::time::Duration::from_secs(8),
+        text,
+        // A continuation may wait for the assistant's current message to end.
+        deadline: std::time::Instant::now() + std::time::Duration::from_secs(30),
         continuation: true,
     });
 }
@@ -2296,8 +2305,18 @@ pub(crate) fn queue_goal_continuation(app: &mut SolveApp) {
 /// Start a waiting handoff turn only once its bound session is ready. A bounded wait ends with a
 /// plain notice (Retry from Tickets), never a silent first turn with no tools.
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn poll_goal_handoff_frame(app: &mut SolveApp, ctx: &egui::Context) {
+    poll_goal_handoff(app, ctx);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn poll_goal_handoff(app: &mut SolveApp, ctx: &egui::Context) {
     let Some(pending) = app.agent_chat.goal_handoff.as_ref() else { return };
+    // A continuation starts after the current message ends: it must not replace its turn.
+    if pending.continuation && app.agent_chat.turn.as_ref().is_some_and(|turn| turn.active.load(std::sync::atomic::Ordering::Relaxed)) {
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        return;
+    }
     let ready = crate::tickets::work_items_ready(app)
         && app.work_items_session.active_binding() == Some(&pending.binding);
     if ready {
@@ -2311,8 +2330,10 @@ fn poll_goal_handoff(app: &mut SolveApp, ctx: &egui::Context) {
     }
     if std::time::Instant::now() >= pending.deadline {
         let pending = app.agent_chat.goal_handoff.take().expect("an expired handoff");
-        let _ = crate::work_items_session::end(app, &pending.binding);
-        app.agent_chat.notice(Phrase::id("ui.work_items_handoff_not_ready"), true);
+        if !pending.continuation {
+            let _ = crate::work_items_session::end(app, &pending.binding);
+            app.agent_chat.notice(Phrase::id("ui.work_items_handoff_not_ready"), true);
+        }
         return;
     }
     ctx.request_repaint_after(std::time::Duration::from_millis(50));
@@ -3243,6 +3264,20 @@ pub fn test_start_goal_handoff(app: &mut SolveApp, ctx: &egui::Context, goal: &s
 #[doc(hidden)]
 pub fn test_poll_goal_handoff(app: &mut SolveApp, ctx: &egui::Context) {
     poll_goal_handoff(app, ctx);
+}
+
+/// Host tests: the text waiting behind the running message.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_queued_text(app: &SolveApp) -> Option<String> {
+    app.agent_chat.queued.as_ref().map(|(text, ..)| text.clone())
+}
+
+/// Host tests: whether a waiting handoff/continuation exists and whether it is a continuation.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_handoff_pending(app: &SolveApp) -> Option<bool> {
+    app.agent_chat.goal_handoff.as_ref().map(|handoff| handoff.continuation)
 }
 
 /// Host tests: the current turn's active flag.

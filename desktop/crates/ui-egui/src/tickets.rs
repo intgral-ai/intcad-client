@@ -170,6 +170,12 @@ pub struct State {
     /// The Tickets page was placed in this window on the last frame it was drawn.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) page_shown: bool,
+    /// A reopen asked the host to recreate/load the page; only its own ready handshake clears it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) page_reload_requested: bool,
+    /// The shared web review shell has a review open; it drives placement for every review type.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) review_open: bool,
     #[cfg(not(target_arch = "wasm32"))]
     write_refusals: Vec<serde_json::Value>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -308,7 +314,7 @@ pub fn set_host(app: &mut SolveApp, available: bool) {
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn open_large(app: &SolveApp) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
-    if (app.tickets.work_items.has_open_comparison() || app.tickets.work_items_inbox.decision_open()
+    if (app.tickets.review_open || app.tickets.work_items.has_open_comparison() || app.tickets.work_items_inbox.decision_open()
         || app.tickets.work_items_goal.acceptance_open())
         && app.shell.right_rail_panel.is_some()
         && crate::right_rail::open(app) == Some(crate::right_rail::Item::Tickets)
@@ -528,10 +534,6 @@ pub(crate) fn revoke_readiness(app: &mut SolveApp) {
     app.work_items_ready.store(0, std::sync::atomic::Ordering::Release);
 }
 
-/// Pre-fix: a reopen is ready immediately and there is no page handshake request.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn take_page_reload(_app: &mut SolveApp) -> bool { false }
-
 /// The Tickets page was closed explicitly: unload it and withdraw the admission at once.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn page_closed(app: &mut SolveApp) {
@@ -539,12 +541,25 @@ pub fn page_closed(app: &mut SolveApp) {
     revoke_readiness(app);
 }
 
-/// Showing the (still loaded) Tickets page again re-activates it in a new generation. The old
-/// admissions stay revoked; readiness returns once the inbox is loaded.
+/// Showing Tickets again starts a fresh page generation. Readiness returns only on the page's own
+/// `ready` handshake (load / reload / reopen alike); the host reloads the reused WebView.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn page_reopened(app: &mut SolveApp) {
-    goal_page_reset(app, true);
-    refresh_readiness(app);
+    goal_page_reset(app, false);
+    app.tickets.page_reload_requested = true;
+}
+
+/// The host takes one pending reload request for the Tickets WebView.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn take_page_reload(app: &mut SolveApp) -> bool {
+    std::mem::take(&mut app.tickets.page_reload_requested)
+}
+
+/// Show the Tickets page from anywhere (rail or a chat request) through the same reactivation.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn show_page(app: &mut SolveApp) {
+    app.preferences.right_rail_open = crate::right_rail::Item::Tickets.id().to_owned();
+    page_reopened(app);
 }
 
 /// The id a write admission is pinned to: non-zero only while the window can admit.
@@ -3081,7 +3096,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "workItemsNotice": notice.first,
             "workItemsAdditionalNotices": notice.additional,
             "workItemsRecordedNotice": notice.recorded,
-            "expanded": app.tickets.work_items.has_open_comparison() || app.tickets.work_items_inbox.decision_open() || goal.acceptance_open(),
+            "expanded": app.tickets.review_open || app.tickets.work_items.has_open_comparison() || app.tickets.work_items_inbox.decision_open() || goal.acceptance_open(),
             "workItemsDecision": work_items_inbox::decision_page(app),
             "workItemsThirdEditor": third_editor, "workItemsThirdRetained": app.tickets.third_retained,
             "workItemsThirdBusy": app.tickets.third_editor.is_some(),
@@ -3485,7 +3500,7 @@ fn page_message_access(kind: &str) -> Option<PageMessageAccess> {
         | "ticket_work_items_contribution_plan" | "ticket_work_items_contribution_open"
         | "ticket_work_items_goal_review" | "ticket_work_items_goal_history" | "ticket_work_items_goal_close" | "ticket_work_items_goal_acceptance_camera"
         | "ticket_work_items_delivery_change_preview" | "ticket_work_items_delivery_change_close"
-        | "ticket_work_items_record_inspect" => Some(PageMessageAccess::Read),
+        | "ticket_work_items_record_inspect" | "ticket_work_items_review_open" => Some(PageMessageAccess::Read),
         "ticket_confirm" | "ticket_decline" | "ticket_start" | "ticket_work_myself"
         | "ticket_done" | "ticket_set_state" | "ticket_delete" | "ticket_purge" | "ticket_void"
         | "ticket_goal_void" | "ticket_goal_restore" | "ticket_restore" | "ticket_create"
@@ -3497,6 +3512,7 @@ fn page_message_access(kind: &str) -> Option<PageMessageAccess> {
         | "ticket_work_items_request_respond"
         | "ticket_work_items_decision_choose"
         | "ticket_work_items_delegate_goal" | "ticket_work_items_resume_goal" | "ticket_work_items_requirement_write"
+        | "ticket_work_items_continue_goal"
         | "ticket_work_items_create" | "ticket_work_items_edit" | "ticket_work_items_comment"
         | "ticket_work_items_requirement_add" | "ticket_work_items_compare" | "ticket_work_items_compare_choose" | "ticket_work_items_compare_prepare"
         | "ticket_work_items_compare_publish" | "ticket_work_items_delivery_open" | "ticket_work_items_delivery_confirm"
@@ -3625,6 +3641,12 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
         return result;
     }
     let review = goal::Operation::from_wire(kind);
+    if kind == "ticket_work_items_review_open" {
+        app.tickets.review_open = action["open"].as_bool() == Some(true);
+        answer(app, (n, ask, true));
+        ctx.request_repaint();
+        return Ok(());
+    }
     if kind == "ticket_work_items_goal_close" && app.tickets.work_items_goal.dismiss_acceptance(&action) {
         answer(app, (n, ask, true));
         ctx.request_repaint();
@@ -3665,7 +3687,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
         ctx.request_repaint();
         return result;
     }
-    if kind == "ticket_work_items_delegate_goal" || kind == "ticket_work_items_delegate_goal_check" || kind == "ticket_work_items_resume_goal" || kind == "ticket_work_items_requirement_write" {
+    if kind == "ticket_work_items_delegate_goal" || kind == "ticket_work_items_delegate_goal_check" || kind == "ticket_work_items_resume_goal" || kind == "ticket_work_items_requirement_write" || kind == "ticket_work_items_continue_goal" {
         let result = work_items_delegation::receive(app, ctx, kind, &action);
         answer(app, (n, ask, result.is_ok()));
         ctx.request_repaint();
@@ -4672,6 +4694,7 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsManualAbandon", "ui.work_items_manual_abandon"),
         ("workItemsManualHandBack", "ui.work_items_manual_hand_back"),
         ("workItemsAcceptDestinationChanged", "ui.work_items_accept_destination_changed"),
+        ("workItemsAcceptAskAssistant", "ui.work_items_accept_ask_assistant"),
         ("workItemsGoalCompleted", "ui.work_items_goal_completed"),
         ("workItemsGoalHere", "ui.work_items_goal_here"),
         ("workItemsGoalLegacy", "ui.work_items_goal_legacy"),

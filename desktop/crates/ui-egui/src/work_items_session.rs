@@ -551,6 +551,12 @@ pub fn bind(app: &mut SolveApp, goal: impl Into<String>) -> Result<Binding, Bind
     Ok(binding)
 }
 
+/// Host tests: the active binding's goal and session.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_active_binding(app: &SolveApp) -> Option<(String, u64)> {
+    app.work_items_session.active.as_ref().map(|binding| (binding.goal.clone(), binding.session))
+}
+
 pub(crate) fn release_conversation(app: &mut SolveApp) {
     app.work_items_session.release_owned_by(&app.agent_chat.conversation);
 }

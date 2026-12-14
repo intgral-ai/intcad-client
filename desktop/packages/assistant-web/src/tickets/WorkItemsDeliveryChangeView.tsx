@@ -176,7 +176,8 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
           </select>
         </label>}
         <label className="flex items-start gap-2">
-          <input type="checkbox" checked={exclusive} onChange={event => setExclusive(event.target.checked)} />
+          <input type="checkbox" checked={exclusive} onChange={event => setExclusive(event.target.checked)}
+            onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); setExclusive(!exclusive); } }} />
           {words.workItemsChangeExclusive}
         </label>
       </>}

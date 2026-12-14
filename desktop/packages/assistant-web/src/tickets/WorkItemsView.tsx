@@ -525,6 +525,11 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
     <WorkItemsAcceptance key={acceptance.request} opening={acceptance} pin={goalPin || undefined}
       targetTip={flowGoal?.target ? flowGoal.target.tip : inbox?.loaded ? null : undefined} native={goalReply} words={words}
       blocked={owned || goalBusy || refreshing || !!inbox?.refreshing || !!flowGoal?.unknown}
+      assistantBound={!!flowGoal?.assistantAvailable && !!flowGoal.session}
+      onContinue={flowGoal ? () => {
+        post({ type: 'ticket_work_items_continue_goal', context, goal: flowGoal.goal });
+        openAssistant(flowGoal);
+      } : undefined}
       onHandBack={flowGoal?.assistantAvailable && flowGoal.session ? () => openAssistant(flowGoal) : undefined}
       onDoItMyself={flowGoal?.target?.tip ? () => setManualPage({ goal: flowGoal.goal, kind: 'update' }) : undefined}
       onClose={() => {
@@ -1013,8 +1018,17 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
             {started?.status === 'started' && (
               <div role="status" data-work-items-contribution-result className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-card px-3 py-2">
                 <p className="min-w-0 flex-1 break-all text-sm">
-                  <Filled text={words.workItemsContributionStarted} values={{ label: contributionStartLabel || contributionLabel, folder: started.directory }} />
+                  <Filled text={words.workItemsContributionStarted} values={{ label: contributionStartLabel || contributionLabel }} />
                 </p>
+                <details className="w-full text-xs">
+                  <summary className="cursor-pointer">{words.workItemsTechnicalDetails}</summary>
+                  <dl className="space-y-1">
+                    <dt className="font-medium">{words.workItemsContributionFolder}</dt>
+                    <dd className="break-all whitespace-pre-wrap font-mono">{started.directory}</dd>
+                  </dl>
+                  <button type="button" onClick={() => post({ type: 'copy', text: started.directory })}
+                    className="inline-flex text-xs underline underline-offset-2">{words.workItemsTechnicalCopy}</button>
+                </details>
                 <Button size="sm" onClick={openContributionWindow}>{words.workItemsContributionOpen}</Button>
               </div>
             )}
@@ -1029,12 +1043,6 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
             {detail.contributionsError && <ErrorNotice error={detail.contributionsError} words={words} context={context} />}
             {detail.integrationsError && <ErrorNotice error={detail.integrationsError} words={words} context={context} />}
             {view.comparisonError && <ErrorNotice error={view.comparisonError} words={words} context={context} />}
-            {canComment && !goalReadOnly && flowGoal?.target && goalPage && goalPin && next?.kind !== 'result'
-              && !['returned', 'undone'].includes(flowGoal.outcome?.kind ?? flowGoal.scanLayout?.outcome ?? '') && (
-              <Button size="sm" variant="ghost" disabled={acceptanceBlocked} onClick={openAcceptance}>
-                {words.workItemsAcceptReview}
-              </Button>
-            )}
             {canComment && detail.definition?.kind !== 'goal' && !!detail.deliveryTargets?.length && (
               <div className="space-y-2 rounded-md border border-border p-2">
                 <label htmlFor="work-item-delivery-target" className="block text-xs font-medium">{words.workItemsDeliveryTarget}</label>

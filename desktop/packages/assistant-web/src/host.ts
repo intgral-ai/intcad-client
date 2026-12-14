@@ -516,7 +516,7 @@ export type TicketStringKey =
   | 'workItemsManualDescription' | 'workItemsManualBack' | 'workItemsManualDestination'
   | 'workItemsManualMerge' | 'workItemsManualMergeCopy' | 'workItemsManualCopyNumber' | 'workItemsManualOtherNumber'
   | 'workItemsManualUpdate' | 'workItemsManualSaved' | 'workItemsManualResume' | 'workItemsManualAbandon'
-  | 'workItemsManualHandBack' | 'workItemsAcceptDestinationChanged'
+  | 'workItemsManualHandBack' | 'workItemsAcceptDestinationChanged' | 'workItemsAcceptAskAssistant'
   | 'workItemsGoalCompleted' | 'workItemsGoalHere' | 'workItemsGoalLegacy' | 'workItemsGoalStopped'
   | 'workItemsGoalContinue' | 'workItemsGoalWorking' | 'workItemsGoalProgress' | 'workItemsGoalConfirmRequirements'
   | 'workItemsGoalDecide' | 'workItemsGoalReviewWork' | 'workItemsGoalViewResult' | 'workItemsGoalDelivered'
@@ -1169,6 +1169,7 @@ type WorkItemsPanelRecord = (
   | { type: 'ticket_work_items_requirement_write'; draft: WorkItemsRequirementChange }
 ) & { request: string; context: string };
 type WorkItemsOpenAssistant = { type: 'ticket_work_items_resume_goal'; context: string; generation: number; goal: string; seen: string; afterUndo?: true };
+type WorkItemsContinueGoal = { type: 'ticket_work_items_continue_goal'; context: string; goal: string; open?: boolean };
 type WorkItemsRequestAction = (
   | { type: 'ticket_work_items_request_open' }
   | { type: 'ticket_work_items_request_respond'; response: WorkItemsHumanAnswer }
@@ -1181,9 +1182,10 @@ type WorkItemsDecisionAction = (
   | { type: 'ticket_work_items_preview_zoom'; option: string; dy: number }
 ) & { context: string; review: string };
 
+type WorkItemsReviewOpen = { type: 'ticket_work_items_review_open'; open: boolean };
 type WorkItemsPanelAction = (
   | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsGoalAction | WorkItemsDeliveryChangeAction | WorkItemsNavigation
-  | WorkItemsSetDestination | WorkItemsPanelRecord | WorkItemsOpenAssistant | WorkItemsRequestAction | WorkItemsDecisionAction
+  | WorkItemsSetDestination | WorkItemsPanelRecord | WorkItemsOpenAssistant | WorkItemsContinueGoal | WorkItemsReviewOpen | WorkItemsRequestAction | WorkItemsDecisionAction
   | DeliveredSnapshotAction | DeliveredResultAction
   | { type: 'ticket_work_items_history_close'; context: string }
   | { type: 'ticket_work_items_open'; context: string; id: string }
@@ -1402,7 +1404,7 @@ let latest: TicketsState | null = null;
 const ANSWER_WAIT_MS = 10_000;
 
 /** Send a tickets view request with a number of its own; `then` hears once whether the host took it. */
-export function ask(action: TicketAction | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsNavigation | WorkItemsSetDestination | WorkItemsPanelRecord | WorkItemsOpenAssistant | WorkItemsDecisionAction
+export function ask(action: TicketAction | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsNavigation | WorkItemsSetDestination | WorkItemsPanelRecord | WorkItemsOpenAssistant | WorkItemsContinueGoal | WorkItemsDecisionAction
   | WorkItemsGoalAction
   | Extract<WorkItemsPanelAction, { type: 'ticket_work_items_refresh' | 'ticket_work_items_close' }>, then?: (ok: boolean) => void) {
   // A reloaded WebView starts numbering again, but the native host retains

@@ -162,8 +162,8 @@ pub(crate) fn toggle(app: &mut SolveApp, item: Item) {
     }
     #[cfg(not(target_arch = "wasm32"))]
     if next == Item::Tickets.id() && previous != Some(Item::Tickets) {
-        // The WebView is reused, so showing the page again has no fresh ready handshake: the
-        // reopen itself mints the new generation.
+        // Showing Tickets again goes through the one reactivation path; readiness waits for the
+        // page's own ready handshake after the host reloads it.
         crate::tickets::page_reopened(app);
     }
 }

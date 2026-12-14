@@ -716,17 +716,12 @@ pub fn reconcile_delivery(root: &Path, goal: &str, attempt: &DeliveryAttempt) ->
             && !receipt.undone
     });
     if exact {
+        let Ok(Some(paths)) = read_back_publication(root, None, None, goal, attempt, None, None) else {
+            return ReconciledDelivery::Uncertain;
+        };
         let Ok(tree) = git.commit_tree(&attempt.commit) else {
             return ReconciledDelivery::Uncertain;
         };
-        let Ok(parents) = git.parents(&attempt.commit) else {
-            return ReconciledDelivery::Uncertain;
-        };
-        let paths = parents.first().and_then(|parent| {
-            git.text(&["diff-tree", "--no-commit-id", "--name-only", "-r", "-z", parent, &attempt.commit])
-                .ok()
-        }).map(|text| text.split_terminator('\0').filter(|path| !path.is_empty()).map(str::to_owned).collect())
-            .unwrap_or_default();
         return ReconciledDelivery::Recorded(Delivery {
             commit: attempt.commit.clone(),
             tree: tree.clone(),
@@ -770,6 +765,57 @@ pub fn accept_and_deliver_goal(
     )
 }
 
+/// Read a started publication back exactly: destination ref, exact receipt, retired journal and,
+/// for a checked-out target, the verified installed checkout. `Ok(None)` means the checkout was
+/// installed but needs recovery; an `Err` is Uncertain, never an empty reload list.
+fn read_back_publication(
+    root: &Path, actor: Option<&Actor>, review: Option<&str>, goal: &str, attempt: &DeliveryAttempt,
+    shown: Option<&FrozenReview>, result: Option<&Delivery>,
+) -> Result<Option<Vec<String>>, DeliveryError> {
+    let git = Git::open(root)?.exact_local_objects().with_strict_refs();
+    let read = git.bounded_history(false);
+    if !read.ref_published(&attempt.target, &attempt.commit)?
+        || read.output(&["symbolic-ref", "--quiet", &attempt.target])?.status.code() != Some(1)
+    {
+        return Err(invalid("could not verify the published destination"));
+    }
+    let receipts = history_at(&read, goal, &attempt.target, &attempt.commit)?.receipts;
+    let verified = receipts.iter().any(|receipt| {
+        receipt.commit == attempt.commit && receipt.path == attempt.receipt && receipt.present && !receipt.undone
+            && match (shown, actor, review) {
+                (Some(shown), Some(actor), Some(review)) => {
+                    receipt.event.actor == actor.label()
+                        && receipt.event.extra.get("acceptance").is_some_and(|acceptance| {
+                            acceptance["review"] == review && acceptance["candidate_tree"] == shown.tree
+                        })
+                }
+                _ => true,
+            }
+    });
+    if !verified {
+        return Err(invalid("could not verify the exact delivery receipt"));
+    }
+    let paths = if let Some(delivery) = result {
+        delivery.paths.clone()
+    } else {
+        let Some(parent) = read.parents(&attempt.commit)?.first().cloned() else {
+            return Err(invalid("the delivered commit has no parent to read its files from"));
+        };
+        read.text(&["diff-tree", "--no-commit-id", "--name-only", "-r", "-z", &parent, &attempt.commit])?
+            .split_terminator('\0').filter(|path| !path.is_empty()).map(str::to_owned).collect()
+    };
+    if attempt.checked_out {
+        match super::action::finish_checked_out_publication(&git, &attempt.target, &attempt.base, &attempt.commit)? {
+            super::action::PublicationCompletion::Complete { paths } => {}
+            super::action::PublicationCompletion::NeedsRecovery => return Ok(None),
+        }
+    }
+    if super::action::journal_matches_commit(&git, &attempt.commit).unwrap_or(true) {
+        return Err(invalid("the publication journal is still pending"));
+    }
+    Ok(Some(paths))
+}
+
 /// The panel uses the same writer with a live admission check and reconciles the exact
 /// receipt even if the ref update lost its acknowledgement.
 pub(super) fn publish_acceptance(
@@ -796,33 +842,13 @@ pub(super) fn publish_acceptance(
         };
         return (DeliveryChangeOutcome::Refused { error: error.error, identity: error.identity }, String::new());
     };
-    let confirm = || -> Result<Option<Vec<String>>, DeliveryError> {
-        let git = Git::open(root)?.exact_local_objects().with_strict_refs();
-        let read = git.bounded_history(false);
-        if !read.ref_published(&attempt.target, &attempt.commit)?
-            || read.output(&["symbolic-ref", "--quiet", &attempt.target])?.status.code() != Some(1)
-        {
-            return Err(invalid("could not verify the published destination"));
-        }
-        let receipts = history_at(&read, goal, &attempt.target, &attempt.commit)?.receipts;
-        let verified = receipts.iter().any(|receipt| {
-            receipt.commit == attempt.commit && receipt.path == attempt.receipt && receipt.present && !receipt.undone
-                && receipt.event.actor == actor.label()
-                && receipt.event.extra.get("acceptance").is_some_and(|acceptance| {
-                    acceptance["review"] == review && acceptance["candidate_tree"] == shown.tree
-                })
-        });
-        if !verified {
-            return Err(invalid("could not verify the exact acceptance receipt"));
-        }
-        if attempt.checked_out && result.is_err() {
-            return match super::action::finish_checked_out_publication(&git, &attempt.target, &shown.target, &attempt.commit)? {
-                super::action::PublicationCompletion::Complete { paths } => Ok(Some(paths)),
-                super::action::PublicationCompletion::NeedsRecovery => Ok(None),
-            };
-        }
-        Ok(Some(result.as_ref().map(|delivery| delivery.paths.clone()).unwrap_or_default()))
+    let read_back = DeliveryAttempt {
+        target: attempt.target.clone(), commit: attempt.commit.clone(), receipt: attempt.receipt.clone(),
+        base: shown.target.clone(), checked_out: attempt.checked_out,
     };
+    let confirm = || read_back_publication(
+        root, Some(actor), Some(review), goal, &read_back, Some(shown), result.as_ref().ok(),
+    );
     let outcome = match confirm() {
         Ok(Some(paths)) => DeliveryChangeOutcome::Recorded { target: attempt.target, commit: attempt.commit, paths },
         Ok(None) => DeliveryChangeOutcome::RecordedNeedsRecovery { target: attempt.target, commit: attempt.commit,

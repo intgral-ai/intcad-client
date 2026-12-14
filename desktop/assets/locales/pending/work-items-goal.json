@@ -28,7 +28,7 @@
     "ui.work_items_decision_camera": "Read-only model preview",
     "ui.work_items_decision_reset_view": "Reset view",
     "ui.work_items_decision_orbit": "Drag or use the arrow keys to rotate. Scroll or press + and − to zoom. Middle-drag or Shift-drag to pan. Press 0 to reset.",
-    "ui.work_items_decision_recorded": "Your choice was recorded. The Assistant will not continue automatically yet.",
+    "ui.work_items_decision_recorded": "Your choice was recorded. Start an Assistant conversation for this goal to continue.",
     "ui.work_items_goal_home_empty": "No goals yet.",
     "ui.work_items_goal_home_loading": "Reading goals…",
     "ui.work_items_goal_new": "New goal",
@@ -156,7 +156,10 @@
     "ui.work_items_goal_present": "The original records match this version.",
     "ui.work_items_goal_absent": "The original records are missing or were changed for this version.",
     "ui.work_items_goal_refresh": "Use Refresh to reread the local goal separately.",
-    "ui.work_items_goal_current_tip": "Now displayed goal commit"
+    "ui.work_items_goal_current_tip": "Now displayed goal commit",
+    "ui.work_items_decision_continue": "The person chose {option} in Tickets. Continue the goal.",
+    "ui.work_items_accept_ask_assistant": "Ask the assistant to bring in the main design's changes",
+    "ui.work_items_accept_ask_assistant_prompt": "The person accepted this review. Bring the main design's changes into the goal and continue."
   },
   "zh": {
     "ui.work_items_delivery_view_model": "查看交付的模型",
@@ -187,7 +190,7 @@
     "ui.work_items_decision_camera": "只读模型预览",
     "ui.work_items_decision_reset_view": "重置视图",
     "ui.work_items_decision_orbit": "拖动或按方向键旋转。滚动滚轮或按 + 和 − 缩放。按住鼠标中键或 Shift 拖动以平移。按 0 重置。",
-    "ui.work_items_decision_recorded": "已记录你的选择。助手暂时不会自动继续。",
+    "ui.work_items_decision_recorded": "你的选择已记录。请为此目标开始助手对话以继续。",
     "ui.work_items_goal_home_empty": "还没有目标。",
     "ui.work_items_goal_home_loading": "正在读取目标…",
     "ui.work_items_goal_new": "新目标",
@@ -315,6 +318,9 @@
     "ui.work_items_goal_present": "原始记录与此版本一致。",
     "ui.work_items_goal_absent": "此版本的原始记录缺失或已被更改。",
     "ui.work_items_goal_refresh": "可用“刷新”单独重新读取本地目标。",
-    "ui.work_items_goal_current_tip": "当前显示的目标提交"
+    "ui.work_items_goal_current_tip": "当前显示的目标提交",
+    "ui.work_items_decision_continue": "用户已在零件工单中选择 {option}。请继续该目标。",
+    "ui.work_items_accept_ask_assistant": "请助手引入主设计中的更改",
+    "ui.work_items_accept_ask_assistant_prompt": "用户已接受此复核。请把主设计中的更改引入目标并继续。"
   }
 }

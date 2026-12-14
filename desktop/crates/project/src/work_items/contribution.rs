@@ -231,7 +231,7 @@ impl ContributionStartJob {
                 &self.request.label,
                 Some(&self.request.directory),
             )?;
-            start_contribution_tracked(&self.git, &self.request.actor, &plan,
+            start_contribution_tracked(&self.git, &self.request.actor, &plan, None,
                 |git, directory, branch| git.worktree_add_branch(directory, branch),
                 || may_have_written = true,
                 verify,
@@ -304,16 +304,16 @@ pub fn start_contribution(
 pub fn start_contribution_checked(
     git: &Git, actor: &Actor, plan: &ContributionPlan, authorized: impl Fn() -> bool,
 ) -> Result<ContributionStarted, ContributionError> {
-    start_contribution_tracked(git, actor, plan, |git, directory, branch| {
-        git.worktree_add_branch(directory, branch)
-    }, || {}, |_| authorized())
+    start_contribution_checked_at(git, actor, plan, None, authorized)
 }
 
-/// Pre-fix: the recorded design is not consulted.
+/// Start the copy on the goal's recorded design (or the manifest's first when none is given).
 pub fn start_contribution_checked_at(
-    git: &Git, actor: &Actor, plan: &ContributionPlan, _design: Option<&str>, authorized: impl Fn() -> bool,
+    git: &Git, actor: &Actor, plan: &ContributionPlan, design: Option<&str>, authorized: impl Fn() -> bool,
 ) -> Result<ContributionStarted, ContributionError> {
-    start_contribution_checked(git, actor, plan, authorized)
+    start_contribution_tracked(git, actor, plan, design, |git, directory, branch| {
+        git.worktree_add_branch(directory, branch)
+    }, || {}, |_| authorized())
 }
 
 fn start_contribution_with(
@@ -322,13 +322,14 @@ fn start_contribution_with(
     plan: &ContributionPlan,
     add_worktree: impl FnOnce(&Git, &Path, &str) -> Result<(), GitError>,
 ) -> Result<ContributionStarted, ContributionError> {
-    start_contribution_tracked(git, actor, plan, add_worktree, || {}, |_| true)
+    start_contribution_tracked(git, actor, plan, None, add_worktree, || {}, |_| true)
 }
 
 fn start_contribution_tracked(
     git: &Git,
     actor: &Actor,
     plan: &ContributionPlan,
+    requested_design: Option<&str>,
     add_worktree: impl FnOnce(&Git, &Path, &str) -> Result<(), GitError>,
     begin: impl FnOnce(),
     verify: impl Fn(&Path) -> bool,
@@ -389,7 +390,23 @@ fn start_contribution_tracked(
             "the Work Item changed since the copy was planned; refresh Tickets before starting a contribution",
         ));
     }
-    let design = primary_design(git, &plan.task_tip)?;
+    let design = match requested_design {
+        Some(design) => {
+            let path = Path::new(design);
+            if design.is_empty()
+                || path.is_absolute()
+                || path.components().any(|component| matches!(component, std::path::Component::ParentDir))
+                || git.tree_entry(&plan.task_tip, design)?.is_none()
+            {
+                return Err(refused(
+                    super::RefusalReason::ItemUnavailable,
+                    "the goal's recorded design is not in the contribution copy",
+                ));
+            }
+            design.to_owned()
+        }
+        None => primary_design(git, &plan.task_tip)?,
+    };
     if git.ref_target(&plan.reference)?.is_some() {
         return Err(refused(
             super::RefusalReason::AlreadyDone,
@@ -401,6 +418,9 @@ fn start_contribution_tracked(
         "Work Items: start contribution\n\nIntCAD-Contribution-Label: {label}\n{}",
         actor.trailers()
     );
+    if super::action::require_write_admission(git).is_err() {
+        return Err(refused(super::RefusalReason::CheckoutChanged, "the original writer or checkout changed before starting the contribution"));
+    }
     let commit = git.definition_commit(&tree, &plan.task_tip, &message)?;
     if git.parents(&commit)? != [plan.task_tip.as_str()]
         || git.commit_tree(&commit)? != tree
@@ -417,6 +437,9 @@ fn start_contribution_tracked(
         return Err(refused(super::RefusalReason::CheckoutChanged, "the original writer or checkout changed before starting the contribution"));
     }
     begin();
+    if super::action::require_write_admission(git).is_err() {
+        return Err(refused(super::RefusalReason::CheckoutChanged, "the original writer or checkout changed before starting the contribution"));
+    }
     git.update_ref(&RefUpdate {
         name: plan.reference.clone(),
         new: commit.clone(),
@@ -442,6 +465,9 @@ fn start_contribution_tracked(
         }
         Ok(())
     };
+    if super::action::require_write_admission(git).is_err() {
+        return Err(refused(super::RefusalReason::CheckoutChanged, "the original writer or checkout changed before starting the contribution"));
+    }
     let added = add_worktree(git, &directory, branch)
         .map_err(|error| error.to_string())
         .and_then(|()| checkout_check());

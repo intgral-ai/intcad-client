@@ -165,6 +165,16 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, kind: &str, actio
     if kind == "ticket_work_items_resume_goal" {
         return open_goal(app, ctx, owner, action);
     }
+    if kind == "ticket_work_items_continue_goal" {
+        let goal = action["goal"].as_str().ok_or_else(unavailable)?;
+        let bound = app.work_items_session.active_binding().is_some_and(|binding| binding.goal() == goal);
+        if !bound {
+            return Err(crate::i18n::tr_reading("ui.work_items_handoff_conversation").into());
+        }
+        let prompt = crate::i18n::tr_reading("ui.work_items_accept_ask_assistant_prompt").to_owned();
+        crate::agent_chat::queue_goal_continuation_with(app, prompt);
+        return Ok(());
+    }
     let request = action["request"].as_str().filter(|id| id.len() <= 128 && format::safe_id(id).is_ok())
         .ok_or_else(unavailable)?.to_owned();
     let definition = kind == "ticket_work_items_delegate_goal";
@@ -186,7 +196,13 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, kind: &str, actio
     let writer = owner.writer.clone();
     let id = request.clone();
     std::thread::Builder::new().name("work-items-panel-record".into()).spawn(move || {
-        let _ = send.send(record(&checkout, &writer, &actor, &id, change));
+        let admit_writer = writer.clone();
+        let admit: intcad_project::work_items::action::WriteAdmission =
+            std::sync::Arc::new(move || admit_writer.may_start());
+        let recorded = intcad_project::work_items::action::with_write_admission(&admit, || {
+            record(&checkout, &writer, &actor, &id, change)
+        });
+        let _ = send.send(recorded);
     }).map_err(|_| unavailable())?;
     let pipeline = &mut app.tickets.work_items_delegation;
     if definition.is_none() { pipeline.requirement = None; }

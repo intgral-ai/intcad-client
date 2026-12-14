@@ -43,6 +43,10 @@ function withSentinels(state) {
     }
   }
   value.workItemsThirdRetained = SENTINELS.file;
+  if (value.workItemsContribution && typeof value.workItemsContribution === 'object') {
+    value.workItemsContribution.directory = SENTINELS.file;
+    value.workItemsContribution.label = 'reviewer';
+  }
   value.workItemsUnrecorded = {
     paths: [SENTINELS.project], manual: [SENTINELS.project], inspect: [{ path: SENTINELS.project, base: SENTINELS.hash, current: SENTINELS.hash }],
     error: null, lock: null,
@@ -137,6 +141,9 @@ export async function scanWorkItemsSurfaces(page, push, language, strings) {
             models: [{ path: SENTINELS.project, mode: '100644', object: SENTINELS.hash, canPreview: false }] },
           published: false, formalDelivery: true, deliveryBlocked: false } } }],
     ['notice', { ...base, workItems: { context: '1', items: [], detail: null, error: null } }],
+    ['contribution receipt', { ...base, workItems: { context: '1', error: null,
+        items: [{ id: 'bracket', kind: 'ticket', title: 'Finish the bracket', locations: [] }], detail: detail('ticket') },
+      workItemsContribution: { status: 'started', label: 'reviewer', directory: SENTINELS.file } }],
   ];
   for (const [label, state] of surfaces) {
     await scanState(page, push, language, state, label);

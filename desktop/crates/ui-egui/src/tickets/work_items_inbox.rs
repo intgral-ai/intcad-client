@@ -232,6 +232,8 @@ pub struct ResponseOutcome {
     pub goal: String,
     pub operation: &'static str,
     pub submission: Option<String>,
+    /// The chosen alternative, for the one continuation turn after a recorded choice.
+    pub option: Option<String>,
     pub error: Option<ResponseError>,
     pub skipped_goals: Vec<String>,
 }
@@ -270,10 +272,7 @@ impl State {
     /// and the goal's row is complete and writable.
     pub(super) fn goal_ready(&self, goal: &str, session: Option<u64>) -> bool {
         let Some(scope) = &self.scope else { return false };
-        if scope.writer.is_none() || self.reading.is_some() || self.writing.is_some() {
-            return false;
-        }
-        if !self.snapshot.loaded {
+        if scope.writer.is_none() || !self.snapshot.loaded {
             return false;
         }
         // Readiness pins the bound session; the human handler accepts a response for a goal the
@@ -321,7 +320,8 @@ pub fn test_fail_next_inbox_git_read(app: &mut SolveApp, argument: &str) {
     app.tickets.work_items_inbox.fail_next_read_arg = Some(argument.to_owned());
 }
 
-/// Host tests: hold the inbox mid-read.
+/// Host tests: hold the inbox mid-read without any result, so readiness can be checked during a
+/// routine probe.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub fn test_stalled_inbox_read(app: &mut SolveApp) {
     let state = &mut app.tickets.work_items_inbox;
@@ -529,6 +529,7 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
                         goal: abandoned_review.map_or_else(String::new, |review| review.goal.goal.clone()),
                         operation: abandoned_review.map_or("", |_| "choose"),
                         submission: abandoned_review.map(|review| review.id.clone()),
+                        option: None,
                         error: Some(if abandoned_review.is_some() { ResponseError::Uncertain } else { ResponseError::Unavailable }),
                         skipped_goals: Vec::new(),
                     });
@@ -545,6 +546,7 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
                     }
                     state.snapshot.last_response = Some(response);
                 }
+                let chosen = state.snapshot.last_response.as_ref().and_then(|response| response.option.clone());
                 state.writing = None;
                 state.refs = None;
                 state.next = None;
@@ -552,6 +554,11 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
                 if recorded_decision || dismissed_decision {
                     close_decision(app);
                     if bound_decision {
+                        let option = chosen.as_deref().unwrap_or("");
+                        let prompt = crate::i18n::Locale::for_language(&app.preferences.language)
+                            .format("ui.work_items_decision_continue", &[("option", option)]);
+                        crate::agent_chat::queue_goal_continuation_with(app, prompt);
+                    } else if recorded_decision {
                         crate::agent_chat::notify(app, crate::i18n::Phrase::id("ui.work_items_decision_recorded"), false);
                     }
                 }
@@ -982,6 +989,9 @@ fn apply_human_with_submission(
     if state.writing.is_some() { return Err(ResponseError::Busy) }
     if state.snapshot.generation != response.generation { return Err(ResponseError::Changed) }
     let goal = state.snapshot.goals.iter().find(|goal| goal.goal == response.goal).ok_or(ResponseError::Changed)?.clone();
+    if !open && state.reading.is_some() {
+        return Err(ResponseError::Unavailable);
+    }
     if !open && !state.goal_ready(&response.goal, None) {
         if goal.incomplete {
             return Err(ResponseError::Unavailable);
@@ -1018,11 +1028,20 @@ fn apply_human_with_submission(
     let actor = Actor::human(scope.live.account().ok_or(ResponseError::SignIn)?).map_err(|_| ResponseError::SignIn)?;
     let (send, receive) = mpsc::channel();
     let worker_checkout = checkout.clone();
+    let option = match &response.action {
+        HumanAction::Choose { alternative, .. } => Some(alternative.clone()),
+        _ => None,
+    };
     std::thread::Builder::new().name("work-items-human-response".into()).spawn(move || {
         let operation = response.action.operation();
-        let result = write(&root, &worker_checkout, &writer, &actor, &response, &goal, selected.as_ref(), &reviewed_pins);
+        let admit_writer = writer.clone();
+        let admit: intcad_project::work_items::action::WriteAdmission =
+            std::sync::Arc::new(move || admit_writer.may_start());
+        let result = intcad_project::work_items::action::with_write_admission(&admit, || {
+            write(&root, &worker_checkout, &writer, &actor, &response, &goal, selected.as_ref(), &reviewed_pins)
+        });
         let (error, skipped_goals) = match result { Ok(skipped) => (None, skipped), Err(error) => (Some(error), Vec::new()) };
-        let _ = send.send(ResponseOutcome { item: response.item, goal: response.goal, operation, submission, error, skipped_goals });
+        let _ = send.send(ResponseOutcome { item: response.item, goal: response.goal, operation, submission, option, error, skipped_goals });
     }).map_err(|_| ResponseError::Unavailable)?;
     let state = &mut app.tickets.work_items_inbox;
     state.writing = Some((scope, checkout, receive));
@@ -1054,7 +1073,7 @@ pub(super) fn receive_panel(app: &mut SolveApp, action: &serde_json::Value, from
         return Err(ResponseError::Changed);
     }
     if open && open_decision(app, generation, &goal, &item, &seen, from_chat)? {
-        app.preferences.right_rail_open = crate::right_rail::Item::Tickets.id().to_owned();
+        super::show_page(app);
         return Ok(());
     }
     let operation = action.operation();
@@ -1063,13 +1082,13 @@ pub(super) fn receive_panel(app: &mut SolveApp, action: &serde_json::Value, from
         let state = &mut app.tickets.work_items_inbox;
         if submission.is_some() && state.writing.is_none() {
             state.snapshot.last_response = Some(ResponseOutcome {
-                goal, item, operation, submission, error: Some(error), skipped_goals: Vec::new(),
+                goal, item, operation, submission, option: None, error: Some(error), skipped_goals: Vec::new(),
             });
         }
         return Err(error);
     }
     if open {
-        app.preferences.right_rail_open = crate::right_rail::Item::Tickets.id().to_owned();
+        super::show_page(app);
     }
     Ok(())
 }

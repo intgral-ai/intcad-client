@@ -11,10 +11,12 @@ import { destinationName, workItemRequestId } from './shared';
 type Words = TicketsState['strings'];
 export type AcceptanceRequest = { page: string; context: string; item: string; tip: string; request: string };
 
-export function WorkItemsAcceptance({ opening, pin, targetTip, native, words, blocked, onClose, onHandBack, onDoItMyself }: {
+export function WorkItemsAcceptance({ opening, pin, targetTip, native, words, blocked, onClose, onHandBack, onContinue, assistantBound, onDoItMyself }: {
   opening: AcceptanceRequest; pin?: WorkItemDefinitionPin; targetTip?: string | null;
   native: TicketsState['workItemsGoal']; words: Words; blocked: boolean; onClose: () => void;
   onHandBack?: () => void;
+  /** With a bound Assistant, one continuation turn asks it to bring in the destination changes. */
+  onContinue?: () => void; assistantBound?: boolean;
   /** The explicit manual step that brings the destination's changes into the goal. */
   onDoItMyself?: () => void;
 }) {
@@ -53,7 +55,7 @@ export function WorkItemsAcceptance({ opening, pin, targetTip, native, words, bl
   const conflict = !submitted && error?.refusal === 'choose_each_file';
   return <WorkItemsReview title={words.workItemsAcceptReview}
     primary={conflict
-      ? onHandBack ? { label: words.workItemsHandoffOpen, disabled: blocked, run: () => { close(); onHandBack(); } }
+      ? assistantBound && onContinue ? { label: words.workItemsAcceptAskAssistant, disabled: blocked, run: () => { close(); onContinue(); } }
         : onDoItMyself ? { label: words.workItemsManualUpdate, disabled: blocked, run: () => { close(); onDoItMyself(); } }
         : undefined
       : undefined}
@@ -116,6 +118,11 @@ function AcceptanceChecks({ review, words, moved, blocked, onClose, onSubmit, on
             <label className="flex items-start gap-2">
               <input type="checkbox" checked={checked.includes(row.id)} onChange={event => {
                 setChecked(event.target.checked ? [...checked, row.id] : checked.filter(id => id !== row.id));
+              }} onKeyDown={event => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  setChecked(checked.includes(row.id) ? checked.filter(id => id !== row.id) : [...checked, row.id]);
+                }
               }} />
               <bdi>{row.title}</bdi>
             </label>

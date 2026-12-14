@@ -62,7 +62,13 @@ export function WorkItemsDecisionView({ decision, context, words, refreshing }: 
         {decision.options.map(row => <section key={row.id} data-work-items-option className="min-w-0 space-y-2 rounded-md border border-border p-3">
           <label className="flex items-start gap-2 font-semibold">
             <input type="radio" name="decision-option" value={row.id} checked={option === row.id}
-              aria-disabled={!canChoose || !row.ready} onChange={() => { if (canChoose && row.ready) setOption(row.id); }} />
+              aria-disabled={!canChoose || !row.ready} onChange={() => { if (canChoose && row.ready) setOption(row.id); }}
+              onKeyDown={event => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  if (canChoose && row.ready) setOption(row.id);
+                }
+              }} />
             <bdi>{row.title}</bdi>
           </label>
           {row.picture ? <img draggable={false} alt={row.title} className="max-h-48 w-full object-contain"

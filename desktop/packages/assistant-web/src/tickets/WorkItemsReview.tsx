@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
 import { Button } from '@/ds/components/Button';
+import { post } from '../host';
 
 type Action = { label: string; run: () => void; disabled?: boolean };
 
@@ -13,7 +14,9 @@ export function WorkItemsReview({ title, children, primary, back, decline }: {
   useLayoutEffect(() => {
     const previous = document.activeElement;
     heading.current?.focus();
+    post({ type: 'ticket_work_items_review_open', open: true });
     return () => {
+      post({ type: 'ticket_work_items_review_open', open: false });
       if (previous instanceof HTMLElement) requestAnimationFrame(() => previous.focus());
     };
   }, []);

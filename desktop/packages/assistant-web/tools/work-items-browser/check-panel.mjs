@@ -77,7 +77,11 @@ await fixture(async function decisionFromEitherSurface(page, push, language, str
   const changed = language === 'zh' ? '要求已更改。请重新检查此方案。' : 'A requirement changed. Check this option again.';
   assert.equal(await options.last().getByText(changed, { exact: true }).count(), 1,
     'decisionFromEitherSurface: explain why a changed requirement needs another check');
-  await options.first().getByRole('radio').check();
+  const optionRadio = options.first().getByRole('radio');
+  await optionRadio.focus();
+  await page.keyboard.press('Enter');
+  assert.equal(await optionRadio.isChecked(), true,
+    'decisionFromEitherSurface: Enter selects the option radio');
   const reason = review.getByRole('textbox');
   await reason.fill('Keep the wider mounting feet.');
   await push({ ...state, workItemsInbox: { ...inbox, loaded: false, refreshing: true } });
@@ -411,7 +415,11 @@ await fixture(async function deliveryWhyAndUndo(page, push, language, words) {
   assert.doesNotMatch(await dialog.innerText(), /private-|refs\/heads/);
   assert.equal((await dialog.innerText()).includes('restore-sentinel-7719'), false,
     'deliveryWhyAndUndo: the restore path stays inside the details');
-  await dialog.getByRole('checkbox').check();
+  const undoBox = dialog.getByRole('checkbox');
+  await undoBox.focus();
+  await page.keyboard.press('Enter');
+  assert.equal(await undoBox.isChecked(), true,
+    'deliveryWhyAndUndo: Enter ticks the undo checkbox');
   await dialog.getByRole('button', { name: words.workItemsChangeConfirmUndo }).click();
   const confirm = await message('ticket_work_items_delivery_change_confirm');
   await push({ ...ready, workItemsDeliveryChange: { ...key, operation: 'delivery_confirm', request: confirm.request,
@@ -588,8 +596,8 @@ await fixture(async function goalJourneyByWheelTabEnter(page, push, language, st
   await page.mouse.wheel(0, 4000);
   const manualRow = shell.getByRole('checkbox', { name: 'Inspect finish', exact: true });
   await manualRow.focus();
-  await page.keyboard.press('Space');
-  assert.equal(await manualRow.isChecked(), true, 'goalJourneyByWheelTabEnter: Space ticks the manual row');
+  await page.keyboard.press('Enter');
+  assert.equal(await manualRow.isChecked(), true, 'goalJourneyByWheelTabEnter: Enter ticks the manual row');
   const primary = shell.locator('button[type=submit]');
   let reached = false;
   for (let step = 0; step < 40 && !reached; step += 1) {

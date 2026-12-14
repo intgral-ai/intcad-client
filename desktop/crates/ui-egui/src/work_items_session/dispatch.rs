@@ -1234,12 +1234,23 @@ fn execute(
                 let plan = work_items::contribution::plan_contribution(&git, id, label, None)
                     .map_err(read_failure)?;
                 check_writer()?;
-                let started = work_items::contribution::start_contribution_checked(
-                    &git,
-                    lease.actor(),
-                    &plan,
-                    || check_writer().is_ok(),
-                )
+                let goal_design = work_items::kinds::goal(&work_items::format::item_bytes(&goal_item).map_err(read_failure)?)
+                    .ok()
+                    .and_then(|goal| goal.design_path);
+                let started = work_items::action::with_write_admission(&admitted, || {
+                    // Open the handle inside the scope so it carries the write token.
+                    let scoped = work_items::Git::open_bounded(
+                        root, Instant::now() + Duration::from_secs(60), 2048,
+                    )
+                    .map_err(work_items::contribution::ContributionError::Git)?;
+                    work_items::contribution::start_contribution_checked_at(
+                        &scoped,
+                        lease.actor(),
+                        &plan,
+                        goal_design.as_deref(),
+                        || check_writer().is_ok(),
+                    )
+                })
                 .map_err(|error| {
                     WorkFailure::new(match error {
                         work_items::ContributionError::Refused {
@@ -1294,14 +1305,16 @@ fn execute(
             if review.target != WorkItems::task_ref_for(&review.item) {
                 return Err(WorkFailure::new(Reason::NoReview));
             }
-            return work_items::integrate::publish_task_checked(
-                root,
-                lease.actor(),
-                &review.item,
-                &review.id,
-                &review.expected,
-                || check_writer().is_ok(),
-            )
+            return work_items::action::with_write_admission(&admitted, || {
+                work_items::integrate::publish_task_checked(
+                    root,
+                    lease.actor(),
+                    &review.item,
+                    &review.id,
+                    &review.expected,
+                    || check_writer().is_ok(),
+                )
+            })
             .map(|_| Outcome::Command(json!({"recorded":true})))
             .map_err(|error| {
                 WorkFailure::new(match error {

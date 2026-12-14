@@ -999,6 +999,7 @@ pub(super) fn publish_target_tracked(
     } else {
         require_no_unfinished_action(git)?;
         begin()?;
+        require_write_admission(git)?;
         if expected.is_empty() {
             git.update_ref(&update)?;
         } else {

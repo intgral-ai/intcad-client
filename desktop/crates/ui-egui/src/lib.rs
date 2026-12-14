@@ -3339,6 +3339,8 @@ impl SolveApp {
         #[cfg(not(target_arch = "wasm32"))]
         #[cfg(not(target_arch = "wasm32"))]
         crate::tickets::refresh_readiness(self);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::agent_chat::poll_goal_handoff_frame(self, ctx);
         self.frame_clock.record(ctx.input(|i| f64::from(i.unstable_dt)));
         panel_runtime::tick_app(self);
         crate::file_tree::drain_documents(self, ctx);
