@@ -414,7 +414,112 @@ fn panel_accept_delivery_child_cannot_use_legacy_delivery() {
     let confirm = Confirm { item: child.into(), review: candidate.review, source: child_tip, target: project.base.clone(),
         target_ref: "refs/heads/main".into(), candidate: candidate.tree };
     let result = deliver(&project.root, &confirm, &human_actor(), "approved");
-    assert!(result.is_err(), "panel_accept_delivery: a child cannot publish the goal's inherited measured miss");
+    let error = result.err().expect("panel_accept_delivery: a child cannot publish the goal's inherited measured miss");
+    assert_eq!(error.to_string(), "This ticket is part of the goal ‘Ship the bracket’. Merge it into the goal, then accept the goal.");
+    assert_eq!(project.git.resolve("main").unwrap(), project.base);
+}
+
+#[test]
+fn panel_accept_delivery_parentless_ticket_cannot_deliver_a_goal_copy() {
+    use intcad_project::work_items::{Confirm, deliver::deliver};
+    let project = Project::new("parentless-goal-copy");
+    let goal_tip = project.task(GOAL, &project.base, &goal(&[], Some("refs/heads/main")), human());
+    let ticket = Item::new("t01".into(), "ticket", "Rework the bracket".into());
+    let ticket_tip = project.task("t01", &goal_tip, &ticket, human());
+    let candidate = project.freeze("t01", "refs/heads/main");
+    assert!(project.git.blob(&candidate.tree, &Item::path(GOAL)).unwrap().is_some(),
+        "the fixture's ticket copy carries the goal definition");
+    let confirm = Confirm { item: "t01".into(), review: candidate.review, source: ticket_tip.clone(),
+        target: project.base.clone(), target_ref: "refs/heads/main".into(), candidate: candidate.tree };
+    let error = deliver(&project.root, &confirm, &human_actor(), "approved")
+        .err().expect("panel_accept_delivery: a parentless copy of the goal cannot deliver the goal's work");
+    assert!(error.to_string().contains("Ship the bracket"), "{error}");
+    assert_eq!(project.git.resolve("main").unwrap(), project.base, "the refusal wrote nothing");
+    assert_eq!(project.git.resolve("refs/heads/task/t01").unwrap(), ticket_tip);
+}
+
+#[test]
+fn panel_accept_delivery_reparented_ticket_cannot_deliver_a_goal_copy() {
+    use intcad_project::work_items::{Confirm, deliver::deliver};
+    let project = Project::new("reparented-goal-copy");
+    let goal_tip = project.task(GOAL, &project.base, &goal(&[], Some("refs/heads/main")), human());
+    project.task(TICKET, &goal_tip, &ticket(GOAL), human());
+    let mut detached = ticket(GOAL);
+    detached.links.clear();
+    let ticket_tip = project.advance(TICKET,
+        &[(Item::path(TICKET), Some(format::item_bytes(&detached).unwrap()))],
+        "Work Items: remove the parent", human());
+    let candidate = project.freeze(TICKET, "refs/heads/main");
+    let confirm = Confirm { item: TICKET.into(), review: candidate.review, source: ticket_tip.clone(),
+        target: project.base.clone(), target_ref: "refs/heads/main".into(), candidate: candidate.tree };
+    let error = deliver(&project.root, &confirm, &human_actor(), "approved")
+        .err().expect("panel_accept_delivery: removing the parent link cannot let the goal's copy leave");
+    assert!(error.to_string().contains("Ship the bracket"), "{error}");
+    assert_eq!(project.git.resolve("main").unwrap(), project.base);
+    assert_eq!(project.git.resolve(&WorkItems::task_ref_for(TICKET)).unwrap(), ticket_tip);
+}
+
+#[test]
+fn panel_accept_delivery_goal_cannot_use_legacy_delivery() {
+    use intcad_project::work_items::{Confirm, deliver::deliver};
+    let project = Project::new("goal-legacy-delivery");
+    let goal_tip = project.task(GOAL, &project.base, &goal(&[], Some("refs/heads/main")), human());
+    let candidate = project.freeze(GOAL, "refs/heads/main");
+    let confirm = Confirm { item: GOAL.into(), review: candidate.review, source: goal_tip.clone(),
+        target: project.base.clone(), target_ref: "refs/heads/main".into(), candidate: candidate.tree };
+    let error = deliver(&project.root, &confirm, &human_actor(), "approved")
+        .err().expect("panel_accept_delivery: a goal is delivered only through its acceptance page");
+    assert!(error.to_string().contains("acceptance"), "{error}");
+    assert_eq!(project.git.resolve("main").unwrap(), project.base);
+    assert_eq!(project.git.resolve(&WorkItems::task_ref_for(GOAL)).unwrap(), goal_tip);
+}
+
+#[test]
+fn panel_accept_delivery_standalone_ticket_still_delivers() {
+    use intcad_project::work_items::{Confirm, deliver::deliver};
+    let project = Project::new("standalone-ticket");
+    let ticket = Item::new("t01".into(), "ticket", "Rework the bracket".into());
+    let ticket_tip = project.task("t01", &project.base, &ticket, human());
+    let candidate = project.freeze("t01", "refs/heads/main");
+    let confirm = Confirm { item: "t01".into(), review: candidate.review, source: ticket_tip,
+        target: project.base.clone(), target_ref: "refs/heads/main".into(), candidate: candidate.tree };
+    let delivery = deliver(&project.root, &confirm, &human_actor(), "approved").unwrap();
+    assert_eq!(project.git.resolve("main").unwrap(), delivery.commit, "a task made from the destination still delivers");
+    assert_eq!(project.git.tree_from(Some(&delivery.commit), &[(delivery.receipt.clone(), None)]).unwrap(),
+        confirm.candidate);
+    assert_eq!(confirm.source, project.git.parents(&delivery.commit).unwrap()[0]);
+}
+
+#[test]
+fn panel_accept_delivery_goal_work_refusal_is_plain_text() {
+    use intcad_project::work_items::panel::Panel;
+    let project = Project::new("goal-work-plain-text");
+    let goal_tip = project.task(GOAL, &project.base, &goal(&[], Some("refs/heads/main")), human());
+    let ticket = Item::new("t01".into(), "ticket", "Rework the bracket".into());
+    project.task("t01", &goal_tip, &ticket, human());
+    let host = Host { enabled: true, account: Some(Person {
+        account: "alice".into(), name: "Alice".into(),
+    }), ..Default::default() };
+    let mut panel = Panel::default();
+    panel.observe(Some(&project.root));
+    let context = panel.context();
+    assert!(panel.open(&context, "t01"));
+    if let Some(job) = panel.take_read_job() {
+        assert!(panel.complete_read(job.run()));
+    }
+    panel.start_delivery(&host, &context, "refs/heads/main", &project.base).unwrap();
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let review = view["comparison"]["id"].as_str().unwrap().to_string();
+    panel.prepare_comparison(&host, &context, &review).unwrap();
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let tree = view["comparison"]["candidate"]["tree"].as_str().unwrap();
+    let failure = panel.confirm_delivery_failure(&host, &context, &review, &project.base, tree)
+        .err().expect("panel_accept_delivery: the page refuses the same goal work the writer refuses");
+    let (summary, next) = failure.error.localized(false);
+    assert_eq!(summary, "This change includes work of the goal \u{2068}Ship the bracket\u{2069} that has not been accepted.");
+    assert_eq!(next, "Merge it into the goal, then accept the goal.");
+    assert_eq!(failure.error.situation().code(), "refused", "{}", failure.error.details());
+    assert!(failure.error.details().contains("Ship the bracket"), "{:?}", failure.error.details());
     assert_eq!(project.git.resolve("main").unwrap(), project.base);
 }
 
