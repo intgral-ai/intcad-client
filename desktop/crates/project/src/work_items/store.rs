@@ -3318,6 +3318,40 @@ mod tests {
         );
         assert_eq!(git.ref_target(&goal.branch).unwrap().unwrap(), goal_tip);
     }
+
+    #[test]
+    fn a_stopped_delegation_reads_back_its_recorded_requirements_and_resubmits_without_duplicates() {
+        let (root, git) = project_fixture();
+        let store = WorkItems::open(&root).unwrap();
+        let alice = Actor::human("alice").unwrap();
+        let draft = GoalDelegation {
+            description: "Improve the bracket".into(),
+            design: "Bracket.sc".into(),
+            requirements: vec!["Keep the mounting holes".into(), "Stay light".into()],
+            extract: false,
+        };
+        // A sign-out stopped the write after the first requirement and before the goal.
+        let first = reserved_panel_id("delegated", "requirement/0");
+        let requirement = store
+            .person_requirement_draft(&alice, "Keep the mounting holes", "", kinds::Constraint::Manual)
+            .unwrap();
+        let (first_tip, _, _) = store.ensure_panel_created(&alice, &first, requirement, false).unwrap();
+        // The read-back names what is already recorded instead of reporting nothing at all.
+        let checked = serde_json::to_value(store.check_delegated_goal(&alice, "delegated", &draft).unwrap()).unwrap();
+        assert_eq!(checked["status"], "partial", "a stopped write is partial, not absent: {checked}");
+        assert_eq!(checked["recorded"], json!(["Keep the mounting holes"]));
+        // Submitting the same request again finishes it and recreates nothing.
+        let second = reserved_panel_id("delegated", "requirement/1");
+        let goal = store.record_delegated_goal(&alice, "delegated", &draft, false).unwrap();
+        let ids: Vec<String> = store.discover_local().unwrap().into_iter().map(|found| found.id).collect();
+        assert_eq!(ids.len(), 3, "two requirements and one goal, no duplicates: {ids:?}");
+        assert_eq!(ids.iter().filter(|id| *id == &first).count(), 1, "{ids:?}");
+        assert_eq!(git.ref_target(&task_ref(&first)).unwrap(), Some(first_tip));
+        let (_, _, goal_item) = store.local_definition(&goal).unwrap().expect("the goal is recorded");
+        let links: Vec<&str> = goal_item.links.iter().filter(|link| link.rel == "requires")
+            .map(|link| link.id.as_str()).collect();
+        assert_eq!(links, [first.as_str(), second.as_str()], "the goal carries both recorded requirements");
+    }
 }
 
 // Host tests: run one closure after a caller supplied a seen tip and before an edit takes the

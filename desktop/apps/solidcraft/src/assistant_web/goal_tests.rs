@@ -2246,6 +2246,24 @@ fn a_continuation_past_its_deadline_stops_even_while_a_turn_runs() {
 }
 
 #[test]
+fn choices_recorded_while_a_turn_runs_share_one_continuation_that_still_stops() {
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    ready_assistant(&mut usable);
+    settle_ready_window(&mut usable);
+    assert_eq!(ui::agent_chat::test_queue_continuation(&mut usable.app, "Keep the first shape."), true);
+    ui::agent_chat::test_hold_turn(&mut usable.app);
+    assert_eq!(ui::agent_chat::test_queue_continuation(&mut usable.app, "Keep the second shape."), true);
+    assert_eq!(ui::agent_chat::test_handoff_pending(&usable.app), Some(true), "one continuation waits");
+    assert_eq!(ui::agent_chat::test_handoff_text(&usable.app).as_deref(),
+        Some("Keep the first shape.\nKeep the second shape."), "the one continuation names every recorded choice");
+    ui::agent_chat::test_expire_handoff(&mut usable.app);
+    ui::agent_chat::test_poll_goal_handoff(&mut usable.app, &usable.ctx);
+    assert_eq!(usable.state()["workItemsInbox"]["continuationStalled"], true,
+        "the merged continuation still stops on its deadline");
+}
+
+#[test]
 fn a_shared_review_open_state_expands_the_tickets_page() {
     let mut usable = Goal::new();
     bind_window_goal(&mut usable);

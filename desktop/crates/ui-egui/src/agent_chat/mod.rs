@@ -3299,6 +3299,13 @@ pub fn test_handoff_pending(app: &SolveApp) -> Option<bool> {
     app.agent_chat.goal_handoff.as_ref().map(|handoff| handoff.continuation)
 }
 
+/// Host tests: the text a waiting handoff/continuation will send.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_handoff_text(app: &SolveApp) -> Option<String> {
+    app.agent_chat.goal_handoff.as_ref().map(|handoff| handoff.text.clone())
+}
+
 /// Host tests: queue a continuation and report whether it was accepted.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 #[doc(hidden)]
