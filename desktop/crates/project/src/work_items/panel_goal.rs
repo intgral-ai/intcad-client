@@ -168,10 +168,15 @@ impl AcceptanceReview {
     ) -> (super::panel::DeliveryChangeOutcome, String) {
         let admit = std::cell::Cell::new(Some(admit));
         let admitted = std::cell::Cell::new(None);
-        let authorized = || {
-            *admitted.get_or_insert_with(|| {
-                admit.take().expect("acceptance authorizes its writer once")().is_ok()
-            })
+        let authorized = || match admitted.get() {
+            Some(value) => value,
+            None => {
+                // The acceptance writer runs the admission once; its write boundary and its
+                // publication consult the same verdict.
+                let value = admit.take().expect("acceptance authorizes its writer once")().is_ok();
+                admitted.set(Some(value));
+                value
+            }
         };
         super::deliver::publish_acceptance(root, &self.actor, &self.item, &self.id, &self.frozen, checked,
             &authorized)
