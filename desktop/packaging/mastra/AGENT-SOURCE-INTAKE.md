@@ -21,28 +21,35 @@ neither it nor the legacy workflow source records are an Agent authorization.
 
 On 2026-12-14 the owner lifted the INT-1501 entry-point hold for the Linux,
 Windows and macOS Agent builds, so that release packages can carry the
-built-in Agent (intcad-client#204). The four entry points are the donor bytes
-again; each digest equals its `source_sha256_70e6855` in `SOURCES.tsv`:
+built-in Agent (intcad-client#204). The three scripts are the donor bytes
+again; each digest equals its `source_sha256_70e6855` in `SOURCES.tsv`.
+`stage-agent.sh` is the donor bytes plus one guard, described below.
 
-| Entry point | SHA-256 |
-|---|---|
-| `scripts/agent-package.mjs` | `ea34acc1fc4769ebdcd0c7249202bd4fbfc3f0ad900a29b5449e355488ce69e1` |
-| `scripts/remove-enterprise.mjs` | `d89612eca2799726e5d876cafb5785f3774110b343b0e75e3f3f28fec32c62ab` |
-| `scripts/agent-smoke.mjs` | `77f252e2edf08e7d65bc1bd24e044bb0501f0568d92198630c0bad943c9f5c36` |
-| `packaging/mastra/stage-agent.sh` | `d6b05e3cd51df7e5163c6b86cb03f0e41af80bd49f82b645aa4d16f02be0eb55` |
+| Entry point | SHA-256 | Disposition |
+|---|---|---|
+| `scripts/agent-package.mjs` | `ea34acc1fc4769ebdcd0c7249202bd4fbfc3f0ad900a29b5449e355488ce69e1` | verbatim |
+| `scripts/remove-enterprise.mjs` | `d89612eca2799726e5d876cafb5785f3774110b343b0e75e3f3f28fec32c62ab` | verbatim |
+| `scripts/agent-smoke.mjs` | `77f252e2edf08e7d65bc1bd24e044bb0501f0568d92198630c0bad943c9f5c36` | verbatim |
+| `packaging/mastra/stage-agent.sh` | `9e374c60ee56e53247397328390fd149f5c83ec12e90f530dd3fe756d70ec15d` | derived |
 
 The held versions are in Git history, and their intake digests stay in
 `agent-source-intake.tsv` as the record of what was admitted. They were
-restored by the recipe they recorded: for the three scripts, keep the shebang and strip the first `//`
-from each line after the archive header; for `stage-agent.sh`, remove the
-hold and its separator after the shebang.
+restored by the recipe they recorded: for the three scripts, keep the
+shebang and strip the first `//` from each line after the archive header;
+for `stage-agent.sh`, remove the hold and its separator after the shebang
+(donor SHA-256 `d6b05e3cd51df7e5163c6b86cb03f0e41af80bd49f82b645aa4d16f02be0eb55`).
+
+The donor `stage-agent.sh` removes its destination before copying, so a
+destination that was the built folder, held it, or lay inside it deleted the
+folder. The restored script refuses such a destination before removing
+anything; `tests/test_stage_agent.py` covers the cases.
 
 Lifting the hold does not change Agent behavior, desktop dispatch, or the
 Mastra workflow runtime gate: `policy.json` still has `approvals: []`.
 Distribution still needs the notice reconciliation that the owner signs off
 before a package is called releasable, including the `intcad-context` skill
-set, which the builder carries. Producer wiring is recorded with the release
-workflow that uses these entry points.
+set, which the builder carries. This change does not wire the entry points
+into a release workflow.
 
 ## Attribution
 

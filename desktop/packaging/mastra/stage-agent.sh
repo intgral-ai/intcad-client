@@ -67,6 +67,15 @@ if [ -n "$SKILLS_ROOT" ]; then check+=(--skills-root "$SKILLS_ROOT"); fi
 
 echo "==> staging the built-in agent in $DEST"
 mkdir -p "$(dirname "$DEST")"
+# The removal below must not reach the built folder: refuse a --dest that is it, holds it or lies
+# inside it. Resolve the built folder and --dest's parent; --dest itself is not followed, as rm
+# removes a link rather than what it points at.
+from_real="$(cd "$FROM" && pwd -P)" || die "cannot resolve the built folder $FROM"
+dest_parent="$(cd "$(dirname "$DEST")" && pwd -P)" || die "cannot resolve the folder of $DEST"
+dest_real="$dest_parent/$(basename "$DEST")"
+case "$dest_real" in */. | */..) dest_real="$(cd "$dest_real" && pwd -P)" ;; esac
+case "$from_real/" in "$dest_real/"*) die "--dest $DEST overlaps the built folder $FROM; nothing was staged" ;; esac
+case "$dest_real/" in "$from_real/"*) die "--dest $DEST overlaps the built folder $FROM; nothing was staged" ;; esac
 # A folder staged earlier may be one nothing may write.
 if [ -d "$DEST" ]; then chmod -R u+w "$DEST"; fi
 rm -rf "$DEST"
