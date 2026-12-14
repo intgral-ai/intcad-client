@@ -1758,16 +1758,14 @@ fn window_contract_provenance_refuses_a_task_moved_during_delivery() {
             .unwrap();
     }));
     let main_before = project.git.ref_target("refs/heads/main").unwrap();
-    let refused = command::execute(
-        &mut session,
-        &host,
-        "work_item.deliver_goal",
-        &json!({
-            "goal": GOAL, "review": candidate.review,
-            "expectedTarget": project.base
-        }),
+    let refused = intcad_project::work_items::deliver_goal_checked(
+        &project.root,
+        &agent_actor(),
+        GOAL,
+        &candidate.review,
+        &project.base,
+        || true,
     )
-    .unwrap()
     .unwrap_err();
     assert!(
         refused.to_string().contains("changed during delivery"),
