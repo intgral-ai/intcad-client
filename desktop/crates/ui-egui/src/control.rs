@@ -5789,6 +5789,38 @@ mod tests {
     }
 
     #[test]
+    fn a_dedicated_project_write_is_not_reported_to_the_next_accounts_turn() {
+        let (mut app, _authority, commits, _) = app_with_commit_authority();
+        let (mut req, _rx) = ControlRequest::trusted_control(
+            "engine.execute",
+            json!({"command":"work_item.comment","params":{"id":"goal","text":"recorded"}}),
+        );
+        req.dedicated_window_work = true;
+        let turn = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        req.chat_turn = Some(turn.clone());
+        let admission = admit_once(&mut app, &mut req).expect("the dedicated write is admitted");
+        assert!(req.admission_scope.is_some(), "the admission records the account that admitted it");
+        // Account A signs out and account B's authority is installed. A's turn ends with the
+        // session, so A's recorded result cannot be reported to B as its own success.
+        turn.store(false, Ordering::Relaxed);
+        test_support::TestAuthority::new("other-account", "test-installation", "other-session").install(&mut app);
+        let settled = finish_request(
+            &mut app,
+            &req,
+            &admission,
+            Outcome::Done(json!({"ok": true, "result": {"recorded": true}})),
+            ResultEvidence::Effect,
+        );
+        let Outcome::Done(reply) = settled else { panic!("a command is answered synchronously") };
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(
+            reply["error"].as_str().is_some_and(|error| error.contains("authorization is no longer valid")),
+            "{reply}"
+        );
+        assert_eq!(commits.load(Ordering::Relaxed), 0, "the old account's result was not charged to the new one");
+    }
+
+    #[test]
     fn a_started_admission_is_not_released_by_a_wire_unstarted_claim() {
         let (mut app, authority, _commits, releases) = app_with_commit_authority();
         let (mut req, _rx) = ControlRequest::trusted_control("engine.execute", json!({"unstarted":true,"command":"solid.box","params":{}}));

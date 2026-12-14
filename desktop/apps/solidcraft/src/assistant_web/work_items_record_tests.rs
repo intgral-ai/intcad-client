@@ -1820,6 +1820,32 @@ fn record_page_state_clears_on_an_account_lifecycle() {
 }
 
 #[test]
+fn account_teardown_ends_the_working_chat_turn() {
+    use std::sync::atomic::Ordering;
+    let mut host = Host::new("teardown-turn");
+    let (reply, turn) = ui::control::test_hold_chat_request(
+        &mut host.app,
+        "engine.execute",
+        json!({"command":"ticket.list","params":{}}),
+        false,
+    );
+    assert!(turn.load(Ordering::Relaxed), "the fixture starts a live turn");
+    let event = std::sync::Arc::new(std::sync::Mutex::new(Some(ui::account::LifecycleEvent::SignedOut)));
+    host.app.account = ui::account::State::with_port(Box::new(LifecycleAccount(event)));
+    host.app.drain_account_lifecycle();
+    assert!(!turn.load(Ordering::Relaxed), "account teardown left the chat turn alive");
+    let state: Value = serde_json::from_str(&ui::agent_chat::web::state(&mut host.app)).unwrap();
+    assert_eq!(state["stopped"], true, "the stopped state must be truthful");
+    host.app.logic(&host.ctx);
+    let refused = reply.try_recv().expect("the held request is answered");
+    assert_eq!(refused["errorDetails"]["code"], "CANCELLED", "{refused}");
+    assert!(
+        refused["error"].as_str().is_some_and(|error| error.contains("turn ended")),
+        "{refused}"
+    );
+}
+
+#[test]
 fn record_failure_keeps_the_save_and_retry_records_after_the_other_change_is_removed() {
     let mut host = Host::new("failure");
     let base = host.count();
