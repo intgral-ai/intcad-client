@@ -1320,8 +1320,8 @@ fn window_work_decision_lookup_reuses_the_inbox_inventory() {
         eprintln!(
             "{size} goals: inbox {inbox_spawns} Git spawns, Decision lookup {lookup}, same-scope write {write}"
         );
-        assert!(inbox_spawns <= 250, "{size} goals: the inbox used {inbox_spawns} Git spawns");
         assert!(lookup <= 250, "{size} goals: the Decision lookup used {lookup} Git spawns");
+        assert!(write <= 250, "{size} goals: the same-scope write used {write} Git spawns");
         assert!(
             lookup <= write,
             "{size} goals: the Decision lookup scanned the inventory again ({lookup} > {write})"
