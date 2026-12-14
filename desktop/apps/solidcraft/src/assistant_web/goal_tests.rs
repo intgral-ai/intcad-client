@@ -1063,7 +1063,8 @@ impl Goal {
         ui::fonts::setup_bundled_fonts(&ctx);
         web.finish_goal_frame(&mut app, &ctx);
         web.logic(&mut app, &ctx);
-        web.receive(&mut app, &ctx, r#"{"type":"ready"}"#);
+        let generation = ui::tickets::test_page_generation(&app);
+        web.receive(&mut app, &ctx, &format!(r#"{{"type":"ready","generation":"{generation}"}}"#));
         let mut fixture = Self { app, web, ctx, git, tip, worktrees: Vec::new(), worktree_owners: Vec::new(), root, root_owner };
         let snapshot = fixture.state();
         fixture.post(json!({"type":"ticket_work_items_open","context":snapshot["workItemsContext"],"id":"goal"}));
@@ -1095,6 +1096,12 @@ impl Goal {
     fn send(&mut self, payload: Value) -> Result<(), String> {
         let message = crate::assistant_ticket_writes_tests::stamp_tickets_message(&mut self.app, payload);
         ui::tickets::receive(&mut self.app, &self.ctx, &message)
+    }
+
+    /// The page instance's own handshake, echoing the generation the host gave it.
+    fn report_page_ready(&mut self) {
+        let generation = ui::tickets::test_page_generation(&self.app);
+        self.web.receive(&mut self.app, &self.ctx, &format!(r#"{{"type":"ready","generation":"{generation}"}}"#));
     }
 
     fn request(&mut self, operation: &str, id: &str) -> Value {
@@ -2608,7 +2615,7 @@ fn the_ticket_card_reopens_tickets_through_the_one_reactivation_path() {
         "the card asks the host to reload the page, as the rail does");
     assert_ne!(usable.state()["workItemsReady"], true,
         "the reopened page is not ready before its own handshake");
-    usable.web.receive(&mut usable.app, &usable.ctx, r#"{"type":"ready"}"#);
+    usable.report_page_ready();
     settle_ready_window(&mut usable);
     assert_eq!(usable.state()["workItemsReady"], true, "the reopened page's handshake admits again");
 }
@@ -2626,13 +2633,13 @@ fn a_late_ready_from_a_closed_tickets_page_is_ignored() {
     usable.app.logic(&usable.ctx);
     assert_ne!(usable.state()["workItemsReady"], true, "a close ends readiness");
     // The hidden page finishes its load after the close; no generation was opened for it.
-    usable.web.receive(&mut usable.app, &usable.ctx, r#"{"type":"ready"}"#);
+    usable.report_page_ready();
     usable.app.logic(&usable.ctx);
     assert_ne!(usable.state()["workItemsReady"], true, "a closed page's late ready admits nothing");
     // Only a page opened again is admitted, by its own ready handshake.
     ui::tickets::show_page(&mut usable.app);
     assert_eq!(ui::tickets::take_page_reload(&mut usable.app), true);
-    usable.web.receive(&mut usable.app, &usable.ctx, r#"{"type":"ready"}"#);
+    usable.report_page_ready();
     settle_ready_window(&mut usable);
     assert_eq!(usable.state()["workItemsReady"], true);
 }
@@ -4654,7 +4661,7 @@ fn tickets_goal_host_request_capacity_cannot_evict_an_accepted_id() {
     let after = goal.state();
     assert_eq!(after["workItemsGoal"], full);
     assert_eq!(after["workItemsGoalBusy"], false);
-    goal.post(json!({"type":"ready"}));
+    goal.report_page_ready();
     goal.post(first);
     assert_eq!(goal.state()["workItemsGoalBusy"], false, "old page token is still rejected");
     let fresh = goal.request("history", "first");
@@ -5179,7 +5186,7 @@ fn tickets_snapshot_host_capacity_refuses_both_operations_without_evicting_ids_o
     let replay = fixture.state();
     assert_eq!(replay["workItemsSnapshotRefusals"], full["workItemsSnapshotRefusals"], "a retained ID must remain retired at capacity");
     assert_eq!(replay["workItemsSnapshot"], full["workItemsSnapshot"]);
-    fixture.post(json!({"type":"ready"}));
+    fixture.report_page_ready();
     let fresh = snapshot_open(&mut fixture, &history, "inventory");
     fixture.post(fresh);
     settle_snapshot(&mut fixture);
@@ -5219,7 +5226,7 @@ fn tickets_snapshot_host_replayed_capacity_refusal_cannot_displace_newer_request
     assert_eq!(retained.len(), 512 + 16);
     assert!(retained.iter().any(|r| r["request"] == a["request"]));
     assert!(retained.iter().any(|r| r["request"] == b["request"]));
-    fixture.post(json!({"type":"ready"}));
+    fixture.report_page_ready();
     assert_eq!(fixture.state()["workItemsSnapshotRefusalOverflow"], false);
 }
 
@@ -5355,7 +5362,7 @@ fn tickets_snapshot_host_keeps_open_design_save_and_assistant_target_live() {
     next["request"] = "inventory-again".into();
     fixture.post(next.clone());
     assert_eq!(fixture.state()["workItemsSnapshot"]["status"], "pending");
-    fixture.post(json!({"type":"ready"}));
+    fixture.report_page_ready();
     settle_snapshot(&mut fixture);
     fixture.post(next);
     assert!(fixture.state()["workItemsSnapshot"].is_null(), "reload retired the pending request and page");

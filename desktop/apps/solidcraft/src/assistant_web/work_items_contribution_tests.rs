@@ -110,7 +110,8 @@ impl Contribution {
         ui::fonts::setup_bundled_fonts(&ctx);
         web.finish_goal_frame(&mut app, &ctx);
         web.logic(&mut app, &ctx);
-        web.receive(&mut app, &ctx, r#"{"type":"ready"}"#);
+        let generation = ui::tickets::test_page_generation(&app);
+        web.receive(&mut app, &ctx, &format!(r#"{{"type":"ready","generation":"{generation}"}}"#));
         let mut fixture = Self {
             app, web, ctx, root, git, item, task_tip,
             worktrees: Vec::new(), launched, root_owner,

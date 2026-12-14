@@ -165,6 +165,10 @@ pub struct State {
     page_owner: Option<PageOwner>,
     #[cfg(not(target_arch = "wasm32"))]
     page_activation: PageActivation,
+    /// The page generation given to each WebView the host creates for Tickets. A reopen starts a
+    /// new one, so the page it replaces cannot admit the replacement with a late `ready`.
+    #[cfg(not(target_arch = "wasm32"))]
+    page_generation: u64,
     #[cfg(not(target_arch = "wasm32"))]
     assistant_page_activation: PageActivation,
     /// The Tickets page was placed in this window on the last frame it was drawn.
@@ -449,6 +453,12 @@ pub fn test_page_activation(app: &mut SolveApp) -> String {
     page_activation(app).to_string()
 }
 
+/// Host tests: the generation a page instance created now would echo in `ready`.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_page_generation(app: &SolveApp) -> String {
+    page_generation(app).to_string()
+}
+
 /// Everything a Work Items write admission depends on: the window's page activation, the bound
 /// goal page's generation, the signed-in account epoch, and the bound conversation. Any change
 /// mints a new admission id, so a write admitted under the old one is revoked.
@@ -547,12 +557,22 @@ pub fn page_closed(app: &mut SolveApp) {
 }
 
 /// Showing Tickets again starts a fresh page generation. Readiness returns only on the page's own
-/// `ready` handshake (load / reload / reopen alike); the host reloads the reused WebView.
+/// `ready` handshake (load / reload / reopen alike) for this generation; the host reloads the
+/// reused WebView.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn page_reopened(app: &mut SolveApp) {
     app.tickets.page_open = true;
+    // A page instance born before this reopen must not admit the one born after it.
+    app.tickets.page_generation = app.tickets.page_generation.wrapping_add(1);
     goal_page_reset(app, false);
     app.tickets.page_reload_requested = true;
+}
+
+/// The page generation the host gives each Tickets WebView it creates; the page echoes it in
+/// `ready`, and only a `ready` for this generation is admitted.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn page_generation(app: &SolveApp) -> u64 {
+    app.tickets.page_generation
 }
 
 /// Whether the Tickets page was opened (first show or reopen) and not closed since. A `ready`

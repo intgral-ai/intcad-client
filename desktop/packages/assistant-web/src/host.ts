@@ -272,7 +272,7 @@ export type StringKey =
 export type Strings = Record<StringKey, string>;
 
 export type Action =
-  | { type: 'ready' }
+  | { type: 'ready'; generation?: string }
   | { type: 'focus'; on: boolean }
   | { type: 'log'; text: string }
   | { type: 'send'; text: string; now?: boolean }
@@ -1382,6 +1382,8 @@ declare global {
   interface Window {
     ipc?: { postMessage(message: string): void };
     __assistantHost?: { state(next: PageState): void };
+    /** The Tickets page generation the host gave this page instance; its `ready` echoes it. */
+    __ticketsPageGeneration?: string;
   }
 }
 
@@ -1468,7 +1470,7 @@ export function useAssistant(): PageState | null {
       }
       return next;
     }) };
-    post({ type: 'ready' });
+    post({ type: 'ready', generation: window.__ticketsPageGeneration });
     return () => {
       window.__assistantHost = undefined;
     };
