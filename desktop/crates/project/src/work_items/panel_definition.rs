@@ -1,6 +1,6 @@
 //! Definition writes dedicated to the native Tickets host.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::{RawValue, to_raw_value}};
@@ -9,7 +9,8 @@ use sha2::{Digest, Sha256};
 use crate::project::tickets::{Host, MAX_TEXT, MAX_TITLE};
 
 use super::{
-    ActionError, Discovery, Git, GitError, Item, Lock, WorkItems, WorkItemsError, action, format,
+    ActionError, Discovery, Git, GitError, Item, Lock, WorkItems, WorkItemsError,
+    actor::Actor, action, format,
     git::{DefinitionRefError, RefUpdate, Version},
 };
 
@@ -198,6 +199,12 @@ pub enum DefinitionOperation {
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum DefinitionResult {
     Recorded { item: String, reference: String, commit: String },
+    /// A multi-record create can be reconciled by reusing its reserved request IDs.
+    Unverified { error: super::PageError },
+    Absent,
+    /// Some of the request's records exist without its goal. The person finishes this same
+    /// request; `recorded` names what already exists, so nothing is recorded twice.
+    Partial { recorded: Vec<String> },
     Stale,
     Refused {
         error: super::PageError,
@@ -429,7 +436,78 @@ pub(super) fn create_base(git: &Git) -> Result<Option<DefinitionPin>, GitError> 
     if git.object_kind(&tip)?.as_deref() != Some("commit") {
         return Ok(None);
     }
+    // A goal's own copy (its task branch, a contribution from it, a child's branch) carries
+    // the goal's work; new work starts from the destination, not from someone's copy. The
+    // branch says whose copy it is: a destination may hold a delivered goal and still take
+    // new work.
+    if checkout_goal(git, &reference, &tip)?.is_some() {
+        return Ok(None);
+    }
     Ok(Some(DefinitionPin { reference, tip }))
+}
+
+/// The id of the goal whose copy the checked-out branch is, or `None` for a destination.
+pub fn goal_copy_id(git: &Git, reference: &str, tip: &str) -> Result<Option<String>, GitError> {
+    let item = if let Some(id) = reference.strip_prefix("refs/heads/task/") {
+        id
+    } else if let Some(rest) = reference.strip_prefix("refs/heads/work/") {
+        rest.split('/').next().unwrap_or_default()
+    } else {
+        return Ok(None);
+    };
+    if item.is_empty() {
+        return Ok(None);
+    }
+    let mut pending = vec![item.to_owned()];
+    let mut seen = BTreeSet::new();
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let Some(found) = definition_at(git, tip, &id)? else { continue };
+        if found.kind == "goal" {
+            return Ok(Some(found.id));
+        }
+        pending.extend(found.links.into_iter().filter(|link| link.rel == "parent").map(|link| link.id));
+    }
+    Ok(None)
+}
+
+/// The goal whose copy the checked-out branch is, decided from the branch name and the
+/// definition it names at the tip. A goal's own task branch, a child's branch whose parent
+/// chain reaches a goal, and a contribution copy of either are goal copies; any other branch,
+/// including a destination whose tree holds delivered goals, is not. Only tips are read.
+fn checkout_goal(git: &Git, reference: &str, tip: &str) -> Result<Option<String>, GitError> {
+    let item = if let Some(id) = reference.strip_prefix("refs/heads/task/") {
+        id
+    } else if let Some(rest) = reference.strip_prefix("refs/heads/work/") {
+        rest.split('/').next().unwrap_or_default()
+    } else {
+        return Ok(None);
+    };
+    if item.is_empty() {
+        return Ok(None);
+    }
+    let mut pending = vec![item.to_owned()];
+    let mut seen = BTreeSet::new();
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let Some(found) = definition_at(git, tip, &id)? else { continue };
+        if found.kind == "goal" {
+            return Ok(Some(found.title));
+        }
+        pending.extend(found.links.into_iter().filter(|link| link.rel == "parent").map(|link| link.id));
+    }
+    Ok(None)
+}
+
+/// One definition at one tip, when the tree holds a readable one.
+fn definition_at(git: &Git, tip: &str, id: &str) -> Result<Option<Item>, GitError> {
+    format::safe_id(id).map_err(|error| GitError::Repository(error.to_string()))?;
+    let Some(bytes) = git.blob(tip, &Item::path(id))? else { return Ok(None) };
+    Ok(format::parse_item(&bytes).ok())
 }
 
 pub(super) fn edit_target(git: &Git, discovery: &Discovery) -> Result<Option<DefinitionPin>, WorkItemsError> {
@@ -503,7 +581,7 @@ const MAX_REQUIREMENT_MODELS: usize = 256;
 /// The canonical project-path rule the closure's `check::pin_inputs` applies to a model path:
 /// a repository-relative sequence of ordinary components, at most 1,024 UTF-8 bytes, with no
 /// colon at all (Windows normalizes it away elsewhere, and closure rejects it on every platform).
-fn canonical_project_path(path: &str) -> bool {
+pub(super) fn canonical_project_path(path: &str) -> bool {
     path.len() <= 1024
         && !path.contains(':')
         && action::safe_path(path).is_ok()
@@ -687,7 +765,7 @@ fn finish_requirement_publication(
 }
 
 pub(super) fn record_requirement(
-    store: &WorkItems, actor: &str, draft: &AddVolumeRequirement,
+    store: &WorkItems, actor: &Actor, draft: &AddVolumeRequirement,
 ) -> Result<RequirementResult, WorkItemsError> {
     draft.validate().map_err(refused)?;
     let git = store.git().operation();
@@ -732,8 +810,13 @@ pub(super) fn record_requirement(
     let mut rule = Item::new(requirement.clone(), "requirement", draft.title.trim().into());
     rule.extra.insert("volume_limit".into(), json!({"path": draft.path, "max_mm3": draft.max_mm3}));
     let requirement_bytes = format::item_bytes(&rule)?;
+    super::policy::authorize(
+        actor,
+        &super::policy::Change::Create { kind: "requirement", after: &requirement_bytes },
+    )
+    .map_err(|refusal| refused(refusal.to_string()))?;
     let tree = git.record_tree(parent, &[(&goal_path, &goal_bytes), (&requirement_path, &requirement_bytes)])?;
-    let message = format!("Work Items: add volume requirement\n\nWork-Items-Actor: {actor}\n");
+    let message = format!("Work Items: add volume requirement\n\n{}", actor.trailers());
     let commit = git.definition_commit(&tree, parent, &message)?;
     verify_requirement_candidate(git, &commit, parent, &goal_path, &goal_bytes, &requirement_path, &requirement_bytes)?;
     let evidence = RequirementEvidence {
@@ -755,7 +838,7 @@ pub(super) fn record_requirement(
     Ok(finish_requirement_publication(git, evidence, publish))
 }
 
-pub(super) fn record(store: &WorkItems, actor: &str, request: &Request) -> Result<DefinitionResult, WorkItemsError> {
+pub(super) fn record(store: &WorkItems, actor: &Actor, request: &Request) -> Result<DefinitionResult, WorkItemsError> {
     let git = store.git().operation();
     let git = &git;
     let _lock = Lock::acquire(git)?;
@@ -769,6 +852,10 @@ pub(super) fn record(store: &WorkItems, actor: &str, request: &Request) -> Resul
     let title = title.trim();
     let (id, bytes, creates, message) = match request {
         Request::Create(draft) => {
+            if let Some(title) = checkout_goal(git, &pin.reference, parent)? {
+                return Ok(DefinitionResult::refused(super::RefusalReason::NewWorkFromMain,
+                    format!("the open copy belongs to the goal ‘{title}’; create new work from the destination")));
+            }
             if head != parent || create_base(git)?.as_ref() != Some(pin) {
                 return Ok(DefinitionResult::Stale);
             }
@@ -783,7 +870,10 @@ pub(super) fn record(store: &WorkItems, actor: &str, request: &Request) -> Resul
             let mut item = Item::new(id.clone(), kind, title.into());
             item.key = Some(format::next_key(kind, &keys));
             item.description = description.into();
-            (id, format::item_bytes(&item)?, true, "create")
+            let bytes = format::item_bytes(&item)?;
+            super::policy::authorize(actor, &super::policy::Change::Create { kind, after: &bytes })
+                .map_err(|refusal| refused(refusal.to_string()))?;
+            (id, bytes, true, "create")
         }
         Request::Edit(draft) => {
             let canonical = WorkItems::task_ref_for(&draft.item);
@@ -801,14 +891,22 @@ pub(super) fn record(store: &WorkItems, actor: &str, request: &Request) -> Resul
             if target.as_ref() != Some(pin) {
                 return Err(refused("select an unchecked-out local Work Item without conflicting versions or aliases"));
             }
+            let before = git
+                .blob(parent, &Item::path(&draft.item))?
+                .ok_or_else(|| refused("the definition could not be read"))?;
             let bytes = edit_bytes(git, &draft.item, parent, &Item::path(&draft.item), title, description)?;
+            super::policy::authorize(
+                actor,
+                &super::policy::Change::Edit { before: &before, after: &bytes },
+            )
+            .map_err(|refusal| refused(refusal.to_string()))?;
             (draft.item.clone(), bytes, false, "edit")
         }
     };
     let path = Item::path(&id);
     let reference = WorkItems::task_ref_for(&id);
     let tree = git.definition_tree(parent, &path, &bytes)?;
-    let message = format!("Work Items: {message} definition\n\nWork-Items-Actor: {actor}\n");
+    let message = format!("Work Items: {message} definition\n\n{}", actor.trailers());
     let commit = git.definition_commit(&tree, parent, &message)?;
     verify_candidate(git, &commit, parent, &path, &bytes)?;
     let blob = git.hash_blob(&bytes)?;
@@ -857,8 +955,12 @@ fn publish_prepared(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::work_items::Link;
+    use crate::work_items::{Actor, Link};
     use crate::work_items::panel_goal;
+
+    fn actor() -> Actor {
+        Actor::human("alice").unwrap()
+    }
 
     fn requirement_project() -> (crate::work_items::test_support::Temp, std::path::PathBuf, Git, String) {
         let owner = crate::work_items::test_support::scratch_repo();
@@ -926,7 +1028,7 @@ mod tests {
             let moved = git.commit_object(&tree, &[tip.clone()], "goal shape\n").unwrap();
             git.text(&["update-ref", "refs/heads/task/goal", &moved, &tip]).unwrap();
             let store = WorkItems::open(&root).unwrap();
-            let error = record_requirement(&store, "alice", &draft(&moved, "Bracket.sc", 25.0)).unwrap_err().to_string();
+            let error = record_requirement(&store, &actor(), &draft(&moved, "Bracket.sc", 25.0)).unwrap_err().to_string();
             assert!(error.contains("standalone") || error.contains("description") || error.contains("link") || error.contains("field"),
                 "{label}: {error}");
             assert_eq!(git.resolve("refs/heads/task/goal").unwrap(), moved, "{label}: nothing was written");
@@ -954,7 +1056,7 @@ mod tests {
     fn requirement_add_commits_the_closure_shape_and_a_goal_review_confirms() {
         let (_owner, root, git, tip) = requirement_project();
         let store = WorkItems::open(&root).unwrap();
-        let result = record_requirement(&store, "alice", &draft(&tip, "Bracket.sc", 25.0)).unwrap();
+        let result = record_requirement(&store, &actor(), &draft(&tip, "Bracket.sc", 25.0)).unwrap();
         let RequirementResult::Recorded { item, requirement, reference, commit } = result else {
             panic!("the requirement was not recorded: {result:?}");
         };
@@ -989,6 +1091,7 @@ mod tests {
         let request = || panel_goal::Request {
             id: "review".into(), context: "1".into(), item: "goal".into(),
             tip: commit.clone(), actor: "alice".into(),
+            trailers: Actor::human("alice").unwrap().trailers(),
         };
         let review = panel_goal::GoalReviewJob::new(&git, request()).run().result.unwrap();
         assert!(review.view.can_confirm, "reasons: {:?}", review.view.reasons);
@@ -1008,13 +1111,13 @@ mod tests {
         let (_owner, root, git, tip) = requirement_project();
         let store = WorkItems::open(&root).unwrap();
         let RequirementResult::Recorded { commit, .. } =
-            record_requirement(&store, "alice", &draft(&tip, "Bracket.sc", 25.0)).unwrap() else {
+            record_requirement(&store, &actor(), &draft(&tip, "Bracket.sc", 25.0)).unwrap() else {
                 panic!("the first requirement was not recorded");
             };
-        let error = record_requirement(&store, "alice", &draft(&commit, "Bracket.sc", 30.0)).unwrap_err().to_string();
+        let error = record_requirement(&store, &actor(), &draft(&commit, "Bracket.sc", 30.0)).unwrap_err().to_string();
         assert!(error.contains("one requirement per goal in this release"), "{error}");
         assert_eq!(git.resolve("refs/heads/task/goal").unwrap(), commit, "a refused requirement writes nothing");
-        assert!(matches!(record_requirement(&store, "alice", &draft(&tip, "Bracket.sc", 25.0)).unwrap(), RequirementResult::Stale));
+        assert!(matches!(record_requirement(&store, &actor(), &draft(&tip, "Bracket.sc", 25.0)).unwrap(), RequirementResult::Stale));
         for (path, max_mm3) in [
             ("Missing.sc", 25.0),
             ("../Bracket.sc", 25.0),
@@ -1025,7 +1128,7 @@ mod tests {
             ("Bracket.sc", f64::NAN),
             ("Bracket.sc", MAX_VOLUME_MM3 + 1.0),
         ] {
-            let refused = record_requirement(&store, "alice", &draft(&commit, path, max_mm3)).unwrap_err().to_string();
+            let refused = record_requirement(&store, &actor(), &draft(&commit, path, max_mm3)).unwrap_err().to_string();
             assert!(!refused.is_empty(), "{path} {max_mm3}");
             assert_eq!(git.resolve("refs/heads/task/goal").unwrap(), commit);
         }
@@ -1054,7 +1157,7 @@ mod tests {
         git.text(&["update-ref", "refs/heads/task/goal", &tip]).unwrap();
         let store = WorkItems::open(&root).unwrap();
         let RequirementResult::Recorded { commit, requirement, .. } =
-            record_requirement(&store, "alice", &draft(&tip, "Bracket.sc", 25.0)).unwrap() else {
+            record_requirement(&store, &actor(), &draft(&tip, "Bracket.sc", 25.0)).unwrap() else {
                 panic!("the requirement was not recorded");
             };
         let patched = format::parse_item(&git.blob(&commit, &Item::path("goal")).unwrap().unwrap()).unwrap();
@@ -1067,12 +1170,73 @@ mod tests {
     }
 
     #[test]
+    fn new_work_never_starts_from_a_goal_copy() {
+        let (_owner, root, git, head) = requirement_project();
+        let store = crate::work_items::WorkItems::open(&root).unwrap();
+        let goal = Item::new("goal-copy".into(), "goal", "Ship the bracket".into());
+        let create = |parent: &str, changes: &[(String, Option<Vec<u8>>)]| {
+            let tree = git.tree_from(Some(parent), changes).unwrap();
+            git.commit_object(&tree, &[parent.into()], "copy").unwrap()
+        };
+        let delivered = create(&head, &[(Item::path("goal-copy"), Some(format::item_bytes(&goal).unwrap()))]);
+        // The goal was delivered once, so the destination's own tree contains it too.
+        git.text(&["update-ref", "refs/heads/main", &delivered]).unwrap();
+        let child = { let mut child = Item::new("child-copy".into(), "ticket", "Rework".into());
+            child.links.push(Link { rel: "parent".into(), id: "goal-copy".into(), extra: Default::default() });
+            child };
+        let child_tip = create(&delivered, &[(Item::path("child-copy"), Some(format::item_bytes(&child).unwrap()))]);
+        let copy_tip = create(&delivered, &[("Bracket.sc".into(), Some(b"goal copy design".to_vec()))]);
+        for (branch, tip) in [
+            ("refs/heads/task/goal-copy", delivered.clone()),
+            ("refs/heads/task/child-copy", child_tip.clone()),
+            ("refs/heads/work/goal-copy/copy-1", copy_tip.clone()),
+        ] {
+            git.text(&["update-ref", branch, &tip]).unwrap();
+        }
+
+        // The destination takes new work even though its tree holds the delivered goal.
+        git.text(&["checkout", "-q", "main"]).unwrap();
+        let pin = create_base(&git).unwrap().expect("the destination is never a goal's copy");
+        for (kind, title) in [(DefinitionKind::Goal, "Second goal"), (DefinitionKind::Ticket, "Standalone ticket")] {
+            let draft = CreateDefinition { base: pin.clone(), kind, title: title.into(), description: String::new() };
+            assert!(matches!(record(&store, &actor(), &Request::Create(draft)).unwrap(), DefinitionResult::Recorded { .. }),
+                "{title}: the destination still takes new work");
+        }
+
+        // A goal's own copy never starts new work, whatever its tree holds.
+        for (branch, tip) in [
+            ("refs/heads/task/goal-copy", delivered.clone()),
+            ("refs/heads/task/child-copy", child_tip),
+            ("refs/heads/work/goal-copy/copy-1", copy_tip),
+        ] {
+            git.text(&["checkout", "-q", "main"]).unwrap();
+            git.text(&["checkout", "-q", branch]).unwrap();
+            assert!(create_base(&git).unwrap().is_none(), "{branch}: no create form on a goal copy");
+            let before = git.text(&["for-each-ref"]).unwrap();
+            let files = git.status().unwrap();
+            let draft = CreateDefinition { base: DefinitionPin { reference: branch.into(), tip: tip.clone() },
+                kind: DefinitionKind::Ticket, title: "New ticket".into(), description: String::new() };
+            let result = record(&store, &actor(), &Request::Create(draft)).unwrap();
+            assert!(matches!(result, DefinitionResult::Refused { .. }),
+                "{branch}: new work never starts on a goal copy");
+            assert_eq!(git.text(&["for-each-ref"]).unwrap(), before, "{branch}: the refusal wrote nothing");
+            assert_eq!(git.status().unwrap(), files, "{branch}: the refusal changed no file");
+        }
+
+        // A goal child keeps its own goal-linked route.
+        git.text(&["checkout", "-q", "main"]).unwrap();
+        let child = crate::work_items::CreateDraft { kind: "ticket".into(), title: "Goal child".into(),
+            links: vec![Link { rel: "parent".into(), id: "goal-copy".into(), extra: Default::default() }], ..Default::default() };
+        assert!(store.create_as(&actor(), child).is_ok(), "a goal child keeps its existing route");
+    }
+
+    #[test]
     fn requirement_add_requires_a_configured_identity() {
         let (_owner, root, git, tip) = requirement_project();
         git.text(&["config", "user.name", ""]).unwrap();
         git.text(&["config", "user.email", ""]).unwrap();
         let store = WorkItems::open(&root).unwrap();
-        let error = record_requirement(&store, "alice", &draft(&tip, "Bracket.sc", 25.0)).unwrap_err().to_string();
+        let error = record_requirement(&store, &actor(), &draft(&tip, "Bracket.sc", 25.0)).unwrap_err().to_string();
         assert!(error.contains("Git has no author identity") && error.contains("user.name") && error.contains("user.email"), "{error}");
         assert_eq!(git.resolve("refs/heads/task/goal").unwrap(), tip);
     }
@@ -1101,7 +1265,7 @@ mod tests {
         git.text(&["update-ref", "refs/heads/task/goal", &moved, &tip]).unwrap();
         let store = WorkItems::open(&root).unwrap();
         for path in ["Missing.sc", "Other.sc", ".intcad/project.toml", "Bracket:1.sc"] {
-            let error = record_requirement(&store, "alice", &draft(&moved, path, 25.0)).unwrap_err().to_string();
+            let error = record_requirement(&store, &actor(), &draft(&moved, path, 25.0)).unwrap_err().to_string();
             assert!(error.contains("design") || error.contains("path") || error.contains("manifest"), "{path}: {error}");
             assert_eq!(git.resolve("refs/heads/task/goal").unwrap(), moved, "{path}: a refusal writes nothing");
         }
@@ -1116,13 +1280,13 @@ mod tests {
         let moved = git.commit_object(&tree, &[tip.clone()], "ticket\n").unwrap();
         git.text(&["update-ref", "refs/heads/task/goal", &moved, &tip]).unwrap();
         let store = WorkItems::open(&root).unwrap();
-        let error = record_requirement(&store, "alice", &draft(&moved, "Bracket.sc", 25.0)).unwrap_err().to_string();
+        let error = record_requirement(&store, &actor(), &draft(&moved, "Bracket.sc", 25.0)).unwrap_err().to_string();
         assert!(error.contains("editable goal"), "{error}");
 
         // An unfinished action blocks a new requirement before anything is staged.
         let journal = git.private("journal").unwrap();
         std::fs::write(journal.join("action.json"), b"{}").unwrap();
-        let error = record_requirement(&store, "alice", &draft(&moved, "Bracket.sc", 25.0)).unwrap_err().to_string();
+        let error = record_requirement(&store, &actor(), &draft(&moved, "Bracket.sc", 25.0)).unwrap_err().to_string();
         assert!(error.contains("unfinished action"), "{error}");
         std::fs::remove_file(journal.join("action.json")).unwrap();
 
@@ -1130,7 +1294,7 @@ mod tests {
         for title in ["", "line\nbreak", "control\u{7}title", &"x".repeat(201)] {
             let mut bad = draft(&moved, "Bracket.sc", 25.0);
             bad.title = title.into();
-            assert!(record_requirement(&store, "alice", &bad).is_err(), "{title:?} must be refused");
+            assert!(record_requirement(&store, &actor(), &bad).is_err(), "{title:?} must be refused");
         }
         assert_eq!(git.resolve("refs/heads/task/goal").unwrap(), moved);
     }
@@ -1174,7 +1338,7 @@ mod tests {
         let (_owner, root, git, tip) = requirement_project();
         let store = WorkItems::open(&root).unwrap();
         let RequirementResult::Recorded { commit, requirement, .. } =
-            record_requirement(&store, "alice", &draft(&tip, "Bracket.sc", 25.0)).unwrap() else {
+            record_requirement(&store, &actor(), &draft(&tip, "Bracket.sc", 25.0)).unwrap() else {
             panic!("the requirement was not recorded");
         };
         let goal = git.blob(&commit, &Item::path("goal")).unwrap().unwrap();

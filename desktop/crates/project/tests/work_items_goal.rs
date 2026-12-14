@@ -4,7 +4,7 @@ use common::Temp;
 use intcad_project::{
     project::tickets::{Host, Person},
     work_items::{
-        CheckResult, Git, Item, Link, format,
+        Actor, CheckResult, Git, Item, Link, actor_of_commit, format,
         panel::{GoalPublication, GoalReviewView, Panel, read_goal_history},
     },
 };
@@ -800,4 +800,61 @@ fn a_treesame_merge_that_omits_the_second_parent_closure_does_not_erase_it() {
         GoalPublication::Refused { .. }
     ));
     assert_eq!(repo.git.resolve(REFERENCE).unwrap(), repo.tip);
+}
+
+/// A project from before the agent-first plan: one standalone goal with a legacy
+/// `volume_limit` requirement and no typed `state` member. The native panel path must keep
+/// closing it for a person exactly as before; the new gated entry points are additions.
+#[test]
+fn a_legacy_volume_goal_still_closes_through_the_panel_path() {
+    let repo = Project::new(24.0);
+    let mut panel = repo.panel();
+    let review = repo.review(&mut panel);
+    assert!(review.can_confirm);
+    let check = review.check.clone().expect("the legacy volume check");
+    assert_eq!(check.result, CheckResult::Pass);
+    assert_eq!(check.measured, Some(24.0));
+
+    let GoalPublication::Recorded { receipt } = confirm(&mut panel, &host("alice"), &review) else {
+        panic!("a legacy volume goal still closes for a person");
+    };
+    assert_eq!(repo.git.resolve(REFERENCE).unwrap(), receipt.commit);
+    assert_eq!(
+        repo.git.parents(&receipt.commit).unwrap(),
+        [repo.tip.as_str()]
+    );
+    let history = read_goal_history(&repo.root, GOAL, &receipt.commit).unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].commit, receipt.commit);
+    assert_eq!(history[0].actor, "alice");
+    assert!(history[0].check.result == CheckResult::Pass);
+    let message = repo
+        .git
+        .text(&["show", "-s", "--format=%B", &receipt.commit])
+        .unwrap();
+    assert_eq!(
+        actor_of_commit(&message),
+        Some(Actor::human("alice").unwrap())
+    );
+}
+
+#[test]
+fn an_agent_cannot_close_a_legacy_goal_through_the_panel() {
+    let repo = Project::new(24.0);
+    let mut panel = repo.panel();
+    let agent = Host {
+        enabled: true,
+        agent: Some("claude".into()),
+        ..host("alice")
+    };
+    let job = panel
+        .begin_goal_review(&agent, &panel.context(), GOAL, &repo.tip)
+        .unwrap();
+    let review = panel.complete_goal_review(&agent, job.run()).unwrap();
+    assert!(review.can_confirm);
+    let refused = confirm(&mut panel, &agent, &review);
+    let GoalPublication::Refused { error, .. } = refused else {
+        panic!("an agent must not close a legacy goal through the panel: {refused:?}")
+    };
+    assert!(error.contains("only a person can do this"), "{error}");
 }

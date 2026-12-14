@@ -9,9 +9,15 @@ publish = false
 [lints]
 workspace = true
 
+[[test]]
+# The window's assistant session test calls the test-support hook that rebinds a contribution
+# copy, so this target builds only with that feature.
+name = "window_work"
+required-features = ["test-support"]
+
 [features]
 # Test-only hooks for the desktop host's integration tests.
-test-support = []
+test-support = ["intcad-project/test-support"]
 
 [dependencies]
 solidcore-record = { workspace = true }

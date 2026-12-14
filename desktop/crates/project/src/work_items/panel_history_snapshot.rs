@@ -905,6 +905,112 @@ fn model_geometry_at(
     })
 }
 
+/// One exact frozen alternative, with its native checks and the same detached
+/// scene used by historical snapshots. Neither carries a live document.
+pub struct DecisionOptionEvidence {
+    pub report: super::gate::GateReport,
+    pub requirement_changed: bool,
+    pub requirements_current: bool,
+    pub waiver: Option<super::kinds::Waiver>,
+    pub pins: Vec<(String, String)>,
+    pub model: Option<DecisionOptionModel>,
+}
+
+pub struct DecisionOptionModel {
+    pub camera: Camera,
+    pub scene: Scene,
+}
+
+pub(super) fn candidate_model(git: &Git, commit: &str, path: &str) -> Option<DecisionOptionModel> {
+    let (mode, object) = git.tree_entry(commit, path).ok().flatten()?;
+    let (camera, scene) = model_geometry_at(git, commit, &DeliverySnapshotModel { path: path.into(), mode, object }).ok()?;
+    Some(DecisionOptionModel { camera, scene })
+}
+
+impl DecisionOptionModel {
+    pub fn picture(&self, camera: &Camera) -> std::result::Result<String, String> {
+        panel_preview::capture_picture(&self.scene, camera)
+    }
+}
+
+pub struct ReviewedDecisionOption {
+    pub alternative: super::kinds::Alternative,
+    pub evidence: Option<DecisionOptionEvidence>,
+}
+
+pub fn decision_option_evidence(
+    root: &std::path::Path, goal: (&str, &str), decision: (&str, &str),
+) -> std::result::Result<Vec<ReviewedDecisionOption>, String> {
+    use super::{WorkItems, deliver, gate::{self, RequirementVerdict}, kinds};
+
+    let store = WorkItems::open_evidence_read(root).map_err(|error| error.to_string())?;
+    let git = store.git().clone().for_inbox_read();
+    let patterns = ["refs/heads", "refs/intcad/candidates"];
+    let refs = git.refs(&patterns).map_err(|error| error.to_string())?;
+    let tip = |reference: &str| refs.iter().find(|(name, _)| name == reference).map(|(_, tip)| tip.as_str());
+    if tip(&WorkItems::task_ref_for(goal.0)) != Some(goal.1)
+        || tip(&WorkItems::task_ref_for(decision.0)) != Some(decision.1)
+    {
+        return Err("the goal or decision moved".into());
+    }
+    let bytes = git.blob(decision.1, &Item::path(decision.0)).map_err(|error| error.to_string())?
+        .ok_or("the decision is unavailable")?;
+    let item = super::format::parse_item(&bytes).map_err(|error| error.to_string())?;
+    let spec = kinds::decision(&bytes).map_err(|error| error.to_string())?;
+    if item.id != decision.0 || spec.choice.is_some() {
+        return Err("the decision is no longer open".into());
+    }
+    let resolves = |id: &str| item.links.iter().any(|link| link.rel == "resolves" && link.id == id);
+    let read = |alternative: &kinds::Alternative| -> Option<DecisionOptionEvidence> {
+        let review_id = alternative.review.as_deref()?;
+        let review = deliver::read_review_record(&git, review_id).ok()?;
+        if alternative.candidate.as_deref() != Some(&review.commit)
+            || !review.item.as_deref().is_some_and(resolves)
+            || tip(&review.source_ref) != Some(review.source.as_str())
+            || tip(&review.target_ref) != Some(review.target.as_str())
+        {
+            return None;
+        }
+        let report = gate::evaluate_at(&git, goal.0, &review.commit, Some(goal.1)).ok()?;
+        if !report.current || !report.unreadable_items.is_empty() || report.candidate_tree != review.tree {
+            return None;
+        }
+        let requirement_changed = report.requirements.iter().any(|(_, verdict, _)| {
+            matches!(verdict, RequirementVerdict::NeedsCarry | RequirementVerdict::NotInCandidate)
+        });
+        let requirements_current = !requirement_changed && !report.requirements.iter().any(|(_, verdict, _)| {
+            matches!(verdict, RequirementVerdict::MissingTaskBranch | RequirementVerdict::Malformed(_))
+        });
+        let requirements: Vec<_> = report.requirements.iter()
+            .filter(|(id, verdict, _)| resolves(id) && matches!(verdict, RequirementVerdict::Miss | RequirementVerdict::Uncovered(_)))
+            .map(|(id, _, _)| id.clone()).collect();
+        let waiver = (requirements_current && !requirements.is_empty()).then_some(kinds::Waiver { candidate_tree: review.tree, requirements });
+        let mut pins = vec![
+            (review.source_ref, review.source), (review.target_ref, review.target),
+            (format!("refs/intcad/candidates/{review_id}"), review.commit.clone()),
+        ];
+        pins.extend(report.requirements.iter().filter_map(|(id, _, _)| {
+            let reference = WorkItems::task_ref_for(id);
+            let seen = tip(&reference)?.to_owned();
+            Some((reference, seen))
+        }));
+        let model = (|| {
+            let definition = git.blob(&review.commit, &Item::path(goal.0)).ok().flatten()?;
+            let path = kinds::goal(&definition).ok()?.design_path?;
+            candidate_model(&git, &review.commit, &path)
+        })();
+        Some(DecisionOptionEvidence { report, requirement_changed, requirements_current, waiver, pins, model })
+    };
+    let options = spec.alternatives.into_iter().map(|alternative| {
+        let evidence = read(&alternative);
+        ReviewedDecisionOption { alternative, evidence }
+    }).collect();
+    if git.final_probe().refs(&patterns).map_err(|error| error.to_string())? != refs {
+        return Err("the reviewed inputs moved while checking".into());
+    }
+    Ok(options)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -949,7 +1055,7 @@ mod tests {
                         selection: serde_json::Value::Null, method: "m".into(), version: "1".into(),
                         units: "mm3".into(),
                     },
-                    measured: Some(1.0), uncovered: Vec::new(), result: check::CheckResult::Pass,
+                    measured: Some(1.0), extents_mm: None, uncovered: Vec::new(), result: check::CheckResult::Pass,
                 },
             },
         }));
@@ -984,7 +1090,7 @@ mod tests {
         let mut activity = Vec::new();
         let mut changes = Vec::new();
         for _ in 0..2 {
-            let run = check::measure_volume(&root, &candidate, "item", "requirement").unwrap();
+            let run = check::measure_volume(&root, &crate::work_items::Actor::human("alice").unwrap(), &candidate, "item", "requirement").unwrap();
             let bytes = git.blob(&run.evidence_commit, &run.event_path).unwrap().unwrap();
             activity.push(DeliverySnapshotActivity {
                 path: run.event_path.clone(), event: format::parse_event(&bytes).unwrap(),
@@ -1030,7 +1136,7 @@ mod tests {
                 selection: serde_json::Value::Null, method: "m".into(), version: "1".into(),
                 units: "mm3".into(),
             },
-            measured: Some(1.0), uncovered: Vec::new(), result: check::CheckResult::Miss,
+            measured: Some(1.0), extents_mm: None, uncovered: Vec::new(), result: check::CheckResult::Miss,
         };
         let mut event = Event::new("check_measurement", "intcad.engine".into(), None);
         event.extra.insert("check".into(), serde_json::json!(check));

@@ -3,7 +3,7 @@ import { post } from '../host';
 import type { TicketsState, WorkItemsWriteNotice } from '../host';
 import { fill } from './shared';
 import { Button } from '@/ds/components/Button';
-import { WorkItemsOwned, useNoticeSignIn } from './ErrorNotice';
+import { WorkItemsOwned, useActorName, useNoticeSignIn } from './ErrorNotice';
 
 type Words = TicketsState['strings'];
 
@@ -34,6 +34,7 @@ function WorkItemsNotice({ notice, words, context, language, onViewHistory }: No
 }) {
   const details = useId();
   const owned = useContext(WorkItemsOwned);
+  const actorName = useActorName();
   const signIn = useNoticeSignIn(words);
   const [open, setOpen] = useState(false);
   const at = Number.isFinite(notice.at) && notice.at > 0
@@ -49,9 +50,10 @@ function WorkItemsNotice({ notice, words, context, language, onViewHistory }: No
     `target: ${notice.target}`,
     `commit: ${notice.commit}`,
     `receipt: ${notice.receiptPath}`,
+    notice.actor ? `actor: ${notice.actor}` : null,
     notice.error ? `error: ${notice.error.details}` : null,
   ].filter((line): line is string => line !== null).join('\n');
-  const who = notice.actor ?? words.workItemsNoticeYou;
+  const who = notice.actor ? actorName(notice.actor, words) : words.workItemsNoticeYou;
   const meta = at ? fill(words.workItemsNoticeBy, { actor: who, at }) : who;
   const title = notice.title ?? words.workItemsNoticeTitle;
   return (

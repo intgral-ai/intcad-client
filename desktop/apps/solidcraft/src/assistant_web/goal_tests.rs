@@ -12,6 +12,943 @@ use super::{AssistantWeb, SolveApp};
 
 const GOAL_REF: &str = "refs/heads/task/goal";
 
+fn decision_review_fixture(fixture: &mut Goal) -> (String, String, String) {
+    use intcad_project::work_items::{Actor, WorkItems, integrate::Integration, kinds::Alternative};
+    let receipt = delegate(fixture);
+    let goal = receipt["item"].as_str().unwrap().to_owned();
+    let store = WorkItems::open(&fixture.root).unwrap();
+    let person = Actor::human("alice").unwrap();
+    let requirement = store.load(&goal).unwrap().item.unwrap().links[0].id.clone();
+    let mut integration = Integration::start(&fixture.root, &WorkItems::task_ref_for(&goal), "refs/heads/main").unwrap();
+    let review = integration.finish_review(Some(&goal), &person, "Review this model").unwrap();
+    drop(integration);
+    let decision = store.open_decision(&person, "Choose the shape", "The bracket can be made two ways.",
+        &[goal.clone(), requirement], vec![
+            Alternative { id: "reviewed".into(), title: "Reviewed shape".into(), candidate: Some(review.commit),
+                review: Some(review.review), note: "Use the wide feet".into() },
+            Alternative { id: "unchecked".into(), title: "Unreviewed shape".into(), candidate: None,
+                review: None, note: String::new() },
+        ]).unwrap();
+    let context = fixture.state()["workItemsContext"].clone();
+    fixture.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
+    fixture.settle_read();
+    ui::work_items_session::bind(&mut fixture.app, &goal).unwrap();
+    (goal, decision.item.id, decision.commit)
+}
+
+fn open_decision_review(fixture: &mut Goal, goal: &str, decision: &str, seen: &str) -> Value {
+    let inbox = fixture.inbox(|inbox| inbox["requests"].as_array().unwrap().iter().any(|row| row["item"] == decision));
+    let context = fixture.state()["workItemsContext"].clone();
+    fixture.send(json!({"type":"ticket_work_items_request_open","context":context,
+        "generation":inbox["generation"],"goal":goal,"item":decision,"seen":seen})).unwrap();
+    assert!(fixture.state()["workItemsDecision"].is_object(),
+        "panel_decision: the main area needs a native review of this exact request");
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        fixture.app.logic(&fixture.ctx);
+        ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+        let state = fixture.state();
+        let review = &state["workItemsDecision"];
+        if review["options"].as_array().is_some_and(|options| !options.is_empty()) {
+            assert_eq!(review["item"], decision);
+            return review.clone();
+        }
+        assert!(Instant::now() < deadline, "panel_decision: the main area needs a native review of this exact request");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn panel_decision_returns_to_goal_and_resumes_once() {
+    use intcad_project::work_items::WorkItems;
+    let mut fixture = Goal::bare();
+    let (goal, decision, seen) = decision_review_fixture(&mut fixture);
+    let original = fixture.git.text(&["show-ref"]).unwrap();
+    let review = open_decision_review(&mut fixture, &goal, &decision, &seen);
+    let context = fixture.state()["workItemsContext"].clone();
+    let close = json!({"type":"ticket_work_items_decision_close","context":context,"review":review["id"]});
+    fixture.send(close).unwrap();
+    assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), original);
+    assert_eq!(fixture.state()["workItems"]["detail"]["id"], goal);
+    let mut review = open_decision_review(&mut fixture, &goal, &decision, &seen);
+    let mut choice = json!({"type":"ticket_work_items_decision_choose","context":context,"review":review["id"],
+        "option":"unchecked","reason":"The reviewed bracket is acceptable."});
+    assert!(fixture.send(choice.clone()).is_err());
+    assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), original);
+    choice["option"] = json!("reviewed");
+    let store = WorkItems::open(&fixture.root).unwrap();
+    let main = fixture.git.resolve("main").unwrap();
+    fixture.git.text(&["commit", "--allow-empty", "-qm", "Move the reviewed destination"]).unwrap();
+    if fixture.send(choice.clone()).is_ok() {
+        let result = fixture.inbox(|inbox| inbox["lastResponse"]["item"] == decision);
+        assert_eq!(result["lastResponse"]["error"], "changed");
+    }
+    assert_eq!(store.load(&decision).unwrap().tip, seen);
+    assert!(fixture.app.agent_chat.items.is_empty());
+    let stale = fixture.inbox(|_| true);
+    fixture.git.text(&["update-ref", "refs/heads/main", &main]).unwrap();
+    fixture.inbox(|inbox| inbox["generation"] != stale["generation"]);
+    fixture.send(json!({"type":"ticket_work_items_decision_close","context":context,"review":review["id"]})).unwrap();
+    review = open_decision_review(&mut fixture, &goal, &decision, &seen);
+    choice["review"] = review["id"].clone();
+    // The decision fixture already binds this goal to the Assistant session; the goal page is
+    // loaded so the continuation turn has the Work Items entry.
+    ready_assistant(&mut fixture);
+    ui::tickets::goal_page_reset(&mut fixture.app, true);
+    fixture.app.logic(&fixture.ctx);
+    fixture.send(choice.clone()).unwrap();
+    let saved = fixture.inbox(|inbox| inbox["lastResponse"]["item"] == decision && inbox["lastResponse"]["error"].is_null());
+    assert_eq!(saved["lastResponse"]["operation"], "choose");
+    assert!(fixture.send(choice).is_err());
+    let selected = store.load(&decision).unwrap();
+    assert_ne!(selected.tip, seen);
+    let item = selected.item.unwrap();
+    let decision = intcad_project::work_items::kinds::decision(&format::item_bytes(&item).unwrap()).unwrap();
+    let choice = decision.choice.unwrap();
+    assert_eq!(choice.waiver.unwrap().requirements.len(), 1);
+    assert_eq!(fixture.state()["workItems"]["detail"]["id"], goal);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !fixture.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })) {
+        let inbox = fixture.inbox(|_| true);
+        let _ = inbox;
+        assert!(Instant::now() < deadline, "the recorded choice did not start a continuation turn");
+        fixture.frame(vec![], false, |_| {});
+        fixture.app.logic(&fixture.ctx);
+        ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+        std::thread::yield_now();
+    }
+    let turns: Vec<_> = fixture.app.agent_chat.items.iter().filter_map(|item| match item {
+        ui::agent_chat::Item::User { text, .. } => Some(text.clone()),
+        _ => None,
+    }).collect();
+    assert_eq!(turns.len(), 1, "exactly one continuation turn: {turns:?}");
+    assert_eq!(turns[0], "The person chose Reviewed shape. Continue.",
+        "the continuation names the reviewed option's title");
+    assert!(!turns[0].contains("reviewed"), "the option's internal id is not shown: {turns:?}");
+    assert_eq!(saved["lastResponse"]["optionTitle"], "Reviewed shape",
+        "the recorded choice keeps its title for a retry");
+    // A stalled retry sends the recorded choice again, not the acceptance-conflict sentence.
+    assert_eq!(ui::agent_chat::test_queue_continuation(&mut fixture.app, "waiting"), true);
+    ui::agent_chat::test_expire_handoff(&mut fixture.app);
+    ui::agent_chat::test_poll_goal_handoff(&mut fixture.app, &fixture.ctx);
+    let context = fixture.state()["workItemsContext"].clone();
+    fixture.send(json!({"type":"ticket_work_items_continue_goal","context":context,"goal":goal})).unwrap();
+    assert_eq!(ui::agent_chat::test_handoff_text(&fixture.app).as_deref(),
+        Some("The person chose Reviewed shape. Continue."),
+        "a retried recorded choice names its title");
+}
+
+#[test]
+fn panel_accept_delivery_reconciles_interruption() {
+    let mut fixture = acceptance_goal();
+    let main = fixture.git.resolve("main").unwrap();
+    let request = fixture.request("accept_review", "acceptance");
+    let result = fixture.send(request);
+    assert!(result.is_ok(), "panel_accept_delivery: the host opens a review for exact acceptance: {result:?}");
+    fixture.settle();
+    let shown = fixture.state();
+    let reply = &shown["workItemsGoal"];
+    assert_eq!(reply["status"], "acceptance_ready", "{reply}");
+    assert_eq!(shown["expanded"], true, "the exact acceptance review owns the main area");
+    assert_eq!(fixture.git.resolve("main").unwrap(), main, "review alone must not publish");
+    let mut accept = fixture.request("accept_deliver", "deliver");
+    accept["type"] = json!("ticket_work_items_accept_deliver");
+    accept["review"] = reply["review"]["id"].clone();
+    accept["checked"] = json!([]);
+    ui::tickets::test_panic_next_publication_worker(&fixture.root);
+    let release = ui::tickets::test_stall_next_tickets_worker(&mut fixture.app);
+    fixture.send(accept.clone()).unwrap();
+    assert!(ui::tickets::goal_publishing(&fixture.app));
+    assert!(ui::tickets::test_save_blocked(&fixture.app, "file.save", &json!({})));
+    assert!(ui::tickets::test_save_blocked(&fixture.app, "file.save_as", &json!({"path": fixture.root.join("Copy.sc")})));
+    release.send(()).unwrap();
+    fixture.settle_publication();
+    let reply = fixture.state()["workItemsGoal"].clone();
+    assert_eq!(reply["result"]["status"], "uncertain", "{reply}");
+    assert_eq!(fixture.git.resolve("main").unwrap(), main, "a disconnected worker must not claim delivery");
+    accept["request"] = json!("retry-old-review");
+    assert!(fixture.send(accept).is_err(), "a disconnected approval cannot be replayed");
+}
+
+#[test]
+fn panel_accept_delivery_reconciles_a_lost_acknowledgement_after_the_write() {
+    let mut fixture = acceptance_goal();
+    let main = fixture.git.resolve("main").unwrap();
+    let request = fixture.request("accept_review", "acceptance");
+    fixture.send(request).unwrap();
+    fixture.settle();
+    let reply = fixture.state()["workItemsGoal"].clone();
+    assert_eq!(reply["status"], "acceptance_ready", "{reply}");
+    let mut accept = fixture.request("accept_deliver", "deliver");
+    accept["type"] = json!("ticket_work_items_accept_deliver");
+    accept["review"] = reply["review"]["id"].clone();
+    accept["checked"] = json!([]);
+    ui::tickets::test_lose_next_publication_completion(&fixture.root);
+    fixture.send(accept).unwrap();
+    fixture.settle_publication();
+    // The accepted delivery wrote its receipt; only the answer was lost.
+    let after = fixture.git.resolve("main").unwrap();
+    assert_ne!(after, main, "the accepted delivery wrote its receipt");
+    let receipts = intcad_project::work_items::deliver::history(&fixture.root, "goal", "refs/heads/main", &after)
+        .unwrap().receipts;
+    assert_eq!(receipts.len(), 1);
+    assert!(receipts[0].present && !receipts[0].undone, "the exact delivery receipt is present");
+    let reply = fixture.state()["workItemsGoal"].clone();
+    let status = reply["result"]["status"].as_str().unwrap_or("");
+    assert!(status == "recorded" || status == "uncertain",
+        "a lost acknowledgement after the write reads as recorded or uncertain, never a refusal: {reply}");
+}
+
+#[test]
+fn panel_accept_delivery_records_only_the_action_the_person_chose() {
+    for action in ["deliver", "later", "decline"] {
+        let mut fixture = acceptance_goal();
+        let main = fixture.git.resolve("main").unwrap();
+        let request = fixture.request("accept_review", "acceptance");
+        fixture.send(request).unwrap();
+        fixture.settle();
+        let reply = fixture.state()["workItemsGoal"].clone();
+        assert_eq!(reply["status"], "acceptance_ready", "{reply}");
+        let mut accept = fixture.request("accept_deliver", "respond");
+        accept["type"] = json!(format!("ticket_work_items_accept_{action}"));
+        accept["review"] = reply["review"]["id"].clone();
+        accept["checked"] = json!([]);
+        accept["reason"] = json!("Check the mounting faces again");
+        fixture.send(accept).unwrap();
+        fixture.settle_publication();
+        let reply = fixture.state()["workItemsGoal"].clone();
+        assert_eq!(reply["result"]["status"], "recorded", "{action}: {reply}");
+        let after = fixture.git.resolve("main").unwrap();
+        let tip = fixture.git.resolve(GOAL_REF).unwrap();
+        let events = intcad_project::work_items::WorkItems::open(&fixture.root).unwrap().events_at("goal", &tip).unwrap();
+        match action {
+            "deliver" => {
+                assert_ne!(main, after);
+                assert_eq!(tip, fixture.tip, "delivery is the only persisted completion");
+                let receipts = intcad_project::work_items::deliver::history(&fixture.root, "goal", "refs/heads/main", &after).unwrap().receipts;
+                assert_eq!(receipts.len(), 1);
+                assert_eq!(receipts[0].event.extra["acceptance"]["reviewer"], "alice");
+            }
+            "later" => {
+                assert_eq!(main, after);
+                assert!(events.iter().any(|event| event.kind == "goal_closure" && event.extra.contains_key("acceptance")));
+            }
+            _ => {
+                assert_eq!(main, after);
+                assert!(events.iter().any(|event| event.text.as_deref() == Some("Check the mounting faces again")));
+                assert_eq!(reply["handed_back"], false);
+            }
+        }
+        let mut close = fixture.request("close", "respond");
+        close["tip"] = reply["tip"].clone();
+        fixture.send(close).unwrap();
+        assert_eq!(fixture.state()["expanded"], false, "closing acceptance returns the main area");
+    }
+}
+
+#[test]
+fn panel_accept_delivery_is_the_only_goal_publication() {
+    let mut fixture = acceptance_goal();
+    let main = fixture.git.resolve("main").unwrap();
+    let confirm = prepare_formal_comparison(&mut fixture, DELIVERY_REF);
+    let result = fixture.send(confirm);
+    assert!(result.is_err(), "panel_accept_delivery: a goal comparison may not publish");
+    assert_eq!(fixture.git.resolve("main").unwrap(), main);
+}
+
+#[test]
+fn panel_accept_delivery_review_cannot_freeze_after_account_change() {
+    let mut fixture = acceptance_goal();
+    let before = fixture.git.refs(&["refs/intcad/candidates"]).unwrap();
+    let release = ui::tickets::test_stall_next_tickets_worker(&mut fixture.app);
+    let request = fixture.request("accept_review", "parked-acceptance");
+    fixture.send(request).unwrap();
+    fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
+    release.send(()).unwrap();
+    fixture.settle();
+    assert_eq!(fixture.git.refs(&["refs/intcad/candidates"]).unwrap(), before,
+        "panel_accept_delivery: a revoked writer must not freeze a candidate");
+}
+
+#[test]
+fn panel_accept_delivery_later_refuses_dirty_destination() {
+    let mut fixture = acceptance_goal();
+    let request = fixture.request("accept_review", "acceptance");
+    fixture.send(request).unwrap();
+    fixture.settle();
+    let reply = fixture.state()["workItemsGoal"].clone();
+    assert_eq!(reply["status"], "acceptance_ready", "{reply}");
+    std::fs::write(fixture.root.join("Box.sc"), b"saved but unrecorded").unwrap();
+    let mut accept = fixture.request("accept_deliver", "accept-later-dirty");
+    accept["type"] = json!("ticket_work_items_accept_later");
+    accept["review"] = reply["review"]["id"].clone();
+    accept["checked"] = json!([]);
+    fixture.send(accept).unwrap();
+    fixture.settle_publication();
+    assert_eq!(fixture.git.resolve(GOAL_REF).unwrap(), fixture.tip,
+        "panel_accept_delivery: accepting for later must not close against unrecorded changes");
+}
+
+#[test]
+fn panel_accept_delivery_decline_projects_the_recorded_return() {
+    let mut fixture = acceptance_goal();
+    let request = fixture.request("accept_review", "acceptance");
+    fixture.send(request).unwrap();
+    fixture.settle();
+    let reply = fixture.state()["workItemsGoal"].clone();
+    let mut accept = fixture.request("accept_deliver", "return-review");
+    accept["type"] = json!("ticket_work_items_accept_decline");
+    accept["review"] = reply["review"]["id"].clone();
+    accept["reason"] = json!("The mounting edge needs another pass");
+    fixture.send(accept).unwrap();
+    fixture.settle_publication();
+    let inbox = fixture.inbox(|inbox| {
+        inbox["goals"][0]["seen"].as_str().is_some_and(|seen| Some(seen) != reply["tip"].as_str())
+    });
+    assert_eq!(inbox["goals"][0]["outcome"]["kind"], "returned",
+        "panel_accept_delivery: a recorded return must replace the review offer");
+    let store = intcad_project::work_items::WorkItems::open(&fixture.root).unwrap();
+    let actor = intcad_project::work_items::Actor::human("alice").unwrap();
+    store.comment("goal", &actor, "I have added a note about the edge.", None).unwrap();
+    let tip = fixture.git.resolve(GOAL_REF).unwrap();
+    let inbox = fixture.inbox(|inbox| inbox["goals"][0]["seen"] == tip);
+    assert_eq!(inbox["goals"][0]["outcome"]["kind"], "returned",
+        "panel_accept_delivery: a follow-up comment must not bring back the same acceptance offer");
+}
+
+fn acceptance_goal() -> Goal {
+    let mut fixture = Goal::bare();
+    let mut goal = Item::new("goal".into(), "goal", "Finish the box".into());
+    intcad_project::work_items::kinds::set_goal(&mut goal, &intcad_project::work_items::kinds::GoalSpec {
+        delivery_target: Some("refs/heads/main".into()), design_path: Some("Box.sc".into()),
+    });
+    let tree = fixture.git.tree_from(Some(&fixture.tip), &[(Item::path("goal"), Some(format::item_bytes(&goal).unwrap()))]).unwrap();
+    let actor = intcad_project::work_items::Actor::human("alice").unwrap();
+    let tip = fixture.git.commit_object(&tree, &[fixture.tip.clone()],
+        &format!("Work Items: prepare goal\n\n{}", actor.trailers())).unwrap();
+    fixture.git.text(&["update-ref", GOAL_REF, &tip, &fixture.tip]).unwrap();
+    fixture.tip = tip;
+    let context = fixture.state()["workItemsContext"].clone();
+    fixture.post(json!({"type":"ticket_work_items_refresh","context":context}));
+    fixture.settle_read();
+    fixture
+}
+
+#[test]
+fn panel_delivery_result_reads_evidence_and_undoes() {
+    use intcad_project::work_items::{Actor, Integration, deliver::accept_and_deliver_goal};
+    let mut fixture = acceptance_goal();
+    let actor = Actor::human("alice").unwrap();
+    let parent = fixture.git.resolve("main").unwrap();
+    let mut integration = Integration::start(&fixture.root, GOAL_REF, DELIVERY_REF).unwrap();
+    let review = integration.finish_review(Some("goal"), &actor, "Reviewed box").unwrap();
+    drop(integration);
+    let delivery = accept_and_deliver_goal(&fixture.root, &actor, "goal", &review.review, &parent, &[]).unwrap();
+    let outcome = |inbox: &Value| inbox["goals"].as_array().unwrap().iter().find(|row| row["goal"] == "goal")
+        .map_or(Value::Null, |goal| goal["outcome"].clone());
+    let delivered = outcome(&fixture.inbox(|inbox| outcome(inbox)["kind"] == "delivered"));
+    assert_eq!(delivered["delivery"]["commit"], delivery.commit,
+        "panel_delivery_result: the goal must explain the exact recorded delivery");
+    assert_eq!(delivered["delivery"]["evidence"]["reviewer"], "alice");
+    assert_eq!(delivered["delivery"]["designPath"], "Box.sc",
+        "panel_delivery_result: the delivered model entry pins the exact project path");
+    assert_eq!(delivered["delivery"]["evidence"]["rows"], json!([]));
+    let history = open_goal_history(&mut fixture, &delivery.commit);
+    let open = snapshot_open(&mut fixture, &history, "delivered-model");
+    fixture.post(open.clone());
+    settle_snapshot(&mut fixture);
+    let inventory = fixture.state()["workItemsSnapshot"]["view"].clone();
+    assert_eq!(inventory["request"]["commit"], delivery.commit);
+    let model = snapshot_model(&open, &inventory["request"], "Box.sc", "delivery-model");
+    fixture.post(model);
+    settle_snapshot(&mut fixture);
+    let model = fixture.state()["workItemsSnapshot"]["model"].clone();
+    if model["status"] == "ready" {
+        let picture = &model["png"];
+        let mut move_camera = json!({"type":"ticket_work_items_snapshot_camera","page":open["page"],
+            "context":open["context"],"snapshot":inventory["request"]["id"],"model":"obsolete-model",
+            "motion":{"mode":"orbit","dx":64,"dy":0}});
+        fixture.post(move_camera.clone());
+        assert_eq!(fixture.state()["workItemsSnapshot"]["model"]["png"], *picture, "obsolete model cannot turn the preview");
+        move_camera["model"] = json!("delivery-model");
+        fixture.post(move_camera.clone());
+        assert_ne!(fixture.state()["workItemsSnapshot"]["model"]["png"], *picture, "turning shows a different detached view");
+        move_camera["motion"] = json!({"mode":"reset"});
+        fixture.post(move_camera);
+        assert_eq!(fixture.state()["workItemsSnapshot"]["model"]["png"], *picture);
+    } else {
+        assert_eq!(model["status"], "render_failed", "{model}");
+    }
+    fixture.post(json!({"type":"ticket_work_items_snapshot_close","page":open["page"],
+        "context":open["context"],"snapshot":open["request"]}));
+    let page = fixture.state()["workItemsGoalPage"].clone();
+    let request = json!({"type":"ticket_work_items_delivery_change_preview", "page":page, "context":history["context"],
+        "generation":history["generation"], "item":"goal","target":DELIVERY_REF,"tip":history["tip"],"request":"undo-explained-delivery",
+        "commit":delivery.commit,"receiptPath":delivery.receipt,"change":{"operation":"undo"}});
+    confirm_delivery_change(&mut fixture, request);
+    assert_eq!(fixture.state()["workItemsDeliveryChange"]["result"]["status"], "recorded");
+    let undone = outcome(&fixture.inbox(|inbox| outcome(inbox)["kind"] == "undone"));
+    assert_eq!(undone["delivery"]["commit"], delivery.commit, "undo still refers to the same delivery");
+    open_goal_page(&mut fixture);
+    assert_eq!(outcome(&fixture.inbox(|inbox| outcome(inbox)["kind"] == "undone"))["delivery"]["path"], delivery.receipt);
+}
+
+#[test]
+fn panel_decision_refuses_an_older_requirement_definition() {
+    use intcad_project::work_items::WorkItems;
+    let mut fixture = Goal::bare();
+    let (goal, decision, seen) = decision_review_fixture(&mut fixture);
+    let store = WorkItems::open(&fixture.root).unwrap();
+    let requirement = store.load(&goal).unwrap().item.unwrap().links[0].id.clone();
+    let previous = store.load(&requirement).unwrap();
+    let mut revised = previous.item.unwrap();
+    revised.title.push_str(" and the slots");
+    // Model a valid human definition edit whose carry has not reached the goal.
+    let tree = fixture.git.tree_from(Some(&previous.tip), &[
+        (Item::path(&requirement), Some(format::item_bytes(&revised).unwrap())),
+    ]).unwrap();
+    let person = intcad_project::work_items::Actor::human("alice").unwrap();
+    let edited = fixture.git.commit_object(&tree, &[previous.tip.clone()],
+        &format!("Work Items: edit requirement\n\n{}", person.trailers())).unwrap();
+    fixture.git.text(&["update-ref", &WorkItems::task_ref_for(&requirement), &edited, &previous.tip]).unwrap();
+    let review = open_decision_review(&mut fixture, &goal, &decision, &seen);
+    let option = &review["options"][0];
+    assert_eq!(option["ready"], false, "panel_decision: an older requirement cannot be waived by this review");
+    assert_eq!(option["requirementChanged"], true, "the person needs to know why this review is stale");
+    assert!(option["checks"].as_array().unwrap().iter().any(|check| check["verdict"] == "requirement_changed"),
+        "panel_decision: the check row must explain the changed requirement");
+    let context = fixture.state()["workItemsContext"].clone();
+    assert!(fixture.send(json!({"type":"ticket_work_items_decision_choose","context":context,"review":review["id"],
+        "option":"reviewed","reason":"Accept it"})).is_err());
+    assert_eq!(store.load(&decision).unwrap().tip, seen);
+}
+
+#[test]
+fn panel_preview_does_not_drive_pending_recovery() {
+    use intcad_project::work_items::Recovery;
+    let mut fixture = Goal::bare();
+    let (goal, decision, seen) = decision_review_fixture(&mut fixture);
+    let review = open_decision_review(&mut fixture, &goal, &decision, &seen);
+    let context = fixture.state()["workItemsContext"].clone();
+    let action = |kind| json!({"type":kind,"context":context,"review":review["id"],
+        "option":"reviewed","dx":25,"dy":12}).to_string();
+    ui::tickets::test_pending_recovery(&mut fixture.app, vec![
+        Recovery::PublicationCompleted { action: "preview-must-not-recover".into(), paths: vec!["Box.sc".into()] },
+    ]);
+    for kind in ["ticket_work_items_preview_open", "ticket_work_items_preview_orbit", "ticket_work_items_preview_pan",
+        "ticket_work_items_preview_zoom", "ticket_work_items_preview_reset", "ticket_work_items_preview_close",
+        "ticket_work_items_decision_close"]
+    {
+        ui::tickets::receive(&mut fixture.app, &fixture.ctx, &action(kind)).unwrap();
+        assert!(ui::tickets::test_recovery_pending(&fixture.app), "{kind} drove recovery on the preview command path");
+    }
+    fixture.state();
+    assert!(!ui::tickets::test_recovery_pending(&fixture.app), "normal lifecycle still owns recovery");
+}
+
+#[test]
+fn panel_preview_and_review_can_close_without_a_readable_checkout() {
+    let mut fixture = Goal::bare();
+    let (goal, decision, seen) = decision_review_fixture(&mut fixture);
+    let review = open_decision_review(&mut fixture, &goal, &decision, &seen);
+    let context = fixture.state()["workItemsContext"].clone();
+    fixture.send(json!({"type":"ticket_work_items_preview_open","context":context,
+        "review":review["id"],"option":"reviewed"})).unwrap();
+    let git = fixture.root.join(".git");
+    let unavailable = fixture.root.join(".git-unavailable");
+    std::fs::rename(&git, &unavailable).unwrap();
+    let close = |kind| json!({"type":kind,"context":context,"review":review["id"],"option":"reviewed"}).to_string();
+    let preview = ui::tickets::receive(&mut fixture.app, &fixture.ctx, &close("ticket_work_items_preview_close"));
+    let decision = ui::tickets::receive(&mut fixture.app, &fixture.ctx, &close("ticket_work_items_decision_close"));
+    std::fs::rename(&unavailable, &git).unwrap();
+    assert!(preview.is_ok() && decision.is_ok(), "local dismissal must not require a readable checkout: {preview:?} {decision:?}");
+    assert!(fixture.state()["workItemsDecision"].is_null());
+}
+
+#[test]
+fn panel_preview_keeps_dirty_document_and_binding() {
+    let render_picture = std::env::var_os("INTCAD_TEST_DECISION_CAPTURE").is_some();
+    if render_picture { ui::gpu::install_cpu_picture_renderer(); }
+    let mut fixture = Goal::bare();
+    let (goal, decision, seen) = decision_review_fixture(&mut fixture);
+    fixture.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+    fixture.app.session.selection = vec![solidcraft_engine::Sel::Body { name: "Sphere".into() }];
+    assert!(fixture.app.session.is_dirty());
+    let design = solidcraft_engine::io::write_design(&fixture.app.session.design());
+    let uid = fixture.app.session.uid;
+    let camera = fixture.app.cam;
+    let selection = fixture.app.session.selection.clone();
+    let path = fixture.app.session.path.clone().unwrap();
+    let saved = std::fs::read(&path).unwrap();
+    let bound = fixture.inbox(|inbox| inbox["goals"].as_array().unwrap().iter()
+        .any(|row| row["goal"] == goal && row["session"].is_number()));
+    let session = bound["goals"].as_array().unwrap().iter().find(|row| row["goal"] == goal).unwrap()["session"].clone();
+    let review = open_decision_review(&mut fixture, &goal, &decision, &seen);
+    let context = fixture.state()["workItemsContext"].clone();
+    let pin = json!({"type":"ticket_work_items_preview_open","context":context,"review":review["id"],"option":"reviewed"});
+    fixture.send(pin).unwrap();
+    let first = fixture.state()["workItemsDecision"]["preview"].clone();
+    fixture.send(json!({"type":"ticket_work_items_preview_orbit","context":context,"review":review["id"],
+        "option":"reviewed","dx":35,"dy":17})).unwrap();
+    let rotated = fixture.state()["workItemsDecision"]["preview"].clone();
+    assert_ne!(rotated["pose"], first["pose"]);
+    if render_picture {
+        assert!(first["picture"].as_str().unwrap().starts_with("iVBOR"));
+        assert!(rotated["picture"].as_str().unwrap().starts_with("iVBOR"));
+        assert_ne!(rotated["picture"], first["picture"]);
+    }
+    let move_camera = |fixture: &mut Goal, kind| {
+        let sent = fixture.send(json!({"type":kind,"context":context,"review":review["id"],"option":"reviewed","dx":30,"dy":-40}));
+        assert!(sent.is_ok(), "panel_preview: the detached camera accepts {kind}: {sent:?}");
+        fixture.state()["workItemsDecision"]["preview"].clone()
+    };
+    let zoomed = move_camera(&mut fixture, "ticket_work_items_preview_zoom");
+    assert_ne!(zoomed["pose"], rotated["pose"]);
+    let panned = move_camera(&mut fixture, "ticket_work_items_preview_pan");
+    assert_ne!(panned["pose"], zoomed["pose"]);
+    if render_picture {
+        assert_ne!(zoomed["picture"], rotated["picture"]);
+        assert_ne!(panned["picture"], zoomed["picture"]);
+    }
+    let reset = move_camera(&mut fixture, "ticket_work_items_preview_reset");
+    assert_eq!(reset, first, "Reset restores the initial camera and picture");
+    fixture.send(json!({"type":"ticket_work_items_preview_close","context":context,"review":review["id"],"option":"reviewed"})).unwrap();
+    assert_eq!(fixture.state()["workItemsDecision"]["id"], review["id"]);
+    assert_eq!(fixture.app.session.uid, uid);
+    assert_eq!(fixture.app.cam, camera);
+    assert_eq!(fixture.app.session.selection, selection);
+    assert!(fixture.app.session.is_dirty());
+    assert_eq!(solidcraft_engine::io::write_design(&fixture.app.session.design()), design);
+    assert_eq!(fixture.app.session.path.as_deref(), Some(path.as_str()));
+    assert_eq!(std::fs::read(&path).unwrap(), saved);
+    let after = fixture.state();
+    assert_eq!(after["workItemsInbox"]["goals"].as_array().unwrap().iter().find(|row| row["goal"] == goal).unwrap()["session"], session);
+}
+
+
+#[test]
+fn panel_partial_confirmation_refuses_the_previous_assistant_page_activation() {
+    use intcad_project::work_items::{Actor, CreateDraft, WorkItems};
+
+    let mut fixture = Goal::bare();
+    let store = WorkItems::open(&fixture.root).unwrap();
+    let person = Actor::human("alice").unwrap();
+    let requirement = store.create_as(&person, CreateDraft {
+        kind: "requirement".into(), title: "Keep the mounting holes".into(),
+        description: "Leave the four slots open".into(), extra: serde_json::from_value(json!({"state":"pending"})).unwrap(),
+        ..Default::default()
+    }).unwrap();
+    let goal = store.create_as(&person, CreateDraft {
+        kind: "goal".into(), title: "Bracket".into(),
+        links: vec![Link { rel: "requires".into(), id: requirement.item.id.clone(), extra: Default::default() }],
+        ..Default::default()
+    }).unwrap().item.id;
+    ui::work_items_session::bind(&mut fixture.app, &goal).unwrap();
+    let inbox = fixture.inbox(|inbox| inbox["requests"].as_array().unwrap().iter()
+        .any(|row| row["item"] == requirement.item.id));
+    let mut web = AssistantWeb::default();
+    let mut state = || serde_json::from_str::<Value>(&ui::agent_chat::web::state(&mut fixture.app)).unwrap();
+    let old = state();
+    web.receive(&mut fixture.app, &fixture.ctx, r#"{"type":"ready"}"#);
+    let live: Value = serde_json::from_str(&ui::agent_chat::web::state(&mut fixture.app)).unwrap();
+    let mut action = json!({"type":"ticket_work_items_request_respond","activation":old["ticketActivation"],
+        "generation":inbox["generation"],"goal":goal,"item":requirement.item.id,"seen":requirement.commit,
+        "response":{"kind":"confirm"}});
+    assert!(ui::agent_chat::web::act(&mut fixture.app, &fixture.ctx, &action.to_string()).is_err(),
+        "panel_partial_confirmation: an earlier Assistant page cannot respond after the page reload");
+    assert_ne!(old["ticketActivation"], live["ticketActivation"]);
+    assert_eq!(old["workItemsInbox"]["generation"], live["workItemsInbox"]["generation"]);
+    assert_eq!(store.load(&requirement.item.id).unwrap().tip, requirement.commit);
+    action["activation"] = live["ticketActivation"].clone();
+    ui::agent_chat::web::act(&mut fixture.app, &fixture.ctx, &action.to_string()).unwrap();
+    fixture.inbox(|inbox| inbox["lastResponse"]["item"] == requirement.item.id && inbox["lastResponse"]["error"].is_null());
+    assert_ne!(store.load(&requirement.item.id).unwrap().tip, requirement.commit);
+}
+
+#[test]
+fn panel_partial_confirmation_and_stale_card() {
+    use intcad_project::work_items::{Actor, CreateDraft, WorkItems};
+    use ui::tickets::work_items_inbox::{HumanAction, HumanResponse, apply_human};
+
+    let mut fixture = Goal::bare();
+    let store = WorkItems::open(&fixture.root).unwrap();
+    let person = Actor::human("alice").unwrap();
+    let ideas: Vec<_> = ["Keep the mounting holes", "Inspect the finish"].into_iter().map(|title| {
+        store.create_as(&person, CreateDraft {
+            kind: "requirement".into(), title: title.into(),
+            extra: serde_json::from_value(json!({"state":"pending","source":{"kind":"person","quote":title}})).unwrap(),
+            ..Default::default()
+        }).unwrap().item.id
+    }).collect();
+    let goal = store.create_as(&person, CreateDraft {
+        kind: "goal".into(), title: "Bracket".into(), links: ideas.iter().map(|id| Link {
+            rel: "requires".into(), id: id.clone(), extra: Default::default(),
+        }).collect(), ..Default::default()
+    }).unwrap();
+    let id = &goal.item.id;
+    // An already-open task branch lets confirmation land but prevents its tree-only carry.
+    let owner = Temp::new("pending-carry");
+    let copy = owner.join("copy");
+    fixture.git.text(&["worktree", "add", copy.to_str().unwrap(), &format!("task/{id}")]).unwrap();
+    fixture.worktrees.push(copy.clone());
+    fixture.worktree_owners.push(owner);
+    ui::work_items_session::bind(&mut fixture.app, id).unwrap();
+    let first = fixture.inbox(|inbox| inbox["requests"].as_array().unwrap().iter().filter(|row| row["goal"] == *id).count() == 2);
+    let request = first["requests"].as_array().unwrap().iter().find(|row| row["item"] == ideas[0]).unwrap();
+    let saved = |action| HumanResponse {
+        generation: first["generation"].as_u64().unwrap(), goal: id.clone(), item: ideas[0].clone(),
+        seen: request["seen"].as_str().unwrap().into(), action,
+    };
+    apply_human(&mut fixture.app, saved(HumanAction::Confirm)).unwrap();
+    let partial = fixture.inbox(|inbox| inbox["lastResponse"]["item"] == ideas[0]);
+    assert_eq!(partial["lastResponse"]["skippedGoals"], json!([id]));
+    let outstanding = partial["requests"].as_array().unwrap();
+    assert!(outstanding.iter().any(|row| row["item"] == ideas[1] && row["kind"] == "confirm"));
+    let carry = outstanding.iter().find(|row| row["item"] == ideas[0] && row["kind"] == "carry")
+        .expect("panel_partial_confirmation: the confirmed requirement still has a derived carry request");
+    let mut reopened_session = Session::default();
+    reopened_session.path = fixture.app.session.path.clone();
+    reopened_session.mark_saved();
+    let mut reopened = SolveApp::new(reopened_session, Default::default());
+    reopened.account = ui::account::State::with_port(Box::new(Account::signed_in("alice")));
+    reopened.preferences.part_tickets = true;
+    ui::tickets::set_host(&mut reopened, true);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        reopened.logic(&fixture.ctx);
+        ui::tickets::poll_background(&mut reopened, &fixture.ctx);
+        let state: Value = serde_json::from_str(&ui::tickets::page_state(&mut reopened)).unwrap();
+        let inbox = &state["workItemsInbox"];
+        if inbox["loaded"] == true {
+            assert!(inbox["lastResponse"].is_null());
+            let rows = inbox["requests"].as_array().unwrap();
+            assert!(rows.iter().any(|row| row["item"] == ideas[0] && row["kind"] == "carry"));
+            assert!(rows.iter().any(|row| row["item"] == ideas[1] && row["kind"] == "confirm"));
+            break;
+        }
+        assert!(Instant::now() < deadline, "the reopened inbox did not load");
+        std::thread::yield_now();
+    }
+    let before = fixture.git.text(&["show-ref"]).unwrap();
+    let chat_state: Value = serde_json::from_str(&ui::agent_chat::web::state(&mut fixture.app)).unwrap();
+    let stale = json!({"type":"ticket_work_items_request_respond","activation":chat_state["ticketActivation"],"generation":first["generation"],"goal":id,
+        "item":ideas[0],"seen":request["seen"],"response":{"kind":"confirm"}});
+    assert!(ui::agent_chat::web::act(&mut fixture.app, &fixture.ctx, &stale.to_string()).is_err());
+    assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), before);
+    assert!(!fixture.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })));
+
+    fixture.git.text(&["worktree", "remove", copy.to_str().unwrap()]).unwrap();
+    let response = |row: &Value, action: Value| json!({
+        "type":"ticket_work_items_request_respond","generation":partial["generation"],"goal":id,
+        "item":row["item"],"seen":row["seen"],"response":action,
+    });
+    let mut retry = response(carry, json!({"kind":"carry"}));
+    retry["context"] = fixture.state()["workItemsContext"].clone();
+    fixture.send(retry).unwrap();
+    let after = fixture.inbox(|inbox| inbox["requests"].as_array().unwrap().iter().all(|row| row["kind"] != "carry"));
+    let definition = store.load(&ideas[0]).unwrap();
+    let tip = store.load(id).unwrap().tip;
+    let path = Item::path(&ideas[0]);
+    assert_eq!(fixture.git.blob(&tip, &path).unwrap(), fixture.git.blob(&definition.tip, &path).unwrap());
+    let pending = after["requests"].as_array().unwrap().iter().find(|row| row["item"] == ideas[1]).unwrap();
+    let edit = json!({"type":"ticket_work_items_request_respond","activation":chat_state["ticketActivation"],"generation":after["generation"],"goal":id,
+        "item":ideas[1],"seen":pending["seen"],"response":{"kind":"edit","title":"Keep the finish intact",
+        "constraint":{"kind":"volume","design":"Box.sc","max_mm3":123.0}}});
+    ui::agent_chat::web::act(&mut fixture.app, &fixture.ctx, &edit.to_string()).unwrap();
+    let edited = fixture.inbox(|inbox| inbox["requests"].as_array().unwrap().iter().any(|row| row["item"] == ideas[1] && row["edited"] == true));
+    let row = edited["requests"].as_array().unwrap().iter().find(|row| row["item"] == ideas[1]).unwrap();
+    assert_eq!(row["kind"], "confirm");
+    assert_eq!(row["source"]["quote"], "Inspect the finish");
+    assert_eq!(row["constraint"]["max_mm3"], 123.0);
+    let chat: Value = serde_json::from_str(&ui::agent_chat::web::state(&mut fixture.app)).unwrap();
+    assert_eq!(chat["workItemsInbox"], edited);
+    fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("")));
+    assert!(ui::agent_chat::web::act(&mut fixture.app, &fixture.ctx, &edit.to_string()).is_err());
+}
+
+fn delegate(fixture: &mut Goal) -> Value {
+    let state = fixture.state();
+    let context = &state["workItemsContext"];
+    fixture.send(json!({"type":"ticket_work_items_delegate_goal","context":context,"request":"delegate",
+        "draft":{"description":"Improve the bracket","design":"Box.sc","requirements":["Keep the mounting holes","Check the finish"],"extract":true}}))
+        .expect("the native handoff admits a goal with requirements");
+    settle_delegation(fixture)
+}
+
+fn settle_delegation(fixture: &mut Goal) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        fixture.app.logic(&fixture.ctx);
+        ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+        let receipt = fixture.state()["workItems"]["definitionReceipt"].clone();
+        if receipt["request"] == "delegate" {
+            return receipt;
+        }
+        assert!(Instant::now() < deadline, "{receipt}");
+        std::thread::yield_now();
+    }
+}
+
+fn ready_assistant(fixture: &mut Goal) {
+    use ui::agent_chat::backend::{ChatBackend, Event, PromptPart};
+    struct Ready;
+    impl ChatBackend for Ready {
+        fn poll(&mut self) -> Vec<Event> { Vec::new() }
+        fn prompt(&mut self, _: &[PromptPart]) {}
+        fn cancel(&mut self) {}
+        fn new_session(&mut self) {}
+        fn answer_permission(&mut self, _: u64, _: Option<&str>) {}
+        fn authenticate(&mut self, _: &str) {}
+        fn shutdown(&mut self, _: bool) {}
+    }
+    ui::agent_chat::install_test_backend(&mut fixture.app, Box::new(Ready));
+}
+
+fn open_assistant_action(fixture: &mut Goal, id: &str, title: Option<&str>) -> Value {
+    let inbox = fixture.inbox(|inbox| inbox["goals"].as_array().unwrap().iter()
+        .any(|goal| goal["goal"] == id && title.is_none_or(|title| goal["title"] == title)));
+    let goal = inbox["goals"].as_array().unwrap().iter().find(|goal| goal["goal"] == id).unwrap();
+    json!({"type":"ticket_work_items_resume_goal","context":fixture.state()["workItemsContext"],
+        "generation":inbox["generation"],"goal":id,"seen":goal["seen"]})
+}
+
+fn await_preset(fixture: &mut Goal) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !fixture.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })) {
+        assert!(Instant::now() < deadline, "the goal's preset was not sent");
+        fixture.frame(vec![], false, |_| {});
+        fixture.app.logic(&fixture.ctx);
+        ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn panel_delegate_records_two_requirements_before_chat() {
+    use intcad_project::work_items::{WorkItems, kinds};
+    let mut fixture = Goal::bare();
+    let receipt = delegate(&mut fixture);
+    assert_eq!(receipt["status"], "recorded", "{receipt}");
+    let id = receipt["item"].as_str().unwrap();
+    let store = WorkItems::open(&fixture.root).unwrap();
+    let found = store.load(id).unwrap();
+    let item = found.item.unwrap();
+    assert_eq!(item.links.len(), 2, "{item:?}");
+    let goal = store.git().blob(&found.tip, &Item::path(id)).unwrap().unwrap();
+    let spec = kinds::goal(&goal).unwrap();
+    assert_eq!(spec.delivery_target.as_deref(), Some("refs/heads/main"));
+    assert_eq!(item.extra["design_path"], "Box.sc");
+    for link in item.links {
+        let requirement = store.load(&link.id).unwrap();
+        let path = Item::path(&link.id);
+        let carried = store.git().blob(&found.tip, &path).unwrap().unwrap();
+        assert_eq!(store.git().blob(&requirement.tip, &path).unwrap().unwrap(), carried);
+        assert_eq!(kinds::requirement(&carried).unwrap().state, kinds::RequirementState::Confirmed);
+    }
+    assert!(!fixture.app.agent_chat.open);
+    ready_assistant(&mut fixture);
+    let action = open_assistant_action(&mut fixture, id, None);
+    fixture.send(action).unwrap();
+    await_preset(&mut fixture);
+    let prompts: Vec<_> = fixture.app.agent_chat.items.iter().filter_map(|item| match item {
+        ui::agent_chat::Item::User { text, .. } => Some(text),
+        _ => None,
+    }).collect();
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains("documents") && prompts[0].contains("contribution copy"), "{prompts:?}");
+    assert!(fixture.app.agent_chat.open);
+    let inbox = fixture.inbox(|inbox| inbox["goals"].as_array().unwrap().iter().any(|goal| goal["goal"] == id && goal["session"].is_number()));
+    let goal = inbox["goals"].as_array().unwrap().iter().find(|goal| goal["goal"] == id).unwrap();
+    assert_eq!(goal["designName"], "Box");
+    assert_eq!(goal["assistantAvailable"], true);
+}
+
+#[test]
+fn panel_delegate_opens_the_design_from_the_project_inventory() {
+    let mut fixture = Goal::bare();
+    let other = fixture.root.join("Other.sc");
+    std::fs::copy(fixture.root.join("Box.sc"), &other).unwrap();
+    let manifest = fixture.root.join(".intcad/project.toml");
+    let input = std::fs::read_to_string(&manifest).unwrap();
+    assert!(input.contains("designs = [\"Box.sc\"]"));
+    std::fs::write(&manifest, input.replace("designs = [\"Box.sc\"]", "designs = [\"Box.sc\", \"Other.sc\"]")).unwrap();
+    fixture.git.text(&["add", ".intcad/project.toml", "Other.sc"]).unwrap();
+    fixture.git.text(&["commit", "-m", "Add second design"]).unwrap();
+    let state = fixture.state();
+    fixture.send(json!({"type":"ticket_work_items_delegate_goal","context":state["workItemsContext"],"request":"delegate",
+        "draft":{"description":"Improve the second design","design":"Other.sc","requirements":[]}})).unwrap();
+    let receipt = settle_delegation(&mut fixture);
+    assert_eq!(receipt["status"], "recorded", "{receipt}");
+    let action = open_assistant_action(&mut fixture, receipt["item"].as_str().unwrap(), None);
+    fixture.send(action).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !fixture.app.agent_chat.open {
+        assert!(Instant::now() < deadline);
+        fixture.app.logic(&fixture.ctx);
+        ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+    }
+    assert_eq!(fixture.app.session.path.as_deref(), other.to_str());
+    assert_eq!(ui::documents::open_sessions(&fixture.app).len(), 2);
+}
+
+#[test]
+fn panel_delegate_retry_does_not_duplicate_goal() {
+    use intcad_project::work_items::{Actor, WorkItems};
+    let mut fixture = Goal::bare();
+    let unrelated = ui::work_items_session::bind(&mut fixture.app, "unrelated").unwrap();
+    let first = delegate(&mut fixture);
+    assert_eq!(first["status"], "recorded", "{first}");
+    let store = WorkItems::open(&fixture.root).unwrap();
+    let id = first["item"].as_str().unwrap();
+    store.comment(id, &Actor::human("bob").unwrap(), "I can review the finish.", None).unwrap();
+    let found = store.load(id).unwrap();
+    let mut goal = found.item.unwrap();
+    goal.title = "Improve the bracket and its finish".into();
+    store.edit_as(&Actor::human("alice").unwrap(), &goal, Some(&found.tip), None).unwrap();
+    let refs = fixture.git.text(&["show-ref"]).unwrap();
+    assert!(!fixture.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })));
+    ui::work_items_session::end(&mut fixture.app, &unrelated).unwrap();
+    ready_assistant(&mut fixture);
+    let action = open_assistant_action(&mut fixture, id, Some(&goal.title));
+    fixture.send(action.clone()).unwrap();
+    await_preset(&mut fixture);
+    assert!(fixture.send(action).is_err());
+    assert_eq!(fixture.app.agent_chat.items.iter().filter(|item| matches!(item, ui::agent_chat::Item::User { .. })).count(), 1);
+    assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), refs);
+}
+
+#[test]
+fn panel_delegate_changed_account_cannot_retry_the_recorded_goal() {
+    let mut fixture = Goal::bare();
+    let unrelated = ui::work_items_session::bind(&mut fixture.app, "unrelated").unwrap();
+    let first = delegate(&mut fixture);
+    assert_eq!(first["status"], "recorded", "{first}");
+    ui::work_items_session::end(&mut fixture.app, &unrelated).unwrap();
+    let action = open_assistant_action(&mut fixture, first["item"].as_str().unwrap(), None);
+    let refs = fixture.git.text(&["show-ref"]).unwrap();
+    fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
+    assert!(fixture.send(action).is_err());
+    assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), refs);
+    assert!(!fixture.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })));
+}
+
+#[test]
+fn panel_delegate_pending_is_read_only_for_the_next_account() {
+    for written in [false, true] {
+        let mut fixture = Goal::bare();
+        let mut draft = json!({"type":"ticket_work_items_delegate_goal","context":fixture.state()["workItemsContext"],
+            "request":"earlier","draft":{"description":"Pending goal","design":if written { "Box.sc" } else { "Missing.sc" },"requirements":[]}});
+        fixture.send(draft.clone()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        if written {
+            while fixture.git.text(&["for-each-ref", "refs/heads/task"]).unwrap().lines().count() < 2 {
+                assert!(Instant::now() < deadline, "the original write did not reach the repository");
+                std::thread::yield_now();
+            }
+        }
+        fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
+        loop {
+            fixture.app.logic(&fixture.ctx);
+            ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+            if fixture.state()["workItemsOwned"] != true { break }
+            assert!(Instant::now() < deadline, "the original write did not settle");
+            std::thread::yield_now();
+        }
+        let state = fixture.state();
+        assert_eq!(state["workItemsDelegatedDefinitionPending"]["request"], "earlier",
+            "panel_delegate_pending: preserve Alice's unresolved request across account switch");
+        assert_eq!(state["workItemsDelegatedDefinitionPending"]["description"], "Pending goal",
+            "panel_delegate_pending: the stopped request keeps the text that finishes it");
+        draft["context"] = state["workItemsContext"].clone();
+        draft["draft"]["design"] = json!("Box.sc");
+        assert!(fixture.send(draft.clone()).is_err());
+        draft["request"] = json!("fresh");
+        assert!(fixture.send(draft.clone()).is_err());
+        fixture.send(json!({"type":"ticket_work_items_delegate_goal_check","context":state["workItemsContext"],"request":"earlier"})).unwrap();
+        loop {
+            fixture.app.logic(&fixture.ctx);
+            ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+            let state = fixture.state();
+            if state["workItemsDelegatedDefinitionPending"].is_null() {
+                assert_eq!(state["workItems"]["definitionReceipt"]["status"], if written { "recorded" } else { "absent" });
+                break;
+            }
+            assert!(Instant::now() < deadline, "the original write did not reconcile");
+            std::thread::yield_now();
+        }
+        assert_eq!(fixture.git.text(&["for-each-ref", "refs/heads/task"]).unwrap().lines().count(), if written { 2 } else { 1 });
+        assert!(!fixture.app.agent_chat.open);
+    }
+}
+
+#[test]
+fn a_stopped_handoff_keeps_its_draft_when_tickets_reopens() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    let (_, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    let context = usable.state()["workItemsContext"].clone();
+    usable.send(json!({"type":"ticket_work_items_delegate_goal","context":context,"request":"stopped",
+        "draft":{"description":"Improve the bracket","design":"Missing.sc","requirements":["Keep the holes"],"extract":true}})).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let stopped = loop {
+        usable.app.logic(&usable.ctx);
+        ui::tickets::poll_background(&mut usable.app, &usable.ctx);
+        let state = usable.state();
+        let pending = &state["workItemsDelegatedDefinitionPending"];
+        if pending["request"] == "stopped" { break pending.clone(); }
+        assert!(Instant::now() < deadline, "the stopped handoff was not kept: {}", state["workItems"]);
+        std::thread::yield_now();
+    };
+    assert_eq!(stopped["description"], "Improve the bracket",
+        "the stopped request keeps the text that would finish it");
+    assert_eq!(stopped["design"], "Missing.sc");
+    assert_eq!(stopped["requirements"], json!(["Keep the holes"]));
+    assert_eq!(stopped["extract"], true);
+    // Closing and reopening Tickets keeps the action and the text it would resubmit.
+    ui::tickets::test_close_page(&mut usable.app);
+    ui::tickets::page_reopened(&mut usable.app);
+    settle_ready_window(&mut usable);
+    let reopened = usable.state();
+    assert_eq!(reopened["workItemsDelegatedDefinitionPending"]["request"], "stopped",
+        "reopening Tickets keeps the handoff that can be finished");
+    assert_eq!(reopened["workItemsDelegatedDefinitionPending"]["description"], "Improve the bracket");
+}
+
+#[test]
+fn panel_delegate_explains_existing_conversation_on_both_attempts() {
+    let mut fixture = Goal::bare();
+    fixture.app.agent_chat.input = "Unsent message".into();
+    let receipt = delegate(&mut fixture);
+    let action = open_assistant_action(&mut fixture, receipt["item"].as_str().unwrap(), None);
+    for _ in 0..2 {
+        fixture.send(action.clone()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            fixture.app.logic(&fixture.ctx);
+            ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+            let state = fixture.state();
+            if let Some(notice) = state["workItemsHandoffNotice"].as_str() {
+                assert!(notice.contains("already has a conversation") && notice.contains("start a new conversation"), "{notice}");
+                break;
+            }
+            assert!(Instant::now() < deadline, "panel_delegate: the existing conversation needs an explanation and next step");
+            std::thread::yield_now();
+        }
+    }
+    assert_eq!(fixture.app.agent_chat.input, "Unsent message");
+}
+
+#[test]
+fn panel_delegate_closing_the_owning_tab_releases_the_binding() {
+    let mut fixture = Goal::bare();
+    ui::work_items_session::bind(&mut fixture.app, "goal").unwrap();
+    open_other_work_design(&mut fixture);
+    ui::documents::close(&mut fixture.app, 0, true);
+    ui::work_items_session::bind(&mut fixture.app, "next-goal").expect("closing the owner frees the binding");
+}
+
 struct Account {
     label: &'static str,
     event: Option<ui::account::LifecycleEvent>,
@@ -126,7 +1063,8 @@ impl Goal {
         ui::fonts::setup_bundled_fonts(&ctx);
         web.finish_goal_frame(&mut app, &ctx);
         web.logic(&mut app, &ctx);
-        web.receive(&mut app, &ctx, r#"{"type":"ready"}"#);
+        let generation = ui::tickets::test_page_generation(&app);
+        web.receive(&mut app, &ctx, &format!(r#"{{"type":"ready","generation":"{generation}"}}"#));
         let mut fixture = Self { app, web, ctx, git, tip, worktrees: Vec::new(), worktree_owners: Vec::new(), root, root_owner };
         let snapshot = fixture.state();
         fixture.post(json!({"type":"ticket_work_items_open","context":snapshot["workItemsContext"],"id":"goal"}));
@@ -138,6 +1076,18 @@ impl Goal {
         serde_json::from_str(&ui::tickets::page_state(&mut self.app)).unwrap()
     }
 
+    fn inbox(&mut self, ready: impl Fn(&Value) -> bool) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            self.app.logic(&self.ctx);
+            ui::tickets::poll_background(&mut self.app, &self.ctx);
+            let inbox = self.state()["workItemsInbox"].clone();
+            if inbox["loaded"] == true && ready(&inbox) { return inbox; }
+            assert!(Instant::now() < deadline, "waiting for inbox: {inbox}");
+            std::thread::yield_now();
+        }
+    }
+
     fn post(&mut self, payload: Value) {
         let message = crate::assistant_ticket_writes_tests::stamp_tickets_message(&mut self.app, payload);
         self.web.receive(&mut self.app, &self.ctx, &message);
@@ -146,6 +1096,12 @@ impl Goal {
     fn send(&mut self, payload: Value) -> Result<(), String> {
         let message = crate::assistant_ticket_writes_tests::stamp_tickets_message(&mut self.app, payload);
         ui::tickets::receive(&mut self.app, &self.ctx, &message)
+    }
+
+    /// The page instance's own handshake, echoing the generation the host gave it.
+    fn report_page_ready(&mut self) {
+        let generation = ui::tickets::test_page_generation(&self.app);
+        self.web.receive(&mut self.app, &self.ctx, &format!(r#"{{"type":"ready","generation":"{generation}"}}"#));
     }
 
     fn request(&mut self, operation: &str, id: &str) -> Value {
@@ -284,6 +1240,1918 @@ impl Goal {
         });
         output.textures_delta.clear();
         output
+    }
+}
+
+#[test]
+fn window_work_delivery_reconciles() {
+    let mut fixture = Goal::new();
+    bind_window_goal(&mut fixture);
+    let mut changed = Session::default();
+    changed.execute("solid.box", &json!({"length": 1, "width": 3, "height": 4})).unwrap();
+    let delivered = solidcraft_engine::io::write_design(&changed.doc);
+    let tree = fixture.git.tree_from(Some(&fixture.tip), &[("Box.sc".into(), Some(delivered.clone()))]).unwrap();
+    let source = fixture.git.commit_object(&tree, &[fixture.tip.clone()], "Passing design change").unwrap();
+    fixture.git.text(&["update-ref", GOAL_REF, &source]).unwrap();
+    let original = fixture.git.resolve("HEAD").unwrap();
+
+    let run = ui::agent_chat::test_run_work_command;
+    let review = run(&mut fixture.app, &fixture.ctx, "work_item.integrate", json!({"item":"goal"}));
+    assert_eq!(review["ok"], true, "{review}");
+    let closed = run(&mut fixture.app, &fixture.ctx, "work_item.close_goal", json!({}));
+    assert_eq!(closed["ok"], true, "{closed}");
+
+    let main = "refs/heads/main";
+    let target_tree = fixture.git.commit_tree(&original).unwrap();
+    let moved = fixture.git.commit_object(&target_tree, std::slice::from_ref(&original), "Move the destination").unwrap();
+    fixture.git.text(&["update-ref", main, &moved, &original]).unwrap();
+    let stale = run(&mut fixture.app, &fixture.ctx, "work_item.deliver_goal", json!({}));
+    assert_eq!(stale["errorDetails"]["code"], "WORK_CHANGED", "{stale}");
+    assert_eq!(fixture.git.resolve(main).unwrap(), moved);
+    fixture.git.text(&["update-ref", main, &original, &moved]).unwrap();
+
+    fixture.app.run("solid.sphere", json!({"diameter": 1})).unwrap();
+    let edited = solidcraft_engine::io::write_design(&fixture.app.session.doc);
+    let refused = run(&mut fixture.app, &fixture.ctx, "work_item.deliver_goal", json!({}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(fixture.git.resolve("HEAD").unwrap(), original);
+    assert_eq!(solidcraft_engine::io::write_design(&fixture.app.session.doc), edited);
+    fixture.app.run("edit.undo", json!({})).unwrap();
+    assert!(!fixture.app.session.is_dirty());
+
+    let result = run(&mut fixture.app, &fixture.ctx, "work_item.deliver_goal", json!({}));
+    assert_eq!(result["ok"], true, "{result}");
+    assert!(result.get("paths").is_none() && !result.to_string().contains("Box.sc"), "{result}");
+    settle_delivery_reload(&mut fixture);
+    assert_ne!(fixture.git.resolve("HEAD").unwrap(), original);
+    assert_eq!(head_design_bytes(&fixture), delivered);
+    assert_design_matches(&fixture, &delivered);
+}
+
+#[test]
+fn window_work_stops_for_decision() {
+    let mut fixture = Goal::new();
+    bind_window_goal(&mut fixture);
+    change_goal_design(&mut fixture);
+    let original = fixture.git.resolve("HEAD").unwrap();
+    let run = ui::agent_chat::test_run_work_command;
+    let review = run(&mut fixture.app, &fixture.ctx, "work_item.integrate", json!({"item":"goal"}));
+    assert_eq!(review["ok"], true, "{review}");
+    let gate = run(&mut fixture.app, &fixture.ctx, "work_item.gate", json!({}));
+    assert_eq!(gate["satisfied"], false, "{gate}");
+    let refused = run(&mut fixture.app, &fixture.ctx, "work_item.close_goal", json!({}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["errorDetails"]["code"], "DECISION_REQUIRED", "{refused}");
+    let decision = run(&mut fixture.app, &fixture.ctx, "work_item.open_decision", json!({
+        "title":"Review the measured volume", "resolves":["goal","limit"],
+        "alternatives":[{"id":"accept","title":"Accept this version","review":review["review"],"note":"The measured volume is above the limit."},
+            {"id":"revise","title":"Revise the design","note":"Reduce the volume."}]
+    }));
+    assert_eq!(decision["ok"], true, "{decision}");
+    let id = decision["item"]["id"].as_str().expect("a real recorded Decision");
+    let refused = run(&mut fixture.app, &fixture.ctx, "work_item.deliver_goal", json!({}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["errorDetails"]["code"], "WAIT_FOR_DECISION", "{refused}");
+    assert_eq!(refused["requests"], json!([id]));
+    assert_eq!(fixture.git.resolve("HEAD").unwrap(), original);
+    let recorded = intcad_project::work_items::WorkItems::open(&fixture.root).unwrap()
+        .load_at(id, &format!("refs/heads/task/{id}")).unwrap();
+    assert_eq!(recorded.kind, "decision");
+}
+
+struct WindowJourney {
+    fixture: Goal,
+    scope: intcad_entitlement::AuthenticatedHostScope,
+}
+
+#[test]
+fn window_work_close_and_deliver_budget_12_and_50_goals() {
+    use intcad_project::work_items::{Actor, CreateDraft, WorkItems};
+    for size in [12, 50] {
+        let mut fixture = Goal::new();
+        let store = WorkItems::open(&fixture.root).unwrap();
+        for index in 1..size {
+            store.create_as(&Actor::human("alice").unwrap(), CreateDraft {
+                kind: "goal".into(), title: format!("Other goal {index}"), ..Default::default()
+            }).unwrap();
+        }
+        bind_window_goal(&mut fixture);
+        let run = ui::agent_chat::test_run_work_command;
+        let review = run(&mut fixture.app, &fixture.ctx, "work_item.integrate", json!({}));
+        assert_eq!(review["ok"], true, "{review}");
+        for tool in ["work_item.close_goal", "work_item.deliver_goal"] {
+            let result = run(&mut fixture.app, &fixture.ctx, tool, json!({}));
+            assert_eq!(result["ok"], true, "{result}");
+            let count = ui::work_items_session::test_last_worker_spawns(&fixture.app);
+            eprintln!("{size} goals {tool}: {count} Git spawns");
+            assert!(count <= 250, "{size} goals {tool}: {count} Git spawns");
+        }
+    }
+}
+
+#[test]
+fn window_work_inspect_returns_what_the_item_asks_for() {
+    let mut fixture = Goal::new();
+    bind_window_goal(&mut fixture);
+    set_goal_member(&mut fixture, "description", json!("Keep the bracket light."));
+    set_goal_member(&mut fixture, "design_path", json!("Box.sc"));
+    let run = ui::agent_chat::test_run_work_command;
+    let goal = run(&mut fixture.app, &fixture.ctx, "work_item.inspect", json!({"id": "goal"}));
+    assert_eq!(goal["ok"], true, "{goal}");
+    assert_eq!(goal["item"]["description"], "Keep the bracket light.", "{goal}");
+    assert_eq!(goal["item"]["design_path"], "Box.sc", "{goal}");
+    let limit = run(&mut fixture.app, &fixture.ctx, "work_item.inspect", json!({"id": "limit"}));
+    assert_eq!(limit["ok"], true, "{limit}");
+    assert_eq!(limit["item"]["volume_limit"], json!({"path": "Box.sc", "max_mm3": 25}), "{limit}");
+    // A list stays a summary: the assistant inspects an item for its details.
+    let list = run(&mut fixture.app, &fixture.ctx, "work_item.list", json!({}));
+    assert_eq!(list["ok"], true, "{list}");
+    let rows = list["items"].as_array().expect("listed items");
+    assert!(rows.iter().all(|row| row.get("description").is_none() && row.get("volume_limit").is_none()), "{list}");
+}
+
+#[test]
+fn window_work_inspect_refuses_a_malformed_typed_definition() {
+    let mut fixture = Goal::new();
+    bind_window_goal(&mut fixture);
+    set_goal_member(&mut fixture, "delivery_target", json!(7));
+    let run = ui::agent_chat::test_run_work_command;
+    let refused = run(&mut fixture.app, &fixture.ctx, "work_item.inspect", json!({"id": "goal"}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["errorDetails"]["code"], "INCOMPLETE_PROJECT", "{refused}");
+    assert!(refused.get("item").is_none(), "a partial definition leaked: {refused}");
+    assert!(refused.get("version").is_none(), "a partial version leaked: {refused}");
+}
+
+#[test]
+fn window_work_decision_lookup_reuses_the_inbox_inventory() {
+    use intcad_project::work_items::{
+        Actor, CreateDraft, WorkItems, kinds::Alternative,
+    };
+    for size in [12, 50] {
+        let mut fixture = Goal::new();
+        let store = WorkItems::open(&fixture.root).unwrap();
+        let actor = Actor::human("alice").unwrap();
+        let decision = store
+            .open_decision(
+                &actor,
+                "Review the volume",
+                "",
+                &["goal".into()],
+                vec![Alternative {
+                    id: "keep".into(),
+                    title: "Keep it".into(),
+                    candidate: None,
+                    review: None,
+                    note: String::new(),
+                }],
+            )
+            .unwrap();
+        for index in 1..size {
+            store
+                .create_as(
+                    &actor,
+                    CreateDraft {
+                        kind: "goal".into(),
+                        title: format!("Other goal {index}"),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        }
+        bind_window_goal(&mut fixture);
+        let inbox = fixture.inbox(|inbox| inbox["loaded"] == true);
+        let inbox_spawns = inbox["testSpawnCount"]
+            .as_u64()
+            .expect("the inbox reports its Git spawns") as usize;
+        let run = ui::agent_chat::test_run_work_command;
+        let listed = run(&mut fixture.app, &fixture.ctx, "work_item.open_decisions", json!({}));
+        assert_eq!(listed["ok"], true, "{listed}");
+        assert!(
+            listed["decisions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["id"] == decision.item.id),
+            "{listed}"
+        );
+        let lookup = ui::work_items_session::test_last_worker_spawns(&fixture.app);
+        let comment = run(
+            &mut fixture.app,
+            &fixture.ctx,
+            "work_item.comment",
+            json!({"id": "goal", "text": "budget"}),
+        );
+        assert_eq!(comment["ok"], true, "{comment}");
+        let write = ui::work_items_session::test_last_worker_spawns(&fixture.app);
+        eprintln!(
+            "{size} goals: inbox {inbox_spawns} Git spawns, Decision lookup {lookup}, same-scope write {write}"
+        );
+        assert!(lookup <= 250, "{size} goals: the Decision lookup used {lookup} Git spawns");
+        assert!(write <= 250, "{size} goals: the same-scope write used {write} Git spawns");
+        assert!(
+            lookup <= write,
+            "{size} goals: the Decision lookup scanned the inventory again ({lookup} > {write})"
+        );
+    }
+}
+
+#[test]
+fn window_work_bound_goal_scope_and_decisions() {
+    use intcad_project::work_items::{Actor, CreateDraft, WorkItems};
+    let mut journey = WindowJourney::new(Goal::new());
+    let actor = Actor::human("alice").unwrap();
+    let store = WorkItems::open(&journey.fixture.root).unwrap();
+    let other = store.create_as(&actor, CreateDraft {
+        kind: "goal".into(), title: "Unrelated".into(), ..Default::default()
+    }).unwrap();
+    let linked = journey.write("open_decision", json!({
+        "title":"Review the volume", "resolves":["limit"],
+        "alternatives":[{"id":"one","title":"Review","note":"A person reviews this"}]
+    }));
+    assert_eq!(linked["ok"], true, "{linked}");
+    assert_eq!(journey.call("open_decisions", json!({}), None)["decisions"][0]["id"], linked["item"]["id"]);
+    let before = journey.fixture.git.text(&["show-ref"]).unwrap();
+    for (tool, args) in [
+        ("comment", json!({"id":other.item.id,"text":"No"})),
+        ("edit", json!({"id":other.item.id,"seen":other.commit,"title":"No"})),
+        ("check", json!({"item":other.item.id,"result":"manual","paths":["Box.sc"]})),
+        ("open_decision", json!({
+            "title":"Out of scope","resolves":[other.item.id],
+            "alternatives":[{"id":"one","title":"Review","note":"A person reviews this"}]
+        })),
+    ] {
+        let result = journey.write(tool, args);
+        assert_eq!(result["errorDetails"]["code"], "INVALID_REQUEST", "{tool}: {result}");
+    }
+    assert_eq!(journey.fixture.git.text(&["show-ref"]).unwrap(), before);
+}
+
+#[test]
+fn window_work_binding_belongs_to_one_conversation_even_on_the_same_design() {
+    let mut fixture = Goal::new();
+    bind_window_goal(&mut fixture);
+    let owner = std::mem::take(&mut fixture.app.agent_chat);
+    let run = ui::agent_chat::test_run_work_command;
+    let refused = run(&mut fixture.app, &fixture.ctx, "work_item.gate", json!({}));
+    assert_eq!(refused["errorDetails"]["code"], "WORK_CONVERSATION_ACTIVE", "{refused}");
+    fixture.app.agent_chat = owner;
+    assert_eq!(run(&mut fixture.app, &fixture.ctx, "work_item.gate", json!({}))["ok"], true);
+    ui::agent_chat::new_chat(&mut fixture.app);
+    assert!(ui::work_items_session::bind(&mut fixture.app, "goal").is_ok());
+}
+
+#[test]
+fn window_work_recorded_save_notice_follows_its_design_and_account() {
+    let mut journey = WindowJourney::new_on_goal_copy(Goal::new());
+    journey.fixture.app.session.execute("solid.sphere", &json!({"diameter":1})).unwrap();
+    let saved = journey.write("save", json!({}));
+    assert_eq!(saved["result"]["status"], "recorded", "{saved}");
+    let message = saved["result"]["message"].as_str().unwrap();
+    assert!(shows_design_notice(&mut journey.fixture, message));
+    open_other_work_design(&mut journey.fixture);
+    assert!(!shows_design_notice(&mut journey.fixture, message));
+    ui::documents::switch(&mut journey.fixture.app, 0);
+    journey.fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
+    assert!(!shows_design_notice(&mut journey.fixture, message));
+    journey.fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("alice")));
+    assert!(shows_design_notice(&mut journey.fixture, message));
+}
+
+impl WindowJourney {
+    fn new(mut fixture: Goal) -> Self {
+        bind_window_goal(&mut fixture);
+        Self::from_bound(fixture)
+    }
+
+    /// The assistant works in the goal's own copy, as a real goal conversation does.
+    fn new_on_goal_copy(mut fixture: Goal) -> Self {
+        bind_window_goal_on_copy(&mut fixture);
+        Self::from_bound(fixture)
+    }
+
+    fn from_bound(mut fixture: Goal) -> Self {
+        let (_, scope) = super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount::install_in(
+            &mut fixture.app, &fixture.root, "alice",
+        );
+        Self { fixture, scope }
+    }
+
+    fn call(&mut self, tool: &str, args: Value, approve: Option<bool>) -> Value {
+        let fixture = &mut self.fixture;
+        let request = ui::agent_chat::test_in_app_tool_request(&mut fixture.app, self.scope.clone(), true, json!({
+            "jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":format!("work_item.{tool}"),"arguments":args}
+        }));
+        let response = super::work_items_record_tests::settle_bridge_tool(&mut fixture.app, &fixture.ctx, request, approve);
+        response.pointer("/result/structuredContent").cloned().unwrap_or(response)
+    }
+
+    fn write(&mut self, tool: &str, args: Value) -> Value {
+        self.call(tool, args, Some(true))
+    }
+
+    fn review(&mut self, args: Value) -> Value {
+        let result = self.write("integrate", args);
+        assert_eq!(result["ok"], true, "{result}");
+        result
+    }
+
+    fn review_tree(&self, review: &Value) -> String {
+        let candidate = format!("refs/intcad/candidates/{}", review["review"].as_str().unwrap());
+        self.fixture.git.commit_tree(&candidate).unwrap()
+    }
+
+    fn gate(&mut self) -> Value {
+        let result = self.call("gate", json!({}), None);
+        assert_eq!(result["ok"], true, "{result}");
+        result
+    }
+
+    fn inbox(&mut self, ready: impl Fn(&Value) -> bool) -> Value {
+        self.fixture.inbox(ready)
+    }
+
+    fn respond(&mut self, item: &str, action: ui::tickets::work_items_inbox::HumanAction) {
+        use ui::tickets::work_items_inbox::{HumanResponse, apply_human};
+        let inbox = self.inbox(|inbox| inbox["requests"].as_array().unwrap().iter().any(|row| row["item"] == item));
+        let row = inbox["requests"].as_array().unwrap().iter().find(|row| row["item"] == item).unwrap();
+        let response = HumanResponse {
+            generation: inbox["generation"].as_u64().unwrap(), goal: "goal".into(), item: item.into(),
+            seen: row["seen"].as_str().unwrap().into(), action,
+        };
+        apply_human(&mut self.fixture.app, response).unwrap();
+        let after = self.inbox(|inbox| inbox["lastResponse"]["item"] == item);
+        assert!(after["lastResponse"]["error"].is_null(), "{after}");
+    }
+}
+
+fn goal_with_extra_requirement(id: &str, constraint: Option<Value>) -> Goal {
+    let mut fixture = Goal::new();
+    let mut goal = format::parse_item(&fixture.git.blob(&fixture.tip, &Item::path("goal")).unwrap().unwrap()).unwrap();
+    goal.links.push(Link { rel: "requires".into(), id: id.into(), extra: Default::default() });
+    let mut requirement = Item::new(id.into(), "requirement", "Person’s requirement".into());
+    if let Some(constraint) = constraint {
+        requirement.extra.insert("envelope".into(), constraint);
+    }
+    let tree = fixture.git.tree_from(Some(&fixture.tip), &[
+        (Item::path("goal"), Some(format::item_bytes(&goal).unwrap())),
+        (Item::path(id), Some(format::item_bytes(&requirement).unwrap())),
+    ]).unwrap();
+    fixture.tip = fixture.git.commit_object(&tree, &[fixture.tip.clone()], "Person sets a requirement").unwrap();
+    for reference in [GOAL_REF.to_owned(), format!("refs/heads/task/{id}")] {
+        fixture.git.text(&["update-ref", &reference, &fixture.tip]).unwrap();
+    }
+    fixture
+}
+
+#[test]
+fn window_work_end_to_end_measured_pass() {
+    let mut journey = WindowJourney::new(goal_with_extra_requirement(
+        "envelope", Some(json!({"path":"Box.sc","max_mm":[5,5,5]})),
+    ));
+    let created = journey.write("create", json!({"kind":"ticket","title":"Adjust the box"}));
+    assert_eq!(created["ok"], true, "{created}");
+    let ticket = created["item"]["id"].as_str().unwrap();
+    let edited = journey.write("edit", json!({"id":ticket,"seen":created["version"],"description":"Keep the design within both limits."}));
+    assert_eq!(edited["ok"], true, "{edited}");
+    let cancelled = journey.write("integrate_cancel", json!({}));
+    assert_eq!(cancelled["errorDetails"]["code"], "REVIEW_REQUIRED", "{cancelled}");
+    let copy = journey.write("start_contribution", json!({"item":ticket}));
+    assert_eq!(copy, json!({"ok":true}), "{copy}");
+    let design = PathBuf::from(journey.fixture.app.session.path.as_ref().unwrap());
+    journey.fixture.worktrees.push(design.parent().unwrap().to_path_buf());
+    // Replace the design with another single box so both measurements remain covered.
+    let mut changed = Session::default();
+    changed.execute("solid.box", &json!({"length":1,"width":3,"height":4})).unwrap();
+    journey.fixture.app.session.doc = changed.doc;
+    let saved = journey.write("save", json!({}));
+    assert_eq!(saved["result"]["status"], "recorded", "{saved}");
+    let work_commit = Git::open(design.parent().unwrap()).unwrap().resolve("HEAD").unwrap();
+    let checked = journey.write("check", json!({
+        "item":ticket, "paths":["Box.sc"], "result":"pass", "measured":12
+    }));
+    assert_eq!(checked["ok"], true, "{checked}");
+
+    for _ in 0..2 {
+        journey.review(json!({"item":ticket}));
+        let published = journey.write("integrate_publish", json!({}));
+        assert_eq!(published["ok"], true, "{published}");
+    }
+    let review = journey.review(json!({}));
+    let reviewed_tree = journey.review_tree(&review);
+    let gate = journey.gate();
+    assert_eq!(gate["satisfied"], true, "{gate}");
+    assert_eq!(gate["confirmedRequirements"], 2, "{gate}");
+    assert!(gate["requirements"].as_array().unwrap().iter().all(|row| row["verdict"] == "pass"), "{gate}");
+    let closed = journey.write("close_goal", json!({}));
+    assert_eq!(closed["ok"], true, "{closed}");
+    let delivered = journey.write("deliver_goal", json!({}));
+    assert_eq!(delivered["ok"], true, "{delivered}");
+
+    let git = &journey.fixture.git;
+    let tip = git.resolve("refs/heads/main").unwrap();
+    let paths = git.text(&["diff", "--name-only", &reviewed_tree, &tip]).unwrap();
+    assert_eq!(paths.lines().count(), 1, "{paths}");
+    let receipt = format::parse_event(&git.blob(&tip, &paths).unwrap().unwrap()).unwrap();
+    assert_eq!(receipt.kind, "delivery");
+    let delivered_tree = git.tree_from(Some(&tip), &[(paths, None)]).unwrap();
+    assert_eq!(delivered_tree, reviewed_tree);
+    for commit in [created["version"].as_str().unwrap(), &work_commit, &tip, &git.resolve(GOAL_REF).unwrap()] {
+        let message = git.text(&["show", "-s", "--format=%B", commit]).unwrap();
+        let actor = intcad_project::work_items::actor::actor_of_commit(&message).unwrap();
+        assert_eq!(actor.agent.as_deref(), Some("fixture-agent"), "{commit}: {message}");
+    }
+}
+
+#[test]
+fn panel_goal_projection_is_derived() {
+    let mut old = Goal::new();
+    let seen = old.git.text(&["show-ref"]).unwrap();
+    let inbox = old.inbox(|inbox| !inbox["goals"].as_array().unwrap().is_empty());
+    let legacy = &inbox["goals"][0];
+    assert_eq!(legacy["legacy"], true, "{legacy}");
+    assert_eq!(legacy["title"], "Bounded volume");
+    assert_eq!(legacy["requirements"][0]["title"], "Volume limit");
+    assert!(legacy["target"].is_null());
+    assert!(inbox["requests"].as_array().unwrap().is_empty(), "{inbox}");
+    assert_eq!(old.git.text(&["show-ref"]).unwrap(), seen);
+
+    let mut modern = Goal::bare();
+    let mut goal = format::parse_item(&modern.git.blob(&modern.tip, &Item::path("goal")).unwrap().unwrap()).unwrap();
+    goal.extra.insert("delivery_target".into(), json!("refs/heads/main"));
+    let tree = modern.git.tree_from(Some(&modern.tip), &[(Item::path("goal"), Some(format::item_bytes(&goal).unwrap()))]).unwrap();
+    let tip = modern.git.commit_object(&tree, &[modern.tip.clone()], "Set delivery destination").unwrap();
+    modern.git.text(&["update-ref", GOAL_REF, &tip]).unwrap();
+    let inbox = modern.inbox(|inbox| inbox["goals"][0]["seen"] == tip);
+    let stopped = &inbox["goals"][0];
+    assert!(stopped["session"].is_null(), "{stopped}");
+    assert_eq!(stopped["satisfied"], true, "{stopped}");
+    assert_eq!(stopped["assistantClosureReady"], false, "{stopped}");
+}
+
+#[test]
+fn panel_goal_projection_distinguishes_uncovered_from_unreadable() {
+    let mut journey = WindowJourney::new(goal_with_extra_requirement("manual", None));
+    let inbox = journey.inbox(|inbox| inbox["goals"][0]["requirements"].is_array());
+    let rows = inbox["goals"][0]["requirements"].as_array().unwrap();
+    let manual = rows.iter().find(|row| row["item"] == "manual").unwrap();
+    assert_eq!(manual["verdict"], "uncovered", "{inbox}");
+}
+
+#[test]
+fn panel_goal_projection_reads_embedded_requirement_when_gate_fails() {
+    let mut fixture = Goal::new();
+    let mut item = format::parse_item(&fixture.git.blob(&fixture.tip, &Item::path("goal")).unwrap().unwrap()).unwrap();
+    item.extra.insert("delivery_target".into(), json!("refs/heads/main"));
+    let tree = fixture.git.tree_from(Some(&fixture.tip), &[(Item::path("goal"), Some(format::item_bytes(&item).unwrap()))]).unwrap();
+    let tip = fixture.git.commit_object(&tree, &[fixture.tip.clone()], "Set destination").unwrap();
+    fixture.git.text(&["update-ref", GOAL_REF, &tip]).unwrap();
+    ui::tickets::work_items_inbox::test_fail_next_inbox_git_read(&mut fixture.app, &format!("{tip}^{{tree}}"));
+    let inbox = fixture.inbox(|inbox| inbox["goals"][0]["seen"] == tip);
+    let goal = &inbox["goals"][0];
+    assert_eq!(goal["unknown"], true, "{goal}");
+    assert_eq!(goal["legacy"], true, "{goal}");
+    assert_eq!(goal["requirements"][0]["title"], "Volume limit", "{goal}");
+    assert!(inbox["requests"].as_array().unwrap().is_empty(), "{inbox}");
+}
+
+#[test]
+fn panel_goal_projection_returns_to_the_main_design_without_losing_copy_edits() {
+    let mut goal = Goal::bare();
+    let (copy, _, _) = goal.contribution("Alice");
+    let editing = copy.join("Box.sc").to_string_lossy().into_owned();
+    goal.app.session.path = Some(editing.clone());
+    goal.app.session.execute("solid.box", &json!({"length": 6, "width": 3, "height": 4})).unwrap();
+    let bytes = std::fs::read(&editing).unwrap();
+    goal.settle_read();
+    let state = goal.state();
+    assert_eq!(state["workItemsCanReturnToMain"], true);
+    assert!(goal.send(json!({"type":"ticket_work_items_return_to_main","context":"stale"})).is_err());
+    assert_eq!(goal.app.session.path.as_deref(), Some(editing.as_str()));
+    goal.send(json!({"type":"ticket_work_items_return_to_main","context":state["workItemsContext"],
+        "path":copy.join("Ignored.sc")})).unwrap();
+    let main = goal.root.join("Box.sc");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while goal.app.session.path.as_deref() != main.to_str() {
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < deadline, "the main design did not open");
+        std::thread::yield_now();
+    }
+    let copy_session = ui::documents::open_sessions(&goal.app).into_iter()
+        .find(|session| session.path.as_deref() == Some(editing.as_str())).unwrap();
+    assert!(copy_session.is_dirty());
+    assert_eq!(std::fs::read(&editing).unwrap(), bytes);
+}
+
+#[test]
+fn panel_goal_projection_reads_goal_activity_in_history_order() {
+    use intcad_project::work_items::{Actor, WorkItems};
+    let mut goal = Goal::bare();
+    let store = WorkItems::open(&goal.root).unwrap();
+    let person = Actor::human("alice").unwrap();
+    store.comment("goal", &person, "First", Some("z-first")).unwrap();
+    store.comment("goal", &person, "Second", Some("a-second")).unwrap();
+    let state = goal.state();
+    goal.send(json!({"type":"ticket_work_items_refresh","context":state["workItemsContext"]})).unwrap();
+    goal.settle_read();
+    let state = goal.state();
+    let events = state["workItems"]["detail"]["events"].as_array().unwrap();
+    assert_eq!(events.iter().map(|event| event["text"].as_str().unwrap()).collect::<Vec<_>>(), ["First", "Second"]);
+    assert!(events.iter().all(|event| event["recordedAt"].is_string()), "{events:?}");
+}
+
+#[test]
+fn window_work_end_to_end_uncovered() {
+    let mut journey = WindowJourney::new(goal_with_extra_requirement("manual", None));
+    journey.review(json!({}));
+    let gate = journey.gate();
+    assert!(gate["requirements"].as_array().unwrap().iter().any(|row| row["id"] == "manual" && row["verdict"] == "uncovered"), "{gate}");
+    let closed = journey.write("close_goal", json!({}));
+    assert_eq!(closed["errorDetails"]["code"], "DECISION_REQUIRED", "{closed}");
+    let decision = journey.write("open_decision", json!({
+        "title":"Review the requirement", "resolves":["goal","manual"],
+        "alternatives":[{"id":"measure","title":"Arrange a manual check","note":"Review before continuing"}]
+    }));
+    assert_eq!(decision["ok"], true, "{decision}");
+}
+
+#[test]
+fn window_work_end_to_end_miss_human_waiver_and_changed_tree() {
+    use intcad_project::work_items::kinds::Waiver;
+    use ui::tickets::work_items_inbox::HumanAction;
+    let mut journey = WindowJourney::new(goal_with_extra_requirement(
+        "envelope", Some(json!({"path":"Box.sc","max_mm":[1,9,9]})),
+    ));
+    let review = journey.review(json!({}));
+    let gate = journey.gate();
+    assert!(gate["requirements"].as_array().unwrap().iter().any(|row| row["id"] == "envelope" && row["verdict"] == "miss"), "{gate}");
+    let before = journey.fixture.git.resolve("HEAD").unwrap();
+    for tool in ["close_goal", "deliver_goal"] {
+        let refused = journey.write(tool, json!({}));
+        assert_eq!(refused["errorDetails"]["code"], "DECISION_REQUIRED", "{refused}");
+    }
+    let decision = journey.write("open_decision", json!({
+        "title":"Review the envelope", "resolves":["goal","envelope"],
+        "alternatives":[{"id":"accept","title":"Accept this measured design","review":review["review"],"note":"The box is wider than requested."}]
+    }));
+    let id = decision["item"]["id"].as_str().expect("a recorded Decision");
+    let reviewed_tree = journey.review_tree(&review);
+    assert_eq!(journey.fixture.git.resolve("HEAD").unwrap(), before);
+
+    // Reopen the project in a fresh window state. The pending Decision is read from disk;
+    // the old in-memory review cannot be used to deliver.
+    let fixture = &mut journey.fixture;
+    let mut session = Session::default();
+    session.doc = fixture.app.session.doc.clone();
+    session.path = fixture.app.session.path.clone();
+    session.mark_saved();
+    let mut app = SolveApp::new(session, Default::default());
+    app.preferences = fixture.app.preferences.clone();
+    app.home.open = false;
+    app.account = ui::account::State::with_port(Box::new(Account::signed_in("alice")));
+    ui::tickets::set_host(&mut app, true);
+    ui::tickets::set_host_agent(&mut app, Some("fixture-agent"));
+    ui::work_items_session::bind(&mut app, "goal").unwrap();
+    let (_, scope) = super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount::install_in(&mut app, &fixture.root, "alice");
+    fixture.app = app;
+    journey.scope = scope;
+    assert_eq!(journey.call("open_decisions", json!({}), None)["decisions"][0]["id"], id);
+    let blocked = journey.write("deliver_goal", json!({}));
+    assert_eq!(blocked["errorDetails"]["code"], "REVIEW_REQUIRED", "{blocked}");
+    journey.respond(id, HumanAction::Choose {
+        alternative:"accept".into(), reason:"Accept just this measured result.".into(),
+        waive: Some(Waiver { candidate_tree:reviewed_tree.clone(), requirements:vec!["envelope".into()] }),
+    });
+    let refreshed = journey.review(json!({}));
+    assert_eq!(journey.review_tree(&refreshed), reviewed_tree);
+    assert_eq!(journey.gate()["satisfied"], true);
+
+    let git = &journey.fixture.git;
+    let tip = git.resolve(GOAL_REF).unwrap();
+    let tree = git.tree_from(Some(&tip), &[("changed.txt".into(), Some(b"A change after the decision".to_vec()))]).unwrap();
+    let changed = git.commit_object(&tree, &[tip], "Change after the decision").unwrap();
+    git.text(&["update-ref", GOAL_REF, &changed]).unwrap();
+    journey.review(json!({}));
+    assert_eq!(journey.gate()["satisfied"], false);
+    let refused = journey.write("deliver_goal", json!({}));
+    assert_eq!(refused["errorDetails"]["code"], "DECISION_REQUIRED", "{refused}");
+    assert_eq!(journey.fixture.git.resolve("HEAD").unwrap(), before);
+}
+
+#[test]
+fn window_work_end_to_end_protected_changes() {
+    let mut journey = WindowJourney::new(Goal::new());
+    let before = journey.fixture.git.text(&["show-ref"]).unwrap();
+    let before_status = journey.fixture.git.text(&["status","--porcelain"]).unwrap();
+    let seen = journey.fixture.git.resolve("refs/heads/task/limit").unwrap();
+    let refused = journey.write("edit", json!({
+        "id":"limit","seen":seen,"requirement":{"constraint":{"kind":"manual"}}
+    }));
+    assert_eq!(refused["errorDetails"]["code"], "PERSON_MUST_DECIDE", "{refused}");
+    let refused = journey.write("edit", json!({"id":"goal","seen":journey.fixture.tip,"links":[]}));
+    assert_eq!(refused["errorDetails"]["code"], "PERSON_MUST_DECIDE", "{refused}");
+    for tool in ["confirm_requirement", "choose_decision"] {
+        let refused = journey.call(tool, json!({"id":"limit","seen":seen}), None);
+        assert_eq!(refused["error"]["code"], -32602, "{refused}");
+    }
+    let file = journey.fixture.root.join(".intcad/overwrite.sc");
+    journey.fixture.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
+    let reply = ui::agent_chat::test_in_app_tool_request(&mut journey.fixture.app, journey.scope.clone(), true, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"execute","arguments":{"command":"file.save_as","params":{"path":file}}}
+    }));
+    let result = super::work_items_record_tests::settle_bridge_tool(&mut journey.fixture.app, &journey.fixture.ctx, reply, None);
+    assert_eq!(result["result"]["isError"], true, "{result}");
+    assert!(!file.exists());
+    assert_eq!(journey.fixture.git.text(&["show-ref"]).unwrap(), before);
+    assert_eq!(journey.fixture.git.text(&["status","--porcelain"]).unwrap(), before_status);
+}
+
+#[test]
+fn window_work_end_to_end_pending_then_confirmed() {
+    use ui::tickets::work_items_inbox::HumanAction;
+    let mut journey = WindowJourney::new(Goal::bare());
+    let proposed = journey.write("create", json!({"kind":"requirement","title":"From the brief"}));
+    assert_eq!(proposed["ok"], true, "{proposed}");
+    let id = proposed["item"]["id"].as_str().unwrap();
+    let linked = journey.write("link_requirement", json!({"requirement":id,"seen":journey.fixture.tip}));
+    assert_eq!(linked["ok"], true, "{linked}");
+    assert_eq!(journey.gate()["confirmedRequirements"], 0);
+    journey.respond(id, HumanAction::Confirm);
+    assert_eq!(journey.gate()["confirmedRequirements"], 1);
+}
+
+#[test]
+fn window_work_end_to_end_signed_out() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut fixture = Goal::bare_signed_out();
+    let before = fixture.git.text(&["show-ref"]).unwrap();
+    let (_, scope) = SaveBridgeAccount::install_in(&mut fixture.app, &fixture.root, "alice");
+    let reply = ui::agent_chat::test_in_app_tool_request(&mut fixture.app, scope, true, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.comment",
+            "arguments":{"id":"goal","text":"This must be refused"}}
+    }));
+    let reply = settle_bridge_tool(&mut fixture.app, &fixture.ctx, reply, None);
+    assert_eq!(reply["result"]["structuredContent"]["errorDetails"]["code"], "AUTH_REQUIRED", "{reply}");
+    assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), before);
+}
+
+#[test]
+fn panel_readiness_requires_real_human_controls() {
+    // A real, signed-in, opted-in window whose Tickets page is loaded and activated is ready:
+    // the page state carries the live readiness the Assistant admission reads.
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    settle_ready_window(&mut usable);
+    assert_eq!(usable.state()["workItemsReady"], true, "a usable human entry is ready");
+
+    // A window that never showed the page is not ready, and it admits nothing.
+    let mut closed = Goal::new();
+    let before = closed.git.text(&["show-ref"]).unwrap();
+    assert_ne!(closed.state()["workItemsReady"], true, "a window with no page is not ready");
+    let refused = ui::agent_chat::test_run_work_command(&mut closed.app, &closed.ctx,
+        "work_item.create", json!({"kind":"ticket","title":"Not admitted without a page"}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(closed.git.text(&["show-ref"]).unwrap(), before, "the refused write changed no ref");
+
+    // The Tickets entry being off is not readiness.
+    let mut disabled = Goal::new();
+    disabled.app.preferences.part_tickets = false;
+    assert_ne!(disabled.state()["workItemsReady"], true, "an opted-out window is not ready");
+
+    // Signed out is not readiness.
+    let mut signed_out = Goal::bare_signed_out();
+    assert_ne!(signed_out.state()["workItemsReady"], true, "a signed-out window is not ready");
+}
+
+#[test]
+fn panel_readiness_admits_only_through_the_live_in_app_bridge() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let create = || json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
+        "arguments":{"kind":"ticket","title":"Through the human entry"}}});
+
+    // A usable window admits a goal write through the in-app bridge, still behind approval,
+    // and records it.
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    let request = ui::agent_chat::test_in_app_tool_request_live(&mut usable.app, scope.clone(), create());
+    let admitted = settle_bridge_tool(&mut usable.app, &usable.ctx, request, Some(true));
+    assert_ne!(admitted["result"]["isError"], true, "{admitted}");
+    assert_ne!(usable.git.text(&["show-ref"]).unwrap(), before, "the admitted write recorded");
+
+    // No human page: the live bridge offers no Work Items tool and nothing moves.
+    let mut closed = Goal::new();
+    let (_, closed_scope) = SaveBridgeAccount::install_in(&mut closed.app, &closed.root, "alice");
+    let before = closed.git.text(&["show-ref"]).unwrap();
+    let request = ui::agent_chat::test_in_app_tool_request_live(&mut closed.app, closed_scope, create());
+    let refused = settle_bridge_tool(&mut closed.app, &closed.ctx, request, None);
+    assert_eq!(refused["error"]["code"], -32602, "no human page withholds the tool: {refused}");
+    assert_eq!(closed.git.text(&["show-ref"]).unwrap(), before, "the refused write changed no ref");
+
+    // The Tickets entry off is not readiness either.
+    let mut disabled = Goal::new();
+    bind_window_goal(&mut disabled);
+    disabled.frame(vec![], false, |_| {});
+    disabled.app.preferences.part_tickets = false;
+    let (_, disabled_scope) = SaveBridgeAccount::install_in(&mut disabled.app, &disabled.root, "alice");
+    let before = disabled.git.text(&["show-ref"]).unwrap();
+    let request = ui::agent_chat::test_in_app_tool_request_live(&mut disabled.app, disabled_scope, create());
+    let refused = settle_bridge_tool(&mut disabled.app, &disabled.ctx, request, None);
+    assert!(refused["error"].is_object() || refused["result"]["isError"] == true, "{refused}");
+    assert_eq!(disabled.git.text(&["show-ref"]).unwrap(), before);
+
+    let generic = ui::agent_chat::test_in_app_tool_request_live(&mut usable.app, scope, json!({
+        "jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"execute",
+            "arguments":{"command":"work_item.create","params":{"kind":"ticket","title":"Generic"}}}}));
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    let refused = settle_bridge_tool(&mut usable.app, &usable.ctx, generic, None);
+    assert!(refused["error"].is_object() || refused["result"]["isError"] == true, "{refused}");
+    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the generic route wrote nothing");
+}
+
+#[test]
+fn a_stale_page_generation_refuses_a_bridged_write() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    settle_ready_window(&mut usable);
+    let generation = ui::tickets::test_readiness_generation(&usable.app);
+    assert_ne!(generation, 0, "the page is ready before the turn");
+    let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    // The page reloads under the same window before the admitted call runs.
+    ui::tickets::test_bump_page_activation(&mut usable.app);
+    usable.app.logic(&usable.ctx);
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    let request = ui::agent_chat::test_in_app_tool_request_at_generation(&mut usable.app, scope, generation, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
+            "arguments":{"kind":"ticket","title":"Stale page"}}
+    }));
+    let refused = settle_bridge_tool(&mut usable.app, &usable.ctx, request, None);
+    assert_eq!(refused["error"]["code"], -32602, "a stale generation is withheld: {refused}");
+    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the stale write changed no ref");
+}
+
+#[test]
+fn a_page_closed_mid_turn_refuses_a_bridged_write() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    settle_ready_window(&mut usable);
+    let generation = ui::tickets::test_readiness_generation(&usable.app);
+    let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    ui::tickets::test_close_page(&mut usable.app);
+    usable.app.logic(&usable.ctx);
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    let request = ui::agent_chat::test_in_app_tool_request_at_generation(&mut usable.app, scope, generation, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
+            "arguments":{"kind":"ticket","title":"Closed page"}}
+    }));
+    let refused = settle_bridge_tool(&mut usable.app, &usable.ctx, request, None);
+    assert_eq!(refused["error"]["code"], -32602, "a closed page is withheld: {refused}");
+    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the closed-page write changed no ref");
+}
+
+#[test]
+fn an_account_switched_mid_turn_refuses_a_bridged_write() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    settle_ready_window(&mut usable);
+    let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    // The turn and its admission were authorized for alice.
+    let generation = ui::tickets::pin_readiness_generation(&mut usable.app);
+    // The account changes after admission.
+    SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "bob");
+    usable.app.logic(&usable.ctx);
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    let request = ui::agent_chat::test_in_app_tool_request_at_generation(&mut usable.app, scope, generation, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
+            "arguments":{"kind":"ticket","title":"Switched account"}}
+    }));
+    // Whether the bridge withholds the tool or the window refuses it after approval, the write
+    // is typed and nothing moves.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let mut approved = false;
+    let refused = loop {
+        if let Some(id) = ui::agent_chat::test_pump_in_app_tools(&mut usable.app) {
+            ui::agent_chat::approve(&mut usable.app, id, true);
+            approved = true;
+        }
+        usable.app.logic(&usable.ctx);
+        if let Ok(result) = request.try_recv() {
+            break result;
+        }
+        assert!(std::time::Instant::now() < deadline, "the switched-account request never answered");
+        std::thread::yield_now();
+    };
+    let _ = approved;
+    let code = &refused["result"]["structuredContent"]["errorDetails"]["code"];
+    assert!(refused["error"]["code"] == -32602
+        || code == "WORK_CHANGED" || code == "AuthRequired",
+        "the switched account refused with a typed code: {refused}");
+    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the switched-account write changed no ref");
+}
+
+#[test]
+fn an_assistant_delivery_with_an_unreadable_readback_is_uncertain() {
+    let mut fixture = Goal::new();
+    bind_window_goal(&mut fixture);
+    let mut changed = Session::default();
+    changed.execute("solid.box", &json!({"length": 1, "width": 3, "height": 4})).unwrap();
+    let delivered = solidcraft_engine::io::write_design(&changed.doc);
+    let tree = fixture.git.tree_from(Some(&fixture.tip), &[("Box.sc".into(), Some(delivered))]).unwrap();
+    let source = fixture.git.commit_object(&tree, &[fixture.tip.clone()], "Passing design change").unwrap();
+    fixture.git.text(&["update-ref", GOAL_REF, &source]).unwrap();
+    let run = ui::agent_chat::test_run_work_command;
+    let review = run(&mut fixture.app, &fixture.ctx, "work_item.integrate", json!({"item":"goal"}));
+    assert_eq!(review["ok"], true, "{review}");
+    let closed = run(&mut fixture.app, &fixture.ctx, "work_item.close_goal", json!({}));
+    assert_eq!(closed["ok"], true, "{closed}");
+    intcad_project::work_items::set_test_after_delivery_ref(&fixture.root);
+    intcad_project::work_items::set_test_delivery_readback_fail(&fixture.root);
+    let result = run(&mut fixture.app, &fixture.ctx, "work_item.deliver_goal", json!({}));
+    assert_eq!(result["errorDetails"]["code"], "RESULT_UNVERIFIED",
+        "an unreadable read-back is uncertain, never no effect: {result}");
+    assert_ne!(fixture.git.resolve("refs/heads/main").unwrap(), fixture.tip,
+        "the publication happened before the unreadable read-back");
+}
+
+#[test]
+fn the_handoff_keeps_tickets_open_and_the_assistant_works_in_a_copy() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    let destination = usable.git.resolve("refs/heads/main").unwrap();
+    let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    // The handoff opens the Assistant panel; the Tickets page stays loaded and usable.
+    ui::agent_chat::toggle(&mut usable.app);
+    settle_ready_window(&mut usable);
+    assert_eq!(usable.state()["workItemsReady"], true, "the handoff keeps the human entry usable");
+    // The assistant creates a ticket under the goal.
+    let create = ui::agent_chat::test_in_app_tool_request_live(&mut usable.app, scope.clone(), json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
+            "arguments":{"kind":"ticket","title":"Assistant handoff ticket"}}
+    }));
+    let created = settle_bridge_tool(&mut usable.app, &usable.ctx, create, Some(true));
+    let ticket = created["result"]["structuredContent"]["item"]["id"].as_str()
+        .expect("the assistant created a ticket").to_string();
+    // It starts a contribution copy for that ticket.
+    let start = ui::agent_chat::test_in_app_tool_request_live(&mut usable.app, scope.clone(), json!({
+        "jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"work_item.start_contribution",
+            "arguments":{"item":ticket}}
+    }));
+    let started = settle_bridge_tool(&mut usable.app, &usable.ctx, start, Some(true));
+    assert_eq!(started["result"]["isError"], false, "{started}");
+    // The window now works in the contribution copy; its save records there.
+    settle_ready_window(&mut usable);
+    usable.app.session.execute("solid.sphere", &json!({"diameter": 2})).unwrap();
+    let save = ui::agent_chat::test_in_app_tool_request_live(&mut usable.app, scope, json!({
+        "jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"work_item.save","arguments":{}}
+    }));
+    let saved = settle_bridge_tool(&mut usable.app, &usable.ctx, save, Some(true));
+    assert_eq!(saved["result"]["structuredContent"]["result"]["status"], "recorded", "{saved}");
+    let branches = usable.git.text(&["for-each-ref", "--format=%(refname)", "refs/heads/work/"]).unwrap();
+    assert!(branches.lines().any(|branch| branch.starts_with(&format!("refs/heads/work/{ticket}/"))),
+        "the copy branch exists: {branches}");
+    assert_eq!(usable.git.resolve("refs/heads/main").unwrap(), destination,
+        "the destination was not recorded on");
+}
+
+#[test]
+fn a_turn_admitted_on_one_generation_refuses_after_a_reload() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    let pinned = ui::tickets::pin_readiness_generation(&mut usable.app);
+    assert_ne!(pinned, 0, "the turn starts on a ready generation");
+    // The page reloads while the turn is running. Polling must not adopt the new generation.
+    ui::tickets::test_reload_page(&mut usable.app);
+    usable.app.logic(&usable.ctx);
+    usable.frame(vec![], false, |_| {});
+    assert_eq!(ui::tickets::test_expected_readiness(&usable.app), pinned,
+        "the running turn kept its original admission");
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    let request = ui::agent_chat::test_in_app_tool_request_with_expected(&mut usable.app, scope, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
+            "arguments":{"kind":"ticket","title":"After the reload"}}
+    }));
+    let refused = settle_bridge_tool(&mut usable.app, &usable.ctx, request, None);
+    assert_eq!(refused["error"]["code"], -32602, "a reloaded turn is a typed readiness refusal: {refused}");
+    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the reloaded turn wrote nothing");
+}
+
+#[test]
+fn the_assistant_panel_keeps_the_human_entry_ready_and_an_explicit_close_ends_it() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    let (_, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    let before = ui::tickets::test_readiness_generation(&usable.app);
+    assert_ne!(before, 0);
+    // Opening the Assistant (its panel is its own) keeps the loaded Tickets page usable.
+    ui::agent_chat::toggle(&mut usable.app);
+    settle_ready_window(&mut usable);
+    assert_eq!(usable.state()["workItemsReady"], true, "the hidden Tickets page stays usable");
+    // An explicit close ends it.
+    ui::tickets::page_closed(&mut usable.app);
+    usable.app.logic(&usable.ctx);
+    assert_ne!(usable.state()["workItemsReady"], true, "an explicit close ends readiness");
+    // Reopening mints a new admission; it never revives the old one.
+    ui::tickets::goal_page_reset(&mut usable.app, true);
+    settle_ready_window(&mut usable);
+    let after = ui::tickets::test_readiness_generation(&usable.app);
+    assert_ne!(after, 0, "the reopened page is ready again");
+    assert_ne!(after, before, "a reopen never revives the old admission");
+}
+
+#[test]
+fn closing_and_reopening_the_page_refuses_the_old_save_admission() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    let binding = bind_window_goal(&mut usable);
+    let (_, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    let lease = ui::work_items_session::admit(&mut usable.app, &binding).unwrap();
+    let old = ui::tickets::test_readiness_generation(&usable.app);
+    assert_ne!(old, 0);
+    ui::tickets::test_close_page(&mut usable.app);
+    ui::tickets::goal_page_reset(&mut usable.app, true);
+    settle_ready_window(&mut usable);
+    let reopened = ui::tickets::test_readiness_generation(&usable.app);
+    assert_ne!(reopened, 0);
+    assert_ne!(reopened, old);
+    let before = usable.git.resolve("refs/heads/task/goal").unwrap();
+    let (req, reply) = ui::control::ControlRequest::trusted_gui(
+        "engine.execute", json!({"command":"file.save","params":{}}),
+    );
+    let active = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    ui::control::test_start_work_save_admitted(&mut usable.app, req.in_chat_turn(active), lease, old);
+    let result = reply.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+    assert_eq!(result["result"]["status"], "notSaved", "the old continuation is refused: {result}");
+    assert_eq!(usable.git.resolve("refs/heads/task/goal").unwrap(), before,
+        "the refused continuation recorded nothing");
+}
+
+#[test]
+fn a_revocation_after_the_disk_save_saves_the_file_but_records_nothing() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut usable = Goal::new();
+    bind_window_goal_on_copy(&mut usable);
+    let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    let before_bytes = std::fs::read(usable.app.session.path.as_ref().unwrap()).unwrap();
+    usable.app.session.execute("solid.sphere", &json!({"diameter": 2})).unwrap();
+    let live = ui::tickets::test_readiness_handle(&usable.app);
+    ui::save_job::test_after_save_writer_check(move || {
+        live.store(0, std::sync::atomic::Ordering::Release);
+    });
+    let before = usable.git.resolve("refs/heads/task/goal").unwrap();
+    let request = ui::agent_chat::test_in_app_tool_request_live(&mut usable.app, scope, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.save","arguments":{}}
+    }));
+    let result = settle_bridge_tool(&mut usable.app, &usable.ctx, request, Some(true));
+    let status = &result["result"]["structuredContent"]["result"]["status"];
+    assert_eq!(status, "savedNotRecorded", "the save is saved but not recorded: {result}");
+    assert_eq!(usable.git.resolve("refs/heads/task/goal").unwrap(), before,
+        "the revoked admission recorded nothing");
+    assert_ne!(std::fs::read(&usable.app.session.path.as_ref().unwrap()).unwrap(), before_bytes,
+        "the file itself was saved");
+    assert!(!usable.app.session.is_dirty(), "the saved session is clean");
+}
+
+#[test]
+fn panel_readiness_is_revoked_by_a_page_reload() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let create = || json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
+        "arguments":{"kind":"ticket","title":"After a reload"}}});
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    usable.frame(vec![], false, |_| {});
+    let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    let generation = ui::tickets::test_readiness_generation(&usable.app);
+    assert_ne!(generation, 0, "the page is ready before the reload");
+    // A real reload turns the page generation over; the old generation is no longer ready.
+    ui::tickets::test_reload_page(&mut usable.app);
+    usable.app.logic(&usable.ctx);
+    assert_ne!(usable.state()["workItemsReady"], true, "a reloaded page is not ready in the old generation");
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    let request = ui::agent_chat::test_in_app_tool_request_at_generation(
+        &mut usable.app, scope, generation, create(),
+    );
+    let refused = settle_bridge_tool(&mut usable.app, &usable.ctx, request, None);
+    assert_eq!(refused["error"]["code"], -32602, "a reloaded page is withheld: {refused}");
+    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the reloaded write changed no ref");
+}
+
+#[test]
+fn a_worker_paused_before_its_first_write_refuses_after_the_page_closes() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    let request = ui::agent_chat::test_in_app_tool_request_live(&mut usable.app, scope, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
+            "arguments":{"kind":"ticket","title":"Paused then closed"}}
+    }));
+    let root = usable.root.clone();
+    let refused = settle_paused_bridge(&mut usable.app, &usable.ctx, request, &root, true, |app| {
+        ui::tickets::test_close_page(app);
+    });
+    assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_NOT_AVAILABLE",
+        "a closed page refuses the paused write: {refused}");
+    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the paused write created nothing");
+}
+
+#[test]
+fn a_stalled_choice_shows_stopped_and_continues_once() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    let (_, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    // No assistant is ready, so the continuation cannot be queued: say how, never success.
+    let context = usable.state()["workItemsContext"].clone();
+    assert!(usable.send(json!({"type":"ticket_work_items_continue_goal","context":context,"goal":"goal"})).is_err(),
+        "a continuation the queue refused is not reported as success");
+    let stalled = usable.inbox(|inbox| inbox["continuationStalled"] == true);
+    assert_eq!(stalled["continuationStalled"], true,
+        "a choice whose continuation was refused is stalled, not silent");
+    assert_eq!(usable.state()["strings"]["workItemsGoalContinueUnavailable"],
+        "The assistant is not connected. Open the Assistant, then press Let the assistant continue again.",
+        "the stopped goal says exactly how to resume");
+    // The same action starts exactly one continuation once the assistant is ready, with the
+    // sentence that matches the situation: nothing was chosen here.
+    ready_assistant(&mut usable);
+    usable.send(json!({"type":"ticket_work_items_continue_goal","context":context,"goal":"goal"})).unwrap();
+    assert_eq!(ui::agent_chat::test_handoff_text(&usable.app).as_deref(), Some("Continue the goal."),
+        "a bare stop asks to continue the goal, not to accept a review");
+    settle_ready_window(&mut usable);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let prompts: Vec<String> = usable.app.agent_chat.items.iter().filter_map(|item| match item {
+            ui::agent_chat::Item::User { text, .. } => Some(text.clone()),
+            _ => None,
+        }).collect();
+        if prompts.iter().any(|text| text == "Continue the goal.") {
+            assert_eq!(prompts.len(), 1, "exactly one continuation: {prompts:?}");
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "the stalled choice did not continue: {prompts:?}");
+        usable.frame(vec![], false, |_| {});
+        usable.app.logic(&usable.ctx);
+        ui::tickets::poll_background(&mut usable.app, &usable.ctx);
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn a_continuation_past_its_deadline_stops_even_while_a_turn_runs() {
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    ready_assistant(&mut usable);
+    settle_ready_window(&mut usable);
+    assert_eq!(ui::agent_chat::test_queue_continuation(&mut usable.app, "Continue the goal."), true);
+    ui::agent_chat::test_hold_turn(&mut usable.app);
+    ui::agent_chat::test_expire_handoff(&mut usable.app);
+    ui::agent_chat::test_poll_goal_handoff(&mut usable.app, &usable.ctx);
+    assert_eq!(usable.state()["workItemsInbox"]["continuationStalled"], true,
+        "an expired continuation reports Stopped even with an active turn");
+}
+
+#[test]
+fn choices_recorded_while_a_turn_runs_share_one_continuation_that_still_stops() {
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    ready_assistant(&mut usable);
+    settle_ready_window(&mut usable);
+    assert_eq!(ui::agent_chat::test_queue_continuation(&mut usable.app, "Keep the first shape."), true);
+    ui::agent_chat::test_hold_turn(&mut usable.app);
+    assert_eq!(ui::agent_chat::test_queue_continuation(&mut usable.app, "Keep the second shape."), true);
+    assert_eq!(ui::agent_chat::test_handoff_pending(&usable.app), Some(true), "one continuation waits");
+    assert_eq!(ui::agent_chat::test_handoff_text(&usable.app).as_deref(),
+        Some("Keep the first shape.\nKeep the second shape."), "the one continuation names every recorded choice");
+    ui::agent_chat::test_expire_handoff(&mut usable.app);
+    ui::agent_chat::test_poll_goal_handoff(&mut usable.app, &usable.ctx);
+    assert_eq!(usable.state()["workItemsInbox"]["continuationStalled"], true,
+        "the merged continuation still stops on its deadline");
+}
+
+#[test]
+fn a_shared_review_open_state_expands_the_tickets_page() {
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    settle_ready_window(&mut usable);
+    let context = usable.state()["workItemsContext"].clone();
+    usable.send(json!({"type":"ticket_work_items_review_open","context":context,"open":true})).unwrap();
+    assert_eq!(usable.state()["expanded"], true, "a shared review owns the main area");
+    usable.send(json!({"type":"ticket_work_items_review_open","context":context,"open":false})).unwrap();
+    assert_eq!(usable.state()["expanded"], false, "closing the review returns the main area");
+    // A page closed with a review open must not widen the page it reopens: the shared review
+    // state belongs to the page that opened it, not to the window.
+    usable.send(json!({"type":"ticket_work_items_review_open","context":context,"open":true})).unwrap();
+    assert_eq!(usable.state()["expanded"], true, "a review opened again owns the main area");
+    ui::tickets::test_close_page(&mut usable.app);
+    ui::tickets::page_reopened(&mut usable.app);
+    assert_eq!(usable.state()["expanded"], false,
+        "closing Tickets ends the review state instead of leaving the reopened page wide");
+}
+
+#[test]
+fn the_acceptance_conflict_asks_the_bound_assistant_to_bring_the_changes() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    ready_assistant(&mut usable);
+    let (_, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    let context = usable.state()["workItemsContext"].clone();
+    usable.send(json!({"type":"ticket_work_items_continue_goal","context":context,"goal":"goal","conflict":true})).unwrap();
+    settle_ready_window(&mut usable);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let prompts: Vec<String> = usable.app.agent_chat.items.iter().filter_map(|item| match item {
+            ui::agent_chat::Item::User { text, .. } => Some(text.clone()),
+            _ => None,
+        }).collect();
+        if prompts.iter().any(|text| text == "Bring the main design's changes into the goal, then continue.") {
+            assert_eq!(prompts.len(), 1, "exactly one continuation: {prompts:?}");
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "the acceptance continuation started: {prompts:?}");
+        usable.frame(vec![], false, |_| {});
+        usable.app.logic(&usable.ctx);
+        ui::tickets::poll_background(&mut usable.app, &usable.ctx);
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn a_routine_inbox_probe_keeps_the_turn_and_its_tools() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    let pinned = ui::tickets::pin_readiness_generation(&mut usable.app);
+    assert_ne!(pinned, 0);
+    // Several routine probes run during the turn: none may retire its admission.
+    for _ in 0..3 {
+        ui::tickets::work_items_inbox::test_stalled_inbox_read(&mut usable.app);
+        usable.app.logic(&usable.ctx);
+        ui::tickets::poll_background(&mut usable.app, &usable.ctx);
+    }
+    assert_eq!(usable.state()["workItemsReady"], true, "a routine probe keeps readiness");
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    let request = ui::agent_chat::test_in_app_tool_request_with_expected(&mut usable.app, scope, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
+            "arguments":{"kind":"ticket","title":"After routine probes"}}
+    }));
+    let admitted = settle_bridge_tool(&mut usable.app, &usable.ctx, request, Some(true));
+    assert_ne!(admitted["result"]["isError"], true, "the turn kept its tools: {admitted}");
+    assert_ne!(usable.git.text(&["show-ref"]).unwrap(), before, "the turn's write recorded");
+}
+
+#[test]
+fn a_call_queued_before_a_reload_is_refused_after_approval() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    let request = ui::agent_chat::test_in_app_tool_request_live(&mut usable.app, scope, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
+            "arguments":{"kind":"ticket","title":"Queued before the reload"}}
+    }));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let id = loop {
+        if let Some(id) = ui::agent_chat::test_pump_in_app_tools(&mut usable.app) {
+            break id;
+        }
+        usable.app.logic(&usable.ctx);
+        assert!(std::time::Instant::now() < deadline, "the bridge never asked for approval");
+        std::thread::yield_now();
+    };
+    // The page reloads to a new ready generation while the call waits for its approval.
+    ui::tickets::test_bump_page_activation(&mut usable.app);
+    usable.app.logic(&usable.ctx);
+    assert_eq!(usable.state()["workItemsReady"], true, "the new generation is ready");
+    ui::agent_chat::approve(&mut usable.app, id, true);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let refused = loop {
+        usable.app.logic(&usable.ctx);
+        if let Ok(result) = request.try_recv() {
+            break result;
+        }
+        assert!(std::time::Instant::now() < deadline, "the queued call never answered");
+        std::thread::yield_now();
+    };
+    assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_NOT_AVAILABLE",
+        "a queued call keeps its own pin: {refused}");
+    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the queued write changed nothing");
+}
+
+#[test]
+fn an_incomplete_inbox_row_is_not_ready() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    let (_, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    assert_eq!(usable.state()["workItemsReady"], true);
+    ui::tickets::work_items_inbox::test_final_probe_timeout(&mut usable.app, &usable.ctx);
+    usable.app.logic(&usable.ctx);
+    let _ = usable.state();
+    assert_ne!(usable.state()["workItemsReady"], true, "an incomplete goal row is not ready");
+}
+
+#[test]
+fn a_completed_scan_that_cannot_read_an_item_is_not_ready() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    assert_eq!(usable.state()["workItemsReady"], true);
+    // A write the window admitted while it was ready waits for the person's approval.
+    let request = ui::agent_chat::test_in_app_tool_request_live(&mut usable.app, scope, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
+            "arguments":{"kind":"ticket","title":"Unreadable scan"}}
+    }));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let held = loop {
+        if let Some(id) = ui::agent_chat::test_pump_in_app_tools(&mut usable.app) {
+            break id;
+        }
+        usable.app.logic(&usable.ctx);
+        assert!(std::time::Instant::now() < deadline, "the bridge never asked for approval");
+        std::thread::yield_now();
+    };
+    // A task whose definition is gone from its tip: the scan completes, but the item cannot be
+    // read, so the bound goal's outcome is unknown.
+    let head = usable.git.resolve("HEAD").unwrap();
+    usable.git.text(&["update-ref", "refs/heads/task/lost", &head]).unwrap();
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    let scanned = usable.inbox(|inbox| inbox["goals"][0]["unknown"] == true);
+    assert_eq!(scanned["goals"][0]["goal"], "goal");
+    assert_ne!(usable.state()["workItemsReady"], true,
+        "a completed scan that cannot read an item is not ready");
+    ui::agent_chat::approve(&mut usable.app, held, true);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let refused = loop {
+        usable.app.logic(&usable.ctx);
+        if let Ok(result) = request.try_recv() {
+            break result;
+        }
+        assert!(std::time::Instant::now() < deadline, "the queued call never answered");
+        std::thread::yield_now();
+    };
+    assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_NOT_AVAILABLE",
+        "the write is refused with the readiness code: {refused}");
+    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the refused write changed nothing");
+    // The next completed scan reads everything again, and readiness comes back.
+    usable.git.text(&["update-ref", "-d", "refs/heads/task/lost"]).unwrap();
+    usable.inbox(|inbox| inbox["goals"][0]["unknown"] == false);
+    settle_ready_window(&mut usable);
+    assert_eq!(usable.state()["workItemsReady"], true);
+    // A scan still running only pauses: the last completed readiness stays.
+    ui::tickets::work_items_inbox::test_stalled_inbox_read(&mut usable.app);
+    usable.app.logic(&usable.ctx);
+    assert_eq!(usable.state()["workItemsReady"], true, "a running scan changes nothing");
+}
+
+#[test]
+fn an_assistant_save_closed_before_the_disk_write_writes_nothing() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut usable = Goal::new();
+    bind_window_goal_on_copy(&mut usable);
+    let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    let before_bytes = std::fs::read(usable.app.session.path.as_ref().unwrap()).unwrap();
+    let live = ui::tickets::test_readiness_handle(&usable.app);
+    ui::save_job::test_before_save(move || {
+        live.store(0, std::sync::atomic::Ordering::Release);
+    });
+    let before = usable.git.resolve("refs/heads/task/goal").unwrap();
+    usable.app.session.execute("solid.sphere", &json!({"diameter": 3})).unwrap();
+    let request = ui::agent_chat::test_in_app_tool_request_live(&mut usable.app, scope, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.save","arguments":{}}
+    }));
+    let result = settle_bridge_tool(&mut usable.app, &usable.ctx, request, Some(true));
+    assert_eq!(result["result"]["structuredContent"]["result"]["status"], "notSaved", "{result}");
+    assert_eq!(std::fs::read(usable.app.session.path.as_ref().unwrap()).unwrap(), before_bytes,
+        "a closed page wrote nothing to disk");
+    assert_eq!(usable.git.resolve("refs/heads/task/goal").unwrap(), before, "nothing was recorded");
+}
+
+#[test]
+fn an_assistant_save_cancelled_after_the_disk_write_is_saved_not_recorded() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut usable = Goal::new();
+    bind_window_goal_on_copy(&mut usable);
+    let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    let before_bytes = std::fs::read(usable.app.session.path.as_ref().unwrap()).unwrap();
+    usable.app.session.execute("solid.sphere", &json!({"diameter": 3})).unwrap();
+    let request = ui::agent_chat::test_in_app_tool_request_live(&mut usable.app, scope, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.save","arguments":{}}
+    }));
+    let turn = ui::agent_chat::test_turn_flag(&usable.app).expect("the save has a chat turn");
+    ui::save_job::test_after_save_writer_check(move || {
+        turn.store(false, std::sync::atomic::Ordering::Release);
+    });
+    let before = usable.git.resolve("refs/heads/task/goal").unwrap();
+    let result = settle_bridge_tool(&mut usable.app, &usable.ctx, request, Some(true));
+    assert_eq!(result["result"]["structuredContent"]["result"]["status"], "savedNotRecorded", "{result}");
+    assert_ne!(std::fs::read(usable.app.session.path.as_ref().unwrap()).unwrap(), before_bytes,
+        "the disk write happened");
+    assert_eq!(usable.git.resolve("refs/heads/task/goal").unwrap(), before,
+        "the cancelled turn recorded nothing");
+}
+
+#[test]
+fn closing_and_reopening_the_rail_restores_readiness_in_a_new_generation() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    let before = ui::tickets::pin_readiness_generation(&mut usable.app);
+    assert_ne!(before, 0);
+    ui::tickets::page_closed(&mut usable.app);
+    usable.app.logic(&usable.ctx);
+    assert_ne!(usable.state()["workItemsReady"], true, "a close ends readiness");
+    ui::tickets::page_reopened(&mut usable.app);
+    usable.app.logic(&usable.ctx);
+    assert_eq!(ui::tickets::take_page_reload(&mut usable.app), true,
+        "a reopen asks the host to reload the reused page");
+    assert_ne!(usable.state()["workItemsReady"], true,
+        "a reopen is not ready before the page's own handshake");
+    // The reloaded page reports ready: only now does the new generation become usable.
+    ui::tickets::goal_page_reset(&mut usable.app, true);
+    settle_ready_window(&mut usable);
+    let after = ui::tickets::test_readiness_generation(&usable.app);
+    assert_ne!(after, 0, "the page's ready handshake restores readiness");
+    assert_ne!(after, before, "a reopen mints a new generation");
+    let request = ui::agent_chat::test_in_app_tool_request_with_expected(&mut usable.app, scope, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
+            "arguments":{"kind":"ticket","title":"Old turn after reopen"}}
+    }));
+    let refused = super::work_items_record_tests::settle_bridge_tool(
+        &mut usable.app, &usable.ctx, request, None,
+    );
+    assert_eq!(refused["error"]["code"], -32602, "the old turn is not revived: {refused}");
+}
+
+#[test]
+fn the_ticket_card_reopens_tickets_through_the_one_reactivation_path() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    let _ = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    assert_eq!(usable.state()["workItemsReady"], true);
+    // An explicit close unloads the page and withdraws admission.
+    usable.app.preferences.right_rail_open = String::new();
+    ui::tickets::page_closed(&mut usable.app);
+    usable.app.logic(&usable.ctx);
+    assert_ne!(usable.state()["workItemsReady"], true, "a close ends readiness");
+    // The conversation's card of a drafted ticket goes through the same reopen as the rail.
+    ui::agent_chat::web::act(&mut usable.app, &usable.ctx, r#"{"type":"ticket_show","id":"T-1"}"#).unwrap();
+    assert_eq!(usable.app.preferences.right_rail_open, "tickets");
+    assert_eq!(usable.app.tickets.selected.as_deref(), Some("T-1"));
+    assert_eq!(ui::tickets::take_page_reload(&mut usable.app), true,
+        "the card asks the host to reload the page, as the rail does");
+    assert_ne!(usable.state()["workItemsReady"], true,
+        "the reopened page is not ready before its own handshake");
+    usable.report_page_ready();
+    settle_ready_window(&mut usable);
+    assert_eq!(usable.state()["workItemsReady"], true, "the reopened page's handshake admits again");
+}
+
+#[test]
+fn a_late_ready_from_a_closed_tickets_page_is_ignored() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    let _ = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    assert_eq!(usable.state()["workItemsReady"], true);
+    usable.app.preferences.right_rail_open = String::new();
+    ui::tickets::page_closed(&mut usable.app);
+    usable.app.logic(&usable.ctx);
+    assert_ne!(usable.state()["workItemsReady"], true, "a close ends readiness");
+    // The hidden page finishes its load after the close; no generation was opened for it.
+    usable.report_page_ready();
+    usable.app.logic(&usable.ctx);
+    assert_ne!(usable.state()["workItemsReady"], true, "a closed page's late ready admits nothing");
+    // Only a page opened again is admitted, by its own ready handshake.
+    ui::tickets::show_page(&mut usable.app);
+    assert_eq!(ui::tickets::take_page_reload(&mut usable.app), true);
+    usable.report_page_ready();
+    settle_ready_window(&mut usable);
+    assert_eq!(usable.state()["workItemsReady"], true);
+}
+
+#[test]
+fn a_stale_page_ready_does_not_make_a_reopened_page_ready() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    let _ = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    assert_eq!(usable.state()["workItemsReady"], true);
+    // The page the host is replacing is still alive: its own handshake waits in the inbox when
+    // the reopen lands, before the old view is destroyed.
+    usable.web.inbox.borrow_mut().push(r#"{"type":"ready","generation":"0"}"#.into());
+    ui::tickets::show_page(&mut usable.app);
+    usable.app.logic(&usable.ctx);
+    usable.web.logic(&mut usable.app, &usable.ctx);
+    assert!(usable.web.inbox.borrow().is_empty(), "the old page's queued ready was taken");
+    assert_ne!(usable.state()["workItemsReady"], true,
+        "a stale page's ready does not make the reopened page ready");
+    // The replacement page echoes the generation the host gave its own instance.
+    usable.web.receive(&mut usable.app, &usable.ctx, r#"{"type":"ready","generation":"1"}"#);
+    settle_ready_window(&mut usable);
+    assert_eq!(usable.state()["workItemsReady"], true, "the reopened page's own ready admits");
+}
+
+#[test]
+fn the_handoff_waits_for_readiness_and_starts_a_successor_in_the_copy() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    ready_assistant(&mut usable);
+    // The goal has its destination and agent; the session starts through the handoff itself.
+    let existing = bind_window_goal(&mut usable);
+    ui::work_items_session::end(&mut usable.app, &existing).unwrap();
+    let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    // The handoff is asked for before the new session's inbox has loaded.
+    ui::agent_chat::test_start_goal_handoff(&mut usable.app, &usable.ctx, "goal").unwrap();
+    assert!(!usable.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })),
+        "no first turn starts before readiness");
+    settle_ready_window(&mut usable);
+    assert_eq!(usable.state()["workItemsReady"], true, "the new session became ready");
+    ui::agent_chat::test_poll_goal_handoff(&mut usable.app, &usable.ctx);
+    let prompts: Vec<String> = usable.app.agent_chat.items.iter().filter_map(|item| match item {
+        ui::agent_chat::Item::User { text, .. } => Some(text.clone()),
+        _ => None,
+    }).collect();
+    assert!(prompts.iter().any(|text| text.contains("contribution copy")),
+        "the handoff's first turn started with the goal prompt: {prompts:?}");
+    // The assistant creates a ticket and starts its contribution copy.
+    let create = ui::agent_chat::test_in_app_tool_request_live(&mut usable.app, scope.clone(), json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
+            "arguments":{"kind":"ticket","title":"Handoff copy ticket"}}
+    }));
+    let created = settle_bridge_tool(&mut usable.app, &usable.ctx, create, Some(true));
+    let ticket = created["result"]["structuredContent"]["item"]["id"].as_str().unwrap().to_string();
+    let start = ui::agent_chat::test_in_app_tool_request_live(&mut usable.app, scope.clone(), json!({
+        "jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"work_item.start_contribution",
+            "arguments":{"item":ticket}}
+    }));
+    let started = settle_bridge_tool(&mut usable.app, &usable.ctx, start, Some(true));
+    assert_eq!(started["result"]["isError"], false, "{started}");
+    // The assistant's current message ends once it has started the copy; one successor follows.
+    ui::agent_chat::test_stop_turn(&mut usable.app);
+    settle_ready_window(&mut usable);
+    // The copy's save records there.
+    usable.app.session.execute("solid.sphere", &json!({"diameter": 2})).unwrap();
+    let save = ui::agent_chat::test_in_app_tool_request_live(&mut usable.app, scope, json!({
+        "jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"work_item.save","arguments":{}}
+    }));
+    let saved = settle_bridge_tool(&mut usable.app, &usable.ctx, save, Some(true));
+    assert_eq!(saved["result"]["structuredContent"]["result"]["status"], "recorded", "{saved}");
+}
+
+#[test]
+fn a_page_close_revokes_before_the_next_frame() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    let request = ui::agent_chat::test_in_app_tool_request_live(&mut usable.app, scope, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
+            "arguments":{"kind":"ticket","title":"Closed before the next frame"}}
+    }));
+    let root = usable.root.clone();
+    // The close happens without a logic frame before the held worker continues: the token must
+    // already be withdrawn.
+    let refused = settle_paused_bridge(&mut usable.app, &usable.ctx, request, &root, false, |app| {
+        ui::tickets::test_close_page(app);
+    });
+    assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_NOT_AVAILABLE",
+        "an explicit close revokes at once: {refused}");
+    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the closed page wrote nothing");
+}
+
+#[test]
+fn a_worker_paused_before_its_first_write_refuses_after_the_turn_is_cancelled() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    let request = ui::agent_chat::test_in_app_tool_request_live(&mut usable.app, scope, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
+            "arguments":{"kind":"ticket","title":"Paused then stopped"}}
+    }));
+    let root = usable.root.clone();
+    let refused = settle_paused_bridge(&mut usable.app, &usable.ctx, request, &root, true, |app| {
+        // The message is stopped while its admitted worker is held before its first write.
+        ui::agent_chat::test_stop_turn(app);
+    });
+    assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_NOT_AVAILABLE",
+        "a stopped turn refuses the paused write: {refused}");
+    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the paused write created nothing");
+}
+
+#[test]
+fn the_assistant_saves_only_on_the_goals_own_copy() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let save = || json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.save","arguments":{}}});
+    // On the destination the save is refused in plain words and nothing is recorded there.
+    let mut destination = Goal::new();
+    bind_window_goal_at(&mut destination, false);
+    let (_, scope) = SaveBridgeAccount::install_in(&mut destination.app, &destination.root, "alice");
+    settle_ready_window(&mut destination);
+    let before = destination.git.text(&["show-ref"]).unwrap();
+    let request = ui::agent_chat::test_in_app_tool_request_live(&mut destination.app, scope, save());
+    let refused = settle_bridge_tool(&mut destination.app, &destination.ctx, request, Some(true));
+    let structured = &refused["result"]["structuredContent"];
+    let message = structured["errorDetails"]["message"].as_str()
+        .or_else(|| structured["error"].as_str())
+        .or_else(|| structured["result"]["message"].as_str())
+        .unwrap_or_default();
+    assert!(message.contains("goal's own copy"), "the refusal says where to work: {refused}");
+    assert_eq!(destination.git.text(&["show-ref"]).unwrap(), before, "nothing is recorded on the destination");
+
+    // On the goal's own copy the same save records.
+    let mut copy = Goal::new();
+    bind_window_goal_on_copy(&mut copy);
+    let (_, scope) = SaveBridgeAccount::install_in(&mut copy.app, &copy.root, "alice");
+    settle_ready_window(&mut copy);
+    let before = copy.git.resolve("refs/heads/task/goal").unwrap();
+    let request = ui::agent_chat::test_in_app_tool_request_live(&mut copy.app, scope, save());
+    let saved = settle_bridge_tool(&mut copy.app, &copy.ctx, request, Some(true));
+    assert_eq!(saved["result"]["structuredContent"]["result"]["status"], "recorded", "{saved}");
+    assert_ne!(copy.git.resolve("refs/heads/task/goal").unwrap(), before, "the goal copy recorded the save");
+}
+
+#[test]
+fn an_assistant_delivery_that_lost_its_answer_after_publication_is_never_no_effect() {
+    let mut fixture = Goal::new();
+    bind_window_goal(&mut fixture);
+    let mut changed = Session::default();
+    changed.execute("solid.box", &json!({"length": 1, "width": 3, "height": 4})).unwrap();
+    let delivered = solidcraft_engine::io::write_design(&changed.doc);
+    let tree = fixture.git.tree_from(Some(&fixture.tip), &[("Box.sc".into(), Some(delivered))]).unwrap();
+    let source = fixture.git.commit_object(&tree, &[fixture.tip.clone()], "Passing design change").unwrap();
+    fixture.git.text(&["update-ref", GOAL_REF, &source]).unwrap();
+    let run = ui::agent_chat::test_run_work_command;
+    let review = run(&mut fixture.app, &fixture.ctx, "work_item.integrate", json!({"item":"goal"}));
+    assert_eq!(review["ok"], true, "{review}");
+    let closed = run(&mut fixture.app, &fixture.ctx, "work_item.close_goal", json!({}));
+    assert_eq!(closed["ok"], true, "{closed}");
+    intcad_project::work_items::set_test_after_delivery_ref(&fixture.root);
+    let result = run(&mut fixture.app, &fixture.ctx, "work_item.deliver_goal", json!({}));
+    // The publication happened and its exact receipt is present: read it back as recorded.
+    assert_eq!(result["ok"], true, "a published delivery with its receipt reads recorded: {result}");
+}
+
+#[test]
+fn window_work_end_to_end_replayed_comment_request() {
+    let mut journey = WindowJourney::new(Goal::new());
+    let args = json!({"id":"goal","text":"One note","action":"same-request"});
+    let first = journey.write("comment", args.clone());
+    assert_eq!(first["ok"], true, "{first}");
+    let after = journey.fixture.git.resolve(GOAL_REF).unwrap();
+    let replay = journey.write("comment", args);
+    assert_eq!(replay["ok"], true, "{replay}");
+    assert_eq!(journey.fixture.git.resolve(GOAL_REF).unwrap(), after);
+}
+
+#[test]
+fn window_work_phase_goal_inherits_the_enclosing_goals_destination() {
+    use intcad_project::work_items::{Actor, WorkItems, kinds};
+    let mut fixture = Goal::with_branches(&["release"]);
+    let target = "refs/heads/release";
+    let store = WorkItems::open(&fixture.root).unwrap();
+    store.set_delivery_target(&Actor::human("alice").unwrap(), "goal", &fixture.tip, target).unwrap();
+    ui::tickets::set_host_agent(&mut fixture.app, Some("fixture-agent"));
+    ui::work_items_session::bind(&mut fixture.app, "goal").unwrap();
+    let run = ui::agent_chat::test_run_work_command;
+    let refused = run(&mut fixture.app, &fixture.ctx, "work_item.create", json!({
+        "kind":"goal", "title":"Untrusted target", "goal":{"deliveryTarget":"refs/heads/main"}
+    }));
+    assert_eq!(refused["ok"], false, "{refused}");
+    let result = run(&mut fixture.app, &fixture.ctx, "work_item.create", json!({"kind":"goal","title":"A phase goal"}));
+    assert_eq!(result["ok"], true, "{result}");
+    let id = result["item"]["id"].as_str().unwrap();
+    let task = WorkItems::task_ref_for(id);
+    let child = store.load_at(id, &task).unwrap();
+    assert!(child.links.iter().any(|link| link.rel == "parent" && link.id == "goal"));
+    assert_eq!(kinds::goal(&format::item_bytes(&child).unwrap()).unwrap().delivery_target.as_deref(), Some(target));
+    assert_eq!(fixture.git.parents(&task).unwrap(), [fixture.git.resolve(target).unwrap()]);
+}
+
+#[test]
+fn window_work_pending_phase_refuses_the_redirected_destination() {
+    use intcad_project::work_items::{Actor, WorkItems};
+    let mut fixture = Goal::with_branches(&["release"]);
+    bind_window_goal(&mut fixture);
+    fixture.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::Ask;
+    let reply = ui::agent_chat::test_pump_work_command(
+        &mut fixture.app, "work_item.create", json!({"kind":"goal","title":"An approved phase"}),
+    );
+    assert!(matches!(reply.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+    let store = WorkItems::open(&fixture.root).unwrap();
+    store.set_delivery_target(&Actor::human("alice").unwrap(), "goal", &fixture.tip, "refs/heads/release").unwrap();
+    let refs = fixture.git.text(&["show-ref"]).unwrap();
+    ui::agent_chat::approve(&mut fixture.app, 1, true);
+    let result = settle_work_reply(&mut fixture, reply);
+    assert_eq!(result["errorDetails"]["code"], "WORK_CHANGED", "{result}");
+    assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), refs);
+}
+
+#[test]
+fn window_work_decision_edit_cannot_remove_the_gate_blocker() {
+    let mut fixture = Goal::new();
+    bind_window_goal(&mut fixture);
+    let run = ui::agent_chat::test_run_work_command;
+    let review = run(&mut fixture.app, &fixture.ctx, "work_item.integrate", json!({}));
+    assert_eq!(review["ok"], true, "{review}");
+    let passing = run(&mut fixture.app, &fixture.ctx, "work_item.gate", json!({}));
+    assert_eq!(passing["satisfied"], true, "{passing}");
+    let decision = run(&mut fixture.app, &fixture.ctx, "work_item.open_decision", json!({
+        "title":"A person decides", "resolves":["goal"],
+        "alternatives":[{"id":"accept","title":"Accept","review":review["review"],"note":"The current design"}]
+    }));
+    let id = decision["item"]["id"].as_str().expect("a recorded Decision");
+    let version = decision["version"].as_str().unwrap();
+    let refs = fixture.git.text(&["show-ref"]).unwrap();
+    let files = fixture.git.text(&["ls-tree", "-r", version, "--", ".intcad"]).unwrap();
+    let status = fixture.git.status().unwrap();
+    let edited = run(&mut fixture.app, &fixture.ctx, "work_item.edit", json!({"id":id,"seen":version,"links":[]}));
+    assert_eq!(edited["errorDetails"]["code"], "PERSON_MUST_DECIDE", "{edited}");
+    assert!(edited["error"].as_str().unwrap().contains("Tickets"));
+    assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), refs);
+    let branch = format!("refs/heads/task/{id}");
+    assert_eq!(fixture.git.text(&["ls-tree", "-r", &branch, "--", ".intcad"]).unwrap(), files);
+    assert_eq!(fixture.git.status().unwrap(), status);
+    let gate = run(&mut fixture.app, &fixture.ctx, "work_item.gate", json!({}));
+    assert_eq!(gate["satisfied"], false, "{gate}");
+    assert_eq!(gate["openDecisions"], json!([id]));
+}
+
+#[test]
+fn window_work_gate_keeps_the_unintegrated_ticket_and_explains_it() {
+    use intcad_project::work_items::{Actor, CreateDraft, WorkItems};
+    let mut fixture = Goal::new();
+    bind_window_goal(&mut fixture);
+    let ticket = WorkItems::open(&fixture.root).unwrap().create_as(&Actor::human("alice").unwrap(), CreateDraft {
+        kind: "ticket".into(), title: "A ticket to integrate".into(),
+        links: vec![Link { rel: "parent".into(), id: "goal".into(), extra: Default::default() }],
+        ..Default::default()
+    }).unwrap().item.id;
+    let run = ui::agent_chat::test_run_work_command;
+    let review = run(&mut fixture.app, &fixture.ctx, "work_item.integrate", json!({}));
+    assert_eq!(review["ok"], true, "{review}");
+    let gate = run(&mut fixture.app, &fixture.ctx, "work_item.gate", json!({}));
+    assert_eq!(gate["unintegratedTickets"], json!([ticket]), "{gate}");
+    let refused = run(&mut fixture.app, &fixture.ctx, "work_item.close_goal", json!({}));
+    assert_eq!(refused["errorDetails"]["code"], "INTEGRATION_REQUIRED", "{refused}");
+    assert!(refused["error"].as_str().unwrap().contains("Integrate"));
+}
+
+#[test]
+fn window_work_tab_switch_keeps_the_cancelled_approval_in_its_original_design() {
+    let mut fixture = Goal::new();
+    bind_window_goal(&mut fixture);
+    fixture.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::Ask;
+    let refs = fixture.git.text(&["show-ref"]).unwrap();
+    let reply = ui::agent_chat::test_pump_work_command(
+        &mut fixture.app, "work_item.comment", json!({"id":"goal","text":"An unapproved comment"}),
+    );
+    assert!(matches!(reply.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+    open_other_work_design(&mut fixture);
+    assert_eq!(reply.try_recv().unwrap()["ok"], false);
+    let notice = "The assistant's request was not carried out because you switched designs. Nothing changed. Ask again if you still want it.";
+    assert!(!shows_design_notice(&mut fixture, notice), "B displayed A's cancellation");
+    ui::documents::switch(&mut fixture.app, 0);
+    assert!(shows_design_notice(&mut fixture, notice), "A did not display its cancellation");
+    assert!(!shows_cancelled_restore(&mut fixture), "An unapproved comment was described as confirmed");
+    fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
+    assert!(!shows_design_notice(&mut fixture, notice), "Bob saw Alice's cancellation");
+    fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("alice")));
+    assert!(!shows_design_notice(&mut fixture, notice), "Alice got an outdated cancellation back");
+    assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), refs);
+}
+
+#[test]
+fn window_work_successful_retry_clears_the_unapproved_notice() {
+    let mut fixture = Goal::new();
+    bind_window_goal(&mut fixture);
+    fixture.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::Ask;
+    let params = json!({"id":"goal","text":"Retry this comment"});
+    let reply = ui::agent_chat::test_pump_work_command(&mut fixture.app, "work_item.comment", params.clone());
+    open_other_work_design(&mut fixture);
+    assert_eq!(reply.try_recv().unwrap()["ok"], false);
+    ui::documents::switch(&mut fixture.app, 0);
+    let notice = "The assistant's request was not carried out because you switched designs.";
+    assert!(shows_design_notice(&mut fixture, notice));
+    fixture.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
+    let result = ui::agent_chat::test_run_work_command(&mut fixture.app, &fixture.ctx, "work_item.comment", params);
+    assert_eq!(result["ok"], true, "{result}");
+    assert!(!shows_design_notice(&mut fixture, notice), "the completed retry left its old cancellation");
+}
+
+#[test]
+fn window_work_tab_switch_revokes_an_unstarted_contribution() {
+    let mut fixture = Goal::new();
+    bind_window_goal(&mut fixture);
+    fixture.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
+    let reply = ui::agent_chat::test_pump_work_command(&mut fixture.app, "work_item.start_contribution", json!({}));
+    assert!(matches!(reply.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+    // Leaving the design ends the turn before the contribution wrote its first object.
+    open_other_work_design(&mut fixture);
+    let result = settle_work_reply(&mut fixture, reply);
+    let created = fixture.git.text(&["for-each-ref", "--format=%(worktreepath)", "refs/heads/work/goal/"]).unwrap();
+    assert_eq!(created.lines().count(), 0, "the revoked contribution left no copy: {created} {result}");
+    assert_eq!(result["errorDetails"]["code"], "WORK_NOT_AVAILABLE", "{result}");
+}
+
+#[test]
+fn window_work_requires_a_confirmed_requirement_before_closure_or_delivery() {
+    let mut fixture = Goal::bare();
+    bind_window_goal(&mut fixture);
+    let run = ui::agent_chat::test_run_work_command;
+    let review = run(&mut fixture.app, &fixture.ctx, "work_item.integrate", json!({}));
+    assert_eq!(review["ok"], true, "{review}");
+    let gate = run(&mut fixture.app, &fixture.ctx, "work_item.gate", json!({}));
+    assert_eq!(gate["satisfied"], true, "{gate}");
+    let refs = fixture.git.text(&["show-ref"]).unwrap();
+    for command in ["work_item.close_goal", "work_item.deliver_goal"] {
+        let result = run(&mut fixture.app, &fixture.ctx, command, json!({}));
+        assert_eq!(result["errorDetails"]["code"], "REQUIREMENT_CONFIRMATION_REQUIRED", "{result}");
+        assert!(result["error"].as_str().unwrap().contains("confirm at least one requirement in the Tickets panel"));
+    }
+    assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), refs);
+}
+
+fn open_other_work_design(fixture: &mut Goal) {
+    let other_path = fixture.root.join("Other.sc");
+    std::fs::copy(fixture.root.join("Box.sc"), &other_path).unwrap();
+    let mut other = Session::default();
+    other.path = Some(other_path.to_string_lossy().into_owned());
+    other.mark_saved();
+    ui::documents::open_tab(&mut fixture.app, other).unwrap();
+}
+
+fn settle_work_reply(fixture: &mut Goal, reply: std::sync::mpsc::Receiver<Value>) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        fixture.app.logic(&fixture.ctx);
+        if let Ok(value) = reply.try_recv() {
+            return value;
+        }
+        assert!(Instant::now() < deadline, "the project action never replied");
+        std::thread::yield_now();
+    }
+}
+
+/// Replace one typed member on an item's branch, keeping the definition parseable as an item.
+fn set_item_member(fixture: &mut Goal, id: &str, member: &str, value: serde_json::Value) {
+    let reference = format!("refs/heads/task/{id}");
+    let tip = fixture.git.resolve(&reference).unwrap();
+    let path = Item::path(id);
+    let bytes = fixture.git.blob(&tip, &path).unwrap().unwrap();
+    let mut definition: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    definition[member] = value;
+    let bytes = serde_json::to_vec_pretty(&definition).unwrap();
+    let tree = fixture.git.tree_from(Some(&tip), &[(path, Some(bytes))]).unwrap();
+    let changed = fixture.git.commit_object(&tree, &[tip.clone()], "malformed item member").unwrap();
+    fixture.git.text(&["update-ref", &reference, &changed, &tip]).unwrap();
+}
+
+fn set_goal_member(fixture: &mut Goal, member: &str, value: serde_json::Value) {
+    set_item_member(fixture, "goal", member, value);
+}
+
+#[test]
+fn window_work_open_decisions_refuses_a_malformed_decision() {
+    use intcad_project::work_items::{Actor, WorkItems, kinds::Alternative};
+    let mut fixture = Goal::new();
+    let store = WorkItems::open(&fixture.root).unwrap();
+    let decision = store
+        .open_decision(
+            &Actor::human("alice").unwrap(),
+            "Choose the handle",
+            "",
+            &["goal".into()],
+            vec![Alternative {
+                id: "straight".into(),
+                title: "Straight".into(),
+                candidate: None,
+                review: None,
+                note: String::new(),
+            }],
+        )
+        .unwrap();
+    bind_window_goal(&mut fixture);
+    set_item_member(&mut fixture, &decision.item.id, "alternatives", json!(7));
+    let run = ui::agent_chat::test_run_work_command;
+    let refused = run(&mut fixture.app, &fixture.ctx, "work_item.open_decisions", json!({}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["errorDetails"]["code"], "INCOMPLETE_PROJECT", "{refused}");
+    assert!(refused.get("decisions").is_none(), "a malformed Decision leaked: {refused}");
+}
+
+fn bind_window_goal(fixture: &mut Goal) -> ui::work_items_session::Binding {
+    bind_window_goal_at(fixture, false)
+}
+
+fn bind_window_goal_on_copy(fixture: &mut Goal) -> ui::work_items_session::Binding {
+    bind_window_goal_at(fixture, true)
+}
+
+/// Bind the goal with the window on its own copy, or on the destination when `goal_copy` is false.
+fn bind_window_goal_at(fixture: &mut Goal, goal_copy: bool) -> ui::work_items_session::Binding {
+    use intcad_project::work_items::{Actor, WorkItems};
+    let store = WorkItems::open(&fixture.root).unwrap();
+    if fixture.git.blob(&fixture.tip, &Item::path("limit")).unwrap().is_some() {
+        fixture.git.text(&["update-ref", "refs/heads/task/limit", &fixture.tip]).unwrap();
+    }
+    fixture.tip = store.set_delivery_target(
+        &Actor::human("alice").unwrap(), "goal", &fixture.tip, "refs/heads/main",
+    ).unwrap().commit;
+    // The assistant works in the goal's own copy; the destination remains the delivery target.
+    if goal_copy {
+        fixture.git.text(&["checkout", "-q", "task/goal"]).unwrap();
+    }
+    ui::tickets::set_host_agent(&mut fixture.app, Some("fixture-agent"));
+    ui::work_items_session::bind(&mut fixture.app, "goal").unwrap()
+}
+
+/// Paint the page and let its inbox load, so the window is genuinely ready.
+fn settle_ready_window(fixture: &mut Goal) {
+    fixture.frame(vec![], false, |_| {});
+    fixture.inbox(|_| true);
+    fixture.app.logic(&fixture.ctx);
+}
+
+/// Approve the one bridge call, hold its worker on `root`, run `while_paused`, then release it.
+fn settle_paused_bridge(
+    app: &mut SolveApp, ctx: &egui::Context, reply: std::sync::mpsc::Receiver<Value>, root: &std::path::Path,
+    observe: bool, while_paused: impl FnOnce(&mut SolveApp),
+) -> Value {
+    let (reached, reached_rx) = std::sync::mpsc::channel();
+    let (release, release_rx) = std::sync::mpsc::channel();
+    ui::work_items_session::dispatch::test_pause_next_worker(root, reached, release_rx);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let mut approved = false;
+    let mut paused = false;
+    let mut while_paused = Some(while_paused);
+    loop {
+        if let Some(id) = ui::agent_chat::test_pump_in_app_tools(app) {
+            assert!(!approved, "repeated approval");
+            assert!(matches!(reply.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+            ui::agent_chat::approve(app, id, true);
+            approved = true;
+        }
+        app.logic(ctx);
+        ui::tickets::poll_background(app, ctx);
+        if !paused && reached_rx.try_recv().is_ok() {
+            while_paused.take().expect("the worker reached its pause once")(app);
+            // Observe the change on the window before the held worker is allowed to continue.
+            if observe {
+                app.logic(ctx);
+            }
+            let _ = release.send(());
+            paused = true;
+        }
+        if let Ok(result) = reply.try_recv() {
+            assert!(approved, "{result}");
+            ui::work_items_session::dispatch::test_disarm_worker_pause(root);
+            return result;
+        }
+        assert!(std::time::Instant::now() < deadline, "the Assistant tool did not answer");
+        std::thread::yield_now();
     }
 }
 
@@ -1814,7 +4682,7 @@ fn tickets_goal_host_request_capacity_cannot_evict_an_accepted_id() {
     let after = goal.state();
     assert_eq!(after["workItemsGoal"], full);
     assert_eq!(after["workItemsGoalBusy"], false);
-    goal.post(json!({"type":"ready"}));
+    goal.report_page_ready();
     goal.post(first);
     assert_eq!(goal.state()["workItemsGoalBusy"], false, "old page token is still rejected");
     let fresh = goal.request("history", "first");
@@ -1857,16 +4725,27 @@ fn tickets_goal_host_retired_history_cannot_replace_a_new_ready_review() {
 const DELIVERY_REF: &str = "refs/heads/main";
 
 fn delivered_history() -> (Goal, Value) {
-    use intcad_project::work_items::{deliver::{self, Confirm}, integrate::Integration};
+    use intcad_project::work_items::{actor, format::{self, Event}, integrate::Integration};
     let mut fixture = Goal::new();
     let git = fixture.git.clone();
     let base = git.resolve(DELIVERY_REF).unwrap();
+    let actor = intcad_project::work_items::Actor::human("original").unwrap();
     let review = Integration::start(&fixture.root, GOAL_REF, "main").unwrap()
-        .finish_review(Some("goal"), "review\n").unwrap();
-    let delivery = deliver::deliver(&fixture.root, &Confirm {
-        item: "goal".into(), source: fixture.tip.clone(), target_ref: DELIVERY_REF.into(), target: base.clone(),
-        candidate: review.tree, review: review.review,
-    }, "original", "approved").unwrap();
+        .finish_review(Some("goal"), &actor, "review\n").unwrap();
+    // These history fixtures need a recorded goal result, not the acceptance gate's verdict.
+    // Record the same receipt the goal writer records for this candidate on the destination.
+    let mut receipt = Event::new("delivery", actor.label().to_string(), None);
+    receipt.extra = serde_json::from_value(json!({
+        "actor_provenance": "reported_unverified", "source_ref": GOAL_REF, "item": "goal",
+        "source": fixture.tip, "target_ref": DELIVERY_REF, "target": base,
+        "candidate": review.tree, "decision": "approved",
+    })).unwrap();
+    let path = Item::event_path("goal", &format::new_id());
+    let tree = git.tree_from(Some(&review.tree),
+        &[(path, Some(format::event_bytes(&receipt).unwrap()))]).unwrap();
+    let message = actor::attributed_message("Work Items: deliver goal to main", &actor).unwrap();
+    let delivery = git.commit_object(&tree, &review.parents, &message).unwrap();
+    git.text(&["update-ref", DELIVERY_REF, &delivery, &base]).unwrap();
     git.text(&["checkout", "--detach", &base]).unwrap();
     let context = fixture.state()["workItemsContext"].clone();
     fixture.post(json!({"type":"ticket_work_items_refresh","context":context}));
@@ -1879,7 +4758,7 @@ fn delivered_history() -> (Goal, Value) {
         std::thread::yield_now();
     }
     fixture.post(json!({"type":"ticket_work_items_history_read","context":context,
-        "item":"goal","target":DELIVERY_REF,"tip":delivery.commit}));
+        "item":"goal","target":DELIVERY_REF,"tip":delivery}));
     let history = loop {
         ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
         let history = fixture.state()["workItems"]["history"].clone();
@@ -1966,6 +4845,26 @@ fn deliver_checked_out_change(fixture: &mut Goal) -> (String, String, Vec<u8>, V
 }
 
 fn prepare_notice_comparison(fixture: &mut Goal, target: &str) -> Value {
+    use_non_goal_delivery_item(fixture);
+    prepare_formal_comparison(fixture, target)
+}
+
+fn use_non_goal_delivery_item(fixture: &mut Goal) {
+    // Exercise the foundation comparison writer with a non-goal Work Item.
+    let tip = fixture.git.resolve(GOAL_REF).unwrap();
+    let path = Item::path("goal");
+    let mut item = format::parse_item(&fixture.git.blob(&tip, &path).unwrap().unwrap()).unwrap();
+    if item.kind == "ticket" { return; }
+    item.kind = "ticket".into();
+    item.links.clear();
+    item.extra.clear();
+    let tree = fixture.git.tree_from(Some(&tip), &[(path, Some(format::item_bytes(&item).unwrap()))]).unwrap();
+    let commit = fixture.git.commit_object(&tree, &[tip.clone()], "Use a ticket for the comparison fixture").unwrap();
+    fixture.git.text(&["update-ref", GOAL_REF, &commit, &tip]).unwrap();
+    fixture.tip = commit;
+}
+
+fn prepare_formal_comparison(fixture: &mut Goal, target: &str) -> Value {
     open_goal_page(fixture);
     let state = fixture.state();
     let context = state["workItemsContext"].as_str().unwrap().to_string();
@@ -2308,7 +5207,7 @@ fn tickets_snapshot_host_capacity_refuses_both_operations_without_evicting_ids_o
     let replay = fixture.state();
     assert_eq!(replay["workItemsSnapshotRefusals"], full["workItemsSnapshotRefusals"], "a retained ID must remain retired at capacity");
     assert_eq!(replay["workItemsSnapshot"], full["workItemsSnapshot"]);
-    fixture.post(json!({"type":"ready"}));
+    fixture.report_page_ready();
     let fresh = snapshot_open(&mut fixture, &history, "inventory");
     fixture.post(fresh);
     settle_snapshot(&mut fixture);
@@ -2348,7 +5247,7 @@ fn tickets_snapshot_host_replayed_capacity_refusal_cannot_displace_newer_request
     assert_eq!(retained.len(), 512 + 16);
     assert!(retained.iter().any(|r| r["request"] == a["request"]));
     assert!(retained.iter().any(|r| r["request"] == b["request"]));
-    fixture.post(json!({"type":"ready"}));
+    fixture.report_page_ready();
     assert_eq!(fixture.state()["workItemsSnapshotRefusalOverflow"], false);
 }
 
@@ -2484,7 +5383,7 @@ fn tickets_snapshot_host_keeps_open_design_save_and_assistant_target_live() {
     next["request"] = "inventory-again".into();
     fixture.post(next.clone());
     assert_eq!(fixture.state()["workItemsSnapshot"]["status"], "pending");
-    fixture.post(json!({"type":"ready"}));
+    fixture.report_page_ready();
     settle_snapshot(&mut fixture);
     fixture.post(next);
     assert!(fixture.state()["workItemsSnapshot"].is_null(), "reload retired the pending request and page");
@@ -2870,15 +5769,18 @@ fn tickets_page_strings_cover_every_key_the_page_declares_in_english_and_chinese
     }
 }
 
-/// Every `words.<name>` the shipped Work Items components read, so the page
-/// covers all of them in both languages and none falls back to a raw locale key.
-fn work_items_word_names() -> std::collections::BTreeSet<String> {
+/// The goal components read the Tickets strings; the shared card reads the
+/// inbox's strings in either WebView.
+fn work_items_word_names(request_card: bool) -> std::collections::BTreeSet<String> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../packages/assistant-web/src/tickets");
     let mut names = std::collections::BTreeSet::new();
     for entry in std::fs::read_dir(dir).unwrap().filter_map(Result::ok) {
         let file = entry.file_name().to_string_lossy().into_owned();
         if !file.ends_with(".tsx") || !(file.starts_with("WorkItems") || file.starts_with("WorkItemDefinition")) {
+            continue;
+        }
+        if (file == "WorkItemsRequestCard.tsx") != request_card {
             continue;
         }
         let text = std::fs::read_to_string(entry.path()).unwrap();
@@ -2888,15 +5790,18 @@ fn work_items_word_names() -> std::collections::BTreeSet<String> {
         }));
     }
     // The no-project shell reads these, and it is shown without a Work Item snapshot.
-    for name in ["workItemsTitle", "workItemsNew", "workItemsEmpty", "workItemsNoProject", "workItemsThirdRetained"] {
-        names.insert(name.into());
+    if !request_card {
+        for name in ["workItemsTitle", "workItemsNew", "workItemsEmpty", "workItemsNoProject", "workItemsThirdRetained"] {
+            names.insert(name.into());
+        }
     }
     names
 }
 
 #[test]
 fn tickets_work_items_words_never_show_a_raw_locale_key_in_english_or_chinese() {
-    let words = work_items_word_names();
+    let words = work_items_word_names(false);
+    let request_words = work_items_word_names(true);
     assert!(words.contains("workItemsActivity") && words.contains("workItemsComment"));
     assert!(words.contains("workItemsFieldTitle") && words.contains("workItemsCancel"));
     let mut fixture = Goal::new();
@@ -2921,13 +5826,17 @@ fn tickets_work_items_words_never_show_a_raw_locale_key_in_english_or_chinese() 
         ]),
     ] {
         fixture.app.preferences.language = language.into();
-        let strings = fixture.state()["strings"].clone();
-        for name in &words {
-            let value = strings.get(name)
-                .unwrap_or_else(|| panic!("{language}: page_strings lacks the Work Items word `{name}`"))
-                .as_str().unwrap();
-            assert_ne!(value, name, "{language}: `{name}` is still a word name, not text");
-            assert!(!value.starts_with("ui."), "{language}: `{name}` shows the raw locale key `{value}`");
+        let state = fixture.state();
+        let strings = &state["strings"];
+        let inbox = &state["workItemsInbox"]["words"];
+        for (names, catalog) in [(&words, strings), (&request_words, inbox)] {
+            for name in names {
+                let value = catalog.get(name)
+                    .unwrap_or_else(|| panic!("{language}: the page lacks the Work Items word `{name}`"))
+                    .as_str().unwrap();
+                assert_ne!(value, name, "{language}: `{name}` is still a word name, not text");
+                assert!(!value.starts_with("ui."), "{language}: `{name}` shows the raw locale key `{value}`");
+            }
         }
         for (name, text) in expected {
             assert_eq!(strings[name], text, "{language}: `{name}`");
@@ -2973,10 +5882,15 @@ fn tickets_page_detail_lists_each_local_delivery_target_and_opens_the_exact_one(
     let release = goal.git.resolve("refs/heads/release").unwrap();
     assert_eq!(main, release, "both local destinations name the same checked-in design");
     let state = goal.state();
+    let updated_at = goal.git.text(&["show", "-s", "--format=%cI", &release]).unwrap();
+    let updated_by = goal.git.text(&["show", "-s", "--format=%an", &release]).unwrap();
     assert_eq!(state["workItems"]["detail"]["deliveryTargets"], json!([
-        {"reference": "refs/heads/main", "tip": main, "open": true},
-        {"reference": "refs/heads/release", "tip": release, "open": false},
+        {"reference": "refs/heads/main", "tip": main, "open": true,
+            "destination": {"main": true, "designName": "Box", "updatedAt": null, "updatedBy": null}},
+        {"reference": "refs/heads/release", "tip": release, "open": false,
+            "destination": {"main": false, "designName": "Box", "updatedAt": updated_at, "updatedBy": updated_by}},
     ]));
+    assert_eq!(state["workItemsMainDeliveryTarget"], "refs/heads/main");
     goal.post(json!({
         "type": "ticket_work_items_delivery_open",
         "context": state["workItemsContext"],
@@ -2995,6 +5909,7 @@ fn tickets_page_detail_lists_each_local_delivery_target_and_opens_the_exact_one(
 #[test]
 fn tickets_delivery_removing_the_open_design_closes_its_tab() {
     let mut goal = Goal::with_branches(&[]);
+    use_non_goal_delivery_item(&mut goal);
     let task = format!("refs/heads/task/{}", "goal");
     let task_tip = goal.git.resolve(&task).unwrap();
     let mut changed = Session::default();
@@ -3881,6 +6796,7 @@ fn tickets_delivery_and_undo_refuse_unsaved_edits_in_the_checked_out_target() {
 #[test]
 fn a_failed_delivery_rescans_recovery_without_refresh() {
     let mut goal = Goal::with_branches(&[]);
+    use_non_goal_delivery_item(&mut goal);
     let task = format!("refs/heads/task/{}", "goal");
     let task_tip = goal.git.resolve(&task).unwrap();
     let mut changed = Session::default();
@@ -3911,6 +6827,7 @@ fn a_failed_delivery_rescans_recovery_without_refresh() {
 #[test]
 fn a_deferred_failed_delivery_rescan_keeps_its_recovery_admission() {
     let mut goal = Goal::with_branches(&[]);
+    use_non_goal_delivery_item(&mut goal);
     let task = format!("refs/heads/task/{}", "goal");
     let task_tip = goal.git.resolve(&task).unwrap();
     let mut changed = Session::default();
@@ -3949,6 +6866,7 @@ fn a_deferred_failed_delivery_rescan_keeps_its_recovery_admission() {
 #[test]
 fn tickets_delivery_into_the_open_main_reloads_the_design_session() {
     let mut goal = Goal::with_branches(&[]);
+    use_non_goal_delivery_item(&mut goal);
     let task = format!("refs/heads/task/{}", "goal");
     let task_tip = goal.git.resolve(&task).unwrap();
     let mut changed = Session::default();
@@ -4059,16 +6977,20 @@ fn cancelled_restore() -> (Goal, usize, usize, Temp, String) {
 }
 
 fn shows_cancelled_restore(fixture: &mut Goal) -> bool {
-    fn contains_notice(shape: &egui::Shape) -> bool {
+    shows_design_notice(fixture, "Switching designs stopped the confirmed change.")
+}
+
+fn shows_design_notice(fixture: &mut Goal, message: &str) -> bool {
+    fn contains_notice(shape: &egui::Shape, message: &str) -> bool {
         match shape {
-            egui::Shape::Text(text) => text.galley.text().contains("Switching designs stopped the confirmed change."),
-            egui::Shape::Vec(shapes) => shapes.iter().any(contains_notice),
+            egui::Shape::Text(text) => text.galley.text().contains(message),
+            egui::Shape::Vec(shapes) => shapes.iter().any(|shape| contains_notice(shape, message)),
             _ => false,
         }
     }
     ui::scenario::clear_handles();
     fixture.app.logic(&fixture.ctx);
-    fixture.frame(vec![], false, |_| {}).shapes.iter().any(|shape| contains_notice(&shape.shape))
+    fixture.frame(vec![], false, |_| {}).shapes.iter().any(|shape| contains_notice(&shape.shape, message))
 }
 
 #[test]
@@ -4647,6 +7569,7 @@ fn an_unverified_notice_and_its_hold_outlive_a_newer_delivery() {
 
     const OTHER_TARGET: &str = "refs/heads/release";
     let mut fixture = Goal::with_branches(&["release"]);
+    use_non_goal_delivery_item(&mut fixture);
     fixture.app.preferences.language = "en".into();
     // The checkout already contains this item independently of the delivery. Undoing the
     // delivery reverses its design change; it does not delete the item from the target.
@@ -4714,9 +7637,9 @@ fn an_unverified_notice_and_its_hold_outlive_a_newer_delivery() {
         "target":DELIVERY_REF, "targetTip":tip,
     });
     for (language, summary, next, recover, check) in [
-        ("en", "The app could not check whether your change was recorded.",
+        ("en", "We couldn't verify what changed.",
             "Use Recover to check before trying again.", "Recover", "Check and recover"),
-        ("zh", "应用无法确认你的更改是否已记录。", "请先使用“恢复”检查，再重试。", "恢复", "检查并恢复"),
+        ("zh", "无法确认发生了哪些更改。", "请先使用“恢复”检查，再重试。", "恢复", "检查并恢复"),
     ] {
         fixture.app.preferences.language = language.into();
         let previous = fixture.state();
@@ -4739,11 +7662,6 @@ fn an_unverified_notice_and_its_hold_outlive_a_newer_delivery() {
         assert!(ui::tickets::test_delivery_change_held(&fixture.app, &fixture.root, DELIVERY_REF));
         assert!(snapshot(&fixture) == before, "{language}: the refused review wrote to the project");
     }
-
-    const ERROR_NOTICE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"),
-        "/../../packages/assistant-web/src/tickets/ErrorNotice.tsx"));
-    assert!(ERROR_NOTICE.contains("post({ type: 'ticket_work_items_recovery_run', context })"));
-    assert!(ERROR_NOTICE.contains("{open && (") && ERROR_NOTICE.contains("{error.details}</pre>"));
 
     fixture.app.preferences.language = "en".into();
     let other = prepare_notice_comparison(&mut fixture, OTHER_TARGET);
@@ -5636,6 +8554,7 @@ fn stale_goal_history_reply_is_a_read_for_the_saved_changes_banner() {
 #[test]
 fn a_write_admission_for_root_a_is_not_consumed_by_a_scan_of_root_b() {
     let mut goal = Goal::with_branches(&[]);
+    use_non_goal_delivery_item(&mut goal);
     let task = format!("refs/heads/task/{}", "goal");
     let task_tip = goal.git.resolve(&task).unwrap();
     let mut changed = Session::default();
@@ -5674,6 +8593,7 @@ fn a_write_admission_for_root_a_is_not_consumed_by_a_scan_of_root_b() {
 
 fn failed_delivery_with_journal() -> Goal {
     let mut goal = Goal::with_branches(&[]);
+    use_non_goal_delivery_item(&mut goal);
     let task = format!("refs/heads/task/{}", "goal");
     let task_tip = goal.git.resolve(&task).unwrap();
     let mut changed = Session::default();
@@ -5790,6 +8710,27 @@ fn check_revoked_goal_phase(publishing: bool) {
 #[test]
 fn revoked_writer_refuses_parked_delivery_undo() {
     check_revoked_delivery_phase(false, true);
+}
+
+#[test]
+fn panel_manual_actions_remain_distinct_when_a_restore_file_changes() {
+    let mut fixture = Goal::new();
+    let (delivery, _, _, _) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    let history = open_goal_history(&mut fixture, &delivery);
+    let preview = restore_preview(&mut fixture, &history);
+    fixture.post(preview.clone());
+    fixture.settle();
+    let review = fixture.state()["workItemsDeliveryChange"]["review"].clone();
+    assert!(review.is_object(), "the restore must have been reviewed");
+    let path = fixture.root.join("Box.sc");
+    let changed = b"edited outside the window after the restore preview";
+    std::fs::write(&path, changed).unwrap();
+    let _ = fixture.send(delivery_confirm(&preview, &review));
+    fixture.settle();
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), delivery);
+    assert_eq!(std::fs::read(path).unwrap(), changed);
+    assert_ne!(fixture.state()["workItemsDeliveryChange"]["result"]["status"], "recorded");
 }
 
 #[test]

@@ -1,10 +1,33 @@
 // What the tickets view's parts share: the words for a state, dates in the person's own form, a
 // ticket with its optional fields filled in, the order a person walks the tickets in, and why a
 // step cannot be taken now. The host and the store decide; this only words and orders.
-import type { GoalStateName, Ticket, TicketStateName, TicketsState } from '../host';
+import type { GoalStateName, Ticket, TicketStateName, TicketsState, WorkItemsDestination } from '../host';
 import { GROUPS } from './icons';
 
 export type Words = TicketsState['strings'];
+
+type DestinationWords = Pick<Words, 'workItemsAcceptMain' | 'workItemsAcceptRedirected'>;
+
+export function destinationName(words: DestinationWords, destination: WorkItemsDestination = {}) {
+  const date = destination.updatedAt ? new Date(destination.updatedAt) : null;
+  const updated = date && Number.isFinite(date.valueOf())
+    ? new Intl.DateTimeFormat(document.documentElement.lang || undefined, { dateStyle: 'medium', timeStyle: 'long' }).format(date)
+    : null;
+  return [destination.main ? words.workItemsAcceptMain : words.workItemsAcceptRedirected,
+    destination.designName, updated, destination.updatedBy].filter(Boolean).join(' · ');
+}
+
+export function destinationChoices(words: DestinationWords, targets: { name: string; main?: boolean; destination?: WorkItemsDestination }[]) {
+  const choices = targets.map(target => ({ name: target.name, label: destinationName(words, target.destination ?? { main: target.main }) }));
+  return choices.map(choice => ({
+    ...choice, ambiguous: choices.some(other => other.name !== choice.name && other.label === choice.label),
+  }));
+}
+
+/** A request stays unique across reloads, including in WebViews without a secure context. */
+export function workItemRequestId() {
+  return Array.from(crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16).padStart(8, '0')).join('');
+}
 
 type Filled = 'parts' | 'attachments' | 'waits' | 'worker' | 'deleted' | 'whyNotDone' | 'openWaits';
 
@@ -141,4 +164,18 @@ export function whyNotAssistant(ticket: Full, state: TicketsState, tickets: Full
   if (state.assistant === false) return state.strings.whyOffline;
   const busy = tickets.find(other => other.state === 'in_progress' && other.worker === 'assistant');
   return busy ? fill(state.strings.whyBusy, { id: busy.id }) : null;
+}
+
+/** The plain label for a design path: its file name; when two rows would share one name, the
+ * folder name is added. Full paths belong only in collapsed technical details. */
+export function designNames(paths: string[]): Map<string, string> {
+  const nameOf = (path: string) => path.split('/').pop() ?? path;
+  const count = new Map<string, number>();
+  for (const path of paths) count.set(nameOf(path), (count.get(nameOf(path)) ?? 0) + 1);
+  return new Map(paths.map(path => {
+    const name = nameOf(path);
+    if ((count.get(name) ?? 0) < 2) return [path, name] as const;
+    const folder = path.split('/').slice(-2, -1)[0] ?? '';
+    return [path, folder ? `${name} · ${folder}` : name] as const;
+  }));
 }

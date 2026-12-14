@@ -125,7 +125,7 @@ type Catalog = BTreeMap<String, String>;
 /// Static labels and evidence fields of the normal views, deferred to the new panel. They are
 /// not failure, refusal, waiting or next-step messages.
 const DEFERRED_KEYS: &[&str] = &[
-    "ui.work_items_copy_editing_branch", "ui.work_items_copy_detached", "ui.work_items_copy_editing_contribution",
+    "ui.work_items_copy_detached", "ui.work_items_copy_editing_contribution",
     "ui.work_items_copy_editing_result", "ui.work_items_copy_editing_unnamed", "ui.work_items_copy_region",
     "ui.work_items_goal_reference", "ui.work_items_goal_tip", "ui.work_items_goal_commit",
     "ui.work_items_goal_present", "ui.work_items_goal_absent", "ui.work_items_goal_current_tip",

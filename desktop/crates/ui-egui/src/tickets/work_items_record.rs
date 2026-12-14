@@ -151,6 +151,8 @@ pub struct RecoveryWait {
 pub struct RecoveryNotice {
     pub completed: bool,
     pub undone: bool,
+    /// A confirmed publication was settled without writing anything.
+    pub not_applied: bool,
 }
 
 /// An interrupted publication recovery running on a worker, so the owner never blocks on Git.
@@ -337,6 +339,12 @@ pub struct State {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct AccountEpoch(u64);
 
+impl AccountEpoch {
+    pub(crate) fn value(self) -> u64 {
+        self.0
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct CompletionStamp {
     sequence: u64,
@@ -373,6 +381,7 @@ pub struct WriteReport {
 
 enum WriteEffect {
     JournalCapable,
+    WindowDelivery(Vec<String>),
     ResolveJournal,
     NoticeOnly,
     KeptArchive { directory: PathBuf, settled_target: Option<String> },
@@ -381,6 +390,10 @@ enum WriteEffect {
 impl WriteReport {
     fn journal(root: RootKey, may_have_written: bool, account: AccountEpoch, notice: Option<WriteNotice>, operation: OwnerOperation) -> Self {
         Self { root, started: may_have_written, account, notice, effect: WriteEffect::JournalCapable, operation }
+    }
+
+    pub(super) fn window_action(root: RootKey, account: AccountEpoch, may_have_written: bool) -> Self {
+        Self::journal(root, may_have_written, account, None, OwnerOperation::Record)
     }
 
     pub(crate) fn record(root: RootKey, result: Result<&intcad_project::work_items::RecordOutcome, std::sync::mpsc::RecvError>, account: AccountEpoch) -> Self {
@@ -399,6 +412,13 @@ impl WriteReport {
         let wrote = matches!(result, DeliveryChangeOutcome::Recorded { .. } | DeliveryChangeOutcome::Uncertain { .. }
             | DeliveryChangeOutcome::RecordedNeedsRecovery { .. });
         Self::journal(root, wrote, account, notice, OwnerOperation::Delivery)
+    }
+
+    pub(super) fn window_delivery(
+        root: RootKey, account: AccountEpoch, delivery: intcad_project::work_items::Delivery, notice: Option<WriteNotice>,
+    ) -> Self {
+        let paths = if delivery.checked_out { delivery.paths } else { Vec::new() };
+        Self { effect: WriteEffect::WindowDelivery(paths), ..Self::journal(root, true, account, notice, OwnerOperation::Delivery) }
     }
 
     pub(super) fn comparison(
@@ -662,6 +682,9 @@ pub fn write_finished(app: &mut SolveApp, report: WriteReport) {
 
 pub(super) fn apply_write_report(app: &mut SolveApp, report: WriteReport, stamp: CompletionStamp) {
     let WriteReport { root, started, account, notice, effect, .. } = report;
+    if let WriteEffect::WindowDelivery(paths) = &effect && !paths.is_empty() {
+        super::queue_reload_paths(app, &root, paths.clone());
+    }
     if account != account_epoch(app) {
         if started && let Some(notice) = notice {
             let project = app.tickets.work_items_record.notices.entry(root).or_default();
@@ -1404,10 +1427,11 @@ pub(crate) fn apply_recovery(state: &mut State, outcomes: Vec<Recovery>) -> (Opt
                 notice.undone = true;
                 reload_paths.extend(paths);
             }
+            Recovery::OriginalIntact { publication: true, .. } => notice.not_applied = true,
             _ => {}
         }
     }
-    ((notice.completed || notice.undone).then_some(notice), reload_paths)
+    ((notice.completed || notice.undone || notice.not_applied).then_some(notice), reload_paths)
 }
 
 /// The installed design paths in recovery outcomes, so a late recovery for another checkout can
@@ -2097,6 +2121,8 @@ pub(super) fn owner_gated(kind: &str) -> bool {
         | "ticket_work_items_compare_prepare" | "ticket_work_items_compare_choose"
         | "ticket_work_items_third_open" | "ticket_work_items_third_import"
         | "ticket_work_items_goal_confirm" | "ticket_work_items_delivery_change_confirm"
+        | "ticket_work_items_goal_accept_review" | "ticket_work_items_accept_deliver"
+        | "ticket_work_items_accept_later" | "ticket_work_items_accept_decline"
         | "ticket_work_items_contribution_start" | "ticket_work_items_create" | "ticket_work_items_edit"
         | "ticket_work_items_comment" | "ticket_work_items_requirement_add"
         | "ticket_work_items_setup" | "ticket_work_items_identity")
@@ -2146,6 +2172,9 @@ pub(super) fn unsettled_writes(app: &SolveApp) -> impl Iterator<Item = (&RootKey
         .filter(|(report, _)| !matches!(report.effect, WriteEffect::NoticeOnly))
         .map(|(report, _)| (&report.root, WriteOwner::Report(report.operation)));
     app.tickets.work_items_goal.unsettled_checkouts().map(|(checkout, operation)| (checkout, WriteOwner::Publication(operation)))
+        .chain(app.tickets.work_items_inbox.writing_checkout().map(|checkout| (checkout, WriteOwner::Publication(OwnerOperation::Record))))
+        .chain(app.tickets.work_items_delegation.checkout().map(|checkout| (checkout, WriteOwner::Publication(OwnerOperation::Record))))
+        .chain(crate::work_items_session::dispatch::writing_checkout(app).map(|checkout| (checkout, WriteOwner::Publication(OwnerOperation::Record))))
         .chain(recovery.map(|checkout| (checkout, WriteOwner::Recovery)))
         .chain(reports)
         .filter(|(checkout, _)| {
@@ -2245,3 +2274,4 @@ pub fn manual_directories(app: &SolveApp) -> &[String] {
 pub fn unrecorded(app: &SolveApp) -> &[String] {
     &app.tickets.work_items_record.paths
 }
+

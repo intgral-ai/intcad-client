@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use intcad_entitlement::Refusal;
+use intcad_project::work_items::{Actor, CreateDraft, WorkItems};
 use serde_json::{Value, json};
 
 use super::test_support::Temp;
@@ -211,6 +212,81 @@ impl Host {
         assert!(output.status.success(), "git show {spec}: {}", String::from_utf8_lossy(&output.stderr));
         output.stdout
     }
+
+    /// Replace the signed-in account the window reads; `None` signs out.
+    fn set_account(&mut self, label: Option<&str>) {
+        let view = match label {
+            Some(label) => AccountView { signed_in: true, account_label: Some(label.into()), ..AccountView::signed_out() },
+            None => AccountView::signed_out(),
+        };
+        self.app.account = ui::account::State::with_port(Box::new(WindowAccount(
+            std::sync::Arc::new(std::sync::Mutex::new(view)),
+        )));
+    }
+
+    /// One real ticket on its task branch: the item id and the branch tip.
+    fn create_ticket(&self) -> (String, String) {
+        let store = WorkItems::open(&self.root).unwrap();
+        let created = store.create_as(
+            &Actor::human("test").unwrap(),
+            CreateDraft { kind: "ticket".into(), title: "Window work history".into(), ..Default::default() },
+        ).unwrap();
+        (created.item.id, created.commit)
+    }
+
+    /// Open a real read-only history preview for the ticket and wait for its receipts.
+    fn open_ticket_history(&mut self, item: &str, tip: &str) -> Value {
+        let context = self.context();
+        self.send(json!({"type": "ticket_work_items_refresh", "context": context})).unwrap();
+        let context = self.context();
+        self.send(json!({"type": "ticket_work_items_open", "context": context, "id": item})).unwrap();
+        self.send(json!({"type": "ticket_work_items_history_targets", "context": context, "item": item})).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            ui::tickets::poll_background(&mut self.app, &self.ctx);
+            let state = self.state();
+            let targets = &state["workItems"]["detail"]["historyTargets"];
+            if targets["status"] == "ready" {
+                let target = format!("refs/heads/task/{item}");
+                assert!(targets["branches"].as_array().is_some_and(|branches| branches.iter().any(|branch| {
+                    branch["reference"] == target && branch["tip"] == tip
+                })), "the ticket task branch is a history target: {state}");
+                self.send(json!({
+                    "type": "ticket_work_items_history_read", "context": context, "item": item,
+                    "target": target, "tip": tip,
+                })).unwrap();
+                break;
+            }
+            assert!(Instant::now() < deadline, "the history targets did not finish: {state}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        loop {
+            ui::tickets::poll_background(&mut self.app, &self.ctx);
+            let state = self.state();
+            let history = &state["workItems"]["history"];
+            // A real read-only history view: receipts when the branch has deliveries, empty
+            // when the task branch has none. Both are the page's open history state.
+            if !history.is_null() && history["status"] != "pending" {
+                return state;
+            }
+            assert!(Instant::now() < deadline, "the history view did not finish: {state}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+struct WindowAccount(std::sync::Arc<std::sync::Mutex<AccountView>>);
+
+impl AccountPort for WindowAccount {
+    fn view(&self) -> AccountView { self.0.lock().unwrap().clone() }
+    fn refresh_status(&mut self) -> Result<AccountView, Refusal> { Ok(self.view()) }
+    fn delete_account_guide(&self) -> DeleteAccountGuide { DeleteAccountGuide { help_url: "", steps: &[] } }
+    fn own_model_view(&self) -> Option<OwnModelView> { None }
+    fn begin_device_code(&self) -> Result<DeviceCode, Refusal> { unreachable!() }
+    fn sign_in(&mut self) -> Result<(), Refusal> { unreachable!() }
+    fn sign_out(&mut self) -> Result<(), Refusal> { unreachable!() }
+    fn switch_account(&mut self) -> Result<(), Refusal> { unreachable!() }
+    fn take_lifecycle_event(&mut self) -> Option<ui::account::LifecycleEvent> { None }
 }
 
 #[test]
@@ -839,8 +915,8 @@ fn uncertain_record_outcomes_never_offer_to_save_again() {
             assert_eq!(state["workItemsRecord"]["status"], "unverified", "{state}");
             assert_eq!(reason["action"], "recover");
             assert_eq!(reason["summary"], if language == "en" {
-                "The app could not check whether your change was recorded."
-            } else { "应用无法确认你的更改是否已记录。" });
+                "We couldn't verify what changed."
+            } else { "无法确认发生了哪些更改。" });
             assert_eq!(reason["next"], if language == "en" {
                 "Use Recover to check before trying again."
             } else { "请先使用“恢复”检查，再重试。" });
@@ -895,7 +971,7 @@ fn a_record_that_wrote_nothing_names_only_its_available_next_step() {
             let state = host.state();
             let reason = &state["workItemsRecord"]["reason"];
             assert_eq!(reason["action"], action);
-            assert_eq!(reason["summary"], summaries[index]);
+            assert_eq!(reason["summary"], if action == "retry" { "" } else { summaries[index] });
             assert_eq!(reason["next"], next_steps[index]);
             assert_eq!(host.app.status.as_ref().unwrap().0, summaries[index]);
         }
@@ -1014,12 +1090,130 @@ fn record_checkout_change_keeps_the_refresh_control() {
 }
 
 #[test]
+fn panel_save_failure_explains_and_recovers() {
+    let mut host = Host::new("panel-save-retry");
+    let count = host.count();
+    let before = std::fs::read(&host.design).unwrap();
+    host.change_design();
+    ui::save_job::test_fail_record_spawn();
+    host.save("file.save", json!({}));
+    let saved = std::fs::read(&host.design).unwrap();
+    assert_ne!(saved, before);
+    assert_eq!(host.count(), count);
+    let state = host.state();
+    let record = &state["workItemsRecord"];
+    assert_eq!(record["status"], "notRecorded", "{record}");
+    assert!(record["commit"].is_null(), "{record}");
+    assert_eq!(record["reason"]["action"], "retry", "{record}");
+    host.send(json!({"type":"ticket_work_items_record_retry","context":state["workItemsContext"]})).unwrap();
+    host.wait_record();
+    assert_eq!(host.count(), count + 1);
+    assert_eq!(host.show_bytes("HEAD:Box.sc"), saved);
+    assert_eq!(host.state()["workItemsRecord"]["status"], "recorded");
+    assert_eq!(record["fileOutcome"], "saved", "file result is independent of recording: {record}");
+}
+
+#[test]
+fn panel_save_failure_reports_disk_failure_without_claiming_rollback() {
+    let mut host = Host::new("panel-save-disk-failed");
+    let before = host.head();
+    host.change_design();
+    // A directory at the file destination makes the actual disk replacement fail.
+    let design = host.design.clone();
+    ui::save_job::test_before_save(move || {
+        std::fs::remove_file(&design).unwrap();
+        std::fs::create_dir(&design).unwrap();
+    });
+    host.save("file.save", json!({"overwrite": true}));
+    assert!(host.design.is_dir());
+    assert!(host.app.session.is_dirty());
+    assert_eq!(host.head(), before);
+    let record = &host.state()["workItemsRecord"];
+    assert_eq!(record["status"], "unverified", "disk failure must be visible: {record}");
+    assert_eq!(record["fileOutcome"], "unverified", "{record}");
+    assert_eq!(record["versionOutcome"], "notAttempted", "{record}");
+    assert_eq!(record["reason"]["summary"], "We couldn't verify what changed.");
+    assert_eq!(record["reason"]["action"], "none");
+}
+
+#[test]
+fn panel_save_failure_does_not_guess_after_record_worker_loss() {
+    let mut host = Host::new("panel-save-lost-reply");
+    let count = host.count();
+    host.change_design();
+    ui::save_job::test_record_worker_hooks(|| {}, || panic!("drop the record reply after publication"));
+    host.save("file.save", json!({}));
+    assert_eq!(host.count(), count + 1, "the missing reply does not mean nothing changed");
+    let record = &host.state()["workItemsRecord"];
+    assert_eq!(record["status"], "unverified", "{record}");
+    assert_eq!(record["fileOutcome"], "saved", "{record}");
+    assert_eq!(record["reason"]["summary"], "We couldn't verify what changed.");
+    assert_eq!(record["reason"]["action"], "recover");
+}
+
+#[test]
+fn panel_save_failure_tracks_the_save_as_destination() {
+    let mut host = Host::new("panel-save-as-destination");
+    let source = host.design.clone();
+    let destination = host.root.join("Other.sc");
+    std::fs::create_dir(&destination).unwrap();
+    host.save("file.save_as", json!({"path":destination,"overwrite":true}));
+    assert_eq!(host.app.session.path.as_deref(), source.to_str());
+    assert_eq!(ui::save_job::record_status(&host.app).unwrap().path.as_deref(), destination.to_str());
+    assert!(host.state()["workItemsRecord"].is_null(), "the source file did not fail to save");
+
+    host.app.session.path = None;
+    let untitled_destination = host.root.join("Untitled copy.sc");
+    std::fs::create_dir(&untitled_destination).unwrap();
+    host.save("file.save_as", json!({"path":untitled_destination,"overwrite":true}));
+    let status = ui::save_job::record_status(&host.app).unwrap();
+    assert_eq!(status.root, host.root);
+    assert_eq!(status.path.as_deref(), untitled_destination.to_str());
+    assert!(host.state()["workItemsRecord"].is_null(),
+        "an untitled design has no project file, so the panel shows no banner for it");
+    let message = host.app.status.as_ref().unwrap().0.clone();
+    assert!(!message.contains(untitled_destination.to_str().unwrap()), "the native message names no path");
+    assert!(message.starts_with("Save As:"), "the native message names the failed save: {message}");
+}
+
+#[test]
+fn panel_save_failure_clears_when_the_design_is_saved() {
+    let mut host = Host::new("save-clears-refusal");
+    host.change_design();
+    let destination = host.root.join("Other.sc");
+    std::fs::create_dir(&destination).unwrap();
+    host.save("file.save_as", json!({"path": destination, "overwrite": true}));
+    assert!(ui::save_job::record_status(&host.app).is_some(), "the failed Save As is shown");
+    host.save("file.save", json!({}));
+    let shown = host.state()["workItemsRecord"].to_string();
+    assert!(!shown.contains("not been saved"), "a successful save clears the earlier 'not saved' refusal: {shown}");
+}
+
+#[test]
+fn panel_save_failure_keeps_known_engine_refusals_actionable() {
+    for (read_only, refusal) in [(true, "save_read_only"), (false, "save_changed_on_disk")] {
+        let mut host = Host::new("panel-save-known-refusal");
+        host.change_design();
+        host.app.session.read_only = read_only;
+        if !read_only {
+            host.app.session.disk = solidcraft_engine::io::design_lock::stamp(host.design.to_str().unwrap());
+            std::fs::write(&host.design, design_bytes(7.0)).unwrap();
+        }
+        host.save("file.save", json!({}));
+        let record = &host.state()["workItemsRecord"];
+        assert_eq!(record["fileOutcome"], "notSaved", "{record}");
+        assert_eq!(record["reason"]["refusal"], refusal);
+        assert_eq!(record["reason"]["action"], "none");
+    }
+}
+
+#[test]
 fn record_spawn_failure_is_a_retryable_saved_design() {
     let mut host = Host::new("record-spawn");
     let head = host.head();
-    for (language, summary, next) in [
-        ("en", "Your file is saved. It has not been recorded as a version yet.", "Use Retry to record it."),
-        ("zh", "文件已保存，但尚未记录为版本。", "请使用“重试”来记录。"),
+    for (language, file, version, next) in [
+        ("en", "Your file was saved.", "No version was recorded.", "Use Retry to record it."),
+        ("zh", "文件已保存。", "尚未记录为版本。", "请使用“重试”来记录。"),
     ] {
         host.app.preferences.language = language.into();
         host.change_design();
@@ -1030,7 +1224,9 @@ fn record_spawn_failure_is_a_retryable_saved_design() {
         assert!(!host.app.session.is_dirty());
         assert_eq!(host.head(), head);
         assert_eq!(error["action"], "retry");
-        assert_eq!(error["summary"], summary);
+        assert_eq!(error["summary"], "");
+        assert_eq!(state["workItemsRecord"]["fileSummary"], file);
+        assert_eq!(state["workItemsRecord"]["versionSummary"], version);
         assert_eq!(error["next"], next);
         assert!(error["details"].as_str().unwrap().contains("injected record spawn loss"));
     }
@@ -1448,8 +1644,9 @@ fn record_save_destinations_refuse_project_owned_work_items_data() {
 
     let mut host = Host::signed_out("reserved-save");
     let store = WorkItems::open(&host.root).unwrap();
-    let item = store.create(CreateDraft { kind: "goal".into(), title: "Save destination".into(), ..Default::default() }).unwrap();
-    store.comment(&item.item.id, "Fixture", "Keep this event", None).unwrap();
+    let actor = Actor::human("Fixture").unwrap();
+    let item = store.create_as(&actor, CreateDraft { kind: "goal".into(), title: "Save destination".into(), ..Default::default() }).unwrap();
+    store.comment(&item.item.id, &actor, "Keep this event", None).unwrap();
     host.git_text(&["switch", item.branch.strip_prefix("refs/heads/").unwrap()]);
     let events = store.events(&item.item.id).unwrap();
     assert_eq!(events.len(), 1);
@@ -1637,6 +1834,90 @@ fn record_page_state_clears_on_an_account_lifecycle() {
     assert!(host.send(json!({"type":"ticket_work_items_record_retry","context":bob["workItemsContext"]})).is_err());
     assert!(!ui::save_job::record_busy(&host.app));
     assert_eq!(host.head(), head);
+}
+
+#[test]
+fn account_teardown_ends_the_working_chat_turn() {
+    use std::sync::atomic::Ordering;
+    let mut host = Host::new("teardown-turn");
+    let (reply, turn) = ui::control::test_hold_chat_request(
+        &mut host.app,
+        "engine.execute",
+        json!({"command":"ticket.list","params":{}}),
+        false,
+    );
+    assert!(turn.load(Ordering::Relaxed), "the fixture starts a live turn");
+    let event = std::sync::Arc::new(std::sync::Mutex::new(Some(ui::account::LifecycleEvent::SignedOut)));
+    host.app.account = ui::account::State::with_port(Box::new(LifecycleAccount(event)));
+    host.app.drain_account_lifecycle();
+    assert!(!turn.load(Ordering::Relaxed), "account teardown left the chat turn alive");
+    let state: Value = serde_json::from_str(&ui::agent_chat::web::state(&mut host.app)).unwrap();
+    assert_eq!(state["stopped"], true, "the stopped state must be truthful");
+    host.app.logic(&host.ctx);
+    let refused = reply.try_recv().expect("the held request is answered");
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(
+        refused["error"].as_str().is_some_and(|error| error.contains("turn ended")),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_window_write_completed_after_an_account_switch_is_not_reported_to_the_new_account() {
+    use std::sync::atomic::Ordering;
+    let mut host = Host::new("late-window-write");
+    let goal = inbox_goal(&host, "A recorded write");
+    ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
+    ui::work_items_session::bind(&mut host.app, &goal).unwrap();
+    let (billing, scope) = SaveBridgeAccount::install(&mut host);
+    let (entered_tx, entered) = std::sync::mpsc::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    ui::work_items_session::test_after_window_write(move || {
+        let _ = entered_tx.send(());
+        let _ = wait.recv();
+    });
+    let request = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope, true, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"work_item.comment","arguments":{"id":goal,"text":"Recorded by A"}}
+    }));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Some(id) = ui::agent_chat::test_pump_in_app_tools(&mut host.app) {
+            ui::agent_chat::approve(&mut host.app, id, true);
+        }
+        host.app.logic(&host.ctx);
+        if entered.try_recv().is_ok() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the window write never reached the account switch");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        WorkItems::open(&host.root).unwrap().events(&goal).unwrap().iter()
+            .any(|event| event.text.as_deref() == Some("Recorded by A")),
+        "A's write must have happened before the switch"
+    );
+    host.set_account(Some("bob"));
+    host.app.end_controlled_session();
+    billing.live.store(false, Ordering::Release);
+    let (bob_authority, _) = SaveBridgeAccount::install_for(&mut host, "bob");
+    release.send(()).unwrap();
+    let result = loop {
+        host.app.logic(&host.ctx);
+        if let Ok(result) = request.try_recv() {
+            break result;
+        }
+        assert!(Instant::now() < deadline, "the switched write never answered");
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    assert_eq!(
+        result["result"]["structuredContent"]["ok"],
+        false,
+        "A's recorded success was reported to B: {result}"
+    );
+    assert!(bob_authority.begun.lock().unwrap().is_empty(), "B's operation was not started");
+    let state: Value = serde_json::from_str(&ui::agent_chat::web::state(&mut host.app)).unwrap();
+    assert_eq!(state["stopped"], true, "the stopped state must be truthful");
 }
 
 #[test]
@@ -2000,6 +2281,122 @@ fn a_rejected_read_retry_changes_nothing_and_keeps_pending_decisions() {
     assert_eq!(std::fs::read(&host.design).unwrap(), published);
     assert!(ui::tickets::test_goal_held(&host.app, "goal"), "a rejected message cleared a hold");
     assert!(state["workItemsUnrecorded"]["restoreConfirm"].is_array(), "a rejected message dismissed a decision");
+}
+
+#[test]
+fn window_work_save_third_result_editor_saves_and_imports_its_assigned_model() {
+    use intcad_project::work_items::{Git, format, panel::Panel};
+    let mut host = Host::new("third-editor-checkout");
+    let (item, base) = host.create_ticket();
+    let git = Git::open(&host.root).unwrap();
+    let task = format!("refs/heads/task/{item}");
+    let source = format!("refs/heads/work/{item}/{}", format::new_id());
+    let commit = |parent: &str, diameter| {
+        let tree = git.tree_from(Some(parent), &[("Box.sc".into(), Some(design_bytes(diameter)))]).unwrap();
+        git.commit_object(&tree, &[parent.into()], "comparison fixture").unwrap()
+    };
+    let base = commit(&base, 2.0);
+    let current = commit(&base, 3.0);
+    let incoming = commit(&base, 5.0);
+    git.text(&["update-ref", &task, &current]).unwrap();
+    git.text(&["update-ref", &source, &incoming]).unwrap();
+    let refs = git.text(&["for-each-ref", "refs/heads"]).unwrap();
+    let person = intcad_project::project::tickets::Host {
+        enabled: true, account: Some(intcad_project::project::tickets::Person {
+            account: "alice".into(), name: "Alice".into(),
+        }), ..Default::default()
+    };
+    let mut panel = Panel::default();
+    panel.observe(Some(&host.root));
+    let context = panel.context();
+    assert!(panel.open(&context, &item));
+    let job = panel.take_read_job().unwrap();
+    assert!(panel.complete_read(job.run()));
+    panel.start_comparison(&person, &context, &source, &incoming).unwrap();
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let comparison = view["comparison"]["id"].as_str().unwrap();
+    let edit = panel.begin_third_edit(&person, &context, comparison, "Box.sc", 2).unwrap();
+    assert!(edit.starts_with(git.private("worktrees").unwrap()));
+    let path = edit.to_str().unwrap();
+    host.app.bind_work_item_editor(path.into());
+    host.app.run("doc.open", json!({"path":path})).unwrap();
+    host.change_design();
+    assert!(host.app.session.is_dirty());
+    let before = std::fs::read(&edit).unwrap();
+    let (reply, _turn) = ui::control::test_hold_chat_request(
+        &mut host.app, "engine.execute", json!({"command":"file.save","params":{}}), false,
+    );
+    host.app.logic(&host.ctx);
+    assert_eq!(reply.try_recv().unwrap()["ok"], false);
+    assert_eq!(std::fs::read(&edit).unwrap(), before);
+    host.save("file.save", json!({}));
+    assert!(!host.app.session.is_dirty(), "the person's save must write the assigned scratch design");
+    let saved = std::fs::read(&edit).unwrap();
+    assert_ne!(saved, before);
+    assert!(ui::save_job::record_status(&host.app).is_none());
+    let other = intcad_project::project::tickets::Host {
+        enabled: true, account: Some(intcad_project::project::tickets::Person {
+            account: "bob".into(), name: "Bob".into(),
+        }), ..Default::default()
+    };
+    assert!(panel.accept_third_edit(&other, &context, comparison).is_err());
+    assert_eq!(std::fs::read(&edit).unwrap(), saved, "a refused import must retain the person's edit");
+    panel.accept_third_edit(&person, &context, comparison).unwrap();
+    // Leaving and reopening the saved comparison keeps the imported result.
+    panel.cancel_comparison(&context, comparison).unwrap();
+    assert!(panel.open(&context, &item));
+    let job = panel.take_read_job().unwrap();
+    assert!(panel.complete_read(job.run()));
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let saved_id = view["detail"]["integrations"][0]["id"].as_str()
+        .expect("closing the comparison keeps it in the saved list").to_owned();
+    panel.open_saved_comparison(&person, &context, &saved_id, false).unwrap();
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let reopened = view["comparison"]["id"].as_str().unwrap().to_owned();
+    panel.prepare_comparison(&person, &context, &reopened).unwrap();
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let candidate = view["comparison"]["candidate"]["commit"].as_str().unwrap();
+    assert_eq!(git.blob(candidate, "Box.sc").unwrap().unwrap(), saved,
+        "the imported edit survives leaving and reopening the comparison");
+    assert_eq!(git.text(&["for-each-ref", "refs/heads"]).unwrap(), refs);
+}
+
+#[test]
+fn page_state_carries_the_signed_in_actor_labels() {
+    let mut host = Host::new("self-actor");
+    let state = host.state();
+    assert_eq!(state["workItemsSelfActor"], json!({"human": "alice", "agent": null}),
+        "a signed-in person's actor labels travel with the page");
+    ui::tickets::set_host_agent(&mut host.app, Some("claude"));
+    assert_eq!(host.state()["workItemsSelfActor"]["agent"], "agent claude for alice",
+        "the assistant's label for this account is the one the app records");
+    let mut signed_out = Host::signed_out("self-actor-out");
+    assert_eq!(signed_out.state()["workItemsSelfActor"], serde_json::Value::Null,
+        "signed out, no actor can be this session's own");
+}
+
+#[test]
+fn tickets_page_words_avoid_git_jargon_in_delivery_and_history_labels() {
+    let mut host = Host::new("plain-words");
+    let state = host.state();
+    let strings = &state["strings"];
+    let keys = ["workItemsDeliveryTarget", "workItemsDeliveryHeading", "workItemsDeliveryPrepare",
+        "workItemsDeliveryFrozen", "workItemsDeliveryNoChanges", "workItemsDeliveryModels",
+        "workItemsDeliveryValidated", "workItemsHistoryScope", "workItemsHistoryBranch",
+        "workItemsHistoryChoose", "workItemsHistoryReload", "workItemsHistoryPresent",
+        "workItemsHistoryAbsent", "workItemsGoalPresent", "workItemsGoalAbsent",
+        "workItemsCopyEditing", "workItemsSnapshotScope", "workItemsResultScope",
+        "workItemsSnapshotEmpty", "workItemsResultEmpty"];
+    for key in keys {
+        let text = strings[key].as_str().unwrap_or_else(|| panic!("{key} is missing"));
+        let lower = text.to_lowercase();
+        for word in ["branch", "commit", " tip", " tree", "frozen", "receipt", "checkout", "candidate", "blob", "hash"] {
+            assert!(!lower.contains(word), "{key} names Git as {word:?}: {text}");
+        }
+        for word in ["分支", "提交", "顶端", "检出", "冻结", "回执", "候选", "对象"] {
+            assert!(!text.contains(word), "{key} names Git as {word:?}: {text}");
+        }
+    }
 }
 
 #[test]
@@ -4000,4 +4397,1561 @@ fn tickets_identity_child() {
     assert!(intcad_project::command::find("project.identity").is_none());
     assert!(intcad_project::command::find("ticket_work_items_identity").is_none());
     assert!(intcad_project::command::find("ticket_work_items_record_identity").is_none());
+}
+
+#[test]
+fn window_work_save_unbound_agent_cannot_write_through_generic_commands() {
+    use std::sync::{Arc, atomic::AtomicBool};
+    use ui::control::{ControlRequest, Outcome};
+    let mut host = Host::new("window-save-unbound");
+    host.change_design();
+    let bytes = std::fs::read(&host.design).unwrap();
+    let head = host.head();
+    let alternate = host.root.join("Other.sc");
+    let save = json!({"command":"file.save","params":{}});
+    for (method, payload) in [
+        ("engine.execute", save.clone()),
+        ("engine.batch", json!({"commands":[save.clone()]})),
+        ("engine.script", json!({"commands":[save]})),
+        ("engine.execute", json!({"command":"file.save_as","params":{"path":alternate}})),
+    ] {
+        let (req, _) = ControlRequest::trusted_gui(method, payload);
+        let mut req = req.in_chat_turn(Arc::new(AtomicBool::new(true)));
+        let Outcome::Done(reply) = ui::control::handle(&mut host.app, &host.ctx, &mut req) else {
+            panic!("expected a save refusal")
+        };
+        assert_eq!(reply["ok"], false, "{method} bypassed Work Items recording: {reply}");
+        assert_eq!(std::fs::read(&host.design).unwrap(), bytes);
+        assert_eq!(host.head(), head);
+        assert!(!alternate.exists());
+    }
+}
+
+#[test]
+fn window_work_save_protects_project_metadata_in_the_common_save_path() {
+    let mut host = Host::new("window-save-metadata");
+    let path = host.root.join(".intcad/Protected.sc");
+    let result = host.app.run("file.save_as", json!({"path":path,"overwrite":true}));
+    assert!(result.is_err(), "the common file-write path saved into project metadata");
+    assert!(!path.exists());
+}
+
+#[test]
+fn window_work_save_is_recorded() {
+    let mut host = Host::new("window-save");
+    let before = host.count();
+    let (_, lease) = bind_window_save(&mut host);
+    let admitted_actor = lease.actor().clone();
+    let (request, reply) = window_save_request();
+    ui::control::start_work_save(&mut host.app, request, lease);
+    assert!(reply.try_recv().is_err(), "no completion before either worker finishes");
+    ui::save_job::tick(&mut host.app, true);
+    assert!(reply.try_recv().is_err(), "disk-only success is not completion");
+    host.wait_record();
+    assert_eq!(reply.try_recv().unwrap()["result"]["status"], "recorded");
+    assert_eq!(host.count(), before + 1);
+    assert_window_save_actor_and_bytes(&host, &admitted_actor);
+}
+
+#[test]
+fn window_work_save_after_chat_close_requires_the_original_record_writer() {
+    let mut host = Host::new("window-save-chat-close");
+    let (binding, lease) = bind_window_save(&mut host);
+    let before = host.head();
+    let active = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (request, reply) = window_save_request();
+    let (checked, entered) = std::sync::mpsc::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    ui::save_job::test_after_save_writer_check(move || {
+        checked.send(()).unwrap();
+        wait.recv().unwrap();
+    });
+    ui::control::start_work_save(&mut host.app, request.in_chat_turn(active.clone()), lease);
+    entered.recv_timeout(Duration::from_secs(5)).unwrap();
+    active.store(false, std::sync::atomic::Ordering::Relaxed);
+    ui::work_items_session::end(&mut host.app, &binding).unwrap();
+    host.app.account.request(ui::account::Action::SignOut);
+    host.set_account(Some("bob"));
+    ui::save_job::clear_record_state(&mut host.app);
+    release.send(()).unwrap();
+    ui::save_job::tick(&mut host.app, true);
+    host.wait_record();
+    assert_eq!(reply.try_recv().unwrap()["result"]["status"], "savedNotRecorded");
+    assert_eq!(host.head(), before);
+    assert_ne!(host.show_bytes("HEAD:Box.sc"), std::fs::read(&host.design).unwrap());
+}
+
+#[test]
+fn window_work_saved_not_recorded_on_worker_loss() {
+    let mut host = Host::new("window-save-worker-lost");
+    let before = host.head();
+    let (_, lease) = bind_window_save(&mut host);
+    let (request, reply) = window_save_request();
+    ui::save_job::test_fail_record_spawn();
+    ui::control::start_work_save(&mut host.app, request, lease);
+    ui::save_job::tick(&mut host.app, true);
+    host.wait_record();
+    let actual = reply.try_recv().unwrap();
+    assert_eq!(actual["ok"], false, "{actual}");
+    assert_eq!(actual["result"]["status"], "savedNotRecorded", "{actual}");
+    assert_eq!(host.head(), before);
+    assert_ne!(host.show_bytes("HEAD:Box.sc"), std::fs::read(&host.design).unwrap());
+    assert!(matches!(ui::save_job::record_status(&host.app).unwrap().view,
+        ui::save_job::RecordStateView::NotRecorded { .. }));
+    host.set_account(Some("bob"));
+    assert!(ui::save_job::retry_record(&mut host.app).is_err());
+    assert_eq!(host.head(), before);
+}
+
+#[test]
+fn window_work_saved_not_recorded_when_the_capture_is_superseded() {
+    let mut host = Host::new("window-save-superseded");
+    let before = host.head();
+    let (_, lease) = bind_window_save(&mut host);
+    let (request, reply) = window_save_request();
+    let (release, wait) = std::sync::mpsc::channel();
+    ui::save_job::test_record_worker_hooks(move || wait.recv().unwrap(), || {});
+    ui::control::start_work_save(&mut host.app, request, lease);
+    ui::save_job::tick(&mut host.app, true);
+    let replacement = design_bytes(13.0);
+    std::fs::write(&host.design, &replacement).unwrap();
+    release.send(()).unwrap();
+    host.wait_record();
+    let actual = reply.try_recv().unwrap();
+    assert_eq!(actual["ok"], false);
+    assert_eq!(actual["result"]["status"], "savedNotRecorded");
+    assert_eq!(host.head(), before);
+    assert_eq!(std::fs::read(&host.design).unwrap(), replacement);
+}
+
+fn bind_window_save(host: &mut Host) -> (ui::work_items_session::Binding, ui::work_items_session::WorkLease) {
+    ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
+    // The assistant saves only on the goal's own copy, never on the destination.
+    host.git_text(&["update-ref", "refs/heads/task/g01", "HEAD"]);
+    host.git_text(&["checkout", "-q", "task/g01"]);
+    ui::work_items_session::dispatch::test_ready(&mut host.app);
+    let binding = ui::work_items_session::bind(&mut host.app, "g01").unwrap();
+    let lease = ui::work_items_session::admit(&mut host.app, &binding).unwrap();
+    host.change_design();
+    (binding, lease)
+}
+
+fn window_save_request() -> (ui::control::ControlRequest, std::sync::mpsc::Receiver<ui::control::ControlResponse>) {
+    ui::control::ControlRequest::trusted_gui("engine.execute", json!({"command":"file.save","params":{}}))
+}
+
+fn assert_window_save_actor_and_bytes(host: &Host, admitted_actor: &Actor) {
+    let recorded_actor = intcad_project::work_items::actor::actor_of_commit(&host.git_text(&["log", "-1", "--format=%B"])).unwrap();
+    assert_eq!(&recorded_actor, admitted_actor);
+    assert_eq!(host.commit_paths(&host.head()), vec!["Box.sc"]);
+    assert_eq!(host.show_bytes("HEAD:Box.sc"), std::fs::read(&host.design).unwrap());
+    let git = intcad_project::work_items::Git::open(&host.root).unwrap();
+    assert!(git.blocking_status().unwrap().is_empty(), "the native backup is local-only");
+    assert_eq!(host.git_text(&["status", "--porcelain"]), "?? Box.sc.bak");
+    assert!(std::fs::read_dir(git.private("journal").unwrap()).unwrap().next().is_none(),
+        "successful adoption retired its recovery journal");
+    println!("Recorded design blob {} for {recorded_actor:?}; adoption journal retired", host.git_text(&["rev-parse", "HEAD:Box.sc"]));
+}
+
+#[test]
+#[cfg(unix)]
+fn window_work_save_export_checks_obj_material_destination() {
+    assert_export_sidecar_destination("obj", "model.mesh", "model.mtl");
+}
+
+#[test]
+#[cfg(unix)]
+fn window_work_save_export_checks_urdf_mesh_destination() {
+    assert_export_sidecar_destination("urdf", "my model.urdf", "my_model-base.stl");
+}
+
+#[cfg(unix)]
+fn assert_export_sidecar_destination(format: &str, primary: &str, sidecar: &str) {
+    let mut host = Host::new(format);
+    if format == "obj" {
+        let body = host.app.session.model.state().bodies[0].name.clone();
+        host.app.run("appearance.assign", json!({"bodies":[body],"color":"#ff0000"})).unwrap();
+    }
+    let destination = host.root.join(primary);
+    let link = host.root.join(sidecar);
+    let params = json!({"path":destination,"format":format});
+    for target in [".intcad/project.toml", ".git/new-sidecar"] {
+        let before = std::fs::read(host.root.join(target)).ok();
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        let error = host.app.run("file.export", params.clone()).unwrap_err();
+        assert!(error.contains("holds the project's own records"), "{error}");
+        assert!(std::fs::read(host.root.join(target)).ok() == before, "{format} wrote protected data");
+        assert!(!destination.exists(), "the export wrote its primary file");
+        std::fs::remove_file(&link).unwrap();
+    }
+    std::os::unix::fs::symlink("ordinary-output", &link).unwrap();
+    std::fs::write(host.root.join("ordinary-output"), b"old sidecar").unwrap();
+    host.app.run("file.export", params).unwrap();
+    assert!(destination.is_file());
+    assert_ne!(std::fs::read(host.root.join("ordinary-output")).unwrap(), b"old sidecar");
+}
+
+#[test]
+#[cfg(unix)]
+fn window_work_save_export_ignores_unrelated_urdf_link() {
+    let mut host = Host::new("urdf-unrelated-link");
+    std::os::unix::fs::symlink("untouched.stl", host.root.join("robot-other.stl")).unwrap();
+    std::os::unix::fs::symlink(".git/unused-mesh", host.root.join("robot-unused.stl")).unwrap();
+    host.app.run("file.export_urdf", json!({"path":host.root.join("robot.urdf")})).unwrap();
+    assert!(host.root.join("robot-base.stl").is_file());
+    assert!(!host.root.join("untouched.stl").exists());
+    assert!(!host.root.join(".git/unused-mesh").exists());
+}
+
+#[test]
+#[cfg(unix)]
+fn window_work_save_export_ignores_mtl_when_no_material_is_written() {
+    let mut host = Host::new("obj-no-material");
+    std::os::unix::fs::symlink(".git/new-material", host.root.join("plain.mtl")).unwrap();
+    host.app.run("file.export_obj", json!({"path":host.root.join("plain.obj")})).unwrap();
+    assert!(host.root.join("plain.obj").is_file());
+    assert!(!host.root.join(".git/new-material").exists());
+}
+
+#[test]
+#[cfg(unix)]
+fn window_work_save_export_reports_an_unresolvable_destination() {
+    let mut host = Host::new("obj-loop");
+    let body = host.app.session.model.state().bodies[0].name.clone();
+    host.app.run("appearance.assign", json!({"bodies":[body],"color":"#ff0000"})).unwrap();
+    std::os::unix::fs::symlink("loop.mtl", host.root.join("loop.mtl")).unwrap();
+    let error = host.app.run("file.export_obj", json!({"path":host.root.join("loop.obj")})).unwrap_err();
+    assert!(error.contains("Could not check the export destination"), "{error}");
+    assert!(!host.root.join("loop.obj").exists());
+}
+
+#[test]
+fn window_work_save_unbound_chat_refusal_says_to_save_in_the_window() {
+    for (language, expected) in [
+        ("en", "The assistant did not save this design. Save it in the window."),
+        ("zh", "助手未保存此设计。请在窗口中保存。"),
+    ] {
+        let mut host = Host::new(language);
+        host.app.preferences.language = language.into();
+        host.change_design();
+        let (reply, _turn) = ui::control::test_hold_chat_request(
+            &mut host.app, "engine.execute", json!({"command":"file.save","params":{}}), false,
+        );
+        host.app.logic(&host.ctx);
+        assert_eq!(reply.try_recv().unwrap()["error"], expected);
+        assert_eq!(host.app.status.as_ref().unwrap().0, expected);
+    }
+}
+
+#[test]
+fn window_work_save_bridge_releases_known_engine_refusals() {
+    use intcad_entitlement::{BillingResult, OperationStatus, OperationStore, RefusalCode, SettlementIntent};
+    for read_only in [true, false] {
+        let mut host = Host::new("window-save-engine-refused");
+        let (_, lease) = bind_window_save(&mut host);
+        host.app.session.read_only = read_only;
+        if !read_only {
+            host.app.session.disk = solidcraft_engine::io::design_lock::stamp(host.design.to_str().unwrap());
+            std::fs::write(&host.design, design_bytes(7.0)).unwrap();
+            assert!(host.app.session.disk_changed());
+        }
+        let bytes = std::fs::read(&host.design).unwrap();
+        let before = host.head();
+        let (authority, scope) = SaveBridgeAccount::install(&mut host);
+        let (request, reply) = ui::control::test_forwarded_work_save(&scope);
+        let operation = request.operation().unwrap().clone();
+        let (checked, entered) = std::sync::mpsc::channel();
+        let (resume, wait) = std::sync::mpsc::channel();
+        ui::save_job::test_after_save_writer_check(move || { checked.send(()).unwrap(); wait.recv().unwrap(); });
+        ui::control::start_work_save(&mut host.app, request, lease);
+        pump_save_bridge(&mut host, entered, &reply);
+        resume.send(()).unwrap();
+        ui::save_job::tick(&mut host.app, true);
+        let result = reply.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(std::fs::read(&host.design).unwrap(), bytes);
+        assert_eq!(host.head(), before);
+        assert_eq!(authority.store().settlement_intent(&operation).unwrap(),
+            Some(SettlementIntent::Release(RefusalCode::UnsafeToStart)), "{result}");
+        assert_eq!(authority.store().load(&operation).unwrap().unwrap().status, OperationStatus::Released);
+        assert_eq!(*authority.finalized.lock().unwrap(), vec![BillingResult::FailedNoEffect]);
+        assert_eq!(result["result"]["status"], "notSaved", "{result}");
+        let message = result["error"].as_str().unwrap();
+        assert!(message.contains(if read_only { "read-only" } else { "changed on disk" }), "{result}");
+        assert!(!message.contains(host.design.to_str().unwrap()));
+    }
+}
+
+#[test]
+fn window_work_save_bridge_settles_once_after_the_record() {
+    use intcad_entitlement::{BillingResult, OperationStatus, OperationStore};
+    let mut host = Host::new("window-save-bridge");
+    let (binding, lease) = bind_window_save(&mut host);
+    let head = host.head();
+    let (authority, scope) = SaveBridgeAccount::install(&mut host);
+    let (request, reply) = ui::control::test_forwarded_work_save(&scope);
+    let operation = request.operation().unwrap().clone();
+    let active = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (checked, entered) = std::sync::mpsc::channel();
+    let (resume, wait) = std::sync::mpsc::channel();
+    ui::save_job::test_after_save_writer_check(move || { checked.send(()).unwrap(); wait.recv().unwrap(); });
+    ui::control::start_work_save(&mut host.app, request.in_chat_turn(active.clone()), lease);
+    pump_save_bridge(&mut host, entered, &reply);
+    active.store(false, std::sync::atomic::Ordering::Relaxed);
+    ui::work_items_session::end(&mut host.app, &binding).unwrap();
+    assert!(authority.finalized.lock().unwrap().is_empty());
+    resume.send(()).unwrap();
+    ui::save_job::tick(&mut host.app, true);
+    assert!(authority.finalized.lock().unwrap().is_empty(), "disk success alone did not settle");
+    host.wait_record();
+    let result = reply.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(result["result"]["status"], "savedNotRecorded", "{result}");
+    assert_eq!(*authority.finalized.lock().unwrap(), vec![BillingResult::Succeeded]);
+    assert_eq!(authority.store().load(&operation).unwrap().unwrap().status, OperationStatus::Charged);
+    assert_eq!(host.head(), head, "the cancelled turn recorded nothing");
+}
+
+#[test]
+fn window_work_save_bridge_releases_only_under_its_original_account() {
+    use intcad_entitlement::{OperationStore, RefusalCode, SettlementIntent};
+    let mut host = Host::new("window-save-bridge-revoked");
+    let before = host.head();
+    let bytes = std::fs::read(&host.design).unwrap();
+    let (_, lease) = bind_window_save(&mut host);
+    let (authority, scope) = SaveBridgeAccount::install(&mut host);
+    let (request, reply) = ui::control::test_forwarded_work_save(&scope);
+    let operation = request.operation().unwrap().clone();
+    let (waiting, entered) = std::sync::mpsc::channel();
+    let (resume, wait) = std::sync::mpsc::channel();
+    ui::save_job::test_before_save(move || { waiting.send(()).unwrap(); wait.recv().unwrap(); });
+    ui::control::start_work_save(&mut host.app, request, lease);
+    pump_save_bridge(&mut host, entered, &reply);
+    host.app.account.request(ui::account::Action::SignOut);
+    host.set_account(Some("bob"));
+    authority.live.store(false, std::sync::atomic::Ordering::Release);
+    let (new_authority, _) = SaveBridgeAccount::install_for(&mut host, "bob");
+    resume.send(()).unwrap();
+    ui::save_job::tick(&mut host.app, true);
+    assert_eq!(reply.recv_timeout(Duration::from_secs(5)).unwrap()["ok"], false);
+    assert_eq!(authority.store().settlement_intent(&operation).unwrap(),
+        Some(SettlementIntent::Release(RefusalCode::UnsafeToStart)));
+    assert!(new_authority.store().load(&operation).unwrap().is_none());
+    assert!(authority.finalized.lock().unwrap().is_empty());
+    assert!(new_authority.finalized.lock().unwrap().is_empty());
+    assert_eq!(std::fs::read(&host.design).unwrap(), bytes);
+    assert_eq!(host.head(), before);
+}
+
+fn pump_save_bridge(host: &mut Host, ready: std::sync::mpsc::Receiver<()>, reply: &std::sync::mpsc::Receiver<Value>) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        host.app.logic(&host.ctx);
+        if ready.try_recv().is_ok() { return }
+        if let Ok(reply) = reply.try_recv() { panic!("save answered before reaching the worker: {reply}") }
+        assert!(Instant::now() < deadline, "the admitted bridge save did not reach the worker");
+        std::thread::yield_now();
+    }
+}
+
+pub(super) mod save_bridge_fixture {
+    use super::*;
+    use intcad_entitlement::*;
+    use solidcraft_account_native::FileOperationStore;
+    use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
+
+    #[derive(Clone)]
+    pub(crate) struct SaveBridgeAccount {
+        root: PathBuf,
+        scope: AuthenticatedHostScope,
+        pub(super) live: Arc<AtomicBool>,
+        pub(super) finalized: Arc<Mutex<Vec<BillingResult>>>,
+        pub(super) begun: Arc<Mutex<Vec<OperationId>>>,
+        pub(super) fail_finalize: Arc<AtomicBool>,
+    }
+
+    impl SaveBridgeAccount {
+        pub(super) fn install(host: &mut Host) -> (Self, AuthenticatedHostScope) {
+            Self::install_for(host, "alice")
+        }
+
+        pub(super) fn install_for(host: &mut Host, name: &str) -> (Self, AuthenticatedHostScope) {
+            Self::install_in(&mut host.app, &host.root, name)
+        }
+
+        pub(crate) fn install_in(app: &mut SolveApp, root: &std::path::Path, name: &str) -> (Self, AuthenticatedHostScope) {
+            let scope = AuthenticatedHostScope::new(AccountId::new(name), InstallationId::new("fixture"), HostSessionBinding::new("save-session"));
+            let authority = Self { root: root.join(".git").join(format!("test-billing-{name}")), scope: scope.clone(),
+                live: Arc::new(AtomicBool::new(true)), finalized: Arc::default(), begun: Arc::default(), fail_finalize: Arc::default() };
+            let mut budget = BudgetTable::unverified_default();
+            budget.set_verified(Capability::Mcp, EntryCategory::GuiBridgeMcp, Duration::from_secs(30));
+            app.install_budget(budget);
+            app.install_commit_authority(scope.clone(), Box::new(authority.clone()), Box::new(Clock));
+            (authority, scope)
+        }
+
+        pub(super) fn store(&self) -> FileOperationStore { FileOperationStore::open(&self.root).unwrap() }
+    }
+
+    struct Clock;
+    impl MonotonicClock for Clock {
+        fn now(&self) -> MonotonicInstant { MonotonicInstant::from_millis(0) }
+        fn wall_now(&self) -> std::time::SystemTime { std::time::UNIX_EPOCH }
+    }
+
+    impl AccountService for SaveBridgeAccount {
+        fn status(&self) -> Result<Availability, Refusal> {
+            Ok(Availability { online: true, version_supported: true, model_available: true, balance: 100, held: 0, reasons: Vec::new() })
+        }
+        fn authorize(&mut self, _: &AuthenticatedHostScope, _: Capability) -> Result<Grant, Refusal> { unreachable!() }
+        fn begin(&mut self, _: &AuthenticatedHostScope, _: &OperationId, _: Capability, _: EntryCategory) -> Result<Admission, Refusal> { unreachable!() }
+        fn begin_covered_bridge(&mut self, scope: &AuthenticatedHostScope, operation: &OperationId, _: Duration,
+            _: Option<&ConservativeDeadline>) -> Result<Admission, Refusal> {
+            assert_eq!(scope, &self.scope);
+            self.begun.lock().unwrap().push(operation.clone());
+            Ok(Admission::NewlyAdmitted { operation: operation.clone(),
+                grant: Grant::from_server(GrantId::new("bridge-save"), Capability::Mcp, MonotonicInstant::from_millis(60_000)) })
+        }
+        fn operation(&self, scope: &AuthenticatedHostScope, operation: &OperationId) -> Result<OperationStatus, Refusal> {
+            assert_eq!(scope, &self.scope);
+            Ok(self.store().load(operation).unwrap().expect("the durable bridge row exists").status)
+        }
+        fn finalize(&mut self, scope: &AuthenticatedHostScope, _: &OperationId, result: BillingResult) -> Result<OperationStatus, Refusal> {
+            assert_eq!(scope, &self.scope);
+            assert!(self.live.load(Ordering::Acquire));
+            self.finalized.lock().unwrap().push(result);
+            if self.fail_finalize.load(Ordering::Acquire) {
+                return Err(Refusal::new(intcad_entitlement::RefusalCode::AuthUnavailable, "test transport unavailable"));
+            }
+            Ok(match result {
+                BillingResult::Succeeded | BillingResult::PartialRetained => OperationStatus::Charged,
+                BillingResult::FailedNoEffect => OperationStatus::Released,
+                other => panic!("unexpected settlement: {other:?}"),
+            })
+        }
+        fn bridge_generation_matches(&self, scope: &AuthenticatedHostScope) -> bool {
+            scope == &self.scope && self.live.load(Ordering::Acquire)
+        }
+        fn bridge_worker_account(&self) -> Option<Box<dyn AccountService + Send>> { Some(Box::new(self.clone())) }
+        fn bridge_journal(&self) -> Option<BridgeJournal> {
+            let root = self.root.clone();
+            Some(Arc::new(move || FileOperationStore::open(&root).ok().map(|store| Box::new(store) as Box<dyn OperationStore>)))
+        }
+    }
+}
+
+use save_bridge_fixture::SaveBridgeAccount;
+
+#[test]
+fn window_work_tool_matrix() {
+    use intcad_entitlement::{BillingResult, OperationStore, SettlementIntent};
+    use ui::agent_chat::test_mcp::{Backend, Headless, Remote, Server};
+
+    let mut host = Host::new("window-work-tool-matrix");
+    let goal = inbox_goal(&host, "Tool matrix");
+    ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
+    ui::work_items_session::bind(&mut host.app, &goal).unwrap();
+    let (billing, scope) = SaveBridgeAccount::install(&mut host);
+    let rows = [
+        ("list", true), ("inspect", true), ("history", true), ("gate", true), ("open_decisions", true),
+        ("create", false), ("comment", false), ("edit", false), ("link_requirement", false),
+        ("open_decision", false), ("check", false), ("integrate", false), ("integrate_publish", false),
+        ("integrate_cancel", false), ("close_goal", false), ("deliver_goal", false), ("save", false),
+        ("start_contribution", false),
+    ];
+    let offered: std::collections::BTreeMap<_, _> = rows.iter()
+        .map(|(suffix, read)| (format!("work_item.{suffix}"), *read)).collect();
+    let refs = host.git_text(&["show-ref"]);
+    let mut generic_write_count = 0;
+    // The generic desktop and MCP doors stay held even for names dedicated to the Assistant.
+    for id in offered.keys().filter(|id| !offered[*id]).map(String::as_str)
+        .chain(intcad_project::command::RECORD_COMMANDS.iter().filter_map(|(id, access)|
+            (*access == intcad_project::command::RecordAccess::Write && !offered.contains_key(*id)).then_some(*id)))
+        .chain(["work_item.unknown"])
+    {
+        for (method, params) in [
+            ("engine.execute", json!({"command":id,"params":{}})),
+            ("engine.batch", json!({"commands":[{"id":id,"params":{}}]})),
+        ] {
+            let (reply, _turn) = ui::control::test_hold_chat_request(&mut host.app, method, params.clone(), false);
+            host.app.logic(&host.ctx);
+            assert_eq!(reply.try_recv().unwrap()["errorDetails"]["code"], "UNSUPPORTED_CAPABILITY", "{method}: {id}");
+            let mut headless = Headless::default();
+            let mut remote = Remote::new("127.0.0.1:0", None);
+            for backend in [&mut headless as &mut dyn Backend, &mut remote] {
+                assert!(backend.call(method, params.clone()).unwrap_err().contains("ticket writes are not available"), "{method}: {id}");
+            }
+            generic_write_count += usize::from(host.git_text(&["show-ref"]) != refs);
+        }
+    }
+    assert_eq!(generic_write_count, 0);
+
+    let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+    let work_tools = |reply: Value| -> std::collections::BTreeMap<String, bool> {
+        reply["result"]["tools"].as_array().unwrap().iter().filter_map(|tool| {
+            let name = tool["name"].as_str()?;
+            name.starts_with("work_item.").then(|| (name.into(), tool["annotations"]["readOnlyHint"].as_bool().unwrap()))
+        }).collect()
+    };
+    assert!(work_tools(Server::new(Box::new(Headless::default())).handle(list.clone()).unwrap()).is_empty());
+    let disabled = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope.clone(), false, list.clone());
+    assert!(work_tools(disabled.recv_timeout(Duration::from_secs(5)).unwrap()).is_empty());
+    let refused = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope.clone(), false, json!({
+        "jsonrpc":"2.0","id":2,"method":"tools/call",
+        "params":{"name":"work_item.comment","arguments":{"id":goal,"text":"No human controls yet"}}
+    }));
+    assert_eq!(refused.recv_timeout(Duration::from_secs(5)).unwrap()["error"]["code"], -32602);
+    let ready = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope.clone(), true, list);
+    assert_eq!(work_tools(ready.recv_timeout(Duration::from_secs(5)).unwrap()), offered);
+
+    let call = |id: &str, args: Value| {
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":id,"arguments":args}})
+    };
+    for id in intcad_project::command::RECORD_COMMANDS.iter().map(|(id, _)| *id)
+        .filter(|id| id.starts_with("work_item.") && !offered.contains_key(*id))
+        .chain(["work_item.commit", "work_item.waive", "work_item.unknown"])
+    {
+        let reply = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope.clone(), true, call(id, json!({})));
+        assert_eq!(reply.recv_timeout(Duration::from_secs(5)).unwrap()["error"]["code"], -32602, "{id}");
+    }
+
+    let mut signed_out = Host::signed_out("tool-matrix-signed-out");
+    host.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
+    for (suffix, read) in rows {
+        let id = format!("work_item.{suffix}");
+        let refused = ui::agent_chat::test_in_app_tool_request(&mut signed_out.app, scope.clone(), true, call(&id, json!({})));
+        let refusal = settle_matrix_tool(&mut signed_out, refused, None);
+        assert_eq!(refusal["result"]["structuredContent"]["errorDetails"]["code"], "AUTH_REQUIRED", "{id}: {refusal}");
+
+        // The window decoder refuses account, checkout and ref selectors before admission.
+        for field in ["project", "account", "copy", "source", "destination"] {
+            let request = ui::agent_chat::test_in_app_tool_request(
+                &mut host.app, scope.clone(), true, call(&id, json!({(field):"elsewhere"})),
+            );
+            let approval = (!read).then_some(true);
+            let result = settle_matrix_tool(&mut host, request, approval);
+            assert_eq!(result["result"]["isError"], true, "{id} {field}: {result}");
+            assert_eq!(result["result"]["structuredContent"]["errorDetails"]["code"], "INVALID_REQUEST", "{id} {field}: {result}");
+        }
+    }
+    assert_eq!(host.git_text(&["show-ref"]), refs);
+    assert!(billing.begun.lock().unwrap().is_empty());
+
+    let comment = call("work_item.comment", json!({"id":goal,"text":"Paid and approved once"}));
+    let declined = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope.clone(), true, comment.clone());
+    assert_eq!(
+        settle_matrix_tool(&mut host, declined, Some(false))["result"]["structuredContent"]["errorDetails"]["code"],
+        "APPROVAL_REQUIRED"
+    );
+    assert!(billing.begun.lock().unwrap().is_empty());
+    let paid = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope.clone(), true, comment);
+    let result = settle_matrix_tool(&mut host, paid, Some(true));
+    assert_eq!(result["result"]["structuredContent"]["ok"], true, "{result}");
+    let operations = billing.begun.lock().unwrap();
+    assert_eq!(operations.len(), 1);
+    assert_eq!(*billing.finalized.lock().unwrap(), [BillingResult::Succeeded]);
+    assert_eq!(billing.store().settlement_intent(&operations[0]).unwrap(), Some(SettlementIntent::Commit(BillingResult::Succeeded)));
+    drop(operations);
+    let events = WorkItems::open(&host.root).unwrap().events(&goal).unwrap();
+    assert_eq!(events.iter().filter(|event| serde_json::to_string(event).unwrap().contains("Paid and approved once")).count(), 1);
+
+    // Call every advertised read with its normal arguments through the same lane.
+    for (suffix, _) in rows.into_iter().filter(|(_, read)| *read) {
+        let args = if suffix == "inspect" { json!({"id":goal}) } else { json!({}) };
+        let id = format!("work_item.{suffix}");
+        let request = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope.clone(), true, call(&id, args));
+        let result = settle_matrix_tool(&mut host, request, None);
+        assert_eq!(result["result"]["structuredContent"]["ok"], true, "{id}: {result}");
+    }
+
+    let operations = billing.begun.lock().unwrap();
+    assert_eq!(operations.len(), 6);
+    assert_eq!(operations.iter().map(|op| op.as_str()).collect::<std::collections::BTreeSet<_>>().len(), 6);
+    assert_eq!(*billing.finalized.lock().unwrap(), [BillingResult::Succeeded; 6]);
+    for operation in operations.iter() {
+        assert_eq!(billing.store().settlement_intent(operation).unwrap(), Some(SettlementIntent::Commit(BillingResult::Succeeded)));
+    }
+}
+
+fn settle_matrix_tool(host: &mut Host, reply: std::sync::mpsc::Receiver<Value>, approval: Option<bool>) -> Value {
+    settle_bridge_tool(&mut host.app, &host.ctx, reply, approval)
+}
+
+pub(super) fn settle_bridge_tool(
+    app: &mut SolveApp, ctx: &egui::Context, reply: std::sync::mpsc::Receiver<Value>, approval: Option<bool>,
+) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut approved = false;
+    loop {
+        if let Some(id) = ui::agent_chat::test_pump_in_app_tools(app) {
+            assert!(!approved, "repeated approval");
+            let allow = approval.expect("unexpected approval");
+            assert!(matches!(reply.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+            ui::agent_chat::approve(app, id, allow);
+            approved = true;
+        }
+        app.logic(ctx);
+        if let Ok(result) = reply.try_recv() {
+            assert_eq!(approved, approval.is_some(), "{result}");
+            return result;
+        }
+        assert!(Instant::now() < deadline, "the Assistant tool did not answer");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn window_work_refuses_malformed_tool_arguments_before_billing() {
+    let mut host = Host::new("malformed-work-tool");
+    let goal = inbox_goal(&host, "Malformed request");
+    ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
+    ui::work_items_session::bind(&mut host.app, &goal).unwrap();
+    let (billing, scope) = SaveBridgeAccount::install(&mut host);
+    let before = host.git_text(&["show-ref"]);
+    let reply = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope, true, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"work_item.comment","arguments":{"id":goal,"text":"Invalid action","action":9}}
+    }));
+    let reply = settle_matrix_tool(&mut host, reply, Some(true));
+    assert_eq!(reply["result"]["structuredContent"]["errorDetails"]["code"], "INVALID_REQUEST", "{reply}");
+    assert!(billing.begun.lock().unwrap().is_empty());
+    assert_eq!(host.git_text(&["show-ref"]), before);
+}
+
+#[test]
+fn window_work_end_to_end_paid_save_and_record_failure() {
+    use intcad_entitlement::{BillingResult, OperationStore, SettlementIntent};
+    for fails in [false, true] {
+        let mut host = Host::new("work-journey-save");
+        let before = host.head();
+        let (_, lease) = bind_window_save(&mut host);
+        let (billing, scope) = SaveBridgeAccount::install(&mut host);
+        if fails {
+            ui::save_job::test_fail_record_spawn();
+        }
+        let reply = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope, true, json!({
+            "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.save","arguments":{}}
+        }));
+        let result = settle_matrix_tool(&mut host, reply, Some(true));
+        let status = &result["result"]["structuredContent"]["result"]["status"];
+        assert_eq!(status, if fails { "savedNotRecorded" } else { "recorded" }, "{result}");
+        let ops = billing.begun.lock().unwrap();
+        assert_eq!(ops.len(), 1);
+        assert_eq!(*billing.finalized.lock().unwrap(), [BillingResult::Succeeded]);
+        assert_eq!(billing.store().settlement_intent(&ops[0]).unwrap(), Some(SettlementIntent::Commit(BillingResult::Succeeded)));
+        if fails {
+            assert_eq!(host.head(), before);
+            assert!(matches!(ui::save_job::record_status(&host.app).unwrap().view,
+                ui::save_job::RecordStateView::NotRecorded { .. }));
+        } else {
+            assert_window_save_actor_and_bytes(&host, lease.actor());
+        }
+    }
+}
+
+#[test]
+fn window_work_names_the_action_and_approval_is_once_only() {
+    let mut host = Host::new("work-tool-approval");
+    let goal = inbox_goal(&host, "Approval");
+    ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
+    ui::work_items_session::bind(&mut host.app, &goal).unwrap();
+    let (_, scope) = SaveBridgeAccount::install(&mut host);
+    ui::agent_chat::agents::remember(&mut host.app.preferences, "", "work_item.comment");
+    for n in 1..=2 {
+        let reply = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope.clone(), true, json!({
+            "jsonrpc":"2.0","id":n,"method":"tools/call",
+            "params":{"name":"work_item.comment","arguments":{"id":goal,"text":format!("Comment {n}")}}
+        }));
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let approval = loop {
+            if let Some(id) = ui::agent_chat::test_pump_in_app_tools(&mut host.app) { break id; }
+            assert!(matches!(reply.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        };
+        let state: Value = serde_json::from_str(&ui::agent_chat::web::state(&mut host.app)).unwrap();
+        let card = state["items"].as_array().unwrap().iter().find(|item| item["kind"] == "approval" && item["id"] == approval).unwrap();
+        assert_eq!(card["allowAlways"], false, "{card}");
+        assert!(card["title"].as_str().unwrap().to_lowercase().contains("comment"), "{card}");
+        ui::agent_chat::approve_always(&mut host.app, approval);
+        assert_eq!(settle_matrix_tool(&mut host, reply, None)["result"]["structuredContent"]["ok"], true);
+    }
+}
+
+#[test]
+fn window_work_retains_the_recorded_reply_when_bridge_settlement_fails() {
+    use intcad_entitlement::{BillingResult, OperationStore, SettlementIntent};
+    let mut host = Host::new("bridge-settlement-failure");
+    let goal = inbox_goal(&host, "Keep the outcome");
+    ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
+    ui::work_items_session::bind(&mut host.app, &goal).unwrap();
+    let (billing, scope) = SaveBridgeAccount::install(&mut host);
+    billing.fail_finalize.store(true, std::sync::atomic::Ordering::Release);
+    let request = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope, true, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"work_item.comment","arguments":{"id":goal,"text":"Already recorded"}}
+    }));
+    let reply = settle_matrix_tool(&mut host, request, Some(true));
+    let result = &reply["result"]["structuredContent"];
+    assert_eq!(result["ok"], true, "{reply}");
+    assert_eq!(result["settlement"]["state"], "pending_recovery", "{reply}");
+    assert_eq!(result["settlement"]["retry"], "original-operation-only", "{reply}");
+    let operations = billing.begun.lock().unwrap();
+    assert_eq!(operations.len(), 1);
+    assert_eq!(billing.store().settlement_intent(&operations[0]).unwrap(), Some(SettlementIntent::Commit(BillingResult::Succeeded)));
+    assert_eq!(WorkItems::open(&host.root).unwrap().events(&goal).unwrap().iter().filter(|event| event.text.as_deref() == Some("Already recorded")).count(), 1);
+}
+
+#[test]
+fn window_work_confirmed_write_holds_save_and_quit_through_bridge_admission() {
+    let mut host = Host::new("confirmed-work-bridge");
+    let goal = inbox_goal(&host, "Confirmed work");
+    ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
+    ui::work_items_session::bind(&mut host.app, &goal).unwrap();
+    let (_, scope) = SaveBridgeAccount::install(&mut host);
+    let request = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope, true, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"work_item.comment","arguments":{"id":goal,"text":"Finish this before Quit"}}
+    }));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let approval = loop {
+        if let Some(id) = ui::agent_chat::test_pump_in_app_tools(&mut host.app) { break id; }
+        assert!(Instant::now() < deadline, "approval did not arrive");
+        std::thread::yield_now();
+    };
+    assert!(!ui::tickets::test_save_blocked(&host.app, "file.save", &json!({})));
+    ui::agent_chat::approve(&mut host.app, approval, true);
+    // No owner frame has consumed the receipt, so the confirmation itself is the hold.
+    assert!(ui::tickets::test_save_blocked(&host.app, "file.save", &json!({})));
+    host.app.services.pick_save = Some(Box::new(|_, _| Box::pin(std::future::pending())));
+    host.app.start("file.save_as");
+    assert!(!host.app.file_picker_busy(), "Save As opened its picker during confirmation");
+    ui::documents::request_quit(&mut host.app);
+    assert!(!host.app.quit_requested, "Quit dropped the confirmed write");
+    let reply = settle_matrix_tool(&mut host, request, None);
+    assert_eq!(reply["result"]["structuredContent"]["ok"], true, "{reply}");
+    while !host.app.quit_requested {
+        host.app.logic(&host.ctx);
+        assert!(Instant::now() < deadline, "Quit did not resume after settlement");
+        std::thread::yield_now();
+    }
+    let events = WorkItems::open(&host.root).unwrap().events(&goal).unwrap();
+    assert_eq!(events.iter().filter(|event| event.text.as_deref() == Some("Finish this before Quit")).count(), 1);
+}
+
+#[test]
+fn window_work_inbox_shared_revision() {
+    let mut host = Host::new("shared-inbox");
+    let (goal, requirements, decision) = inbox_records(&host);
+    ui::work_items_session::bind(&mut host.app, &goal).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        ui::tickets::poll_background(&mut host.app, &host.ctx);
+        let sidebar: Value = serde_json::from_str(&ui::tickets::page_state(&mut host.app)).unwrap();
+        let chat: Value = serde_json::from_str(&ui::agent_chat::web::state(&mut host.app)).unwrap();
+        let (sidebar, chat) = (&sidebar["workItemsInbox"], &chat["workItemsInbox"]);
+        assert!(sidebar.is_object() && chat.is_object(), "the two pages have no shared goal inbox");
+        if let Some(requests) = sidebar["requests"].as_array().filter(|requests| requests.len() >= 3) {
+            assert_eq!(chat["requests"], sidebar["requests"]);
+            assert_eq!(chat["generation"], sidebar["generation"]);
+            for id in requirements.iter().chain([&decision]) {
+                assert!(requests.iter().any(|request| request["item"] == *id && request["seen"].is_string()));
+            }
+            assert_eq!(sidebar["humanControlsReady"], true);
+            return;
+        }
+        assert!(Instant::now() < deadline, "the inbox did not load: {sidebar}");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn window_work_requires_human() {
+    use ui::control::ControlRequest;
+    let mut host = Host::new("human-inbox");
+    let (goal, requirements, decision) = inbox_records(&host);
+    let before = host.git_text(&["for-each-ref", "refs/heads"]);
+    let action = json!({"type":"ticket_work_items_human_response","item":requirements[0],"goal":goal});
+    assert!(host.send(action.clone()).is_err(), "Tickets wire message invoked the native response");
+    assert!(ui::agent_chat::web::act(&mut host.app, &host.ctx, &action.to_string()).is_err(), "Assistant wire message invoked the native response");
+    let store = WorkItems::open(&host.root).unwrap();
+    let seen = store.load(&decision).unwrap().tip;
+    for (command, params) in [
+        ("work_item.confirm_requirement", json!({"id":requirements[0],"seen":store.load(&requirements[0]).unwrap().tip})),
+        ("work_item.choose_decision", json!({"id":decision,"seen":seen,"alternative":"one","reason":"reviewed"})),
+        ("work_item.set_delivery_target", json!({"goal":goal,"seen":store.load(&goal).unwrap().tip,"target":"refs/heads/main"})),
+    ] {
+        let (request, reply) = ControlRequest::trusted_gui("engine.execute", json!({"command":command,"params":params}));
+        ui::agent_chat::test_preview_hand_over(&mut host.app, request);
+        let reply = reply.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(reply["errorDetails"]["code"], "UNSUPPORTED_CAPABILITY", "{reply}");
+        assert_eq!(reply["errorDetails"]["details"]["capability"], command, "{reply}");
+    }
+    assert_eq!(host.git_text(&["for-each-ref", "refs/heads"]), before);
+
+    host.set_account(None);
+    let state: Value = serde_json::from_str(&ui::tickets::page_state(&mut host.app)).unwrap();
+    assert_eq!(state["workItemsInbox"]["readOnly"], true, "signed-out windows need a read-only inbox");
+}
+
+fn inbox_records(host: &Host) -> (String, Vec<String>, String) {
+    use intcad_project::work_items::format::Link;
+    let store = WorkItems::open(&host.root).unwrap();
+    let person = Actor::human("alice").unwrap();
+    let requirements: Vec<String> = ["Opening width", "Fastener access"].into_iter().map(|title| {
+        store.create_as(&person, CreateDraft { kind: "requirement".into(), title: title.into(),
+            extra: serde_json::from_value(json!({"state":"pending"})).unwrap(), ..Default::default() }).unwrap().item.id
+    }).collect();
+    let goal = store.create_as(&person, CreateDraft { kind: "goal".into(), title: "Fit the cover".into(),
+        links: requirements.iter().map(|id| Link { rel: "requires".into(), id: id.clone(), extra: Default::default() }).collect(),
+        ..Default::default() }).unwrap().item.id;
+    let decision = store.open_decision(&person, "Choose a handle", "", &[goal.clone()],
+        serde_json::from_value(json!([{"id":"one","title":"Straight","note":"A straight handle"}])).unwrap(),
+    ).unwrap().item.id;
+    (goal, requirements, decision)
+}
+
+fn inbox_snapshot(host: &mut Host, ready: impl Fn(&Value) -> bool) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        ui::tickets::poll_background(&mut host.app, &host.ctx);
+        let sidebar: Value = serde_json::from_str(&ui::tickets::page_state(&mut host.app)).unwrap();
+        let inbox = &sidebar["workItemsInbox"];
+        if ready(inbox) {
+            let chat: Value = serde_json::from_str(&ui::agent_chat::web::state(&mut host.app)).unwrap();
+            assert_eq!(chat["workItemsInbox"], *inbox);
+            return inbox.clone();
+        }
+        assert!(Instant::now() < deadline, "inbox did not settle: {inbox}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn inbox_goal(host: &Host, title: &str) -> String {
+    WorkItems::open(&host.root).unwrap()
+        .create_as(&Actor::human("alice").unwrap(), CreateDraft {
+            kind: "goal".into(), title: title.into(), ..Default::default()
+        }).unwrap().item.id
+}
+
+#[test]
+fn window_work_inbox_budget_12_and_50() {
+    let mut spawns = Vec::new();
+    for size in [12, 50] {
+        let mut host = Host::new(&format!("inbox-budget-{size}"));
+        for index in 0..size {
+            inbox_goal(&host, &format!("Goal {index}"));
+        }
+        let inbox = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
+        assert_eq!(inbox["goals"].as_array().unwrap().len(), size, "{inbox}");
+        assert_eq!(inbox["unknown"], false);
+        spawns.push((size, inbox["testSpawnCount"].as_u64()));
+    }
+    eprintln!("Measured inbox Git spawns: {spawns:?}");
+    assert!(spawns.iter().all(|(_, count)| count.is_some_and(|count| count <= 250)), "{spawns:?}");
+}
+
+#[test]
+fn window_work_inbox_budget_retains_read_goals() {
+    use std::{io::Write, process::{Command, Stdio}};
+    let mut host = Host::new("inbox-budget-limit");
+    let goal = inbox_goal(&host, "Still readable");
+    let first = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
+    assert_eq!(first["goals"][0]["goal"], goal);
+    let main = host.git_text(&["rev-parse", "main"]);
+    let mut bulk = Command::new("git").args(["update-ref", "--stdin"])
+        .current_dir(&host.root).stdin(Stdio::piped()).spawn().unwrap();
+    {
+        let mut input = bulk.stdin.take().unwrap();
+        for index in 0..1100 {
+            writeln!(input, "create refs/heads/task/zz-budget-{index:04} {main}").unwrap();
+        }
+    }
+    assert!(bulk.wait().unwrap().success());
+    let limited = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["unknown"] == true);
+    assert_eq!(limited["goals"][0]["goal"], goal, "{limited}");
+    assert_eq!(limited["goals"][0]["satisfied"], false);
+    assert_eq!(limited["readLimited"], true);
+}
+
+#[test]
+fn window_work_inbox_budget_retries_timeout_without_ref_change() {
+    use ui::tickets::work_items_inbox::{HumanAction, HumanResponse, ResponseError, apply_human, test_final_probe_timeout};
+
+    let mut host = Host::new("inbox-retry-timeout");
+    let (goal, requirements, _) = inbox_records(&host);
+    let item = &requirements[0];
+    let before = host.git_text(&["for-each-ref"]);
+    inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
+    test_final_probe_timeout(&mut host.app, &host.ctx);
+    let limited = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
+    assert_eq!(limited["readLimited"], true);
+    let response = |inbox: &Value| {
+        let request = inbox["requests"].as_array().unwrap().iter().find(|row| row["item"] == *item).unwrap();
+        HumanResponse {
+            generation: inbox["generation"].as_u64().unwrap(), item: item.clone(), goal: goal.clone(),
+            seen: request["seen"].as_str().unwrap().to_owned(), action: HumanAction::Confirm,
+        }
+    };
+    assert_eq!(apply_human(&mut host.app, response(&limited)), Err(ResponseError::Unavailable));
+    let recovered = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["readLimited"] == false);
+    assert_eq!(host.git_text(&["for-each-ref"]), before);
+    apply_human(&mut host.app, response(&recovered)).unwrap();
+    let confirmed = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["lastResponse"]["item"] == *item);
+    assert!(confirmed["lastResponse"]["error"].is_null(), "{confirmed}");
+}
+
+#[test]
+fn window_work_inbox_retries_transient_destination_history_error() {
+    use ui::tickets::work_items_inbox::{HumanAction, HumanResponse, ResponseError, apply_human, test_fail_next_inbox_git_read};
+
+    let mut host = Host::new("inbox-retry-history");
+    let (ready_goal, _, ready_decision) = inbox_records(&host);
+    let (affected_goal, requirements, _) = inbox_records(&host);
+    let affected_item = &requirements[0];
+    let store = WorkItems::open(&host.root).unwrap();
+    let base = host.git_text(&["rev-parse", "main"]);
+    let tip = host.git_text(&["commit-tree", &store.git().commit_tree(&base).unwrap(), "-p", &base, "-m", "Separate destination"]);
+    host.git_text(&["branch", "other-destination", &tip]);
+    let seen = store.load(&affected_goal).unwrap().tip;
+    store.set_delivery_target(&Actor::human("alice").unwrap(), &affected_goal, &seen, "refs/heads/other-destination").unwrap();
+    let refs = host.git_text(&["for-each-ref"]);
+
+    test_fail_next_inbox_git_read(&mut host.app, &tip);
+    let incomplete = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
+    let response = |inbox: &Value, goal: &str, item: &str, action| {
+        let row = inbox["requests"].as_array().unwrap().iter().find(|row| row["item"] == item && row["goal"] == goal).unwrap();
+        HumanResponse {
+            generation: inbox["generation"].as_u64().unwrap(), item: item.into(), goal: goal.into(),
+            seen: row["seen"].as_str().unwrap().into(), action,
+        }
+    };
+    let confirm = |inbox: &Value| response(inbox, &affected_goal, affected_item, HumanAction::Confirm);
+    assert_eq!(apply_human(&mut host.app, confirm(&incomplete)), Err(ResponseError::Unavailable));
+    // An absent alternative is checked only after admitting the complete goal's request.
+    // This proves it reaches response validation without a write that could force a refresh.
+    assert_eq!(apply_human(&mut host.app, response(&incomplete, &ready_goal, &ready_decision, HumanAction::Choose {
+        alternative: "absent".into(), reason: "Review fixture".into(), waive: None,
+    })), Err(ResponseError::Changed));
+    let affected = incomplete["goals"].as_array().unwrap().iter().find(|goal| goal["goal"] == affected_goal).unwrap();
+    assert_eq!(affected["unknown"], true);
+    assert_eq!(incomplete["readLimited"], false);
+    assert!(incomplete["readNotice"].as_str().is_some_and(|notice| notice.contains("Could not read everything")), "{incomplete}");
+
+    let recovered = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["readNotice"].is_null());
+    assert_eq!(host.git_text(&["for-each-ref"]), refs);
+    apply_human(&mut host.app, confirm(&recovered)).unwrap();
+    let confirmed = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["lastResponse"]["item"] == *affected_item);
+    assert!(confirmed["lastResponse"]["error"].is_null(), "{confirmed}");
+}
+
+#[test]
+fn window_work_inbox_budget_only_blocks_the_incomplete_goal() {
+    use std::{io::Write, process::{Command, Stdio}};
+    use ui::tickets::work_items_inbox::{HumanAction, HumanResponse, ResponseError, apply_human};
+
+    let mut host = Host::new("inbox-unrelated-history");
+    let (ready_goal, ready_requirements, _) = inbox_records(&host);
+    let (limited_goal, limited_requirements, _) = inbox_records(&host);
+    let mut import = Command::new("git").args(["fast-import", "--quiet"])
+        .current_dir(&host.root).stdin(Stdio::piped()).spawn().unwrap();
+    {
+        let mut input = import.stdin.take().unwrap();
+        for _ in 0..2049 {
+            writeln!(input, "commit refs/heads/long-history\ncommitter Fixture <fixture@example.invalid> 1735689600 +0000\ndata 1\nx").unwrap();
+        }
+    }
+    assert!(import.wait().unwrap().success());
+    let store = WorkItems::open(&host.root).unwrap();
+    let actor = Actor::human("alice").unwrap();
+    let seen = store.load(&limited_goal).unwrap().tip;
+    store.set_delivery_target(&actor, &limited_goal, &seen, "refs/heads/long-history").unwrap();
+    let snapshot = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
+    assert_eq!(snapshot["readLimited"], true);
+    let response = |goal: &str, item: &str| {
+        let row = snapshot["requests"].as_array().unwrap().iter()
+            .find(|row| row["item"] == item && row["goal"] == goal).unwrap();
+        HumanResponse {
+            generation: snapshot["generation"].as_u64().unwrap(), item: item.into(), goal: goal.into(),
+            seen: row["seen"].as_str().unwrap().into(), action: HumanAction::Confirm,
+        }
+    };
+    let blocked = response(&limited_goal, &limited_requirements[0]);
+    let blocked_tip = blocked.seen.clone();
+    assert_eq!(apply_human(&mut host.app, blocked), Err(ResponseError::Unavailable));
+    assert_eq!(store.load(&limited_requirements[0]).unwrap().tip, blocked_tip);
+    let ready = response(&ready_goal, &ready_requirements[0]);
+    let ready_tip = ready.seen.clone();
+    apply_human(&mut host.app, ready).expect("unrelated destination history must not disable a complete request");
+    let completed = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["lastResponse"]["item"] == ready_requirements[0]);
+    assert!(completed["lastResponse"]["error"].is_null(), "{completed}");
+    assert_ne!(store.load(&ready_requirements[0]).unwrap().tip, ready_tip);
+}
+
+#[test]
+fn window_work_inbox_refresh_hides_old_success() {
+    let mut host = Host::new("inbox-refresh");
+    let goal = inbox_goal(&host, "Previously satisfied");
+    let first = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
+    assert_eq!(first["goals"][0]["satisfied"], true);
+    WorkItems::open(&host.root).unwrap().open_decision(
+        &Actor::human("alice").unwrap(), "New blocker", "", &[goal],
+        serde_json::from_value(json!([{"id":"one","title":"Review","note":""}])).unwrap(),
+    ).unwrap();
+    std::thread::sleep(Duration::from_millis(2100));
+    let refreshing = inbox_snapshot(&mut host, |_| true);
+    assert_ne!(refreshing["goals"][0]["satisfied"], true, "both views still show stale success: {refreshing}");
+    assert_eq!(refreshing["unknown"], true);
+}
+
+#[test]
+fn window_work_inbox_records_outcome_after_redirect() {
+    use intcad_project::work_items::{integrate::Integration, panel, deliver};
+    let mut host = Host::new("inbox-outcome");
+    let goal = inbox_goal(&host, "Recorded outcome");
+    let store = WorkItems::open(&host.root).unwrap();
+    let actor = Actor::human("alice").unwrap();
+    let main = host.git_text(&["rev-parse", "main"]);
+    host.git_text(&["branch", "next"]);
+    let mut integration = Integration::start(&host.root, &WorkItems::task_ref_for(&goal), "refs/heads/main").unwrap();
+    let closing = integration.finish_review(Some(&goal), &actor, "Review goal").unwrap();
+    drop(integration);
+    panel::close_goal(&host.root, &actor, &goal, &closing.review).unwrap();
+    // Acceptance reviews the closed goal's exact tip: freeze the review after the closure.
+    let mut integration = Integration::start(&host.root, &WorkItems::task_ref_for(&goal), "refs/heads/main").unwrap();
+    let review = integration.finish_review(Some(&goal), &actor, "Accept the goal").unwrap();
+    drop(integration);
+    let closed = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
+    let seen = store.load(&goal).unwrap().tip;
+    // The fixture delivers through the person's acceptance route, with the exact stored review.
+    let delivery = deliver::accept_and_deliver_goal(
+        &host.root, &actor, &goal, &review.review, &main, &[],
+    )
+    .unwrap();
+    assert_eq!(host.git_text(&["rev-parse", "main"]), delivery.commit);
+    let receipts = deliver::history(&host.root, &goal, "refs/heads/main", &delivery.commit).unwrap();
+    assert_eq!(receipts.receipts.len(), 1, "raw receipt: {}", host.git_text(&["show", &format!("{}:{}", delivery.commit, delivery.receipt)]));
+    store.set_delivery_target(&actor, &goal, &seen, "refs/heads/next").unwrap();
+    let redirected = inbox_snapshot(&mut host, |inbox| inbox["goals"][0]["target"]["name"] == "next");
+    assert_eq!(closed["goals"][0]["outcome"]["kind"], "closed", "{closed}");
+    assert_eq!(redirected["goals"][0]["outcome"]["kind"], "delivered", "{redirected}");
+    assert_eq!(redirected["goals"][0]["outcome"]["actor"], "alice");
+    assert_eq!(redirected["goals"][0]["outcome"]["destination"], "main");
+    deliver::revert(&host.root, &Actor::human("bob").unwrap(), "refs/heads/main", &delivery.commit, Some(1)).unwrap();
+    let undo = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["generation"] != redirected["generation"]);
+    assert_eq!(undo["goals"][0]["outcome"]["kind"], "undone", "{undo}");
+    assert_eq!(undo["goals"][0]["outcome"]["actor"], "bob");
+    ui::tickets::work_items_inbox::test_final_probe_timeout(&mut host.app, &host.ctx);
+    let incomplete = host.state();
+    assert!(incomplete["workItemsInbox"]["goals"][0]["outcome"].is_null(), "{incomplete}");
+}
+
+#[test]
+fn window_work_inbox_orders_same_second_delivery_undo_and_delivery() {
+    use intcad_project::work_items::deliver;
+    let mut host = Host::new("inbox-outcome-order");
+    let goal = inbox_goal(&host, "Deliver twice");
+    let store = WorkItems::open(&host.root).unwrap();
+    let git = store.git();
+    let base = host.git_text(&["rev-parse", "main"]);
+    let base_tree = git.commit_tree(&base).unwrap();
+    let source = store.load(&goal).unwrap().tip;
+    let first = timed_inbox_delivery(git, &goal, "main", &base, &source, "first", "alice");
+    let undo = timed_inbox_commit(git, &base_tree, &[&first], &format!("Undo first\n\nWork-Items-Reverts: {first}\nWork-Items-Actor: bob"));
+    let revised_source = timed_inbox_commit(git, &git.commit_tree(&source).unwrap(), &[&source], "New revision");
+    let final_delivery = timed_inbox_delivery(git, &goal, "main", &undo, &revised_source, "second", "carol");
+    host.git_text(&["update-ref", "refs/heads/main", &first, &base]);
+    let delivered = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
+    assert_eq!(delivered["goals"][0]["outcome"]["actor"], "alice");
+    host.git_text(&["update-ref", "refs/heads/main", &undo, &first]);
+    let undone = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["generation"] != delivered["generation"]);
+    assert_eq!(undone["goals"][0]["outcome"]["kind"], "undone");
+    host.git_text(&["update-ref", "refs/heads/main", &final_delivery, &undo]);
+    let history = deliver::history(&host.root, &goal, "refs/heads/main", &final_delivery).unwrap();
+    assert_eq!(history.receipts.len(), 2);
+    assert!(history.receipts[0].undone);
+    let final_state = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["generation"] != undone["generation"]);
+    assert_eq!(final_state["goals"][0]["outcome"]["at"], undone["goals"][0]["outcome"]["at"]);
+    assert_eq!(final_state["goals"][0]["outcome"]["kind"], "delivered", "{final_state}");
+    assert_eq!(final_state["goals"][0]["outcome"]["actor"], "carol");
+}
+
+fn timed_inbox_commit(git: &intcad_project::work_items::Git, tree: &str, parents: &[&str], message: &str) -> String {
+    let mut command = std::process::Command::new("git");
+    command.current_dir(git.root()).args(["commit-tree", tree, "-m", message])
+        .env("GIT_AUTHOR_DATE", "2025-01-01T00:00:00Z")
+        .env("GIT_COMMITTER_DATE", "2025-01-01T00:00:00Z");
+    for parent in parents { command.args(["-p", parent]); }
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+fn timed_inbox_delivery(
+    git: &intcad_project::work_items::Git, goal: &str, branch: &str, parent: &str, source: &str, id: &str, actor: &str,
+) -> String {
+    use intcad_project::work_items::format::{self, Event, Item};
+    let tree = git.commit_tree(source).unwrap();
+    let mut receipt = Event::new("delivery", actor.into(), None);
+    receipt.extra = serde_json::from_value(json!({
+        "target":parent,"target_ref":format!("refs/heads/{branch}"),"item":goal,"source":source,"candidate":tree,
+    })).unwrap();
+    let path = Item::event_path(goal, id);
+    let delivered_tree = git.tree_from(Some(&tree), &[(path, Some(format::event_bytes(&receipt).unwrap()))]).unwrap();
+    timed_inbox_commit(git, &delivered_tree, &[parent, source], "Verified delivery fixture")
+}
+
+#[test]
+fn window_work_inbox_prefers_current_destination_in_same_second_redirect() {
+    for (old, current) in [("aaa", "zzz"), ("zzz", "aaa")] {
+        let mut host = Host::new("inbox-redirect-tie");
+        let goal = inbox_goal(&host, "Redirect");
+        let store = WorkItems::open(&host.root).unwrap();
+        let person = Actor::human("alice").unwrap();
+        let git = store.git();
+        let base = host.git_text(&["rev-parse", "main"]);
+        let tree = git.commit_tree(&base).unwrap();
+        host.git_text(&["branch", old]);
+        host.git_text(&["branch", current]);
+        let seen = store.load(&goal).unwrap().tip;
+        let source = store.set_delivery_target(&person, &goal, &seen, &format!("refs/heads/{old}")).unwrap().commit;
+        let first = timed_inbox_delivery(git, &goal, old, &base, &source, "first", "alice");
+        let undo = timed_inbox_commit(git, &tree, &[&first], &format!("Undo\n\nWork-Items-Reverts: {first}\nWork-Items-Actor: bob"));
+        host.git_text(&["update-ref", &format!("refs/heads/{old}"), &undo]);
+        let old_snapshot = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
+        assert_eq!(old_snapshot["goals"][0]["outcome"]["kind"], "undone");
+
+        let redirected = store.set_delivery_target(&person, &goal, &source, &format!("refs/heads/{current}")).unwrap().commit;
+        let delivered = timed_inbox_delivery(git, &goal, current, &base, &redirected, "second", "carol");
+        host.git_text(&["update-ref", &format!("refs/heads/{current}"), &delivered]);
+        let inbox = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["goals"][0]["target"]["name"] == current);
+        assert_eq!(inbox["goals"][0]["outcome"]["at"], old_snapshot["goals"][0]["outcome"]["at"]);
+        assert_eq!(inbox["goals"][0]["outcome"]["kind"], "delivered", "{old} → {current}: {inbox}");
+        assert_eq!(inbox["goals"][0]["outcome"]["destination"], current);
+    }
+}
+
+#[test]
+fn window_work_inbox_scopes_reviewed_waiver_and_refuses_moved_choice() {
+    use intcad_project::work_items::{integrate::Integration, kinds};
+    use ui::tickets::work_items_inbox::{HumanAction, HumanResponse, apply_human};
+
+    let mut host = Host::new("inbox-reviewed-waiver");
+    let (goal, requirements, _) = inbox_records(&host);
+    let store = WorkItems::open(&host.root).unwrap();
+    let actor = Actor::human("alice").unwrap();
+    let requirement = &requirements[0];
+    store.confirm_requirement(&actor, requirement, &store.load(requirement).unwrap().tip).unwrap();
+    std::fs::write(host.root.join("notes.txt"), "part of the reviewed destination").unwrap();
+    host.git_text(&["commit", "-qam", "change reviewed tree"]);
+    let main = host.git_text(&["rev-parse", "main"]);
+    let mut integration = Integration::start(&host.root, &WorkItems::task_ref_for(&goal), "refs/heads/main").unwrap();
+    let review = integration.finish_review(Some(&goal), &actor, "Review goal").unwrap();
+    drop(integration);
+    let decision = store.open_decision(&actor, "Waive a requirement", "", &[goal.clone(), requirement.clone()], vec![
+        kinds::Alternative {
+            id: "reviewed".into(), title: "Reviewed result".into(),
+            candidate: Some(review.commit.clone()), review: Some(review.review.clone()), note: String::new(),
+        },
+    ]).unwrap().item.id;
+    let respond = |inbox: &Value| HumanResponse {
+        generation: inbox["generation"].as_u64().unwrap(), item: decision.clone(), goal: goal.clone(),
+        seen: store.load(&decision).unwrap().tip,
+        action: HumanAction::Choose {
+            alternative: "reviewed".into(), reason: "Accept this result only".into(),
+            waive: Some(kinds::Waiver { candidate_tree: review.tree.clone(), requirements: vec![requirement.clone()] }),
+        },
+    };
+    let first = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
+    host.git_text(&["commit", "--allow-empty", "-qm", "move destination after review"]);
+    let changed = host.git_text(&["rev-parse", "main"]);
+    let before = store.load(&decision).unwrap().tip;
+    apply_human(&mut host.app, respond(&first)).unwrap();
+    let moved = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["lastResponse"]["error"] == "changed");
+    assert_eq!(store.load(&decision).unwrap().tip, before);
+    host.git_text(&["update-ref", "refs/heads/main", &main, &changed]);
+    let ready = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["generation"] != moved["generation"]);
+    apply_human(&mut host.app, respond(&ready)).unwrap();
+    let chosen = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["lastResponse"]["item"] == decision && inbox["lastResponse"]["error"].is_null());
+    let goal = &chosen["goals"][0];
+    assert_eq!(goal["reviewedWaivers"][0]["candidateTree"], review.tree, "{goal}");
+    assert_eq!(goal["reviewedWaivers"][0]["review"], review.review);
+    assert_eq!(goal["reviewedWaivers"][0]["requirements"][0], *requirement);
+    assert_ne!(goal["requirements"][0]["verdict"], "waived");
+    assert_eq!(goal["satisfied"], false);
+}
+
+#[test]
+fn window_work_inbox_retries_transient_waiver_evidence_error() {
+    check_inbox_waiver_evidence(false);
+}
+
+#[test]
+fn window_work_inbox_budget_refuses_unchecked_waiver_history() {
+    check_inbox_waiver_evidence(true);
+}
+
+fn check_inbox_waiver_evidence(exceed_cap: bool) {
+    use intcad_project::work_items::{integrate::Integration, kinds};
+    use ui::tickets::work_items_inbox::{HumanAction, HumanResponse, ResponseError, apply_human, test_fail_next_inbox_git_read};
+
+    let mut host = Host::new("inbox-retry-waiver");
+    let (ready_goal, _, ready_decision) = inbox_records(&host);
+    let (affected_goal, requirements, _) = inbox_records(&host);
+    let [waived, pending] = &requirements[..] else { panic!("expected two requirements") };
+    let store = WorkItems::open(&host.root).unwrap();
+    let person = Actor::human("alice").unwrap();
+    store.confirm_requirement(&person, waived, &store.load(waived).unwrap().tip).unwrap();
+    let mut integration = Integration::start(&host.root, &WorkItems::task_ref_for(&affected_goal), "refs/heads/main").unwrap();
+    let review = integration.finish_review(Some(&affected_goal), &person, "Review waiver").unwrap();
+    drop(integration);
+    let decision = store.open_decision(&person, "Waive a requirement", "", &[affected_goal.clone(), waived.clone()], vec![
+        kinds::Alternative {
+            id: "reviewed".into(), title: "Reviewed result".into(), candidate: Some(review.commit),
+            review: Some(review.review), note: String::new(),
+        },
+    ]).unwrap();
+    store.choose_decision(&person, &decision.item.id, &decision.commit, "reviewed", "This result is acceptable",
+        Some(kinds::Waiver { candidate_tree: review.tree, requirements: vec![waived.clone()] }),
+    ).unwrap();
+    if exceed_cap {
+        use std::{io::Write, process::{Command, Stdio}};
+        use intcad_project::work_items::format::Item;
+        let reference = WorkItems::task_ref_for(&decision.item.id);
+        let tip = store.load(&decision.item.id).unwrap().tip;
+        let path = Item::path(&decision.item.id);
+        let original = store.git().blob(&tip, &path).unwrap().unwrap();
+        let mut changed: Value = serde_json::from_slice(&original).unwrap();
+        changed["title"] = "Alternate historical wording".into();
+        let blobs = [store.git().write_blob(&original).unwrap(), store.git().write_blob(&serde_json::to_vec(&changed).unwrap()).unwrap()];
+        let mut import = Command::new("git").args(["fast-import", "--quiet"])
+            .current_dir(&host.root).stdin(Stdio::piped()).spawn().unwrap();
+        {
+            let mut input = import.stdin.take().unwrap();
+            for index in 0..1025 {
+                writeln!(input, "commit {reference}\ncommitter Fixture <fixture@example.invalid> 1735689600 +0000\ndata 1\nx").unwrap();
+                if index == 0 {
+                    writeln!(input, "from {tip}").unwrap();
+                }
+                writeln!(input, "M 100644 {} {path}\n", blobs[(index + 1) % 2]).unwrap();
+            }
+        }
+        assert!(import.wait().unwrap().success());
+    }
+    let refs = host.git_text(&["for-each-ref"]);
+
+    // The waiver's provenance walk is the first use of this option in the inbox worker.
+    if !exceed_cap {
+        test_fail_next_inbox_git_read(&mut host.app, "--no-show-signature");
+    }
+    let incomplete = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
+    assert!(incomplete["readNotice"].as_str().is_some_and(|notice| notice.contains("Could not read everything")), "{incomplete}");
+    assert_eq!(incomplete["readLimited"], exceed_cap);
+    let response = |inbox: &Value, goal: &str, item: &str, action| {
+        let row = inbox["requests"].as_array().unwrap().iter().find(|row| row["item"] == item && row["goal"] == goal).unwrap();
+        HumanResponse {
+            generation: inbox["generation"].as_u64().unwrap(), item: item.into(), goal: goal.into(),
+            seen: row["seen"].as_str().unwrap().into(), action,
+        }
+    };
+    let confirm = |inbox: &Value| response(inbox, &affected_goal, pending, HumanAction::Confirm);
+    assert_eq!(apply_human(&mut host.app, confirm(&incomplete)), Err(ResponseError::Unavailable));
+    assert_eq!(apply_human(&mut host.app, response(&incomplete, &ready_goal, &ready_decision, HumanAction::Choose {
+        alternative: "absent".into(), reason: "Check eligibility without recording".into(), waive: None,
+    })), Err(ResponseError::Changed));
+    if exceed_cap {
+        return;
+    }
+    let recovered = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["readNotice"].is_null());
+    assert_eq!(host.git_text(&["for-each-ref"]), refs);
+    let goal = recovered["goals"].as_array().unwrap().iter().find(|goal| goal["goal"] == affected_goal).unwrap();
+    assert_eq!(goal["reviewedWaivers"][0]["decision"], decision.item.id);
+    apply_human(&mut host.app, confirm(&recovered)).unwrap();
+    let recorded = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["lastResponse"]["item"] == *pending);
+    assert!(recorded["lastResponse"]["error"].is_null(), "{recorded}");
+}
+
+#[test]
+fn window_work_inbox_retries_frozen_closure_review_io() {
+    use intcad_project::work_items::{integrate::Integration, panel};
+    use ui::tickets::work_items_inbox::{HumanAction, HumanResponse, ResponseError, apply_human};
+
+    let mut host = Host::new("inbox-closure-review-io");
+    let goal = inbox_goal(&host, "Recorded closure");
+    let store = WorkItems::open(&host.root).unwrap();
+    let person = Actor::human("alice").unwrap();
+    host.git_text(&["branch", "alternate"]);
+    let mut integration = Integration::start(&host.root, &WorkItems::task_ref_for(&goal), "refs/heads/main").unwrap();
+    let review = integration.finish_review(Some(&goal), &person, "Review goal").unwrap();
+    drop(integration);
+    let closed = panel::close_goal(&host.root, &person, &goal, &review.review).unwrap();
+    let directory = store.git().git_dir().join("intcad-work-items/reviews");
+    let saved = directory.with_extension("fixture-saved");
+    std::fs::rename(&directory, &saved).unwrap();
+    std::fs::write(&directory, "fixture: a regular file where the directory belongs").unwrap();
+    let refs = host.git_text(&["for-each-ref"]);
+    let incomplete = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
+    assert!(incomplete["readNotice"].is_string(), "{incomplete}");
+    assert_eq!(incomplete["goals"][0]["unknown"], true);
+    let respond = |inbox: &Value| HumanResponse {
+        generation: inbox["generation"].as_u64().unwrap(), item: goal.clone(), goal: goal.clone(),
+        seen: closed.commit.clone(), action: HumanAction::SetTarget { name: "alternate".into() },
+    };
+    assert_eq!(apply_human(&mut host.app, respond(&incomplete)), Err(ResponseError::Unavailable));
+    std::fs::remove_file(&directory).unwrap();
+    std::fs::rename(&saved, &directory).unwrap();
+    let recovered = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["readNotice"].is_null());
+    assert_eq!(host.git_text(&["for-each-ref"]), refs);
+    assert_eq!(recovered["goals"][0]["outcome"]["kind"], "closed");
+    apply_human(&mut host.app, respond(&recovered)).unwrap();
+    let changed = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["lastResponse"]["item"] == goal);
+    assert!(changed["lastResponse"]["error"].is_null(), "{changed}");
+}
+
+#[test]
+fn window_work_inbox_refuses_malformed_present_history_events() {
+    use intcad_project::work_items::format::Item;
+    for destination in [false, true] {
+        let mut host = Host::new("inbox-malformed-history");
+        let goal = inbox_goal(&host, "Goal with unreadable activity");
+        let store = WorkItems::open(&host.root).unwrap();
+        let reference = if destination { "refs/heads/main".into() } else { WorkItems::task_ref_for(&goal) };
+        let tip = host.git_text(&["rev-parse", &reference]);
+        let path = Item::event_path(&goal, "present-but-malformed");
+        let tree = store.git().tree_from(Some(&tip), &[(path, Some(b"{invalid json".to_vec()))]).unwrap();
+        let commit = store.git().commit_object(&tree, &[tip], "Malformed present activity").unwrap();
+        host.git_text(&["update-ref", &reference, &commit]);
+        let inbox = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
+        assert!(inbox["readNotice"].is_string(), "destination={destination}: {inbox}");
+        assert_eq!(inbox["goals"][0]["satisfied"], false);
+    }
+}
+
+#[test]
+fn window_work_inbox_native_responses() {
+    use ui::tickets::work_items_inbox::{HumanAction, HumanResponse, ResponseError, apply_human};
+
+    fn snapshot(host: &mut Host, ready: impl Fn(&Value) -> bool) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            ui::tickets::poll_background(&mut host.app, &host.ctx);
+            let sidebar: Value = serde_json::from_str(&ui::tickets::page_state(&mut host.app)).unwrap();
+            let inbox = &sidebar["workItemsInbox"];
+            if inbox["loaded"] == true && ready(inbox) {
+                let chat: Value = serde_json::from_str(&ui::agent_chat::web::state(&mut host.app)).unwrap();
+                assert_eq!(chat["workItemsInbox"], *inbox);
+                return inbox.clone();
+            }
+            assert!(Instant::now() < deadline, "the inbox did not settle: {inbox}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn response(inbox: &Value, id: &str, action: HumanAction) -> HumanResponse {
+        let request = inbox["requests"].as_array().unwrap().iter()
+            .find(|request| request["item"] == id)
+            .or_else(|| inbox["goals"].as_array()?.iter().find(|goal| goal["goal"] == id))
+            .unwrap();
+        HumanResponse {
+            generation: inbox["generation"].as_u64().unwrap(),
+            item: id.into(),
+            seen: request["seen"].as_str().unwrap().into(),
+            goal: request["goal"].as_str().unwrap().into(),
+            action,
+        }
+    }
+
+    let mut host = Host::new("native-inbox");
+    let (goal, requirements, decision) = inbox_records(&host);
+    host.git_text(&["branch", "next"]);
+    let first = snapshot(&mut host, |inbox| inbox["requests"].as_array().is_some_and(|items| items.len() == 3));
+    apply_human(&mut host.app, response(&first, &requirements[0], HumanAction::Confirm)).unwrap();
+    assert!(apply_human(&mut host.app, response(&first, &requirements[0], HumanAction::Confirm)).is_err());
+    let confirmed = snapshot(&mut host, |inbox| inbox["requests"].as_array().is_some_and(|items| items.len() == 2));
+    assert_eq!(confirmed["lastResponse"]["error"], Value::Null);
+    assert!(confirmed["requests"].as_array().unwrap().iter().any(|row| row["item"] == requirements[1]));
+    assert_eq!(apply_human(&mut host.app, response(&first, &requirements[0], HumanAction::Confirm)), Err(ResponseError::Changed));
+
+    let set_target = || HumanAction::SetTarget { name: "next".into() };
+    host.git_text(&["branch", "-f", "next", &format!("task/{goal}")]);
+    let before = host.git_text(&["for-each-ref", "refs/heads"]);
+    apply_human(&mut host.app, response(&confirmed, &goal, set_target())).unwrap();
+    let moved = snapshot(&mut host, |inbox| inbox["lastResponse"]["error"] == "changed");
+    assert_eq!(host.git_text(&["for-each-ref", "refs/heads"]), before);
+    apply_human(&mut host.app, response(&moved, &goal, set_target())).unwrap();
+    let targeted = snapshot(&mut host, |inbox| inbox["goals"][0]["target"]["name"] == "next");
+
+    let choose = || HumanAction::Choose { alternative: "one".into(), reason: "Reviewed by a person".into(), waive: None };
+    host.set_account(Some("another"));
+    assert_eq!(apply_human(&mut host.app, response(&targeted, &decision, choose())), Err(ResponseError::Changed));
+    let another = snapshot(&mut host, |inbox| inbox["generation"] != targeted["generation"]);
+    host.set_account(None);
+    assert_eq!(apply_human(&mut host.app, response(&another, &decision, choose())), Err(ResponseError::SignIn));
+    let signed_out = snapshot(&mut host, |inbox| inbox["readOnly"] == true);
+    assert!(signed_out["requests"].as_array().unwrap().iter().any(|row| row["item"] == decision));
+
+    host.set_account(Some("reviewer"));
+    let signed_in = snapshot(&mut host, |inbox| inbox["readOnly"] == false);
+    apply_human(&mut host.app, response(&signed_in, &decision, choose())).unwrap();
+    let chosen = snapshot(&mut host, |inbox| inbox["requests"].as_array().is_some_and(|items| items.len() == 1));
+    assert_eq!(chosen["requests"][0]["item"], requirements[1]);
+    assert_eq!(chosen["lastResponse"]["error"], Value::Null);
+    assert_eq!(apply_human(&mut host.app, response(&signed_in, &decision, choose())), Err(ResponseError::Changed));
+}
+
+#[test]
+fn window_work_chat_pump_requires_sign_in_and_writes_when_signed_in() {
+    let mut host = Host::signed_out("window-work-chat-pump");
+    host.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::Ask;
+    let goal = inbox_goal(&host, "A bound goal");
+    let item_ref = WorkItems::task_ref_for(&goal);
+    let git = |root: &std::path::Path, args: &[&str]| {
+        let output = std::process::Command::new("git").current_dir(root).args(args).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        output.stdout
+    };
+    let refs = git(&host.root, &["show-ref"]);
+    let status = git(&host.root, &["status", "--porcelain", "-z"]);
+    let item_files = git(&host.root, &["ls-tree", "-rz", &item_ref, "--", ".intcad"]);
+    assert!(!item_files.is_empty());
+    let params = json!({"id": goal, "text": "The assistant recorded this from the bound window."});
+    let refused = ui::agent_chat::test_pump_work_command(&mut host.app, "work_item.comment", params.clone())
+        .try_recv().expect("the signed-out tool receives a refusal");
+    assert_eq!(refused["errorDetails"]["code"], "AUTH_REQUIRED", "{refused}");
+    assert_eq!(refused["error"], "sign in to change tickets: the Assistant changes tickets, goals and Work Items only while someone is signed in to Intcad; reading them needs no sign-in");
+    assert_eq!(git(&host.root, &["show-ref"]), refs);
+    assert_eq!(git(&host.root, &["status", "--porcelain", "-z"]), status);
+    assert_eq!(git(&host.root, &["ls-tree", "-rz", &item_ref, "--", ".intcad"]), item_files);
+
+    host.app.account = ui::account::State::with_port(Box::new(Account));
+    host.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
+    ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
+    ui::work_items_session::bind(&mut host.app, &goal).unwrap();
+    let reply = ui::agent_chat::test_pump_work_command(&mut host.app, "work_item.comment", params.clone());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let recorded = loop {
+        host.app.logic(&host.ctx);
+        if let Ok(result) = reply.try_recv() { break result }
+        assert!(Instant::now() < deadline, "the admitted comment did not finish");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(recorded["ok"], true, "{recorded}");
+    assert_ne!(git(&host.root, &["show-ref"]), refs);
+    let events = WorkItems::open(&host.root).unwrap().events(&goal).unwrap();
+    assert!(serde_json::to_value(events).unwrap().to_string().contains(params["text"].as_str().unwrap()));
+}
+
+#[test]
+fn window_work_chat_pump_refuses_a_partial_clone_read() {
+    let mut host = Host::new("window-work-partial");
+    let goal = inbox_goal(&host, "A bound goal");
+    ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
+    ui::work_items_session::bind(&mut host.app, &goal).unwrap();
+    host.git_text(&["config", "remote.origin.promisor", "true"]);
+    let reply = ui::agent_chat::test_run_work_command(
+        &mut host.app, &host.ctx, "work_item.list", json!({}),
+    );
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["errorDetails"]["code"], "INCOMPLETE_PROJECT", "{reply}");
+}
+
+#[test]
+fn window_work_one_session() {
+    let mut host = Host::new("window-one-session");
+    let binding = ui::work_items_session::bind(&mut host.app, "g01")
+        .expect("a signed-in window with a project and a copy binds");
+    let lease = ui::work_items_session::admit(&mut host.app, &binding)
+        .expect("an unchanged window admits its binding");
+    assert_eq!(lease.actor().account, "alice");
+    assert_eq!(lease.goal(), "g01");
+    assert_eq!(lease.project(), host.root.as_path());
+    assert_eq!(lease.copy(), host.root.as_path());
+    assert_eq!(lease.branch(), Some("main"), "the active copy names its branch");
+
+    let second = ui::work_items_session::bind(&mut host.app, "g02");
+    assert!(second.is_err(), "a second bind in one window is refused: {second:?}");
+    assert!(second.unwrap_err().to_string().contains("already has an assistant session"));
+
+    // A page read and a real read-only history preview change no identity: only an
+    // app-confirmed copy creation rebinds an active conversation.
+    let (item, tip) = host.create_ticket();
+    let history = host.open_ticket_history(&item, &tip);
+    let open = &history["workItems"]["history"];
+    assert!(matches!(open["status"].as_str(), Some("receipts" | "empty")), "a real history view is open: {history}");
+    assert_eq!(open["item"], item);
+    assert_eq!(open["target"], format!("refs/heads/task/{item}"));
+    assert_eq!(open["tip"], tip);
+    let _ = host.state();
+    assert!(ui::work_items_session::admit(&mut host.app, &binding).is_ok(),
+        "an open history preview and a page read do not rebind the conversation");
+    let page = ui::agent_chat::web::act(&mut host.app, &host.ctx,
+        &json!({"type": "window_work_bind", "goal": "g02"}).to_string()).unwrap_err();
+    assert!(page.contains("unknown action"), "the page cannot bind a session: {page}");
+    assert!(intcad_project::command::find("work_item.bind").is_none());
+    assert!(intcad_project::command::find("assistant.bind").is_none());
+
+    // Ending the conversation frees the slot. A lease already issued keeps its own work.
+    ui::work_items_session::end(&mut host.app, &binding).expect("the active session ends");
+    assert!(ui::work_items_session::admit(&mut host.app, &binding).is_err());
+    assert_eq!(lease.actor().account, "alice", "an issued lease keeps its actor");
+    assert_eq!(lease.goal(), "g01", "an issued lease keeps its goal");
+    let next = ui::work_items_session::bind(&mut host.app, "g02").expect("the freed slot binds again");
+    assert_eq!(next.session(), binding.session() + 1);
+    assert!(ui::work_items_session::admit(&mut host.app, &next).is_ok());
+    assert!(ui::work_items_session::admit(&mut host.app, &binding).is_err(),
+        "the ended session's binding is not admitted");
+}
+
+#[test]
+fn window_work_changed_before_approval() {
+    let mut host = Host::new("window-changed-before-approval");
+    let binding = ui::work_items_session::bind(&mut host.app, "g01").unwrap();
+    let lease = ui::work_items_session::admit(&mut host.app, &binding).unwrap();
+
+    host.set_account(None);
+    let error = ui::work_items_session::admit(&mut host.app, &binding).unwrap_err();
+    assert!(matches!(error, ui::work_items_session::BindError::SignedOut), "{error:?}");
+    assert!(error.to_string().starts_with("sign in"), "{error}");
+    assert_eq!(lease.actor().account, "alice", "a lease already issued keeps its work");
+
+    host.set_account(Some("bob"));
+    let error = ui::work_items_session::admit(&mut host.app, &binding).unwrap_err();
+    assert!(matches!(error, ui::work_items_session::BindError::AccountChanged), "{error:?}");
+    assert!(error.to_string().contains("account changed"), "{error}");
+
+    host.set_account(Some("alice"));
+    let error = ui::work_items_session::admit(&mut host.app, &binding).unwrap_err();
+    assert!(matches!(error, ui::work_items_session::BindError::ContextChanged), "{error:?}");
+
+    let other = Host::new("window-other-project");
+    host.app.session.path = Some(other.design.to_string_lossy().into_owned());
+    let error = ui::work_items_session::admit(&mut host.app, &binding).unwrap_err();
+    assert!(matches!(error, ui::work_items_session::BindError::ProjectChanged), "{error:?}");
+    assert!(error.to_string().contains("open project changed"), "{error}");
+
+    host.app.session.path = Some(host.design.to_string_lossy().into_owned());
+    host.git_text(&["switch", "-q", "-c", "work/window-alternate"]);
+    let error = ui::work_items_session::admit(&mut host.app, &binding).unwrap_err();
+    assert!(matches!(error, ui::work_items_session::BindError::CopyChanged), "{error:?}");
+    assert!(error.to_string().contains("editing copy changed"), "{error}");
+    host.git_text(&["switch", "-q", "main"]);
+
+    ui::work_items_session::end(&mut host.app, &binding).unwrap();
+    let error = ui::work_items_session::admit(&mut host.app, &binding).unwrap_err();
+    assert!(matches!(error, ui::work_items_session::BindError::GoalEnded), "{error:?}");
+
+    // The goal ended: the same window binds a new goal and the old binding stays refused.
+    let next = ui::work_items_session::bind(&mut host.app, "g02").unwrap();
+    assert!(ui::work_items_session::admit(&mut host.app, &next).is_ok());
+    let old_admission = ui::work_items_session::admit(&mut host.app, &binding);
+    assert!(old_admission.is_err(), "an ended goal does not admit its old binding");
+    assert!(matches!(old_admission.unwrap_err(), ui::work_items_session::BindError::StaleBinding));
+
+    // A second window is independent, and a restart is a different window.
+    let mut second = Host::new("window-second");
+    let second_binding = ui::work_items_session::bind(&mut second.app, "g01")
+        .expect("a second window binds while the first one holds its session");
+    let error = ui::work_items_session::admit(&mut second.app, &next).unwrap_err();
+    assert!(matches!(error, ui::work_items_session::BindError::WrongWindow), "{error:?}");
+    ui::work_items_session::end(&mut second.app, &second_binding).unwrap();
+    assert!(ui::work_items_session::admit(&mut host.app, &next).is_ok(),
+        "ending another window's session leaves this one bound");
 }

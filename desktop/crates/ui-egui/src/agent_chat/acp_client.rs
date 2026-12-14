@@ -116,6 +116,11 @@ struct CadTurn {
     active: Arc<AtomicBool>,
     replies_seen: HashSet<String>,
     check: Option<Arc<std::sync::Mutex<BridgeScopeCheck>>>,
+    /// The live Work Items readiness when the turn started.
+    ready: Option<Arc<std::sync::atomic::AtomicU64>>,
+    expected: Option<Arc<std::sync::atomic::AtomicU64>>,
+    account: Option<Arc<std::sync::atomic::AtomicU64>>,
+    expected_account: Option<Arc<std::sync::atomic::AtomicU64>>,
     /// A dispatched call may have changed the design or left its outcome unknown.
     effect: bool,
 }
@@ -173,6 +178,11 @@ struct PackagedCad {
     document: Option<DocumentStamp>,
     next_active: Option<Arc<AtomicBool>>,
     next_check: Option<BridgeScopeCheck>,
+    /// The app's live Work Items readiness, read before each bridged Work Items call.
+    next_ready: Option<Arc<std::sync::atomic::AtomicU64>>,
+    next_expected: Option<Arc<std::sync::atomic::AtomicU64>>,
+    next_account: Option<Arc<std::sync::atomic::AtomicU64>>,
+    next_expected_account: Option<Arc<std::sync::atomic::AtomicU64>>,
     turn: Option<CadTurn>,
     reply: Option<CadReply>,
     /// Calls that wait for the one running, in the order they came.
@@ -199,6 +209,10 @@ impl PackagedCad {
         self.stale.extend(self.waiting.drain(..).map(|call| (call.rpc, ENDED_BEFORE)));
         self.next_active = None;
         self.next_check = None;
+        self.next_ready = None;
+        self.next_expected = None;
+        self.next_account = None;
+        self.next_expected_account = None;
     }
 
     /// Why the agent's call cannot be taken, or `None` once it is taken (its id recorded).
@@ -345,6 +359,10 @@ impl AcpBackend {
             document: None,
             next_active: None,
             next_check: None,
+            next_ready: None,
+            next_expected: None,
+            next_account: None,
+            next_expected_account: None,
             turn: None,
             reply: None,
             waiting: Default::default(),
@@ -627,10 +645,18 @@ impl AcpBackend {
         let (tx, result) = std::sync::mpsc::sync_channel(1);
         // This check remains reusable within one active turn and is run only off the window.
         let check = turn.check.clone().map(|source| Box::new(move || source.lock().ok().and_then(|check| check())) as BridgeScopeCheck);
+        let ready = turn.ready.clone();
+        let expected = turn.expected.clone();
+        let account = turn.account.clone();
+        let expected_account = turn.expected_account.clone();
         if std::thread::Builder::new()
             .name("acp-cad".into())
             .spawn(move || {
-                let reply = super::host_bridge::serve_acp_cad(tools, check, active, document, working_dir, name, arguments);
+                let ready = ready.unwrap_or_else(|| Arc::new(std::sync::atomic::AtomicU64::new(0)));
+                let expected = expected.unwrap_or_else(|| Arc::new(std::sync::atomic::AtomicU64::new(0)));
+                let account = account.unwrap_or_else(|| Arc::new(std::sync::atomic::AtomicU64::new(0)));
+                let expected_account = expected_account.unwrap_or_else(|| Arc::new(std::sync::atomic::AtomicU64::new(0)));
+                let reply = super::host_bridge::serve_acp_cad(tools, check, ready, expected, account, expected_account, active, document, working_dir, name, arguments);
                 let _ = tx.send(reply);
                 wake();
             })
@@ -994,6 +1020,10 @@ impl ChatBackend for AcpBackend {
             if let Some(cad) = &mut self.cad {
                 let active = cad.next_active.take();
                 let check = cad.next_check.take();
+                let ready = cad.next_ready.take();
+                let expected = cad.next_expected.take();
+                let account = cad.next_account.take();
+                let expected_account = cad.next_expected_account.take();
                 cad.retire();
                 // Any effect of the turn that just ended was read by the panel already.
                 cad.last_effect = false;
@@ -1005,6 +1035,10 @@ impl ChatBackend for AcpBackend {
                         active,
                         replies_seen: HashSet::new(),
                         check: check.map(|check| Arc::new(std::sync::Mutex::new(check))),
+                        ready,
+                        expected,
+                        account,
+                        expected_account,
                         effect: false,
                     });
                 }
@@ -1107,6 +1141,18 @@ impl ChatBackend for AcpBackend {
     fn set_bridge_scope_check(&mut self, check: Option<BridgeScopeCheck>) {
         if let Some(cad) = &mut self.cad {
             cad.next_check = check;
+        }
+    }
+
+    fn set_work_ready(&mut self, ready: Option<Arc<std::sync::atomic::AtomicU64>>,
+        expected: Option<Arc<std::sync::atomic::AtomicU64>>,
+        account: Option<Arc<std::sync::atomic::AtomicU64>>,
+        expected_account: Option<Arc<std::sync::atomic::AtomicU64>>) {
+        if let Some(cad) = &mut self.cad {
+            cad.next_ready = ready;
+            cad.next_expected = expected;
+            cad.next_account = account;
+            cad.next_expected_account = expected_account;
         }
     }
 
@@ -1491,6 +1537,10 @@ mod tests {
             document: None,
             next_active: None,
             next_check: None,
+            next_ready: None,
+            next_expected: None,
+            next_account: None,
+            next_expected_account: None,
             turn: None,
             reply: None,
             waiting: Default::default(),

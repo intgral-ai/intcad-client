@@ -27,3 +27,8 @@ rustix = { version = "1.1.6", features = ["fs", "process"] }
 
 [target.'cfg(windows)'.dependencies]
 intcad-windows-history-process = { path = "windows-history-process" }
+
+[[test]]
+# Human acceptance fixtures use the test-only delivery helper.
+name = "work_items_closure"
+required-features = ["test-support"]

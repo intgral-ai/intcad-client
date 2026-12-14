@@ -2152,7 +2152,7 @@ fn conversation(app: &mut SolveApp, ui: &mut egui::Ui) {
                     }
                 });
             }
-            Item::Approval { id, title, tool, answer: given } => {
+            Item::Approval { id, title, tool, allow_always, answer: given } => {
                 ui_kit::assistant_approval(ui, tr("ui.agent_chat_approval"), |ui| {
                     ui_kit::assistant_tool_detail(ui, |ui| {
                         super::markdown_view::selectable(ui, egui::Label::new(RichText::new(title).monospace().size(t.font_caption)).wrap());
@@ -2167,21 +2167,23 @@ fn conversation(app: &mut SolveApp, ui: &mut egui::Ui) {
                         None => {
                             ui_kit::assistant_actions(ui, |ui| {
                                 let allow = ui_kit::primary_button(ui, tr("ui.agent_chat_allow_once"));
-                                let always = ui_kit::button(ui, tr("ui.ai_always_allow"), ui_kit::Button::Normal)
-                                    .backing_on_hover_text(trf("ui.ai_always_allow_tip", &[("tool", tool)]));
+                                if *allow_always {
+                                    let always = ui_kit::button(ui, tr("ui.ai_always_allow"), ui_kit::Button::Normal)
+                                        .backing_on_hover_text(trf("ui.ai_always_allow_tip", &[("tool", tool)]));
+                                    crate::scenario::publish_handle("agent_chat:always", always.rect.center());
+                                    if always.clicked() {
+                                        approval = Some((*id, None));
+                                    }
+                                }
                                 let deny = ui
                                     .with_layout(Layout::left_to_right(Align::Center), |ui| {
                                         ui_kit::button(ui, tr("ui.agent_chat_deny"), ui_kit::Button::Normal)
                                     })
                                     .inner;
                                 crate::scenario::publish_handle("agent_chat:allow", allow.rect.center());
-                                crate::scenario::publish_handle("agent_chat:always", always.rect.center());
                                 crate::scenario::publish_handle("agent_chat:deny", deny.rect.center());
                                 if allow.clicked() {
                                     approval = Some((*id, Some(true)));
-                                }
-                                if always.clicked() {
-                                    approval = Some((*id, None));
                                 }
                                 if deny.clicked() {
                                     approval = Some((*id, Some(false)));

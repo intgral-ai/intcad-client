@@ -191,12 +191,6 @@ impl Words<'_> {
         self.translated(id, text, ui::i18n::Locale::for_language("en").text(id));
         text
     }
-
-    fn format(&self, id: &'static str, args: &[(&str, &str)]) -> String {
-        let text = ui::i18n::Locale::for_language(self.0).format(id, args);
-        self.translated(id, &text, &ui::i18n::Locale::for_language("en").format(id, args));
-        text
-    }
 }
 
 /// The label or value of the widget that currently owns the keyboard focus.
@@ -573,6 +567,10 @@ fn new_project_missing_identity_child() {
     assert!(!baseline.ready(), "confirm waits for both fields");
     assert!(baseline.confirm().is_err(), "blank fields do not make a commit");
     baseline.name = "Local Person".into();
+    for bad in ["local", "local@", "@example.invalid", "a@b@c"] {
+        baseline.email = bad.into();
+        assert!(!baseline.ready(), "{bad:?} is not an email address");
+    }
     baseline.email = "local@example.invalid".into();
     assert!(baseline.ready());
     assert_eq!(baseline.confirm().unwrap().branch, "main");
@@ -757,7 +755,7 @@ fn new_project_existing_repository_commits_exactly_the_pending_project_files() {
     assert_eq!(git_text(&root, &["rev-parse", "HEAD~1"]), prior, "the earlier history is the parent");
 
     let store = WorkItems::open(&root).unwrap();
-    store.create(CreateDraft { kind: "ticket".into(), title: "Works after attach".into(), ..Default::default() }).unwrap();
+    store.create_as(&intcad_project::work_items::Actor::human("test").unwrap(), CreateDraft { kind: "ticket".into(), title: "Works after attach".into(), ..Default::default() }).unwrap();
 }
 
 #[test]
@@ -856,21 +854,20 @@ fn new_project_window_refusals_explain_by_type_and_fold_raw_details() {
         let outer = host.project("RefusalOuter");
         let outer_folder = outer.to_string_lossy().into_owned();
         check(&mut host, "Inner", &outer_folder, None,
-            words.format("ui.work_items_new_project_inside_project", &[("folder", &outer_folder)]));
+            words.text("ui.work_items_new_project_inside_project").to_owned());
         // The project's own root as the chosen folder: the new project folder "would be" inside it.
         check(&mut host, "AtRoot", &outer_folder, None,
-            words.format("ui.work_items_new_project_inside_project", &[("folder", &outer_folder)]));
+            words.text("ui.work_items_new_project_inside_project").to_owned());
 
         // Inside another folder that keeps version history.
         let repo = host.root.join("versioned");
         std::fs::create_dir_all(&repo).unwrap();
         assert!(git(&repo, &["init", "-q", "-b", "main"]).status.success());
-        let toplevel = git_text(&repo, &["rev-parse", "--show-toplevel"]);
         check(&mut host, "Inner", &repo.to_string_lossy(), None,
-            words.format("ui.work_items_new_project_inside_version_history", &[("folder", &toplevel)]));
+            words.text("ui.work_items_new_project_inside_version_history").to_owned());
         // The version-history folder's own root as the chosen folder, likewise.
         check(&mut host, "AtRoot", &repo.to_string_lossy(), None,
-            words.format("ui.work_items_new_project_inside_version_history", &[("folder", &toplevel)]));
+            words.text("ui.work_items_new_project_inside_version_history").to_owned());
 
         // A folder of that name already exists.
         let parent = host.root.join("exists-parent");
@@ -885,9 +882,8 @@ fn new_project_window_refusals_explain_by_type_and_fold_raw_details() {
         // Beside a design that is already in a project.
         let project = host.project("RefusalBeside");
         let design = project.join("RefusalBeside.sc");
-        let canonical = std::fs::canonicalize(&project).unwrap().to_string_lossy().into_owned();
         check(&mut host, "RefusalBeside", &project.to_string_lossy(), Some(&design),
-            words.format("ui.work_items_new_project_inside_project_beside", &[("folder", &canonical)]));
+            words.text("ui.work_items_new_project_inside_project_beside").to_owned());
 
         // Beside a design in a subfolder of a larger versioned folder.
         let sub = repo.join("designs");
@@ -895,7 +891,7 @@ fn new_project_window_refusals_explain_by_type_and_fold_raw_details() {
         let sub_design = sub.join("Beside.sc");
         std::fs::write(&sub_design, b"design").unwrap();
         check(&mut host, "Beside", &sub.to_string_lossy(), Some(&sub_design),
-            words.format("ui.work_items_new_project_inside_version_history_beside", &[("folder", &toplevel)]));
+            words.text("ui.work_items_new_project_inside_version_history_beside").to_owned());
 
         // Beside a design whose folder already holds unfinished project files.
         let unfinished = host.root.join("unfinished");
@@ -1399,7 +1395,10 @@ fn new_project_identity_existing_baseline_child() {
     assert_eq!(git_text(&root, &["config", "--local", "user.email"]), "local@example.invalid");
     assert_eq!(std::fs::read(&global).unwrap(), before, "the global configuration is untouched");
     WorkItems::open(&root).unwrap()
-        .create(CreateDraft { kind: "ticket".into(), title: "Definition after identity".into(), ..Default::default() })
+        .create_as(
+            &intcad_project::work_items::Actor::human("test").unwrap(),
+            CreateDraft { kind: "ticket".into(), title: "Definition after identity".into(), ..Default::default() },
+        )
         .unwrap();
 }
 
@@ -1443,7 +1442,7 @@ fn new_project_identity_write_failure_child() {
     ] {
         let (summary, next, check, not_saved, save, create, name_label, email_label, invalid_note) = if language == "zh" {
             (
-                "此操作可能只完成了一部分。",
+                "无法确认发生了哪些更改。",
                 "请选择“检查”查看已写入的内容，然后再重试。",
                 "检查",
                 "姓名和邮箱未保存。请检查表单，然后选择“保存姓名和邮箱”。",
@@ -1455,7 +1454,7 @@ fn new_project_identity_write_failure_child() {
             )
         } else {
             (
-                "This may have been only partly done.",
+                "We couldn't verify what changed.",
                 "Choose “Check again” to see what was written before trying again.",
                 "Check again",
                 "Your name and email were not saved. Review the form, then choose “Save name and email”.",
@@ -2002,7 +2001,7 @@ fn new_project_write_uncertain_unreadable_child() {
         for language in ["en", "zh"] {
             let (summary, next, still) = if language == "zh" {
                 let summary = if mode == "init" {
-                    "此操作可能只完成了一部分。"
+                    "无法确认发生了哪些更改。"
                 } else {
                     "版本历史已创建，但无法确认。"
                 };
@@ -2014,7 +2013,7 @@ fn new_project_write_uncertain_unreadable_child() {
                 (summary, next, "仍然无法检查。请解决问题后再次选择“检查”。")
             } else {
                 let summary = if mode == "init" {
-                    "This may have been only partly done."
+                    "We couldn't verify what changed."
                 } else {
                     "Version history was created, but it could not be confirmed."
                 };
@@ -3173,6 +3172,10 @@ fn new_project_identity_mode_child() {
     let mut baseline = host.app.new_project_baseline.take().expect("the identity form opens");
     assert!(baseline.needs_identity);
     baseline.name = "Local Person".into();
+    for bad in ["local", "local@", "@example.invalid", "a@b@c"] {
+        baseline.email = bad.into();
+        assert!(!baseline.ready(), "{bad:?} is not an email address");
+    }
     baseline.email = "local@example.invalid".into();
     assert!(baseline.ready());
     let applied = baseline.confirm().unwrap();

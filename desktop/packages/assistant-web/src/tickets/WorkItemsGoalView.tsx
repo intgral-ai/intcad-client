@@ -18,9 +18,9 @@ function requestId() {
   return Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('');
 }
 
-export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, blocked, busy, nativeReply, nativeUncertain, setActive, focusDetail }: {
+export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, showEntry, blocked, busy, nativeReply, nativeUncertain, setActive, focusDetail }: {
   page: string; context: string; item: string; pin?: WorkItemDefinitionPin; words: Words;
-  signedIn: boolean; blocked: boolean; busy: boolean; nativeReply: TicketsState['workItemsGoal'];
+  signedIn: boolean; showEntry: boolean; blocked: boolean; busy: boolean; nativeReply: TicketsState['workItemsGoal'];
   nativeUncertain: TicketsState['workItemsGoalUncertain']; setActive: (active: boolean) => void; focusDetail: () => void;
 }) {
   const [sheet, setSheet] = useState<Sheet | null>(null);
@@ -41,7 +41,8 @@ export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, b
   const review = storedReview?.context === context && storedReview.item === item
     && storedReview.tip === sheet?.tip && storedReview.reference === `refs/heads/task/${item}` ? storedReview : undefined;
   const pending = shown && (!reply || reply.status === 'pending');
-  const pinChanged = shown && !publication && !pending && sheet.tip !== pin?.tip;
+  // A missing pin is a read that did not land, never a changed version.
+  const pinChanged = shown && !publication && !pending && !!pin && sheet.tip !== pin.tip;
   const stale = publication?.status === 'stale' || reply?.status === 'stale'
     || (reply?.status === 'ready' && reply.stale) || pinChanged || (shown && sheet.request === staleRequest);
 
@@ -62,7 +63,7 @@ export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, b
     if (shown) heading.current?.focus();
     else if (focusBack.current) {
       const trigger = focusBack.current === 'review' ? reviewButton.current : historyButton.current;
-      if (trigger && !trigger.disabled) trigger.focus();
+      if (trigger && trigger.getAttribute('aria-disabled') !== 'true') trigger.focus();
       else focusDetail();
       focusBack.current = null;
     }
@@ -104,11 +105,12 @@ export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, b
     setActive(false);
   };
 
+  if (!shown && !showEntry && !uncertain) return null;
   if (!shown) return <div className="space-y-2">
     <div className="flex flex-wrap gap-1">
-      {signedIn && <Button ref={reviewButton} size="sm" variant="ghost" disabled={!pin || blocked || busy || !!uncertain}
+      {signedIn && <Button ref={reviewButton} size="sm" variant="ghost" aria-disabled={!pin || blocked || busy || !!uncertain}
         onClick={() => start('review')}>{words.workItemsGoalReview}</Button>}
-      <Button ref={historyButton} size="sm" variant="ghost" disabled={!pin || blocked || busy}
+      <Button ref={historyButton} size="sm" variant="ghost" aria-disabled={!pin || blocked || busy}
         onClick={() => start('history')}>{words.workItemsGoalHistory}</Button>
     </div>
     {uncertain && <Uncertain value={uncertain} words={words} context={context} />}
@@ -123,7 +125,9 @@ export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, b
         : sheet.operation === 'confirm' ? words.workItemsGoalConfirming : words.workItemsGoalReading}</p>}
       {stale && <div role="alert">
         <p>{history ? words.workItemsGoalHistoryStale : words.workItemsGoalStale}</p>
-        {pin && pin.tip !== sheet.tip && <Facts entries={[[words.workItemsGoalCurrentTip, pin.tip]]} />}
+        {pin && pin.tip !== sheet.tip && <Technical words={words}>
+          <Facts entries={[[words.workItemsGoalCurrentTip, pin.tip]]} />
+        </Technical>}
       </div>}
       {reply?.status === 'failed' && <Diagnostic words={words} context={context} error={reply.error} history={history}
         retry={sheet && sheet.operation !== 'confirm' ? { run: retrySheet } : null} />}
@@ -140,23 +144,39 @@ export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, b
       {review && <>
         <p role="status">{review.check?.result === 'pass' ? words.workItemsGoalPass
           : review.check?.result === 'miss' ? words.workItemsGoalMiss : words.workItemsGoalUncovered}</p>
-        <Facts entries={[[words.workItemsGoalReference, review.reference], [words.workItemsGoalTip, review.tip],
-          [words.workItemsGoalTree, review.tree], [words.workItemsGoalActor, review.actor]]} />
+        <Technical words={words}>
+          <Facts entries={[[words.workItemsGoalReference, review.reference], [words.workItemsGoalTip, review.tip],
+            [words.workItemsGoalTree, review.tree], [words.workItemsGoalActor, review.actor]]} />
+          {!!review.reasons.length && <ul className="list-disc pl-4">{review.reasons.map((value, i) => <li key={i}>{value}</li>)}</ul>}
+        </Technical>
         {review.check && <Evidence check={review.check} max={review.maxMm3} words={words} />}
-        {!!review.reasons.length && <ul className="list-disc pl-4">{review.reasons.map((value, i) => <li key={i}>{value}</li>)}</ul>}
       </>}
       {history && <>
-        <Facts entries={[[words.workItemsGoalReference, `refs/heads/task/${item}`], [words.workItemsGoalTip, sheet.tip]]} />
+        <Technical words={words}>
+          <Facts entries={[[words.workItemsGoalReference, `refs/heads/task/${item}`], [words.workItemsGoalTip, sheet.tip]]} />
+        </Technical>
         {!stale && reply?.status === 'history' && (reply.closures.length
           ? <ul className="space-y-2">{reply.closures.map(closure => <Closure key={`${closure.commit}/${closure.closurePath}`} closure={closure} words={words} />)}</ul>
           : <p role="status">{words.workItemsGoalHistoryEmpty}</p>)}
       </>}
     </div>
     <div className="flex flex-wrap gap-2">
-      {review && <Button size="sm" variant="primary" disabled={!mayConfirm} onClick={confirm}>{words.workItemsGoalConfirm}</Button>}
+      {review && <Button size="sm" variant="primary" aria-disabled={!mayConfirm} onClick={confirm}>{words.workItemsGoalConfirm}</Button>}
       <Button size="sm" variant="ghost" onClick={close}>{history ? words.workItemsGoalHistoryClose : words.workItemsGoalClose}</Button>
     </div>
   </section>;
+}
+
+function Technical({ words, children }: { words: Words; children: React.ReactNode }) {
+  const details = useRef<HTMLDetailsElement>(null);
+  return <details ref={details} className="space-y-1 text-xs">
+    <summary className="cursor-pointer">{words.workItemsTechnicalDetails}</summary>
+    {children}
+    <button type="button" className="mt-1 underline underline-offset-2"
+      onClick={() => post({ type: 'copy', text: details.current?.innerText ?? '' })}>
+      {words.workItemsTechnicalCopy}
+    </button>
+  </details>;
 }
 
 function Facts({ entries }: { entries: [string, string | number][] }) {
@@ -167,21 +187,23 @@ function Facts({ entries }: { entries: [string, string | number][] }) {
 
 function Evidence({ check, max, words }: { check: WorkItemsGoalCheck; max: number | null; words: Words }) {
   return <>
-    <Facts entries={[
-      [words.workItemsGoalMethod, check.inputs.method], [words.workItemsGoalVersion, check.inputs.version],
-      [words.workItemsGoalUnits, check.inputs.units], [words.workItemsGoalSelection, JSON.stringify(check.inputs.selection)],
-      ...(typeof check.measured === 'number' ? [[words.workItemsGoalMeasured, check.measured] as [string, number]] : []),
-      ...(max !== null ? [[words.workItemsGoalMaximum, max] as [string, number]] : []),
-    ]} />
-    {check.inputs.paths.map(pin => <Facts key={pin.path} entries={[[words.workItemsGoalModel, pin.path], [words.workItemsGoalBlob, pin.blob]]} />)}
-    {check.inputs.requirements.map(pin => <Facts key={pin.id} entries={[[words.workItemsGoalRequirement, pin.id], [words.workItemsGoalBlob, pin.blob]]} />)}
-    {!!check.uncovered.length && <ul className="list-disc pl-4">{check.uncovered.map((value, i) => <li key={i}>{value}</li>)}</ul>}
+    {check.measured != null && <p>{words.workItemsGoalMeasured}: {check.measured} mm³</p>}
+    {max != null && <p>{words.workItemsGoalMaximum}: {max} mm³</p>}
+    <Technical words={words}>
+      <Facts entries={[
+        [words.workItemsGoalMethod, check.inputs.method], [words.workItemsGoalVersion, check.inputs.version],
+        [words.workItemsGoalUnits, check.inputs.units], [words.workItemsGoalSelection, JSON.stringify(check.inputs.selection)],
+      ]} />
+      {check.inputs.paths.map(pin => <Facts key={pin.path} entries={[[words.workItemsGoalModel, pin.path], [words.workItemsGoalBlob, pin.blob]]} />)}
+      {check.inputs.requirements.map(pin => <Facts key={pin.id} entries={[[words.workItemsGoalRequirement, pin.id], [words.workItemsGoalBlob, pin.blob]]} />)}
+      {!!check.uncovered.length && <ul className="list-disc pl-4">{check.uncovered.map((value, i) => <li key={i}>{value}</li>)}</ul>}
+    </Technical>
   </>;
 }
 
 function Receipt({ value, words }: { value: WorkItemsGoalReceipt; words: Words }) {
-  return <Facts entries={[[words.workItemsGoalReference, value.reference], [words.workItemsGoalCommit, value.commit],
-    [words.workItemsGoalCheckPath, value.checkPath], [words.workItemsGoalClosurePath, value.closurePath]]} />;
+  return <Technical words={words}><Facts entries={[[words.workItemsGoalReference, value.reference], [words.workItemsGoalCommit, value.commit],
+    [words.workItemsGoalCheckPath, value.checkPath], [words.workItemsGoalClosurePath, value.closurePath]]} /></Technical>;
 }
 
 function Diagnostic({ words, context, error, history, retry }: { words: Words; context: string; error: WorkItemsError; history?: boolean; retry?: { run: () => void } | null }) {
@@ -201,9 +223,9 @@ function Uncertain({ value, words, context }: { value: WorkItemsGoalUncertain; w
 
 function Closure({ closure, words }: { closure: WorkItemsGoalClosure; words: Words }) {
   return <li className="space-y-2 border-t border-border pt-2">
-    <Facts entries={[[words.workItemsGoalCommit, closure.commit], [words.workItemsGoalTip, closure.candidate],
+    <Technical words={words}><Facts entries={[[words.workItemsGoalCommit, closure.commit], [words.workItemsGoalTip, closure.candidate],
       [words.workItemsGoalTree, closure.tree], [words.workItemsGoalActorUnverified, closure.actor],
-      [words.workItemsGoalCheckPath, closure.checkPath], [words.workItemsGoalClosurePath, closure.closurePath]]} />
+      [words.workItemsGoalCheckPath, closure.checkPath], [words.workItemsGoalClosurePath, closure.closurePath]]} /></Technical>
     <p>{closure.present ? words.workItemsGoalPresent : words.workItemsGoalAbsent}</p>
     <p>{closure.applicable ? words.workItemsGoalApplicable : words.workItemsGoalNotApplicable}</p>
     <p>{words.workItemsGoalHistoricalCheck}</p>

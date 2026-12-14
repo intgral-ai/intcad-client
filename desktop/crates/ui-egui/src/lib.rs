@@ -316,6 +316,8 @@ mod theme_options;
 #[cfg(test)]
 mod thin_extrude_tests;
 pub mod tickets;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod work_items_session;
 pub mod timeline;
 pub mod timeline_left;
 pub mod titlebar;
@@ -566,6 +568,17 @@ pub fn app_modal_open(app: &SolveApp) -> bool {
 }
 
 pub struct SolveApp {
+    /// The live Work Items readiness of this window, refreshed each frame and read by the
+    /// in-app Assistant's bridge on its worker.
+    pub(crate) work_items_ready: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// The page generation the current turn was admitted under; 0 when no turn is pinned.
+    pub(crate) work_items_expected: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// The last readiness key, so a change mints a new admission id.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) work_items_key: Option<crate::tickets::ReadinessKey>,
+    /// The signed-in account epoch, refreshed each frame and pinned at the turn start.
+    pub(crate) work_items_account: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    pub(crate) work_items_expected_account: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// Common panel foundation, internal opt-in; stays on the app across document tabs.
     pub(crate) panel_runtime: Option<panel_runtime::AppPanelRuntime>,
     pub blur: blur::State,
@@ -874,6 +887,9 @@ pub struct SolveApp {
     pub dfm_review: dfm_review::State,
     /// The project's part tickets as last read, and what the tickets view was last told.
     pub tickets: tickets::State,
+    /// The one assistant conversation this window may bind to a goal and an editing copy.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) work_items_session: work_items_session::WindowWork,
     /// The folder the last project was made in, offered as the next one's location.
     pub(crate) last_project_folder: Option<String>,
     /// The 3D mouse: which device, its reading, and the calibration window.
@@ -907,6 +923,12 @@ impl Drop for SolveApp {
 
 impl SolveApp {
     pub fn new(mut session: Session, services: Services) -> Self {
+        let work_items_ready = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let work_items_expected = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        #[cfg(not(target_arch = "wasm32"))]
+        let work_items_key = None;
+        let work_items_account = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let work_items_expected_account = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         #[cfg(test)]
         let image_host = Some(solidcraft_engine::render::job::CpuHost::cooperative());
         #[cfg(not(test))]
@@ -920,6 +942,12 @@ impl SolveApp {
         solidcraft_engine::slicer_files::clean_old();
         let tree = browser::TreeState::for_session(session.uid);
         let mut app = SolveApp {
+            work_items_ready,
+            work_items_expected,
+            #[cfg(not(target_arch = "wasm32"))]
+            work_items_key,
+            work_items_account,
+            work_items_expected_account,
             work_item_editor: None,
             panel_runtime: None,
             viewport_status: Default::default(),
@@ -1072,6 +1100,8 @@ impl SolveApp {
             dfm_chat: dfm_chat::State::default(),
             dfm_review: dfm_review::State::default(),
             tickets: tickets::State::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            work_items_session: work_items_session::WindowWork::default(),
             last_project_folder: None,
             space_mouse: Default::default(),
             file_load: file_load::FileLoad::default(),
@@ -1185,6 +1215,17 @@ impl SolveApp {
     pub fn end_controlled_session(&mut self) {
         self.revoke_controlled_session();
         crate::save_job::clear_record_state(self);
+        // The turn belonged to the account that just ended: end it in the same truthful stopped
+        // state. Its queued and held requests cannot run, and no later result is reported to the
+        // next account as its own.
+        crate::agent_chat::cancel(self);
+        // Requests queued with the ended session's turn end with it, so none can start under
+        // the next account as if it were still the old one's work.
+        for req in &self.control_held {
+            if let Some(turn) = &req.chat_turn {
+                turn.store(false, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
     }
 
     fn revoke_controlled_session(&mut self) {
@@ -1500,11 +1541,7 @@ impl SolveApp {
 
     pub(crate) fn guard_work_item_save(&self, command: &str, params: &mut Value) -> Result<(), String> {
         let Some(path) = self.work_item_editor.as_deref() else { return Ok(()) };
-        if command != "file.save" || self.session.path.as_deref() != Some(path)
-            || params.get("path").is_some_and(|value| value.as_str() != Some(path))
-            || !std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
-            || !(params.is_object() || params.is_null())
-        {
+        if !save_job::assigned_editor_save(path, &self.session, command, params) {
             return Err("the third-result editor can only save its assigned scratch model".into());
         }
         params["cache"] = false.into();
@@ -1548,6 +1585,9 @@ impl SolveApp {
         }
         let save = matches!(id, "file.save" | "file.save_as");
         let navigation = matches!(id, "doc.open" | "doc.close");
+        if !save && let Some(reason) = save_job::destination_refusal(&self.session, id, &params) {
+            return Err(crate::i18n::format(reason, &[]));
+        }
         if save {
             if let Some(reason) = crate::tickets::work_items_save_block_reason(self, id, &params) {
                 return Err(crate::i18n::format(reason, &[]));
@@ -3296,6 +3336,11 @@ impl SolveApp {
         // Shortcuts run here, before `ui` installs the language scope: a tool started by its
         // key must build its translated hint in the user's language, not in English.
         let _language = crate::i18n::scope(&self.preferences.language);
+        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::tickets::refresh_readiness(self);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::agent_chat::poll_goal_handoff_frame(self, ctx);
         self.frame_clock.record(ctx.input(|i| f64::from(i.unstable_dt)));
         panel_runtime::tick_app(self);
         crate::file_tree::drain_documents(self, ctx);
@@ -3359,6 +3404,8 @@ impl SolveApp {
         }
         self.step_view_animation(ctx);
         self.poll_control_jobs(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        agent_chat::poll_bridge_admission(self, ctx);
         self.drain_control(ctx);
         self.follow_view_request(true);
         self.return_from_extrude_view();

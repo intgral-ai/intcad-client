@@ -8,6 +8,20 @@ use solidcraft_mcp::{Auto, Backend, GuardedCallError, Headless, Remote};
 const NAMED_WRITES: &[&str] = &["ticket_save", "ticket_move", "ticket_comment", "goal_close", "goal_round"];
 
 #[test]
+fn window_work_requires_human_over_mcp() {
+    let mut server = solidcraft_mcp::Server::new(Box::new(Headless::default()));
+    for name in ["work_item.confirm_requirement", "work_item.choose_decision", "work_item.set_delivery_target", "ticket_work_items_human_response"] {
+        let reply = server.handle(json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":name,"arguments":{}}})).unwrap();
+        assert_eq!(reply["error"]["code"], -32602, "{reply}");
+        assert_eq!(reply["error"]["message"], format!("unknown tool `{name}`"), "{reply}");
+    }
+    let mut backend = Headless::default();
+    let error = backend.call("command", json!({"command":"work_item.choose_decision","params":{}})).unwrap_err();
+    assert_eq!(error, "ticket writes are not available in this Client candidate (work_item.choose_decision)");
+}
+
+#[test]
 fn only_named_record_reads_are_free() {
     let free_writes: Vec<_> = NAMED_WRITES.iter().copied().filter(|name| solidcraft_mcp::tool_is_free(name)).collect();
     assert!(free_writes.is_empty(), "writes treated as free helpers: {free_writes:?}");
@@ -86,6 +100,14 @@ fn remote_refuses_nested_ticket_writes_instead_of_replaying_a_batch() {
         "work_item.revert",
         "work_item.restore",
         "work_item.recover",
+        "work_item.confirm_requirement",
+        "work_item.link_requirement",
+        "work_item.carry_requirement",
+        "work_item.open_decision",
+        "work_item.choose_decision",
+        "work_item.set_delivery_target",
+        "work_item.close_goal",
+        "work_item.deliver_goal",
     ] {
         let wrapped = format!(" {} ", id.to_ascii_uppercase());
         for (method, params) in [
@@ -123,10 +145,47 @@ fn engine_execute_work_item_commit_is_still_refused() {
 }
 
 #[test]
+fn the_new_work_item_writes_are_held_through_execute_and_batch() {
+    let mut backend = Remote::new("127.0.0.1:0", None);
+    for id in [
+        "work_item.confirm_requirement",
+        "work_item.link_requirement",
+        "work_item.carry_requirement",
+        "work_item.open_decision",
+        "work_item.choose_decision",
+        "work_item.set_delivery_target",
+        "work_item.close_goal",
+        "work_item.deliver_goal",
+    ] {
+        let wrapped = format!(" {} ", id.to_ascii_uppercase());
+        for (method, params) in [
+            ("engine.execute", json!({"command": wrapped})),
+            ("engine.execute", json!({"id": wrapped})),
+            (
+                "engine.batch",
+                json!({"commands":[{"command": wrapped}]}),
+            ),
+            (
+                "engine.batch",
+                json!({"commands":[{"command":"execute","params":{"command": wrapped}}]}),
+            ),
+        ] {
+            let reply = backend.call(method, params).unwrap_err();
+            assert!(
+                reply.contains("ticket writes are not available") && reply.contains(id),
+                "{method} {id}: {reply}"
+            );
+        }
+    }
+}
+
+#[test]
 fn remote_holds_fetch_and_unknown_record_command_ids() {
     let mut backend = Remote::new("127.0.0.1:0", None);
     for (id, spelling) in [
         ("work_item.fetch", "work_item.fetch"),
+        ("work_item.save", " WORK_ITEM.Save "),
+        ("work_item.start_contribution", "work_item.start_contribution"),
         ("ticket.archive", " TICKET.Archive "),
         ("goal.archive", "goal.archive"),
         ("work_item.new_write", " Work_Item.New_Write "),
@@ -141,6 +200,20 @@ fn remote_holds_fetch_and_unknown_record_command_ids() {
             let reply = backend.call(method, params).unwrap_err();
             assert!(reply.contains("ticket writes are not available") && reply.contains(id), "{method} {spelling}: {reply}");
         }
+    }
+}
+
+#[test]
+fn the_work_item_reads_are_not_held() {
+    let mut backend = Remote::new("127.0.0.1:0", None);
+    for id in ["work_item.gate", "work_item.open_decisions"] {
+        let reply = backend
+            .call("engine.execute", json!({"command": id}))
+            .unwrap_err();
+        assert!(
+            !reply.contains("ticket writes are not available"),
+            "{id} must not be held: {reply}"
+        );
     }
 }
 

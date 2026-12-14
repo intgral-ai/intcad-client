@@ -110,7 +110,7 @@ export type Item =
   | { kind: 'plan'; steps: { text: string; status: string }[] }
   | { kind: 'skill'; line: string; warnings: string[]; terminal: string | null; revalidate: boolean }
   | { kind: 'permission'; index: number; heading: string; answered: string | null; options: PermissionOption[] }
-  | { kind: 'approval'; id: number; title: string; answer: boolean | null }
+  | { kind: 'approval'; id: number; title: string; allowAlways?: boolean; answer: boolean | null }
   | { kind: 'changes'; index: number; label: string; undone: boolean; undoable: boolean }
   /** A part ticket the agent drafted in this turn; it waits in the tickets view's 待接受 group. Ahead of the host. */
   | { kind: 'ticket'; id: string; title: string; state: TicketStateName }
@@ -169,6 +169,8 @@ export interface MissingAgent {
 }
 
 export interface AssistantState {
+  workItemsInbox?: WorkItemsInbox;
+  ticketActivation?: string;
   items: Item[];
   /** A text file open from a file card: the start of its text; `markdown`: drawn as Markdown. */
   filePreview: { name: string; text: string; markdown: boolean } | null;
@@ -270,7 +272,7 @@ export type StringKey =
 export type Strings = Record<StringKey, string>;
 
 export type Action =
-  | { type: 'ready' }
+  | { type: 'ready'; generation?: string }
   | { type: 'focus'; on: boolean }
   | { type: 'log'; text: string }
   | { type: 'send'; text: string; now?: boolean }
@@ -492,6 +494,10 @@ export type TicketStringKey =
   | 'didVoided' | 'didParts' | 'didGoalCreated' | 'didRound' | 'didClosed' | 'didRoundPicture'
   | 'workItemsTitle' | 'workItemsRefresh' | 'workItemsReadOnly' | 'workItemsEmpty' | 'workItemsNoProject'
   | 'workItemsFieldTitle' | 'workItemsActivity' | 'workItemsComment' | 'workItemsCancel'
+  | 'workItemsHandoffIntent' | 'workItemsHandoffDesign' | 'workItemsHandoffRequirements' | 'workItemsHandoffExtract'
+  | 'workItemsHandoffSubmit' | 'workItemsHandoffRecording' | 'workItemsHandoffRecorded' | 'workItemsHandoffOpen'
+  | 'workItemsHandoffBound' | 'workItemsHandoffUnverified' | 'workItemsHandoffUnlinked' | 'workItemsHandoffRecheck'
+  | 'workItemsHandoffPartial' | 'workItemsHandoffFinish'
   | 'workItemsSetupAction' | 'workItemsSetupHint'
   | 'workItemsRecordRecording' | 'workItemsRecordRecorded' | 'workItemsRecordNoChange' | 'workItemsRecordSuperseded'
   | 'workItemsRecordSupersededSaveAgain'
@@ -500,11 +506,44 @@ export type TicketStringKey =
   | 'workItemsRecordInspect' | 'workItemsRecordInspectClose' | 'workItemsRecordBase' | 'workItemsRecordCurrent' | 'workItemsRecordCheckSettled'
   | 'workItemsRecordManual' | 'workItemsRecordRecoveryError' | 'workItemsRecordSignIn' | 'workItemsRecordSignInSummary' | 'workItemsRecordSignInNext'
   | 'workItemsSignInUnavailable'
-  | 'workItemsRecoveryCompleted' | 'workItemsRecoveryUndone' | 'workItemsRecoveryRunning'
+  | 'workItemsRecoveryCompleted' | 'workItemsRecoveryUndone' | 'workItemsRecoveryNotApplied' | 'workItemsRecoveryRunning'
   | 'workItemsRecoveryWaiting' | 'workItemsRecoveryForce' | 'workItemsRecoveryForceWarning'
   | 'workItemsRecoveryRestore' | 'workItemsRecoveryKeep' | 'workItemsRecoveryKept' | 'workItemsPublishOpenTask'
   | 'workItemsRecoveryReplace' | 'workItemsRecoveryDiffer' | 'workItemsRecoveryManualOnly'
   | 'workItemsLockNotice' | 'workItemsLockRecover' | 'workItemsTechnicalDetails' | 'workItemsTechnicalCopy' | 'workItemsErrorIncomplete' | 'workItemsErrorIncompleteNext' | 'workItemsErrorLegacyWrite' | 'workItemsErrorLegacyWriteNext' | 'workItemsRetryRead'
+  | 'workItemsRecordFileSaved' | 'workItemsRecordVersionMissing' | 'workItemsRecordVersionUnverified'
+  | 'workItemsRecordInspectChanges' | 'workItemsRecordCloseInspection'
+  | 'workItemsGoalHomeEmpty' | 'workItemsGoalHomeLoading' | 'workItemsGoalNew' | 'workItemsGoalManual'
+  | 'workItemsManualDescription' | 'workItemsManualBack' | 'workItemsManualDestination'
+  | 'workItemsManualMerge' | 'workItemsManualMergeCopy' | 'workItemsManualCopyNumber' | 'workItemsManualOtherNumber'
+  | 'workItemsManualUpdate' | 'workItemsManualSaved' | 'workItemsManualResume' | 'workItemsManualAbandon'
+  | 'workItemsManualHandBack' | 'workItemsAcceptDestinationChanged' | 'workItemsAcceptAskAssistant'
+  | 'workItemsGoalCompleted' | 'workItemsGoalHere' | 'workItemsGoalLegacy' | 'workItemsGoalStopped'
+  | 'workItemsGoalContinue' | 'workItemsGoalContinueMissed' | 'workItemsGoalContinueUnavailable' | 'workItemsGoalWorking' | 'workItemsGoalProgress' | 'workItemsGoalConfirmRequirements'
+  | 'workItemsGoalDecide' | 'workItemsGoalReviewWork' | 'workItemsGoalViewResult' | 'workItemsGoalDelivered'
+  | 'workItemsAcceptReview' | 'workItemsAcceptDeliver' | 'workItemsAcceptLater' | 'workItemsAcceptDecline'
+  | 'workItemsAcceptAppChecks' | 'workItemsAcceptManualChecks' | 'workItemsAcceptMain'
+  | 'workItemsAcceptRedirected' | 'workItemsAcceptUpdate' | 'workItemsAcceptBlocked' | 'workItemsAcceptReason'
+  | 'workItemsAcceptReturn' | 'workItemsAcceptStopped' | 'workItemsAcceptSent' | 'workItemsAcceptLaterRecorded' | 'workItemsAcceptMenu'
+  | 'workItemsAcceptDestinationAmbiguous' | 'workItemsAcceptFeedbackRecorded'
+  | 'workItemsDeliveryViewModel' | 'workItemsDeliveryUndoThis' | 'workItemsDeliveryEvidenceUnavailable'
+  | 'workItemsDeliveryAccepted' | 'workItemsDeliveryUnchecked' | 'workItemsDeliveryWaivedBy' | 'workItemsDeliveryWaiverUnavailable'
+  | 'workItemsDeliveryContinue' | 'workItemsDeliveryReviewAgain' | 'workItemsDeliveryPreviousVersion'
+  | 'workItemsDeliveryReviewLaterWork'
+  | 'workItemsDecisionBack' | 'workItemsDecisionCamera' | 'workItemsDecisionCheckChanged' | 'workItemsDecisionChoose'
+  | 'workItemsDecisionLater' | 'workItemsDecisionNone' | 'workItemsDecisionNoPicture' | 'workItemsDecisionOrbit'
+  | 'workItemsDecisionPreview' | 'workItemsDecisionReason' | 'workItemsDecisionRecording'
+  | 'workItemsDecisionRequirementChanged' | 'workItemsDecisionResetView' | 'workItemsDecisionUnverified' | 'workItemsDecisionWaiver'
+  | 'workItemsGoalUndone' | 'workItemsGoalProblem' | 'workItemsGoalReviewReady' | 'workItemsGoalReadyToClose'
+  | 'workItemsGoalFetched' | 'workItemsGoalDestinationMissing' | 'workItemsGoalChooseDestination' | 'workItemsGoalDestinationUnverified'
+  | 'workItemsGoalNoAvailableDestination' | 'workItemsInboxIncomplete'
+  | 'workItemsGoalRequirementsStep' | 'workItemsGoalTasksStep' | 'workItemsGoalChecksStep' | 'workItemsGoalDeliveryStep'
+  | 'workItemsGoalRequirementsLater' | 'workItemsGoalTasksLater' | 'workItemsGoalChecksLater' | 'workItemsGoalDeliveryLater'
+  | 'workItemsGoalRequirementsMet' | 'workItemsGoalTaskCount' | 'workItemsGoalWaiverCount'
+  | 'workItemsGoalCheckPending' | 'workItemsGoalCheckPass' | 'workItemsGoalCheckMiss' | 'workItemsGoalCheckWaived'
+  | 'workItemsGoalCheckUncovered' | 'workItemsGoalCheckUnknown' | 'workItemsGoalNoDestination'
+  | 'workItemsGoalRecordedClosure' | 'workItemsGoalActivityChecked' | 'workItemsGoalActivityDecided'
+  | 'workItemsCopyEditingGoal' | 'workItemsCopyEditing' | 'workItemsCopyReturnMain' | 'workItemsCopyMainUnavailable' | 'workItemsCreateProjectForDesign'
   | 'workItemsNew' | 'workItemsEdit' | 'workItemsCreate' | 'workItemsSave' | 'workItemsDescription'
   | 'workItemsKind' | 'workItemsKindGoal' | 'workItemsKindTicket' | 'workItemsKindRequirement' | 'workItemsKindDecision'
   | 'workItemsBase' | 'workItemsEditTarget' | 'workItemsUpdatedPin' | 'workItemsUseUpdated'
@@ -512,12 +551,15 @@ export type TicketStringKey =
   | 'workItemsDefAdmission' | 'workItemsDefRefused' | 'workItemsDefUncertain' | 'workItemsDefMissingReceipt'
   | 'workItemsDefNativeDetail' | 'workItemsDefRetainedDraft'
   | 'workItemsRequirementAdd' | 'workItemsRequirementHeading' | 'workItemsRequirementTitle'
+  | 'workItemsStandaloneRequirement' | 'workItemsRequirementEdit' | 'workItemsRequirementCarry'
+  | 'workItemsRequirementCarryNeeded' | 'workItemsRequirementSaved' | 'workItemsRequirementVolume'
   | 'workItemsRequirementPath' | 'workItemsRequirementPathHint' | 'workItemsRequirementMaximum'
   | 'workItemsRequirementMaximumHint' | 'workItemsRequirementCreate' | 'workItemsRequirementCancel'
   | 'workItemsRequirementRecording' | 'workItemsRequirementRecorded' | 'workItemsRequirementStale'
   | 'workItemsRequirementRefused' | 'workItemsRequirementUncertain' | 'workItemsRequirementRequires'
   | 'workItemsRequirementUnavailable'
-  | 'workItemsRepair' | 'workItemsDivergent' | 'workItemsLocations' | 'workItemsUnverified'
+  | 'workItemsRepair' | 'workItemsDivergent' | 'workItemsLocations' | 'workItemsRelationParent'
+  | 'workItemsRelationRequires' | 'workItemsRelationResolves' | 'workItemsRelationOther' | 'workItemsUnverified'
   | 'workItemsSubmitComment' | 'workItemsCommentStale' | 'workItemsCommentRecorded' | 'workItemsCommentRecording'
   | 'workItemsCommentRecovery' | 'workItemsCommentUncertain' | 'workItemsOrphanDraft' | 'workItemsCopyDraft'
   | 'workItemsCompare' | 'workItemsAncestor' | 'workItemsCurrent' | 'workItemsIncoming'
@@ -526,7 +568,8 @@ export type TicketStringKey =
   | 'workItemsPublishTask' | 'workItemsTaskPublished' | 'workItemsPublishScope' | 'workItemsCloseComparison'
   | 'workItemsDeliveryTarget' | 'workItemsDeliveryOpenInWindow' | 'workItemsDeliveryWindowUpdate'
   | 'workItemsDeliverySource' | 'workItemsDeliveryOpen' | 'workItemsDeliveryHeading' | 'workItemsDeliveryPrepare'
-  | 'workItemsDeliveryFrozen' | 'workItemsDeliveryScope' | 'workItemsDeliveryConfirm' | 'workItemsDeliveryRecorded'
+  | 'workItemsDeliveryFrozen' | 'workItemsDeliveryScope' | 'workItemsDeliveryConfirm' | 'workItemsDeliveryConfirmTo' | 'workItemsDeliveryRecorded'
+  | 'workItemsActorYou' | 'workItemsActorAssistantForYou' | 'workItemsActorAnother' | 'workItemsActorAnAccount' | 'workItemsActorNotRecorded'
   | 'workItemsDeliveryBlocked' | 'workItemsDeliveryNoChanges'
   | 'workItemsDeliveryModels' | 'workItemsDeliveryValidated'
   | 'workItemsHistoryOpen' | 'workItemsHistoryClose' | 'workItemsHistoryScope'
@@ -548,7 +591,7 @@ type WorkItemsSnapshotString = `workItemsSnapshot${'Open' | 'Heading' | 'Close' 
   | 'JsonBlobSize' | 'JsonParserLimit' | 'JsonUnreadable'}`;
 
 type WorkItemsCopyString = `workItemsCopy${'Region' | 'EditingContribution' | 'EditingUnnamed' | 'EditingResult'
-  | 'EditingBranch' | 'Detached' | 'Reading'}`;
+  | 'Detached' | 'Reading'}`;
 
 type WorkItemsContributionString = `workItemsContribution${'Unnamed' | 'By' | 'InWindow' | 'Reading'}`;
 
@@ -591,13 +634,19 @@ export interface WorkItemsError {
 }
 
 /** The Work Items page's record status: the latest save adoption attempt for the open checkout. */
-export type WorkItemsRecord =
+export type WorkItemsRecord = {
+  fileOutcome?: 'saved' | 'unverified' | 'notSaved';
+  versionOutcome?: 'notAttempted';
+  fileSummary?: string;
+  versionSummary?: string;
+} & (
   | { status: 'recording'; path?: string | null }
   | { status: 'recorded'; path?: string | null; commit: string; shortCommit: string; warning?: WorkItemsError | null }
   | { status: 'recordedIncomplete'; path?: string | null; warning: WorkItemsError }
   | { status: 'unverified'; path?: string | null; reason: WorkItemsError }
   | { status: 'noChange' | 'superseded' | 'checkSettled'; path?: string | null }
-  | { status: 'notRecorded'; path?: string | null; reason: WorkItemsError; retryable: boolean; identity: boolean };
+  | { status: 'notRecorded'; path?: string | null; reason: WorkItemsError; retryable: boolean; identity: boolean }
+);
 
 /** The terminal result of one Work Items write, kept by the host across the design reload that
  * destroys the view state. `recorded` is success; the other outcomes keep their retry hold. */
@@ -633,7 +682,7 @@ export interface WorkItemsUnrecorded {
   /** A live or interrupted writer lock; staleness is decided natively, never by the page. */
   lock?: { pid: number | null; error: WorkItemsError | null } | null;
   /** Checked-out publications an interrupted recovery finished and/or restored. */
-  recovered?: { completed: boolean; undone: boolean } | null;
+  recovered?: { completed: boolean; undone: boolean; notApplied?: boolean } | null;
   /** A recovery scan waiting for this checkout's save, record job or file load. */
   recoveryWait?: { waiting: boolean; canForce: boolean } | null;
   /** The native Recover action is running on a worker. */
@@ -648,6 +697,120 @@ export interface WorkItemsUnrecorded {
     savedSize: number; savedSha256: string }[] | null;
   /** An unfinished delivery waiting for explicit discard confirmation. */
   discardConfirm?: { action: string; paths: string[] } | null;
+}
+
+export interface WorkItemsInbox {
+  generation?: number;
+  humanControlsReady?: boolean;
+  /** A recorded choice's continuation did not start; the bound goal offers to continue. */
+  continuationStalled?: boolean;
+  readOnly?: boolean;
+  loaded: boolean;
+  refreshing?: boolean;
+  readNotice?: string | null;
+  goals: WorkItemsGoalProgress[];
+  requests: WorkItemsHumanRequest[];
+  designs?: WorkItemsDesignChoice[];
+  words?: WorkItemsRequestWords;
+  lastResponse?: { item: string; goal?: string; operation?: string; submission?: string | null;
+    option?: string | null; optionTitle?: string | null;
+    error?: 'signIn' | 'changed' | 'busy' | 'unavailable' | 'refused' | null;
+    skippedGoals?: string[] } | null;
+}
+
+export type WorkItemsRequestWords = Record<
+  'confirm' | 'edit' | 'carry' | 'review' | 'target' | 'open' | 'edited' | 'automatic' | 'manual' |
+  'save' | 'cancel' | 'title' | 'description' | 'type' | 'design' | 'volume' | 'envelope' | 'units' |
+  'axisX' | 'axisY' | 'axisZ' | 'recorded' | 'partial' | 'changed' | 'signIn' | 'busy' | 'unavailable' | 'refused' | 'uncertain' |
+  'workItemsAcceptMain' | 'workItemsAcceptRedirected' | 'workItemsAcceptDestinationAmbiguous', string>;
+
+export type RequestConstraint = { kind: 'manual' } | { kind: 'volume'; design: string; max_mm3: number } |
+  { kind: 'envelope'; design: string; max_mm: [number, number, number] };
+
+export interface WorkItemsHumanRequest {
+  goal: string; item: string; seen?: string; answerable?: boolean;
+  kind: 'confirm' | 'choose' | 'setTarget' | 'carry'; title: string; description?: string;
+  source?: { quote?: string; path?: string; locator?: string } | null;
+  constraint?: RequestConstraint | null;
+  edited?: boolean;
+  alternatives?: { id: string; title: string; note: string }[];
+}
+
+export interface WorkItemsDecision {
+  id: string;
+  goal: string;
+  title: string;
+  description: string;
+  loading?: boolean;
+  busy?: boolean;
+  choosing?: boolean;
+  current?: boolean;
+  readOnly?: boolean;
+  error?: string | null;
+  options: {
+    id: string;
+    title: string;
+    note?: string;
+    ready: boolean;
+    requirementChanged?: boolean;
+    canPreview: boolean;
+    picture?: string | null;
+    checks: { title?: string | null; verdict: GoalVerdict | 'requirement_changed'; waiver: boolean; measured?: number | null; extents?: number[] | null }[];
+  }[];
+  preview?: { option: string; title: string; picture?: string | null } | null;
+}
+
+export type WorkItemsHumanAnswer =
+  | { kind: 'confirm' | 'carry' }
+  | { kind: 'edit'; title: string; constraint: RequestConstraint }
+  | { kind: 'choose'; alternative: string; reason: string }
+  | { kind: 'setTarget'; name: string };
+
+type GoalVerdict = 'pending' | 'pass' | 'miss' | 'waived' | 'uncovered' | 'unknown';
+
+export type WorkItemsDestination = {
+  main?: boolean; designName?: string | null; updatedAt?: string | null; updatedBy?: string | null;
+};
+
+export type WorkItemsDelivered = {
+  commit: string; path: string; target: string; tip: string; designName?: string | null;
+  designPath?: string | null;
+  evidence?: { reviewer: string; rows: {
+    title: string; kind: 'measured' | 'waived' | 'accepted' | 'unchecked' | 'unavailable';
+    measured?: number | null; extents?: number[] | null; actor?: string | null; reason?: string | null;
+  }[] } | null;
+};
+
+export interface WorkItemsGoalProgress {
+  goal: string;
+  seen?: string;
+  title: string;
+  description: string;
+  designName?: string | null;
+  designPath?: string | null;
+  session?: number | null;
+  assistantAvailable?: boolean;
+  currentTicket?: string | null;
+  editingHere?: boolean;
+  legacy?: boolean;
+  readOnly?: boolean;
+  scanLayout?: { outcome?: 'closed' | 'delivered' | 'undone' | 'returned' | null; allTasksIntegrated: boolean;
+    passed?: number; waived?: number; integrated?: number; acceptanceReady?: boolean; assistantClosureReady?: boolean };
+  unknown?: boolean;
+  satisfied: boolean;
+  acceptanceReady: boolean;
+  assistantClosureReady: boolean;
+  requirements: {
+    item: string; seen?: string | null; title: string; description?: string; verdict: GoalVerdict; confirmed?: boolean | null;
+    measured?: number | null; extentsMm?: number[] | null;
+    constraint?: RequestConstraint | null;
+    source?: { quote?: string } | null;
+  }[];
+  tasks: { item: string; title: string; integrated: boolean }[];
+  target?: { name: string; tip?: string; destination?: WorkItemsDestination } | null;
+  targetChoices?: { name: string; main?: boolean; destination?: WorkItemsDestination }[];
+  outcome?: { kind: 'closed' | 'delivered' | 'undone' | 'returned'; actor?: string | null; at?: string | null;
+    destination?: string | null; delivery?: WorkItemsDelivered | null } | null;
 }
 
 interface WorkItemLocation { reference: string; tip: string; error: WorkItemsError | null }
@@ -671,18 +834,35 @@ export interface WorkItemsGoalClosure extends Omit<WorkItemsGoalReceipt, 'refere
   check: WorkItemsGoalCheck; maxMm3: number; present: boolean; applicable: boolean;
 }
 type WorkItemsGoalRequest = { request: string; context: string; item: string; tip: string };
-export type WorkItemsGoalReply = WorkItemsGoalRequest & { operation: 'review' | 'confirm' | 'history' } & (
+export type WorkItemsAcceptanceReview = {
+  id: string; item: string; tip: string; title: string; designName?: string; mainDestination?: boolean;
+  destination?: WorkItemsDestination;
+  destinationTip?: string; picture?: string; canAccept: boolean;
+  rows: { id: string; title: string; description?: string; sourceQuote?: string; verdict: string; manual: boolean;
+    measured?: number; units?: string; extents?: number[] }[];
+};
+export type WorkItemsGoalReply = WorkItemsGoalRequest & {
+  operation: 'review' | 'confirm' | 'history' | 'accept_review' | 'accept_deliver' | 'accept_later' | 'accept_decline';
+} & (
   | { status: 'pending' | 'stale' }
   | { status: 'failed'; error: WorkItemsError }
   | { status: 'ready'; review: WorkItemsGoalReview; stale?: boolean }
   | { status: 'history'; closures: WorkItemsGoalClosure[] }
+  | { status: 'acceptance_ready'; review: WorkItemsAcceptanceReview }
+  | { status: 'acceptance_result'; result: WorkItemsDeliveryResult; handed_back?: boolean }
   | { status: 'publication'; publication: { status: 'recorded'; receipt: WorkItemsGoalReceipt }
       | ({ status: 'uncertain' } & WorkItemsGoalUncertain)
       | { status: 'refused'; error: WorkItemsError; identity: boolean } | { status: 'stale' } }
 );
+export type WorkItemsCameraMotion = { mode: 'orbit' | 'pan' | 'zoom' | 'reset'; dx: number; dy: number };
+
 type WorkItemsGoalAction = WorkItemsGoalRequest & { page: string } & (
-  | { type: 'ticket_work_items_goal_review' | 'ticket_work_items_goal_history' | 'ticket_work_items_goal_close' }
+  | { type: 'ticket_work_items_goal_review' | 'ticket_work_items_goal_history' | 'ticket_work_items_goal_close'
+      | 'ticket_work_items_goal_accept_review' }
   | { type: 'ticket_work_items_goal_confirm'; tree: string; review: string }
+  | { type: 'ticket_work_items_accept_deliver' | 'ticket_work_items_accept_later'; review: string; checked: string[] }
+  | { type: 'ticket_work_items_accept_decline'; review: string; reason: string }
+  | { type: 'ticket_work_items_goal_acceptance_camera'; review: string; motion: WorkItemsCameraMotion }
 );
 
 export type WorkItemsDeliveryChange =
@@ -782,6 +962,7 @@ type DeliveredSnapshotAction = { page: string; context: string } & (
   | ({ type: 'ticket_work_items_snapshot_open'; request: string } & Omit<DeliveredSnapshotPin, 'id' | 'context'>)
   | { type: 'ticket_work_items_snapshot_model'; request: string; snapshot: string; path: string }
   | { type: 'ticket_work_items_snapshot_close'; snapshot: string }
+  | { type: 'ticket_work_items_snapshot_camera'; snapshot: string; model: string; motion: WorkItemsCameraMotion }
 );
 type DeliveredResultAction = { page: string; context: string } & (
   | { type: 'ticket_work_items_result_open'; request: string; generation: string; commit: string }
@@ -797,6 +978,7 @@ export interface WorkItemsHistoryReceipt {
   commit: string;
   path: string;
   actor: string;
+  recordedAt?: string | null;
   actorProvenance: 'reported_unverified';
   target: string;
   source: string;
@@ -804,6 +986,9 @@ export interface WorkItemsHistoryReceipt {
   decision: string | null;
   present: boolean;
   undone: boolean;
+  /** Who undid this delivery and when, read from the recorded undo commit. */
+  undoneActor?: string | null;
+  undoneAt?: string | null;
 }
 export type WorkItemsHistory = WorkItemsHistoryRequest & { target: string; tip: string } & (
   | { status: 'pending' | 'stale' | 'limited' | 'incomplete' | 'empty' }
@@ -813,6 +998,9 @@ export type WorkItemDefinitionKind = 'goal' | 'ticket' | 'requirement' | 'decisi
 interface WorkItemDefinitionText { title: string; description: string }
 interface WorkItemPublication { item: string; reference: string; commit: string }
 export type WorkItemDefinitionReceipt = { request: string; operation: 'create' | 'edit' } & (
+  | { status: 'unverified'; error: WorkItemsError }
+  | { status: 'absent' }
+  | { status: 'partial'; recorded: string[] }
   | ({ status: 'recorded' } & WorkItemPublication)
   | ({ status: 'uncertain'; error: WorkItemsError } & WorkItemPublication)
   | { status: 'stale' }
@@ -894,15 +1082,19 @@ export interface WorkItemsSnapshot {
     requirementModels?: string[];
     requirementError?: WorkItemsError | null;
     volumeRequirement?: { id: string; title: string; path: string; maxMm3: number } | null;
-    definition: { id: string; key?: string; title: string; description?: string; kind: string; links?: { rel: string; id: string }[] } | null;
-    events: { type: string; actor: string; text?: string; provenance?: string }[];
+    definition: { id: string; key?: string; title: string; description?: string; kind: string; links?: { rel: string; id: string }[];
+      volume_limit?: { path: string; max_mm3: number } } | null;
+    events: { type: string; actor: string; text?: string; provenance?: string; recordedAt?: string }[];
     locations: WorkItemLocation[];
     contributions?: WorkItemsContribution[];
+    integrations?: { id: string; source: string; sourceTip: string; target: string; targetTip: string; current: boolean; snapshot: string }[];
+    /** Why the saved-comparison scan failed; the page shows a read-only retry notice. */
+    integrationsError?: WorkItemsError | null;
     /** The contribution scan is still on a worker; known rows may stay but are not current. */
     contributionsPending?: boolean;
     /** Why the scan failed or reached its read budget; the page shows a read-only retry notice. */
     contributionsError?: WorkItemsError | null;
-    deliveryTargets?: { reference: string; tip: string; open?: boolean }[];
+    deliveryTargets?: { reference: string; tip: string; open?: boolean; destination?: WorkItemsDestination | null }[];
     historyTargets?: WorkItemsHistoryTargets;
     /** A failed optional probe; the definition, pin and locations stay usable. */
     probeError?: WorkItemsError | null;
@@ -959,11 +1151,52 @@ type WorkItemsHistoryAsk =
   | { type: 'ticket_work_items_history_read'; context: string; item: string; target: string; tip: string };
 
 export type WorkItemsComparisonOpen =
-  | { type: 'ticket_work_items_compare'; context: string; source: string; tip: string }
+  | { type: 'ticket_work_items_compare'; context: string; source: string; tip: string; updateGoal?: boolean }
+  | { type: 'ticket_work_items_compare'; context: string; checkpoint: string; abandon?: boolean }
   | { type: 'ticket_work_items_delivery_open'; context: string; target: string; targetTip: string };
 
+type WorkItemsNavigation =
+  | { type: 'ticket_work_items_create_project' }
+  | { type: 'ticket_work_items_return_to_main'; context: string };
+
+type WorkItemsSetDestination = { type: 'ticket_work_items_set_destination'; context: string; generation: number; goal: string; seen: string; name: string; redirect?: boolean };
+
+export type WorkItemsDesignChoice = { path: string; name: string };
+/** A stopped handoff whose request still exists: the page can reopen the form and finish it. */
+export type WorkItemsPendingHandoff = {
+  request: string; partial: boolean; description: string; design: string;
+  requirements: string[]; extract: boolean;
+};
+export type WorkItemsRequirementWriteReceipt = {
+  request: string; status: 'saved' | 'carryNeeded' | 'uncertain'; details?: string | null;
+};
+type WorkItemsRequirementConstraint = { kind: 'manual' } | { kind: 'volume'; path: string; max_mm3: number };
+export type WorkItemsRequirementChange =
+  | { operation: 'create'; goal: string; seen: string; title: string; constraint: WorkItemsRequirementConstraint }
+  | { operation: 'edit'; item: string; seen: string; title: string; constraint?: WorkItemsRequirementConstraint };
+type WorkItemsPanelRecord = (
+  | { type: 'ticket_work_items_delegate_goal_check'; context: string; request: string }
+  | { type: 'ticket_work_items_delegate_goal'; draft: { description: string; design: string; requirements: string[]; extract: boolean } }
+  | { type: 'ticket_work_items_requirement_write'; draft: WorkItemsRequirementChange }
+) & { request: string; context: string };
+type WorkItemsOpenAssistant = { type: 'ticket_work_items_resume_goal'; context: string; generation: number; goal: string; seen: string; afterUndo?: true };
+type WorkItemsContinueGoal = { type: 'ticket_work_items_continue_goal'; context: string; goal: string; open?: boolean; conflict?: boolean };
+type WorkItemsRequestAction = (
+  | { type: 'ticket_work_items_request_open' }
+  | { type: 'ticket_work_items_request_respond'; response: WorkItemsHumanAnswer }
+) & { context?: string; activation?: string; submission?: string; generation: number; goal: string; item: string; seen: string };
+type WorkItemsDecisionAction = (
+  | { type: 'ticket_work_items_decision_close' }
+  | { type: 'ticket_work_items_decision_choose'; option: string; reason: string }
+  | { type: 'ticket_work_items_preview_open' | 'ticket_work_items_preview_close' | 'ticket_work_items_preview_reset'; option: string }
+  | { type: 'ticket_work_items_preview_orbit' | 'ticket_work_items_preview_pan'; option: string; dx: number; dy: number }
+  | { type: 'ticket_work_items_preview_zoom'; option: string; dy: number }
+) & { context: string; review: string };
+
+type WorkItemsReviewOpen = { type: 'ticket_work_items_review_open'; open: boolean };
 type WorkItemsPanelAction = (
-  | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsGoalAction | WorkItemsDeliveryChangeAction
+  | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsGoalAction | WorkItemsDeliveryChangeAction | WorkItemsNavigation
+  | WorkItemsSetDestination | WorkItemsPanelRecord | WorkItemsOpenAssistant | WorkItemsContinueGoal | WorkItemsReviewOpen | WorkItemsRequestAction | WorkItemsDecisionAction
   | DeliveredSnapshotAction | DeliveredResultAction
   | { type: 'ticket_work_items_history_close'; context: string }
   | { type: 'ticket_work_items_open'; context: string; id: string }
@@ -978,7 +1211,8 @@ type WorkItemsPanelAction = (
   | { type: 'ticket_work_items_delivery_confirm'; context: string; comparison: string; targetTip: string; tree: string }
   | { type: 'ticket_work_items_third_open'; context: string; comparison: string; path: string; stage: number }
   | { type: 'ticket_work_items_third_import' | 'ticket_work_items_third_cancel'; context: string; comparison: string }
-  | { type: 'ticket_work_items_compare_prepare' | 'ticket_work_items_compare_cancel'; context: string; comparison: string }
+  | { type: 'ticket_work_items_compare_prepare'; context: string; comparison: string }
+  | { type: 'ticket_work_items_compare_cancel'; context: string; comparison: string; keepSaved?: boolean }
   | { type: 'ticket_work_items_contribution_plan'; context: string; item: string; label: string; directory?: string; request: string; page: string }
   | { type: 'ticket_work_items_contribution_start'; context: string; item: string; label: string; directory: string; tip: string; request: string; page: string }
   | { type: 'ticket_work_items_contribution_open'; context: string; item: string; request?: string; reference?: string; page: string }
@@ -990,6 +1224,13 @@ type WorkItemsPanelAction = (
 ) & { ask?: number };
 
 export interface TicketsState {
+  workItemsInbox?: WorkItemsInbox;
+  workItemsDelegationDesigns?: WorkItemsDesignChoice[];
+  workItemsRequirementWrite?: WorkItemsRequirementWriteReceipt | null;
+  workItemsHandoffNotice?: string | null;
+  workItemsDelegatedDefinitionPending?: WorkItemsPendingHandoff | null;
+  workItemsDecision?: WorkItemsDecision | null;
+  workItemsCanReturnToMain?: boolean;
   view: 'tickets';
   dark: boolean;
   /** The app's language, for dates and times in the person's own form. */
@@ -1005,6 +1246,9 @@ export interface TicketsState {
   workItemsCanComment?: boolean;
   workItemsOwned?: boolean;
   workItemsOwnerReason?: string | null;
+  /** The app's own actor labels for the signed-in account, or null signed out: recorded
+   * actors are opaque account ids and are only ever shown through these labels. */
+  workItemsSelfActor?: { human: string; agent: string | null } | null;
   /** Live host account state, shared by both Tickets surfaces. */
   ticketPanelReadOnly?: boolean;
   ticketActivation?: string;
@@ -1024,6 +1268,7 @@ export interface TicketsState {
   workItemsGoalPage?: string | null;
   workItemsGoalBusy?: boolean;
   workItemsGoal?: WorkItemsGoalReply | null;
+  workItemsMainDeliveryTarget?: string | null;
   workItemsGoalUncertain?: WorkItemsGoalUncertain | null;
   /** The page generation for contribution plan/start/open. */
   workItemsContributionPage?: string | null;
@@ -1137,6 +1382,8 @@ declare global {
   interface Window {
     ipc?: { postMessage(message: string): void };
     __assistantHost?: { state(next: PageState): void };
+    /** The Tickets page generation the host gave this page instance; its `ready` echoes it. */
+    __ticketsPageGeneration?: string;
   }
 }
 
@@ -1146,7 +1393,8 @@ export function pictureUrl(key: string) {
 }
 
 export function post(action: Action | TicketAction | WorkItemsPanelAction) {
-  const activation = action.type.startsWith('ticket_') ? latest?.ticketActivation : undefined;
+  const activation = 'activation' in action && action.activation !== undefined ? action.activation
+    : action.type.startsWith('ticket_') ? latest?.ticketActivation : undefined;
   window.ipc?.postMessage(JSON.stringify(activation === undefined ? action : { ...action, activation }));
 }
 
@@ -1169,7 +1417,8 @@ let latest: TicketsState | null = null;
 const ANSWER_WAIT_MS = 10_000;
 
 /** Send a tickets view request with a number of its own; `then` hears once whether the host took it. */
-export function ask(action: TicketAction | WorkItemsHistoryAsk | WorkItemsComparisonOpen
+export function ask(action: TicketAction | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsNavigation | WorkItemsSetDestination | WorkItemsPanelRecord | WorkItemsOpenAssistant | WorkItemsContinueGoal | WorkItemsDecisionAction
+  | WorkItemsGoalAction
   | Extract<WorkItemsPanelAction, { type: 'ticket_work_items_refresh' | 'ticket_work_items_close' }>, then?: (ok: boolean) => void) {
   // A reloaded WebView starts numbering again, but the native host retains
   // previous answers. Only answers beyond the pre-send host sequence count.
@@ -1221,7 +1470,7 @@ export function useAssistant(): PageState | null {
       }
       return next;
     }) };
-    post({ type: 'ready' });
+    post({ type: 'ready', generation: window.__ticketsPageGeneration });
     return () => {
       window.__assistantHost = undefined;
     };

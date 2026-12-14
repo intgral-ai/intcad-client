@@ -3,6 +3,7 @@
 use std::fmt;
 use std::path::Path;
 
+use super::actor::Actor;
 use super::git::{Git, GitError};
 
 /// Why transport failed.
@@ -78,7 +79,9 @@ pub fn fetch(root: &Path, remote: &str) -> Result<Vec<String>, TransportError> {
 }
 
 /// Push the selected refspecs without force. A rejection leaves the local commits intact.
-pub fn publish(root: &Path, spec: &Publish) -> Result<PublishReport, TransportError> {
+pub fn publish(root: &Path, actor: &Actor, spec: &Publish) -> Result<PublishReport, TransportError> {
+    super::policy::authorize(actor, &super::policy::Change::Publish)
+        .map_err(|refusal| TransportError::Invalid(refusal.to_string()))?;
     if spec.remote.is_empty() || spec.remote.starts_with('-') {
         return Err(TransportError::Invalid("a remote name is required".into()));
     }

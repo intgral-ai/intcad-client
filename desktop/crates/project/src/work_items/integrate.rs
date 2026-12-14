@@ -1,5 +1,6 @@
 //! Isolated integration of one contribution into a target, with explicit per-path choices.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -8,9 +9,71 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::action::{ActionError, publish_target, safe_path, write_worktree_file};
+use super::actor::Actor;
 use super::format;
 use super::git::{Git, GitError, RefUpdate, UNSAFE_SCRATCH_CONFIG, untrusted_configuration};
 use super::lock::{Lock, LockError};
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static BEFORE_INTEGRATE_WRITE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    static BEFORE_INTEGRATE_CHECKPOINT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    static AFTER_INTEGRATE_TREE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run once, immediately before an integration's first write. Test-only.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_before_integrate_write(hook: Box<dyn FnOnce()>) {
+    BEFORE_INTEGRATE_WRITE.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+/// Run once, immediately before a conflict checkpoint is recorded. Test-only.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_before_integrate_checkpoint(hook: Box<dyn FnOnce()>) {
+    BEFORE_INTEGRATE_CHECKPOINT.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+/// Run once, immediately after the candidate tree is written and before its review is
+/// recorded. Test-only.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_after_integrate_tree(hook: Box<dyn FnOnce()>) {
+    AFTER_INTEGRATE_TREE.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn after_integrate_tree() {
+    let hook = AFTER_INTEGRATE_TREE.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn before_integrate_write() {
+    let hook = BEFORE_INTEGRATE_WRITE.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn before_integrate_checkpoint() {
+    let hook = BEFORE_INTEGRATE_CHECKPOINT.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+/// Refuse a window integration whose admitted writer was revoked after admission.
+fn require_write_admission(git: &Git) -> Result<(), IntegrationError> {
+    super::action::require_write_admission(git).map_err(|error| IntegrationError::Refused {
+        reason: super::RefusalReason::SignIn,
+        message: error.to_string(),
+    })
+}
 
 /// Why integration could not produce a candidate.
 #[derive(Debug)]
@@ -115,7 +178,9 @@ impl From<super::deliver::DeliveryError> for IntegrationError {
             DeliveryError::Undone { source, target } => Self::DeliveryUndone { source, target },
             DeliveryError::Io(message) => Self::Io(message),
             DeliveryError::Unresolved(paths) => Self::Unresolved(paths),
-            other @ (DeliveryError::MissingCandidate(_) | DeliveryError::Stale { .. }) => {
+            other @ (DeliveryError::MissingCandidate(_) | DeliveryError::Stale { .. }
+                | DeliveryError::GateBlocked(..) | DeliveryError::WriterRevoked
+                | DeliveryError::ItemInGoal { .. } | DeliveryError::GoalWorkNotAccepted { .. }) => {
                 Self::Invalid(other.to_string())
             }
         }
@@ -175,8 +240,8 @@ pub struct Candidate {
 }
 
 /// Local record of the refs and object IDs presented for review.
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct FrozenReview {
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct FrozenReview {
     pub item: Option<String>,
     pub source_ref: String,
     pub source: String,
@@ -197,17 +262,45 @@ pub struct TaskPublication {
 }
 
 /// Apply a frozen integration without recording a formal delivery or pushing a remote.
-pub fn publish_task(root: &Path, item: &str, review_id: &str, expected_target: &str) -> Result<TaskPublication, IntegrationError> {
-    publish_task_with_review(root, item, review_id, expected_target, None)
+pub fn publish_task(
+    root: &Path,
+    actor: &Actor,
+    item: &str,
+    review_id: &str,
+    expected_target: &str,
+) -> Result<TaskPublication, IntegrationError> {
+    publish_task_checked(root, actor, item, review_id, expected_target, || true)
+}
+
+pub fn publish_task_checked(
+    root: &Path, actor: &Actor, item: &str, review_id: &str, expected_target: &str, authorized: impl FnOnce() -> bool,
+) -> Result<TaskPublication, IntegrationError> {
+    publish_task_with_review(root, actor, item, review_id, expected_target, None, authorized)
 }
 
 /// Apply the desktop comparison only if all of its trusted pins match the
 /// on-disk review while holding the writer lock.
-pub(super) fn publish_panel_task(root: &Path, item: &str, review_id: &str, shown: &FrozenReview) -> Result<TaskPublication, IntegrationError> {
-    publish_task_with_review(root, item, review_id, &shown.target, Some(shown))
+pub(super) fn publish_panel_task(
+    root: &Path,
+    actor: &Actor,
+    item: &str,
+    review_id: &str,
+    shown: &FrozenReview,
+) -> Result<TaskPublication, IntegrationError> {
+    publish_task_with_review(root, actor, item, review_id, &shown.target, Some(shown), || true)
 }
 
-fn publish_task_with_review(root: &Path, item: &str, review_id: &str, expected_target: &str, shown: Option<&FrozenReview>) -> Result<TaskPublication, IntegrationError> {
+fn publish_task_with_review(
+    root: &Path,
+    actor: &Actor,
+    item: &str,
+    review_id: &str,
+    expected_target: &str,
+    shown: Option<&FrozenReview>,
+    authorized: impl FnOnce() -> bool,
+) -> Result<TaskPublication, IntegrationError> {
+    super::policy::authorize(actor, &super::policy::Change::PublishTask)
+        .map_err(|refusal| IntegrationError::Invalid(refusal.to_string()))?;
     format::safe_id(item).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
     format::safe_id(review_id).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
     let git = Git::open(root)?.exact_local_objects();
@@ -263,6 +356,20 @@ fn publish_task_with_review(root: &Path, item: &str, review_id: &str, expected_t
     if format::parse_item(&definition).map_err(|error| IntegrationError::Invalid(error.to_string()))?.id != item {
         return Err(IntegrationError::Invalid("the reviewed candidate contains a different work item".into()));
     }
+    if actor.is_agent() {
+        require_agent_task_topology(&git, &review.source_ref, &review.target_ref, &review.source, &review.target)?;
+        let target_tree = git.commit_tree(&review.target)?;
+        require_agent_work_record_provenance(&git, &review.tree, &target_tree)?;
+        let review_message = git.text(&["log", "-1", "--format=%B", &review.commit])?;
+        if super::actor::actor_of_commit(&review_message).as_ref() != Some(actor) {
+            return Err(IntegrationError::Invalid(
+                "an agent can only publish a review it froze".into(),
+            ));
+        }
+    }
+    if !authorized() {
+        return Err(IntegrationError::Invalid("the original writer is no longer authorized".into()));
+    }
     let publish = if shown.is_some() { super::action::publish_unchecked_out_target } else { publish_target };
     publish(
         &git, RefUpdate { name: target_ref.clone(), old: review.target.clone(), new: review.commit.clone() },
@@ -288,6 +395,8 @@ pub struct Integration {
     lock: Option<Lock>,
     finished: bool,
     preserve: bool,
+    /// Whether this integration was opened for an agent, which restricts conflict choices.
+    agent: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -304,6 +413,19 @@ struct Checkpoint {
     snapshot: Snapshot,
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PendingIntegration {
+    pub id: String,
+    pub source: String,
+    pub source_tip: String,
+    pub target: String,
+    pub target_tip: String,
+    pub current: bool,
+    /// The exact saved state of this comparison, so a stale page cannot discard or replace it.
+    pub snapshot: String,
+}
+
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 struct Snapshot {
     index: String,
@@ -312,6 +434,24 @@ struct Snapshot {
 }
 
 impl Integration {
+    /// The exact state this integration would save, for a caller that must pin it.
+    pub(super) fn snapshot_id(&self) -> Result<String, IntegrationError> {
+        let snapshot = self.last_snapshot.as_ref()
+            .ok_or_else(|| IntegrationError::Invalid("the comparison has no saved state".into()))?;
+        snapshot_id(snapshot)
+    }
+
+    /// Reopen without running another merge, only while the saved state is the one the caller saw.
+    pub(super) fn resume_pinned(root: &Path, id: &str, expected: &str) -> Result<Self, IntegrationError> {
+        let integration = Self::resume(root, id)?;
+        if integration.snapshot_id()? != expected {
+            return Err(IntegrationError::Invalid(
+                "the saved comparison changed in another window; refresh and choose it again".into(),
+            ));
+        }
+        Ok(integration)
+    }
+
     /// Start a clean integration worktree from the target and merge the contribution without
     /// committing. Conflicts are reported, never resolved silently.
     pub fn start(root: &Path, source: &str, target: &str) -> Result<Self, IntegrationError> {
@@ -352,6 +492,9 @@ impl Integration {
                 source: source.clone(),
                 target: target.clone(),
             })?;
+        #[cfg(any(test, feature = "test-support"))]
+        before_integrate_write();
+        require_write_admission(&git)?;
         let id = format::new_id();
         let worktree = git.private("worktrees")?.join(&id);
         git.worktree_add_unpopulated(&worktree, &target_tip)?;
@@ -370,6 +513,7 @@ impl Integration {
             lock: Some(lock),
             finished: false,
             preserve: false,
+            agent: false,
         };
         let admin = owned_worktree(&integration.git, &integration.worktree)?;
         #[cfg(test)]
@@ -428,6 +572,9 @@ impl Integration {
         let name = path.file_name().and_then(|name| name.to_str())
             .ok_or_else(|| IntegrationError::Invalid("the checkpoint path is not UTF-8".into()))?;
         let bytes = serde_json::to_vec(&record).map_err(|error| IntegrationError::Io(error.to_string()))?;
+        #[cfg(any(test, feature = "test-support"))]
+        before_integrate_checkpoint();
+        require_write_admission(&self.git)?;
         write_owned_file(&self.git, parent, name, &bytes, true)?;
         Ok(self.id.clone())
     }
@@ -437,25 +584,116 @@ impl Integration {
         Self::resume_checked(root, id, true)
     }
 
-    pub(super) fn cancel_checkpoint(root: &Path, id: &str) -> Result<(), IntegrationError> {
-        // Removing a private scratch needs its exact registration and contents,
-        // not a guarantee that the shared branches still have their old tips.
-        Self::resume_checked(root, id, false)?.close()
+    pub(super) fn find_checkpoint(
+        git: &Git, item: &str, source: (&str, &str), target: (&str, &str),
+    ) -> Result<Option<String>, IntegrationError> {
+        let records = Self::pending(git, item)?;
+        let mut matches = records.into_iter().filter(|record| {
+            (record.source.as_str(), record.source_tip.as_str()) == source
+                && (record.target.as_str(), record.target_tip.as_str()) == target
+        });
+        let found = matches.next();
+        if matches.next().is_some() {
+            return Err(IntegrationError::Invalid("more than one saved comparison matches this version".into()));
+        }
+        Ok(found.map(|record| record.id))
+    }
+
+    pub(super) fn pending(git: &Git, item: &str) -> Result<Vec<PendingIntegration>, IntegrationError> {
+        let directory = git.private_read_path("worktrees");
+        let common = git.common_dir()?;
+        let mut found = Self::pending_in(git, item, &directory)?;
+        // The Assistant runs integrations from the main project, even when
+        // its editing session uses a linked copy.
+        if common != git.git_dir() && common.file_name().is_some_and(|name| name == ".git") {
+            found.extend(Self::pending_in(git, item, &common.join("intcad-work-items/worktrees"))?);
+        }
+        found.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(found)
+    }
+
+    fn private_integration_dir(directory: &Path) -> Result<bool, IntegrationError> {
+        for path in [directory.parent().expect("private directory has a parent"), directory] {
+            match std::fs::symlink_metadata(path) {
+                Ok(metadata) if metadata.is_dir() => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                _ => return Err(IntegrationError::Invalid("cannot read the private integration directory".into())),
+            }
+        }
+        Ok(true)
+    }
+
+    fn pending_in(git: &Git, item: &str, directory: &Path) -> Result<Vec<PendingIntegration>, IntegrationError> {
+        if !Self::private_integration_dir(directory)? {
+            return Ok(Vec::new());
+        }
+        let read_error = |error: std::io::Error| IntegrationError::Io(error.to_string());
+        let mut found = Vec::new();
+        for (index, entry) in std::fs::read_dir(directory).map_err(read_error)?.enumerate() {
+            if index >= 1024 {
+                return Err(GitError::ReadLimited.into());
+            }
+            let entry = entry.map_err(read_error)?;
+            let name = entry.file_name();
+            let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".json")) else { continue };
+            if format::safe_id(id).is_err() || !entry.file_type().map_err(read_error)?.is_file() {
+                continue;
+            }
+            let Ok(record) = serde_json::from_slice::<Checkpoint>(&read_regular(&entry.path())?) else { continue };
+            if record.version == 1 && record.item.as_deref() == Some(item) {
+                let current = git.ref_target(&record.source)?.as_deref() == Some(record.source_tip.as_str())
+                    && git.ref_target(&record.target)?.as_deref() == Some(record.target_tip.as_str());
+                found.push(PendingIntegration { id: id.to_owned(), source: record.source, source_tip: record.source_tip,
+                    target: record.target, target_tip: record.target_tip, current,
+                    snapshot: snapshot_id(&record.snapshot)? });
+            }
+        }
+        Ok(found)
+    }
+
+    pub(super) fn abandon(root: &Path, item: &str, record: &PendingIntegration) -> Result<(), IntegrationError> {
+        let mut integration = Self::resume_checked(root, &record.id, false)?;
+        integration.bind_review_item(Some(item))?;
+        if !integration.matches_pins((&record.source, &record.source_tip), (&record.target, &record.target_tip)) {
+            return Err(IntegrationError::Invalid("the saved comparison changed".into()));
+        }
+        integration.close()
+    }
+
+    pub(super) fn matches_pins(&self, source: (&str, &str), target: (&str, &str)) -> bool {
+        (self.source.as_str(), self.source_tip.as_str()) == source
+            && (self.target.as_str(), self.target_tip.as_str()) == target
     }
 
     fn resume_checked(root: &Path, id: &str, check_live_refs: bool) -> Result<Self, IntegrationError> {
         format::safe_id(id).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
-        let git = Git::open(root)?.exact_local_objects();
+        let mut git = Git::open(root)?.exact_local_objects();
         if git.is_partial_clone()? {
             return Err(IntegrationError::Invalid("comparison needs a complete local repository".into()));
         }
         let lock = Lock::acquire(&git)?;
+        let record_name = format!("{id}.json");
+        let local = git.private_read_path("worktrees");
+        let common = git.common_dir()?;
+        if common != git.git_dir() && common.file_name().is_some_and(|name| name == ".git") {
+            let shared = common.join("intcad-work-items/worktrees");
+            if Self::private_integration_dir(&shared)? && std::fs::symlink_metadata(shared.join(&record_name)).is_ok() {
+                if Self::private_integration_dir(&local)? && std::fs::symlink_metadata(local.join(&record_name)).is_ok() {
+                    return Err(IntegrationError::Invalid("the comparison is present in more than one copy".into()));
+                }
+                let main = Git::open(common.parent().expect("main Git directory has a parent"))?.exact_local_objects();
+                if main.git_dir() != common {
+                    return Err(IntegrationError::Invalid("the saved comparison does not belong to this project".into()));
+                }
+                git = main;
+            }
+        }
         if !git.unsafe_configuration()?.is_empty() {
             return Err(IntegrationError::Invalid("repository configuration changed; integration is disabled until it is trusted".into()));
         }
         let parent = git.git_dir().join("intcad-work-items/worktrees");
         let worktree = parent.join(id);
-        let record_path = parent.join(format!("{id}.json"));
+        let record_path = parent.join(record_name);
         let admin = owned_worktree(&git, &worktree)?;
         require_safe_scratch_config(&worktree)?;
         let bytes = read_regular(&record_path)?;
@@ -469,6 +707,7 @@ impl Integration {
             source: record.source, source_tip: record.source_tip,
             target: record.target, target_tip: record.target_tip, base: record.base, item: record.item,
             registration: Some(record.registration), last_snapshot: Some(record.snapshot),
+            agent: false,
         };
         integration.verify_registration()?;
         if check_live_refs {
@@ -491,6 +730,12 @@ impl Integration {
             self.item = Some(item.into());
         }
         Ok(())
+    }
+
+    /// Record whether this integration was opened for an agent. An agent may not choose how a
+    /// `.intcad` path is resolved; Work Items records change only through the app's own writes.
+    pub(crate) fn bind_actor(&mut self, actor: &Actor) {
+        self.agent = actor.is_agent();
     }
 
     fn checkpoint_path(&self) -> PathBuf {
@@ -593,6 +838,11 @@ impl Integration {
         choice: Choice,
     ) -> Result<Vec<Conflict>, IntegrationError> {
         safe_path(path).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
+        if self.agent && is_intcad_path(path) {
+            return Err(IntegrationError::Invalid(
+                "an agent cannot resolve Work Items records in an integration".into(),
+            ));
+        }
         let admin = self.verify_before_edit()?;
         let conflicts = self.conflicts()?;
         let conflict = conflicts.iter().find(|conflict| conflict.path == path)
@@ -652,25 +902,77 @@ impl Integration {
     /// worktree or feeding them through a text filter.
     pub(super) fn stage_validated_model(&mut self, path: &str, mode: &str, bytes: &[u8]) -> Result<(), IntegrationError> {
         safe_path(path).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
+        if self.agent && is_intcad_path(path) {
+            return Err(IntegrationError::Invalid(
+                "an agent cannot resolve Work Items records in an integration".into(),
+            ));
+        }
         let admin = self.verify_before_edit()?;
         if !matches!(mode, "100644" | "100755")
             || !self.conflicts()?.iter().any(|conflict| conflict.path == path && conflict.stages.iter().any(|entry| entry.mode == mode))
         {
             return Err(IntegrationError::Invalid("the validated model no longer matches a regular conflict path".into()));
         }
+        require_write_admission(&self.git)?;
         let object = self.git.write_blob(bytes)?;
         run_text(&self.worktree, &["update-index", "--add", "--cacheinfo", &format!("{mode},{object},{path}")])?;
         self.last_snapshot = Some(snapshot(&self.worktree, &admin)?);
         Ok(())
     }
 
+    /// Put one path's merge conflict back after an imported result was staged over it. The
+    /// saved comparison keeps the person's import until they choose another side for that file.
+    pub(super) fn restore_conflict(&mut self, path: &str) -> Result<(), IntegrationError> {
+        safe_path(path).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
+        let admin = self.verify_before_edit()?;
+        let output = run_in(&self.worktree, &["--literal-pathspecs", "checkout", "-m", "--", path])?;
+        if !output.status.success() {
+            return Err(IntegrationError::Invalid(format!(
+                "`{path}` could not be put back into the comparison: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        self.last_snapshot = Some(snapshot(&self.worktree, &admin)?);
+        if !self.conflicts()?.iter().any(|conflict| conflict.path == path) {
+            return Err(IntegrationError::Invalid("the file is not a conflict in this comparison".into()));
+        }
+        Ok(())
+    }
+
     /// Freeze the resolved tree and record a two-parent candidate commit under a private ref.
-    pub fn finish(&mut self, message: &str) -> Result<Candidate, IntegrationError> {
-        self.finish_review(None, message)
+    pub fn finish(&mut self, actor: &Actor, message: &str) -> Result<Candidate, IntegrationError> {
+        self.finish_review(None, actor, message)
     }
 
     /// Freeze a delivery review for one particular item. A generic candidate cannot be delivered.
-    pub fn finish_review(&mut self, item: Option<&str>, message: &str) -> Result<Candidate, IntegrationError> {
+    pub fn finish_review(&mut self, item: Option<&str>, actor: &Actor, message: &str) -> Result<Candidate, IntegrationError> {
+        self.finish_review_record(item, actor, message, None, None)
+    }
+
+    /// The panel passes its own live admission; the shared record boundary is checked as well.
+    pub(crate) fn finish_review_authorized(
+        &mut self, item: Option<&str>, actor: &Actor, message: &str, authorized: impl Fn() -> bool,
+    ) -> Result<Candidate, IntegrationError> {
+        self.finish_review_record(item, actor, message, Some(&authorized), None)
+    }
+
+    pub(super) fn finish_panel_review(
+        &mut self, root: &Path, item: &str, actor: &Actor, message: &str,
+    ) -> Result<Candidate, IntegrationError> {
+        let panel = Git::open(root)?.exact_local_objects();
+        if panel.common_dir()? != self.git.common_dir()? {
+            return Err(IntegrationError::Invalid("the comparison belongs to another project".into()));
+        }
+        self.finish_review_record(Some(item), actor, message, None, Some(&panel))
+    }
+
+    fn finish_review_record(
+        &mut self, item: Option<&str>, actor: &Actor, message: &str,
+        authorized: Option<&dyn Fn() -> bool>,
+        panel: Option<&Git>,
+    ) -> Result<Candidate, IntegrationError> {
+        super::policy::authorize(actor, &super::policy::Change::Integrate)
+            .map_err(|refusal| IntegrationError::Invalid(refusal.to_string()))?;
         self.bind_review_item(item)?;
         let admin = self.verify_before_edit()?;
         if let Some(item) = item
@@ -695,7 +997,10 @@ impl Integration {
                     .collect(),
             ));
         }
+        require_write_admission(&self.git)?;
         let tree = run_text(&self.worktree, &["write-tree"])?;
+        #[cfg(any(test, feature = "test-support"))]
+        after_integrate_tree();
         // Git can update its index's cache-tree extension while writing a tree.
         // Preserve this exact index if commit creation or review publication fails.
         self.last_snapshot = Some(snapshot(&self.worktree, &admin)?);
@@ -708,12 +1013,29 @@ impl Integration {
                 return Err(IntegrationError::Invalid("the candidate definition has a different work item id".into()));
             }
         }
+        if actor.is_agent() {
+            require_agent_task_topology(&self.git, &self.source, &self.target, &self.source_tip, &self.target_tip)?;
+            let target_tree = self.git.commit_tree(&self.target_tip)?;
+            require_agent_work_record_provenance(&self.git, &tree, &target_tree)?;
+        }
         let mut parents = vec![self.target_tip.clone()];
         if self.base != self.source_tip {
             parents.push(self.source_tip.clone());
         }
-        self.git.require_identity()?;
-        let commit = self.git.commit_object(&tree, &parents, message)?;
+        let reviewer = panel.unwrap_or(&self.git);
+        reviewer.require_identity()?;
+        let message = super::actor::attributed_message(message, actor)
+            .map_err(|error| IntegrationError::Invalid(error.into()))?;
+        require_write_admission(&self.git)?;
+        if let Some(authorized) = authorized
+            && !authorized()
+        {
+            return Err(IntegrationError::Refused {
+                reason: super::RefusalReason::SignIn,
+                message: "sign in again before preparing this delivery review".into(),
+            });
+        }
+        let commit = reviewer.commit_object(&tree, &parents, &message)?;
         let review = format::new_id();
         let candidate_ref = format!("refs/intcad/candidates/{review}");
         let record = FrozenReview {
@@ -727,8 +1049,10 @@ impl Integration {
             parents: parents.clone(),
         };
         let bytes = serde_json::to_vec(&record).map_err(|error| IntegrationError::Io(error.to_string()))?;
-        let reviews = self.git.private("reviews")?;
-        write_owned_file(&self.git, &reviews, &format!("{review}.json"), &bytes, false)?;
+        require_write_admission(&self.git)?;
+        let reviews = reviewer.private("reviews")?;
+        write_owned_file(reviewer, &reviews, &format!("{review}.json"), &bytes, false)?;
+        require_write_admission(&self.git)?;
         if let Err(error) = self.git.update_refs_guarded(
             &[super::git::RefUpdate { name: candidate_ref, new: commit.clone(), old: "0".repeat(40) }],
             &[(&self.source, &self.source_tip), (&self.target, &self.target_tip)],
@@ -755,6 +1079,7 @@ impl Integration {
         if self.lock.is_none() {
             return Ok(());
         }
+        require_write_admission(&self.git)?;
         self.verify_before_edit()?;
         self.close()?;
         Ok(())
@@ -795,6 +1120,268 @@ impl Drop for Integration {
             let _ = self.close();
         }
     }
+}
+
+/// Whether a path belongs to the app's own project settings and Work Items records.
+fn is_intcad_path(path: &str) -> bool {
+    path == ".intcad" || path.starts_with(".intcad/")
+}
+
+/// The item id a `.intcad/work-items/<id>/...` path names.
+fn work_record_id(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix(".intcad/work-items/")?;
+    let (id, tail) = rest.split_once('/')?;
+    (!id.is_empty()
+        && !id.contains('/')
+        && !tail.is_empty()
+        && format::safe_id(id).is_ok())
+    .then_some(id)
+}
+
+/// Every blob under `.intcad/work-items` in one tree, by path and exact mode/blob.
+fn work_record_entries(
+    git: &Git,
+    tree: &str,
+) -> Result<BTreeMap<String, (String, String)>, IntegrationError> {
+    let output = git.output(&[
+        "ls-tree",
+        "-r",
+        "-z",
+        "--full-tree",
+        tree,
+        "--",
+        ".intcad/work-items",
+    ])?;
+    if !output.status.success() || !output.stderr.is_empty() {
+        return Err(IntegrationError::Invalid(
+            "could not inspect the Work Items tree".into(),
+        ));
+    }
+    let mut entries = BTreeMap::new();
+    for entry in output.stdout.split(|byte| *byte == 0) {
+        if entry.is_empty() {
+            continue;
+        }
+        let text = std::str::from_utf8(entry).map_err(|_| {
+            IntegrationError::Invalid("a Work Items tree path is not UTF-8".into())
+        })?;
+        let (metadata, path) = text
+            .split_once('\t')
+            .ok_or_else(|| IntegrationError::Invalid("invalid Work Items tree entry".into()))?;
+        let mut fields = metadata.split(' ');
+        let (Some(mode), Some(kind), Some(object), None) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            return Err(IntegrationError::Invalid(
+                "invalid Work Items tree metadata".into(),
+            ));
+        };
+        if kind != "blob" || !path.starts_with(".intcad/work-items/") {
+            continue;
+        }
+        entries.insert(path.into(), (mode.into(), object.into()));
+    }
+    Ok(entries)
+}
+
+/// Every entry under `.intcad` in one tree, with its exact mode, object kind and object. A
+/// non-regular entry is kept so provenance can refuse it instead of silently skipping it.
+fn protected_entries(
+    git: &Git,
+    tree: &str,
+) -> Result<BTreeMap<String, (String, String, String)>, IntegrationError> {
+    let output = git.output(&[
+        "ls-tree",
+        "-r",
+        "-z",
+        "--full-tree",
+        tree,
+        "--",
+        ".intcad",
+    ])?;
+    if !output.status.success() || !output.stderr.is_empty() {
+        return Err(IntegrationError::Invalid(
+            "could not inspect the protected project tree".into(),
+        ));
+    }
+    let mut entries = BTreeMap::new();
+    for entry in output.stdout.split(|byte| *byte == 0) {
+        if entry.is_empty() {
+            continue;
+        }
+        let text = std::str::from_utf8(entry).map_err(|_| {
+            IntegrationError::Invalid("a protected project tree path is not UTF-8".into())
+        })?;
+        let (metadata, path) = text
+            .split_once('\t')
+            .ok_or_else(|| IntegrationError::Invalid("invalid protected tree entry".into()))?;
+        let mut fields = metadata.split(' ');
+        let (Some(mode), Some(kind), Some(object), None) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            return Err(IntegrationError::Invalid(
+                "invalid protected tree metadata".into(),
+            ));
+        };
+        if path != ".intcad" && !path.starts_with(".intcad/") {
+            continue;
+        }
+        entries.insert(
+            path.into(),
+            (mode.into(), kind.into(), object.into()),
+        );
+    }
+    Ok(entries)
+}
+
+fn item_definition(
+    git: &Git,
+    tip: &str,
+    id: &str,
+) -> Result<(format::Item, Vec<u8>), IntegrationError> {
+    let path = format::Item::path(id);
+    let bytes = git.blob(tip, &path)?.ok_or_else(|| {
+        IntegrationError::Invalid(format!("`{id}` has no definition at {tip}"))
+    })?;
+    let item = format::parse_item(&bytes)
+        .map_err(|error| IntegrationError::Invalid(error.to_string()))?;
+    if item.id != id {
+        return Err(IntegrationError::Invalid(format!(
+            "`{path}` is not the definition of `{id}`"
+        )));
+    }
+    Ok((item, bytes))
+}
+
+/// An agent's integration may only bring Work Items record bytes that are exactly the current
+/// definition on the record's own task branch. Existing records stay in place; an agent cannot
+/// forge or rewrite one through a conflict choice or a contribution commit.
+fn require_agent_work_record_provenance(
+    git: &Git,
+    candidate_tree: &str,
+    target_tree: &str,
+) -> Result<(), IntegrationError> {
+    let candidate = protected_entries(git, candidate_tree)?;
+    let target = protected_entries(git, target_tree)?;
+    let mut owning: BTreeMap<String, BTreeMap<String, (String, String)>> = BTreeMap::new();
+    let paths: std::collections::BTreeSet<&String> =
+        candidate.keys().chain(target.keys()).collect();
+    for path in paths {
+        let candidate_entry = candidate.get(path);
+        if candidate_entry == target.get(path) {
+            continue;
+        }
+        let Some((mode, kind, object)) = candidate_entry else {
+            return Err(IntegrationError::Invalid(format!(
+                "automatic integration cannot delete protected project metadata or Work Items record `{path}`"
+            )));
+        };
+        if kind != "blob" || !matches!(mode.as_str(), "100644" | "100755") {
+            return Err(IntegrationError::Invalid(format!(
+                "automatic integration cannot land non-regular protected entry `{path}`"
+            )));
+        }
+        let Some(id) = work_record_id(path) else {
+            return Err(IntegrationError::Invalid(format!(
+                "automatic integration cannot change protected project metadata `{path}`"
+            )));
+        };
+        let entry = (mode.clone(), object.clone());
+        if !owning.contains_key(id) {
+            let reference = format!("refs/heads/task/{id}");
+            let Some(tip) = git.ref_target(&reference)? else {
+                return Err(IntegrationError::Invalid(format!(
+                    "automatic integration cannot introduce `{path}`; `{reference}` does not exist"
+                )));
+            };
+            owning.insert(id.into(), work_record_entries(git, &tip)?);
+        }
+        if owning[id].get(path) != Some(&entry) {
+            return Err(IntegrationError::Invalid(format!(
+                "automatic integration cannot change `{path}`; only the exact definition on `refs/heads/task/{id}` may land"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The task topology an agent may integrate. A contribution goes only to the task it was copied
+/// from; a child ticket's task goes only to its parent goal; and a goal's task goes only to the
+/// delivery target the goal recorded, as a review-only candidate.
+fn require_agent_task_topology(
+    git: &Git,
+    source_ref: &str,
+    target_ref: &str,
+    source_tip: &str,
+    target_tip: &str,
+) -> Result<(), IntegrationError> {
+    let general = || {
+        IntegrationError::Invalid(
+            "an agent integrates only its item's contribution into its own task, or a child ticket into its parent goal".into(),
+        )
+    };
+    if let Some(target_id) = target_ref.strip_prefix("refs/heads/task/") {
+        if target_id.is_empty()
+            || target_id.contains('/')
+            || format::safe_id(target_id).is_err()
+        {
+            return Err(general());
+        }
+        let contribution = format!("refs/heads/work/{target_id}/");
+        if let Some(branch) = source_ref.strip_prefix(&contribution)
+            && !branch.is_empty()
+            && !branch.contains('/')
+        {
+            return Ok(());
+        }
+        let Some(source_id) = source_ref.strip_prefix("refs/heads/task/") else {
+            return Err(general());
+        };
+        if source_id.is_empty()
+            || source_id.contains('/')
+            || source_id == target_id
+            || format::safe_id(source_id).is_err()
+        {
+            return Err(general());
+        }
+        let (target_item, _) = item_definition(git, target_tip, target_id)?;
+        let (source_item, _) = item_definition(git, source_tip, source_id)?;
+        let is_child = source_item.kind == "ticket"
+            && source_item
+                .links
+                .iter()
+                .any(|link| link.rel == "parent" && link.id == target_id);
+        if target_item.kind != "goal" || !is_child {
+            return Err(general());
+        }
+        return Ok(());
+    }
+
+    let Some(source_id) = source_ref.strip_prefix("refs/heads/task/") else {
+        return Err(IntegrationError::Invalid(
+            "an agent may only review the goal's recorded delivery target".into(),
+        ));
+    };
+    if source_id.is_empty() || source_id.contains('/') || format::safe_id(source_id).is_err() {
+        return Err(IntegrationError::Invalid(
+            "an agent may only review the goal's recorded delivery target".into(),
+        ));
+    }
+    let (source_item, source_bytes) = item_definition(git, source_tip, source_id)?;
+    if source_item.kind != "goal" {
+        return Err(IntegrationError::Invalid(
+            "an agent may only review the goal's recorded delivery target".into(),
+        ));
+    }
+    let recorded = super::kinds::goal(&source_bytes)
+        .map_err(|error| IntegrationError::Invalid(error.to_string()))?
+        .delivery_target;
+    if recorded.as_deref() != Some(target_ref) {
+        return Err(IntegrationError::Invalid(
+            "an agent may only review the goal's recorded delivery target".into(),
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -1040,6 +1627,11 @@ fn index_digest(worktree: &Path, admin: &Path) -> Result<String, IntegrationErro
         return Err(IntegrationError::Invalid("integration checkpoints do not support a split index".into()));
     }
     Ok(format!("{:x}", Sha256::digest(read_regular(&admin.join("index"))?)))
+}
+
+fn snapshot_id(snapshot: &Snapshot) -> Result<String, IntegrationError> {
+    let bytes = serde_json::to_vec(snapshot).map_err(|error| IntegrationError::Io(error.to_string()))?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
 fn snapshot(worktree: &Path, admin: &Path) -> Result<Snapshot, IntegrationError> {

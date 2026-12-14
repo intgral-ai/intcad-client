@@ -9,6 +9,22 @@ export const AccountEntry = createContext(true);
  * the same `workItemsCanComment` gate. */
 export const WorkItemsCanWrite = createContext(true);
 
+/** The app's own labels for the signed-in account. Recorded actors are opaque account ids; the
+ * page only ever shows them through this classification, never raw. */
+export const WorkItemsSelfActor = createContext<{ human: string; agent: string | null } | null>(null);
+
+/** The plain name for one recorded actor: you, the assistant for you, another account, or an
+ * account when signed out. The raw label belongs only in collapsed technical details. */
+export function useActorName() {
+  const self = useContext(WorkItemsSelfActor);
+  return (actor: string | null | undefined, words: TicketsState['strings']) => {
+    if (!actor || !self) return words.workItemsActorAnAccount;
+    if (actor === self.human) return words.workItemsActorYou;
+    if (self.agent && actor === self.agent) return words.workItemsActorAssistantForYou;
+    return words.workItemsActorAnother;
+  };
+}
+
 /** Whether the native Work Items owner slot blocks new page writes. */
 export const WorkItemsOwned = createContext(false);
 
@@ -51,8 +67,6 @@ export function ErrorNotice({ error, words, role = 'alert', context, retry }: {
   context?: string;
   retry?: ErrorRetry | null;
 }) {
-  const [open, setOpen] = useState(false);
-  const details = useId();
   const signIn = useNoticeSignIn(words);
   const owned = useContext(WorkItemsOwned);
   // Signed out, the banner replaces every write route with the sign-in route; the notice uses
@@ -67,7 +81,7 @@ export function ErrorNotice({ error, words, role = 'alert', context, retry }: {
   return (
     <div className="w-full break-words text-xs">
       <div role={role}>
-        <p>{visible.summary}</p>
+        {visible.summary && <p>{visible.summary}</p>}
         {writeAction && signIn.required && <p>{words.workItemsRecordSignInSummary}</p>}
         {visible.next && <p className="mt-0.5 text-muted-foreground">{visible.next}</p>}
         {visible.action === 'sign_in' && !signIn.action
@@ -81,6 +95,16 @@ export function ErrorNotice({ error, words, role = 'alert', context, retry }: {
             {action.label}
           </button>}
       </div>
+      <TechnicalDetails key={error.details} text={error.details} words={words} />
+    </div>
+  );
+}
+
+export function TechnicalDetails({ text, words }: { text: string; words: TicketsState['strings'] }) {
+  const [open, setOpen] = useState(false);
+  const details = useId();
+  return (
+    <>
       <button
         type="button"
         aria-expanded={open}
@@ -92,17 +116,17 @@ export function ErrorNotice({ error, words, role = 'alert', context, retry }: {
       </button>
       {open && (
         <div id={details} data-error-details className="mt-1">
-          <pre dir="auto" tabIndex={0} className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded border border-border bg-muted p-2 font-mono text-[11px]">{error.details}</pre>
+          <pre dir="auto" tabIndex={0} className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded border border-border bg-muted p-2 font-mono text-[11px]">{text}</pre>
           <button
             type="button"
-            onClick={() => post({ type: 'copy', text: error.details })}
+            onClick={() => post({ type: 'copy', text })}
             className="mt-1 inline-flex text-start underline underline-offset-2"
           >
             {words.workItemsTechnicalCopy}
           </button>
         </div>
       )}
-    </div>
+    </>
   );
 }
 

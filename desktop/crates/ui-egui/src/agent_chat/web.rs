@@ -263,6 +263,8 @@ pub fn state(app: &mut SolveApp) -> String {
     // The page is a web view, which orders right-to-left text itself; so is everything this words
     // on the way, helpers and the conversation's notices (phrases, worded here) included (#122).
     let _words = crate::i18n::reading_order();
+    #[cfg(not(target_arch = "wasm32"))]
+    let inbox = crate::tickets::inbox_page(app);
     let selected = selected_count(app);
     let stamp = app.session.document_stamp();
     let custom_models = custom_models_accepted(app);
@@ -368,7 +370,8 @@ pub fn state(app: &mut SolveApp) -> String {
                 "answered": answer.as_ref().map(|option| trf("ui.agent_chat_answered", &[("option", &option.words())])),
                 "options": options.iter().map(|option| json!({"id": option.id, "name": option.name, "kind": option.kind})).collect::<Vec<_>>(),
             }),
-            Item::Approval { id, title, answer, .. } => json!({"kind": "approval", "id": id, "title": title, "answer": answer}),
+            Item::Approval { id, title, allow_always, answer, .. } =>
+                json!({"kind": "approval", "id": id, "title": title, "allowAlways": allow_always, "answer": answer}),
             Item::Changes { steps, doc, undone } => {
                 json!({
                     "kind": "changes", "index": index, "label": trf("ui.agent_chat_changes", &[("n", &steps.to_string())]),
@@ -740,7 +743,17 @@ pub fn state(app: &mut SolveApp) -> String {
         // A next-step suggestion, for the line over the message box.
         fields.insert("suggestion".into(), super::predict::page(app));
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        page["workItemsInbox"] = json!(inbox);
+        page["ticketActivation"] = json!(crate::tickets::assistant_page_activation(app));
+    }
     page.to_string()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn page_ready(app: &mut SolveApp) {
+    crate::tickets::activate_assistant_page(app);
 }
 
 /// One message from the page, as JSON `{"type": …}`. Only these are acted on, each checked
@@ -779,6 +792,12 @@ pub fn act(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> std::resul
     let text = |name: &str| action.get(name).and_then(Value::as_str);
     let index = |name: &str| action.get(name).and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok());
     match text("type").ok_or("no type")? {
+        #[cfg(not(target_arch = "wasm32"))]
+        "ticket_work_items_request_open" | "ticket_work_items_request_respond" => {
+            let result = crate::tickets::receive_work_items_request(app, &action, true, text("type") == Some("ticket_work_items_request_open"));
+            ctx.request_repaint();
+            result?;
+        }
         "dfm_check" => run_check(app),
         "dfm_poll" => poll_check(app),
         "finding" => {

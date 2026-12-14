@@ -629,7 +629,9 @@ impl AssistantWeb {
         #[cfg(target_os = "linux")]
         self.latest.set(Some(at));
         let backing = if assistant { web::backing(solve, ctx) } else { ctx.global_style().visuals.panel_fill };
-        if self.view.is_none() && !self.create(ctx, frame, at, backing) {
+        // The generation this page instance is made with; its own `ready` must echo it.
+        let generation = if assistant { 0 } else { solidcraft_ui_egui::tickets::page_generation(solve) };
+        if self.view.is_none() && !self.create(ctx, frame, at, backing, generation) {
             // No web view on this machine: the panel says why and offers Retry; it does not draw
             // a second conversation.
             if assistant {
@@ -719,7 +721,16 @@ impl AssistantWeb {
             Some("ready") => {
                 self.told.clear();
                 if self.page == Page::Tickets {
-                    solidcraft_ui_egui::tickets::goal_page_reset(solve, true);
+                    // Only the page instance the host created for this generation is admitted:
+                    // a page it replaced can still have its own handshake waiting, and that one
+                    // names the generation before this reopen, so it admits nothing.
+                    let echoed = value.get("generation").and_then(serde_json::Value::as_str);
+                    let current = solidcraft_ui_egui::tickets::page_generation(solve).to_string();
+                    if solidcraft_ui_egui::tickets::page_open(solve) && echoed == Some(current.as_str()) {
+                        solidcraft_ui_egui::tickets::goal_page_reset(solve, true);
+                    }
+                } else {
+                    web::page_ready(solve);
                 }
                 #[cfg(target_os = "linux")]
                 {
@@ -775,7 +786,7 @@ impl AssistantWeb {
         }
     }
 
-    fn create(&mut self, ctx: &egui::Context, frame: &eframe::Frame, at: Placed, backing: egui::Color32) -> bool {
+    fn create(&mut self, ctx: &egui::Context, frame: &eframe::Frame, at: Placed, backing: egui::Color32, generation: u64) -> bool {
         #[cfg(target_os = "linux")]
         {
             if !self.gtk && !start_gtk() {
@@ -856,12 +867,15 @@ impl AssistantWeb {
         let builder = if self.page == Page::Tickets {
             let inbox = self.inbox.clone();
             let repaint = ctx.clone();
-            builder.with_on_page_load_handler(move |event, _url| {
-                if matches!(event, wry::PageLoadEvent::Started) {
-                    inbox.borrow_mut().push(r#"{"type":"tickets-page-loading"}"#.into());
-                    repaint.request_repaint();
-                }
-            })
+            builder
+                // A page instance is told the generation the host gave it; its `ready` echoes it.
+                .with_initialization_script(format!("window.__ticketsPageGeneration = \"{generation}\";"))
+                .with_on_page_load_handler(move |event, _url| {
+                    if matches!(event, wry::PageLoadEvent::Started) {
+                        inbox.borrow_mut().push(r#"{"type":"tickets-page-loading"}"#.into());
+                        repaint.request_repaint();
+                    }
+                })
         } else { builder };
         // See-through outside what the page draws, where a view can be: the page rounds its own
         // corners, and the panel's frame (its border and shadow) shows around them.

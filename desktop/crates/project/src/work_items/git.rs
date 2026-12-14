@@ -162,7 +162,12 @@ pub struct Git {
     version: Version,
     index: Option<PathBuf>,
     exact_local_objects: bool,
+    inbox_read: bool,
+    strict_refs: bool,
     history_budget: Option<Arc<Mutex<HistoryBudget>>>,
+    /// The window write scope this handle was opened in. It travels with clones and across
+    /// threads; the shared record boundary refuses a stale token.
+    window_write: Option<u64>,
     facts: RepoFacts,
 }
 
@@ -321,8 +326,7 @@ pub(crate) fn test_fact_clear_count() -> usize {
     TEST_FACT_CLEARS.with(std::cell::Cell::get)
 }
 #[cfg(any(test, feature = "test-support"))]
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn set_test_spawn_cost(cost: Duration) {
+pub fn set_test_spawn_cost(cost: Duration) {
     TEST_SPAWN_COST_MS.with(|ms| ms.set(cost.as_millis() as u64));
 }
 #[cfg(any(test, feature = "test-support"))]
@@ -429,6 +433,20 @@ pub(super) const UNSAFE_SCRATCH_CONFIG: &str =
     r"^(filter\..*\.(clean|smudge|process)|merge\..*\.driver|core\.fsmonitor)$";
 
 impl Git {
+    /// Apply one outer allowance to the read-only commands of a window request.
+    pub(crate) fn with_window_evidence<T>(run: impl FnOnce() -> T) -> T {
+        let until = Instant::now() + Duration::from_secs(60);
+        let previous = WINDOW_EVIDENCE.replace(Some(new_history_budget(until, 2048, Duration::from_secs(60))));
+        struct Restore(Option<Arc<Mutex<HistoryBudget>>>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                WINDOW_EVIDENCE.replace(self.0.take());
+            }
+        }
+        let _restore = Restore(previous);
+        run()
+    }
+
     /// Open an existing repository whose root is exactly `root`. A design inside a larger
     /// repository is ambiguous for a project and is refused.
     pub fn open(root: &Path) -> Result<Self, GitError> {
@@ -464,7 +482,10 @@ impl Git {
             version,
             index: None,
             exact_local_objects: false,
+            inbox_read: WINDOW_EVIDENCE.with(|budget| budget.borrow().is_some()),
+            strict_refs: false,
             history_budget: None,
+            window_write: super::action::current_window_write(),
             facts: RepoFacts::default(),
         })
     }
@@ -492,7 +513,10 @@ impl Git {
             version,
             index: None,
             exact_local_objects: true,
+            inbox_read: WINDOW_EVIDENCE.with(|budget| budget.borrow().is_some()),
+            strict_refs: false,
             history_budget: Some(budget),
+            window_write: super::action::current_window_write(),
             facts: RepoFacts::default(),
         })
     }
@@ -518,6 +542,23 @@ impl Git {
             Some(1) => Ok(None),
             _ => Err(git_failed("symbolic-ref", &output)),
         }
+    }
+
+    /// Capture a local definition for an approval without starting a transport.
+    pub(super) fn approval_blob(root: &Path, object: &str) -> Result<Vec<u8>, GitError> {
+        let root = canonical(root)?;
+        let metadata = std::fs::symlink_metadata(root.join(".git"))
+            .map_err(|error| GitError::Repository(error.to_string()))?;
+        if !metadata.is_dir() && !metadata.is_file() {
+            return Err(GitError::Repository("the project checkout is unavailable".into()));
+        }
+        let output = bounded_history_output(
+            &root, &["cat-file", "blob", object], HISTORY_COMMAND_BYTES, Instant::now() + HISTORY_COMMAND_TIME,
+        )?;
+        if !output.status.success() || !output.stderr.is_empty() {
+            return Err(git_failed("read approval definition", &output));
+        }
+        Ok(output.stdout)
     }
 
     /// The root Work Items treats as the project.
@@ -608,8 +649,12 @@ impl Git {
             configs.clear();
         }
         let output = self.output(args)?;
-        if !output.status.success() {
+        if !output.status.success() || (self.inbox_read && !output.stderr.is_empty()) {
             return Err(git_failed(display_command(args), &output));
+        }
+        if self.inbox_read {
+            return std::str::from_utf8(&output.stdout).map(|text| text.trim_end().to_owned())
+                .map_err(|_| GitError::Repository("could not decode the complete Git evidence".into()));
         }
         Ok(String::from_utf8_lossy(&output.stdout)
             .trim_end()
@@ -697,6 +742,11 @@ impl Git {
         self.facts.clears.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// The window write scope this handle was opened in, if any.
+    pub(crate) fn window_write(&self) -> Option<u64> {
+        self.window_write
+    }
+
     /// A handle for one operation, with fresh repository-fact caches. Jobs capture this at
     /// admission; facts then cannot go stale across operations that reuse the store's handle.
     pub(crate) fn operation(&self) -> Self {
@@ -709,6 +759,21 @@ impl Git {
     /// Read exact Git objects without replacement refs or lazy network fetches.
     pub(crate) fn exact_local_objects(mut self) -> Self {
         self.exact_local_objects = true;
+        self
+    }
+
+    /// Opt in to the inbox projection's incomplete-read policy on this handle only.
+    pub fn for_inbox_read(mut self) -> Self {
+        self.inbox_read = true;
+        self
+    }
+
+    pub(super) fn is_inbox_read(&self) -> bool {
+        self.inbox_read
+    }
+
+    pub(super) fn with_strict_refs(mut self) -> Self {
+        self.strict_refs = true;
         self
     }
 
@@ -742,9 +807,98 @@ impl Git {
         self.history_budget.is_some()
     }
 
+    /// Reuse the caller's read budget, or start one when entering from a writer.
+    pub(super) fn evidence_reads(&self) -> Self {
+        if self.has_history_budget() { self.clone() } else { self.bounded_history(false) }
+    }
+
+    /// Read a batch of exact object specifications using Git's length-framed protocol.
+    /// Missing objects remain positional; a limit or invalid frame refuses the whole batch.
+    pub(super) fn batch_blobs(&self, specs: &[String]) -> Result<Vec<Option<Vec<u8>>>, GitError> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(error) = take_test_blob_failure() {
+            return Err(error);
+        }
+        let git = self.evidence_reads();
+        let invalid = || GitError::Repository("could not read the exact Git blob batch".into());
+        let mut blobs = Vec::with_capacity(specs.len());
+        for chunk in specs.chunks(32) {
+            let mut input = String::new();
+            for spec in chunk {
+                if spec.is_empty() || spec.contains(['\n', '\r', '\0']) {
+                    return Err(invalid());
+                }
+                input.push_str(spec);
+                input.push('\n');
+            }
+            let output = git.output_stdin(&["cat-file", "--batch"], input.as_bytes())?;
+            if !output.status.success() {
+                return Err(git_failed("cat-file --batch", &output));
+            }
+            let mut rest = output.stdout.as_slice();
+            for spec in chunk {
+                let line = rest.iter().position(|byte| *byte == b'\n').ok_or_else(invalid)?;
+                let header = std::str::from_utf8(&rest[..line]).map_err(|_| invalid())?;
+                rest = &rest[line + 1..];
+                if header.strip_suffix(" missing") == Some(spec.as_str()) {
+                    blobs.push(None);
+                    continue;
+                }
+                let mut fields = header.split(' ');
+                let (Some(oid), Some(kind), Some(size), None) =
+                    (fields.next(), fields.next(), fields.next(), fields.next())
+                else { return Err(invalid()) };
+                if !matches!(oid.len(), 40 | 64) || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(invalid());
+                }
+                let len = size.parse::<usize>().map_err(|_| invalid())?;
+                if rest.get(len) != Some(&b'\n') {
+                    return Err(invalid());
+                }
+                blobs.push((kind == "blob").then(|| rest[..len].to_vec()));
+                rest = &rest[len + 1..];
+            }
+            if !rest.is_empty() {
+                return Err(invalid());
+            }
+        }
+        Ok(blobs)
+    }
+
+    /// Exact object types in request order, preserving missing objects.
+    pub(super) fn batch_kinds(&self, objects: &[String]) -> Result<Vec<Option<String>>, GitError> {
+        if objects.is_empty() {
+            return Ok(Vec::new());
+        }
+        let invalid = || GitError::Repository("could not read the exact Git object types".into());
+        let mut input = String::new();
+        for oid in objects {
+            if !matches!(oid.len(), 40 | 64) || !oid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err(invalid());
+            }
+            input.push_str(oid);
+            input.push('\n');
+        }
+        let output = self.evidence_reads().output_stdin(
+            &["cat-file", "--batch-check=%(objecttype)"], input.as_bytes(),
+        )?;
+        if !output.status.success() {
+            return Err(git_failed("cat-file --batch-check", &output));
+        }
+        let text = std::str::from_utf8(&output.stdout).map_err(|_| invalid())?;
+        if text.lines().count() != objects.len() {
+            return Err(invalid());
+        }
+        objects.iter().zip(text.lines()).map(|(oid, kind)| match kind {
+            "commit" | "blob" | "tree" | "tag" => Ok(Some(kind.into())),
+            _ if kind.strip_suffix(" missing") == Some(oid.as_str()) => Ok(None),
+            _ => Err(invalid()),
+        }).collect()
+    }
+
     /// Only real branch names, not symbolic aliases or peeled revisions. Run
     /// off-thread with a history budget; `--count` also caps picker result rows.
-    pub(super) fn direct_history_branches(&self, pattern: &str) -> Result<Vec<(String, String)>, GitError> {
+    pub fn direct_history_branches(&self, pattern: &str) -> Result<Vec<(String, String)>, GitError> {
         const MAX_PICKER_REFS: usize = 1024;
         debug_assert!(self.has_history_budget());
         let count = format!("--count={}", MAX_PICKER_REFS + 1);
@@ -825,12 +979,59 @@ impl Git {
         {
             return Ok(answer);
         }
-        let answer = self.text(&["rev-parse", "--is-shallow-repository"])? == "true";
+        let answer = match self.text(&["rev-parse", "--is-shallow-repository"])?.as_str() {
+            "true" => true,
+            "false" => false,
+            _ => return Err(GitError::Repository("could not verify whether local Git history is shallow".into())),
+        };
         if !test_facts_disabled() {
             *self.facts.shallow.lock()
                 .map_err(|_| GitError::Repository("the repository facts cache is unavailable".into()))? = Some(answer);
         }
         Ok(answer)
+    }
+
+    /// Refuse a repository whose local objects cannot prove complete evidence: a partial clone,
+    /// a shallow repository, or a promisor pack (even if its remote setting was removed).
+    pub(crate) fn require_complete_local_objects(&self) -> Result<(), GitError> {
+        if self.is_partial_clone()? {
+            return Err(GitError::Repository(
+                "a partial clone has incomplete local objects; complete local Git evidence is required".into(),
+            ));
+        }
+        if self.is_shallow()? {
+            return Err(GitError::Repository(
+                "a shallow repository has incomplete local history; complete local Git evidence is required".into(),
+            ));
+        }
+        let packs = self.root().join(self.text(&["rev-parse", "--git-path", "objects/pack"])?);
+        match std::fs::read_dir(packs) {
+            Ok(entries) => {
+                for (index, entry) in entries.enumerate() {
+                    if index == 4096 {
+                        return Err(GitError::ReadLimited);
+                    }
+                    let entry = entry.map_err(|_| {
+                        GitError::Repository("could not inspect local Git packs".into())
+                    })?;
+                    if Path::new(&entry.file_name())
+                        .extension()
+                        .is_some_and(|extension| extension == "promisor")
+                    {
+                        return Err(GitError::Repository(
+                            "a promisor pack has incomplete local objects; complete local Git evidence is required".into(),
+                        ));
+                    }
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {
+                return Err(GitError::Repository(
+                    "could not inspect local Git packs".into(),
+                ))
+            }
+        }
+        Ok(())
     }
 
     /// The status entries of the work tree and index.
@@ -1056,15 +1257,28 @@ impl Git {
         ];
         args.extend(patterns.iter().map(OsString::from));
         let output = self.output(&args)?;
-        if !output.status.success() {
+        let strict = self.inbox_read || self.strict_refs;
+        if !output.status.success() || (strict && !output.stderr.is_empty()) {
             return Err(git_failed("for-each-ref", &output));
         }
         let mut refs = Vec::new();
         for line in output.stdout.split(|byte| *byte == b'\n') {
+            if line.is_empty() {
+                continue;
+            }
+            let malformed = || GitError::Repository("could not read the complete local ref list".into());
+            if strict && (std::str::from_utf8(line).is_err() || !line.contains(&0)) {
+                return Err(malformed());
+            }
             let line = String::from_utf8_lossy(line);
             let Some((name, object)) = line.split_once('\0') else {
                 continue;
             };
+            if strict && (!name.starts_with("refs/") || !matches!(object.len(), 40 | 64)
+                || !object.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            {
+                return Err(malformed());
+            }
             if name.is_empty() {
                 continue;
             }
@@ -1261,7 +1475,7 @@ impl Git {
     pub(crate) fn tree_entry(&self, tree: &str, path: &str) -> Result<Option<(String, String)>, GitError> {
         let args = ["--literal-pathspecs", "ls-tree", "--full-tree", "-z", tree, "--", path];
         let output = self.output(&args)?;
-        if !output.status.success() {
+        if !output.status.success() || (self.inbox_read && !output.stderr.is_empty()) {
             return Err(git_failed("ls-tree", &output));
         }
         if output.stdout.is_empty() {
@@ -1278,6 +1492,35 @@ impl Git {
             }
             _ => Err(GitError::Repository(format!("could not read the exact tree entry for `{path}`"))),
         }
+    }
+
+    /// Resolve a whole checkout write set without one process per path.
+    pub(super) fn checkout_entries(
+        &self,
+        tree: &str,
+        paths: &[String],
+    ) -> Result<std::collections::BTreeMap<String, String>, GitError> {
+        let mut entries = std::collections::BTreeMap::new();
+        let invalid = || GitError::Repository("could not verify the exact checkout tree entries".into());
+        for chunk in paths.chunks(16) {
+            let mut args = vec!["--literal-pathspecs", "ls-tree", "--full-tree", "-z", tree, "--"];
+            args.extend(chunk.iter().map(String::as_str));
+            let output = self.output(&args)?;
+            if !output.status.success() {
+                return Err(git_failed("ls-tree", &output));
+            }
+            let text = std::str::from_utf8(&output.stdout).map_err(|_| invalid())?;
+            for entry in text.split_terminator('\0') {
+                let (meta, path) = entry.split_once('\t').ok_or_else(invalid)?;
+                let (mode, _) = meta.split_once(' ').ok_or_else(invalid)?;
+                if !chunk.iter().any(|name| name == path)
+                    || entries.insert(path.to_owned(), mode.to_owned()).is_some()
+                {
+                    return Err(invalid());
+                }
+            }
+        }
+        Ok(entries)
     }
 
     fn with_temporary_index<T>(&self, use_index: impl FnOnce(&Self) -> Result<T, GitError>) -> Result<T, GitError> {
@@ -1397,15 +1640,17 @@ impl Git {
             return Ok(());
         }
         let zero = "0000000000000000000000000000000000000000";
-        // The implicit stdin transaction has supported create/update/verify well past the 2.26
-        // Work Items floor.
+        // NUL framing leaves each ref name in one field. Git validates the exact names
+        // when preparing the whole transaction; verifying each pin needs no separate child.
         let mut script = String::new();
         for (name, object) in expected {
-            self.text(&["check-ref-format", name])?;
+            if !name.starts_with("refs/") || name.contains('\0') {
+                return Err(GitError::Repository("expected a full ref name for the verification".into()));
+            }
             if !matches!(object.len(), 40 | 64) || !object.bytes().all(|byte| byte.is_ascii_hexdigit()) {
                 return Err(GitError::Repository("expected a pinned Git object id".into()));
             }
-            script.push_str(&format!("option no-deref\nverify {name} {object}\n"));
+            script.push_str(&format!("option no-deref\0verify {name}\0{object}\0"));
         }
         for update in updates {
             self.text(&["check-ref-format", &update.name])?;
@@ -1414,19 +1659,19 @@ impl Git {
             }) {
                 return Err(GitError::Repository("expected pinned object ids for the ref update".into()));
             }
-            script.push_str("option no-deref\n");
+            script.push_str("option no-deref\0");
             if update.old == zero {
-                script.push_str(&format!("create {} {}\n", update.name, update.new));
+                script.push_str(&format!("create {}\0{}\0", update.name, update.new));
             } else {
                 script.push_str(&format!(
-                    "update {} {} {}\n",
+                    "update {}\0{}\0{}\0",
                     update.name, update.new, update.old
                 ));
             }
         }
         let output = self.output_stdin(&[
             OsStr::new("-c"), self.no_hooks_option().as_os_str(),
-            OsStr::new("update-ref"), OsStr::new("--stdin"),
+            OsStr::new("update-ref"), OsStr::new("--stdin"), OsStr::new("-z"),
         ], script.as_bytes())?;
         if !output.status.success() {
             return Err(git_failed("update-ref --stdin", &output));
@@ -1534,10 +1779,11 @@ impl Git {
             return Err(GitError::Repository("injected ref read failure".into()));
         }
         let output = self.output(&["show-ref", "--verify", "--quiet", name])?;
-        if !output.status.success() {
-            return Ok(None);
+        match output.status.code() {
+            Some(0) => Ok(Some(self.resolve(name)?)),
+            status if status == Some(1) || !self.inbox_read => Ok(None),
+            _ => Err(git_failed("show-ref", &output)),
         }
-        Ok(Some(self.resolve(name)?))
     }
 
     /// Add a detached worktree at a private path, based on `revision`.
@@ -1623,6 +1869,10 @@ impl Git {
     /// `git worktree list --porcelain` writes one `worktree <path>` line per entry, then a
     /// `branch <ref>` line for an attached checkout and nothing for a detached one. The parser
     /// keeps the raw path; callers compare it with their own path.
+    pub fn main_worktree_ref(&self) -> Result<Option<String>, GitError> {
+        Ok(self.worktrees()?.into_iter().next().and_then(|worktree| worktree.branch))
+    }
+
     pub(super) fn worktrees(&self) -> Result<Vec<WorktreeEntry>, GitError> {
         // `-z` first arrived in Git 2.36. Older Git is asked without it, and its C-quoted
         // paths are decoded here.
@@ -1762,6 +2012,7 @@ fn run_definition_protocol(
 
 /// The installed Git version.
 pub fn version() -> Result<Version, GitError> {
+    note_spawn();
     let output = crate::path::git_program()
         .arg("version")
         .env_remove("GIT_DIR")
@@ -1841,6 +2092,12 @@ fn run_git_with<S: AsRef<OsStr>>(
     index: Option<&Path>,
     exact_local_objects: bool,
 ) -> Result<Output, GitError> {
+    if WINDOW_EVIDENCE.with(|budget| budget.borrow().is_some()) {
+        return match input {
+            Some(input) => bounded_history_output_stdin(directory, args, input, HISTORY_COMMAND_BYTES, Instant::now() + Duration::from_secs(60)),
+            None => bounded_history_output(directory, args, HISTORY_COMMAND_BYTES, Instant::now() + Duration::from_secs(60)),
+        };
+    }
     let mut command = git_command(directory, index, exact_local_objects)?;
     command.args(args);
     if input.is_some() {
@@ -1864,18 +2121,41 @@ fn run_git_with<S: AsRef<OsStr>>(
         .map_err(|error| GitError::Repository(format!("`git` did not finish: {error}")))
 }
 
+thread_local! {
+    static WINDOW_EVIDENCE: std::cell::RefCell<Option<Arc<Mutex<HistoryBudget>>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn window_evidence_output(
+    cap: usize, until: Instant, input: usize,
+    run: impl FnOnce(usize, Instant) -> Result<Output, GitError>,
+) -> Result<Output, GitError> {
+    let Some(budget) = WINDOW_EVIDENCE.with(|budget| budget.borrow().clone()) else {
+        return run(cap, until);
+    };
+    let mut budget = budget.lock().map_err(|_| GitError::ReadLimited)?;
+    budget.commands = budget.commands.checked_sub(1).ok_or(GitError::ReadLimited)?;
+    budget.bytes = budget.bytes.checked_sub(input).ok_or(GitError::ReadLimited)?;
+    let output = run(cap.min(budget.bytes), until.min(budget.until))?;
+    budget.bytes -= output.stdout.len() + output.stderr.len();
+    Ok(output)
+}
+
 fn bounded_history_output<S: AsRef<OsStr>>(
     directory: &Path, args: &[S], cap: usize, until: Instant,
 ) -> Result<Output, GitError> {
-    let mut command = bounded_history_command(directory, args)?;
-    capture_history_output(&mut command, cap, until)
+    window_evidence_output(cap, until, 0, |cap, until| {
+        let mut command = bounded_history_command(directory, args)?;
+        capture_history_output(&mut command, cap, until)
+    })
 }
 
 fn bounded_history_output_stdin<S: AsRef<OsStr>>(
     directory: &Path, args: &[S], input: &[u8], cap: usize, until: Instant,
 ) -> Result<Output, GitError> {
-    let mut command = bounded_history_command(directory, args)?;
-    capture_history_output_stdin(&mut command, input, cap, until)
+    window_evidence_output(cap, until, input.len(), |cap, until| {
+        let mut command = bounded_history_command(directory, args)?;
+        capture_history_output_stdin(&mut command, input, cap, until)
+    })
 }
 
 fn bounded_history_command<S: AsRef<OsStr>>(directory: &Path, args: &[S]) -> Result<Command, GitError> {

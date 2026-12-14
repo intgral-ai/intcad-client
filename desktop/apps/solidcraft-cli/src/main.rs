@@ -93,7 +93,7 @@ const USAGE_SNAPSHOT: &str = "  intcad-cli snapshot <script|design> [--in design
 /// `render`'s lines in the usage.
 const USAGE_RENDER: &str = "  intcad-cli render <script|design> --out image.png [--setup NAME] [--width W] [--height H] [--transparent] [--overwrite] [--timeout SECONDS]\n      [--progressive] [--samples N] [--max-depth N] [--seed N] [--exposure EV] [--lighting FILE.json] [--environment FILE.json] [--tone-map reinhard|aces_fitted]\n";
 /// `exec`'s lines in the usage.
-const USAGE_EXEC: &str = "  intcad-cli exec <command> [json-params] [--in design.sc]\n      (--in sets the project for work_item.* commands; other commands still run on an empty design)\n";
+const USAGE_EXEC: &str = "  intcad-cli exec <command> [json-params] [--in design.sc]\n      (--in sets the project for work_item.* commands; other commands still run on an empty design)\n      (work_item.* reads work; item writes refuse because this CLI has no signed-in account)\n";
 /// `commands`'s lines in the usage.
 const USAGE_COMMANDS: &str = "  intcad-cli commands\n";
 /// `recipe`'s lines in the usage.
@@ -1251,12 +1251,18 @@ mod record_exec_tests {
             title: "Legacy ticket".into(),
             ..Default::default()
         }, &host.assistant(), &host.limit).unwrap();
-        let item = store.create(CreateDraft {
+        let actor = intcad_project::work_items::Actor::human("test-account").unwrap();
+        let goal = store.create_as(&actor, CreateDraft {
+            kind: "goal".into(),
+            title: "Review goal".into(),
+            ..Default::default()
+        }).unwrap();
+        let item = store.create_as(&actor, CreateDraft {
             kind: "ticket".into(),
             title: "Work Item".into(),
             ..Default::default()
         }).unwrap();
-        let evidence = store.comment(&item.item.id, "CLI tests", "A recorded comment", Some("comment")).unwrap();
+        let evidence = store.comment(&item.item.id, &actor, "A recorded comment", Some("comment")).unwrap();
         let before = snapshot(root);
         for &(id, access) in RECORD_COMMANDS {
             if access != RecordAccess::Read {
@@ -1266,6 +1272,8 @@ mod record_exec_tests {
                 "ticket.inspect" => json!({"id": ticket.id}),
                 "work_item.inspect" => json!({"id": item.item.id}),
                 "work_item.history" => json!({"item": item.item.id}),
+                "work_item.gate" => json!({"goal": goal.item.id}),
+                "work_item.open_decisions" => json!({"ids": [goal.item.id]}),
                 "work_item.verify_volume" => json!({
                     "current": item.commit, "evidence": evidence.commit, "item": item.item.id,
                     "event": "comment", "requirement": "volume",
@@ -1273,13 +1281,7 @@ mod record_exec_tests {
                 _ => json!({}),
             };
             let result = exec_record(&made.design, id, params);
-            if matches!(id, "work_item.gate" | "work_item.open_decisions") {
-                // These are classified reads reserved for a later dispatcher.
-                let error = result.unwrap_err();
-                assert!(error.starts_with(&format!("unknown command `{id}`")), "{error}");
-            } else {
-                assert!(result.is_ok(), "{id}: {result:?}");
-            }
+            assert!(result.is_ok(), "{id}: {result:?}");
             assert!(snapshot(root) == before, "{id} changed the project files or Git state");
         }
     }

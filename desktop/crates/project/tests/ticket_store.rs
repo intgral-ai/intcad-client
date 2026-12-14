@@ -155,6 +155,7 @@ fn guarded_quota_refuses_a_truncated_project_count_before_writing() {
         enabled: true,
         account: Some(Person { account: "synthetic-account".into(), name: "Test User".into() }),
         limit: tickets::Limit { plan: tickets::Plan::Free, projects: vec![other.project.root().to_path_buf()] },
+        agent: None,
     };
     let root = active.project.root();
     let scope = PathScope::new([root.to_path_buf()]);
@@ -180,6 +181,7 @@ fn guarded_ticket_quota_counts_host_projects_outside_the_requests_file_scope() {
         enabled: true,
         account: Some(Person { account: "synthetic-account".into(), name: "Test User".into() }),
         limit: tickets::Limit { plan: tickets::Plan::Free, projects: vec![other.project.root().to_path_buf()] },
+        agent: None,
     };
     let draft = || Draft { title: "Synthetic ticket".into(), ..Default::default() };
     for _ in 1..tickets::FREE_TICKETS {
@@ -231,6 +233,7 @@ fn quota_read_failure_refuses_without_disclosing_another_projects_path() {
         enabled: true,
         account: Some(Person { account: "synthetic-account".into(), name: "Test User".into() }),
         limit: tickets::Limit { plan: tickets::Plan::Free, projects: vec![scratch.0.join("private-quota-folder")] },
+        agent: None,
     };
     let scope = PathScope::new([active.project.root().to_path_buf()]);
     let error = target.create_ticket(&mut session, &host, &scope, "ticket.draft", &json!({"title":"No write"})).unwrap().unwrap_err().to_string();

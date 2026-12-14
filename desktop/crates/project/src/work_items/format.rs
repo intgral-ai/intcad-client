@@ -6,6 +6,7 @@
 
 use std::fmt;
 
+use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
@@ -17,6 +18,10 @@ pub const ITEM_FILE: &str = "item.json";
 pub const EVENTS_DIR: &str = "events";
 /// The directory, relative to the project root, that holds every item.
 pub const ROOT: &str = "work-items";
+
+/// The core members every item definition writes, which must appear once and which a draft's
+/// extension map must not set.
+pub const ITEM_MEMBERS: [&str; 7] = ["v", "id", "kind", "title", "key", "description", "links"];
 
 /// The item kinds of version 1. A kind outside this set is preserved but not interpreted.
 pub const KINDS: [&str; 4] = ["goal", "ticket", "requirement", "decision"];
@@ -97,6 +102,8 @@ pub enum FormatError {
     Missing(&'static str, String),
     /// A newer version is read-only in this build.
     NewerVersion { found: u32, supported: u32 },
+    /// A core member appears more than once, so the decoded value cannot prove which was meant.
+    Duplicate { member: &'static str, id: String },
     /// An identity is not a single safe path component.
     UnsafeId(String),
 }
@@ -112,6 +119,10 @@ impl fmt::Display for FormatError {
                     "format version {found} is newer than the supported version {supported}; open it read-only"
                 )
             }
+            Self::Duplicate { member, id } => write!(
+                f,
+                "`{id}` repeats the `{member}` member; a definition must name it once"
+            ),
             Self::UnsafeId(id) => write!(f, "`{id}` is not a safe single path component"),
         }
     }
@@ -208,8 +219,60 @@ pub fn parse_item(bytes: &[u8]) -> Result<Item, FormatError> {
             supported: SCHEMA_VERSION,
         });
     }
+    if let Some(member) = duplicate_member(bytes, &ITEM_MEMBERS)? {
+        return Err(FormatError::Duplicate {
+            member,
+            id: item.id,
+        });
+    }
     item.validate()?;
     Ok(item)
+}
+
+/// Refuse a core member that appears more than once in the raw object. `serde_json` keeps the
+/// last duplicate silently, so the decoded value alone cannot prove which one was written.
+fn duplicate_member(
+    bytes: &[u8],
+    members: &'static [&'static str],
+) -> Result<Option<&'static str>, FormatError> {
+    struct Scan {
+        members: &'static [&'static str],
+    }
+
+    impl<'de> Visitor<'de> for Scan {
+        type Value = Option<&'static str>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a Work Item definition object")
+        }
+
+        fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+        where
+            A: MapAccess<'de>,
+        {
+            let mut seen: Vec<&'static str> = Vec::new();
+            let mut duplicate = None;
+            while let Some(key) = map.next_key::<String>()? {
+                if let Some(member) = self
+                    .members
+                    .iter()
+                    .copied()
+                    .find(|member| *member == key.as_str())
+                {
+                    if seen.contains(&member) && duplicate.is_none() {
+                        duplicate = Some(member);
+                    }
+                    seen.push(member);
+                }
+                map.next_value::<IgnoredAny>()?;
+            }
+            Ok(duplicate)
+        }
+    }
+
+    serde_json::Deserializer::from_slice(bytes)
+        .deserialize_map(Scan { members })
+        .map_err(FormatError::Json)
 }
 
 /// Parse one event file. The directory, not the file, identifies its item.
@@ -239,6 +302,13 @@ pub fn event_bytes(event: &Event) -> Result<Vec<u8>, FormatError> {
     let mut bytes = serde_json::to_vec_pretty(event)?;
     bytes.push(b'\n');
     Ok(bytes)
+}
+
+/// The id of a definition path, when it is exactly `.intcad/work-items/<id>/item.json`.
+pub fn definition_id(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix(&format!(".intcad/{ROOT}/"))?;
+    let id = rest.strip_suffix(&format!("/{ITEM_FILE}"))?;
+    (!id.is_empty() && !id.contains('/')).then_some(id)
 }
 
 /// The id of an event file path, when it is under the item's event directory.
@@ -375,6 +445,15 @@ mod tests {
         assert_eq!(next_key("ticket", &[]), "T01");
         assert_eq!(next_key("ticket", &["T01".into(), "T03".into()]), "T04");
         assert_eq!(next_key("goal", &["G02".into()]), "G03");
+    }
+
+    #[test]
+    fn definition_paths_are_identified_by_the_item_directory() {
+        let id = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
+        assert_eq!(definition_id(&Item::path(id)), Some(id));
+        assert_eq!(definition_id(&Item::event_path(id, "e1")), None);
+        assert_eq!(definition_id(".intcad/work-items/import/x.json"), None);
+        assert_eq!(definition_id(&format!(".intcad/work-items/{id}/events/notes/item.json")), None);
     }
 
     #[test]

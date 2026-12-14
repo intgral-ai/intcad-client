@@ -13,8 +13,9 @@ import { full, lines, MAX_TEXT, MAX_TITLE, refusalText } from './shared';
 import type { Full } from './shared';
 import { TicketView } from './TicketView';
 import { retireSessionToasts } from './steps';
-import { AccountEntry, LegacyErrorNotice, WorkItemsOwned, WorkItemsCanWrite } from './ErrorNotice';
+import { AccountEntry, LegacyErrorNotice, WorkItemsOwned, WorkItemsCanWrite, WorkItemsSelfActor } from './ErrorNotice';
 import { WorkItemsUnavailable, WorkItemsView } from './WorkItemsView';
+import { WorkItemsDecisionView } from './WorkItemsDecisionView';
 import { WorkItemsNotices } from './WorkItemsNotice';
 import { ReadOnlyNotice } from './ReadOnlyNotice';
 import { Button } from '@/ds/components/Button';
@@ -122,11 +123,16 @@ export function Tickets({ state }: { state: TicketsState }) {
     activation.current = state.ticketActivation;
     retireSessionToasts();
   }, [state.ticketActivation]);
+  const decision = state.workItemsDecision;
   return <div className="flex h-dvh flex-col">
-    {state.workItemsOwnerReason && <p role="status" className="shrink-0 border-b border-border bg-card px-4 py-2 text-sm">
+    {!decision && state.workItemsOwnerReason && <p role="status" className="shrink-0 border-b border-border bg-card px-4 py-2 text-sm">
       {state.workItemsOwnerReason}
     </p>}
-    <div className="min-h-0 flex-1 [&>*]:h-full"><TicketsContent state={state} /></div>
+    <div className={decision ? 'hidden' : 'min-h-0 flex-1 [&>*]:h-full'}><TicketsContent state={state} /></div>
+    {decision && state.workItems && <div className="min-h-0 flex-1">
+      <WorkItemsDecisionView key={decision.id} context={state.workItems.context} decision={decision} words={state.strings}
+        refreshing={state.workItemsInbox?.refreshing} />
+    </div>}
     {/* One notification boundary for every Tickets surface: list, detail, history, comparison and
         the no-project state. A dropped queued edit can be explained wherever the person lands. */}
     <Toaster theme={state.dark ? 'dark' : 'light'} position="bottom-center" />
@@ -137,7 +143,13 @@ function TicketsContent({ state }: { state: TicketsState }) {
   if (state.workItems) return <AccountEntry.Provider value={state.workItemsAccountEntry !== false}>
     <WorkItemsCanWrite.Provider value={state.workItemsCanComment === true}>
     <WorkItemsOwned.Provider value={state.workItemsOwned === true}>
+    <WorkItemsSelfActor.Provider value={state.workItemsSelfActor ?? null}>
     <WorkItemsView key={state.workItems.context} view={state.workItems} words={state.strings} canComment={state.workItemsCanComment === true}
+      inbox={state.workItemsInbox} canReturnToMain={state.workItemsCanReturnToMain === true}
+      mainDeliveryTarget={state.workItemsMainDeliveryTarget}
+      designs={state.workItemsDelegationDesigns} requirementWrite={state.workItemsRequirementWrite}
+      handoffNotice={state.workItemsHandoffNotice}
+      pendingDefinition={state.workItemsDelegatedDefinitionPending}
       activation={state.ticketActivation}
       readOnly={state.ticketPanelReadOnly === true} readOnlyNotice={<ReadOnlyNotice state={state} />}
       writeRefusals={state.ticketWriteRefusals}
@@ -155,6 +167,7 @@ function TicketsContent({ state }: { state: TicketsState }) {
       notice={state.workItemsNotice} additionalNotices={state.workItemsAdditionalNotices}
       recordedNotice={state.workItemsRecordedNotice} language={state.language}
       thirdEditor={state.workItemsThirdEditor} thirdBusy={state.workItemsThirdBusy} thirdRetained={state.workItemsThirdRetained} />
+    </WorkItemsSelfActor.Provider>
     </WorkItemsOwned.Provider>
     </WorkItemsCanWrite.Provider>
   </AccountEntry.Provider>;
@@ -164,9 +177,11 @@ function TicketsContent({ state }: { state: TicketsState }) {
   return <AccountEntry.Provider value={state.workItemsAccountEntry !== false}>
     <WorkItemsOwned.Provider value={state.workItemsOwned === true}>
     <WorkItemsCanWrite.Provider value={!state.ticketPanelReadOnly}>
+    <WorkItemsSelfActor.Provider value={state.workItemsSelfActor ?? null}>
       {legacy ? <>
         <LegacyTickets key={state.workItemsContext} state={state} />
       </> : <WorkItemsUnavailable state={state} />}
+    </WorkItemsSelfActor.Provider>
     </WorkItemsCanWrite.Provider>
     </WorkItemsOwned.Provider>
   </AccountEntry.Provider>;

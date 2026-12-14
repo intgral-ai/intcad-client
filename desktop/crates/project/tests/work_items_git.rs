@@ -9,8 +9,8 @@ use std::process::Command;
 
 use intcad_project::project;
 use intcad_project::work_items::{
-    self, Confirm, CreateDraft, Git, Item, WorkItems, action, deliver, format, integrate, migrate,
-    store,
+    self, Actor, Confirm, CreateDraft, Git, Item, Link, WorkItems, action, actor_of_commit, deliver,
+    format, integrate, kinds, migrate, store,
 };
 use serde_json::json;
 
@@ -102,7 +102,7 @@ fn create_commits_a_definition_and_its_task_ref() {
     let (repo, git) = project("create");
     let store = open_store(&git);
     let created = store
-        .create(item_draft("ticket", "Revise the bracket"))
+        .create_as(&human(), item_draft("ticket", "Revise the bracket"))
         .unwrap();
     let id = created.item.id.clone();
     assert_eq!(created.branch, format!("refs/heads/task/{id}"));
@@ -138,11 +138,336 @@ fn create_commits_a_definition_and_its_task_ref() {
     );
 }
 
+fn human() -> Actor {
+    Actor::human("alice").unwrap()
+}
+
+fn agent() -> Actor {
+    Actor::agent("alice", "claude").unwrap()
+}
+
+fn message(git: &Git, commit: &str) -> String {
+    git.text(&["log", "-1", "--format=%B", commit]).unwrap()
+}
+
+fn pending_requirement(store: &WorkItems, title: &str) -> store::Created {
+    let mut draft = item_draft("requirement", title);
+    draft.extra.insert("state".into(), json!("pending"));
+    store.create_as(&agent(), draft).unwrap()
+}
+
+fn goal_requiring(store: &WorkItems, title: &str, requirement: &str) -> store::Created {
+    let mut draft = item_draft("goal", title);
+    draft.links.push(Link {
+        rel: "requires".into(),
+        id: requirement.into(),
+        extra: Default::default(),
+    });
+    store.create_as(&human(), draft).unwrap()
+}
+
+#[test]
+fn a_ticket_under_a_goal_starts_from_the_goal_branch() {
+    let (_repo, git) = project("base-goal");
+    let store = open_store(&git);
+    let goal = store
+        .create_as(&human(), item_draft("goal", "Ship the bracket"))
+        .unwrap();
+    let mut draft = item_draft("ticket", "Revise the bracket");
+    draft.links.push(Link {
+        rel: "parent".into(),
+        id: goal.item.id.clone(),
+        extra: Default::default(),
+    });
+    let ticket = store.create_as(&human(), draft).unwrap();
+    assert_eq!(
+        git.parents(&ticket.commit).unwrap(),
+        vec![goal.commit.clone()],
+        "the ticket starts at the goal's task tip"
+    );
+}
+
+#[test]
+fn a_goal_starts_from_its_target() {
+    let (repo, git) = project("base-target");
+    let main_tip = git.resolve("HEAD").unwrap();
+    repo.write("release.txt", b"release work\n");
+    let release_tip = repo.commit_all("release work");
+    repo.run(&["branch", "release"]);
+    repo.run(&["reset", "--hard", main_tip.as_str()]);
+    let store = open_store(&git);
+    let mut draft = item_draft("goal", "Ship the release");
+    draft
+        .extra
+        .insert("delivery_target".into(), json!("refs/heads/release"));
+    let goal = store.create_as(&human(), draft).unwrap();
+    assert_ne!(release_tip, main_tip);
+    assert_eq!(git.parents(&goal.commit).unwrap(), vec![release_tip]);
+}
+
+#[test]
+fn a_goal_without_a_target_starts_from_the_main_worktrees_branch() {
+    let (repo, git) = project("base-main-worktree");
+    let main_tip = git.resolve("HEAD").unwrap();
+    repo.run(&["switch", "-c", "side"]);
+    repo.write("side.txt", b"side work\n");
+    let side_tip = repo.commit_all("side work");
+    repo.run(&["switch", "main"]);
+    assert_ne!(side_tip, main_tip);
+    let linked = repo.path.join("linked");
+    repo.run(&[
+        "worktree",
+        "add",
+        "-q",
+        linked.to_str().unwrap(),
+        "side",
+    ]);
+    let linked_store = WorkItems::open(&linked).unwrap();
+    let created = linked_store
+        .create_as(&human(), item_draft("requirement", "From the linked worktree"))
+        .unwrap();
+    assert_eq!(
+        git.parents(&created.commit).unwrap(),
+        vec![main_tip],
+        "the base is the main worktree's attached branch, not this linked one"
+    );
+}
+
+#[test]
+fn a_new_goal_persists_the_default_delivery_target_once() {
+    let (repo, git) = project("goal-default-target");
+    let store = open_store(&git);
+    let main = git.resolve("refs/heads/main").unwrap();
+    let created = store
+        .create_as(&agent(), item_draft("goal", "Ship the bracket"))
+        .unwrap();
+    let bytes = git
+        .blob(&created.commit, &Item::path(&created.item.id))
+        .unwrap()
+        .unwrap();
+    let spec = kinds::goal(&bytes).unwrap();
+    assert_eq!(
+        spec.delivery_target.as_deref(),
+        Some("refs/heads/main"),
+        "the app resolves and persists the project default once"
+    );
+    assert_eq!(
+        git.parents(&created.commit).unwrap(),
+        vec![main.clone()],
+        "the branch starts from the same commit the recorded target names"
+    );
+    assert_eq!(
+        created.item.extra.get("delivery_target").and_then(|value| value.as_str()),
+        Some("refs/heads/main")
+    );
+
+    // A later checkout change cannot change what this goal already recorded.
+    repo.run(&["switch", "-c", "side"]);
+    repo.write("side.txt", b"side work\n");
+    let side = repo.commit_all("side work");
+    assert_ne!(side, main);
+    let reread = open_store(&git)
+        .load_at(&created.item.id, &created.commit)
+        .unwrap();
+    assert_eq!(
+        kinds::goal(&format::item_bytes(&reread).unwrap())
+            .unwrap()
+            .delivery_target
+            .as_deref(),
+        Some("refs/heads/main"),
+        "the target is read from the goal, not from the current checkout"
+    );
+}
+
+#[test]
+fn an_agent_cannot_choose_a_goals_delivery_target_at_creation() {
+    let (_repo, git) = project("goal-agent-target");
+    let store = open_store(&git);
+    let mut draft = item_draft("goal", "Ship the release");
+    draft
+        .extra
+        .insert("delivery_target".into(), json!("refs/heads/main"));
+    let error = store.create_as(&agent(), draft).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "only a person sets a goal's delivery target"
+    );
+    assert!(git.refs(&["refs/heads/task"]).unwrap().is_empty());
+}
+
+#[test]
+fn a_detached_main_worktree_has_no_default_branch() {
+    let (repo, git) = project("detached-main");
+    let store = open_store(&git);
+    repo.run(&["checkout", "--detach"]);
+    let error = store
+        .create_as(&human(), item_draft("requirement", "No base"))
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the project has no default branch checked out"
+    );
+}
+
+#[test]
+fn an_agent_created_requirement_is_pending_and_attributed() {
+    let (_repo, git) = project("agent-requirement");
+    let store = open_store(&git);
+    let actor = agent();
+    let mut draft = item_draft("requirement", "Keep the bracket light");
+    draft.extra.insert("state".into(), json!("pending"));
+    let created = store.create_as(&actor, draft).unwrap();
+    let bytes = git
+        .blob(&created.commit, &Item::path(&created.item.id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        kinds::requirement(&bytes).unwrap().state,
+        kinds::RequirementState::Pending
+    );
+    let message = message(&git, &created.commit);
+    assert_eq!(actor_of_commit(&message), Some(actor));
+    assert!(
+        message.starts_with("Work Items: create requirement "),
+        "{message}"
+    );
+}
+
+#[test]
+fn an_agent_cannot_edit_a_confirmed_requirement() {
+    let (_repo, git) = project("agent-edit-confirmed");
+    let store = open_store(&git);
+    let created = store
+        .create_as(&human(), item_draft("requirement", "Must fit"))
+        .unwrap();
+    let mut changed = created.item.clone();
+    changed.title = "May not fit".into();
+    let error = store
+        .edit_as(&agent(), &changed, None, None)
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "an agent cannot change a confirmed requirement; open a decision"
+    );
+    assert_eq!(
+        git.ref_target(&created.branch).unwrap().unwrap(),
+        created.commit,
+        "a refused edit leaves the branch unchanged"
+    );
+}
+
+#[test]
+fn an_agent_cannot_remove_a_requires_link() {
+    let (_repo, git) = project("agent-remove-requires");
+    let store = open_store(&git);
+    let mut draft = item_draft("goal", "Ship the bracket");
+    draft.links = vec![
+        Link {
+            rel: "requires".into(),
+            id: "requirement-one".into(),
+            extra: Default::default(),
+        },
+        Link {
+            rel: "requires".into(),
+            id: "requirement-two".into(),
+            extra: Default::default(),
+        },
+    ];
+    let created = store.create_as(&human(), draft).unwrap();
+    let mut changed = created.item.clone();
+    changed.links.retain(|link| link.id != "requirement-one");
+    let error = store
+        .edit_as(&agent(), &changed, None, None)
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "only a person can remove a goal's requirement"
+    );
+    assert_eq!(
+        git.ref_target(&created.branch).unwrap().unwrap(),
+        created.commit,
+        "a refused edit leaves the branch unchanged"
+    );
+}
+
+#[test]
+fn an_edit_as_refuses_a_kind_change_for_both_actors() {
+    let (_repo, git) = project("edit-kind");
+    let store = open_store(&git);
+    let created = store
+        .create_as(&human(), item_draft("ticket", "Keep the kind"))
+        .unwrap();
+    let mut changed = created.item.clone();
+    changed.kind = "goal".into();
+    for actor in [human(), agent()] {
+        let error = store.edit_as(&actor, &changed, None, None).unwrap_err();
+        assert_eq!(error.to_string(), "a Work Item's kind cannot change");
+    }
+    assert_eq!(git.ref_target(&created.branch).unwrap().unwrap(), created.commit);
+}
+
+#[test]
+fn an_edit_as_never_policies_a_definition_for_another_item() {
+    let (_repo, git) = project("edit-other-item");
+    let store = open_store(&git);
+    let created = store
+        .create_as(&human(), item_draft("ticket", "Mine"))
+        .unwrap();
+    let mut other = created.item.clone();
+    other.id = "some-other-item".into();
+    let bytes = format::item_bytes(&other).unwrap();
+    action::commit_on_ref(
+        &git,
+        &created.branch,
+        None,
+        &[(Item::path(&created.item.id), Some(bytes))],
+        "a hostile branch rewrites the definition\n",
+        false,
+    )
+    .unwrap();
+    let error = store
+        .edit_as(&human(), &created.item, None, None)
+        .unwrap_err();
+    assert_eq!(error.to_string(), "this definition is for another Work Item");
+}
+
+#[test]
+fn a_draft_extra_cannot_set_a_core_member() {
+    let (_repo, git) = project("create-core-extra");
+    let store = open_store(&git);
+    for member in ["v", "id", "kind", "title", "key", "description", "links"] {
+        let mut draft = item_draft("ticket", "Ticket");
+        draft.extra.insert(member.into(), json!("other"));
+        let error = store.create_as(&human(), draft).unwrap_err();
+        assert_eq!(error.to_string(), format!("extra cannot set {member}"));
+    }
+    assert!(
+        store.discover().unwrap().is_empty(),
+        "a refused draft creates no task branch"
+    );
+}
+
+#[test]
+fn existing_create_still_bases_on_head_for_the_panel() {
+    let (repo, git) = project("panel-create");
+    repo.write("later.txt", b"later work\n");
+    let head = repo.commit_all("later work");
+    let store = open_store(&git);
+    let created = store.create_as(&human(), item_draft("ticket", "Panel ticket")).unwrap();
+    assert_eq!(git.parents(&created.commit).unwrap(), vec![head]);
+    let message = message(&git, &created.commit);
+    assert_eq!(
+        actor_of_commit(&message),
+        Some(human()),
+        "the attributed create path names the actor"
+    );
+}
+
 #[test]
 fn discovery_groups_every_tip_and_refuses_to_choose_between_different_ones() {
     let (_repo, git) = project("discover");
     let store = open_store(&git);
-    let created = store.create(item_draft("ticket", "Same title")).unwrap();
+    let created = store.create_as(&human(), item_draft("ticket", "Same title")).unwrap();
     let id = created.item.id.clone();
     let remote_ref = format!("refs/remotes/origin/task/{id}");
     // A second definition with the same id at a different tip.
@@ -395,7 +720,7 @@ fn recovery_keeps_the_pending_payload_when_the_original_is_intact() {
     interrupted_action_at_its_original_base(&git);
     let recovered = action::recover(&git).unwrap();
 
-    let [action::Recovery::OriginalIntact(id)] = recovered.as_slice() else {
+    let [action::Recovery::OriginalIntact { action: id, .. }] = recovered.as_slice() else {
         panic!("the original branch and index should permit automatic archival: {recovered:?}");
     };
     let pending = git.git_dir().join("intcad-work-items/pending").join(id);
@@ -479,19 +804,19 @@ fn editing_an_item_preserves_unknown_members_and_checks_the_seen_tip() {
     let store = open_store(&git);
     let mut draft = item_draft("ticket", "T01");
     draft.extra.insert("future".into(), json!({"kept": true}));
-    let created = store.create(draft).unwrap();
+    let created = store.create_as(&human(), draft).unwrap();
     let id = created.item.id.clone();
     let mut item = store.load(&id).unwrap().item.unwrap();
     item.title = "T01 revised".into();
     let seen = git.resolve(&format!("refs/heads/task/{id}")).unwrap();
     let commit = store
-        .edit(&item, Some(&seen), Some("the hole moved"))
+        .edit_as(&human(), &item, Some(&seen), Some("the hole moved"))
         .unwrap();
     assert!(commit.recorded);
     let read = store.load(&id).unwrap().item.unwrap();
     assert_eq!(read.title, "T01 revised");
     assert_eq!(read.extra["future"]["kept"], json!(true));
-    let error = store.edit(&read, Some(&seen), None).unwrap_err();
+    let error = store.edit_as(&human(), &read, Some(&seen), None).unwrap_err();
     assert!(
         matches!(error, store::StoreError::Conflict { .. }),
         "{error}"
@@ -502,15 +827,15 @@ fn editing_an_item_preserves_unknown_members_and_checks_the_seen_tip() {
 fn a_comment_is_one_event_file_and_a_duplicate_action_adds_nothing() {
     let (_repo, git) = project("comment");
     let store = open_store(&git);
-    let created = store.create(item_draft("ticket", "Comment")).unwrap();
+    let created = store.create_as(&human(), item_draft("ticket", "Comment")).unwrap();
     let id = created.item.id.clone();
     let action = format::new_id();
     let first = store
-        .comment(&id, "alice", "The hole clears.", Some(&action))
+        .comment(&id, &human(), "The hole clears.", Some(&action))
         .unwrap();
     assert!(first.recorded);
     let second = store
-        .comment(&id, "alice", "The hole clears.", Some(&action))
+        .comment(&id, &human(), "The hole clears.", Some(&action))
         .unwrap();
     assert!(!second.recorded);
     assert_eq!(second.commit, first.commit);
@@ -524,6 +849,1370 @@ fn a_comment_is_one_event_file_and_a_duplicate_action_adds_nothing() {
         git.blob(&tree, &Item::path(&id)).unwrap().unwrap(),
         format::item_bytes(&created.item).unwrap()
     );
+}
+
+#[test]
+fn confirming_carries_the_definition_to_the_linked_goal() {
+    let (_repo, git) = project("confirm-carry");
+    let store = open_store(&git);
+    let requirement = pending_requirement(&store, "Keep the bracket light");
+    let goal = goal_requiring(&store, "Ship the bracket", &requirement.item.id);
+    let requirement_path = Item::path(&requirement.item.id);
+
+    let confirmed = store
+        .confirm_requirement(&human(), &requirement.item.id, &requirement.commit)
+        .unwrap();
+
+    assert!(confirmed.requirement.recorded);
+    assert_eq!(confirmed.requirement.ref_name, requirement.branch);
+    assert_eq!(
+        git.parents(&confirmed.requirement.commit).unwrap(),
+        vec![requirement.commit.clone()]
+    );
+    assert_eq!(
+        message(&git, &confirmed.requirement.commit),
+        format!("Work Items: confirm requirement\n\n{}", human().trailers().trim_end())
+    );
+    let bytes = git
+        .blob(&confirmed.requirement.commit, &requirement_path)
+        .unwrap()
+        .unwrap();
+    let spec = kinds::requirement(&bytes).unwrap();
+    assert_eq!(spec.state, kinds::RequirementState::Confirmed);
+    assert_eq!(spec.confirmed_by.as_deref(), Some("alice"));
+    assert!(
+        format::parse_item(&bytes).unwrap().extra.get("state").is_none(),
+        "a confirmed requirement drops the pending state member"
+    );
+
+    assert!(confirmed.skipped.is_empty(), "{:?}", confirmed.skipped);
+    assert_eq!(confirmed.carried.len(), 1);
+    let carried = &confirmed.carried[0];
+    assert_eq!(carried.ref_name, goal.branch);
+    assert!(carried.recorded);
+    assert_eq!(
+        git.parents(&carried.commit).unwrap(),
+        vec![goal.commit.clone()],
+        "one carry commit on top of the goal's reviewed tip"
+    );
+    assert_eq!(
+        message(&git, &carried.commit),
+        format!(
+            "Work Items: carry confirmed requirement {}\n\n{}",
+            requirement.item.id,
+            human().trailers().trim_end()
+        )
+    );
+    assert_eq!(
+        git.blob(&carried.commit, &requirement_path).unwrap().unwrap(),
+        bytes,
+        "the carried bytes are exactly the confirmed definition bytes"
+    );
+    assert_eq!(
+        git.ref_target(&goal.branch).unwrap().unwrap(),
+        carried.commit
+    );
+    assert_eq!(
+        git.blob(&carried.commit, &Item::path(&goal.item.id)).unwrap().unwrap(),
+        git.blob(&goal.commit, &Item::path(&goal.item.id)).unwrap().unwrap(),
+        "carrying does not rewrite the goal's own definition"
+    );
+}
+
+#[test]
+fn an_agent_cannot_confirm() {
+    let (_repo, git) = project("agent-confirm");
+    let store = open_store(&git);
+    let requirement = pending_requirement(&store, "Keep the bracket light");
+
+    let error = store
+        .confirm_requirement(&agent(), &requirement.item.id, &requirement.commit)
+        .unwrap_err();
+
+    assert_eq!(error.to_string(), "only a person can do this");
+    assert_eq!(
+        git.ref_target(&requirement.branch).unwrap().unwrap(),
+        requirement.commit
+    );
+    let bytes = git
+        .blob(&requirement.commit, &Item::path(&requirement.item.id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        kinds::requirement(&bytes).unwrap().state,
+        kinds::RequirementState::Pending
+    );
+}
+
+#[test]
+fn a_stale_seen_tip_is_refused() {
+    let (_repo, git) = project("confirm-stale");
+    let store = open_store(&git);
+    let requirement = pending_requirement(&store, "Keep the bracket light");
+    let seen = "0".repeat(40);
+
+    let error = store
+        .confirm_requirement(&human(), &requirement.item.id, &seen)
+        .unwrap_err();
+
+    let store::StoreError::Conflict {
+        ref_name,
+        expected,
+        found,
+    } = error
+    else {
+        panic!("expected a conflict, got {error}");
+    };
+    assert_eq!(ref_name, requirement.branch);
+    assert_eq!(expected, seen);
+    assert_eq!(found, requirement.commit);
+    assert_eq!(
+        git.ref_target(&requirement.branch).unwrap().unwrap(),
+        requirement.commit,
+        "a stale confirmation changes nothing"
+    );
+}
+
+#[test]
+fn linking_a_confirmed_requirement_carries_it_at_once() {
+    let (_repo, git) = project("link-confirmed");
+    let store = open_store(&git);
+    let requirement = store
+        .create_as(&human(), item_draft("requirement", "Must fit"))
+        .unwrap();
+    let requirement_bytes = git
+        .blob(&requirement.commit, &Item::path(&requirement.item.id))
+        .unwrap()
+        .unwrap();
+    let goal = store
+        .create_as(&human(), item_draft("goal", "Ship the bracket"))
+        .unwrap();
+
+    let link = store
+        .link_requirement(&agent(), &goal.item.id, &requirement.item.id, &goal.commit)
+        .unwrap();
+
+    assert!(link.recorded);
+    assert_eq!(link.ref_name, goal.branch);
+    assert_eq!(
+        git.parents(&link.commit).unwrap(),
+        vec![goal.commit.clone()],
+        "the link and the definition are one commit"
+    );
+    assert_eq!(
+        message(&git, &link.commit),
+        format!("Work Items: link requirement\n\n{}", agent().trailers().trim_end())
+    );
+    let goal_bytes = git
+        .blob(&link.commit, &Item::path(&goal.item.id))
+        .unwrap()
+        .unwrap();
+    assert!(
+        format::parse_item(&goal_bytes)
+            .unwrap()
+            .links
+            .iter()
+            .any(|link| link.rel == "requires" && link.id == requirement.item.id)
+    );
+    assert_eq!(
+        git.blob(&link.commit, &Item::path(&requirement.item.id)).unwrap().unwrap(),
+        requirement_bytes
+    );
+    assert_eq!(
+        git.ref_target(&requirement.branch).unwrap().unwrap(),
+        requirement.commit,
+        "linking does not move the requirement branch"
+    );
+}
+
+#[test]
+fn a_pending_requirement_is_linked_but_not_carried() {
+    let (_repo, git) = project("link-pending");
+    let store = open_store(&git);
+    let requirement = pending_requirement(&store, "Keep the bracket light");
+    let goal = store
+        .create_as(&human(), item_draft("goal", "Ship the bracket"))
+        .unwrap();
+
+    let link = store
+        .link_requirement(&human(), &goal.item.id, &requirement.item.id, &goal.commit)
+        .unwrap();
+
+    assert!(link.recorded);
+    assert_eq!(git.parents(&link.commit).unwrap(), vec![goal.commit.clone()]);
+    let goal_bytes = git
+        .blob(&link.commit, &Item::path(&goal.item.id))
+        .unwrap()
+        .unwrap();
+    assert!(
+        format::parse_item(&goal_bytes)
+            .unwrap()
+            .links
+            .iter()
+            .any(|link| link.rel == "requires" && link.id == requirement.item.id)
+    );
+    assert_eq!(
+        git.blob(&link.commit, &Item::path(&requirement.item.id)).unwrap(),
+        None,
+        "a pending requirement is not carried"
+    );
+    let bytes = git
+        .blob(&requirement.commit, &Item::path(&requirement.item.id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        kinds::requirement(&bytes).unwrap().state,
+        kinds::RequirementState::Pending
+    );
+}
+
+#[test]
+fn confirming_an_already_confirmed_requirement_is_refused() {
+    let (_repo, git) = project("confirm-twice");
+    let store = open_store(&git);
+    let requirement = pending_requirement(&store, "Keep the bracket light");
+    let confirmed = store
+        .confirm_requirement(&human(), &requirement.item.id, &requirement.commit)
+        .unwrap();
+
+    let error = store
+        .confirm_requirement(&human(), &requirement.item.id, &confirmed.requirement.commit)
+        .unwrap_err();
+
+    assert_eq!(error.to_string(), "this requirement is already confirmed");
+    assert_eq!(
+        git.ref_target(&requirement.branch).unwrap().unwrap(),
+        confirmed.requirement.commit
+    );
+}
+
+#[test]
+fn carrying_identical_bytes_records_nothing() {
+    let (_repo, git) = project("carry-identical");
+    let store = open_store(&git);
+    let requirement = pending_requirement(&store, "Keep the bracket light");
+    let goal = goal_requiring(&store, "Ship the bracket", &requirement.item.id);
+    let confirmed = store
+        .confirm_requirement(&human(), &requirement.item.id, &requirement.commit)
+        .unwrap();
+    let carried = &confirmed.carried[0];
+
+    let again = store
+        .carry_requirement(
+            &human(),
+            &goal.item.id,
+            &requirement.item.id,
+            &carried.commit,
+        )
+        .unwrap();
+
+    assert!(!again.recorded);
+    assert_eq!(again.commit, carried.commit);
+    assert_eq!(again.tree, git.commit_tree(&carried.commit).unwrap());
+}
+
+#[test]
+fn linking_the_same_requirement_twice_is_refused() {
+    let (_repo, git) = project("link-twice");
+    let store = open_store(&git);
+    let requirement = pending_requirement(&store, "Keep the bracket light");
+    let goal = store
+        .create_as(&human(), item_draft("goal", "Ship the bracket"))
+        .unwrap();
+    let first = store
+        .link_requirement(&human(), &goal.item.id, &requirement.item.id, &goal.commit)
+        .unwrap();
+
+    let error = store
+        .link_requirement(&human(), &goal.item.id, &requirement.item.id, &first.commit)
+        .unwrap_err();
+
+    assert_eq!(error.to_string(), "this goal already requires that requirement");
+    assert_eq!(git.ref_target(&goal.branch).unwrap().unwrap(), first.commit);
+}
+
+#[test]
+fn carry_requirement_refuses_a_pending_requirement() {
+    let (_repo, git) = project("carry-pending");
+    let store = open_store(&git);
+    let requirement = pending_requirement(&store, "Keep the bracket light");
+    let goal = goal_requiring(&store, "Ship the bracket", &requirement.item.id);
+
+    let error = store
+        .carry_requirement(&human(), &goal.item.id, &requirement.item.id, &goal.commit)
+        .unwrap_err();
+
+    assert_eq!(error.to_string(), "this requirement is not confirmed");
+    assert_eq!(git.ref_target(&goal.branch).unwrap().unwrap(), goal.commit);
+}
+
+#[test]
+fn carry_requirement_refuses_a_malformed_requirement() {
+    let (_repo, git) = project("carry-malformed");
+    let store = open_store(&git);
+    let id = "requirement-malformed";
+    let mut item = Item::new(id.into(), "requirement", "Broken".into());
+    item.extra.insert("state".into(), json!(3));
+    let bytes = format::item_bytes(&item).unwrap();
+    let base = git.resolve("HEAD").unwrap();
+    action::commit_on_ref(
+        &git,
+        &WorkItems::task_ref_for(id),
+        Some(&base),
+        &[(Item::path(id), Some(bytes))],
+        "A malformed requirement\n",
+        true,
+    )
+    .unwrap();
+    let goal = goal_requiring(&store, "Ship the bracket", id);
+
+    let error = store
+        .carry_requirement(&human(), &goal.item.id, id, &goal.commit)
+        .unwrap_err();
+
+    assert!(error.to_string().contains("malformed"), "{error}");
+    assert_eq!(git.ref_target(&goal.branch).unwrap().unwrap(), goal.commit);
+}
+
+#[test]
+fn an_agent_carry_is_attributed_to_the_agent() {
+    let (_repo, git) = project("carry-agent-trailers");
+    let store = open_store(&git);
+    let requirement = store
+        .create_as(&human(), item_draft("requirement", "Must fit"))
+        .unwrap();
+    let goal = goal_requiring(&store, "Ship the bracket", &requirement.item.id);
+
+    let carried = store
+        .carry_requirement(&agent(), &goal.item.id, &requirement.item.id, &goal.commit)
+        .unwrap();
+
+    assert!(carried.recorded);
+    let carried_message = message(&git, &carried.commit);
+    assert_eq!(actor_of_commit(&carried_message), Some(agent()));
+    assert_eq!(
+        carried_message,
+        format!(
+            "Work Items: carry confirmed requirement {}\n\n{}",
+            requirement.item.id,
+            agent().trailers().trim_end()
+        )
+    );
+}
+
+#[test]
+fn a_persons_edit_of_a_confirmed_requirement_is_the_definition_carried() {
+    let (_repo, git) = project("carry-edited");
+    let store = open_store(&git);
+    let requirement = store
+        .create_as(&human(), item_draft("requirement", "Must fit"))
+        .unwrap();
+    let goal = goal_requiring(&store, "Ship the bracket", &requirement.item.id);
+    let goal_tip = git.ref_target(&goal.branch).unwrap().unwrap();
+    let mut edited = requirement.item.clone();
+    edited.title = "Must fit after all".into();
+    let edit = store
+        .edit_as(&human(), &edited, Some(&requirement.commit), None)
+        .unwrap();
+    assert!(edit.commit.recorded);
+    assert!(edit.skipped.is_empty(), "{:?}", edit.skipped);
+    let edited_bytes = git
+        .blob(&edit.commit.commit, &Item::path(&requirement.item.id))
+        .unwrap()
+        .unwrap();
+
+    let carried_tip = git.ref_target(&goal.branch).unwrap().unwrap();
+    assert_ne!(carried_tip, goal_tip, "the edit carries the definition to the goal");
+    assert_eq!(
+        git.blob(&carried_tip, &Item::path(&requirement.item.id)).unwrap().unwrap(),
+        edited_bytes,
+        "the latest person-authored definition is carried, not the original confirmation"
+    );
+    let carried_message = message(&git, &carried_tip);
+    assert!(
+        carried_message.starts_with(&format!(
+            "Work Items: carry confirmed requirement {}\n",
+            requirement.item.id
+        )),
+        "{carried_message}"
+    );
+}
+
+#[test]
+fn an_agent_authored_latest_definition_is_refused() {
+    let (_repo, git) = project("carry-agent-definition");
+    let store = open_store(&git);
+    let requirement = store
+        .create_as(&human(), item_draft("requirement", "Must fit"))
+        .unwrap();
+    let goal = goal_requiring(&store, "Ship the bracket", &requirement.item.id);
+    let plain_goal = store
+        .create_as(&human(), item_draft("goal", "Another goal"))
+        .unwrap();
+
+    // A hostile or interrupted writer can land this directly; the store's policy prevents it
+    // through the editing API.
+    let mut rewritten = requirement.item.clone();
+    rewritten.title = "Agent rewrite".into();
+    let bytes = format::item_bytes(&rewritten).unwrap();
+    let agent_message = format!(
+        "Work Items: edit {}: {}\n\n{}",
+        rewritten.id,
+        rewritten.title,
+        agent().trailers()
+    );
+    action::commit_on_ref(
+        &git,
+        &requirement.branch,
+        None,
+        &[(Item::path(&rewritten.id), Some(bytes))],
+        &agent_message,
+        false,
+    )
+    .unwrap();
+
+    let refusal =
+        "this requirement's latest definition was written by an agent; a person must confirm it";
+    let carry_error = store
+        .carry_requirement(&human(), &goal.item.id, &requirement.item.id, &goal.commit)
+        .unwrap_err();
+    assert_eq!(carry_error.to_string(), refusal);
+    assert_eq!(git.ref_target(&goal.branch).unwrap().unwrap(), goal.commit);
+    let link_error = store
+        .link_requirement(
+            &human(),
+            &plain_goal.item.id,
+            &requirement.item.id,
+            &plain_goal.commit,
+        )
+        .unwrap_err();
+    assert_eq!(link_error.to_string(), refusal);
+    assert_eq!(
+        git.ref_target(&plain_goal.branch).unwrap().unwrap(),
+        plain_goal.commit
+    );
+}
+
+#[test]
+fn confirming_reports_unreadable_refs_that_mention_the_requirement() {
+    let (_repo, git) = project("confirm-unreadable");
+    let store = open_store(&git);
+    let requirement = pending_requirement(&store, "Keep the bracket light");
+    let base = git.resolve("HEAD").unwrap();
+    for (id, bytes) in [
+        (
+            "broken-mentions",
+            format!("{{ not json }}\n{}", requirement.item.id),
+        ),
+        ("broken-unrelated", "{ not json }".to_string()),
+    ] {
+        action::commit_on_ref(
+            &git,
+            &WorkItems::task_ref_for(id),
+            Some(&base),
+            &[(Item::path(id), Some(bytes.into_bytes()))],
+            "A broken definition\n",
+            true,
+        )
+        .unwrap();
+    }
+
+    let confirmed = store
+        .confirm_requirement(&human(), &requirement.item.id, &requirement.commit)
+        .unwrap();
+
+    assert!(confirmed.carried.is_empty());
+    assert_eq!(confirmed.skipped.len(), 1, "{:?}", confirmed.skipped);
+    assert_eq!(confirmed.skipped[0].0, "broken-mentions");
+    assert_eq!(confirmed.skipped[0].1, "its definition cannot be read");
+}
+
+fn option(id: &str, candidate: Option<&str>) -> kinds::Alternative {
+    kinds::Alternative {
+        id: id.into(),
+        title: format!("Option {id}"),
+        candidate: candidate.map(str::to_owned),
+        review: None,
+        note: format!("note for {id}"),
+    }
+}
+
+#[test]
+fn an_agent_opens_a_decision_with_two_alternatives() {
+    let (_repo, git) = project("decision-open");
+    let store = open_store(&git);
+    let base = git.resolve("HEAD").unwrap();
+    let requirement = pending_requirement(&store, "Keep the bracket light");
+    let goal = store
+        .create_as(&human(), item_draft("goal", "Ship the bracket"))
+        .unwrap();
+
+    let opened = store
+        .open_decision(
+            &agent(),
+            "Which bracket",
+            "Choose the lighter option or the stiffer one.",
+            &[goal.item.id.clone(), requirement.item.id.clone()],
+            vec![
+                option("a1", Some(&goal.commit)),
+                option("a2", Some(&requirement.commit)),
+            ],
+        )
+        .unwrap();
+
+    assert_eq!(opened.item.kind, "decision");
+    assert_eq!(opened.item.key.as_deref(), Some("D01"));
+    assert_eq!(opened.item.title, "Which bracket");
+    assert_eq!(
+        opened.item.description,
+        "Choose the lighter option or the stiffer one."
+    );
+    assert_eq!(
+        opened.branch,
+        format!("refs/heads/task/{}", opened.item.id)
+    );
+    assert_eq!(
+        git.parents(&opened.commit).unwrap(),
+        vec![base],
+        "a decision starts from the default branch"
+    );
+    assert_eq!(
+        opened
+            .item
+            .links
+            .iter()
+            .map(|link| (link.rel.as_str(), link.id.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("resolves", goal.item.id.as_str()),
+            ("resolves", requirement.item.id.as_str())
+        ]
+    );
+    let bytes = git
+        .blob(&opened.commit, &Item::path(&opened.item.id))
+        .unwrap()
+        .unwrap();
+    let spec = kinds::decision(&bytes).unwrap();
+    assert!(spec.choice.is_none());
+    assert_eq!(spec.alternatives.len(), 2);
+    assert_eq!(spec.alternatives[0].candidate.as_deref(), Some(goal.commit.as_str()));
+    assert_eq!(
+        spec.alternatives[1].candidate.as_deref(),
+        Some(requirement.commit.as_str())
+    );
+    let text = message(&git, &opened.commit);
+    assert_eq!(
+        text,
+        format!("Work Items: open decision\n\n{}", agent().trailers().trim_end())
+    );
+    assert_eq!(actor_of_commit(&text), Some(agent()));
+}
+
+#[test]
+fn a_person_chooses_and_the_decision_becomes_read_only() {
+    let (_repo, git) = project("decision-choose");
+    let store = open_store(&git);
+    let requirement = pending_requirement(&store, "Keep the bracket light");
+    let goal = store
+        .create_as(&human(), item_draft("goal", "Ship the bracket"))
+        .unwrap();
+    let opened = store
+        .open_decision(
+            &agent(),
+            "Which bracket",
+            "",
+            std::slice::from_ref(&requirement.item.id),
+            vec![option("a1", Some(&goal.commit)), option("a2", None)],
+        )
+        .unwrap();
+
+    let chosen = store
+        .choose_decision(
+            &human(),
+            &opened.item.id,
+            &opened.commit,
+            "a1",
+            "the goal only needs stiffness",
+            None,
+        )
+        .unwrap();
+
+    assert!(chosen.recorded);
+    assert_eq!(chosen.ref_name, opened.branch);
+    assert_eq!(git.parents(&chosen.commit).unwrap(), vec![opened.commit.clone()]);
+    let text = message(&git, &chosen.commit);
+    assert_eq!(
+        text,
+        format!(
+            "Work Items: choose in decision\n\n{}",
+            human().trailers().trim_end()
+        )
+    );
+    assert_eq!(actor_of_commit(&text), Some(human()));
+    let bytes = git
+        .blob(&chosen.commit, &Item::path(&opened.item.id))
+        .unwrap()
+        .unwrap();
+    let spec = kinds::decision(&bytes).unwrap();
+    let choice = spec.choice.expect("the choice is recorded");
+    assert_eq!(choice.alternative, "a1");
+    assert_eq!(choice.by, "alice");
+    assert_eq!(choice.reason, "the goal only needs stiffness");
+    assert_eq!(choice.waiver, None);
+
+    let mut edited = format::parse_item(&bytes).unwrap();
+    edited.title = "A later title".into();
+    for actor in [human(), agent()] {
+        let error = store
+            .edit_as(&actor, &edited, Some(&chosen.commit), None)
+            .unwrap_err();
+        assert_eq!(error.to_string(), "this decision is resolved; open a new one");
+    }
+    let error = store
+        .choose_decision(
+            &human(),
+            &opened.item.id,
+            &chosen.commit,
+            "a2",
+            "choose again",
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(error.to_string(), "this decision is resolved; open a new one");
+    assert_eq!(
+        git.ref_target(&opened.branch).unwrap().unwrap(),
+        chosen.commit,
+        "a resolved decision never moves again"
+    );
+}
+
+#[test]
+fn an_agent_cannot_choose() {
+    let (_repo, git) = project("decision-agent-choose");
+    let store = open_store(&git);
+    let requirement = pending_requirement(&store, "Keep the bracket light");
+    let opened = store
+        .open_decision(
+            &agent(),
+            "Which bracket",
+            "",
+            std::slice::from_ref(&requirement.item.id),
+            vec![option("a1", None)],
+        )
+        .unwrap();
+
+    let error = store
+        .choose_decision(
+            &agent(),
+            &opened.item.id,
+            &opened.commit,
+            "a1",
+            "an agent must not choose",
+            None,
+        )
+        .unwrap_err();
+
+    assert_eq!(error.to_string(), "only a person can do this");
+    assert_eq!(git.ref_target(&opened.branch).unwrap().unwrap(), opened.commit);
+    let bytes = git
+        .blob(&opened.commit, &Item::path(&opened.item.id))
+        .unwrap()
+        .unwrap();
+    assert!(kinds::decision(&bytes).unwrap().choice.is_none());
+}
+
+#[test]
+fn a_waiver_is_recorded_for_the_chosen_candidates_tree() {
+    let (_repo, git) = project("decision-waiver");
+    let store = open_store(&git);
+    let requirement = pending_requirement(&store, "Keep the bracket light");
+    let opened = store
+        .open_decision(
+            &human(),
+            "Accept the heavier bracket",
+            "",
+            std::slice::from_ref(&requirement.item.id),
+            vec![option("a1", Some(&requirement.commit))],
+        )
+        .unwrap();
+    let tree = git.commit_tree(&requirement.commit).unwrap();
+
+    let chosen = store
+        .choose_decision(
+            &human(),
+            &opened.item.id,
+            &opened.commit,
+            "a1",
+            "the extra mass is acceptable",
+            Some(kinds::Waiver {
+                candidate_tree: tree.clone(),
+                requirements: vec![requirement.item.id.clone()],
+            }),
+        )
+        .unwrap();
+
+    let bytes = git
+        .blob(&chosen.commit, &Item::path(&opened.item.id))
+        .unwrap()
+        .unwrap();
+    let choice = kinds::decision(&bytes).unwrap().choice.unwrap();
+    assert_eq!(choice.by, "alice");
+    let waiver = choice.waiver.expect("the waiver is recorded");
+    assert_eq!(waiver.candidate_tree, tree);
+    assert_eq!(waiver.requirements, vec![requirement.item.id]);
+}
+
+#[test]
+fn a_waiver_must_name_the_chosen_candidates_tree() {
+    let (_repo, git) = project("decision-waiver-tree");
+    let store = open_store(&git);
+    let requirement = pending_requirement(&store, "Keep the bracket light");
+    let opened = store
+        .open_decision(
+            &human(),
+            "Which bracket",
+            "",
+            std::slice::from_ref(&requirement.item.id),
+            vec![option("a1", Some(&requirement.commit)), option("a2", None)],
+        )
+        .unwrap();
+    let right_tree = git.commit_tree(&requirement.commit).unwrap();
+    let wrong_tree = git.commit_tree(&git.resolve("HEAD").unwrap()).unwrap();
+    assert_ne!(right_tree, wrong_tree);
+
+    let error = store
+        .choose_decision(
+            &human(),
+            &opened.item.id,
+            &opened.commit,
+            "a1",
+            "the extra mass is acceptable",
+            Some(kinds::Waiver {
+                candidate_tree: wrong_tree,
+                requirements: vec![requirement.item.id.clone()],
+            }),
+        )
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the waiver must name the chosen candidate's tree"
+    );
+
+    let error = store
+        .choose_decision(
+            &human(),
+            &opened.item.id,
+            &opened.commit,
+            "a2",
+            "no candidate",
+            Some(kinds::Waiver {
+                candidate_tree: right_tree,
+                requirements: vec![requirement.item.id.clone()],
+            }),
+        )
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "a waiver needs an alternative with a candidate"
+    );
+    assert_eq!(git.ref_target(&opened.branch).unwrap().unwrap(), opened.commit);
+}
+
+#[test]
+fn a_waiver_cannot_name_a_requirement_the_decision_does_not_resolve() {
+    let (_repo, git) = project("decision-waiver-resolves");
+    let store = open_store(&git);
+    let requirement = pending_requirement(&store, "Keep the bracket light");
+    let unresolved = pending_requirement(&store, "Stay under the enclosure");
+    let goal = store
+        .create_as(&human(), item_draft("goal", "Ship the bracket"))
+        .unwrap();
+    let opened = store
+        .open_decision(
+            &human(),
+            "Which bracket",
+            "",
+            &[requirement.item.id.clone(), goal.item.id.clone()],
+            vec![option("a1", Some(&requirement.commit))],
+        )
+        .unwrap();
+    let tree = git.commit_tree(&requirement.commit).unwrap();
+
+    for waived in [unresolved.item.id.clone(), goal.item.id.clone()] {
+        let error = store
+            .choose_decision(
+                &human(),
+                &opened.item.id,
+                &opened.commit,
+                "a1",
+                "waive it",
+                Some(kinds::Waiver {
+                    candidate_tree: tree.clone(),
+                    requirements: vec![waived.clone()],
+                }),
+            )
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "a waiver can only name a requirement this decision resolves",
+            "`{waived}` must be refused"
+        );
+    }
+    assert_eq!(git.ref_target(&opened.branch).unwrap().unwrap(), opened.commit);
+}
+
+#[test]
+fn open_decisions_for_lists_only_unresolved() {
+    let (_repo, git) = project("decisions-for");
+    let store = open_store(&git);
+    let goal = store
+        .create_as(&human(), item_draft("goal", "Ship the bracket"))
+        .unwrap();
+    let ticket = store
+        .create_as(&agent(), item_draft("ticket", "Revise the bracket"))
+        .unwrap();
+    let requirement = pending_requirement(&store, "Keep the bracket light");
+
+    let open_goal = store
+        .open_decision(
+            &agent(),
+            "Goal question",
+            "",
+            std::slice::from_ref(&goal.item.id),
+            vec![option("a1", None)],
+        )
+        .unwrap();
+    let open_ticket = store
+        .open_decision(
+            &agent(),
+            "Ticket question",
+            "",
+            std::slice::from_ref(&ticket.item.id),
+            vec![option("a1", None)],
+        )
+        .unwrap();
+    let resolved = store
+        .open_decision(
+            &agent(),
+            "Requirement question",
+            "",
+            std::slice::from_ref(&requirement.item.id),
+            vec![option("a1", None)],
+        )
+        .unwrap();
+    store
+        .choose_decision(
+            &human(),
+            &resolved.item.id,
+            &resolved.commit,
+            "a1",
+            "resolved",
+            None,
+        )
+        .unwrap();
+
+    let malformed_id = "ddd-malformed-decision";
+    let mut malformed = Item::new(malformed_id.into(), "decision", "A malformed decision".into());
+    malformed.links.push(Link {
+        rel: "resolves".into(),
+        id: goal.item.id.clone(),
+        extra: Default::default(),
+    });
+    malformed.extra.insert("choice".into(), json!({}));
+    let base = git.resolve("HEAD").unwrap();
+    action::commit_on_ref(
+        &git,
+        &WorkItems::task_ref_for(malformed_id),
+        Some(&base),
+        &[(
+            Item::path(malformed_id),
+            Some(format::item_bytes(&malformed).unwrap()),
+        )],
+        "A malformed decision\n",
+        true,
+    )
+    .unwrap();
+
+    let remote_id = "ddd-remote-decision";
+    let mut remote = Item::new(remote_id.into(), "decision", "A remote decision".into());
+    remote.links.push(Link {
+        rel: "resolves".into(),
+        id: goal.item.id.clone(),
+        extra: Default::default(),
+    });
+    action::commit_on_ref(
+        &git,
+        &format!("refs/remotes/origin/task/{remote_id}"),
+        Some(&base),
+        &[(
+            Item::path(remote_id),
+            Some(format::item_bytes(&remote).unwrap()),
+        )],
+        "A remote decision\n",
+        true,
+    )
+    .unwrap();
+
+    let listed = store
+        .open_decisions_for(std::slice::from_ref(&goal.item.id))
+        .unwrap();
+    let ids: BTreeSet<String> = listed
+        .iter()
+        .map(|found| found.item.as_ref().unwrap().id.clone())
+        .collect();
+    assert_eq!(
+        ids,
+        BTreeSet::from([open_goal.item.id.clone(), malformed_id.to_string()])
+    );
+    let malformed_found = listed
+        .iter()
+        .find(|found| found.item.as_ref().unwrap().id == malformed_id)
+        .unwrap();
+    assert!(
+        malformed_found
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("`choice`")),
+        "{:?}",
+        malformed_found.error
+    );
+    assert!(
+        listed
+            .iter()
+            .all(|found| found.item.as_ref().unwrap().id != remote_id),
+        "only local task refs are read"
+    );
+
+    let ticket_ids: Vec<String> = store
+        .open_decisions_for(std::slice::from_ref(&ticket.item.id))
+        .unwrap()
+        .iter()
+        .map(|found| found.item.as_ref().unwrap().id.clone())
+        .collect();
+    assert_eq!(ticket_ids, vec![open_ticket.item.id.clone()]);
+    assert!(
+        store
+            .open_decisions_for(std::slice::from_ref(&requirement.item.id))
+            .unwrap()
+            .is_empty(),
+        "a resolved decision is not open"
+    );
+    assert!(store.open_decisions_for(&[]).unwrap().is_empty());
+}
+
+#[test]
+fn opening_a_decision_refuses_resolves_it_cannot_use() {
+    let (_repo, git) = project("decision-resolves");
+    let store = open_store(&git);
+    let tasks = git.refs(&["refs/heads/task"]).unwrap();
+    let goal = store
+        .create_as(&human(), item_draft("goal", "Ship the bracket"))
+        .unwrap();
+    let alternatives = vec![option("a1", None)];
+
+    let error = store
+        .open_decision(&agent(), "Which bracket", "", &[], alternatives.clone())
+        .unwrap_err();
+    assert_eq!(error.to_string(), "a decision must say what it resolves");
+
+    let error = store
+        .open_decision(
+            &agent(),
+            "Which bracket",
+            "",
+            &["missing-work-item".into()],
+            alternatives.clone(),
+        )
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "a decision can only resolve an existing Work Item"
+    );
+
+    let first = store
+        .open_decision(
+            &agent(),
+            "First decision",
+            "",
+            std::slice::from_ref(&goal.item.id),
+            alternatives.clone(),
+        )
+        .unwrap();
+    let error = store
+        .open_decision(
+            &agent(),
+            "Second decision",
+            "",
+            std::slice::from_ref(&first.item.id),
+            alternatives.clone(),
+        )
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "a decision cannot resolve another decision"
+    );
+
+    let unknown_id = "epic-work-item";
+    let unknown = Item::new(unknown_id.into(), "epic", "An unknown kind".into());
+    action::commit_on_ref(
+        &git,
+        &WorkItems::task_ref_for(unknown_id),
+        Some(&git.resolve("HEAD").unwrap()),
+        &[(
+            Item::path(unknown_id),
+            Some(format::item_bytes(&unknown).unwrap()),
+        )],
+        "An unknown kind\n",
+        true,
+    )
+    .unwrap();
+    let error = store
+        .open_decision(
+            &agent(),
+            "Third decision",
+            "",
+            &[unknown_id.into()],
+            alternatives.clone(),
+        )
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "a decision can only resolve a goal, a ticket or a requirement"
+    );
+
+    let error = store
+        .open_decision(
+            &agent(),
+            "Fourth decision",
+            "",
+            &["not a safe id!".into()],
+            alternatives,
+        )
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "a decision can only resolve an existing Work Item"
+    );
+
+    let after = git.refs(&["refs/heads/task"]).unwrap();
+    assert!(
+        after
+            .iter()
+            .all(|(name, _)| name.ends_with(&goal.item.id) || name.ends_with(&first.item.id) || name.ends_with(unknown_id))
+            && after.len() == tasks.len() + 3,
+        "a refused open creates no decision branch"
+    );
+}
+
+#[test]
+fn opening_a_decision_needs_one_to_sixteen_unique_alternatives() {
+    let (_repo, git) = project("decision-alternatives");
+    let store = open_store(&git);
+    let goal = store
+        .create_as(&human(), item_draft("goal", "Ship the bracket"))
+        .unwrap();
+    let resolves = [goal.item.id.clone()];
+
+    let error = store
+        .open_decision(&agent(), "Which bracket", "", &resolves, vec![])
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "a decision needs at least one alternative"
+    );
+
+    let many: Vec<_> = (0..17)
+        .map(|index| option(&format!("a{index}"), None))
+        .collect();
+    let error = store
+        .open_decision(&agent(), "Which bracket", "", &resolves, many)
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "a decision offers at most 16 alternatives"
+    );
+
+    let error = store
+        .open_decision(
+            &agent(),
+            "Which bracket",
+            "",
+            &resolves,
+            vec![option("a1", None), option("a1", Some(&goal.commit))],
+        )
+        .unwrap_err();
+    assert_eq!(error.to_string(), "each alternative needs its own id");
+
+    let error = store
+        .open_decision(
+            &agent(),
+            "Which bracket",
+            "",
+            &resolves,
+            vec![option("not a safe id!", None)],
+        )
+        .unwrap_err();
+    assert_eq!(error.to_string(), "an alternative id must be a safe name");
+}
+
+#[test]
+fn a_candidate_must_be_a_commit_on_a_task_or_contribution_branch() {
+    let (repo, git) = project("decision-candidate");
+    let store = open_store(&git);
+    let requirement = pending_requirement(&store, "Keep the bracket light");
+    let resolves = [requirement.item.id.clone()];
+
+    let error = store
+        .open_decision(
+            &agent(),
+            "Which bracket",
+            "",
+            &resolves,
+            vec![option("a1", Some(&"f".repeat(40)))],
+        )
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "an alternative's candidate must be a commit on a task or contribution branch"
+    );
+
+    repo.write("later.txt", b"later work\n");
+    let unrelated = repo.commit_all("later work");
+    let error = store
+        .open_decision(
+            &agent(),
+            "Which bracket",
+            "",
+            &resolves,
+            vec![option("a1", Some(&unrelated))],
+        )
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "an alternative's candidate must be a commit on a task or contribution branch"
+    );
+
+    repo.run(&[
+        "branch",
+        "work/t01/11111111-1111-4111-8111-111111111111",
+        &unrelated,
+    ]);
+    let opened = store
+        .open_decision(
+            &agent(),
+            "Which bracket",
+            "",
+            &resolves,
+            vec![option("a1", Some(&unrelated))],
+        )
+        .unwrap();
+    let bytes = git
+        .blob(&opened.commit, &Item::path(&opened.item.id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        kinds::decision(&bytes).unwrap().alternatives[0]
+            .candidate
+            .as_deref(),
+        Some(unrelated.as_str())
+    );
+}
+
+#[test]
+fn choosing_refuses_an_unknown_alternative() {
+    let (_repo, git) = project("decision-unknown-alternative");
+    let store = open_store(&git);
+    let requirement = pending_requirement(&store, "Keep the bracket light");
+    let opened = store
+        .open_decision(
+            &agent(),
+            "Which bracket",
+            "",
+            std::slice::from_ref(&requirement.item.id),
+            vec![option("a1", None)],
+        )
+        .unwrap();
+
+    let error = store
+        .choose_decision(
+            &human(),
+            &opened.item.id,
+            &opened.commit,
+            "a2",
+            "another option",
+            None,
+        )
+        .unwrap_err();
+
+    assert_eq!(error.to_string(), "that alternative is not in this decision");
+    assert_eq!(git.ref_target(&opened.branch).unwrap().unwrap(), opened.commit);
+}
+
+#[test]
+fn a_choice_reason_is_bounded_text_with_blank_lines() {
+    let (_repo, git) = project("decision-reason");
+    let store = open_store(&git);
+    let requirement = pending_requirement(&store, "Keep the bracket light");
+    let opened = store
+        .open_decision(
+            &agent(),
+            "Which bracket",
+            "",
+            std::slice::from_ref(&requirement.item.id),
+            vec![option("a1", None)],
+        )
+        .unwrap();
+    let refusal =
+        "a reason must be non-blank, at most 2000 bytes, and have no control characters other than newlines";
+
+    for reason in [
+        "",
+        "   ",
+        "  \n ",
+        "one\ttwo",
+        "one\rtwo",
+        "one\u{0}two",
+        &"a".repeat(2001),
+    ] {
+        let error = store
+            .choose_decision(
+                &human(),
+                &opened.item.id,
+                &opened.commit,
+                "a1",
+                reason,
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(error.to_string(), refusal, "{reason:?} must be refused");
+    }
+    assert_eq!(git.ref_target(&opened.branch).unwrap().unwrap(), opened.commit);
+
+    let chosen = store
+        .choose_decision(
+            &human(),
+            &opened.item.id,
+            &opened.commit,
+            "a1",
+            "first line\n\nsecond paragraph",
+            None,
+        )
+        .unwrap();
+    let bytes = git
+        .blob(&chosen.commit, &Item::path(&opened.item.id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        kinds::decision(&bytes).unwrap().choice.unwrap().reason,
+        "first line\n\nsecond paragraph"
+    );
+}
+
+#[test]
+fn a_waiver_needs_requirements_it_resolves_once() {
+    let (_repo, git) = project("decision-waiver-list");
+    let store = open_store(&git);
+    let requirement = pending_requirement(&store, "Keep the bracket light");
+    let opened = store
+        .open_decision(
+            &human(),
+            "Which bracket",
+            "",
+            std::slice::from_ref(&requirement.item.id),
+            vec![option("a1", Some(&requirement.commit))],
+        )
+        .unwrap();
+    let tree = git.commit_tree(&requirement.commit).unwrap();
+    let waiver = |requirements: Vec<String>| kinds::Waiver {
+        candidate_tree: tree.clone(),
+        requirements,
+    };
+
+    let error = store
+        .choose_decision(
+            &human(),
+            &opened.item.id,
+            &opened.commit,
+            "a1",
+            "waive",
+            Some(waiver(vec![])),
+        )
+        .unwrap_err();
+    assert_eq!(error.to_string(), "a waiver needs at least one requirement");
+
+    let error = store
+        .choose_decision(
+            &human(),
+            &opened.item.id,
+            &opened.commit,
+            "a1",
+            "waive",
+            Some(waiver(vec![
+                requirement.item.id.clone(),
+                requirement.item.id.clone(),
+            ])),
+        )
+        .unwrap_err();
+    assert_eq!(error.to_string(), "a waiver names each requirement once");
+    assert_eq!(git.ref_target(&opened.branch).unwrap().unwrap(), opened.commit);
+}
+
+#[test]
+fn choosing_outside_a_decision_is_refused() {
+    let (_repo, git) = project("decision-not-a-decision");
+    let store = open_store(&git);
+    let requirement = pending_requirement(&store, "Keep the bracket light");
+
+    let error = store
+        .choose_decision(
+            &human(),
+            &requirement.item.id,
+            &requirement.commit,
+            "a1",
+            "not a decision",
+            None,
+        )
+        .unwrap_err();
+
+    assert_eq!(error.to_string(), "this Work Item is not a decision");
+    assert_eq!(
+        git.ref_target(&requirement.branch).unwrap().unwrap(),
+        requirement.commit
+    );
+}
+
+#[test]
+fn a_stale_choice_is_refused() {
+    let (_repo, git) = project("decision-stale");
+    let store = open_store(&git);
+    let requirement = pending_requirement(&store, "Keep the bracket light");
+    let opened = store
+        .open_decision(
+            &agent(),
+            "Which bracket",
+            "",
+            std::slice::from_ref(&requirement.item.id),
+            vec![option("a1", None)],
+        )
+        .unwrap();
+    let seen = "0".repeat(40);
+
+    let error = store
+        .choose_decision(&human(), &opened.item.id, &seen, "a1", "stale", None)
+        .unwrap_err();
+
+    let store::StoreError::Conflict {
+        ref_name,
+        expected,
+        found,
+    } = error
+    else {
+        panic!("expected a conflict, got {error}");
+    };
+    assert_eq!(ref_name, opened.branch);
+    assert_eq!(expected, seen);
+    assert_eq!(found, opened.commit);
+    assert_eq!(git.ref_target(&opened.branch).unwrap().unwrap(), opened.commit);
 }
 
 #[test]
@@ -543,7 +2232,7 @@ fn legacy_import_preserves_uid_links_written_in_schema_three() {
     let preview = serde_json::to_value(migrate::preview(&repo.path).unwrap()).unwrap();
     assert_eq!(preview["schemaVersions"], json!({"3":3}));
     assert_eq!(preview["unresolved"], json!([]));
-    let report = migrate::import(&repo.path).unwrap();
+    let report = migrate::import(&repo.path, &human()).unwrap();
     assert!(report.unresolved.is_empty());
     let item = WorkItems::open(&repo.path).unwrap().load(child).unwrap().item.unwrap();
     for (rel, id) in [("parent", parent), ("parent", goal), ("requires", parent)] {
@@ -587,7 +2276,7 @@ fn legacy_import_maps_ids_and_reruns_without_duplicates() {
     repo.write(".intcad/rounds/close.sc", b"round design\n");
     repo.write(".intcad/rounds/close.png", b"synthetic screenshot bytes");
     repo.commit_all("legacy store");
-    let report = migrate::import(&repo.path).unwrap();
+    let report = migrate::import(&repo.path, &human()).unwrap();
     assert_eq!(report.items, 3, "goal, ticket and one requirement");
     assert_eq!(report.events, 1);
     assert_eq!(report.requirements, 1);
@@ -600,11 +2289,11 @@ fn legacy_import_maps_ids_and_reruns_without_duplicates() {
         assert_eq!(evidence.blob, repo.run(&["rev-parse", &format!("HEAD:{path}")]));
     }
     repo.write("attachments/comment.txt", b"comment evidence\r\n");
-    let converted = migrate::import(&repo.path).unwrap_err();
+    let converted = migrate::import(&repo.path, &human()).unwrap_err();
     assert!(converted.to_string().contains("differs only in line endings"), "{converted}");
     repo.write("attachments/comment.txt", b"edited evidence\n");
     let changed_evidence = repo.commit_all("change saved evidence");
-    assert!(matches!(migrate::import(&repo.path), Err(migrate::ImportError::Changed(_))));
+    assert!(matches!(migrate::import(&repo.path, &human()), Err(migrate::ImportError::Changed(_))));
     assert_eq!(git.resolve("HEAD").unwrap(), changed_evidence);
     assert_eq!(repo.read(&report.receipt), original_receipt);
     for (reference, expected) in &report.refs {
@@ -643,8 +2332,8 @@ fn legacy_import_maps_ids_and_reruns_without_duplicates() {
     assert!(repo.path.join(&report.receipt).is_file());
     assert_eq!(git.text(&["status", "--porcelain"]).unwrap(), "");
     let store = WorkItems::open(&repo.path).unwrap();
-    let comment = store.comment(ticket_id, "Pat", "Follow-up", None).unwrap();
-    let rerun = migrate::import(&repo.path).unwrap();
+    let comment = store.comment(ticket_id, &Actor::human("Pat").unwrap(), "Follow-up", None).unwrap();
+    let rerun = migrate::import(&repo.path, &human()).unwrap();
     assert!(rerun.rerun);
     assert_eq!(rerun.items, 3);
     assert_eq!(git.ref_target(&comment.ref_name).unwrap(), Some(comment.commit.clone()));
@@ -654,10 +2343,10 @@ fn legacy_import_maps_ids_and_reruns_without_duplicates() {
     let tree = git.commit_tree(&comment.commit).unwrap();
     let replacement = git.commit_object(&tree, &[base], "same files, different history\n").unwrap();
     repo.run(&["update-ref", &comment.ref_name, &replacement, &comment.commit]);
-    assert!(matches!(migrate::import(&repo.path), Err(migrate::ImportError::Changed(_))));
+    assert!(matches!(migrate::import(&repo.path, &human()), Err(migrate::ImportError::Changed(_))));
     assert_eq!(git.ref_target(&comment.ref_name).unwrap(), Some(replacement.clone()));
     repo.run(&["update-ref", "-d", &comment.ref_name, &replacement]);
-    assert!(matches!(migrate::import(&repo.path), Err(migrate::ImportError::Changed(_))));
+    assert!(matches!(migrate::import(&repo.path, &human()), Err(migrate::ImportError::Changed(_))));
     assert_eq!(git.ref_target(&comment.ref_name).unwrap(), None);
     repo.run(&["update-ref", &comment.ref_name, &comment.commit]);
 
@@ -667,7 +2356,7 @@ fn legacy_import_maps_ids_and_reruns_without_duplicates() {
     incomplete["commits"].as_object_mut().unwrap().remove(&requirement.id);
     repo.write(&report.receipt, &serde_json::to_vec(&incomplete).unwrap());
     repo.commit_all("incomplete receipt");
-    assert!(matches!(migrate::import(&repo.path), Err(migrate::ImportError::Changed(_))));
+    assert!(matches!(migrate::import(&repo.path, &human()), Err(migrate::ImportError::Changed(_))));
 
     // A changed legacy input is refused instead of silently rewritten.
     let mut changed = legacy.clone();
@@ -676,10 +2365,10 @@ fn legacy_import_maps_ids_and_reruns_without_duplicates() {
         ".intcad/tickets/aa9994ea-90ae-44e2-ba69-2189ecab382d.json",
         serde_json::to_string(&changed).unwrap().as_bytes(),
     );
-    let error = migrate::import(&repo.path).unwrap_err();
+    let error = migrate::import(&repo.path, &human()).unwrap_err();
     assert!(error.to_string().contains("different inputs"), "{error}");
     std::fs::remove_dir_all(repo.path.join(".intcad/tickets")).unwrap();
-    assert!(matches!(migrate::import(&repo.path), Err(migrate::ImportError::Changed(_))));
+    assert!(matches!(migrate::import(&repo.path, &human()), Err(migrate::ImportError::Changed(_))));
 }
 
 #[test]
@@ -691,7 +2380,7 @@ fn legacy_import_refuses_an_oversized_legacy_record() {
     let file = std::fs::File::create(&path).unwrap();
     file.set_len(64 * 1024 * 1024 + 1).unwrap();
     drop(file);
-    let error = migrate::import(&repo.path).unwrap_err();
+    let error = migrate::import(&repo.path, &human()).unwrap_err();
     assert!(error.to_string().contains("limit"), "{error}");
 }
 
@@ -705,7 +2394,7 @@ fn legacy_import_accepts_a_symlinked_project_root() {
     let owner = Temp::new("project-alias");
     let alias = owner.join("alias");
     std::os::unix::fs::symlink(&repo.path, &alias).unwrap();
-    let report = migrate::import(&alias).unwrap();
+    let report = migrate::import(&alias, &human()).unwrap();
     assert_eq!(report.items, 1);
 }
 
@@ -736,7 +2425,7 @@ fn legacy_import_refuses_a_symlinked_legacy_record_and_reads_nothing_outside() {
     repo.commit_all("symlinked legacy record");
     let head = git.resolve("HEAD").unwrap();
 
-    let error = migrate::import(&repo.path).unwrap_err();
+    let error = migrate::import(&repo.path, &human()).unwrap_err();
     assert!(
         error.to_string().contains("regular") || error.to_string().contains("link") || error.to_string().contains("safe"),
         "{error}"
@@ -756,7 +2445,7 @@ fn legacy_import_refuses_a_fifo_legacy_record_without_blocking() {
     let root = repo.path.to_path_buf();
     let (send, receive) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = send.send(migrate::import(&root));
+        let _ = send.send(migrate::import(&root, &human()));
     });
     let outcome = receive
         .recv_timeout(std::time::Duration::from_secs(5))
@@ -776,7 +2465,7 @@ fn legacy_import_reports_linked_evidence_as_unknown() {
     }).to_string().as_bytes());
     repo.commit_all("legacy store with linked evidence");
 
-    let report = migrate::import(&repo.path).unwrap();
+    let report = migrate::import(&repo.path, &human()).unwrap();
     assert_eq!(report.items, 1);
     assert_eq!(report.missing_attachments, ["alias.txt", "original.txt/missing.png"]);
 }
@@ -787,12 +2476,12 @@ fn legacy_import_does_not_adopt_a_matching_task_without_a_receipt() {
     let id = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
     repo.write(&format!(".intcad/tickets/{id}.json"), json!({"uid": id, "id": "T-1", "title": "Bracket"}).to_string().as_bytes());
     repo.commit_all("legacy store");
-    let report = migrate::import(&repo.path).unwrap();
+    let report = migrate::import(&repo.path, &human()).unwrap();
     repo.run(&["revert", "--no-edit", report.receipt_commit.as_deref().unwrap()]);
     let base = git.resolve("HEAD").unwrap();
     let (reference, tip) = &report.refs[0];
 
-    assert!(matches!(migrate::import(&repo.path), Err(migrate::ImportError::Collision(_))));
+    assert!(matches!(migrate::import(&repo.path, &human()), Err(migrate::ImportError::Collision(_))));
     assert_eq!(git.resolve("HEAD").unwrap(), base);
     assert_eq!(git.ref_target(reference).unwrap().as_ref(), Some(tip));
 }
@@ -809,7 +2498,7 @@ fn legacy_import_does_not_publish_unrelated_staged_changes() {
     let base = git.resolve("HEAD").unwrap();
     let index = repo.run(&["write-tree"]);
 
-    assert!(migrate::import(&repo.path).is_err());
+    assert!(migrate::import(&repo.path, &human()).is_err());
     assert_eq!(git.resolve("HEAD").unwrap(), base);
     assert_eq!(repo.run(&["write-tree"]), index);
     assert!(git.ref_target(&format!("refs/heads/task/{id}")).unwrap().is_none());
@@ -852,7 +2541,7 @@ fn integration_resume_preserves_one_of_two_resolutions() {
     assert_eq!(std::fs::read(scratch.join("first.txt")).unwrap(), b"incoming\n");
     assert_eq!(resumed.conflicts().unwrap().iter().map(|c| c.path.as_str()).collect::<Vec<_>>(), ["second.txt"]);
     resumed.resolve("second.txt", integrate::Choice::Current).unwrap();
-    let candidate = resumed.finish("resolved\n").unwrap();
+    let candidate = resumed.finish(&human(), "resolved\n").unwrap();
     assert_eq!(candidate.parents, [target.clone(), source.clone()]);
     assert_eq!(git.blob(&candidate.commit, "first.txt").unwrap().unwrap(), b"incoming\n");
     assert_eq!(git.resolve("refs/heads/main").unwrap(), target);
@@ -1052,7 +2741,7 @@ fn integration_can_choose_the_deleted_side_without_moving_either_branch() {
 
     assert_eq!(integration.conflicts().unwrap()[0].path, "record.txt");
     assert!(integration.resolve("record.txt", integrate::Choice::Incoming).unwrap().is_empty());
-    let candidate = integration.finish("accept removal\n").unwrap();
+    let candidate = integration.finish(&human(), "accept removal\n").unwrap();
     assert_eq!(candidate.parents, [target.clone(), source.clone()]);
     assert_eq!(git.blob(&candidate.commit, "record.txt").unwrap(), None);
     assert_eq!(git.resolve("refs/heads/main").unwrap(), target);
@@ -1091,7 +2780,7 @@ fn integration_merges_two_histories_with_an_explicit_path_choice() {
         .resolve("record.json", integrate::Choice::Third(third.to_vec()))
         .unwrap();
     assert!(remaining.is_empty());
-    let candidate = integration.finish("integrate bob\n").unwrap();
+    let candidate = integration.finish(&human(), "integrate bob\n").unwrap();
     assert_eq!(candidate.parents, vec![bob.clone(), bob_edit]);
     assert_eq!(
         candidate.base,
@@ -1124,7 +2813,7 @@ fn delivery_refuses_a_tree_that_was_not_frozen_for_review() {
         candidate: tree,
     };
 
-    assert!(deliver::deliver(&repo.path, &confirm, "alice", "approved").is_err());
+    assert!(deliver::deliver(&repo.path, &confirm, &human(), "approved").is_err());
     assert_eq!(git.resolve("HEAD").unwrap(), target);
     assert_eq!(repo.read("README.md"), b"# Synthetic project\n");
 }
@@ -1147,7 +2836,7 @@ fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
     let base_notes = "hole: 10\nwall: 4\nheight: 20\nwidth: 30\nfinish: raw\n";
     repo.write("notes.txt", base_notes.as_bytes());
     repo.commit_all("project notes");
-    let task = open_store(&git).create(item_draft("ticket", "Deliver the bracket")).unwrap();
+    let task = open_store(&git).create_as(&human(), item_draft("ticket", "Deliver the bracket")).unwrap();
     repo.run(&["switch", "-q", "-c", "work/alice", &task.commit]);
     repo.write("record.json", b"{\"hole\": 12}\n");
     let delivered_notes = base_notes.replace("hole: 10", "hole: 12");
@@ -1167,7 +2856,7 @@ fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
     let target = git.resolve("HEAD").unwrap();
     let item = task.item.id.as_str();
     let candidate = integrate::Integration::start(&repo.path, "work/alice", "main").unwrap()
-        .finish_review(Some(item), "review alice\n").unwrap();
+        .finish_review(Some(item), &human(), "review alice\n").unwrap();
     let tree = candidate.tree.clone();
     let confirm = Confirm {
         review: candidate.review.clone(),
@@ -1179,23 +2868,23 @@ fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
     };
     let mut different_item = confirm.clone();
     different_item.item = other.id;
-    assert!(deliver::deliver(&repo.path, &different_item, "alice", "approved").is_err());
-    assert!(deliver::deliver(&repo.path, &confirm, "alice", "rejected").is_err());
+    assert!(deliver::deliver(&repo.path, &different_item, &human(), "approved").is_err());
+    assert!(deliver::deliver(&repo.path, &confirm, &human(), "rejected").is_err());
     assert_eq!(git.resolve("HEAD").unwrap(), target);
     let mut substituted = confirm.clone();
     substituted.candidate = git.commit_tree(&target).unwrap();
-    assert!(deliver::deliver(&repo.path, &substituted, "alice", "approved").is_err());
+    assert!(deliver::deliver(&repo.path, &substituted, &human(), "approved").is_err());
     assert_eq!(git.resolve("HEAD").unwrap(), target);
 
     let source_ref = "refs/heads/work/alice";
     repo.run(&["update-ref", source_ref, &target, &alice]);
     assert!(matches!(
-        deliver::deliver(&repo.path, &confirm, "alice", "approved"),
+        deliver::deliver(&repo.path, &confirm, &human(), "approved"),
         Err(deliver::DeliveryError::Stale { .. })
     ));
     assert_eq!(git.resolve("HEAD").unwrap(), target);
     repo.run(&["update-ref", source_ref, &alice, &target]);
-    let delivery = deliver::deliver(&repo.path, &confirm, "alice", "approved").unwrap();
+    let delivery = deliver::deliver(&repo.path, &confirm, &human(), "approved").unwrap();
     assert_eq!(git.parents(&delivery.commit).unwrap(), [target.clone(), alice.clone()]);
     assert_eq!(git.resolve("HEAD").unwrap(), delivery.commit);
     assert_eq!(
@@ -1222,7 +2911,7 @@ fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
         target: target.clone(),
         candidate: tree.clone(),
     };
-    let error = deliver::deliver(&repo.path, &stale, "alice", "approved").unwrap_err();
+    let error = deliver::deliver(&repo.path, &stale, &human(), "approved").unwrap_err();
     assert!(
         matches!(error, deliver::DeliveryError::Stale { .. }),
         "{error}"
@@ -1259,13 +2948,13 @@ fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
     assert!(!forged.receipts[0].undone, "the right paths with the wrong content do not prove an undo");
     assert!(deliver::history(&repo.path, item, "refs/heads/another", &reverted).unwrap().receipts.is_empty());
     let restored = deliver::restore(
-        &repo.path, "main", &delivery.commit, &[Item::path(item), delivery.receipt.clone()],
+        &repo.path, &human(), "main", &delivery.commit, &[Item::path(item), delivery.receipt.clone()],
         "restore only the work record and receipt",
     ).unwrap();
     let receipt_only = deliver::history(&repo.path, item, "refs/heads/main", &restored.commit).unwrap();
     assert!(receipt_only.receipts[0].present && receipt_only.receipts[0].undone);
     let error = integrate::Integration::start(&repo.path, "work/alice", "main").unwrap()
-        .finish_review(Some(item), "review an already reachable source\n").unwrap_err();
+        .finish_review(Some(item), &human(), "review an already reachable source\n").unwrap_err();
     assert_eq!(work_items::Situation::from(&error).code(), "delivery_undone", "{error}");
     assert!(error.to_string().contains("delivery was undone"), "{error}");
     assert_eq!(git.resolve("HEAD").unwrap(), restored.commit, "the refused review wrote nothing");
@@ -1308,7 +2997,7 @@ fn initialization_creates_a_repository_and_baseline_only_after_the_plan() {
     let git = store.git();
     assert!(git.has_head().unwrap());
     assert_eq!(git.text(&["status", "--porcelain"]).unwrap(), "");
-    let created = store.create(item_draft("goal", "First round")).unwrap();
+    let created = store.create_as(&human(), item_draft("goal", "First round")).unwrap();
     assert!(git.ref_target(&created.branch).unwrap().is_some());
 }
 
@@ -1347,7 +3036,7 @@ fn initialization_commits_the_pending_project_files_on_existing_history() {
     }
     assert!(git.blob(&head, "README.md").unwrap().is_some(), "earlier history is kept");
     assert!(git.blocking_status().unwrap().is_empty());
-    store.create(item_draft("ticket", "Record after attach")).unwrap();
+    store.create_as(&human(), item_draft("ticket", "Record after attach")).unwrap();
 }
 
 #[test]
@@ -1625,7 +3314,7 @@ fn a_check_records_its_inputs_and_stales_only_when_an_input_changes() {
     let (repo, git) = project("check");
     let store = open_store(&git);
     let created = store
-        .create(item_draft("ticket", "Check the bracket"))
+        .create_as(&human(), item_draft("ticket", "Check the bracket"))
         .unwrap();
     let id = created.item.id.clone();
     let inputs = work_items::Inputs {
@@ -1642,22 +3331,23 @@ fn a_check_records_its_inputs_and_stales_only_when_an_input_changes() {
     let check = work_items::Check {
         inputs: inputs.clone(),
         measured: Some(12.0),
+        extents_mm: None,
         uncovered: vec!["stress is not measured".into()],
         result: work_items::CheckResult::Pass,
     };
     let action = format::new_id();
     let commit =
-        work_items::check::record_report(&repo.path, &id, "operator", &check, Some(&action)).unwrap();
+        work_items::check::record_report(&repo.path, &id, &Actor::human("operator").unwrap(), &check, Some(&action)).unwrap();
     assert!(commit.recorded);
     let again =
-        work_items::check::record_report(&repo.path, &id, "operator", &check, Some(&action)).unwrap();
+        work_items::check::record_report(&repo.path, &id, &Actor::human("operator").unwrap(), &check, Some(&action)).unwrap();
     assert!(!again.recorded);
     let events = store.events(&id).unwrap();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].kind, "check_report");
     assert_eq!(events[0].extra["check"]["result"], json!("pass"));
     // A comment does not change the check's inputs.
-    store.comment(&id, "alice", "Reviewed", None).unwrap();
+    store.comment(&id, &human(), "Reviewed", None).unwrap();
     assert!(work_items::check::applies(&inputs, &inputs));
     let changed = work_items::Inputs {
         paths: vec![work_items::check::Pin {
@@ -1673,7 +3363,7 @@ fn a_check_records_its_inputs_and_stales_only_when_an_input_changes() {
 fn named_branches_round_trip_over_a_standard_remote_without_forcing() {
     let (repo, git) = project("transport");
     let store = open_store(&git);
-    let created = store.create(item_draft("ticket", "Portable")).unwrap();
+    let created = store.create_as(&human(), item_draft("ticket", "Portable")).unwrap();
     let id = created.item.id.clone();
     let transport = Temp::new("transport");
     let remote = transport.join("remote");
@@ -1697,7 +3387,7 @@ fn named_branches_round_trip_over_a_standard_remote_without_forcing() {
         ],
         dry_run: false,
     };
-    let report = work_items::transport::publish(&repo.path, &spec).unwrap();
+    let report = work_items::transport::publish(&repo.path, &human(), &spec).unwrap();
     assert!(report.rejected.is_empty(), "{:?}", report.rejected);
     let clone = transport.join("clone");
     let cloned = std::process::Command::new("git")
@@ -1771,7 +3461,7 @@ fn named_branches_round_trip_over_a_standard_remote_without_forcing() {
         refspecs: vec!["refs/heads/main:refs/heads/main".into()],
         dry_run: false,
     };
-    let raced = work_items::transport::publish(&repo.path, &raced).unwrap();
+    let raced = work_items::transport::publish(&repo.path, &human(), &raced).unwrap();
     assert!(
         !raced.rejected.is_empty(),
         "a non-fast-forward push is rejected"
@@ -1812,7 +3502,7 @@ fn conflicting_revert_reports_paths_and_cleans_its_scratch_worktree() {
     let tip = repo.commit_all("overlapping edit");
     let before = repo.run(&["worktree", "list", "--porcelain"]);
 
-    let error = deliver::revert(&repo.path, "main", &delivered, None).unwrap_err();
+    let error = deliver::revert(&repo.path, &human(), "main", &delivered, None).unwrap_err();
 
     assert!(matches!(error, deliver::DeliveryError::Unresolved(paths) if paths == ["README.md"]));
     assert_eq!(git.resolve("HEAD").unwrap(), tip);
@@ -1828,6 +3518,7 @@ fn selected_path_restore_rejects_an_unknown_revision_without_changing_the_target
 
     let result = deliver::restore(
         &repo.path,
+        &human(),
         "main",
         "no-such-revision",
         &["README.md".into()],
@@ -1849,7 +3540,7 @@ fn selected_path_restore_defers_to_the_worktree_that_owns_the_target() {
     let checkout = repo.path.join(".git/other-checkout");
     repo.run(&["worktree", "add", "-qb", "review", checkout.to_str().unwrap()]);
 
-    let result = deliver::restore(&repo.path, "review", &first, &["README.md".into()], "restore file");
+    let result = deliver::restore(&repo.path, &human(), "review", &first, &["README.md".into()], "restore file");
 
     let error = result.unwrap_err().to_string();
     assert!(error.contains(&format!("`review` is open in {}", checkout.display())), "{error}");
@@ -1867,7 +3558,7 @@ fn selected_path_restore_recognizes_the_checkout_even_when_a_tag_shares_its_name
     repo.commit_all("update readme");
 
     let restored = deliver::restore(
-        &repo.path, "refs/heads/main", &first, &["README.md".into()], "restore file",
+        &repo.path, &human(), "refs/heads/main", &first, &["README.md".into()], "restore file",
     ).unwrap();
     assert!(restored.recorded);
     assert_eq!(git.resolve("HEAD").unwrap(), restored.commit);
@@ -1887,6 +3578,7 @@ fn selected_path_restore_preserves_the_source_file_mode() {
 
     let restored = deliver::restore(
         &repo.path,
+        &human(),
         "main",
         &executable,
         &["tool".into()],
@@ -1911,7 +3603,7 @@ fn selected_paths_restore_without_rolling_back_other_records() {
     let second = repo.commit_all("move hole");
     repo.write("other.json", b"{\"unchanged\": false, \"later\": 1}\n");
     repo.commit_all("later record");
-    let restored = deliver::restore(&repo.path, "refs/heads/main", &first, &["record.json".into()], "Work Items: restore the hole\n").unwrap();
+    let restored = deliver::restore(&repo.path, &human(), "refs/heads/main", &first, &["record.json".into()], "Work Items: restore the hole\n").unwrap();
     assert!(restored.recorded);
     assert_eq!(repo.read("record.json"), b"{\"hole\": 10}\n");
     assert_eq!(repo.read("other.json"), b"{\"unchanged\": false, \"later\": 1}\n", "the other path is untouched");
@@ -1947,7 +3639,7 @@ fn an_edit_rechecks_the_seen_tip_under_the_writer_lock() {
 
     let (_repo, git) = project("edit-seen-race");
     let store = open_store(&git);
-    let created = store.create(item_draft("ticket", "Race")).unwrap();
+    let created = store.create_as(&human(), item_draft("ticket", "Race")).unwrap();
     let id = created.item.id.clone();
     let reference = format!("refs/heads/task/{id}");
     let seen = git.resolve(&reference).unwrap();
@@ -1960,12 +3652,12 @@ fn an_edit_rechecks_the_seen_tip_under_the_writer_lock() {
     let recorded = Rc::clone(&competing_tip);
     let base = seen.clone();
     store::set_test_before_edit_commit(Box::new(move || {
-        let commit = competing_store.edit(&competing, Some(&base), None).unwrap();
+        let commit = competing_store.edit_as(&human(), &competing, Some(&base), None).unwrap().commit;
         assert!(commit.recorded);
         *recorded.borrow_mut() = Some(commit.commit);
     }));
 
-    let error = store.edit(&stale, Some(&seen), None).unwrap_err();
+    let error = store.edit_as(&human(), &stale, Some(&seen), None).unwrap_err();
     assert!(matches!(error, store::StoreError::Conflict { .. }), "{error}");
     let tip = competing_tip.borrow().clone().expect("the competing writer committed");
     assert_eq!(git.ref_target(&reference).unwrap(), Some(tip));
