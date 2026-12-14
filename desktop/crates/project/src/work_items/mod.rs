@@ -75,7 +75,7 @@ pub use contribution::{
     ContributionError, ContributionPlan, ContributionStarted, plan_contribution,
     start_contribution,
 };
-pub use deliver::{Confirm, Delivery, DeliveryError, History, deliver_goal, deliver_goal_checked};
+pub use deliver::{Confirm, Delivery, DeliveryCaller, DeliveryError, History, deliver_goal, deliver_goal_checked};
 pub use format::{Event, FormatError, Item, Link};
 pub use gate::{evaluate, GateReport, RequirementVerdict};
 pub use git::{Git, GitError};

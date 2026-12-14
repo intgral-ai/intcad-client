@@ -579,20 +579,41 @@ fn delivery_goal_write(
 /// flow records on the goal branch is accepted as the source tip). An agent additionally needs
 /// that closure for this exact candidate tree and its receipt says `evidence`; a person says
 /// `approved`.
+/// Who may deliver a goal. A person delivers only through acceptance pins; the Assistant
+/// delivers only through the native writer admitted for its window. There is no third caller.
+pub enum DeliveryCaller<'a> {
+    HumanAcceptance {
+        checked: &'a [String],
+        shown: Option<&'a FrozenReview>,
+        authorized: &'a dyn Fn() -> bool,
+    },
+    AssistantEvidence {
+        authorized: &'a dyn Fn() -> bool,
+    },
+}
+
 pub fn deliver_goal(
     root: &Path,
     actor: &Actor,
     goal: &str,
     review: &str,
     expected_target: &str,
+    caller: DeliveryCaller<'_>,
 ) -> Result<Delivery, DeliveryError> {
-    deliver_goal_with_writer(root, actor, goal, review, expected_target, None, None, |_| {})
+    deliver_goal_with_writer(root, actor, goal, review, expected_target, caller, |_| {})
 }
 
 pub fn deliver_goal_checked(
     root: &Path, actor: &Actor, goal: &str, review: &str, expected_target: &str, authorized: impl Fn() -> bool,
 ) -> Result<Delivery, DeliveryError> {
-    deliver_goal_with_writer(root, actor, goal, review, expected_target, Some(&authorized), None, |_| {})
+    deliver_goal(
+        root,
+        actor,
+        goal,
+        review,
+        expected_target,
+        DeliveryCaller::AssistantEvidence { authorized: &authorized },
+    )
 }
 
 /// Publish the exact candidate reviewed by a person. Only genuinely manual rows can be
@@ -600,7 +621,14 @@ pub fn deliver_goal_checked(
 pub fn accept_and_deliver_goal(
     root: &Path, actor: &Actor, goal: &str, review: &str, expected_target: &str, checked: &[String],
 ) -> Result<Delivery, DeliveryError> {
-    deliver_goal_with_writer(root, actor, goal, review, expected_target, None, Some((checked, None)), |_| {})
+    deliver_goal(
+        root,
+        actor,
+        goal,
+        review,
+        expected_target,
+        DeliveryCaller::HumanAcceptance { checked, shown: None, authorized: &|| true },
+    )
 }
 
 /// The panel uses the same writer with a live admission check and reconciles the exact
@@ -611,8 +639,15 @@ pub(super) fn publish_acceptance(
 ) -> (super::panel::DeliveryChangeOutcome, String) {
     use super::panel::{ComparisonFailure, DeliveryChangeOutcome};
     let mut proposal = None;
-    let result = deliver_goal_with_writer(root, actor, goal, review, &shown.target, Some(authorized),
-        Some((checked, Some(shown))), |attempt| proposal = Some(attempt));
+    let result = deliver_goal_with_writer(
+        root,
+        actor,
+        goal,
+        review,
+        &shown.target,
+        DeliveryCaller::HumanAcceptance { checked, shown: Some(shown), authorized },
+        |attempt| proposal = Some(attempt),
+    );
     let Some(attempt) = proposal else {
         let error = result.expect_err("successful delivery starts publication");
         let error = if matches!(error, DeliveryError::GateBlocked(..)) {
@@ -659,17 +694,17 @@ pub(super) fn publish_acceptance(
     (outcome, attempt.receipt)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn deliver_goal_with_writer(
-    root: &Path, actor: &Actor, goal: &str, review: &str, expected_target: &str, authorized: Option<&dyn Fn() -> bool>,
-    acceptance: Option<(&[String], Option<&FrozenReview>)>,
+    root: &Path, actor: &Actor, goal: &str, review: &str, expected_target: &str,
+    caller: DeliveryCaller<'_>,
     began: impl FnOnce(DeliveryProposal),
 ) -> Result<Delivery, DeliveryError> {
-    // A goal leaves only through its acceptance page: that writer supplies the acceptance pins.
-    // Every other caller, a person or an agent, is refused before this writer reads or writes.
-    if authorized.is_none() && acceptance.is_none() {
-        return Err(invalid("open the goal's acceptance review to deliver it"));
-    }
+    let (authorized, acceptance) = match caller {
+        DeliveryCaller::HumanAcceptance { checked, shown, authorized } => {
+            (authorized, Some((checked, shown)))
+        }
+        DeliveryCaller::AssistantEvidence { authorized } => (authorized, None),
+    };
     format::safe_id(goal).map_err(|error| invalid(error.to_string()))?;
     let git = Git::open(root)?.exact_local_objects().with_strict_refs();
     let lock = Lock::acquire(&git)?;
@@ -735,11 +770,6 @@ fn deliver_goal_with_writer(
             }
             Ok(())
         };
-        // The window route needs typed gate blockers before checking for a closure.
-        // Other callers have always been told to close the candidate first.
-        if authorized.is_none() && acceptance.is_none() {
-            require_closure()?;
-        }
         let recorded_acceptance = if let Some((checked, _)) = acceptance {
             Some(acceptance_evidence(actor, review, checked, &report)?)
         } else {
@@ -748,13 +778,9 @@ fn deliver_goal_with_writer(
         if recorded_acceptance.is_none()
             && let Err(refusal) = policy::authorize(actor, &Change::Deliver { gate: &report.summary() })
         {
-            return Err(if authorized.is_some() {
-                DeliveryError::GateBlocked(Box::new(report), refusal)
-            } else {
-                invalid(format!("{refusal}: {}", report.reasons().join("; ")))
-            });
+            return Err(DeliveryError::GateBlocked(Box::new(report), refusal));
         }
-        if authorized.is_some() && acceptance.is_none() {
+        if acceptance.is_none() {
             require_closure()?;
         }
         (
@@ -779,7 +805,7 @@ fn deliver_goal_with_writer(
         ));
     }
     let pins = GoalDeliveryPins {
-        source_tip: &source_tip, task_refs: &task_refs_before, authorized: authorized.unwrap_or(&|| true),
+        source_tip: &source_tip, task_refs: &task_refs_before, authorized,
         acceptance: recorded_acceptance,
         waiver_versions,
     };

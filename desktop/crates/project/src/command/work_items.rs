@@ -1203,24 +1203,15 @@ fn deliver_goal(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     reply(value, ID)
 }
 
-/// The native window needs the installed paths, which the command response omits.
+/// The held command entry has no acceptance pins and no admitted Writer. A goal leaves only
+/// through the acceptance page or the Assistant's admitted evidence writer, so this entry
+/// refuses before it reads or writes.
 pub(super) fn native_delivery(s: &Session, host: &Host, p: &Value) -> Result<(work_items::Delivery, Actor)> {
     const ID: &str = "work_item.deliver_goal";
-    let root = root(s, host, p, ID)?;
+    root(s, host, p, ID)?;
     only(p, ID, &["goal", "review", "expectedTarget", "path"])?;
-    let actor = actor_for(host, ID)?;
-    let required = |name: &str| {
-        str_(p, name).ok_or_else(|| bad(ID, format!("missing `{name}`")))
-    };
-    let delivery = work_items::deliver_goal(
-        &root,
-        &actor,
-        required("goal")?,
-        required("review")?,
-        required("expectedTarget")?,
-    )
-    .map_err(|error| bad(ID, error.to_string()))?;
-    Ok((delivery, actor))
+    actor_for(host, ID)?;
+    Err(bad(ID, "open the goal's acceptance review to deliver it"))
 }
 
 fn migrate_preview(s: &Session, host: &Host, p: &Value) -> Result<Value> {
