@@ -1,6 +1,7 @@
 import { readdir, readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
+import { scanWorkItemsSurfaces } from './scan.mjs';
 import { resolve } from 'node:path';
 
 export async function fixture(test) {
@@ -53,6 +54,7 @@ export async function fixture(test) {
             if (crashes.length) throw crashes[0];
           };
           await test(page, push, language, strings);
+          await scanWorkItemsSurfaces(page, push, language, strings);
         } finally {
           await page.close();
         }

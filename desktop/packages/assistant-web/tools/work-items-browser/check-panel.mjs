@@ -561,6 +561,8 @@ await fixture(async function oneVisiblePrimaryAt1024x720(page, push, language, s
     'oneVisiblePrimaryAt1024x720: the primary stays in view at the bottom');
   assert.equal(!!box && box.x + box.width > 1024 * 0.45, true,
     'oneVisiblePrimaryAt1024x720: the primary stays at the bottom-right');
+  assert.equal(!!box && box.x >= 0 && box.y >= 0 && box.x + box.width <= 1024 && box.y + box.height <= 720, true,
+    'oneVisiblePrimaryAt1024x720: the whole primary stays inside the viewport');
 });
 
 await fixture(async function goalJourneyByWheelTabEnter(page, push, language, strings) {
@@ -574,7 +576,10 @@ await fixture(async function goalJourneyByWheelTabEnter(page, push, language, st
   const shell = await openAcceptance(page, push, strings, review);
   await page.mouse.move(512, 360);
   await page.mouse.wheel(0, 4000);
-  await shell.getByRole('checkbox', { name: 'Inspect finish', exact: true }).check();
+  const manualRow = shell.getByRole('checkbox', { name: 'Inspect finish', exact: true });
+  await manualRow.focus();
+  await page.keyboard.press('Space');
+  assert.equal(await manualRow.isChecked(), true, 'goalJourneyByWheelTabEnter: Space ticks the manual row');
   const primary = shell.locator('button[type=submit]');
   let reached = false;
   for (let step = 0; step < 40 && !reached; step += 1) {
@@ -586,4 +591,8 @@ await fixture(async function goalJourneyByWheelTabEnter(page, push, language, st
   await page.keyboard.press('Enter');
   const submitted = await page.evaluate(() => window.messages.find(message => message.type === 'ticket_work_items_accept_deliver'));
   assert.equal(!!submitted, true, 'goalJourneyByWheelTabEnter: Enter submits the reviewed action');
+  await page.keyboard.press('Escape');
+  const focused = await page.evaluate(() => document.activeElement?.textContent ?? '');
+  assert.equal(focused.includes(strings.workItemsAcceptReview), true,
+    'goalJourneyByWheelTabEnter: Back returns focus to the review entry');
 });
