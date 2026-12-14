@@ -229,7 +229,7 @@ impl HistoryReceipt {
     fn from_verified(git: &Git, receipt: Receipt) -> Option<Self> {
         let field = |name| receipt.event.extra.get(name)?.as_str().map(str::to_owned);
         let recorded_at = git.text(&["show", "-s", "--format=%cI", &receipt.commit]).ok();
-        let undo = receipt.undone.then(|| receipt.undo_change.as_deref()).flatten();
+        let undo = receipt.undone.then_some(receipt.undo_change.as_deref()).flatten();
         let undone_at = undo.and_then(|commit| git.text(&["show", "-s", "--format=%cI", commit]).ok());
         let undone_actor = undo.and_then(|commit| git.text(&["show", "-s", "--format=%B", commit]).ok())
             .and_then(|message| message.lines().find_map(|line| {
@@ -3993,7 +3993,7 @@ mod tests {
         let (_owner, _root, git, task) = work_items_repo();
         let message = "Work Items: undo delivery abc\n\nWork-Items-Reverts: abc\nWork-Items-Actor: bob\n";
         let tree = git.commit_tree(&task).unwrap();
-        let undo = git.commit_object(&tree, std::slice::from_ref(&task), &message).unwrap();
+        let undo = git.commit_object(&tree, std::slice::from_ref(&task), message).unwrap();
         let mut event = Event::new("delivery", "alice".into(), None);
         event.extra = serde_json::from_value(serde_json::json!({
             "target": task, "source": task, "candidate": tree,
