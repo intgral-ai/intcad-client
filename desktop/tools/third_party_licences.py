@@ -182,11 +182,22 @@ def licence_files(directory: Path, package: dict) -> list[str]:
     return texts
 
 
+def is_checkout_root(directory: Path) -> bool:
+    """Whether a directory is the root of a cargo git checkout."""
+    if (directory / ".git").exists():
+        return True
+    try:
+        manifest = (directory / "Cargo.toml").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    return any(line.strip() == "[workspace]" for line in manifest.splitlines())
+
+
 def checkout_root(directory: Path) -> Path | None:
     """The root of the cargo git checkout that contains a crate manifest."""
     current = directory
     while True:
-        if (current / ".git").exists():
+        if is_checkout_root(current):
             return current
         if current.parent == current:
             return None
