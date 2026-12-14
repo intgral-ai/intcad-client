@@ -1651,6 +1651,14 @@ def _control_member(relative, label):
 
 def _require_control_revision(context):
     """The control checkout must be detached at this run's workflow revision."""
+    # The revision must be this checkout's own: a linked .git directory, a
+    # worktree-style .git file or a linked HEAD could name another repository.
+    try:
+        git = os.lstat(CONTROL_ROOT / ".git")
+    except OSError:
+        raise Refused("control checkout revision is missing") from None
+    _require(stat.S_ISDIR(git.st_mode),
+             "control checkout revision is not this checkout's own")
     try:
         head = _read_regular(
             CONTROL_ROOT / ".git" / "HEAD", MAX_HEAD_BYTES,

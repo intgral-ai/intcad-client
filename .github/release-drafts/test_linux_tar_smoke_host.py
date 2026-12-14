@@ -36,6 +36,7 @@ class HostFixture(unittest.TestCase):
                 ("_kernel", lambda: "6.8.0-1044-azure"),
                 ("_installed_version", self.installed_version),
                 ("_measure", self.measure),
+                ("_present", lambda path: path in self.files),
                 ("_user_namespace_probe", self.user_namespace_probe),
         ):
             patcher = patch.object(host, name, side_effect=value)
@@ -142,6 +143,20 @@ class HostFactsTests(HostFixture):
         host.facts(ENVIRONMENT)
 
 
+class PinTests(unittest.TestCase):
+    def test_download_is_the_permanent_snapshot_of_the_pinned_file(self):
+        self.assertEqual(
+            host.BWRAP_DEB_URL,
+            "https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/pool/main/b/"
+            "bubblewrap/bubblewrap_0.6.1-1ubuntu0.3_amd64.deb",
+        )
+        self.assertEqual(
+            host.BWRAP_DEB_SHA256,
+            "sha256:706763714e5d19fc7ab2572a6418506e3a4a5d5960e99309707b58117e6b40cb",
+        )
+        self.assertEqual(host.BWRAP_DEB_BYTES, 46314)
+
+
 class ProvisionTests(HostFixture):
     def setUp(self):
         super().setUp()
@@ -173,6 +188,7 @@ class ProvisionTests(HostFixture):
 
     def test_installs_only_the_digest_pinned_sandbox_then_measures_the_host(self):
         self.versions[host.BWRAP_PACKAGE] = None
+        installed = self.files.pop(host.BWRAP)
         original = self.run_command
 
         def run_command(argv):
@@ -180,6 +196,7 @@ class ProvisionTests(HostFixture):
             if "dpkg" in argv:
                 self.assertEqual(Path(argv[-1]).read_bytes(), self.deb)
                 self.versions[host.BWRAP_PACKAGE] = host.BWRAP_VERSION
+                self.files[host.BWRAP] = installed
 
         self.run_command = run_command
         with patch.object(host, "_run", side_effect=run_command):
@@ -201,6 +218,7 @@ class ProvisionTests(HostFixture):
 
     def test_wrong_download_is_refused_before_any_privileged_command(self):
         self.versions[host.BWRAP_PACKAGE] = None
+        del self.files[host.BWRAP]
         self.deb = b"other deb bytes!"
         with self.assertRaises(host.Refused) as caught:
             host.provision(self.environment)
@@ -217,6 +235,32 @@ class ProvisionTests(HostFixture):
         with patch.object(host, "_fetch", side_effect=AssertionError("no fetch")):
             host.provision(self.environment)
         self.assertFalse([argv for argv in self.commands if "dpkg" in argv])
+
+    def test_a_different_installed_sandbox_is_refused_not_replaced(self):
+        cases = (
+            ("older", "0.6.1-1", dict(BWRAP, sha256="sha256:" + "3" * 64)),
+            ("newer", "0.6.1-1ubuntu0.4", dict(BWRAP, sha256="sha256:" + "4" * 64)),
+            ("pinned version, other bytes", host.BWRAP_VERSION,
+             dict(BWRAP, sha256="sha256:" + "5" * 64)),
+            ("unowned binary", None, dict(BWRAP)),
+            ("half-removed", "0.6.1-1", None),
+        )
+        for name, version, record in cases:
+            with self.subTest(case=name):
+                self.commands.clear()
+                self.versions[host.BWRAP_PACKAGE] = version
+                if record is None:
+                    self.files.pop(host.BWRAP, None)
+                else:
+                    self.files[host.BWRAP] = record
+                with patch.object(host, "_fetch", side_effect=AssertionError("no fetch")):
+                    with self.assertRaises(host.Refused) as caught:
+                        host.provision(self.environment)
+                text = str(caught.exception)
+                self.assertIn("will not be replaced", text)
+                self.assertIn(f"pinned {host.BWRAP_VERSION}", text)
+                self.assertIn(f"installed {version or 'none'}", text)
+                self.assertEqual(self.commands, [])
 
     def test_main_reports_a_refusal_without_a_traceback(self):
         stdout, stderr = io.StringIO(), io.StringIO()

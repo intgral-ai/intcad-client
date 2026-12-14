@@ -809,6 +809,28 @@ class SmokeRefusalTests(SmokeFixture):
         head.unlink()
         self.refused(self.smoke_environment(intake, control, raw))
 
+        # A link to a correct HEAD or to a whole correct .git is still refused:
+        # the revision must be this checkout's own.
+        real = self.directory / "other-git"
+        real.mkdir()
+        (real / "HEAD").write_text(base.WORKFLOW_SHA + "\n", encoding="ascii")
+        self.clean_smoke_paths()
+        head.symlink_to(real / "HEAD")
+        text = self.refused(self.smoke_environment(intake, control, raw))
+        self.assertIn("control checkout revision", text)
+        head.unlink()
+        self.clean_smoke_paths()
+        head.parent.rmdir()
+        head.parent.symlink_to(real, target_is_directory=True)
+        text = self.refused(self.smoke_environment(intake, control, raw))
+        self.assertIn("control checkout revision", text)
+        head.parent.unlink()
+        # A worktree-style .git file is not a checkout directory either.
+        self.clean_smoke_paths()
+        head.parent.write_text("gitdir: " + str(real) + "\n", encoding="ascii")
+        text = self.refused(self.smoke_environment(intake, control, raw))
+        self.assertIn("control checkout revision", text)
+
     def test_runner_is_read_only_from_the_trusted_control_checkout(self):
         intake = self.intake_tar()
         runner = self.make_runner()

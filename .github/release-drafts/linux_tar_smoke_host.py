@@ -11,8 +11,12 @@ steps.
 ``provision`` is the only mode that changes the host. It runs before the
 token-bearing intake, with no token, candidate file or artifact:
 
-* Bubblewrap is installed only from one ``.deb`` whose URL, size and SHA-256
-  are pinned below. The bytes are verified before any privileged command.
+* Bubblewrap is installed only when the host has none, and only from one
+  ``.deb`` whose dated snapshot URL, size and SHA-256 are pinned below. The
+  bytes are verified before any privileged command. A host that already has
+  a different Bubblewrap is refused: this step never downgrades, upgrades or
+  replaces the image's own build, and the launcher's fixed ``/usr/bin/bwrap``
+  path leaves no private location to install a second one.
 * The shared libraries the installed desktop binaries load are installed from
   the Ubuntu Jammy archive through an explicit source list, as the reviewed
   build lane does. Their versions are measured afterwards and recorded; they
@@ -46,10 +50,12 @@ SANDBOX_UID = "65532"
 
 # bubblewrap 0.6.1-1ubuntu0.3 for amd64, as indexed by both jammy-updates and
 # jammy-security. The binary digest is of usr/bin/bwrap inside that archive.
+# The URL is the dated Ubuntu snapshot, which keeps serving this file after the
+# archive pool drops a superseded version.
 BWRAP_PACKAGE = "bubblewrap"
 BWRAP_VERSION = "0.6.1-1ubuntu0.3"
 BWRAP_DEB_URL = (
-    "https://archive.ubuntu.com/ubuntu/pool/main/b/bubblewrap/"
+    "https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/pool/main/b/bubblewrap/"
     "bubblewrap_0.6.1-1ubuntu0.3_amd64.deb"
 )
 BWRAP_DEB_SHA256 = (
@@ -146,6 +152,10 @@ def _measure(path):
     }
 
 
+def _present(path):
+    return os.path.lexists(path)
+
+
 def _root_owned_executable(record):
     # Root-owned, not writable by anyone else and without setuid or setgid: a
     # setuid Bubblewrap would not use the unprivileged user namespace path.
@@ -211,6 +221,12 @@ def _pinned_sandbox_present():
             and bool(_root_owned_executable(record)))
 
 
+def _sandbox_absent():
+    """No Bubblewrap at all, as opposed to one that differs from the pin."""
+    return (_installed_version(BWRAP_PACKAGE) is None
+            and not _present(BWRAP))
+
+
 def facts(environ=None):
     """Measure the host; refuse anything but the pinned hosted Jammy runner."""
     environ = os.environ if environ is None else environ
@@ -262,6 +278,13 @@ def provision(environ=None):
         scratch = Path(scratch)
         try:
             if not _pinned_sandbox_present():
+                _require(
+                    _sandbox_absent(),
+                    "the runner image already has a different Bubblewrap, "
+                    "which will not be replaced: installed "
+                    f"{_installed_version(BWRAP_PACKAGE) or 'none'}, "
+                    f"pinned {BWRAP_VERSION}",
+                )
                 raw = _fetch(BWRAP_DEB_URL, BWRAP_DEB_BYTES)
                 _require(
                     len(raw) == BWRAP_DEB_BYTES
