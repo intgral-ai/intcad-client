@@ -7118,6 +7118,53 @@ fn tickets_checked_out_undo_and_restore_accept_stale_index_stat_data() {
 }
 
 #[test]
+fn tickets_checked_out_undo_rechecks_the_delivery_jsons_after_stat_changes() {
+    for changed in [false, true] {
+        let mut fixture = Goal::new();
+        let (delivery, _, base, _) = deliver_checked_out_change(&mut fixture);
+        settle_delivery_reload(&mut fixture);
+        let history = open_goal_history(&mut fixture, &delivery);
+        let preview = delivery_preview(&mut fixture, &history);
+        fixture.post(preview.clone());
+        fixture.settle();
+        let review = fixture.state()["workItemsDeliveryChange"]["review"].clone();
+        let paths = fixture.git.text(&["diff-tree", "-r", "--name-only", &format!("{delivery}^1"), &delivery]).unwrap();
+        let mut edited = None;
+        for (index, path) in paths.lines().filter(|path| path.starts_with(".intcad/work-items/") && path.ends_with(".json")).enumerate() {
+            let path = fixture.root.join(path);
+            let mut bytes = std::fs::read(&path).unwrap();
+            if changed && index == 0 {
+                bytes.push(b' ');
+                edited = Some((path.clone(), bytes.clone()));
+            }
+            let fresh = path.with_extension("copied");
+            std::fs::write(&fresh, bytes).unwrap();
+            std::fs::File::open(&fresh).unwrap()
+                .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(10)).unwrap();
+            std::fs::rename(fresh, path).unwrap();
+        }
+        assert_eq!(edited.is_some(), changed);
+        assert!(paths.lines().filter(|path| path.starts_with(".intcad/work-items/") && path.ends_with(".json")).count() > 1);
+        fixture.post(delivery_confirm(&preview, &review));
+        fixture.settle();
+        let state = fixture.state();
+        let result = &state["workItemsDeliveryChange"]["result"];
+        if let Some((path, bytes)) = edited {
+            assert_eq!(result["status"], "refused", "{result}");
+            assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), delivery);
+            assert_eq!(std::fs::read(path).unwrap(), bytes);
+            let journal = fixture.git.git_dir().join("intcad-work-items/journal");
+            assert!(!journal.exists() || std::fs::read_dir(journal).unwrap().next().is_none());
+        } else {
+            assert_eq!(result["status"], "recorded", "{result}");
+            assert_ne!(fixture.git.resolve(DELIVERY_REF).unwrap(), delivery);
+            settle_delivery_reload(&mut fixture);
+            assert_design_matches(&fixture, &base);
+        }
+    }
+}
+
+#[test]
 fn tickets_checked_out_delivery_still_refuses_changed_file_bytes() {
     let mut fixture = Goal::new();
     let base = fixture.git.resolve(DELIVERY_REF).unwrap();
@@ -7769,26 +7816,48 @@ fn an_old_account_warning_for_the_same_target_still_shows_overflow() {
 }
 
 #[test]
-fn tickets_goal_closure_preparation_blocks_ctrl_s_until_the_result() {
+fn tickets_goal_closure_preparation_blocks_saves_until_the_recorded_result() {
     let mut goal = Goal::new();
+    let design = goal.root.join("Box.sc");
+    let bytes = std::fs::read(&design).unwrap();
+    let mtime = std::fs::metadata(&design).unwrap().modified().unwrap();
+    let head = goal.git.resolve("HEAD").unwrap();
     let preparation = park_goal_closure(&mut goal);
     goal.frame(vec![], false, |_| {});
-    let modifiers = egui::Modifiers { command: true, ctrl: true, ..Default::default() };
-    let key = |pressed| egui::Event::Key {
+    let key = |modifiers, pressed| egui::Event::Key {
         key: egui::Key::S, physical_key: None, pressed, repeat: false, modifiers,
     };
+    let wait = |goal: &Goal| {
+        assert!(!goal.app.file_picker_busy(), "a refused save opened a picker");
+        assert_eq!(goal.app.status.as_ref().map(|(text, _, error)| (text.as_str(), *error)),
+            Some(("Wait for the recording to finish before saving this design.", true)));
+    };
+    for shift in [false, true] {
+        let modifiers = egui::Modifiers { command: true, ctrl: true, shift, ..Default::default() };
+        goal.app.status = None;
+        let mut output = goal.ctx.run_ui(egui::RawInput {
+            events: vec![key(modifiers, true), key(modifiers, false)],
+            ..Default::default()
+        }, |panel| goal.app.logic(panel.ctx()));
+        output.textures_delta.clear();
+        wait(&goal);
+        assert_eq!(goal.state()["workItemsGoal"]["status"], "pending");
+    }
     goal.app.status = None;
-    let mut output = goal.ctx.run_ui(egui::RawInput {
-        events: vec![key(true), key(false)],
-        ..Default::default()
-    }, |panel| goal.app.logic(panel.ctx()));
-    output.textures_delta.clear();
-    assert!(!goal.app.file_picker_busy(), "Ctrl+S started a save during goal preparation");
-    assert_eq!(goal.app.status.as_ref().map(|(text, _, error)| (text.as_str(), *error)),
-        Some(("Wait for the recording to finish before saving this design.", true)));
+    ui::toolbar::test_save_as_action(&mut goal.app);
+    wait(&goal);
     preparation.send(()).unwrap();
     goal.settle();
-    assert_ne!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip);
+    let tip = goal.git.resolve(GOAL_REF).unwrap();
+    assert_eq!(goal.git.parents(&tip).unwrap(), [goal.tip.as_str()]);
+    let state = goal.state();
+    assert_eq!(state["workItemsGoal"]["publication"]["status"], "recorded", "{state}");
+    assert_eq!(state["workItemsGoal"]["publication"]["receipt"]["commit"], tip);
+    assert!(state["workItemsUnrecorded"]["error"].is_null(), "{state}");
+    assert!(!ui::tickets::test_goal_held_at(&goal.app, &goal.root, "goal"));
+    assert_eq!(goal.git.resolve("HEAD").unwrap(), head);
+    assert_eq!(std::fs::read(&design).unwrap(), bytes);
+    assert_eq!(std::fs::metadata(&design).unwrap().modified().unwrap(), mtime);
     assert!(!ui::tickets::test_save_blocked(&goal.app, "file.save", &json!({})));
 }
 

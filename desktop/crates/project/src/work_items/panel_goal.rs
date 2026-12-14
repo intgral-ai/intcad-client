@@ -711,8 +711,7 @@ impl GoalReviewJob {
 }
 
 /// Whether a ref points exactly at `tip`, checked directly with one `rev-parse --verify` probe
-/// instead of listing every local branch. The caller's bounded handle supplies the command budget,
-/// so the final probe remains one command (and 1 s in the post-publication check).
+/// instead of listing every local branch. The caller's bounded handle supplies the command budget.
 fn exact_ref(git: &Git, reference: &str, tip: &str) -> Result<bool, GitError> {
     let output = git.output(&["rev-parse", "--verify", "--quiet", reference])?;
     Ok(output.status.success()
@@ -1326,13 +1325,17 @@ fn publish_inner(
             error: super::PageError::of_git(&error),
             identity: error.is_identity(),
         },
+        // Commit may have landed even if Git could not acknowledge it. As with other ref-only
+        // publications, read back the exact candidate on a fresh budget in both cases.
+        Ok(()) | Err(DefinitionRefError::PossiblyCommitted(_))
+            if git.ref_published(reference, &receipt.commit).unwrap_or(false) =>
+        {
+            GoalPublication::Recorded { receipt }
+        }
         Err(DefinitionRefError::PossiblyCommitted(error)) => GoalPublication::Uncertain {
             receipt,
             error: super::PageError::interrupted(error.to_string()),
         },
-        Ok(()) if exact_ref(&read.bounded_history(true), reference, &receipt.commit).unwrap_or(false) => {
-            GoalPublication::Recorded { receipt }
-        }
         Ok(()) => GoalPublication::Uncertain {
             receipt,
             error: super::PageError::interrupted(
