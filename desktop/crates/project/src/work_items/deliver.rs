@@ -806,7 +806,7 @@ fn read_back_publication(
     };
     if attempt.checked_out {
         match super::action::finish_checked_out_publication(&git, &attempt.target, &attempt.base, &attempt.commit)? {
-            super::action::PublicationCompletion::Complete { paths } => {}
+            super::action::PublicationCompletion::Complete { .. } => {}
             super::action::PublicationCompletion::NeedsRecovery => return Ok(None),
         }
     }
