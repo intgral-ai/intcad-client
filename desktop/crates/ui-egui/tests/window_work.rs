@@ -408,3 +408,29 @@ fn window_work_delayed_approval_refuses_a_captured_context_after_a_rebind() {
     let error = window_work::admit_with(&mut window.app, &rebound, &captured).unwrap_err();
     assert_eq!(error, BindError::ContextChanged, "the old captured authority is stale");
 }
+
+#[test]
+fn an_opened_contribution_carries_its_evaluated_geometry() {
+    let folder = std::env::temp_dir().join(format!("intcad-contribution-session-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let design = folder.join("part.solidcraft");
+    let mut source = Session::default();
+    source.execute("solid.box", &json!({"length": 10, "width": 20, "height": 30})).unwrap();
+    std::fs::write(&design, solidcraft_engine::io::write_design(&source.doc)).unwrap();
+    let started = ContributionStarted {
+        reference: "refs/heads/work/goal/one".into(),
+        start_commit: "0".repeat(40),
+        directory: folder.clone(),
+        design: design.clone(),
+    };
+
+    let session = window_work::dispatch::test_contribution_session(&started).expect("the contribution design opens");
+    std::fs::remove_dir_all(&folder).unwrap();
+
+    assert_eq!(session.path.as_deref(), design.to_str());
+    assert_eq!(session.doc.features.len(), source.doc.features.len());
+    // The view and model inspection read the evaluation: one result per feature, none failed.
+    assert_eq!(session.model.results.len(), session.doc.features.len());
+    assert!(session.model.results.iter().all(|result| result.error.is_none()));
+    assert!(!session.is_dirty(), "a contribution opens as its saved design");
+}

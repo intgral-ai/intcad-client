@@ -1387,14 +1387,20 @@ fn execute(
     Ok(Outcome::Command(value))
 }
 
-// A decode or open failure cannot erase the receipt for the created copy.
+/// The session a started contribution opens with, for the host's integration tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_contribution_session(started: &ContributionStarted) -> Option<Session> {
+    contribution_session(started)
+}
+
+// A decode or open failure cannot erase the receipt for the created copy. The design is opened
+// as a file is: its feature history evaluated and its component links resolved from its path,
+// so the view and model inspection have its geometry from the start.
 fn contribution_session(started: &ContributionStarted) -> Option<Session> {
     let path = started.design.to_str()?.to_owned();
     let design = std::fs::read(&started.design).ok()?;
     let doc = solidcraft_engine::io::read_design(&design).ok()?;
-    let mut session = Session::default();
-    session.doc = Arc::new(doc);
-    session.path = Some(path);
+    let mut session = Session::opened_at(doc, None, Some(&path));
     session.mark_saved();
     Some(session)
 }
