@@ -72,6 +72,37 @@ pub const MAX_CRITICAL: usize = 64;
 /// The largest coordinate or tolerance a critical dimension may use, in mm.
 pub const MAX_CRITICAL_MM: f64 = 1.0e6;
 
+/// Which name rule a refused name broke, so the window explains that rule and no other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameRule {
+    /// No name was given.
+    Empty,
+    /// More characters than this build accepts.
+    TooLong { max: usize },
+    /// A path separator or a bare `.`/`..` component.
+    PathSeparator,
+    /// The committed design-file name cannot be used on this computer.
+    UnusableHere,
+}
+
+/// Why a create or attach call refused, in the terms the window explains. Decided where the
+/// refusal is decided, from the same facts; the window never re-reads the disk or the text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// A folder with the project's name exists, or unfinished project files sit beside the design.
+    FolderExists,
+    /// The design already sits inside the IntCAD project rooted at this folder.
+    AlreadyInProject { folder: String },
+    /// The chosen place is inside the IntCAD project rooted at this folder.
+    InsideProject { folder: String },
+    /// The chosen place is inside the folder that keeps version history rooted here.
+    InsideVersionHistory { folder: String },
+    /// The name cannot be used: which rule.
+    Name { rule: NameRule },
+    /// Anything else; the original text is the error's own message.
+    Other,
+}
+
 /// What can stop a project file from being read or made.
 #[derive(Debug, thiserror::Error)]
 pub enum ProjectError {
@@ -87,6 +118,12 @@ pub enum ProjectError {
     TargetExists { path: String },
     #[error("{path} is already inside a project")]
     AlreadyInProject { path: String },
+    #[error("project: the project folder would be inside the IntCAD project at `{folder}`; choose a folder outside it")]
+    InsideProject { folder: String },
+    #[error("project: the project folder would be inside another Git repository rooted at `{folder}`; put the project at that repository's root or choose a folder outside it")]
+    InsideVersionHistory { folder: String },
+    #[error("{file}: {message}")]
+    Name { rule: NameRule, file: String, message: String },
     #[error("{path}: {message}")]
     Io { path: String, message: String },
 }
@@ -95,6 +132,29 @@ impl ProjectError {
     fn io(path: &Path, error: &std::io::Error) -> Self {
         Self::Io { path: path.display().to_string(), message: error.to_string() }
     }
+
+    /// The typed reason a person can act on, decided when the refusal was decided.
+    pub fn refusal(&self) -> Refusal {
+        match self {
+            Self::TargetExists { .. } => Refusal::FolderExists,
+            Self::AlreadyInProject { path } => Refusal::AlreadyInProject { folder: path.clone() },
+            Self::InsideProject { folder } => Refusal::InsideProject { folder: folder.clone() },
+            Self::InsideVersionHistory { folder } => Refusal::InsideVersionHistory { folder: folder.clone() },
+            // The window disables Create for an empty name, so it never shows that refusal.
+            Self::Name { rule: NameRule::Empty, .. } => Refusal::Other,
+            Self::Name { rule, .. } => Refusal::Name { rule: *rule },
+            _ => Refusal::Other,
+        }
+    }
+}
+
+/// The ordinary spelling of a project folder. On Windows a verbatim path is reduced to the form
+/// Git and the page can use; a folder that only the verbatim API can name is refused.
+fn plain_project_path(path: &Path) -> Result<PathBuf, ProjectError> {
+    crate::path::plain_path(path).map_err(|error| ProjectError::Invalid {
+        file: "project".into(),
+        message: error.to_string(),
+    })
 }
 
 /// `project.toml`: the project's identity and its defaults.
@@ -316,6 +376,14 @@ impl Project {
         &self.manifest
     }
 
+    /// The on-disk project identity, read without loading other settings or opening Git.
+    pub fn manifest_id(root: &Path) -> Option<String> {
+        let path = root.join(FOLDER).join(MANIFEST);
+        let manifest: ProjectManifest = read_toml(&path).ok()?;
+        validate_manifest(&manifest, &path).ok()?;
+        Some(manifest.id)
+    }
+
     pub fn ci(&self) -> &CiConfig {
         &self.ci
     }
@@ -346,12 +414,16 @@ impl Project {
 
     /// Find the nearest folder at or above `start` that holds `.intcad/project.toml`.
     ///
-    /// `start` may be a design file or a folder; a file is taken as its folder.
+    /// `start` may be a design file or a folder; a file is taken as its folder. The walk reaches
+    /// `/` and never treats a nested folder as a second project: the nearest ancestor project is
+    /// the project, so no project exists below any ancestor project.
     pub fn locate(start: &Path) -> Option<PathBuf> {
         let mut at = if start.is_dir() { start.to_path_buf() } else { start.parent()?.to_path_buf() };
         loop {
             if at.join(FOLDER).join(MANIFEST).is_file() {
-                return Some(at);
+                // Git and the page take the ordinary spelling; a form only the verbatim API can
+                // name stays as it is here so `open` refuses it with a clear reason.
+                return Some(crate::path::plain_path(&at).unwrap_or(at));
             }
             if !at.pop() {
                 return None;
@@ -361,6 +433,7 @@ impl Project {
 
     /// Read and validate the project at `root`. Nothing is written.
     pub fn open(root: &Path) -> Result<Self, ProjectError> {
+        let root = plain_project_path(root)?;
         let folder = root.join(FOLDER);
         let manifest_path = folder.join(MANIFEST);
         let ci_path = folder.join(CI);
@@ -370,10 +443,10 @@ impl Project {
         let manifest: ProjectManifest = read_toml(&manifest_path)?;
         let ci: CiConfig = read_toml(&ci_path)?;
         let critical = read_critical(&folder.join(CRITICAL))?;
-        let tickets = ticket_settings(root)?;
+        let tickets = ticket_settings(&root)?;
         validate_manifest(&manifest, &manifest_path)?;
         validate_ci(&ci, &ci_path)?;
-        Ok(Self { root: root.to_path_buf(), manifest, ci, critical, tickets })
+        Ok(Self { root, manifest, ci, critical, tickets })
     }
 
     /// Read the project that holds `design_or_folder`, if there is one.
@@ -474,18 +547,47 @@ pub struct CreatedProject {
 /// design. The folder must not exist. On any failure nothing is left behind, so a retry starts
 /// from the same state and never looks like a project.
 pub fn create(parent: &Path, name: &str, design_name: &str) -> Result<CreatedProject, ProjectError> {
+    let parent = plain_project_path(parent)?;
     let name = name.trim();
     if name.is_empty() {
-        return Err(ProjectError::Invalid { file: "project".into(), message: "the project name is empty".into() });
+        return Err(ProjectError::Name {
+            rule: NameRule::Empty,
+            file: "project".into(),
+            message: "the project name is empty".into(),
+        });
     }
     if name.chars().count() > MAX_NAME_CHARS {
-        return Err(ProjectError::Invalid {
+        return Err(ProjectError::Name {
+            rule: NameRule::TooLong { max: MAX_NAME_CHARS },
             file: "project".into(),
             message: format!("the project name is longer than {MAX_NAME_CHARS} characters"),
         });
     }
     if name.contains(['/', '\\']) || name.contains('\0') || name == "." || name == ".." {
-        return Err(ProjectError::Invalid { file: "project".into(), message: "the project name cannot contain a path separator".into() });
+        return Err(ProjectError::Name {
+            rule: NameRule::PathSeparator,
+            file: "project".into(),
+            message: "the project name cannot contain a path separator".into(),
+        });
+    }
+    #[cfg(windows)]
+    {
+        // A folder name is local to this machine and never enters the repository, so the rule
+        // applies only where the folder is made: Windows.
+        if let Some(problem) = crate::path::component_problem(name) {
+            return Err(ProjectError::Name { rule: NameRule::UnusableHere, file: "project".into(), message: problem.refusal(name) });
+        }
+    }
+    let design_stem = if design_name.trim().is_empty() { name } else { design_name };
+    // The design file name is committed to the repository and must check out on Windows too.
+    // Check the requested spelling before `design_file_name` trims it, so a name ending in a
+    // dot or space is refused instead of silently becoming a different committed file.
+    if let Some(problem) = crate::path::component_problem(design_stem) {
+        return Err(ProjectError::Name {
+            rule: NameRule::UnusableHere,
+            file: "design".into(),
+            message: problem.refusal(design_stem),
+        });
     }
     if !parent.is_dir() {
         return Err(ProjectError::Io { path: parent.display().to_string(), message: "the chosen folder is not a folder".into() });
@@ -494,7 +596,13 @@ pub fn create(parent: &Path, name: &str, design_name: &str) -> Result<CreatedPro
     if root.exists() {
         return Err(ProjectError::TargetExists { path: root.display().to_string() });
     }
-    let design = root.join(design_file_name(if design_name.trim().is_empty() { name } else { design_name }));
+    // Refuse before the folder exists: a project nested inside another IntCAD project or Git
+    // repository would make Work Items ambiguous, and a refusal here leaves nothing on disk.
+    if let Some(project) = Project::locate(&parent) {
+        return Err(ProjectError::InsideProject { folder: project.display().to_string() });
+    }
+    refuse_nested_repository(&root, false)?;
+    let design = root.join(design_file_name(design_stem.trim()));
     fs::create_dir(&root).map_err(|error| ProjectError::io(&root, &error))?;
     // Build the inside under a temporary name, then give it its real name: a half-written
     // `.intcad` never exists.
@@ -524,26 +632,129 @@ pub fn create(parent: &Path, name: &str, design_name: &str) -> Result<CreatedPro
     Ok(CreatedProject { project, design })
 }
 
+/// Make the project, save the design into it through the caller's save route, and remove the
+/// whole folder if that save fails. The desktop window and the `project.create` command share
+/// this so a failed save never leaves a half project and a later retry never finds one.
+pub fn create_saved(
+    parent: &Path,
+    name: &str,
+    design_name: &str,
+    save: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<CreatedProject, ProjectError> {
+    let made = create(parent, name, design_name)?;
+    let design = made.design.clone();
+    if let Err(error) = save(&design) {
+        let root = made.project.root().to_path_buf();
+        return match fs::remove_dir_all(&root) {
+            Ok(()) => Err(ProjectError::Invalid {
+                file: "design".into(),
+                message: format!("the design could not be saved ({error}); the new project folder was removed"),
+            }),
+            Err(cleanup) => Err(ProjectError::Io {
+                path: root.display().to_string(),
+                message: format!(
+                    "the design could not be saved ({error}) and the new project folder could not be removed ({cleanup}); remove it before retrying"
+                ),
+            }),
+        };
+    }
+    Ok(made)
+}
+
+/// Refuse a project root that would sit inside a different Git repository.
+///
+/// A missing `git` executable is not a refusal here: project files do not need Git, and the
+/// baseline preview reports the missing executable. Any other spawn error is likewise left to
+/// that preview. Only a repository that Git names successfully is compared.
+fn refuse_nested_repository(root: &Path, existing: bool) -> Result<(), ProjectError> {
+    let directory = if existing {
+        root
+    } else {
+        root.parent().filter(|parent| parent.is_dir()).unwrap_or(root)
+    };
+    let mut command = crate::path::git_command_in(directory).map_err(|error| ProjectError::Io {
+        path: directory.display().to_string(),
+        message: error.to_string(),
+    })?;
+    let output = match command
+        .args(["rev-parse", "--show-toplevel"])
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env("LC_ALL", "C")
+        .output()
+    {
+        Ok(output) => output,
+        // No Git: the baseline step explains how to install it. Do not block project files.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        // Git exists but could not be started (permissions, a broken install): the root cannot be
+        // proven safe, so refuse with the actual error instead of pretending it is not nested.
+        Err(error) => {
+            return Err(ProjectError::Io {
+                path: directory.display().to_string(),
+                message: format!("could not inspect the Git repository: {error}"),
+            });
+        }
+    };
+    if !output.status.success() {
+        // Git's ordinary "not in a repository" answer is not a refusal. Any other non-zero
+        // result (a malformed `.git` file, a broken object store, a permission error) means the
+        // root cannot be proven safe: refuse with what Git said instead of guessing.
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if stderr.contains("not a git repository") || stderr.contains("not a git dir") {
+            return Ok(());
+        }
+        return Err(ProjectError::Io {
+            path: directory.display().to_string(),
+            message: format!(
+                "could not inspect the Git repository: {}",
+                if stderr.trim().is_empty() { "git rev-parse failed" } else { stderr.trim() }
+            ),
+        });
+    }
+    let toplevel = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    let toplevel = fs::canonicalize(&toplevel)
+        .ok()
+        .and_then(|path| crate::path::plain_path(&path).ok())
+        .unwrap_or(toplevel);
+    if existing {
+        let root = fs::canonicalize(root)
+            .ok()
+            .and_then(|path| crate::path::plain_path(&path).ok())
+            .unwrap_or_else(|| root.to_path_buf());
+        if toplevel == root {
+            return Ok(());
+        }
+    }
+    Err(ProjectError::InsideVersionHistory { folder: toplevel.display().to_string() })
+}
+
 /// Put a `.intcad/` folder beside an existing, saved design file. The design is never moved or
 /// rewritten; only `.intcad/` and the Spec files whose names are free are made. Refused when a
 /// project already covers the design, so opening an old design never changes it by itself.
 pub fn attach(design: &Path) -> Result<CreatedProject, ProjectError> {
+    let design = plain_project_path(design)?;
     if !design.is_file() {
         return Err(ProjectError::Io { path: design.display().to_string(), message: "the design file does not exist; save it first".into() });
     }
     let Some(root) = design.parent() else {
         return Err(ProjectError::Io { path: design.display().to_string(), message: "the design has no folder".into() });
     };
-    if Project::locate(root).is_some() {
-        return Err(ProjectError::AlreadyInProject { path: root.display().to_string() });
+    if let Some(project) = Project::locate(root) {
+        return Err(ProjectError::AlreadyInProject { path: project.display().to_string() });
     }
     let folder = root.join(FOLDER);
     let building = root.join(format!("{FOLDER}.new"));
-    if folder.exists() || building.exists() {
-        return Err(ProjectError::TargetExists { path: folder.display().to_string() });
+    // Name the path that actually exists: a half-written `.intcad.new` is not `.intcad`.
+    let existing = [&folder, &building].into_iter().find(|path| path.exists());
+    if let Some(path) = existing {
+        return Err(ProjectError::TargetExists { path: path.display().to_string() });
     }
+    // A design already inside a repository rooted at its own folder is allowed (the project is
+    // that repository); a design in a subfolder of a larger repository is ambiguous and is
+    // refused before `.intcad/` or any Spec file is written.
+    refuse_nested_repository(root, true)?;
     let name = design.file_stem().and_then(|stem| stem.to_str()).map(str::trim).filter(|stem| !stem.is_empty()).unwrap_or("design").to_string();
-    let specs = match build_project(root, &building, &name, design) {
+    let specs = match build_project(root, &building, &name, &design) {
         Ok(specs) => specs,
         Err(error) => {
             let _ = fs::remove_dir_all(&building);
@@ -916,4 +1127,37 @@ fn write_empty_design(path: &Path) -> Result<(), ProjectError> {
     })?;
     let mut file = fs::File::create(path).map_err(|error| ProjectError::io(path, &error))?;
     file.write_all(&bytes).map_err(|error| ProjectError::io(path, &error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::work_items::test_support::Temp;
+
+    fn name_test_parent(label: &str) -> Temp {
+        Temp::new(&format!("project-name-{label}"))
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn create_accepts_a_folder_name_that_is_only_a_windows_problem() {
+        // The New Project dialog sends one name for both the folder and the design, so this
+        // Linux-only folder case needs a separate design name to be observable. With the
+        // dialog's single name, `trailing.` and `CON` are still refused by the committed
+        // design-file rule: repository file names must be portable.
+        let parent = name_test_parent("folder");
+        let created = create(&parent, "trailing.", "Box").unwrap();
+        assert_eq!(created.project.root(), parent.join("trailing."));
+        assert!(parent.join("trailing.").is_dir());
+    }
+
+    #[test]
+    fn create_refuses_a_design_name_windows_cannot_commit() {
+        let parent = name_test_parent("design");
+        for name in ["CON", "com1.txt", "trailing.", "trailing ", "name:stream"] {
+            let error = create(&parent, "project", name).unwrap_err().to_string();
+            assert!(error.contains("Windows cannot use"), "{name}: {error}");
+            assert!(!parent.join("project").exists(), "{name} must write nothing");
+        }
+    }
 }

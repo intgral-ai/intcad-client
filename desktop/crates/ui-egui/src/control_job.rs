@@ -242,6 +242,10 @@ fn evaluate_ahead(
     request: &Value,
     commands: Vec<(String, Value)>,
 ) -> Option<(Receiver<Option<Value>>, Arc<KeptResults>, Arc<Steps>)> {
+    // The worker receives this exact, owned plan; its command ids cannot change after checking.
+    for (id, _) in &commands {
+        crate::execution_guard::RequestedCommand(id).checked().ok()?;
+    }
     let scope = crate::control::request_scope(app, request).ok()?;
     let ahead = app.session.ahead();
     let kept = ahead.kept();
@@ -263,6 +267,27 @@ fn begin_ahead(
 ) -> Option<(Work, Receiver<Option<Value>>, Arc<Steps>)> {
     let (rx, kept, steps) = evaluate_ahead(app, &req.params, commands.clone())?;
     Some((Work::Ahead { commands, doc: app.session.doc.clone(), revision: app.session.revision, tries, kept }, rx, steps))
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn test_poll_ahead(app: &mut SolveApp, req: ControlRequest) {
+    test_stage_ahead(app, req);
+    let ctx = egui::Context::default();
+    app.poll_control_jobs(&ctx);
+    app.poll_control_jobs(&ctx);
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn test_stage_ahead(app: &mut SolveApp, req: ControlRequest) {
+    let (_sender, done) = std::sync::mpsc::channel();
+    let work = Work::Ahead {
+        commands: Vec::new(),
+        doc: app.session.doc.clone(),
+        revision: app.session.revision,
+        tries: 0,
+        kept: app.session.ahead().kept(),
+    };
+    app.control_job = Some(ControlJob { req, work, done, started: crate::now_ms(), label: "Fixture command".into(), steps: None });
 }
 
 /// A copy answered on a worker cannot carry typed admission into a durable commit gate yet.
@@ -441,14 +466,25 @@ impl SolveApp {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn take_unstarted_ahead_on_exit(&mut self) -> Option<ControlRequest> {
+        let job = self.control_job.as_ref()?;
+        if job.req.work_started.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        self.control_job.take().map(|job| job.req)
+    }
+
     /// Take a control request off the window thread when it computes long (see the module
     /// notes). Returns it when it should simply run here now.
     pub(crate) fn offload_control(&mut self, ctx: &egui::Context, mut req: ControlRequest) -> Option<ControlRequest> {
         if req.refuse_cancelled_chat() {
+            crate::control::release_unstarted(self, &mut req);
             return None;
         }
         // Normally admitted by the queue; direct callers must pin the same live source too.
         if let Err(error) = crate::execution_guard::admit(self, &mut req) {
+            crate::control::release_unstarted_with(self, &mut req, error.release_code());
             let _ = req.reply.send(crate::execution_guard::refusal_json(&error));
             return None;
         }
@@ -536,7 +572,7 @@ impl SolveApp {
         let s = &self.session;
         let own = (id == "document.inspect").then(|| (s.undo.len(), s.redo.len(), s.path.clone()));
         let rx = spawn(scope, move || {
-            let mut reply = match copy.execute(id, &params) {
+            let mut reply = match crate::execution_guard::RequestedCommand(id).execute(&mut copy, &params) {
                 Ok(mut v) => {
                     if let (Some((undo, redo, path)), Some(o)) = (own, v.as_object_mut()) {
                         o.insert("undo".into(), json!(undo));

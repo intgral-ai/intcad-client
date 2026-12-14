@@ -951,6 +951,7 @@ pub struct Window<'a> {
     enter_submits: bool,
     escape_closes: bool,
     closeable: bool,
+    blocking: bool,
     width: f32,
     body_padding: bool,
     page_rows: f32,
@@ -976,6 +977,7 @@ impl<'a> Window<'a> {
             enter_submits: true,
             escape_closes: true,
             closeable: true,
+            blocking: false,
             width: Tokens::get().form_card_width * 1.5,
             body_padding: true,
             page_rows: 16.0,
@@ -1061,6 +1063,7 @@ impl<'a> Window<'a> {
     pub fn required(mut self) -> Self {
         self.closeable = false;
         self.escape_closes = false;
+        self.blocking = true;
         self
     }
 
@@ -1244,6 +1247,7 @@ impl<'a> Window<'a> {
                     result
                 });
             scenario::publish_rect("dialog:window", shown.response.rect);
+            super::note_surface(ctx, shown.response.rect, true);
             return shown.inner;
         }
         let window = super::Container::new(ctx, super::Surface::Window)
@@ -1255,6 +1259,14 @@ impl<'a> Window<'a> {
             .min_width(inner_width)
             .max_width(inner_width)
             .default_width(inner_width)
+            // Never grow past the viewport: the body scrolls inside this bound, so the action
+            // row (and the first error lines) stay reachable at small window sizes.
+            .max_height(
+                (dimension(ctx.content_rect().height())
+                    - frame.total_margin().sum().y
+                    - Tokens::get().space_8 * 2.0)
+                    .max(0.0),
+            )
             .scroll(false)
             .frame(frame)
             .fade_in(false)
@@ -1271,6 +1283,7 @@ impl<'a> Window<'a> {
         });
         if let Some(shown) = &shown {
             scenario::publish_rect("dialog:window", shown.response.rect);
+            super::note_surface(ctx, shown.response.rect, self.blocking);
         }
         shown.and_then(|r| r.inner).unwrap_or((false, super::Action::None))
     }

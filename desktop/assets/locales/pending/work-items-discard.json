@@ -1,0 +1,14 @@
+{
+  "en": {
+    "ui.work_items_recovery_discard": "Discard the unfinished delivery",
+    "ui.work_items_recovery_discard_confirm": "These files will be reset to the unfinished delivery's starting version. This cannot be undone:",
+    "ui.work_items_recovery_discard_action": "Confirm discard",
+    "ui.work_items_recovery_discard_cancel": "Keep the unfinished delivery"
+  },
+  "zh": {
+    "ui.work_items_recovery_discard": "放弃未完成的交付",
+    "ui.work_items_recovery_discard_confirm": "这些文件将恢复到未完成交付开始前的版本，且无法撤销：",
+    "ui.work_items_recovery_discard_action": "确认放弃",
+    "ui.work_items_recovery_discard_cancel": "保留未完成的交付"
+  }
+}

@@ -97,17 +97,17 @@ fn batch_command(step: &Value) -> Option<&str> {
     step.get("command").or_else(|| step.get("id")).and_then(Value::as_str)
 }
 
-/// Ticket writes have no native execution route in this preflight. Refuse them
-/// before contacting a peer, including peers that still implement the old routes.
-pub(crate) fn held_ticket_write(method: &str, params: &Value) -> Option<&'static str> {
-    fn write_id(id: &str) -> Option<&'static str> {
-        intcad_project::command::find(id).map(|spec| spec.id).filter(|id| {
-            matches!(*id, "ticket.create" | "ticket.draft" | "ticket.edit" | "ticket.update" | "goal.create" | "goal.update")
-        })
+/// Ticket, goal and Work Items writes have no native execution route in this preflight. Refuse
+/// them before contacting a peer, including peers that still implement the old routes. The
+/// classification is the project's one table (`intcad_project::command::RECORD_COMMANDS`): an id
+/// in those areas that is not an explicit read is a write, known to this build or not.
+pub(crate) fn held_ticket_write(method: &str, params: &Value) -> Option<String> {
+    fn write_id(id: &str) -> Option<String> {
+        intcad_project::command::record_write(id)
     }
-    fn scan(method: &str, value: &Value, depth: u8) -> Option<&'static str> {
+    fn scan(method: &str, value: &Value, depth: u8) -> Option<String> {
         if depth > 32 {
-            return Some("command nesting");
+            return Some("command nesting".into());
         }
         if let Some(id) = write_id(method) {
             return Some(id);
@@ -117,7 +117,7 @@ pub(crate) fn held_ticket_write(method: &str, params: &Value) -> Option<&'static
                 let id = execute_command(value)?;
                 scan(id, value.get("params").unwrap_or(&Value::Null), depth + 1)
             }
-            "engine.batch" | "batch" | "engine.script" => {
+            "engine.batch" | "batch" | "engine.script" | "script" => {
                 let steps = value.as_array().or_else(|| value.get("commands")?.as_array())?;
                 steps.iter().find_map(|step| {
                     let id = batch_command(step)?;

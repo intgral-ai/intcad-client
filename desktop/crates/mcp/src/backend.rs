@@ -974,7 +974,7 @@ impl Backend for Remote {
     }
     fn call_guarded(&mut self, method: &str, params: Value) -> Result<GuardedReply, GuardedCallError> {
         if let Some(id) = crate::document_guard::held_ticket_write(method, &params) {
-            return Err(unsupported(id));
+            return Err(unsupported(&id));
         }
         self.check_unknown()?;
         validate_request(method, &params)?;
@@ -1194,7 +1194,7 @@ impl Backend for Headless {
     }
     fn call_guarded(&mut self, method: &str, p: Value) -> Result<GuardedReply, GuardedCallError> {
         if let Some(id) = crate::document_guard::held_ticket_write(method, &p) {
-            return Err(unsupported(id));
+            return Err(unsupported(&id));
         }
         let expected = parse_expected_document(&p)?.ok_or_else(|| invalid("expectedDocument", "call_guarded requires expectedDocument"))?;
         check_supported(method, &p)?;
@@ -1313,7 +1313,7 @@ impl Backend for Auto {
     }
     fn call_guarded(&mut self, method: &str, params: Value) -> Result<GuardedReply, GuardedCallError> {
         if let Some(id) = crate::document_guard::held_ticket_write(method, &params) {
-            return Err(unsupported(id));
+            return Err(unsupported(&id));
         }
         if self.remote.is_none() {
             self.look_for_app();

@@ -17,7 +17,10 @@ use web_time::Instant;
 pub use panel::{PromptContext, show_product_prompt};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use panel::has_product_prompt;
-pub(crate) use panel::{account_button, account_button_width, account_panel_open, close_account_panel, take_prompt_focus_return};
+pub(crate) use panel::{
+    account_button, account_button_width, account_entry_shown, account_panel_open, close_account_panel,
+    request_account_panel, take_prompt_focus_return,
+};
 // The Assistant page, on desktop only, says a refusal when it shows it (#122).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use panel::refusal_id;
@@ -458,10 +461,13 @@ impl AccountPort for UnavailableAccount {
 pub struct State {
     port: Option<Box<dyn AccountPort>>,
     view: AccountView,
+    record_writer: RecordWriterAuthority,
     /// Cached at [`State::with_port`], so no frame asks the host for static guidance text.
     guide: Option<DeleteAccountGuide>,
     /// Explicit actions awaiting [`State::process_actions`] outside a frame.
     pending: Vec<Action>,
+    /// A polled end-of-session event awaiting the window's lifecycle drain.
+    lifecycle: Option<LifecycleEvent>,
     notice: Option<Refusal>,
     /// Sampled before the cached view is adopted on each logic tick, so a bounded startup check
     /// that finishes with the new view still requests one more wake.
@@ -472,6 +478,40 @@ pub struct State {
     /// attempt starts.
     confirmation: Confirmation,
     confirmation_frame: ConfirmationFrame,
+}
+
+/// The writer session that admitted a deferred ticket mutation. A successful `may_start`
+/// is the start of the write transaction; revocation does not cancel a started transaction.
+#[derive(Clone)]
+pub(crate) struct RecordWriter(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl RecordWriter {
+    pub(crate) fn may_start(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl PartialEq for RecordWriter {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Default)]
+struct RecordWriterAuthority(Option<RecordWriter>);
+
+impl RecordWriterAuthority {
+    fn revoke(&mut self) {
+        if let Some(writer) = self.0.take() {
+            writer.0.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
+impl Drop for RecordWriterAuthority {
+    fn drop(&mut self) {
+        self.revoke();
+    }
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -547,8 +587,10 @@ impl State {
         Self {
             port: Some(port),
             view,
+            record_writer: RecordWriterAuthority::default(),
             guide: Some(guide),
             pending: Vec::new(),
+            lifecycle: None,
             notice: None,
             startup_waiting,
             signed_in_event: false,
@@ -567,12 +609,14 @@ impl State {
     /// Replace the host's port, e.g. after a host restart.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn set_port(&mut self, port: Box<dyn AccountPort>) {
+        self.record_writer.revoke();
         // Same order as `with_port`: the waiting sample belongs to the view it precedes.
         self.startup_waiting = port.startup_waiting();
         self.view = port.view();
         self.guide = Some(port.delete_account_guide());
         self.port = Some(port);
         self.pending.clear();
+        self.lifecycle = None;
         self.notice = None;
         self.signed_in_event = false;
         self.confirmation = Confirmation::None;
@@ -594,6 +638,32 @@ impl State {
         &self.view
     }
 
+    /// The cached label cannot authorize a record write while the old identity is being retired.
+    pub(crate) fn record_writer_revoked(&self) -> bool {
+        self.lifecycle.is_some()
+            || self.view.sign_out_pending
+            || self.view.sign_out_recovery
+            || self.view.sign_out_error.is_some()
+            || self.view.switch_account_pending
+            || self.view.sign_in_state.pending()
+            || self.view.sign_in_state.recovering()
+            || self.pending.iter().any(|action| matches!(action, Action::SignOut | Action::SwitchAccount | Action::SwitchAccountWithBrowser { .. }))
+    }
+
+    pub(crate) fn record_writer_account(&self) -> Option<&str> {
+        if !self.is_installed() || !self.view.signed_in || self.record_writer_revoked() {
+            return None;
+        }
+        self.view.account_label.as_deref().map(str::trim).filter(|label| !label.is_empty())
+    }
+
+    pub(crate) fn record_writer(&mut self) -> Option<RecordWriter> {
+        self.record_writer_account()?;
+        Some(self.record_writer.0.get_or_insert_with(|| {
+            RecordWriter(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)))
+        }).clone())
+    }
+
     pub fn notice(&self) -> Option<&Refusal> {
         self.notice.as_ref()
     }
@@ -603,6 +673,9 @@ impl State {
     pub fn request(&mut self, action: Action) {
         if self.port.is_none() || self.pending.iter().any(|queued| std::mem::discriminant(queued) == std::mem::discriminant(&action)) {
             return;
+        }
+        if matches!(action, Action::SignOut | Action::SwitchAccount | Action::SwitchAccountWithBrowser { .. }) {
+            self.record_writer.revoke();
         }
         if matches!(
             action,
@@ -631,6 +704,7 @@ impl State {
     /// port. A caller schedules a bounded wake while
     /// [`State::sign_in_waiting`] or [`State::startup_waiting`] says a worker is still running.
     pub fn process_actions(&mut self) {
+        let writer = self.record_writer_account().map(str::to_owned);
         let actions = std::mem::take(&mut self.pending);
         let Some(port) = self.port.as_mut() else { return };
         // Poll before actions so an already-finished login cannot be opened or canceled from
@@ -709,7 +783,13 @@ impl State {
         if let Some(view) = port.finish_actions() {
             adopt_view(&mut self.view, &mut self.signed_in_event, &mut self.confirmation, view);
         }
+        if self.lifecycle.is_none() {
+            self.lifecycle = port.take_lifecycle_event();
+        }
         self.startup_waiting = port.startup_waiting();
+        if self.record_writer_account() != writer.as_deref() {
+            self.record_writer.revoke();
+        }
     }
 
     /// A worker is still running, so the host should wake the window within a bounded interval
@@ -754,7 +834,8 @@ impl State {
     /// delete still closes authority. Re-reading the port's view here keeps the panel truthful
     /// even when the action itself surfaced a storage refusal.
     pub fn take_lifecycle_event(&mut self) -> Option<LifecycleEvent> {
-        let event = self.port.as_mut()?.take_lifecycle_event()?;
+        let event = self.lifecycle.take().or_else(|| self.port.as_mut()?.take_lifecycle_event())?;
+        self.record_writer.revoke();
         self.confirmation = Confirmation::None;
         if let Some(port) = self.port.as_ref() {
             self.view = port.view();

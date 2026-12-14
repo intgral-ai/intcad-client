@@ -129,7 +129,7 @@ impl Item {
 /// application's own window. Home has no design to look at, the Render workspace has its own
 /// panels on that edge, and an embed has no chrome.
 pub(crate) fn shown(app: &SolveApp) -> bool {
-    app.preferences.right_rail && !app.embedded && !app.embed_editor && !app.home.open && !crate::render_workspace::active(app)
+    app.work_item_editor.is_none() && app.preferences.right_rail && !app.embedded && !app.embed_editor && !app.home.open && !crate::render_workspace::active(app)
 }
 
 /// The Assistant's button is the rail's first row and not the application bar's, wherever the
@@ -151,7 +151,12 @@ pub(crate) fn open(app: &SolveApp) -> Option<Item> {
 
 /// Open `item`'s panel, or close it when it is the open one.
 pub(crate) fn toggle(app: &mut SolveApp, item: Item) {
-    app.preferences.right_rail_open = if open(app) == Some(item) { String::new() } else { item.id().to_string() };
+    let previous = open(app);
+    app.preferences.right_rail_open = if previous == Some(item) { String::new() } else { item.id().to_string() };
+    #[cfg(not(target_arch = "wasm32"))]
+    if previous == Some(Item::Tickets) {
+        crate::tickets::goal_visibility(app, false);
+    }
 }
 
 /// The stored panel width, in range: a preferences file can hold anything.

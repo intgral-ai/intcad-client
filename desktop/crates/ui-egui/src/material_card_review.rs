@@ -79,7 +79,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
         panel
     };
     let mut close = false;
-    panel.window(ctx).show(ctx, |ui| {
+    let response = panel.window(ctx).show(ctx, |ui| {
         let (closed, action) = panel.feature(
             ui,
             ui_kit::FeatureOptions {
@@ -116,6 +116,9 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
         );
         close = closed || matches!(action, ui_kit::Action::Ok | ui_kit::Action::Cancel);
     });
+    if let Some(response) = &response {
+        crate::ui_kit::note_surface(ctx, response.response.rect, false);
+    }
     if !close {
         app.material_card_review = Some(window);
     }
