@@ -12,7 +12,8 @@ from zipfile import BadZipFile, ZipFile
 from make_linux_tarball import Refused, SHA, _matches, _measure, _regular, _require
 from linux_format_readback import copy_pinned_tool
 import msi_cab_directory as cabinet
-from msi_database_readback import read_stream, read_tables
+from msi_database_readback import (SUMMARY_COMPRESSED, read_stream, read_summary_word_count,
+                                   read_tables)
 from verify_release_bytes import Blocked, check_zip_members
 
 
@@ -24,6 +25,8 @@ BINARY_LAYOUTS = {
 MAX_NATIVE_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024
 MAX_NATIVE_CABINET_BYTES = 1024 * 1024 * 1024
 MSI_UPGRADE_CODE = "984E28EB-86EB-46BE-908D-738A48FE6432"
+MSIDB_FILE_COMPRESSED = 0x4000
+MSIDB_FILE_NONCOMPRESSED = 0x2000
 MSI_RECIPE_INPUTS = {
     "WixToolset.UI.wixext.dll", "WixToolset.Util.wixext.dll",
     "solidcraft.en-us.wxl", "solidcraft.ico", "INTCAD-LICENSE.rtf",
@@ -121,12 +124,15 @@ def produce_dmg(stage, inventory, hdiutil, digest, output):
         raise Refused("DMG production or readback failed") from error
 
 
-def msi_media_plan(media, rows):
+def msi_media_plan(media, rows, compressed):
     """Validate the Media table and bind every File row to its embedded cabinet.
 
-    Returns the embedded cabinet names in Media order and a mapping from each
-    File ID to the cabinet whose LastSequence covers its File.Sequence.
+    ``compressed`` is the package default from the Summary Information Word
+    Count; per-file Attributes may override it. Returns the embedded cabinet
+    names in Media order, a File ID to cabinet mapping, and each cabinet's
+    File IDs in File.Sequence order.
     """
+    _require(type(compressed) is bool, "invalid MSI package compression")
     _require(type(media) is list and bool(media) and
              all(type(row) is tuple and len(row) == 3 and
                  all(type(value) is str for value in row) for row in media),
@@ -140,18 +146,27 @@ def msi_media_plan(media, rows):
              all(int(a) < int(b) for a, b in zip(lasts, lasts[1:])),
              "invalid MSI media order")
     _require(type(rows) is list and bool(rows) and
-             all(type(row) is tuple and len(row) == 4 and type(row[3]) is str and
-                 row[3].isdecimal() and int(row[3]) > 0 for row in rows),
-             "invalid MSI file sequence")
+             all(type(row) is tuple and len(row) == 5 and
+                 type(row[3]) is str and row[3].isdecimal() and int(row[3]) > 0 and
+                 type(row[4]) is str and row[4].isdecimal() for row in rows),
+             "invalid MSI file sequence and attributes")
+    _require(len({int(row[3]) for row in rows}) == len(rows), "duplicate MSI file sequence")
+    conflict = MSIDB_FILE_COMPRESSED | MSIDB_FILE_NONCOMPRESSED
     lasts = [int(value) for value in lasts]
-    placement = {}
-    for name, sequence in ((row[0], int(row[3])) for row in rows):
+    placement, ordered = {}, [[] for _ in media]
+    for row in sorted(rows, key=lambda row: int(row[3])):
+        name, sequence, attributes = row[0], int(row[3]), int(row[4])
+        _require(attributes & conflict != conflict, "MSI file compression attributes conflict")
+        _require(bool(attributes & MSIDB_FILE_COMPRESSED) or
+                 (not attributes & MSIDB_FILE_NONCOMPRESSED and compressed),
+                 "MSI file source is not compressed into a cabinet")
         index = next((index for index, last in enumerate(lasts) if sequence <= last), None)
         _require(index is not None, "MSI file sequence is not covered by the media table")
         placement[name] = index
+        ordered[index].append(name)
     _require(max(int(row[3]) for row in rows) <= lasts[-1],
              "MSI media does not cover the last file")
-    return [row[2][1:] for row in media], placement
+    return [row[2][1:] for row in media], placement, ordered
 
 
 def verify_msi_cabinet(extracted, inventory, file_ids, rows, plan, directories):
@@ -167,7 +182,7 @@ def verify_msi_cabinet(extracted, inventory, file_ids, rows, plan, directories):
              all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]{0,71}", name) for name in file_ids),
              "invalid MSI member mapping")
     _require(type(rows) is list and len(rows) == len(file_ids) and
-             all(type(row) is tuple and len(row) == 4 for row in rows),
+             all(type(row) is tuple and len(row) == 5 for row in rows),
              "invalid MSI file table")
     ids = [row[0] for row in rows]
     _require(len(set(ids)) == len(ids) and set(ids) == set(file_ids),
@@ -179,7 +194,7 @@ def verify_msi_cabinet(extracted, inventory, file_ids, rows, plan, directories):
         _require(type(recorded) is str and recorded.isdecimal() and
                  int(recorded) == facts["size"], "MSI file size mismatch")
     verify_installer_tree(extracted, expected)
-    names, placement = plan
+    names, placement, ordered = plan
     _require(len(names) == len(directories), "MSI cabinet set differs from the media table")
     members, folded = {}, set()
     for directory in directories:
@@ -194,6 +209,8 @@ def verify_msi_cabinet(extracted, inventory, file_ids, rows, plan, directories):
              all(0 <= index < len(directories) and key in directories[index]
                  for key, index in placement.items()),
              "MSI cabinet placement differs from the media table")
+    _require([list(directory) for directory in directories] == ordered,
+             "MSI cabinet member order differs from the File table")
 
 
 def embedded_cabinet_directories(path, names):
@@ -289,7 +306,7 @@ def verify_msi_tables(tables, version):
              0 < sequence.get("AppSearch", 0) < sequence.get("CostFinalize", 0) <
              sequence.get("InstallValidate", 0),
              "MSI upgrade or install-directory search is not scheduled")
-    files = {name: component for name, component, _, _ in tables["File"]}
+    files = {name: component for name, component, _, _, _ in tables["File"]}
     _require(("Main", "1") in tables["Feature"] and all(
              name in files and ("Main", files[name]) in tables["FeatureComponents"]
              for name in ("SolidcraftExe", "SolidcraftCliExe")), "MSI main feature omits an executable")
@@ -342,7 +359,8 @@ def produce_msi(stage, inventory, file_ids, kit, kit_inventory, version, output)
                 _require(stream.read(8) == bytes.fromhex("d0cf11e0a1b11ae1"), "invalid MSI database header")
             tables = read_tables(msi)
             verify_msi_tables(tables, version)
-            plan = msi_media_plan(tables["Media"], tables["File"])
+            plan = msi_media_plan(tables["Media"], tables["File"],
+                                  bool(read_summary_word_count(msi) & SUMMARY_COMPRESSED))
             directories = embedded_cabinet_directories(msi, plan[0])
             decompiled = work / "readback.wxs"
             _run_wix([wix, "msi", "decompile", "-x", extracted, "-o", decompiled, msi],

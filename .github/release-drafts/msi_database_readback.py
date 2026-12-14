@@ -14,10 +14,12 @@ TABLES = {
     "InstallExecuteSequence": ("Action", "Condition", "Sequence"),
     "Feature": ("Feature", "Level"),
     "FeatureComponents": ("Feature_", "Component_"),
-    "File": ("File", "Component_", "FileSize", "Sequence"),
+    "File": ("File", "Component_", "FileSize", "Sequence", "Attributes"),
     "Media": ("DiskId", "LastSequence", "Cabinet"),
 }
 STREAM = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+WORD_COUNT = 15
+SUMMARY_COMPRESSED = 0x0002
 
 
 def _library():
@@ -35,6 +37,10 @@ def _library():
         "MsiViewFetch": (handle, pointer),
         "MsiRecordGetStringW": (handle, wintypes.UINT, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)),
         "MsiRecordReadStream": (handle, wintypes.UINT, wintypes.LPSTR, ctypes.POINTER(wintypes.DWORD)),
+        "MsiGetSummaryInformationW": (handle, wintypes.LPCWSTR, wintypes.UINT, pointer),
+        "MsiSummaryInfoGetPropertyW": (
+            handle, wintypes.UINT, ctypes.POINTER(wintypes.UINT), ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(wintypes.FILETIME), wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)),
         "MsiCloseHandle": (handle,),
     }.items():
         function = getattr(api, name)
@@ -82,6 +88,32 @@ def read_tables(path):
     finally:
         api.MsiCloseHandle(database)
     return results
+
+
+def read_summary_word_count(path):
+    """Read the package Word Count (PID 15) through the read-only API."""
+    api = _library()
+    handle = wintypes.UINT
+    database = handle()
+    _require(api.MsiOpenDatabaseW(str(path), None, ctypes.byref(database)) == 0,
+             "cannot open MSI database read-only")
+    try:
+        summary = handle()
+        _require(api.MsiGetSummaryInformationW(database, None, 0, ctypes.byref(summary)) == 0,
+                 "cannot open MSI summary information")
+        try:
+            kind, value = wintypes.UINT(), ctypes.c_int()
+            stamp, text = wintypes.FILETIME(), ctypes.create_unicode_buffer(64)
+            length = wintypes.DWORD(64)
+            _require(api.MsiSummaryInfoGetPropertyW(
+                summary, WORD_COUNT, ctypes.byref(kind), ctypes.byref(value), ctypes.byref(stamp),
+                text, ctypes.byref(length)) == 0 and kind.value in (2, 3),
+                "cannot read MSI summary word count")
+            return value.value
+        finally:
+            api.MsiCloseHandle(summary)
+    finally:
+        api.MsiCloseHandle(database)
 
 
 def read_stream(path, name, limit):

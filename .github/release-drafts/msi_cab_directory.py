@@ -25,6 +25,7 @@ def parse(data):
     Only the directory is interpreted: CFFILE sizes, names, folder indices and
     offsets are checked against the CFHEADER, CFFOLDER and CFDATA structure, so
     a malformed or truncated cabinet cannot claim a member it does not carry.
+    The mapping preserves the CFFILE directory order.
     """
     if type(data) is not bytes or len(data) < HEADER.size:
         raise CabinetError("truncated cabinet header")
