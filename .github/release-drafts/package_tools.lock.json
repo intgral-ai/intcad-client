@@ -1,6 +1,23 @@
 {
   "schemaVersion": 1,
   "kind": "intcad-client-package-tools-lock",
+  "runners": {
+    "ubuntu-22.04": {
+      "imageOS": "ubuntu22",
+      "architecture": "X64",
+      "imageVersion": null
+    },
+    "windows-2025": {
+      "imageOS": "win25",
+      "architecture": "X64",
+      "imageVersion": null
+    },
+    "macos-15": {
+      "imageOS": "macos15",
+      "architecture": "ARM64",
+      "imageVersion": null
+    }
+  },
   "tools": [
     {
       "name": "node-linux-x64",

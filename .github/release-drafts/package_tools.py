@@ -6,7 +6,12 @@ schema; ``fetch_tool`` downloads one entry from its pinned HTTPS address,
 verifies the byte length and SHA-256 before anything is unpacked, and unpacks
 with every member confined to a new directory. A Debian package is never
 unpacked whole: only its pinned executable is taken out, because the stock
-packages carry absolute links and hard links. An entry marked
+packages carry absolute links and hard links. The Jammy packages compress
+their data with zstd and the release jobs run the runner's own ``python3``
+(3.10 on ubuntu-22.04, which cannot read zstd), so that data is decompressed
+by the host's ``/usr/bin/zstd``, used only when its bytes equal the lock's
+``zstd`` executable pin. Nothing has to be decompressed to trust it, and
+unpacking the pinned zstd package with it yields that same digest. An entry marked
 ``"measured": false`` records a tool whose bytes still have to be measured on
 its runner; it loads, and every attempt to use it is refused.
 
@@ -31,10 +36,28 @@ the script's Authenticode and file-version checks need Windows and are not
 repeated here. The Windows smoke has to pass on a Windows x64 host without the
 Visual C++ redistributable installed; this module records it as ``NOT_RUN``.
 
+Each tool names the runner image whose programs it is (``runner``), and the
+lock's ``runners`` table maps each label to the ``ImageOS`` and architecture
+GitHub's runner environment reports. A tool that is executed here (the host
+Node, the host zstd) is refused on any other image. ``imageVersion`` is the
+exact ``ImageVersion`` when an owner pins it; ``null`` means it is not pinned,
+because GitHub replaces its images about weekly and the value can only be
+read on the runner. The observed value is always returned in ``HostImage``
+for the toolchain evidence. ``REFERENCE_HOST`` stands for a machine that is no
+runner image: it is for local reference builds and is recorded as such.
+
 The built tree is inventoried and checked against the rules the native package
 lanes apply to the agent folder (``native_package_workflow.py``): safe,
-case-fold-unique relative paths, regular single-link files only, and an empty
-file only as a non-executable one. Nothing here uploads, approves or accepts a
+case-fold-unique relative paths, regular single-link files only, mode 0644 or
+0755, and an empty file only at mode 0644. Commands run under umask 022 so
+those modes do not depend on the caller's umask.
+
+Empty directories are intentionally not carried. The inventory lists files
+only, as the tar and native approvals do, and those lanes rebuild only the
+parents of files. A built tree holds about 600 empty directories (emptied by
+the builder's pruning, or shipped empty by a package); nothing in the agent's
+own code looks for one, and the Linux smoke passes 28 of 28 on a copy with
+every empty directory removed. Nothing here uploads, approves or accepts a
 package.
 """
 
@@ -89,6 +112,10 @@ BLOCK = 1024 * 1024
 
 _NAME = re.compile(r"[a-z0-9][a-z0-9._+-]{0,63}")
 _VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z._+~:-]{0,63}")
+_IMAGE_OS = re.compile(r"[a-z][a-z0-9]{1,31}")
+_IMAGE_VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z._-]{0,63}")
+ARCHITECTURES = ("X64", "ARM64")
+ZSTD_TIMEOUT = 300
 _ENTRY_KEYS = frozenset({
     "name", "version", "url", "sha256", "bytes", "format", "runner",
     "executable", "measured",
@@ -108,9 +135,15 @@ VC_PREFIX = "mastra-agent/"
 REGISTRY = "https://registry.npmjs.org/"
 SYSTEM_PATH = "/usr/bin:/bin"
 
-# The rules of native_package_workflow.py for files inside the agent folder
-# (the relaxation of PR #215): '$' in a name and an empty non-executable file.
+# A copy of the rules native_package_workflow.py applies to files inside the
+# agent folder (extract_materials, AGENT_NAME and _agent_empty of PR #215):
+# '$' in a name, mode 0644 or 0755, and an empty file only as the empty digest
+# at mode 0644. Replace this copy with an import once #215 is on main.
 AGENT_NAME = re.compile(r"[A-Za-z0-9_.@+ $-]+(?:/[A-Za-z0-9_.@+ $-]+)*")
+EMPTY_SHA256 = intake._sha(b"")
+AGENT_MODES = ("0644", "0755")
+# Beyond the copied rule: the Windows lane's os.path.isreserved exists only on
+# Windows, so a cross-built tree is checked for those names here.
 _RESERVED = re.compile(r"(?i)(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?")
 MAX_AGENT_FILE_BYTES = native.MAX_NATIVE_ARCHIVE_BYTES // 2
 MAX_AGENT_BYTES = native.MAX_NATIVE_ARCHIVE_BYTES
@@ -151,6 +184,7 @@ class ToolLock:
 
     tools: Mapping[str, Tool]
     sha256: str
+    runners: Mapping[str, Mapping]
 
     def tool(self, name: str) -> Tool:
         """Return one usable pin; an unknown or unmeasured tool is refused."""
@@ -159,6 +193,23 @@ class ToolLock:
                         f"tool {name!r} is not in the tool lock")
         intake._require(tool.measured, f"tool {name!r} is not measured")
         return tool
+
+
+@dataclass(frozen=True)
+class HostImage:
+    """The runner image this host is, as GitHub's runner environment names it."""
+
+    label: str | None
+    image_os: str | None
+    image_version: str | None
+    architecture: str | None
+
+
+# A host that is no runner image: local reference builds only. Tools are then
+# bound by their digests alone, and the result says so.
+REFERENCE_HOST = HostImage(None, None, None, None)
+ZSTD_TOOL = "zstd"
+ZSTD_PROGRAM = Path("/usr/bin/zstd")
 
 
 @dataclass(frozen=True)
@@ -173,6 +224,7 @@ class AgentBuild:
     file_count: int
     check: dict
     smoke: dict
+    host_image: HostImage
 
 
 class ToolRedirect(HTTPRedirectHandler):
@@ -203,19 +255,75 @@ def load_tool_lock(path: Path) -> ToolLock:
     document = intake._json(raw, "tool lock")
     intake._require(
         type(document) is dict
-        and set(document) == {"schemaVersion", "kind", "tools"}
+        and set(document) == {"schemaVersion", "kind", "runners", "tools"}
         and type(document["schemaVersion"]) is int
         and document["schemaVersion"] == 1 and document["kind"] == LOCK_KIND
         and type(document["tools"]) is list
         and 0 < len(document["tools"]) <= MAX_TOOLS,
         "invalid tool lock")
+    runners = _runners(document["runners"])
     tools = {}
     for row in document["tools"]:
         tool = _tool(row)
         intake._require(tool.name not in tools,
                         f"duplicate tool {tool.name!r} in the tool lock")
+        intake._require(tool.runner is None or tool.runner in runners,
+                        f"tool {tool.name!r} names a runner the lock does not "
+                        "describe")
         tools[tool.name] = tool
-    return ToolLock(tools=MappingProxyType(tools), sha256=intake._sha(raw))
+    return ToolLock(tools=MappingProxyType(tools), sha256=intake._sha(raw),
+                    runners=MappingProxyType(runners))
+
+
+def _runners(value):
+    """Validate the runner image table: label -> ImageOS, architecture, version."""
+    intake._require(type(value) is dict and bool(value)
+                    and set(value) <= set(RUNNERS), "invalid tool lock runners")
+    seen, runners = set(), {}
+    for label, row in value.items():
+        intake._require(
+            type(row) is dict
+            and set(row) == {"imageOS", "architecture", "imageVersion"}
+            and intake._matches(_IMAGE_OS, row["imageOS"])
+            and row["architecture"] in ARCHITECTURES
+            and (row["imageVersion"] is None
+                 or intake._matches(_IMAGE_VERSION, row["imageVersion"]))
+            and (row["imageOS"], row["architecture"]) not in seen,
+            f"invalid tool lock runner {label!r}")
+        seen.add((row["imageOS"], row["architecture"]))
+        runners[label] = MappingProxyType(dict(row))
+    return runners
+
+
+def host_image(lock: ToolLock, environ=None) -> HostImage:
+    """Return the locked runner image this host is, from the runner environment.
+
+    GitHub-hosted runners export ``ImageOS``, ``ImageVersion`` and
+    ``RUNNER_ARCH``. A host that matches no locked image, or whose version
+    differs from a pinned ``imageVersion``, is refused.
+    """
+    intake._require(type(lock) is ToolLock, "invalid tool lock")
+    environ = os.environ if environ is None else environ
+    image_os, version, architecture = (
+        environ.get(name) for name in ("ImageOS", "ImageVersion", "RUNNER_ARCH"))
+    for label, row in lock.runners.items():
+        if (row["imageOS"], row["architecture"]) != (image_os, architecture):
+            continue
+        intake._require(intake._matches(_IMAGE_VERSION, version),
+                        "this runner reports no image version")
+        intake._require(row["imageVersion"] in (None, version),
+                        f"runner image drift: {label} is {version}, the lock "
+                        f"pins {row['imageVersion']}")
+        return HostImage(label, image_os, version, architecture)
+    raise Refused("this host is not a runner image the tool lock describes")
+
+
+def _require_image(tool, image):
+    """Refuse to execute a tool on a runner image other than its own."""
+    intake._require(type(image) is HostImage, "invalid host image")
+    intake._require(image.label is None or tool.runner in (None, image.label),
+                    f"tool {tool.name!r} is pinned for runner {tool.runner!r}, "
+                    "not this host")
 
 
 def _tool(row):
@@ -308,13 +416,17 @@ def _member_parts(name):
     return tuple(parts)
 
 
-def fetch_tool(lock: ToolLock, name: str, work: Path, opener) -> Path:
+def fetch_tool(lock: ToolLock, name: str, work: Path, opener, *,
+               image: HostImage | None = None,
+               zstd: Path | None = None) -> Path:
     """Download, verify and unpack one pinned tool; return the unpacked root.
 
     The archive lands in the new directory ``work/<name>``. Its length and
     SHA-256 are verified before it is opened as an archive, and a pinned
     executable is verified after unpacking. A ``raw`` tool is one file named
-    by the last component of its address.
+    by the last component of its address. ``image`` and ``zstd`` matter only
+    for a zstd-compressed package: the host image (detected when omitted) and
+    the host's zstd program (``/usr/bin/zstd`` when omitted).
     """
     intake._require(type(lock) is ToolLock, "invalid tool lock")
     tool = lock.tool(name)
@@ -341,7 +453,10 @@ def fetch_tool(lock: ToolLock, name: str, work: Path, opener) -> Path:
             _extract_zip(archive, root)
         elif tool.format == "deb":
             _extract_deb(archive, root, home,
-                         _member_parts(tool.executable_path))
+                         _member_parts(tool.executable_path),
+                         lambda source, plain: _unzstd(
+                             lock, image, zstd or ZSTD_PROGRAM, source, plain,
+                             home))
         else:
             _extract_tar(archive, root,
                          "r:xz" if tool.format == "tar.xz" else "r:gz")
@@ -540,9 +655,47 @@ def _extract_zip(path, root):
         raise Refused("tool archive cannot be unpacked") from error
 
 
-def _extract_deb(path, root, home, only):
+def _unzstd(lock, image, program, source, destination, home):
+    """Decompress with the host zstd, which must be the lock's pinned bytes."""
+    tool = lock.tool(ZSTD_TOOL)
+    intake._require(tool.executable_sha256 is not None,
+                    f"tool {ZSTD_TOOL!r} pins no executable")
+    _require_image(tool, host_image(lock) if image is None else image)
+    # Hash and run one private copy, so the checked bytes are the run bytes.
+    private = home / "host-zstd"
+    try:
+        shutil.copyfile(program, private)
+        private.chmod(0o700)
+        digest = _file_digest(private, MAX_TOOL_BYTES)[1]
+    except (OSError, Refused):
+        raise Refused("host zstd is missing or unreadable") from None
+    intake._require(digest == tool.executable_sha256,
+                    "host zstd differs from its pin")
+    deadline, total, over = time.monotonic() + ZSTD_TIMEOUT, 0, False
+    try:
+        with destination.open("xb") as output, subprocess.Popen(
+            [str(private), "-d", "-c", "--", str(source)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, umask=0o022,
+            env={"PATH": SYSTEM_PATH, "LANG": "C"},
+        ) as process:
+            for block in iter(lambda: process.stdout.read(BLOCK), b""):
+                total += len(block)
+                if total > MAX_EXTRACT_BYTES or time.monotonic() > deadline:
+                    over = True
+                    process.kill()
+                    break
+                output.write(block)
+            code = process.wait(timeout=ZSTD_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        raise Refused("tool package data could not be decompressed") from None
+    intake._require(not over, "tool archive exceeds the extraction limits")
+    intake._require(code == 0, "tool package data could not be decompressed")
+
+
+def _extract_deb(path, root, home, only, unzstd):
     """Take the one pinned executable out of a Debian package's ``data.tar``."""
-    modes = {"": "r:", ".gz": "r:gz", ".xz": "r:xz", ".zst": "r:zst"}
+    modes = {"": "r:", ".gz": "r:gz", ".xz": "r:xz", ".zst": "r:"}
     data = None
     try:
         with path.open("rb") as stream:
@@ -562,9 +715,6 @@ def _extract_deb(path, root, home, only):
                 suffix = name[len("data.tar"):]
                 intake._require(suffix in modes,
                                 "tool package data compression is unknown")
-                intake._require(
-                    suffix != ".zst" or "zst" in tarfile.TarFile.OPEN_METH,
-                    "tool package data is zstd; Python 3.14 or newer is needed")
                 data = home / ("data.tar" + suffix)
                 with data.open("xb") as output:
                     remaining = size
@@ -579,16 +729,25 @@ def _extract_deb(path, root, home, only):
     except (OSError, ValueError):
         raise Refused("tool package cannot be read") from None
     intake._require(data is not None, "tool package has no data member")
+    if suffix == ".zst":
+        plain = home / "data.tar"
+        unzstd(data, plain)
+        data = plain
     _extract_tar(data, root, modes[suffix], only)
 
 
 def subprocess_runner(argv, *, env, cwd, log, timeout):
-    """Run one command with exactly ``env``; write its output to ``log``."""
+    """Run one command with exactly ``env``; write its output to ``log``.
+
+    The command runs under umask 022, so the modes of what it writes do not
+    depend on the caller's umask.
+    """
     try:
         with log.open("xb") as output:
             done = subprocess.run(
                 argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL,
                 stdout=output, stderr=subprocess.STDOUT, timeout=timeout,
+                umask=0o022,
             )
     except (OSError, subprocess.SubprocessError):
         raise Refused(f"{Path(argv[0]).name} could not run or timed out") from None
@@ -607,14 +766,17 @@ def host_target():
 
 def build_agent(target: str, source: Path, tools: ToolLock, work: Path,
                 runner=subprocess_runner, *, opener=None,
-                host: str | None = None) -> AgentBuild:
+                host: str | None = None,
+                image: HostImage | None = None) -> AgentBuild:
     """Build, check, inventory and (on the host's own target) smoke the agent.
 
     ``source`` is the exported candidate tree. Everything is written under the
     new or empty directory ``work/<target>``; the agent folder is
     ``work/<target>/mastra-agent``. ``runner`` runs one command with the given
     environment and log; ``opener`` downloads the pinned tools. ``host`` names
-    the triple this machine runs and defaults to the detected one.
+    the triple this machine runs and defaults to the detected one. ``image``
+    is the runner image of this host, detected from the runner environment
+    when omitted; only a local reference build passes ``REFERENCE_HOST``.
     """
     intake._require(os.name == "posix", "the agent build requires a POSIX host")
     intake._require(target in TARGETS, f"unknown agent target {target!r}")
@@ -636,6 +798,8 @@ def build_agent(target: str, source: Path, tools: ToolLock, work: Path,
     for name in names:
         intake._require(tools.tool(name).executable_path is not None,
                         f"tool {name!r} pins no executable")
+    image = host_image(tools) if image is None else image
+    _require_image(tools.tool(TARGETS[host][0]), image)
     runtime = _vc_plan(source, tools) if target == WINDOWS_TARGET else None
 
     state = work / target
@@ -643,11 +807,12 @@ def build_agent(target: str, source: Path, tools: ToolLock, work: Path,
     opener = tool_opener() if opener is None else opener
     programs = {
         name: tool_executable(
-            tools, name, fetch_tool(tools, name, state / "tools", opener))
+            tools, name,
+            fetch_tool(tools, name, state / "tools", opener, image=image))
         for name in names
     }
     if runtime is not None:
-        _vc_fetch(runtime, tools, state / "tools", opener)
+        _vc_fetch(runtime, tools, state / "tools", opener, image)
     node = programs[TARGETS[host][0]]
     target_node = programs[TARGETS[target][0]]
     environment = _environment(state, node, programs[NPM_TOOL])
@@ -688,6 +853,12 @@ def build_agent(target: str, source: Path, tools: ToolLock, work: Path,
                     "agent.json names another target")
     intake._require(report.get("files") == len(inventory),
                     "agent file count differs from the check report")
+    # The shipped Node is the pinned Node of the target, whatever was built.
+    program = TARGETS[target][1]
+    intake._require(
+        next(row for row in inventory if row["path"] == program)["sha256"]
+        == tools.tool(TARGETS[target][0]).executable_sha256,
+        "agent Node program differs from its pin")
 
     if on_host:
         smoke = _smoke(run, node, smoke_script, out, state / "smoke")
@@ -702,6 +873,7 @@ def build_agent(target: str, source: Path, tools: ToolLock, work: Path,
         target=target, root=out, agent_json=manifest,
         agent_json_sha256=intake._sha(raw_manifest), inventory=inventory,
         file_count=len(inventory), check=check, smoke=smoke,
+        host_image=image,
     )
 
 
@@ -859,9 +1031,13 @@ def _preflight(inventory, program):
         intake._require(_safe_agent_path(name) and name.casefold() not in folded,
                         f"agent path is unsafe or collides: {name!r}")
         folded.add(name.casefold())
-        # An empty file is carried only as the non-executable file it is.
-        intake._require(row["size"] > 0 or not int(row["mode"], 8) & 0o111,
-                        f"agent file is empty outside the agent rules: {name!r}")
+        intake._require(
+            row["size"] > 0 or (row["sha256"] == EMPTY_SHA256
+                                and row["mode"] == "0644"),
+            f"agent file is empty outside the agent rules: {name!r}")
+        intake._require(row["size"] <= MAX_AGENT_FILE_BYTES
+                        and row["mode"] in AGENT_MODES,
+                        f"agent file mode is not 0644 or 0755: {name!r}")
         rows[name] = row
     intake._require(sum(row["size"] for row in inventory) <= MAX_AGENT_BYTES,
                     "agent tree exceeds the native package limit")
@@ -928,10 +1104,10 @@ def _vc_plan(source, tools):
     return {"receipt": raw, "files": plan}
 
 
-def _vc_fetch(runtime, tools, work, opener):
+def _vc_fetch(runtime, tools, work, opener, image):
     """Fetch every runtime file and check it before the build starts."""
     for file in runtime["files"]:
-        root = fetch_tool(tools, file["tool"], work, opener)
+        root = fetch_tool(tools, file["tool"], work, opener, image=image)
         names = [path for path in root.iterdir()]
         intake._require(len(names) == 1, "Visual C++ runtime file is missing")
         file["path"] = names[0]

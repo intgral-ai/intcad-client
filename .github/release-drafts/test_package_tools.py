@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -84,10 +85,28 @@ def entry(name, raw, fmt, *, executable=None, runner=None, url=None):
     }
 
 
-def lock_bytes(entries):
+RUNNERS = {
+    "ubuntu-22.04": {"imageOS": "ubuntu22", "architecture": "X64",
+                     "imageVersion": None},
+    "windows-2025": {"imageOS": "win25", "architecture": "X64",
+                     "imageVersion": None},
+    "macos-15": {"imageOS": "macos15", "architecture": "ARM64",
+                 "imageVersion": None},
+}
+JAMMY = tools.HostImage("ubuntu-22.04", "ubuntu22", "20261207.1.0", "X64")
+SEQUOIA = tools.HostImage("macos-15", "macos15", "20261201.0001", "ARM64")
+JAMMY_ENV = {"ImageOS": "ubuntu22", "ImageVersion": "20261207.1.0",
+             "RUNNER_ARCH": "X64"}
+# Stands in for zstd: writes its last argument, a plain tar, to stdout.
+FAKE_ZSTD = (f"#!{sys.executable} -I\nimport sys\n"
+             "sys.stdout.buffer.write(open(sys.argv[-1], 'rb').read())\n"
+             ).encode()
+
+
+def lock_bytes(entries, runners=RUNNERS):
     return json.dumps({
         "schemaVersion": 1, "kind": "intcad-client-package-tools-lock",
-        "tools": entries,
+        "runners": runners, "tools": entries,
     }).encode()
 
 
@@ -130,6 +149,12 @@ class LockTests(Case):
             self.assertTrue(tool.url.startswith("https://"), name)
             self.assertRegex(tool.sha256, r"\Asha256:[0-9a-f]{64}\Z")
             self.assertGreater(tool.bytes, 0)
+        self.assertEqual(
+            {label: (row["imageOS"], row["architecture"], row["imageVersion"])
+             for label, row in lock.runners.items()},
+            {"ubuntu-22.04": ("ubuntu22", "X64", None),
+             "windows-2025": ("win25", "X64", None),
+             "macos-15": ("macos15", "ARM64", None)})
         unmeasured = sorted(name for name, tool in lock.tools.items()
                             if not tool.measured)
         self.assertEqual(unmeasured, ["hdiutil", "vcruntime140.dll"])
@@ -174,7 +199,25 @@ class LockTests(Case):
         with self.assertRaises(tools.Refused):
             self.load(json.dumps({
                 "schemaVersion": 1, "kind": "intcad-client-package-tools-lock",
-                "tools": [good], "note": "x"}).encode())
+                "runners": RUNNERS, "tools": [good], "note": "x"}).encode())
+        jammy = RUNNERS["ubuntu-22.04"]
+        runner_cases = {
+            "missing": None,
+            "empty": {},
+            "unknown label": {**RUNNERS, "ubuntu-latest": jammy},
+            "unknown key": {"ubuntu-22.04": {**jammy, "note": 1}},
+            "missing key": {"ubuntu-22.04": {"imageOS": "ubuntu22"}},
+            "image": {"ubuntu-22.04": {**jammy, "imageOS": "Ubuntu 22"}},
+            "architecture": {"ubuntu-22.04": {**jammy, "architecture": "x64"}},
+            "version": {"ubuntu-22.04": {**jammy, "imageVersion": 20261207}},
+            "same image twice": {"ubuntu-22.04": jammy, "macos-15": jammy},
+        }
+        for label, runners in runner_cases.items():
+            with self.subTest(label), self.assertRaises(tools.Refused):
+                self.load(lock_bytes([good], runners))
+        with self.assertRaisesRegex(tools.Refused, "runner"):
+            self.load(lock_bytes([{**good, "runner": "macos-15"}],
+                                 {"ubuntu-22.04": jammy}))
         with self.assertRaises(tools.Refused):
             self.load(lock_bytes([]))
         with self.assertRaisesRegex(tools.Refused, "duplicate JSON field"):
@@ -192,6 +235,39 @@ class LockTests(Case):
         self.assertEqual(opener.requests, [])
         with self.assertRaisesRegex(tools.Refused, "not in the tool lock"):
             lock.tool("absent")
+
+    def test_host_image_is_read_from_the_runner_environment(self):
+        lock = self.load([entry("tool", b"x", "raw")])
+        self.assertEqual(tools.host_image(lock, JAMMY_ENV), JAMMY)
+        cases = {
+            "not a runner": {},
+            "unknown image": {**JAMMY_ENV, "ImageOS": "ubuntu24"},
+            "other architecture": {**JAMMY_ENV, "RUNNER_ARCH": "ARM64"},
+            "no version": {**JAMMY_ENV, "ImageVersion": ""},
+        }
+        for label, environ in cases.items():
+            with self.subTest(label), self.assertRaises(tools.Refused):
+                tools.host_image(lock, environ)
+        with patch.dict(os.environ, JAMMY_ENV):
+            self.assertEqual(tools.host_image(lock), JAMMY)
+        pinned = {**RUNNERS, "ubuntu-22.04": {
+            **RUNNERS["ubuntu-22.04"], "imageVersion": "20261207.1.0"}}
+        lock = self.load(lock_bytes([entry("tool", b"x", "raw")], pinned))
+        self.assertEqual(tools.host_image(lock, JAMMY_ENV), JAMMY)
+        with self.assertRaisesRegex(tools.Refused, "drift"):
+            tools.host_image(lock, {**JAMMY_ENV, "ImageVersion": "20261214.1.0"})
+
+    def test_default_opener_ignores_ambient_proxies(self):
+        with patch.dict(os.environ, {"https_proxy": "http://proxy.invalid:1",
+                                     "HTTPS_PROXY": "http://proxy.invalid:1"}):
+            opener = tools.tool_opener()
+        proxies = [handler for handler in opener.handlers
+                   if isinstance(handler, tools.ProxyHandler)]
+        # An empty ProxyHandler registers nothing and keeps the default,
+        # environment-reading one out.
+        self.assertEqual(proxies, [])
+        self.assertTrue(any(isinstance(handler, tools.ToolRedirect)
+                            for handler in opener.handlers))
 
 
 class FetchTests(Case):
@@ -312,12 +388,14 @@ class FetchTests(Case):
         self.assertEqual(
             [path.relative_to(root).as_posix() for path in root.rglob("*")
              if not path.is_dir()], ["usr/bin/zstd"])
-        for label, path in (("link", "etc/rmt"), ("hard", "usr/bin/unzstd"),
-                            ("absent", "usr/bin/none")):
+        for label, path, message in (
+                ("link", "etc/rmt", "not a regular member"),
+                ("hard", "usr/bin/unzstd", "not a regular member"),
+                ("absent", "usr/bin/none", "differs from its pin")):
             with self.subTest(label):
                 lock, opener = self.one(deb_bytes(data), "deb", executable={
                     "path": path, "sha256": sha(b"elf")})
-                with self.assertRaises(tools.Refused):
+                with self.assertRaisesRegex(tools.Refused, message):
                     tools.fetch_tool(lock, "tool", self.root / f"deb-{label}",
                                      opener)
 
@@ -334,6 +412,85 @@ class FetchTests(Case):
                 with self.assertRaises(tools.Refused):
                     tools.fetch_tool(lock, "tool", self.root / f"deb-{label[:2]}",
                                      opener)
+
+    def zstd_fixture(self, program=FAKE_ZSTD, pinned=None, with_zstd=True):
+        """A lock whose packages are zstd-compressed, and a host zstd."""
+        plain = tar_bytes([("./usr/bin/tool", "file", b"elf", 0o755)], "w:")
+        own = tar_bytes([("./usr/bin/zstd", "file", FAKE_ZSTD, 0o755)], "w:")
+        rows = [entry("tool", deb_bytes(plain, "zst"), "deb",
+                      runner="ubuntu-22.04",
+                      executable={"path": "usr/bin/tool", "sha256": sha(b"elf")})]
+        bodies = {rows[0]["url"]: deb_bytes(plain, "zst")}
+        if with_zstd:
+            rows.append(entry("zstd", deb_bytes(own, "zst"), "deb",
+                              runner="ubuntu-22.04", executable={
+                                  "path": "usr/bin/zstd",
+                                  "sha256": sha(pinned or FAKE_ZSTD)}))
+            bodies[rows[1]["url"]] = deb_bytes(own, "zst")
+        host = self.root / f"host-zstd-{len(list(self.root.iterdir()))}"
+        host.write_bytes(program)
+        host.chmod(0o755)
+        return self.load(rows), Opener(bodies), host
+
+    def test_zstd_packages_are_read_with_the_pinned_host_zstd(self):
+        lock, opener, host = self.zstd_fixture()
+        # No zstd support of the interpreter is used.
+        with patch.dict(tarfile.TarFile.OPEN_METH):
+            tarfile.TarFile.OPEN_METH.pop("zst", None)
+            root = tools.fetch_tool(lock, "tool", self.root / "work", opener,
+                                    image=JAMMY, zstd=host)
+            # The pinned package of zstd itself yields the same program.
+            own = tools.fetch_tool(lock, "zstd", self.root / "work", opener,
+                                   image=JAMMY, zstd=host)
+        self.assertEqual((root / "usr/bin/tool").read_bytes(), b"elf")
+        self.assertEqual((own / "usr/bin/zstd").read_bytes(), FAKE_ZSTD)
+        self.assertEqual(tools.ZSTD_PROGRAM, Path("/usr/bin/zstd"))
+
+    def test_zstd_bootstrap_refusals(self):
+        failing = b"#!/bin/sh\nexit 1\n"
+        cases = {
+            "other bytes": (dict(program=b"#!/bin/sh\nexec cat\n"), JAMMY,
+                            "host zstd differs"),
+            "no zstd pin": (dict(with_zstd=False), JAMMY, "not in the tool lock"),
+            "wrong runner": ({}, SEQUOIA, "runner"),
+            "failing zstd": (dict(program=failing, pinned=failing), JAMMY,
+                             "could not be decompressed"),
+            "not a runner": ({}, None, "runner"),
+        }
+        for index, (label, (change, image, message)) in enumerate(cases.items()):
+            with self.subTest(label), patch.dict(os.environ):
+                os.environ.pop("ImageOS", None)
+                lock, opener, host = self.zstd_fixture(**change)
+                with self.assertRaisesRegex(tools.Refused, message):
+                    tools.fetch_tool(lock, "tool", self.root / f"z-{index}",
+                                     opener, image=image, zstd=host)
+        lock, opener, host = self.zstd_fixture()
+        with self.assertRaisesRegex(tools.Refused, "host zstd"):
+            tools.fetch_tool(lock, "tool", self.root / "z-absent", opener,
+                             image=JAMMY, zstd=self.root / "absent")
+        with patch.object(tools, "MAX_EXTRACT_BYTES", 100), \
+                self.assertRaisesRegex(tools.Refused, "extraction limits"):
+            tools.fetch_tool(lock, "tool", self.root / "z-large", opener,
+                             image=JAMMY, zstd=host)
+        # A reference host is not a runner image; the digest still binds zstd.
+        root = tools.fetch_tool(lock, "tool", self.root / "z-reference", opener,
+                                image=tools.REFERENCE_HOST, zstd=host)
+        self.assertTrue((root / "usr/bin/tool").is_file())
+
+    def test_extraction_budget_is_enforced(self):
+        two = [("a", "file", b"aaaa", 0o644), ("b", "file", b"bbbb", 0o644)]
+        archives = {"tar.xz": tar_bytes(two),
+                    "zip": zip_bytes([(n, v, 0o100644) for n, _, v, _ in two])}
+        for fmt, raw in archives.items():
+            for limit, value in (("MAX_EXTRACT_MEMBERS", 1),
+                                 ("MAX_EXTRACT_BYTES", 7)):
+                with self.subTest(fmt=fmt, limit=limit), \
+                        patch.object(tools, limit, value):
+                    lock, opener = self.one(raw, fmt)
+                    with self.assertRaisesRegex(tools.Refused,
+                                                "extraction limits"):
+                        tools.fetch_tool(
+                            lock, "tool", self.root / f"b-{fmt}-{limit}", opener)
 
     def test_executable_digest_mismatch_is_refused(self):
         raw = tar_bytes([("bin/node", "file", b"other", 0o755)])
@@ -376,12 +533,18 @@ NODE_PATHS = {LINUX: ("node-linux-x64", "tar.xz", "node/bin/node"),
               MACOS: ("node-darwin-arm64", "tar.xz", "node/bin/node")}
 
 
+NODE_RUNNERS = {LINUX: "ubuntu-22.04", WINDOWS: "windows-2025",
+                MACOS: "macos-15"}
+
+
 class Runner:
     """Stand in for Node: build a small agent tree, then report on it."""
 
     def __init__(self, *, codes=None, status="ok", extra=None, count=None,
-                 summary="all passed", during_smoke=None):
+                 summary="all passed", during_smoke=None, report_target=None,
+                 host_program=False):
         self.calls = []
+        self.report_target, self.host_program = report_target, host_program
         self.codes = codes or {}
         self.status, self.extra, self.count = status, extra, count
         self.summary, self.during_smoke = summary, during_smoke
@@ -396,7 +559,8 @@ class Runner:
             self.out = out
             program = "node.exe" if target == WINDOWS else "node"
             files = {
-                program: Path(argv[argv.index("--node") + 1]).read_bytes(),
+                program: Path(argv[0] if self.host_program else
+                              argv[argv.index("--node") + 1]).read_bytes(),
                 "agent.json": json.dumps({"target": target}).encode(),
                 "agent/main.mjs": b"main",
                 "licenses/THIRD-PARTY-LICENSES.txt": b"licences",
@@ -430,7 +594,7 @@ class Runner:
         count = sum(len(files) for _, _, files in os.walk(out))
         return json.dumps({
             "status": self.status, "problemCount": 0, "problems": [],
-            "target": target,
+            "target": self.report_target or target,
             "files": count if self.count is None else self.count,
         }).encode() + b"\n"
 
@@ -454,8 +618,9 @@ class BuildTests(Case):
             raw_program = f"node for {target}".encode()
             raw = (zip_bytes([(program, raw_program, 0o100755)]) if fmt == "zip"
                    else tar_bytes([(program, "file", raw_program, 0o755)]))
-            self.add(entry(name, raw, fmt, executable={
-                "path": program, "sha256": sha(raw_program)}), raw)
+            self.add(entry(name, raw, fmt, runner=NODE_RUNNERS[target],
+                           executable={"path": program,
+                                       "sha256": sha(raw_program)}), raw)
         cli = b"#!/usr/bin/env node\n"
         raw = tar_bytes([("package/bin/npm-cli.js", "file", cli, 0o755)], "w:gz")
         self.add(entry("npm", raw, "tar.gz", executable={
@@ -471,13 +636,20 @@ class BuildTests(Case):
         self.entries[row["name"]] = row
         self.bodies[row["url"]] = raw
 
-    def build(self, target=LINUX, runner=None, host=LINUX, **change):
+    def build(self, target=LINUX, runner=None, host=LINUX, image=JAMMY,
+              **change):
         entries = {**self.entries, **change}
         lock = self.load([row for row in entries.values() if row])
         self.opener = Opener(self.bodies)
         self.runner = runner or Runner()
         return tools.build_agent(target, self.source, lock, self.work,
-                                 self.runner, opener=self.opener, host=host)
+                                 self.runner, opener=self.opener, host=host,
+                                 image=image)
+
+    def build_off_runner(self):
+        with patch.dict(os.environ):
+            os.environ.pop("ImageOS", None)
+            return self.build(image=None)
 
     def test_linux_build_checks_then_smokes_a_disposable_copy(self):
         ambient = {"NPM_TOKEN": "t", "NODE_OPTIONS": "--inspect",
@@ -526,6 +698,7 @@ class BuildTests(Case):
         self.assertFalse(copy.exists())
 
         self.assertEqual((built.target, built.root), (LINUX, out))
+        self.assertEqual(built.host_image, JAMMY)
         self.assertEqual(built.agent_json, {"target": LINUX})
         self.assertEqual(built.agent_json_sha256,
                          sha((out / "agent.json").read_bytes()))
@@ -570,7 +743,7 @@ class BuildTests(Case):
                 self.assertEqual(built.check["status"], "PASS")
 
     def test_macos_host_smokes_the_macos_target(self):
-        built = self.build(MACOS, host=MACOS)
+        built = self.build(MACOS, host=MACOS, image=SEQUOIA)
         self.assertEqual([call[0] for call in self.runner.calls],
                          ["build", "check", "smoke"])
         self.assertEqual(built.smoke["status"], "PASS")
@@ -581,7 +754,10 @@ class BuildTests(Case):
             "unknown host": lambda: self.build(host=WINDOWS),
             "relative work": lambda: tools.build_agent(
                 LINUX, self.source, self.load(list(self.entries.values())),
-                Path("work"), Runner(), opener=Opener({}), host=LINUX),
+                Path("work"), Runner(), opener=Opener({}), host=LINUX,
+                image=JAMMY),
+            "host Node of another runner": lambda: self.build(image=SEQUOIA),
+            "not a runner": self.build_off_runner,
             "missing script": lambda: (
                 (self.source / "desktop/packages/mastra-runtime/scripts"
                  / "agent-package.mjs").unlink(), self.build())[1],
@@ -589,6 +765,20 @@ class BuildTests(Case):
         for label, call in cases.items():
             with self.subTest(label), self.assertRaises(tools.Refused):
                 call()
+
+    def test_host_image_is_detected_or_declared_a_reference(self):
+        with patch.dict(os.environ, JAMMY_ENV):
+            self.assertEqual(self.build(image=None).host_image, JAMMY)
+        self.work = self.root / "reference"
+        built = self.build(image=tools.REFERENCE_HOST)
+        self.assertEqual(built.host_image, tools.REFERENCE_HOST)
+        self.assertIsNone(built.host_image.label)
+
+    def test_shipped_node_is_the_pinned_node_of_the_target(self):
+        with self.assertRaisesRegex(tools.Refused, "Node program differs"):
+            self.build(WINDOWS, runner=Runner(host_program=True))
+        self.assertEqual([call[0] for call in self.runner.calls],
+                         ["build", "check"])
 
     def test_non_empty_output_is_refused(self):
         state = self.work / LINUX
@@ -621,6 +811,15 @@ class BuildTests(Case):
     def test_check_for_another_target_or_count_fails(self):
         with self.assertRaisesRegex(tools.Refused, "file count"):
             self.build(runner=Runner(count=3))
+        self.work = self.root / "other-target"
+        with self.assertRaisesRegex(tools.Refused, "check failed"):
+            self.build(runner=Runner(report_target=MACOS))
+        self.assertEqual(len(self.runner.calls), 2)
+
+    def test_total_size_limit(self):
+        with patch.object(tools, "MAX_AGENT_BYTES", 40), \
+                self.assertRaisesRegex(tools.Refused, "native package limit"):
+            self.build()
 
     def test_smoke_must_not_change_the_built_tree(self):
         def touch(out, copy):
@@ -657,9 +856,14 @@ class BuildTests(Case):
             "missing required": (lambda out: (out / "licenses/NODE-LICENSE.txt")
                                  .unlink(), "required"),
             "fifo": (lambda out: os.mkfifo(out / "agent/pipe"), "regular"),
-            "hard link": (lambda out: os.link(out / "agent.json",
-                                              out / "agent/copy.json"),
-                          "regular"),
+            "hard link": (lambda out: os.link(
+                out / "node_modules/vscode/lib/protocol.$.js",
+                out / "node_modules/vscode/lib/copy.js"), "multiply linked"),
+            "private mode": (write("node_modules/x/a.js", b"x", 0o600), "mode"),
+            "group writable": (write("node_modules/x/a.js", b"x", 0o664),
+                               "mode"),
+            "empty private": (write("node_modules/x/e.js", b"", 0o600),
+                              "empty"),
             "wrong target": (lambda out: (out / "agent.json").write_bytes(
                 json.dumps({"target": MACOS}).encode()), "target"),
         }
@@ -722,6 +926,18 @@ class BuildTests(Case):
             (out / "node_modules/@libsql/win32-x64-msvc/index.node").unlink()
             (out / "node_modules/@libsql/win32-x64-msvc").rmdir()
 
+        def empty_module(out):
+            (out / "node_modules/@libsql/win32-x64-msvc/index.node").unlink()
+
+        def link_module(out):
+            drop_module(out)
+            os.symlink("../@ast-grep/napi-win32-x64-msvc",
+                       out / "node_modules/@libsql/win32-x64-msvc")
+
+        def swap_fetched(out):
+            fetched = out.parent / "tools/vcruntime140.dll/root/VCRUNTIME140.dll"
+            fetched.write_bytes(DLL + b"tampered")
+
         cases = {
             "unmeasured": ({"vcruntime140.dll": unmeasured}, None, None,
                            "not measured", 0),
@@ -741,6 +957,10 @@ class BuildTests(Case):
             "escaping target": ({}, receipt(targets=["mastra-agent/../x.dll"]),
                                 None, "receipt", 0),
             "missing module": ({}, None, drop_module, "native module", 1),
+            "empty module folder": ({}, None, empty_module, "native module", 1),
+            "linked module folder": ({}, None, link_module, "native module", 1),
+            "file changed after its check": ({}, None, swap_fetched,
+                                             "changed after", 1),
         }
         path = self.source / "desktop/packaging/windows/vc-runtime-files.json"
         for index, (label, (change, raw, extra, message, calls)) in enumerate(
@@ -769,6 +989,19 @@ class BuildTests(Case):
             tools.subprocess_runner(
                 [str(self.root / "absent")], env={}, cwd=self.root,
                 log=self.root / "other.log", timeout=30)
+
+    def test_subprocess_runner_fixes_the_umask(self):
+        previous = os.umask(0o077)
+        self.addCleanup(os.umask, previous)
+        made = self.root / "made"
+        made.mkdir(mode=0o700)
+        code = tools.subprocess_runner(
+            ["/bin/sh", "-c", "echo x > file; umask > mask"],
+            env={"PATH": "/usr/bin:/bin"}, cwd=made, log=self.root / "u.log",
+            timeout=30)
+        self.assertEqual(code, 0)
+        self.assertEqual(stat.S_IMODE((made / "file").stat().st_mode), 0o644)
+        self.assertEqual((made / "mask").read_text().strip(), "0022")
 
 
 if __name__ == "__main__":
