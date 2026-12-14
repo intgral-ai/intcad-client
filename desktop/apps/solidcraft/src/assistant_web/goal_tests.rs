@@ -1244,6 +1244,19 @@ fn window_work_close_and_deliver_budget_12_and_50_goals() {
 }
 
 #[test]
+fn window_work_inspect_refuses_a_malformed_typed_definition() {
+    let mut fixture = Goal::new();
+    bind_window_goal(&mut fixture);
+    set_goal_member(&mut fixture, "delivery_target", json!(7));
+    let run = ui::agent_chat::test_run_work_command;
+    let refused = run(&mut fixture.app, &fixture.ctx, "work_item.inspect", json!({"id": "goal"}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["errorDetails"]["code"], "INCOMPLETE_PROJECT", "{refused}");
+    assert!(refused.get("item").is_none(), "a partial definition leaked: {refused}");
+    assert!(refused.get("version").is_none(), "a partial version leaked: {refused}");
+}
+
+#[test]
 fn window_work_bound_goal_scope_and_decisions() {
     use intcad_project::work_items::{Actor, CreateDraft, WorkItems};
     let mut journey = WindowJourney::new(Goal::new());
@@ -1882,6 +1895,19 @@ fn settle_work_reply(fixture: &mut Goal, reply: std::sync::mpsc::Receiver<Value>
         assert!(Instant::now() < deadline, "the project action never replied");
         std::thread::yield_now();
     }
+}
+
+/// Replace one typed member on the goal's branch, keeping the definition parseable as an item.
+fn set_goal_member(fixture: &mut Goal, member: &str, value: serde_json::Value) {
+    let tip = fixture.git.resolve(GOAL_REF).unwrap();
+    let path = Item::path("goal");
+    let bytes = fixture.git.blob(&tip, &path).unwrap().unwrap();
+    let mut definition: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    definition[member] = value;
+    let bytes = serde_json::to_vec_pretty(&definition).unwrap();
+    let tree = fixture.git.tree_from(Some(&tip), &[(path, Some(bytes))]).unwrap();
+    let changed = fixture.git.commit_object(&tree, &[tip.clone()], "malformed goal member").unwrap();
+    fixture.git.text(&["update-ref", GOAL_REF, &changed, &tip]).unwrap();
 }
 
 fn bind_window_goal(fixture: &mut Goal) {
@@ -7968,3 +7994,4 @@ fn goal_delivery_preview_reply_is_a_read_for_the_saved_changes_banner() {
         goal.settle();
     });
 }
+
