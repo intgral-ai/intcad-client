@@ -21,13 +21,14 @@ pub(super) struct Branch {
 
 /// A local delivery destination. `open` means this window's project checkout has it checked
 /// out, so confirming will install the delivered files there and reload the session.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub(super) struct DeliveryTarget {
     pub(super) reference: String,
     pub(super) tip: String,
     pub(super) open: bool,
     #[serde(skip)]
     pub(super) main: bool,
+    pub(super) destination: Option<super::panel_goal::DeliveryDestination>,
 }
 
 /// A contribution branch with the person it is named for and the latest author.
@@ -286,6 +287,9 @@ pub(super) struct Comparison {
     pub(super) preview_error: Option<super::PageError>,
     #[serde(skip)]
     checkpoint: Option<String>,
+    resumed: bool,
+    #[serde(skip)]
+    read_only: bool,
     #[serde(skip)]
     third_edit: Option<ThirdEdit>,
 }
@@ -334,6 +338,14 @@ impl Comparison {
     pub(super) fn start(
         store: &WorkItems, item: &str, source: &Branch, target: (&str, &str), formal_delivery: bool,
     ) -> Result<Self, IntegrationError> {
+        let saved = Integration::find_checkpoint(store.git(), item, (&source.reference, &source.tip), target)?;
+        Self::open(store, item, source, target, formal_delivery, saved)
+    }
+
+    pub(super) fn open(
+        store: &WorkItems, item: &str, source: &Branch, target: (&str, &str), formal_delivery: bool,
+        saved: Option<String>,
+    ) -> Result<Self, IntegrationError> {
         // A review of the same unchanged task whose delivery was undone is refused before any
         // scratch worktree exists, so the page offers no freeze control the host would reject.
         if formal_delivery
@@ -345,7 +357,17 @@ impl Comparison {
                 target: target.0.to_string(),
             });
         }
-        let mut integration = Integration::start_pinned(store.root(), (&source.reference, &source.tip), target)?;
+        let source_pin = (source.reference.as_str(), source.tip.as_str());
+        let mut integration = match &saved {
+            Some(id) => {
+                let integration = Integration::resume(store.root(), id)?;
+                if !integration.matches_pins(source_pin, target) {
+                    return Err(IntegrationError::Invalid("the saved comparison changed; open it again".into()));
+                }
+                integration
+            }
+            None => Integration::start_pinned(store.root(), source_pin, target)?,
+        };
         if !formal_delivery && integration.base_commit() == integration.source_tip() {
             return Err(IntegrationError::Invalid("the contribution is already part of this task".into()));
         }
@@ -370,14 +392,30 @@ impl Comparison {
             }).collect();
             PathChoice { path: conflict.path, stages, choice: None, third: None }
         }).collect();
-        let checkpoint = integration.checkpoint()?;
+        let resumed = saved.is_some();
+        let checkpoint = match saved {
+            Some(id) => id,
+            None => integration.checkpoint()?,
+        };
         Ok(Self {
             id: format::new_id(), item: item.into(), source_ref: source.reference.clone(), source_tip: source.tip.clone(),
             source_author: author(&source.tip), target_ref: target.0.into(), target_tip: target.1.into(),
             target_author: author(target.1), base, conflicts, choices_locked: false, candidate: None, published: false,
             formal_delivery, delivery: None, delivery_blocked: false,
-            preview: None, preview_pending: false, preview_error: None, checkpoint: Some(checkpoint), third_edit: None,
+            preview: None, preview_pending: false, preview_error: None, checkpoint: Some(checkpoint), resumed,
+            read_only: false, third_edit: None,
         })
+    }
+
+    pub(super) fn make_read_only(&mut self) {
+        self.read_only = true;
+    }
+
+    fn require_writable(&self) -> Result<(), IntegrationError> {
+        if self.read_only {
+            return Err(IntegrationError::Invalid("bring the destination changes into the goal to resolve them".into()));
+        }
+        Ok(())
     }
 
     pub(super) fn has_third_editor(&self) -> bool {
@@ -390,6 +428,7 @@ impl Comparison {
     }
 
     pub(super) fn begin_third_edit(&mut self, root: &Path, pin: ComparisonPreviewJob, actor: &str) -> Result<PathBuf, String> {
+        self.require_writable().map_err(|error| error.to_string())?;
         if self.choices_locked || self.has_third_editor() {
             return Err("close the third-result editor or reopen the comparison before starting another edit".into());
         }
@@ -454,6 +493,7 @@ impl Comparison {
     }
 
     pub(super) fn choose(&mut self, path: &str, choice: &str) -> Result<(), IntegrationError> {
+        self.require_writable()?;
         if self.choices_locked {
             return Err(IntegrationError::Invalid("the choices are fixed once preparation starts; cancel and reopen to change them".into()));
         }
@@ -473,6 +513,7 @@ impl Comparison {
     }
 
     pub(super) fn prepare(&mut self, root: &Path, actor: &super::Actor) -> Result<(), IntegrationError> {
+        self.require_writable()?;
         if self.has_third_editor() {
             return Err(IntegrationError::Invalid("finish or cancel the third-result editor before preparing".into()));
         }
@@ -500,7 +541,7 @@ impl Comparison {
                     None => return Err(IntegrationError::Unresolved(vec![conflict.path])),
                 }
             }
-            integration.finish_review(Some(&self.item), actor, "Work Items: prepare a comparison result\n")
+            integration.finish_panel_review(root, &self.item, actor, "Work Items: prepare a comparison result\n")
         })();
         match result {
             Ok(result) => {
@@ -590,6 +631,10 @@ impl Comparison {
 
     pub(super) fn was_published(&self) -> bool {
         self.published || self.delivery.is_some()
+    }
+
+    pub(super) fn was_resumed(&self) -> bool {
+        self.resumed
     }
 
     pub(super) fn target_ref(&self) -> &str {

@@ -351,6 +351,17 @@ struct Checkpoint {
     snapshot: Snapshot,
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PendingIntegration {
+    pub id: String,
+    pub source: String,
+    pub source_tip: String,
+    pub target: String,
+    pub target_tip: String,
+    pub current: bool,
+}
+
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 struct Snapshot {
     index: String,
@@ -485,6 +496,86 @@ impl Integration {
         Self::resume_checked(root, id, true)
     }
 
+    pub(super) fn find_checkpoint(
+        git: &Git, item: &str, source: (&str, &str), target: (&str, &str),
+    ) -> Result<Option<String>, IntegrationError> {
+        let records = Self::pending(git, item)?;
+        let mut matches = records.into_iter().filter(|record| {
+            (record.source.as_str(), record.source_tip.as_str()) == source
+                && (record.target.as_str(), record.target_tip.as_str()) == target
+        });
+        let found = matches.next();
+        if matches.next().is_some() {
+            return Err(IntegrationError::Invalid("more than one saved comparison matches this version".into()));
+        }
+        Ok(found.map(|record| record.id))
+    }
+
+    pub(super) fn pending(git: &Git, item: &str) -> Result<Vec<PendingIntegration>, IntegrationError> {
+        let directory = git.private_read_path("worktrees");
+        let common = git.common_dir()?;
+        let mut found = Self::pending_in(git, item, &directory)?;
+        // The Assistant runs integrations from the main project, even when
+        // its editing session uses a linked copy.
+        if common != git.git_dir() && common.file_name().is_some_and(|name| name == ".git") {
+            found.extend(Self::pending_in(git, item, &common.join("intcad-work-items/worktrees"))?);
+        }
+        found.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(found)
+    }
+
+    fn private_integration_dir(directory: &Path) -> Result<bool, IntegrationError> {
+        for path in [directory.parent().expect("private directory has a parent"), directory] {
+            match std::fs::symlink_metadata(path) {
+                Ok(metadata) if metadata.is_dir() => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                _ => return Err(IntegrationError::Invalid("cannot read the private integration directory".into())),
+            }
+        }
+        Ok(true)
+    }
+
+    fn pending_in(git: &Git, item: &str, directory: &Path) -> Result<Vec<PendingIntegration>, IntegrationError> {
+        if !Self::private_integration_dir(directory)? {
+            return Ok(Vec::new());
+        }
+        let read_error = |error: std::io::Error| IntegrationError::Io(error.to_string());
+        let mut found = Vec::new();
+        for (index, entry) in std::fs::read_dir(directory).map_err(read_error)?.enumerate() {
+            if index >= 1024 {
+                return Err(GitError::ReadLimited.into());
+            }
+            let entry = entry.map_err(read_error)?;
+            let name = entry.file_name();
+            let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".json")) else { continue };
+            if format::safe_id(id).is_err() || !entry.file_type().map_err(read_error)?.is_file() {
+                continue;
+            }
+            let Ok(record) = serde_json::from_slice::<Checkpoint>(&read_regular(&entry.path())?) else { continue };
+            if record.version == 1 && record.item.as_deref() == Some(item) {
+                let current = git.ref_target(&record.source)?.as_deref() == Some(record.source_tip.as_str())
+                    && git.ref_target(&record.target)?.as_deref() == Some(record.target_tip.as_str());
+                found.push(PendingIntegration { id: id.to_owned(), source: record.source, source_tip: record.source_tip,
+                    target: record.target, target_tip: record.target_tip, current });
+            }
+        }
+        Ok(found)
+    }
+
+    pub(super) fn abandon(root: &Path, item: &str, record: &PendingIntegration) -> Result<(), IntegrationError> {
+        let mut integration = Self::resume_checked(root, &record.id, false)?;
+        integration.bind_review_item(Some(item))?;
+        if !integration.matches_pins((&record.source, &record.source_tip), (&record.target, &record.target_tip)) {
+            return Err(IntegrationError::Invalid("the saved comparison changed".into()));
+        }
+        integration.close()
+    }
+
+    pub(super) fn matches_pins(&self, source: (&str, &str), target: (&str, &str)) -> bool {
+        (self.source.as_str(), self.source_tip.as_str()) == source
+            && (self.target.as_str(), self.target_tip.as_str()) == target
+    }
+
     pub(super) fn cancel_checkpoint(root: &Path, id: &str) -> Result<(), IntegrationError> {
         // Removing a private scratch needs its exact registration and contents,
         // not a guarantee that the shared branches still have their old tips.
@@ -493,17 +584,33 @@ impl Integration {
 
     fn resume_checked(root: &Path, id: &str, check_live_refs: bool) -> Result<Self, IntegrationError> {
         format::safe_id(id).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
-        let git = Git::open(root)?.exact_local_objects();
+        let mut git = Git::open(root)?.exact_local_objects();
         if git.is_partial_clone()? {
             return Err(IntegrationError::Invalid("comparison needs a complete local repository".into()));
         }
         let lock = Lock::acquire(&git)?;
+        let record_name = format!("{id}.json");
+        let local = git.private_read_path("worktrees");
+        let common = git.common_dir()?;
+        if common != git.git_dir() && common.file_name().is_some_and(|name| name == ".git") {
+            let shared = common.join("intcad-work-items/worktrees");
+            if Self::private_integration_dir(&shared)? && std::fs::symlink_metadata(shared.join(&record_name)).is_ok() {
+                if Self::private_integration_dir(&local)? && std::fs::symlink_metadata(local.join(&record_name)).is_ok() {
+                    return Err(IntegrationError::Invalid("the comparison is present in more than one copy".into()));
+                }
+                let main = Git::open(common.parent().expect("main Git directory has a parent"))?.exact_local_objects();
+                if main.git_dir() != common {
+                    return Err(IntegrationError::Invalid("the saved comparison does not belong to this project".into()));
+                }
+                git = main;
+            }
+        }
         if !git.unsafe_configuration()?.is_empty() {
             return Err(IntegrationError::Invalid("repository configuration changed; integration is disabled until it is trusted".into()));
         }
         let parent = git.git_dir().join("intcad-work-items/worktrees");
         let worktree = parent.join(id);
-        let record_path = parent.join(format!("{id}.json"));
+        let record_path = parent.join(record_name);
         let admin = owned_worktree(&git, &worktree)?;
         require_safe_scratch_config(&worktree)?;
         let bytes = read_regular(&record_path)?;
@@ -742,6 +849,23 @@ impl Integration {
     pub(super) fn finish_review_authorized(
         &mut self, item: Option<&str>, actor: &Actor, message: &str, authorized: impl FnOnce() -> bool,
     ) -> Result<Candidate, IntegrationError> {
+        self.finish_review_record(item, actor, message, authorized, None)
+    }
+
+    pub(super) fn finish_panel_review(
+        &mut self, root: &Path, item: &str, actor: &Actor, message: &str,
+    ) -> Result<Candidate, IntegrationError> {
+        let panel = Git::open(root)?.exact_local_objects();
+        if panel.common_dir()? != self.git.common_dir()? {
+            return Err(IntegrationError::Invalid("the comparison belongs to another project".into()));
+        }
+        self.finish_review_record(Some(item), actor, message, || true, Some(&panel))
+    }
+
+    fn finish_review_record(
+        &mut self, item: Option<&str>, actor: &Actor, message: &str, authorized: impl FnOnce() -> bool,
+        panel: Option<&Git>,
+    ) -> Result<Candidate, IntegrationError> {
         super::policy::authorize(actor, &super::policy::Change::Integrate)
             .map_err(|refusal| IntegrationError::Invalid(refusal.to_string()))?;
         self.bind_review_item(item)?;
@@ -790,7 +914,8 @@ impl Integration {
         if self.base != self.source_tip {
             parents.push(self.source_tip.clone());
         }
-        self.git.require_identity()?;
+        let reviewer = panel.unwrap_or(&self.git);
+        reviewer.require_identity()?;
         let message = super::actor::attributed_message(message, actor)
             .map_err(|error| IntegrationError::Invalid(error.into()))?;
         if !authorized() {
@@ -799,7 +924,7 @@ impl Integration {
                 message: "sign in again before preparing this delivery review".into(),
             });
         }
-        let commit = self.git.commit_object(&tree, &parents, &message)?;
+        let commit = reviewer.commit_object(&tree, &parents, &message)?;
         let review = format::new_id();
         let candidate_ref = format!("refs/intcad/candidates/{review}");
         let record = FrozenReview {
@@ -813,8 +938,8 @@ impl Integration {
             parents: parents.clone(),
         };
         let bytes = serde_json::to_vec(&record).map_err(|error| IntegrationError::Io(error.to_string()))?;
-        let reviews = self.git.private("reviews")?;
-        write_owned_file(&self.git, &reviews, &format!("{review}.json"), &bytes, false)?;
+        let reviews = reviewer.private("reviews")?;
+        write_owned_file(reviewer, &reviews, &format!("{review}.json"), &bytes, false)?;
         if let Err(error) = self.git.update_refs_guarded(
             &[super::git::RefUpdate { name: candidate_ref, new: commit.clone(), old: "0".repeat(40) }],
             &[(&self.source, &self.source_tip), (&self.target, &self.target_tip)],

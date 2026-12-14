@@ -513,6 +513,10 @@ export type TicketStringKey =
   | 'workItemsRecordFileSaved' | 'workItemsRecordVersionMissing' | 'workItemsRecordVersionUnverified'
   | 'workItemsRecordInspectChanges' | 'workItemsRecordCloseInspection'
   | 'workItemsGoalHomeEmpty' | 'workItemsGoalHomeLoading' | 'workItemsGoalNew' | 'workItemsGoalManual'
+  | 'workItemsManualDescription' | 'workItemsManualBack' | 'workItemsManualDestination'
+  | 'workItemsManualMerge' | 'workItemsManualMergeCopy' | 'workItemsManualCopyNumber' | 'workItemsManualOtherNumber'
+  | 'workItemsManualUpdate' | 'workItemsManualSaved' | 'workItemsManualResume' | 'workItemsManualAbandon'
+  | 'workItemsManualHandBack' | 'workItemsAcceptDestinationChanged'
   | 'workItemsGoalCompleted' | 'workItemsGoalHere' | 'workItemsGoalLegacy' | 'workItemsGoalStopped'
   | 'workItemsGoalContinue' | 'workItemsGoalWorking' | 'workItemsGoalProgress' | 'workItemsGoalConfirmRequirements'
   | 'workItemsGoalDecide' | 'workItemsGoalReviewWork' | 'workItemsGoalViewResult' | 'workItemsGoalDelivered'
@@ -967,6 +971,7 @@ export interface WorkItemsHistoryReceipt {
   commit: string;
   path: string;
   actor: string;
+  recordedAt?: string | null;
   actorProvenance: 'reported_unverified';
   target: string;
   source: string;
@@ -1071,11 +1076,12 @@ export interface WorkItemsSnapshot {
     events: { type: string; actor: string; text?: string; provenance?: string; recordedAt?: string }[];
     locations: WorkItemLocation[];
     contributions?: WorkItemsContribution[];
+    integrations?: { id: string; source: string; sourceTip: string; target: string; targetTip: string; current: boolean }[];
     /** The contribution scan is still on a worker; known rows may stay but are not current. */
     contributionsPending?: boolean;
     /** Why the scan failed or reached its read budget; the page shows a read-only retry notice. */
     contributionsError?: WorkItemsError | null;
-    deliveryTargets?: { reference: string; tip: string; open?: boolean }[];
+    deliveryTargets?: { reference: string; tip: string; open?: boolean; destination?: WorkItemsDestination | null }[];
     historyTargets?: WorkItemsHistoryTargets;
     /** A failed optional probe; the definition, pin and locations stay usable. */
     probeError?: WorkItemsError | null;
@@ -1132,14 +1138,15 @@ type WorkItemsHistoryAsk =
   | { type: 'ticket_work_items_history_read'; context: string; item: string; target: string; tip: string };
 
 export type WorkItemsComparisonOpen =
-  | { type: 'ticket_work_items_compare'; context: string; source: string; tip: string }
+  | { type: 'ticket_work_items_compare'; context: string; source: string; tip: string; updateGoal?: boolean }
+  | { type: 'ticket_work_items_compare'; context: string; checkpoint: string; abandon?: boolean }
   | { type: 'ticket_work_items_delivery_open'; context: string; target: string; targetTip: string };
 
 type WorkItemsNavigation =
   | { type: 'ticket_work_items_create_project' }
   | { type: 'ticket_work_items_return_to_main'; context: string };
 
-type WorkItemsSetDestination = { type: 'ticket_work_items_set_destination'; context: string; generation: number; goal: string; seen: string; name: string };
+type WorkItemsSetDestination = { type: 'ticket_work_items_set_destination'; context: string; generation: number; goal: string; seen: string; name: string; redirect?: boolean };
 
 export type WorkItemsDesignChoice = { path: string; name: string };
 export type WorkItemsRequirementWriteReceipt = {
@@ -1184,7 +1191,8 @@ type WorkItemsPanelAction = (
   | { type: 'ticket_work_items_delivery_confirm'; context: string; comparison: string; targetTip: string; tree: string }
   | { type: 'ticket_work_items_third_open'; context: string; comparison: string; path: string; stage: number }
   | { type: 'ticket_work_items_third_import' | 'ticket_work_items_third_cancel'; context: string; comparison: string }
-  | { type: 'ticket_work_items_compare_prepare' | 'ticket_work_items_compare_cancel'; context: string; comparison: string }
+  | { type: 'ticket_work_items_compare_prepare'; context: string; comparison: string }
+  | { type: 'ticket_work_items_compare_cancel'; context: string; comparison: string; keepSaved?: boolean }
   | { type: 'ticket_work_items_contribution_plan'; context: string; item: string; label: string; directory?: string; request: string; page: string }
   | { type: 'ticket_work_items_contribution_start'; context: string; item: string; label: string; directory: string; tip: string; request: string; page: string }
   | { type: 'ticket_work_items_contribution_open'; context: string; item: string; request?: string; reference?: string; page: string }

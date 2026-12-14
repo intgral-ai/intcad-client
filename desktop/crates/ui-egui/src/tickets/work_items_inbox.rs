@@ -1145,17 +1145,22 @@ pub(super) fn choose_decision(app: &mut SolveApp, action: &serde_json::Value) ->
     Ok(())
 }
 
-/// Set a missing destination from the current Tickets page, using the exact inbox request.
-pub(super) fn set_missing_destination(app: &mut SolveApp, action: &serde_json::Value) -> Result<(), ResponseError> {
+/// Set a destination through the human response writer, pinned to the current goal.
+pub(super) fn set_destination(app: &mut SolveApp, action: &serde_json::Value) -> Result<(), ResponseError> {
     let generation = action["generation"].as_u64().ok_or(ResponseError::Changed)?;
     let item = action["goal"].as_str().ok_or(ResponseError::Changed)?;
     let seen = action["seen"].as_str().ok_or(ResponseError::Changed)?;
     let name = action["name"].as_str().ok_or(ResponseError::Changed)?;
     observe(app);
     let snapshot = &app.tickets.work_items_inbox.snapshot;
-    if snapshot.generation != generation || !snapshot.requests.iter().any(|request| {
-        request.kind == RequestKind::SetTarget && request.goal == item && request.item == item && request.seen == seen
-    }) {
+    let shown = if action["redirect"].as_bool() == Some(true) {
+        app.tickets.work_items.shows_goal_version(action["context"].as_str().unwrap_or_default(), item, seen)
+    } else {
+        snapshot.requests.iter().any(|request| {
+            request.kind == RequestKind::SetTarget && request.goal == item && request.item == item && request.seen == seen
+        })
+    };
+    if snapshot.generation != generation || !shown {
         return Err(ResponseError::Changed);
     }
     apply_human(app, HumanResponse {

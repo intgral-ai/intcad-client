@@ -190,12 +190,16 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
       </details>}
     </div>
   </WorkItemsReview>;
-  return (
-    <section className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4" aria-labelledby="work-item-delivery-review">
-      <h1 id="work-item-delivery-review" ref={heading} tabIndex={-1}
-        className="text-lg font-semibold focus-visible:outline-2 focus-visible:outline-border-focus">
-        {words.workItemsChangeRestore}
-      </h1>
+  const previewRestore = () => {
+    if (!canPreviewRestore || !version) return;
+    status.current?.focus();
+    preview({ operation: 'restore', version, path });
+  };
+  return <WorkItemsReview title={words.workItemsChangeRestore}
+    back={{ label: words.workItemsChangeClose, run: close }}
+    primary={ready ? { label: words.workItemsChangeConfirmRestore, run: confirm, disabled: !canConfirm }
+      : !attempt ? { label: words.workItemsChangePreviewRestore, run: previewRestore, disabled: !canPreviewRestore } : undefined}>
+    <div className="space-y-4">
       <div className="space-y-2 text-sm">
         <p>{words.workItemsChangeRestoreScope}</p>
         <p>{words.workItemsChangeRestoreWriteScope}</p>
@@ -220,7 +224,7 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
           {inspectionRetired.error && <ErrorNotice error={inspectionRetired.error} words={words} role="status" context={context} />}
         </>}
       </div>}
-      <dl className="space-y-2 text-xs">
+      <details className="text-xs"><summary>{words.workItemsTechnicalDetails}</summary><dl className="space-y-2">
         <Pin label={words.workItemsHistoryBranch} value={target} />
         <Pin label={words.workItemsChangeTip} value={tip} />
         <Pin label={words.workItemsHistoryCommit} value={receipt.commit} />
@@ -231,14 +235,8 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
           <Pin label={words.workItemsChangeCheckoutTip} value={review.checkoutTip} />
           {review.sourceCommit !== null && <Pin label={words.workItemsChangeActualSource} value={review.sourceCommit} />}
         </>}
-      </dl>
-      {!attempt && <form className="space-y-3" onSubmit={event => {
-        event.preventDefault();
-        if (!canPreviewRestore || !version) return;
-        // The focused input or submit button is about to unmount.
-        status.current?.focus();
-        preview({ operation: 'restore', version, path });
-      }}>
+      </dl></details>
+      {!attempt && <div className="space-y-3">
         <label className="block space-y-1 text-sm">
           <span>{words.workItemsChangeVersion}</span>
           <select className={fieldClass} value={version} onChange={event => {
@@ -246,8 +244,8 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
             setVersion(value === 'delivery' || value === 'target_parent' ? value : '');
           }}>
             <option value="">{words.workItemsChangeChooseVersion}</option>
-            <option value="delivery">{words.workItemsChangeDeliveryVersion}: {receipt.commit}</option>
-            <option value="target_parent">{words.workItemsChangeParentVersion}: {receipt.target}</option>
+            <option value="delivery">{words.workItemsChangeDeliveryVersion}</option>
+            <option value="target_parent">{words.workItemsChangeParentVersion}</option>
           </select>
         </label>
         <label className="block space-y-1 text-sm">
@@ -258,26 +256,25 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
         <div aria-live="polite" className="text-sm">
           {pathTooLong && <p id={pathErrorId}>{words.workItemsChangePathTooLong}</p>}
         </div>
-        <Button type="submit" size="sm" disabled={!canPreviewRestore}>{words.workItemsChangePreviewRestore}</Button>
-      </form>}
+      </div>}
       {review && <>
-        <div className="space-y-2 text-xs">
-          <h2 className="font-medium">{words.workItemsChangeParents}</h2>
+        <details className="space-y-2 text-xs">
+          <summary>{words.workItemsChangeParents}</summary>
           <ol className="space-y-1">
             {review.parents.map(parent => <li key={parent.number}>
               {words.workItemsChangeParent} {parent.number}: <code className="break-all">{parent.commit}</code>
             </li>)}
           </ol>
-        </div>
+        </details>
         <div className="space-y-2 text-xs">
           <h2 className="font-medium">{words.workItemsChangePaths}</h2>
           <ul className="space-y-2">
             {review.paths.map(entry => <li key={entry.path} className="rounded border border-border p-2">
               <p className="break-all whitespace-pre-wrap font-mono">{entry.path}</p>
-              <dl className="space-y-1">
+              <details><summary>{words.workItemsTechnicalDetails}</summary><dl className="space-y-1">
                 <Pin label={words.workItemsChangeBefore} value={entry.before ? `${entry.before.mode} ${entry.before.object}` : words.workItemsFileAbsent} />
                 <Pin label={words.workItemsChangeAfter} value={entry.after ? `${entry.after.mode} ${entry.after.object}` : words.workItemsFileAbsent} />
-              </dl>
+              </dl></details>
             </li>)}
           </ul>
         </div>
@@ -287,13 +284,9 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
           <input type="checkbox" className="mt-1" checked={exclusive} onChange={event => setExclusive(event.target.checked)} />
           {words.workItemsChangeExclusive}
         </label>
-        <Button size="sm" variant="primary" disabled={!canConfirm} onClick={confirm}>
-          {words.workItemsChangeConfirmRestore}
-        </Button>
       </>}
-      <Button size="sm" variant="ghost" onClick={close}>{words.workItemsChangeClose}</Button>
-    </section>
-  );
+    </div>
+  </WorkItemsReview>;
 }
 
 function Pin({ label, value }: { label: string; value: string }) {

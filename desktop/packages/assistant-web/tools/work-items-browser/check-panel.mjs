@@ -3,8 +3,10 @@ import { fixture } from './fixture.mjs';
 
 async function manualActionsRemainAvailable(page, push, language, words) {
   const pin = { reference: 'refs/heads/task/private-goal', tip: 'private-tip' };
+  const main = { name: 'main', tip: 'main-tip', main: true };
+  const redirect = { name: 'private-alternate', tip: 'alternate-tip', destination: { designName: 'Bracket' } };
   const goal = { goal: 'private-goal', seen: pin.tip, title: 'Finish the bracket', description: 'Keep these notes.',
-    requirements: [], tasks: [], target: { name: 'main' }, targetChoices: [{ name: 'main', main: true }] };
+    requirements: [], tasks: [], target: main, targetChoices: [main, redirect] };
   await push({ workItemsGoalPage: 'page', workItemsInbox: { goals: [goal], requests: [], loaded: true, generation: 3 },
     workItems: { context: '1', items: [], detail: { id: goal.goal, editTarget: pin, locations: [pin], events: [],
       definition: { id: goal.goal, kind: 'goal', title: goal.title, description: goal.description } } } });
@@ -17,6 +19,17 @@ async function manualActionsRemainAvailable(page, push, language, words) {
   assert.equal(await page.locator('[data-work-items-review]').getByRole('textbox').count(), 1,
     'manualActionsRemainAvailable: edit the description in the main-area review');
   assert.equal(await page.locator('#work-item-delivery-target').count(), 0);
+  await page.getByRole('button', { name: words.workItemsManualBack }).click();
+  await manual.locator('summary').click();
+  await manual.getByRole('button', { name: words.workItemsManualDestination }).click();
+  const destination = page.locator('[data-work-items-review]');
+  assert.doesNotMatch(await destination.innerText(), /private-alternate|alternate-tip/);
+  await destination.locator('select').selectOption(redirect.name);
+  await destination.locator('button[type=submit]').click();
+  const sent = await page.evaluate(() => window.messages.find(message => message.type === 'ticket_work_items_set_destination'));
+  assert.equal(sent.name, redirect.name);
+  assert.equal(sent.seen, pin.tip);
+  assert.equal(sent.redirect, true);
 }
 
 await fixture(async function decisionFromEitherSurface(page, push, language, strings) {
@@ -252,16 +265,16 @@ const reviewFollowup = await Promise.allSettled([
       detail: { id: 'goal', definition: { id: 'goal', kind: 'goal', title: goal.title }, editTarget: pin, locations: [pin], events: [] } };
     await push({ workItems, workItemsInbox: { loaded: true, goals: [goal], requests: [] } });
     await page.getByText(zh ? '自己动手' : 'Do it myself', { exact: true }).click();
-    await page.getByRole('button', { name: zh ? '编辑定义' : 'Edit definition', exact: true }).click();
-    const title = page.locator('#work-item-title');
-    await title.fill('Keep this draft');
-    const save = page.locator('form').filter({ has: title }).locator('button[type=submit]');
+    await page.getByRole('button', { name: zh ? '修改目标描述' : 'Edit goal description', exact: true }).click();
+    const description = page.locator('#work-item-description');
+    await description.fill('Keep this draft');
+    const save = page.locator('[data-work-items-review] button[type=submit]');
     assert.equal(await save.isEnabled(), true);
     const readNotice = zh ? '未能读取全部内容。显示的进度可能不完整。' : 'Could not read everything. The progress shown may be incomplete.';
     await push({ workItems, workItemsInbox: { loaded: true, readNotice, goals: [{ ...goal, unknown: true, readOnly: true }], requests: [] } });
     assert.equal(await save.isDisabled(), true, 'readFailureKeepsGoalDraftReadOnly: an unreadable goal cannot submit an open editor');
-    assert.equal(await title.inputValue(), 'Keep this draft');
-    assert.equal(await page.locator('form').filter({ has: title }).getByText(readNotice, { exact: true }).count(), 1);
+    assert.equal(await description.inputValue(), 'Keep this draft');
+    assert.equal(await page.locator('[data-work-items-review]').getByText(readNotice, { exact: true }).count(), 1);
   }),
   fixture(async function missingDestinationWithoutChoices(page, push, language) {
     const zh = language === 'zh';
@@ -296,13 +309,19 @@ await fixture(async function acceptAndDeliverOnce(page, push, language, strings)
   assert.equal(await entry.count(), 1, 'acceptAndDeliverOnce: a ready goal has one delivery review entry');
   await entry.click();
   const sent = await page.evaluate(() => window.messages.find(message => message.type === 'ticket_work_items_goal_accept_review'));
+  const shell = page.locator('[data-work-items-review]');
+  await push({ workItems, workItemsInbox: inbox, workItemsGoalPage: 'page',
+    workItemsGoal: { ...sent, status: 'failed', error: { refusal: 'choose_each_file', situation: 'foreign_changes' } } });
+  assert.equal(await shell.getByText(strings.workItemsAcceptDestinationChanged, { exact: true }).count(), 1);
+  await shell.getByRole('button', { name: strings.workItemsManualHandBack }).click();
+  assert.equal(await shell.getByText(strings.workItemsAcceptStopped, { exact: true }).count(), 1);
+  assert.equal(await page.evaluate(() => window.messages.some(message => message.type === 'ticket_work_items_resume_goal')), false);
   const review = { id: 'frozen', item: goal.goal, tip: goal.seen, title: goal.title, mainDestination: true, destinationTip: 'target-tip',
     canAccept: true, rows: [{ id: 'measured', title: 'Maximum width', verdict: 'pass', manual: false },
       { id: 'manual', title: 'Inspect finish', verdict: 'uncovered', manual: true }] };
   const shown = { workItems, workItemsInbox: inbox, workItemsGoalPage: 'page',
     workItemsGoal: { ...sent, operation: 'accept_review', status: 'acceptance_ready', review } };
   await push(shown);
-  const shell = page.locator('[data-work-items-review]');
   const submit = shell.getByRole('button', { name: strings.workItemsAcceptDeliver, exact: true });
   assert.equal(await submit.isDisabled(), true);
   await shell.getByRole('checkbox', { name: 'Inspect finish', exact: true }).check();

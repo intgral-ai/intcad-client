@@ -5,6 +5,7 @@ import { ErrorNotice, TechnicalDetails } from './ErrorNotice';
 import { ask, post, ticketWriteRefusal } from '../host';
 import { GitIdentity } from './GitIdentity';
 import { workItemRequestId } from './shared';
+import { WorkItemsReview } from './WorkItemsReview';
 import type { TicketsState, WorkItemDefinitionPin, WorkItemRequirementReceipt, WorkItemsRequirementWriteReceipt, WorkItemsDesignChoice, WorkItemsRequirementChange, WorkItemsSnapshot } from '../host';
 
 /** The most a goal's typed whole-design volume may be, in mm³; the native write refuses more. */
@@ -15,9 +16,10 @@ export type RequirementEditor = { seen: string } & (
   | { operation: 'edit'; item: string; title: string; volume?: { path: string; max_mm3: number } }
 );
 
-export function StandaloneRequirementForm({ editor, context, designs, receipt, words, canWrite, onClose }: {
+export function StandaloneRequirementForm({ editor, context, designs, receipt, words, canWrite, onClose, manual }: {
   editor: RequirementEditor; context: string; designs: WorkItemsDesignChoice[]; receipt?: WorkItemsRequirementWriteReceipt | null;
   words: TicketsState['strings']; canWrite: boolean; onClose: () => void;
+  manual?: boolean;
 }) {
   const editing = editor.operation === 'edit';
   const [title, setTitle] = useState(editing ? editor.title : '');
@@ -36,9 +38,7 @@ export function StandaloneRequirementForm({ editor, context, designs, receipt, w
     designs.some(choice => choice.path === path) && Number.isFinite(max) && max > 0 && max <= MAX_VOLUME_MM3
   ));
   const label = editing ? words.workItemsRequirementEdit : words.workItemsStandaloneRequirement;
-  return <form data-work-items-standalone-requirement aria-label={label}
-    className="space-y-2 rounded-lg border border-border bg-card p-3" onSubmit={event => {
-      event.preventDefault();
+  const submit = () => {
       if (!canWrite || busy || saved || !ready) return;
       const id = request ?? workItemRequestId();
       const constraint = volume ? { kind: 'volume' as const, path, max_mm3: max } : { kind: 'manual' as const };
@@ -52,8 +52,9 @@ export function StandaloneRequirementForm({ editor, context, designs, receipt, w
         setSending(false);
         setNoAnswer(!ok);
       });
-    }}>
-    <h2 className="text-sm font-semibold">{label}</h2>
+  };
+  const body = <div data-work-items-standalone-requirement className="space-y-2">
+    {!manual && <h2 className="text-sm font-semibold">{label}</h2>}
     <fieldset className="space-y-2" disabled={request !== null || !canWrite}>
       <label className="block text-sm" htmlFor="standalone-requirement-title">{words.workItemsRequirementTitle}</label>
       <input id="standalone-requirement-title" value={title} maxLength={200} required
@@ -81,13 +82,19 @@ export function StandaloneRequirementForm({ editor, context, designs, receipt, w
     {saved && <p role="status" className="text-sm">
       {reply?.status === 'carryNeeded' ? words.workItemsRequirementCarryNeeded : words.workItemsRequirementSaved}
     </p>}
-    <div className="flex flex-wrap gap-2">
+    {!manual && <div className="flex flex-wrap gap-2">
       {!saved && <Button type="submit" size="sm" disabled={!canWrite || busy || !ready}>
         {uncertain ? words.workItemsHandoffRecheck : label}
       </Button>}
       <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={onClose}>{words.workItemsCancel}</Button>
-    </div>
-  </form>;
+    </div>}
+  </div>;
+  return manual ? <WorkItemsReview title={label}
+    back={{ label: words.workItemsManualBack, run: onClose, disabled: busy }}
+    primary={saved ? undefined : { label: uncertain ? words.workItemsHandoffRecheck : label, run: submit, disabled: !canWrite || busy || !ready }}>
+    {body}
+  </WorkItemsReview> : <form aria-label={label} className="rounded-lg border border-border bg-card p-3"
+    onSubmit={event => { event.preventDefault(); submit(); }}>{body}</form>;
 }
 
 /** Decision 6's one typed goal requirement: title, a manifest design, and a volume bound. */

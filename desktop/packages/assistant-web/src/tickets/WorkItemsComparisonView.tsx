@@ -5,9 +5,10 @@ import { CheckoutNote } from './parts';
 import { GitIdentity } from './GitIdentity';
 import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
-import { ErrorNotice } from './ErrorNotice';
+import { ErrorNotice, TechnicalDetails } from './ErrorNotice';
+import { WorkItemsReview } from './WorkItemsReview';
 
-export function WorkItemsComparisonView({ view, checkout, context, words, canChoose, error, identity, checkoutPending, checkoutError, thirdEditor, thirdBusy, thirdRetained, accessNotices, activation, goalDesign }: {
+export function WorkItemsComparisonView({ view, checkout, context, words, canChoose, error, identity, checkoutPending, checkoutError, thirdEditor, thirdBusy, thirdRetained, accessNotices, activation, goalDesign, goalReview }: {
   view: WorkItemsComparison; checkout?: WorkItemsCheckout | null; context: string; words: TicketsState['strings']; canChoose: boolean; error?: WorkItemsError | null;
   identity?: boolean;
   checkoutPending?: boolean; checkoutError?: WorkItemsError | null;
@@ -15,17 +16,20 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
   accessNotices?: React.ReactNode;
   activation?: string;
   goalDesign?: string | null;
+  goalReview?: boolean;
 }) {
   const comparison = view.id;
   const candidate = view.candidate;
   const previewOrder = (a: { path: string }, b: { path: string }) => Number(b.path === goalDesign) - Number(a.path === goalDesign);
   const formalDelivery = view.formalDelivery === true;
-  const cancel = () => post({ type: 'ticket_work_items_compare_cancel', context, comparison });
+  const cancel = () => post({ type: 'ticket_work_items_compare_cancel', context, comparison, keepSaved: goalReview });
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
+    if (goalReview) return;
     heading.current?.focus();
   }, [comparison]);
   useEffect(() => {
+    if (goalReview) return;
     const escape = withinTicketActivation((event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
@@ -34,7 +38,7 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
     });
     window.addEventListener('keydown', escape);
     return () => window.removeEventListener('keydown', escape);
-  }, [activation, context, comparison, thirdEditor]);
+  }, [activation, context, comparison, thirdEditor, goalReview]);
   const retryHeader = { label: words.workItemsRetryRead, run: () => post({ type: 'ticket_work_items_read_retry', context, comparison }) };
   // The comparison cannot read the page again in place: close it, then read the page again.
   const reload = { label: words.workItemsRefresh, run: () => {
@@ -64,28 +68,14 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
     { stage: 2, name: formalDelivery ? words.workItemsDeliveryTarget : words.workItemsCurrent, ref: view.targetRef, revision: view.targetTip, author: view.targetAuthor },
     { stage: 3, name: formalDelivery ? words.workItemsDeliverySource : words.workItemsIncoming, ref: view.sourceRef, revision: view.sourceTip, author: view.sourceAuthor },
   ];
-  return (
-    <div className="flex h-dvh flex-col bg-background text-foreground">
-      {accessNotices}
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
-        <div className="min-w-0">
-          <h1 ref={heading} tabIndex={-1} className="text-lg font-semibold focus-visible:outline-2 focus-visible:outline-border-focus">
-            {formalDelivery ? words.workItemsDeliveryHeading : words.workItemsCompare}
-          </h1>
-          <p className="break-all text-xs text-muted-foreground">{view.sourceRef.replace(/^refs\/heads\//, '')} → {view.targetRef.replace(/^refs\/heads\//, '')}</p>
-        </div>
-        <div className="flex items-center gap-2">
-          <Button size="sm" variant="ghost" disabled={!!thirdEditor} onClick={cancel}>
-            {view.published || view.delivery ? words.workItemsCloseComparison : words.workItemsCancel}
-          </Button>
-          <Button size="sm" variant="primary" disabled={unresolved > 0 || !canChoose || !!view.candidate || !!thirdEditor}
-            onClick={() => post({ type: 'ticket_work_items_compare_prepare', context, comparison })}>
-            {formalDelivery ? words.workItemsDeliveryPrepare : words.workItemsPrepare}
-          </Button>
-        </div>
-      </header>
-      <div className="px-4 pt-3"><CheckoutNote checkout={checkout} words={words} pending={checkoutPending} error={checkoutError} context={context} retry={retryHeader} /></div>
-      <main className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
+  const title = formalDelivery ? words.workItemsDeliveryHeading : words.workItemsCompare;
+  const prepare = { label: formalDelivery ? words.workItemsDeliveryPrepare : words.workItemsPrepare,
+    disabled: unresolved > 0 || !canChoose || !!candidate || !!thirdEditor,
+    run: () => post({ type: 'ticket_work_items_compare_prepare', context, comparison }) };
+  const publish = { label: words.workItemsPublishTask, disabled: !canChoose || !!thirdEditor || targetOpen,
+    run: () => candidate && post({ type: 'ticket_work_items_compare_publish', context, comparison, candidate: candidate.commit }) };
+  const checkoutNote = !goalReview && <CheckoutNote checkout={checkout} words={words} pending={checkoutPending} error={checkoutError} context={context} retry={retryHeader} />;
+  const body = <div className="space-y-3">
         {error && !(targetOpen && error.refusal === 'publish_open_task') &&
           <ErrorNotice error={publishUnverified ? { ...error, action: 'none', next: '' } : noticeError(error)}
             words={words} context={context} retry={reload} />}
@@ -106,20 +96,19 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
         <div className="grid gap-2 sm:grid-cols-3">
           {sides.map(side => <div key={side.stage} className="min-w-0 space-y-1 rounded-lg border border-border bg-card p-3">
             <h2 className="text-sm font-semibold">{side.name}</h2>
-            {side.ref && <p className="break-all font-mono text-xs">{side.ref}</p>}
-            <p className="break-all font-mono text-xs text-muted-foreground">{side.revision}</p>
             {side.author && <p className="break-words text-xs">{side.author}</p>}
+            <TechnicalDetails words={words} text={[side.ref, side.revision].filter(Boolean).join('\n')} />
           </div>)}
         </div>
         <p aria-live="polite" className="text-sm">{view.conflicts.length ? `${words.workItemsUnresolved}: ${unresolved}` : words.workItemsNoConflicts}</p>
         {formalDelivery && candidate && <section className="space-y-2 rounded-lg border border-border bg-card p-3">
           <h2 className="text-sm font-semibold">{words.workItemsDeliveryFrozen}</h2>
-          <p className="break-all font-mono text-xs">{candidate.tree}</p>
+          <TechnicalDetails words={words} text={candidate.tree} />
           {candidate.files?.length === 0 && <p className="text-xs">{words.workItemsDeliveryNoChanges}</p>}
           <ul className="space-y-2 text-xs">
             {candidate.files?.map(file => <li key={file.path} className="space-y-1 border-t border-border pt-2">
               <p className="break-all font-medium">{file.path}</p>
-              <p className="break-all font-mono text-muted-foreground">{file.object ?? words.workItemsFileAbsent}</p>
+              {file.object ? <TechnicalDetails words={words} text={file.object} /> : <p>{words.workItemsFileAbsent}</p>}
             </li>)}
           </ul>
           {candidate.models && <p role="status" className="text-xs">{words.workItemsDeliveryValidated}</p>}
@@ -130,7 +119,7 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
               const showImage = image?.stage === 4 && image.path === file.path && image.revision === candidate.commit && image.object === file.object;
               return <div key={file.path} className="space-y-1 border-t border-border pt-2 text-xs">
                 <p className="break-all font-medium">{file.path}</p>
-                <p className="break-all font-mono text-muted-foreground">{file.object ?? words.workItemsFileAbsent}</p>
+                {file.object ? <TechnicalDetails words={words} text={file.object} /> : <p>{words.workItemsFileAbsent}</p>}
                 {file.canPreview && <Button size="sm" variant="ghost" disabled={view.previewPending}
                   aria-label={`${words.workItemsPreviewGeometry}: ${file.path}`}
                   onClick={() => preview(file.path, 4)}>
@@ -143,8 +132,7 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
           </section>}
           {view.delivery ? <div role="status" className="space-y-1">
             <h3 className="text-sm font-semibold">{words.workItemsDeliveryRecorded}</h3>
-            <p className="break-all font-mono text-xs">{view.delivery.commit}</p>
-            <p className="break-all font-mono text-xs">{view.delivery.receipt}</p>
+            <TechnicalDetails words={words} text={`${view.delivery.commit}\n${view.delivery.receipt}`} />
           </div> : <>
             <p className="text-xs text-muted-foreground">{words.workItemsDeliveryScope}</p>
             {checkout?.branch === view.targetRef && <p role="status" className="text-xs">{words.workItemsDeliveryWindowUpdate}</p>}
@@ -160,16 +148,13 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
           {view.published
             ? <h2 role="status" className="text-sm font-semibold">{words.workItemsTaskPublished}</h2>
             : !publishUnverified && <h2 role="status" className="text-sm font-semibold">{words.workItemsCandidate}</h2>}
-          <p className="break-all font-mono text-xs">{candidate.commit}</p>
+          <TechnicalDetails words={words} text={candidate.commit} />
           {!view.published && (publishUnverified
             ? <Button size="sm" variant="primary" disabled={!!thirdEditor} onClick={reload.run}>{reload.label}</Button>
             : <>
               <p className="text-xs text-muted-foreground">{words.workItemsPublishScope}</p>
               {targetOpen && <p role="status" className="text-xs">{words.workItemsPublishOpenTask}</p>}
-              <Button size="sm" variant="primary" disabled={!canChoose || !!thirdEditor || targetOpen}
-                onClick={() => post({ type: 'ticket_work_items_compare_publish', context, comparison, candidate: candidate.commit })}>
-                {words.workItemsPublishTask}
-              </Button>
+              {!goalReview && <Button size="sm" variant="primary" disabled={publish.disabled} onClick={publish.run}>{publish.label}</Button>}
             </>)}
         </div>}
         {view.conflicts.slice().sort(previewOrder).map(path => <section key={path.path} className="space-y-2 rounded-lg border border-border p-3" aria-label={path.path}>
@@ -188,7 +173,7 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
               const label = `${side.name}: ${path.path}`;
               return <div key={side.stage} className="min-w-0 space-y-1 rounded border border-border bg-card p-2">
                 <h3 className="text-xs font-semibold">{side.name}</h3>
-                {stage ? <p className="break-all font-mono text-xs text-muted-foreground">{stage.object} · {stage.mode}</p>
+                {stage ? <TechnicalDetails words={words} text={`${stage.object} · ${stage.mode}`} />
                   : <p className="text-xs">{words.workItemsFileAbsent}</p>}
                 {stage?.canPreview && (
                   <Button size="sm" variant="ghost" disabled={view.previewPending} aria-label={`${words.workItemsPreviewGeometry}: ${label}`}
@@ -217,7 +202,29 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
             ))}
           </div>
         </section>)}
-      </main>
+  </div>;
+  if (goalReview) return <div className="h-dvh min-h-0">
+    <WorkItemsReview title={title}
+      back={{ label: words.workItemsManualBack, run: cancel, disabled: !!thirdEditor }}
+      primary={formalDelivery || view.published || publishUnverified ? undefined : candidate ? publish : prepare}>
+      {accessNotices}
+      {body}
+    </WorkItemsReview>
+  </div>;
+  return (
+    <div className="flex h-dvh flex-col bg-background text-foreground">
+      {accessNotices}
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
+        <h1 ref={heading} tabIndex={-1} className="text-lg font-semibold focus-visible:outline-2 focus-visible:outline-border-focus">{title}</h1>
+        <div className="flex items-center gap-2">
+          <Button size="sm" variant="ghost" disabled={!!thirdEditor} onClick={cancel}>
+            {view.published || view.delivery ? words.workItemsCloseComparison : words.workItemsCancel}
+          </Button>
+          <Button size="sm" variant="primary" disabled={prepare.disabled} onClick={prepare.run}>{prepare.label}</Button>
+        </div>
+      </header>
+      <div className="px-4 pt-3">{checkoutNote}</div>
+      <main className="min-h-0 flex-1 overflow-y-auto p-4">{body}</main>
     </div>
   );
 }

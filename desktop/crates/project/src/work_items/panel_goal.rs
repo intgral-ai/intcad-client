@@ -109,6 +109,10 @@ impl AcceptanceReview {
         let integration_error = |error| ComparisonFailure::from_integration_read(error).error;
         let mut integration = super::Integration::start_pinned(root, (&source, tip), (target, &target_tip))
             .map_err(integration_error)?;
+        if !integration.conflicts().map_err(integration_error)?.is_empty() {
+            return Err(super::PageError::refused(super::RefusalReason::ChooseEachFile,
+                "bring the destination changes into the goal and review it again"));
+        }
         let candidate = integration.finish_review_authorized(Some(item), &actor, "Work Items: review goal for acceptance", authorized)
             .map_err(integration_error)?;
         drop(integration);
@@ -1807,10 +1811,17 @@ pub fn inbox_goal_outcomes(git: &Git, item: &str, tip: &str) -> Result<Vec<(Stri
         if is_review_return(&event) {
             // A new design revision supersedes the returned review. A merge that
             // only carried the comment did not make a new return.
-            if commit == tip && let [parent] = check::raw_commit_parents(git, commit)?.as_slice()
+            if let [parent] = check::raw_commit_parents(git, commit)?.as_slice()
                 && git.tree_entry(parent, path)?.is_none()
             {
-                records.push((commit.into(), event.actor, true));
+                let activity = format!("{}/", Item::event_dir(item));
+                let changed = git.output(&["diff-tree", "-r", "-z", "--no-commit-id", "--name-only", commit, tip, "--"])?;
+                if !changed.status.success() || !changed.stderr.is_empty() {
+                    return Err(invalid("could not verify the returned version").into());
+                }
+                if changed.stdout.split(|byte| *byte == 0).all(|path| path.is_empty() || path.starts_with(activity.as_bytes())) {
+                    records.push((commit.into(), event.actor, true));
+                }
             }
         } else if event.extra.get("review").is_some_and(Value::is_object) {
             if let Some(closure) = read_closure(git, tip, item, commit, path, event, true)? {

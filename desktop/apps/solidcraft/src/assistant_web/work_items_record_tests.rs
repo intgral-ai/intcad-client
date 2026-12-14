@@ -2233,6 +2233,13 @@ fn window_work_save_third_result_editor_saves_and_imports_its_assigned_model() {
     let saved = std::fs::read(&edit).unwrap();
     assert_ne!(saved, before);
     assert!(ui::save_job::record_status(&host.app).is_none());
+    let other = intcad_project::project::tickets::Host {
+        enabled: true, account: Some(intcad_project::project::tickets::Person {
+            account: "bob".into(), name: "Bob".into(),
+        }), ..Default::default()
+    };
+    assert!(panel.accept_third_edit(&other, &context, comparison).is_err());
+    assert_eq!(std::fs::read(&edit).unwrap(), saved, "a refused import must retain the person's edit");
     panel.accept_third_edit(&person, &context, comparison).unwrap();
     panel.prepare_comparison(&person, &context, comparison).unwrap();
     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();

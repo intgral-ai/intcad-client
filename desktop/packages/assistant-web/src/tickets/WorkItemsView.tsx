@@ -12,6 +12,7 @@ import { WorkItemsHistoryView } from './WorkItemsHistoryView';
 import type { DeliveryOpening } from './WorkItemsHistoryView';
 import { WorkItemsGoalView } from './WorkItemsGoalView';
 import { WorkItemsAcceptance } from './WorkItemsAcceptance';
+import { WorkItemsReview } from './WorkItemsReview';
 import type { AcceptanceRequest } from './WorkItemsAcceptance';
 import { WorkItemsNotices } from './WorkItemsNotice';
 import { GoalHandoffForm, WorkItemDefinitionForm } from './WorkItemDefinitionForm';
@@ -298,6 +299,10 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   const [contributionOpen, setContributionOpen] = useState(false);
   const [requirementOpen, setRequirementOpen] = useState(false);
   const [standaloneRequirement, setStandaloneRequirement] = useState<RequirementEditor | null>(null);
+  const [manualPage, setManualPage] = useState<{ goal: string; kind: 'merge' | 'destination' | 'restore' | 'update' } | null>(null);
+  const manualKind = manualPage?.goal === detailId ? manualPage.kind : undefined;
+  const [mergeSource, setMergeSource] = useState('');
+  const [manualRequirement, setManualRequirement] = useState<{ goal: string; item: string }>();
   const showingRequirement = standaloneRequirement && (
     standaloneRequirement.operation === 'edit' ? standaloneRequirement.item === detailId : standaloneRequirement.goal === detailId
   );
@@ -331,7 +336,10 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
     setContributionFolder('');
     setContributionLabelEdited(false);
     setContributionFolderEdited(false);
-  }, [detailId]);
+    setManualPage(null);
+    setManualRequirement(undefined);
+    setStandaloneRequirement(null);
+  }, [detailId, context, goalPage]);
   const planContribution = (label: string, folder: string) => {
     if (!canComment || !detailId || !tip || !contributionPage || commentBlocksDefinition) return;
     const request = `contribution-plan-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -437,6 +445,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
     }
   }, [historyItem, inHistory]);
   useEffect(() => {
+    if (view.comparison) setManualPage(null);
     if (view.comparison?.formalDelivery) returnToDelivery.current = true;
     else if (view.comparison) returnToComparison.current = view.comparison.sourceRef;
     else if (returnToDelivery.current) {
@@ -452,10 +461,67 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
     {readOnlyNotice}
     {unrecorded?.waitingForWriter && <p role="status" className="shrink-0 border-b border-border px-3 py-2 text-sm">{words.workItemsRecoverySignInWait}</p>}
   </>;
+  const manualDefinition = showingDefinition && inbox && editor?.operation === 'edit' && editor.goal;
+  if (manualDefinition) return <div className="h-dvh min-h-0">
+    <WorkItemDefinitionForm editor={editor} view={view} words={words} visible canWrite={canWrite && !owned && !goalEditorReadOnly}
+      descriptionOnly writeRefusals={writeRefusals} onLocked={setDefinitionLocked} onClose={closeDefinition}
+      readNotice={goalEditorReadOnly ? inbox.readNotice || words.workItemsInboxIncomplete : undefined} />
+  </div>;
+  if (flowGoal && showingRequirement && standaloneRequirement?.operation === 'create') return <div className="h-dvh min-h-0">
+    <StandaloneRequirementForm manual editor={standaloneRequirement} context={context}
+      designs={designs} receipt={requirementWrite} words={words} canWrite={canWrite && !owned && !goalBlocks && !goalReadOnly}
+      onClose={() => setStandaloneRequirement(null)} />
+  </div>;
+  const editedRequirement = manualRequirement?.goal === flowGoal?.goal
+    ? flowGoal?.requirements.find(row => row.item === manualRequirement?.item) : undefined;
+  if (editedRequirement && flowGoal && inbox?.words) return <div className="h-dvh min-h-0">
+    <WorkItemsRequestCard editOnly inbox={inbox} goal={flowGoal} context={context}
+      row={{ goal: flowGoal.goal, item: editedRequirement.item, seen: editedRequirement.seen ?? undefined, kind: 'confirm',
+        title: editedRequirement.title, description: editedRequirement.description,
+        source: editedRequirement.source, constraint: editedRequirement.constraint,
+        answerable: canWrite && !owned && !goalBlocks && !goalReadOnly }}
+      review={{ title: words.workItemsRequirementEdit, back: words.workItemsManualBack }}
+      onClose={() => setManualRequirement(undefined)} />
+  </div>;
+  const copyReady = canComment && !owned && !!tip && !contributionBusy && plan?.status === 'ready'
+    && !!contributionLabel.trim() && !!contributionFolder.trim();
+  const copyFields = <div className="space-y-2" data-work-items-contribution-form>
+    <label htmlFor="work-item-contribution-label" className="block text-sm font-medium">{words.workItemsContributionLabel}</label>
+    <input id="work-item-contribution-label" value={contributionLabel} maxLength={64} disabled={started?.status === 'pending'}
+      aria-describedby="work-item-contribution-label-hint"
+      onChange={event => { setContributionLabelEdited(true); setContributionLabel(event.target.value); }}
+      className="w-full rounded border border-border bg-background px-2 py-1 text-sm" />
+    <p id="work-item-contribution-label-hint" className="text-xs text-muted-foreground">{words.workItemsContributionLabelHint}</p>
+    <label htmlFor="work-item-contribution-folder" className="block text-sm font-medium">{words.workItemsContributionFolder}</label>
+    <input id="work-item-contribution-folder" value={contributionFolder} disabled={started?.status === 'pending'}
+      aria-describedby="work-item-contribution-folder-hint"
+      onChange={event => { setContributionFolderEdited(true); setContributionFolder(event.target.value); }}
+      className="w-full rounded border border-border bg-background px-2 py-1 text-sm" />
+    <p id="work-item-contribution-folder-hint" className="text-xs text-muted-foreground">{words.workItemsContributionFolderHint}</p>
+    {(plan?.status === 'pending' || (contributionPlanRequest && !plan)) && <p role="status" className="text-sm">{words.workItemsContributionPlanning}</p>}
+    {plan?.status === 'refused' && <ErrorNotice error={plan.error} words={words} context={context} />}
+    {plan?.status === 'stale' && <p role="alert" className="text-sm">{words.workItemsContributionStale}</p>}
+  </div>;
+  const checkCopy = <Button type="button" size="sm" variant="ghost" data-work-items-contribution-check
+    disabled={contributionBusy || !contributionLabel.trim() || !contributionFolder.trim()}
+    onClick={checkContributionFolder}>{words.workItemsContributionCheck}</Button>;
+  if (flowGoal && contributionOpen) return <div className="h-dvh min-h-0">
+    <WorkItemsReview title={words.workItemsContributionHeading}
+      primary={{ label: words.workItemsContributionCreate, run: createContribution, disabled: !copyReady || !!goalReadOnly }}
+      back={{ label: words.workItemsManualBack, run: () => setContributionOpen(false), disabled: started?.status === 'pending' }}>
+      {accessNotices}
+      {copyFields}
+      {checkCopy}
+      {started?.status === 'refused' && <ErrorNotice error={started.error} words={words} context={context} />}
+      {started?.status === 'refused' && started.identity && <GitIdentity context={context} words={words} />}
+      {started?.status === 'stale' && <p role="alert">{words.workItemsContributionStale}</p>}
+    </WorkItemsReview>
+  </div>;
   if (acceptance) return <div className="h-dvh min-h-0">
     <WorkItemsAcceptance key={acceptance.request} opening={acceptance} pin={goalPin || undefined}
       targetTip={flowGoal?.target ? flowGoal.target.tip : inbox?.loaded ? null : undefined} native={goalReply} words={words}
       blocked={owned || goalBusy || refreshing || !!inbox?.refreshing || !!flowGoal?.unknown}
+      onHandBack={flowGoal?.assistantAvailable && flowGoal.session ? () => openAssistant(flowGoal) : undefined}
       onClose={() => {
         returnFromAcceptance.current = true;
         setAcceptanceRequest(undefined);
@@ -465,8 +531,10 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
     canChoose={canComment && !owned && !(view.comparison.formalDelivery && detail?.definition?.kind === 'goal')}
     error={view.comparisonError} identity={view.comparisonIdentity}
     checkoutPending={view.checkoutPending} checkoutError={view.checkoutError}
-    thirdEditor={thirdEditor} thirdBusy={thirdBusy} thirdRetained={thirdRetained} goalDesign={flowGoal?.designPath} />;
+    thirdEditor={thirdEditor} thirdBusy={thirdBusy} thirdRetained={thirdRetained} goalDesign={flowGoal?.designPath}
+    goalReview={!!flowGoal} />;
   if (inHistory) return <WorkItemsHistoryView accessNotices={accessNotices} view={view} item={historyItem} busy={scanBusy} words={words} answers={answers}
+    manual={!!flowGoal && !deliveryOpening} restoreOnly={manualKind === 'restore'}
     opening={deliveryOpening} assistantAvailable={!!flowGoal?.assistantAvailable && !!flowGoal.session}
     onContinue={canWrite && flowGoal?.outcome?.kind === 'undone' ? continueUndone : undefined}
     page={goalPage} reviewBusy={goalBusy || owned} signedIn={canComment} nativeReply={deliveryReply} nativeHold={deliveryHold}
@@ -474,9 +542,54 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
     onClose={() => {
       returnFromHistory.current = true;
       setHistoryItem(null);
+      setManualPage(null);
       setDeliveryOpening(undefined);
       post({ type: 'ticket_work_items_history_close', context });
     }} />;
+  if (manualKind === 'destination' && flowGoal && inbox && !goalReadOnly) return <div className="h-dvh min-h-0">
+    <MissingDestination goal={flowGoal} inbox={inbox} context={context} words={words}
+      blocked={!canWrite || owned || goalBlocks} onClose={() => setManualPage(null)} />
+  </div>;
+  if (manualKind === 'update' && flowGoal?.target?.tip && !goalReadOnly) {
+    const { name, tip } = flowGoal.target;
+    return <div className="h-dvh min-h-0">
+      <WorkItemsReview title={words.workItemsManualUpdate}
+        back={{ label: words.workItemsManualBack, run: () => setManualPage(null) }}
+        primary={{ label: words.workItemsCompare, disabled: !canWrite || owned || goalBlocks || comparisonPending,
+          run: () => tip && openComparison({ type: 'ticket_work_items_compare', context, source: `refs/heads/${name}`,
+            tip, updateGoal: true }) }}>
+        {words.workItemsAcceptDestinationChanged}
+        {view.comparisonError && <ErrorNotice error={view.comparisonError} words={words} context={context} />}
+      </WorkItemsReview>
+    </div>;
+  }
+  if (manualKind === 'merge' && flowGoal && detail && !goalReadOnly) {
+    const branches = detail.contributions ?? [];
+    const branch = branches.find(branch => branch.reference === mergeSource);
+    return <div className="h-dvh min-h-0">
+      <WorkItemsReview title={words.workItemsManualMerge}
+        back={{ label: words.workItemsManualBack, run: () => setManualPage(null) }}
+        primary={{ label: words.workItemsCompare, disabled: !canComment || owned || commentBlocksDefinition
+          || !!detail.contributionsPending || !branch,
+          run: () => {
+            if (!branch) return;
+            openComparison({ type: 'ticket_work_items_compare', context, source: branch.reference, tip: branch.tip });
+          } }}>
+        {accessNotices}
+        <label htmlFor="work-items-merge-copy">{words.workItemsManualMergeCopy}</label>
+        <select id="work-items-merge-copy" value={branch?.reference ?? ''} onChange={event => setMergeSource(event.target.value)}
+          className="mt-2 block w-full rounded border border-border bg-background px-2 py-1 text-sm">
+          <option value="">—</option>
+          {branches.map((copy, index) => <option key={copy.reference} value={copy.reference}>
+            {fill(words.workItemsManualCopyNumber, { number: String(index + 1), name: copy.label || words.workItemsCopyEditing })}
+          </option>)}
+        </select>
+        {branch && <TechnicalDetails text={`${branch.reference}\n${branch.tip}`} words={words} />}
+        {detail.contributionsError && <ErrorNotice error={detail.contributionsError} words={words} context={context} />}
+        {view.comparisonError && <ErrorNotice error={view.comparisonError} words={words} context={context} />}
+      </WorkItemsReview>
+    </div>;
+  }
   const error = view.error;
   const links = detail?.definition?.links ?? [];
   const hasRequirement = links.some(link => link.rel === 'requires');
@@ -781,7 +894,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
             {flowGoal && inbox && <WorkItemsRequestCards inbox={inbox} goal={flowGoal} context={context} />}
             {goalReadOnly && !flowGoal && !detail.error && <p role="status">{fetched(detail) ? words.workItemsGoalFetched : words.workItemsGoalProblem}</p>}
             {!goalReadOnly && <Manual className="space-y-3">
-            {inbox && <summary className="cursor-pointer text-sm font-medium">{words.workItemsGoalManual}</summary>}
+            {inbox && <summary className="cursor-pointer text-sm font-medium before:content-['⋯_/_']">{words.workItemsGoalManual}</summary>}
             <Button ref={historyButton} size="sm" variant="ghost" disabled={!!editor || historyBusy || commentBlocksDefinition}
               onClick={() => setHistoryItem(detail.id)}>{words.workItemsHistoryOpen}</Button>
             {canWrite && !editor && detail.editTarget && detail.definition && !(inbox && detail.definition.kind === 'requirement') && (
@@ -789,8 +902,38 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
                 if (!detail.editTarget || !detail.definition) return;
                 openDefinition({ operation: 'edit', item: detail.id, pin: detail.editTarget,
                   title: detail.definition.title, description: detail.definition.description ?? '', goal: detail.definition.kind === 'goal' });
-              }}>{words.workItemsEdit}</Button>
+              }}>{flowGoal ? words.workItemsManualDescription : words.workItemsEdit}</Button>
             )}
+            {flowGoal && canWrite && <>
+              <Button size="sm" variant="ghost" disabled={owned || goalBlocks || commentBlocksDefinition}
+                onClick={() => {
+                  setManualPage({ goal: flowGoal.goal, kind: 'restore' });
+                  setHistoryItem(flowGoal.goal);
+                }}>{words.workItemsChangeRestore}</Button>
+              <Button size="sm" variant="ghost" disabled={owned || goalBlocks || !inbox?.loaded || !flowGoal.targetChoices?.length}
+                onClick={() => setManualPage({ goal: flowGoal.goal, kind: 'destination' })}>{words.workItemsManualDestination}</Button>
+              <Button size="sm" variant="ghost" disabled={owned || commentBlocksDefinition || detail.contributionsPending}
+                onClick={() => {
+                  setMergeSource('');
+                  setManualPage({ goal: flowGoal.goal, kind: 'merge' });
+                }}>{words.workItemsManualMerge}</Button>
+              {flowGoal.target?.tip && <Button size="sm" variant="ghost" disabled={owned || goalBlocks || !goalPin}
+                onClick={() => setManualPage({ goal: flowGoal.goal, kind: 'update' })}>{words.workItemsManualUpdate}</Button>}
+            </>}
+            {canComment && !detail.contributionsPending && detail.integrations?.map((saved, index) =>
+              <div key={saved.id} className="space-y-1">
+                <p>{fill(words.workItemsManualSaved, { number: String(index + 1) })}</p>
+                <Button size="sm" variant="ghost" disabled={owned || goalBlocks || comparisonPending || !saved.current}
+                  onClick={() => openComparison({ type: 'ticket_work_items_compare', context, checkpoint: saved.id })}>
+                  {words.workItemsManualResume}
+                </Button>
+                <Button size="sm" variant="ghost" disabled={owned || goalBlocks || comparisonPending}
+                  onClick={() => openComparison({ type: 'ticket_work_items_compare', context, checkpoint: saved.id, abandon: true })}>
+                  {words.workItemsManualAbandon}
+                </Button>
+                {!saved.current && <p>{words.workItemsGoalStale}</p>}
+                <TechnicalDetails words={words} text={`${saved.source}\n${saved.sourceTip}\n${saved.target}\n${saved.targetTip}`} />
+              </div>)}
             {inbox && canWrite && detail.editTarget && !showingRequirement && (flowGoal || detail.definition?.kind === 'requirement') && (
               <Button size="sm" variant="ghost" disabled={owned || commentBlocksDefinition || goalBlocks}
                 onClick={() => {
@@ -801,11 +944,13 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
                     title: detail.definition.title, volume: detail.definition.volume_limit });
                 }}>{flowGoal ? words.workItemsStandaloneRequirement : words.workItemsRequirementEdit}</Button>
             )}
-            {flowGoal && flowGoal.requirements.length > 0 && !showingRequirement && <ul className="space-y-1">
-              {flowGoal.requirements.filter(requirement => byId.has(requirement.item)).map(requirement => <li key={requirement.item}
+            {flowGoal && canWrite && inbox?.words && flowGoal.requirements.length > 0 && !showingRequirement && <ul className="space-y-1">
+              {flowGoal.requirements.filter(requirement => requirement.seen).map(requirement => <li key={requirement.item}
                 className="flex flex-wrap items-center gap-2">
-                <Button size="sm" variant="ghost" disabled={commentBlocksDefinition || goalBlocks}
-                  onClick={() => open(requirement.item)}>{requirement.title}</Button>
+                <Button size="sm" variant="ghost" disabled={owned || commentBlocksDefinition || goalBlocks}
+                  onClick={() => setManualRequirement({ goal: flowGoal.goal, item: requirement.item })}>
+                  {words.workItemsRequirementEdit}: {requirement.title}
+                </Button>
               </li>)}
             </ul>}
             {standaloneRequirement && showingRequirement && (inbox && linkedGoal && linkedRequirement
@@ -835,36 +980,17 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
                 onClick={openContributionForm}>{words.workItemsContributionStart}</Button>
             )}
             {contributionOpen && (
-              <form aria-label={words.workItemsContributionHeading} data-work-items-contribution-form
+              <form aria-label={words.workItemsContributionHeading}
                 className="space-y-2 rounded-lg border border-border bg-card p-3"
                 onSubmit={event => { event.preventDefault(); createContribution(); }}>
                 <h2 className="text-sm font-semibold">{words.workItemsContributionHeading}</h2>
-                <label htmlFor="work-item-contribution-label" className="block text-sm font-medium">{words.workItemsContributionLabel}</label>
-                <input id="work-item-contribution-label" value={contributionLabel} maxLength={64} disabled={started?.status === 'pending'}
-                  aria-describedby="work-item-contribution-label-hint"
-                  onChange={event => { setContributionLabelEdited(true); setContributionLabel(event.target.value); }}
-                  className="w-full rounded border border-border bg-background px-2 py-1 text-sm" />
-                <p id="work-item-contribution-label-hint" className="text-xs text-muted-foreground">{words.workItemsContributionLabelHint}</p>
-                <label htmlFor="work-item-contribution-folder" className="block text-sm font-medium">{words.workItemsContributionFolder}</label>
-                <input id="work-item-contribution-folder" value={contributionFolder} disabled={started?.status === 'pending'}
-                  aria-describedby="work-item-contribution-folder-hint"
-                  onChange={event => { setContributionFolderEdited(true); setContributionFolder(event.target.value); }}
-                  className="w-full rounded border border-border bg-background px-2 py-1 font-mono text-sm" />
-                <p id="work-item-contribution-folder-hint" className="text-xs text-muted-foreground">{words.workItemsContributionFolderHint}</p>
-                {(plan?.status === 'pending' || (contributionPlanRequest && !plan)) && <p role="status" className="text-sm">{words.workItemsContributionPlanning}</p>}
-                {plan?.status === 'refused' && <ErrorNotice error={plan.error} words={words} context={context} />}
-                {plan?.status === 'stale' && <p role="alert" className="text-sm">{words.workItemsContributionStale}</p>}
+                {copyFields}
                 <div className="flex flex-wrap gap-2">
                   <Button type="submit" size="sm" variant="primary"
-                    disabled={!canComment || owned || !tip || contributionBusy || !plan || plan.status !== 'ready'
-                      || !contributionLabel.trim() || !contributionFolder.trim()}>
+                    disabled={!copyReady}>
                     {words.workItemsContributionCreate}
                   </Button>
-                  <Button type="button" size="sm" variant="ghost" data-work-items-contribution-check
-                    disabled={contributionBusy || !contributionLabel.trim() || !contributionFolder.trim()}
-                    onClick={checkContributionFolder}>
-                    {words.workItemsContributionCheck}
-                  </Button>
+                  {checkCopy}
                   <Button type="button" size="sm" variant="ghost" disabled={started?.status === 'pending'}
                     onClick={() => setContributionOpen(false)}>{words.workItemsContributionCancel}</Button>
                 </div>
@@ -889,6 +1015,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
               <p role="status" className="text-sm">{words.workItemsContributionReading}</p>
             )}
             {detail.contributionsError && <ErrorNotice error={detail.contributionsError} words={words} context={context} />}
+            {view.comparisonError && <ErrorNotice error={view.comparisonError} words={words} context={context} />}
             {canComment && !goalReadOnly && flowGoal?.target && goalPage && goalPin && next?.kind !== 'result'
               && !['returned', 'undone'].includes(flowGoal.outcome?.kind ?? flowGoal.scanLayout?.outcome ?? '') && (
               <Button size="sm" variant="ghost" disabled={acceptanceBlocked} onClick={openAcceptance}>
@@ -901,9 +1028,15 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
                 <select id="work-item-delivery-target" value={deliveryRef} disabled={goalBlocks} onChange={event => setDeliveryRef(event.target.value)}
                   className="w-full rounded border border-border bg-background px-2 py-1 text-sm">
                   <option value="">—</option>
-                  {detail.deliveryTargets.map(branch => (
-                    <option value={branch.reference} key={branch.reference}>{destinationName(words, { main: branch.reference === mainDeliveryTarget })}{branch.open ? ` (${words.workItemsDeliveryOpenInWindow})` : ''}</option>
-                  ))}
+                  {detail.deliveryTargets.map((branch, index) => {
+                    const label = destinationName(words, branch.destination ?? { main: branch.reference === mainDeliveryTarget });
+                    const duplicate = detail.deliveryTargets?.some(other => other !== branch
+                      && label === destinationName(words, other.destination ?? { main: other.reference === mainDeliveryTarget }));
+                    return <option value={branch.reference} key={branch.reference}>
+                      {duplicate ? fill(words.workItemsManualCopyNumber, { number: String(index + 1), name: label }) : label}
+                      {branch.open ? ` (${words.workItemsDeliveryOpenInWindow})` : ''}
+                    </option>;
+                  })}
                 </select>
                 {deliveryTarget && <TechnicalDetails text={`${deliveryTarget.reference}\n${deliveryTarget.tip}`} words={words} />}
                 {deliveryTarget?.open && <p role="status" className="text-xs">{words.workItemsDeliveryWindowUpdate}</p>}
@@ -914,7 +1047,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
                 </button>
               </div>
             )}
-            {canComment && detail.contributions?.map(branch => {
+            {!flowGoal && canComment && detail.contributions?.map(branch => {
               return (
                 <div key={branch.reference} data-contribution={branch.reference}
                   className="flex flex-wrap items-center gap-2 rounded-md border border-border p-2">
@@ -1013,27 +1146,27 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   );
 }
 
-function MissingDestination({ goal, request, inbox, context, blocked, words }: {
-  goal: WorkItemsGoalProgress; request: WorkItemsInbox['requests'][number]; inbox: WorkItemsInbox;
-  context: string; blocked: boolean; words: TicketsState['strings'];
+function MissingDestination({ goal, request, inbox, context, blocked, words, onClose }: {
+  goal: WorkItemsGoalProgress; request?: WorkItemsInbox['requests'][number]; inbox: WorkItemsInbox;
+  context: string; blocked: boolean; words: TicketsState['strings']; onClose?: () => void;
 }) {
   const [name, setName] = useState('');
   const [sending, setSending] = useState(false);
   const [refused, setRefused] = useState(false);
   const choices = destinationChoices(words, goal.targetChoices ?? []);
-  const unavailable = blocked || sending || !inbox.loaded || request.answerable === false;
+  const unavailable = blocked || sending || !inbox.loaded || request?.answerable === false;
   const generation = inbox.generation;
-  const seen = request.seen;
-  return <form className="space-y-2 pt-2" onSubmit={event => {
-    event.preventDefault();
+  const seen = request?.seen ?? goal.seen;
+  const submit = () => {
     if (unavailable || generation == null || !seen || !choices.some(choice => choice.name === name && !choice.ambiguous)) return;
     setSending(true);
     setRefused(false);
-    ask({ type: 'ticket_work_items_set_destination', context, generation, goal: goal.goal, seen, name }, ok => {
+    ask({ type: 'ticket_work_items_set_destination', context, generation, goal: goal.goal, seen, name, redirect: !!onClose }, ok => {
       setSending(false);
       setRefused(!ok);
     });
-  }}>
+  };
+  const body = <div className="space-y-2">
     <label className="block text-sm" htmlFor="work-item-missing-destination">{words.workItemsGoalChooseDestination}</label>
     <select id="work-item-missing-destination" value={name} disabled={unavailable} onChange={event => setName(event.target.value)}
       className="w-full rounded border border-border bg-background px-2 py-1 text-sm">
@@ -1041,8 +1174,13 @@ function MissingDestination({ goal, request, inbox, context, blocked, words }: {
       {choices.map(choice => <option key={choice.name} value={choice.name} disabled={choice.ambiguous}>{choice.label}</option>)}
     </select>
     {choices.some(choice => choice.ambiguous) && <p>{words.workItemsAcceptDestinationAmbiguous}</p>}
-    <Button type="submit" size="sm" disabled={unavailable || !name}>{words.workItemsGoalChooseDestination}</Button>
+    {!onClose && <Button type="submit" size="sm" disabled={unavailable || !name}>{words.workItemsGoalChooseDestination}</Button>}
     {(refused || (inbox.lastResponse?.item === goal.goal && inbox.lastResponse.error)) &&
       <p role="alert" className="text-sm">{words.workItemsGoalDestinationUnverified}</p>}
-  </form>;
+  </div>;
+  return onClose ? <WorkItemsReview title={words.workItemsManualDestination}
+    back={{ label: words.workItemsManualBack, run: onClose, disabled: sending }}
+    primary={{ label: words.workItemsGoalChooseDestination, run: submit, disabled: unavailable || !name }}>
+    {body}
+  </WorkItemsReview> : <form className="pt-2" onSubmit={event => { event.preventDefault(); submit(); }}>{body}</form>;
 }

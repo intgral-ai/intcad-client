@@ -246,6 +246,13 @@ fn panel_accept_delivery_decline_projects_the_recorded_return() {
     });
     assert_eq!(inbox["goals"][0]["outcome"]["kind"], "returned",
         "panel_accept_delivery: a recorded return must replace the review offer");
+    let store = intcad_project::work_items::WorkItems::open(&fixture.root).unwrap();
+    let actor = intcad_project::work_items::Actor::human("alice").unwrap();
+    store.comment("goal", &actor, "I have added a note about the edge.", None).unwrap();
+    let tip = fixture.git.resolve(GOAL_REF).unwrap();
+    let inbox = fixture.inbox(|inbox| inbox["goals"][0]["seen"] == tip);
+    assert_eq!(inbox["goals"][0]["outcome"]["kind"], "returned",
+        "panel_accept_delivery: a follow-up comment must not bring back the same acceptance offer");
 }
 
 fn acceptance_goal() -> Goal {
@@ -7361,6 +7368,27 @@ fn check_revoked_goal_phase(publishing: bool) {
 #[test]
 fn revoked_writer_refuses_parked_delivery_undo() {
     check_revoked_delivery_phase(false, true);
+}
+
+#[test]
+fn panel_manual_actions_remain_distinct_when_a_restore_file_changes() {
+    let mut fixture = Goal::new();
+    let (delivery, _, _, _) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    let history = open_goal_history(&mut fixture, &delivery);
+    let preview = restore_preview(&mut fixture, &history);
+    fixture.post(preview.clone());
+    fixture.settle();
+    let review = fixture.state()["workItemsDeliveryChange"]["review"].clone();
+    assert!(review.is_object(), "the restore must have been reviewed");
+    let path = fixture.root.join("Box.sc");
+    let changed = b"edited outside the window after the restore preview";
+    std::fs::write(&path, changed).unwrap();
+    let _ = fixture.send(delivery_confirm(&preview, &review));
+    fixture.settle();
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), delivery);
+    assert_eq!(std::fs::read(path).unwrap(), changed);
+    assert_ne!(fixture.state()["workItemsDeliveryChange"]["result"]["status"], "recorded");
 }
 
 #[test]

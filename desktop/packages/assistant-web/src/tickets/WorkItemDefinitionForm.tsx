@@ -9,6 +9,7 @@ import { DefinitionNotice } from './WorkItemDefinitionMessages';
 import { GitIdentity } from './GitIdentity';
 import { TechnicalDetails } from './ErrorNotice';
 import { workItemRequestId } from './shared';
+import { WorkItemsReview } from './WorkItemsReview';
 
 type Recorded = Extract<WorkItemDefinitionReceipt, { status: 'recorded' }>;
 export type DefinitionEditor = { pin: WorkItemDefinitionPin } & (
@@ -136,10 +137,11 @@ function Pin({ pin, label }: { pin: WorkItemDefinitionPin; label: string }) {
   </dl>;
 }
 
-export function WorkItemDefinitionForm({ editor, view, words, visible, canWrite, onClose, writeRefusals, onLocked, readNotice }: {
+export function WorkItemDefinitionForm({ editor, view, words, visible, canWrite, onClose, writeRefusals, onLocked, readNotice, descriptionOnly }: {
   editor: DefinitionEditor; view: WorkItemsSnapshot; words: TicketsState['strings']; canWrite: boolean;
   visible: boolean;
   readNotice?: string;
+  descriptionOnly?: boolean;
   onClose: (receipt?: Recorded) => void;
   writeRefusals?: TicketsState['ticketWriteRefusals'];
   /** Whether the form holds a write whose outcome is unknown; the page keeps its draft then. */
@@ -176,8 +178,9 @@ export function WorkItemDefinitionForm({ editor, view, words, visible, canWrite,
   const stale = reviewRequired || pinMoved || reply?.status === 'stale';
   const writable = canWrite && !view.definitionAdmissionError && !view.comparison;
   const baseline = live?.definition;
-  const changed = operation === 'create' || !baseline || title.trim() !== baseline.title || description !== baseline.description;
-  const ready = writable && !locked && !refreshing && !stale && changed && !!title.trim();
+  const submittedTitle = descriptionOnly ? baseline?.title ?? title : title;
+  const changed = operation === 'create' || !baseline || submittedTitle.trim() !== baseline.title || description !== baseline.description;
+  const ready = writable && !locked && !refreshing && !stale && changed && !!submittedTitle.trim();
   const reviewOutdated = reviewed !== null && !sameVersion(reviewed, live);
   const candidate = stale && !reviewOutdated ? reviewed : null;
 
@@ -235,7 +238,7 @@ export function WorkItemDefinitionForm({ editor, view, words, visible, canWrite,
     setRequest(next);
     setLastReply(null);
     setTimedOut(false);
-    const text = { title, description };
+    const text = { title: submittedTitle, description };
     if (editor.operation === 'create') {
       post({ type: 'ticket_work_items_create', context, request: next, draft: { base: pin, kind, ...text } });
     } else {
@@ -246,11 +249,9 @@ export function WorkItemDefinitionForm({ editor, view, words, visible, canWrite,
     goal: words.workItemsKindGoal, ticket: words.workItemsKindTicket,
     requirement: words.workItemsKindRequirement, decision: words.workItemsKindDecision,
   };
-  return (
-    <form className="space-y-3 rounded-lg border border-border bg-card p-3" aria-labelledby="work-item-definition-heading"
-      onSubmit={event => { event.preventDefault(); submit(); }}>
+  const fields = <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 id="work-item-definition-heading" className="text-sm font-semibold">{operation === 'create' ? words.workItemsNew : words.workItemsEdit}</h2>
+        {!descriptionOnly && <h2 id="work-item-definition-heading" className="text-sm font-semibold">{operation === 'create' ? words.workItemsNew : words.workItemsEdit}</h2>}
         <Button type="button" size="sm" variant="ghost" icon={<RefreshCw />} disabled={waiting || refreshing || !!view.comparison} onClick={refresh}>{words.workItemsRefresh}</Button>
       </div>
       <Notice variant="warning"><Notice.Message>{words.workItemsDefExclusive}</Notice.Message></Notice>
@@ -287,12 +288,12 @@ export function WorkItemDefinitionForm({ editor, view, words, visible, canWrite,
       </div>}
       <fieldset className="min-w-0 space-y-2">
         <legend className="text-sm font-semibold">{words.workItemsDefRetainedDraft}</legend>
-        <div className="space-y-1">
+        {!descriptionOnly && <div className="space-y-1">
           <label htmlFor="work-item-title" className="block text-sm font-medium">{words.workItemsFieldTitle}</label>
           <input ref={titleInput} id="work-item-title" value={title} readOnly={locked} maxLength={200} required
             className="w-full rounded border border-border bg-background px-2 py-1 text-sm focus-visible:outline-2 focus-visible:outline-border-focus"
             onChange={event => setTitle(event.target.value)} />
-        </div>
+        </div>}
         <div className="space-y-1">
           <label htmlFor="work-item-description" className="block text-sm font-medium">{words.workItemsDescription}</label>
           <Textarea id="work-item-description" value={description} readOnly={locked} rows={4} maxLength={8000}
@@ -306,9 +307,19 @@ export function WorkItemDefinitionForm({ editor, view, words, visible, canWrite,
         {!locked && candidate && <Button type="button" size="sm" variant="ghost" disabled={!writable || refreshing} onClick={useUpdated}>
           {words.workItemsUseUpdated}
         </Button>}
-        <Button type="submit" size="sm" variant="primary" disabled={!ready}>{operation === 'create' ? words.workItemsCreate : words.workItemsSave}</Button>
-        <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => onClose()}>{words.workItemsCancel}</Button>
+        {!descriptionOnly && <>
+          <Button type="submit" size="sm" variant="primary" disabled={!ready}>{operation === 'create' ? words.workItemsCreate : words.workItemsSave}</Button>
+          <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => onClose()}>{words.workItemsCancel}</Button>
+        </>}
       </div>
+  </div>;
+  if (descriptionOnly) return <WorkItemsReview title={words.workItemsManualDescription}
+    primary={{ label: words.workItemsSave, run: submit, disabled: !ready }}
+    back={{ label: words.workItemsManualBack, run: () => onClose(), disabled: locked }}>{fields}</WorkItemsReview>;
+  return (
+    <form className="rounded-lg border border-border bg-card p-3" aria-labelledby="work-item-definition-heading"
+      onSubmit={event => { event.preventDefault(); submit(); }}>
+      {fields}
     </form>
   );
 }

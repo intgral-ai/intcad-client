@@ -3480,7 +3480,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
         let result = if action["context"].as_str() == Some(app.tickets.work_items.context().as_str())
             && work_items_record::verify_shown_checkout(app)
         {
-            work_items_inbox::set_missing_destination(app, &action)
+            work_items_inbox::set_destination(app, &action)
                 .map_err(|error| crate::i18n::tr_reading(error.message_key()).to_string())
         } else {
             Err(STALE_PAGE.into())
@@ -3701,7 +3701,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                 blocked_error = Some(blocker);
                 Err(details)
             } else if kind == "ticket_work_items_compare_cancel" {
-                app.tickets.work_items.cancel_comparison(context, id).map_err(|error| {
+                app.tickets.work_items.close_comparison(context, id, action["keepSaved"].as_bool() == Some(true)).map_err(|error| {
                     let details = error.details().to_string();
                     typed_error = Some(error);
                     details
@@ -3711,7 +3711,13 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                 let panel = &mut app.tickets.work_items;
                 let host = &app.tickets.host;
                 match kind {
-                    "ticket_work_items_compare" => match panel.start_comparison(host, context, field("source"), field("tip")) {
+                    "ticket_work_items_compare" => match if !field("checkpoint").is_empty() {
+                        panel.open_saved_comparison(host, context, field("checkpoint"), action["abandon"].as_bool() == Some(true))
+                    } else if action["updateGoal"].as_bool() == Some(true) {
+                        panel.start_goal_update(host, context, field("source"), field("tip"))
+                    } else {
+                        panel.start_comparison(host, context, field("source"), field("tip"))
+                    } {
                         Ok(()) => Ok(()),
                         Err(error) => {
                             let details = error.details().to_string();
@@ -4459,6 +4465,19 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsGoalHomeLoading", "ui.work_items_goal_home_loading"),
         ("workItemsGoalNew", "ui.work_items_goal_new"),
         ("workItemsGoalManual", "ui.work_items_goal_manual"),
+        ("workItemsManualDescription", "ui.work_items_manual_description"),
+        ("workItemsManualBack", "ui.work_items_manual_back"),
+        ("workItemsManualDestination", "ui.work_items_manual_destination"),
+        ("workItemsManualMerge", "ui.work_items_manual_merge"),
+        ("workItemsManualMergeCopy", "ui.work_items_manual_merge_copy"),
+        ("workItemsManualCopyNumber", "ui.work_items_manual_copy_number"),
+        ("workItemsManualOtherNumber", "ui.work_items_manual_other_number"),
+        ("workItemsManualUpdate", "ui.work_items_manual_update"),
+        ("workItemsManualSaved", "ui.work_items_manual_saved"),
+        ("workItemsManualResume", "ui.work_items_manual_resume"),
+        ("workItemsManualAbandon", "ui.work_items_manual_abandon"),
+        ("workItemsManualHandBack", "ui.work_items_manual_hand_back"),
+        ("workItemsAcceptDestinationChanged", "ui.work_items_accept_destination_changed"),
         ("workItemsGoalCompleted", "ui.work_items_goal_completed"),
         ("workItemsGoalHere", "ui.work_items_goal_here"),
         ("workItemsGoalLegacy", "ui.work_items_goal_legacy"),

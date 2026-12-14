@@ -3,6 +3,7 @@ import { Button } from '@/ds/components/Button';
 import { post } from '../host';
 import type { RequestConstraint, WorkItemsGoalProgress, WorkItemsHumanAnswer, WorkItemsHumanRequest, WorkItemsInbox } from '../host';
 import { destinationChoices, workItemRequestId } from './shared';
+import { WorkItemsReview } from './WorkItemsReview';
 
 type Props = { inbox: WorkItemsInbox; goal: WorkItemsGoalProgress; context?: string; activation?: string };
 type Draft = {
@@ -42,8 +43,8 @@ function WorkItemsResponse({ inbox, goal, item }: { inbox: WorkItemsInbox; goal:
 }
 
 /** Same controls and revision pin in the goal panel and in the bound conversation. */
-export function WorkItemsRequestCard({ inbox, goal, row, context, activation, editOnly = false, onClose }: Props & {
-  row: WorkItemsHumanRequest; editOnly?: boolean; onClose?: () => void;
+export function WorkItemsRequestCard({ inbox, goal, row, context, activation, editOnly = false, onClose, review }: Props & {
+  row: WorkItemsHumanRequest; editOnly?: boolean; onClose?: () => void; review?: { title: string; back: string };
 }) {
   const words = inbox.words!;
   const designs = inbox.designs ?? [];
@@ -109,7 +110,12 @@ export function WorkItemsRequestCard({ inbox, goal, row, context, activation, ed
   const action = {
     confirm: words.confirm, carry: words.carry, choose: words.review, setTarget: words.target,
   }[row.kind];
-  return <section data-work-items-request className="min-w-0 space-y-2 rounded-md border border-border bg-card p-3 text-sm">
+  const submit = () => {
+    if (!draft || !editing || !bound || !draft.title.trim()) return;
+    send({ kind: 'edit', title: draft.title.trim(), constraint: bound });
+  };
+  const Editor = review ? 'div' : 'form';
+  const card = <section data-work-items-request className="min-w-0 space-y-2 rounded-md border border-border bg-card p-3 text-sm">
     <h3 className="break-words font-semibold"><bdi>{row.title}</bdi></h3>
     <RequirementText description={row.description} quote={row.source?.quote} descriptionLabel={words.description} />
     {row.edited && <p>{words.edited}</p>}
@@ -119,10 +125,9 @@ export function WorkItemsRequestCard({ inbox, goal, row, context, activation, ed
     {constraint?.kind === 'volume' && <p>≤ {constraint.max_mm3} mm³</p>}
     {constraint?.kind === 'envelope' && <p>≤ {constraint.max_mm.join(' × ')} mm</p>}
     {editOnly && <WorkItemsResponse inbox={inbox} goal={row.goal} item={row.item} />}
-    {draft ? <form className="space-y-2" onSubmit={event => {
+    {draft ? <Editor className="space-y-2" onSubmit={review ? undefined : event => {
       event.preventDefault();
-      if (!editing || !bound || !draft.title.trim()) return;
-      send({ kind: 'edit', title: draft.title.trim(), constraint: bound });
+      submit();
     }}>
       <label className="block">{words.title}
         <input className="block w-full rounded border border-border bg-background p-1" value={draft.title}
@@ -164,11 +169,11 @@ export function WorkItemsRequestCard({ inbox, goal, row, context, activation, ed
           </label>)}
       </>}
       {stale && <p role="status">{words.changed}</p>}
-      <div className="flex flex-wrap gap-2">
+      {!review && <div className="flex flex-wrap gap-2">
         <Button size="sm" type="submit" aria-disabled={!editing || !bound || !draft.title.trim()}>{words.save}</Button>
         <Button size="sm" type="button" variant="ghost" disabled={submitting} onClick={() => { setDraft(null); onClose?.(); }}>{words.cancel}</Button>
-      </div>
-    </form> : editOnly ? <>
+      </div>}
+    </Editor> : editOnly ? <>
       {inbox.requests.filter(retry => retry.kind === 'carry' && retry.item === row.item).map(retry => {
         const target = inbox.goals.find(candidate => candidate.goal === retry.goal);
         return target && <div key={target.goal}>
@@ -176,7 +181,7 @@ export function WorkItemsRequestCard({ inbox, goal, row, context, activation, ed
           <WorkItemsRequestCard inbox={inbox} goal={target} row={retry} context={context} activation={activation} />
         </div>;
       })}
-      <Button size="sm" variant="ghost" onClick={onClose}>{words.cancel}</Button>
+      {!review && <Button size="sm" variant="ghost" onClick={onClose}>{words.cancel}</Button>}
     </> : <>
       {selector && <label className="block">{action}
         <select className="block w-full rounded border border-border bg-background p-1" aria-disabled={!enabled} aria-label={action}
@@ -198,4 +203,9 @@ export function WorkItemsRequestCard({ inbox, goal, row, context, activation, ed
       </div>
     </>}
   </section>;
+  return review && onClose ? <WorkItemsReview title={review.title}
+    back={{ label: review.back, run: onClose, disabled: submitting }}
+    primary={draft ? { label: words.save, run: submit, disabled: !editing || !bound || !draft.title.trim() } : undefined}>
+    {card}
+  </WorkItemsReview> : card;
 }
