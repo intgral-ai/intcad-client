@@ -740,7 +740,7 @@ fn dialog_step(baseline: &Baseline, windows: bool, gate: &TicketGate) -> DialogS
             step.next = Some(("baseline_checkout_branch_next", localize("ui.work_items_baseline_not_on_normal_line", &[("check", read.label())])));
             step.read = Some(read);
         } else if baseline.needs_identity && !baseline.identity_valid() {
-            let key = if step.name.trim().is_empty() || step.email.trim().is_empty() {
+            let key = if baseline.name.trim().is_empty() || baseline.email.trim().is_empty() {
                 "ui.work_items_baseline_identity_fields_next"
             } else {
                 "ui.work_items_baseline_identity_email_next"
