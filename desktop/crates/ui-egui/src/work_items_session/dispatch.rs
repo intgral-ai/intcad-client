@@ -1231,12 +1231,16 @@ fn execute(
                     .agent
                     .as_deref()
                     .ok_or_else(|| WorkFailure::new(Reason::Unavailable))?;
-                let plan = work_items::contribution::plan_contribution(&git, id, label, None)
-                    .map_err(read_failure)?;
-                check_writer()?;
+                // The goal's recorded design is what this copy opens. Plan against it, so a
+                // manifest whose first design is missing does not reject a valid selection.
                 let goal_design = work_items::kinds::goal(&work_items::format::item_bytes(&goal_item).map_err(read_failure)?)
                     .ok()
                     .and_then(|goal| goal.design_path);
+                let plan = work_items::contribution::plan_contribution_with_design(
+                    &git, id, label, None, goal_design.as_deref(),
+                )
+                .map_err(read_failure)?;
+                check_writer()?;
                 let started = work_items::action::with_write_admission(&admitted, || {
                     // Open the handle inside the scope so it carries the write token.
                     let scoped = work_items::Git::open_bounded(

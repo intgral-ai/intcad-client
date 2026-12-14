@@ -248,6 +248,19 @@ pub fn plan_contribution(
     label: &str,
     directory: Option<&Path>,
 ) -> Result<ContributionPlan, ContributionError> {
+    plan_contribution_with_design(git, item_id, label, directory, None)
+}
+
+/// Plan with the design the caller will open. When `design` is given, exactly that
+/// project-relative file must be in the task version; the manifest's first design is only
+/// required when the caller names none.
+pub fn plan_contribution_with_design(
+    git: &Git,
+    item_id: &str,
+    label: &str,
+    directory: Option<&Path>,
+    design: Option<&str>,
+) -> Result<ContributionPlan, ContributionError> {
     format::safe_id(item_id).map_err(|error| refused(super::RefusalReason::ItemUnavailable, error.to_string()))?;
     let label = clean_label(label)?;
     let task_ref = WorkItems::task_ref_for(item_id);
@@ -256,7 +269,14 @@ pub fn plan_contribution(
         .ok_or_else(|| refused(super::RefusalReason::ItemUnavailable, "the Work Item has no local task branch to contribute to"))?;
     let store = WorkItems::open(git.root())?;
     let item = store.load_at(item_id, &task_tip)?;
-    let _design = primary_design(git, &task_tip)?;
+    match design {
+        Some(design) => {
+            recorded_design(git, &task_tip, design)?;
+        }
+        None => {
+            primary_design(git, &task_tip)?;
+        }
+    }
     let mut uuid = format::new_id();
     let mut reference = format!("refs/heads/work/{item_id}/{uuid}");
     let mut free = false;
@@ -287,17 +307,6 @@ pub fn plan_contribution(
         directory,
         reference,
     })
-}
-
-/// Pre-fix: the selected design is not consulted; the manifest's first design is required.
-pub fn plan_contribution_with_design(
-    git: &Git,
-    item_id: &str,
-    label: &str,
-    directory: Option<&Path>,
-    _design: Option<&str>,
-) -> Result<ContributionPlan, ContributionError> {
-    plan_contribution(git, item_id, label, directory)
 }
 
 /// Create the contribution branch and its worktree. The plan is re-validated under the writer
@@ -402,20 +411,7 @@ fn start_contribution_tracked(
         ));
     }
     let design = match requested_design {
-        Some(design) => {
-            let path = Path::new(design);
-            if design.is_empty()
-                || path.is_absolute()
-                || path.components().any(|component| matches!(component, std::path::Component::ParentDir))
-                || git.tree_entry(&plan.task_tip, design)?.is_none()
-            {
-                return Err(refused(
-                    super::RefusalReason::ItemUnavailable,
-                    "the goal's recorded design is not in the contribution copy",
-                ));
-            }
-            design.to_owned()
-        }
+        Some(design) => recorded_design(git, &plan.task_tip, design)?,
         None => primary_design(git, &plan.task_tip)?,
     };
     if git.ref_target(&plan.reference)?.is_some() {
@@ -481,7 +477,7 @@ fn start_contribution_tracked(
         Ok(())
     };
     if super::action::require_write_admission(git).is_err() {
-        return Err(refused(super::RefusalReason::CheckoutChanged, "the original writer or checkout changed before starting the contribution"));
+        return Err(after_publication_refusal(git, plan, &commit));
     }
     let added = add_worktree(git, &directory, branch)
         .map_err(|error| error.to_string())
@@ -797,6 +793,40 @@ fn worktree_roots(git: &Git) -> Result<Vec<PathBuf>, ContributionError> {
     roots.sort();
     roots.dedup();
     Ok(roots)
+}
+
+/// The design a caller will open in the copy: a project-relative file in the task version.
+fn recorded_design(git: &Git, tip: &str, design: &str) -> Result<String, ContributionError> {
+    let path = Path::new(design);
+    if design.is_empty()
+        || path.is_absolute()
+        || path.components().any(|component| matches!(component, std::path::Component::ParentDir))
+        || git.tree_entry(tip, design)?.is_none()
+    {
+        return Err(refused(
+            super::RefusalReason::ItemUnavailable,
+            "the goal's recorded design is not in the contribution copy",
+        ));
+    }
+    Ok(design.to_owned())
+}
+
+/// A refusal after the contribution ref is durable is read back: the ref may be this start's
+/// own, so the caller must settle it as a partial write, never as "no effect".
+fn after_publication_refusal(git: &Git, plan: &ContributionPlan, commit: &str) -> ContributionError {
+    match git.ref_target(&plan.reference) {
+        Ok(Some(found)) if found == commit => ContributionError::Action(ActionError::Verification(
+            "the contribution branch was created but its checkout was not opened; refresh Tickets to see it".into(),
+        )),
+        Ok(Some(_)) => refused(
+            super::RefusalReason::CheckoutChanged,
+            "the original writer or checkout changed before starting the contribution",
+        ),
+        // The ref could not be read back, so the durable state is unknown: never claim no effect.
+        _ => ContributionError::Action(ActionError::Verification(
+            "the contribution branch may have been created; refresh Tickets to see whether the copy is listed".into(),
+        )),
+    }
 }
 
 /// The project's primary design at the task tip, repository-relative.

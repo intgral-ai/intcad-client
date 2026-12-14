@@ -493,6 +493,17 @@ fn deliver_with_review_held(
     }
     #[cfg(any(test, feature = "test-support"))]
     before_delivery_commit();
+    // The delivery commit is the object a receipt and a published ref can name. Recheck the
+    // admitted writer here, after the receipt verification, so a sign-out during it writes no
+    // commit at all.
+    if super::action::require_write_admission(git).is_err() {
+        return Err(DeliveryError::WriterRevoked);
+    }
+    if let Some(pins) = &goal_pins
+        && !(pins.authorized)()
+    {
+        return Err(DeliveryError::WriterRevoked);
+    }
     let commit = git.commit_object(&tree, &frozen.parents, &message)?;
     #[cfg(test)]
     super::action::tests::interrupt_at("delivery-commit");

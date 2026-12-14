@@ -1246,6 +1246,9 @@ fn publish_checkout_tracked(
     }
     #[cfg(any(test, feature = "test-support"))]
     before_checkout_install();
+    // Verification above may be long. Recheck immediately before installing so a writer that
+    // was closed during it leaves the checkout untouched.
+    require_write_admission(git)?;
     // Two-tree checkout refuses overwriting worktree changes instead of forcing a reset.
     checkout_two_trees(git, &update.old, &update.new)?;
     #[cfg(test)]
