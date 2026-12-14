@@ -589,7 +589,7 @@ type WorkItemsSnapshotString = `workItemsSnapshot${'Open' | 'Heading' | 'Close' 
   | 'JsonBlobSize' | 'JsonParserLimit' | 'JsonUnreadable'}`;
 
 type WorkItemsCopyString = `workItemsCopy${'Region' | 'EditingContribution' | 'EditingUnnamed' | 'EditingResult'
-  | 'EditingBranch' | 'Detached' | 'Reading'}`;
+  | 'Detached' | 'Reading'}`;
 
 type WorkItemsContributionString = `workItemsContribution${'Unnamed' | 'By' | 'InWindow' | 'Reading'}`;
 

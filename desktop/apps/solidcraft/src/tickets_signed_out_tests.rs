@@ -14,7 +14,7 @@ const WRITES: &[&str] = &[
     "ticket_work_items_decision_choose",
     "ticket_work_items_delegate_goal", "ticket_work_items_resume_goal", "ticket_work_items_requirement_write",
     "ticket_work_items_create", "ticket_work_items_edit", "ticket_work_items_comment",
-    "ticket_work_items_requirement_add", "ticket_work_items_compare", "ticket_work_items_compare_prepare",
+    "ticket_work_items_requirement_add", "ticket_work_items_compare", "ticket_work_items_compare_choose", "ticket_work_items_compare_prepare",
     "ticket_work_items_compare_publish", "ticket_work_items_delivery_open", "ticket_work_items_delivery_confirm",
     "ticket_work_items_third_open", "ticket_work_items_third_import",
     "ticket_work_items_contribution_start", "ticket_work_items_goal_confirm",
