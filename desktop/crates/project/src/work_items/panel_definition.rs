@@ -433,7 +433,29 @@ pub(super) fn create_base(git: &Git) -> Result<Option<DefinitionPin>, GitError> 
     if git.object_kind(&tip)?.as_deref() != Some("commit") {
         return Ok(None);
     }
+    // A goal's own copy (its task branch, a contribution from it, a child's branch) carries
+    // the goal's work; new work starts from the destination, not from someone's copy.
+    if checkout_goal(git, &tip)?.is_some() {
+        return Ok(None);
+    }
     Ok(Some(DefinitionPin { reference, tip }))
+}
+
+/// The goal whose definition the checked-out tip carries, if the open copy belongs to one.
+/// Only the tip's own tree is read: no history walk and no link following.
+fn checkout_goal(git: &Git, tip: &str) -> Result<Option<String>, GitError> {
+    let entries = git.text(&["ls-tree", "-r", "-z", "--name-only", tip, "--", ".intcad/work-items"])?;
+    for path in entries.split_terminator('\0').take(1024) {
+        let Some(id) = format::definition_id(path) else { continue };
+        format::safe_id(id).map_err(|error| GitError::Repository(error.to_string()))?;
+        let Some(bytes) = git.blob(tip, path)? else { continue };
+        if let Ok(item) = format::parse_item(&bytes)
+            && item.kind == "goal"
+        {
+            return Ok(Some(item.title));
+        }
+    }
+    Ok(None)
 }
 
 pub(super) fn edit_target(git: &Git, discovery: &Discovery) -> Result<Option<DefinitionPin>, WorkItemsError> {
@@ -778,6 +800,10 @@ pub(super) fn record(store: &WorkItems, actor: &Actor, request: &Request) -> Res
     let title = title.trim();
     let (id, bytes, creates, message) = match request {
         Request::Create(draft) => {
+            if let Some(title) = checkout_goal(git, parent)? {
+                return Ok(DefinitionResult::refused(super::RefusalReason::NewWorkFromMain,
+                    format!("the open copy belongs to the goal ‘{title}’; create new work from the destination")));
+            }
             if head != parent || create_base(git)?.as_ref() != Some(pin) {
                 return Ok(DefinitionResult::Stale);
             }

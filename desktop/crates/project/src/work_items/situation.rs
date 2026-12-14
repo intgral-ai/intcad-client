@@ -372,6 +372,8 @@ pub enum RefusalReason {
     ItemInGoal,
     /// The change carries a goal's own work, so the goal must accept it first.
     GoalWork,
+    /// New work was started from a goal's own copy instead of the destination.
+    NewWorkFromMain,
     /// Entered information is missing or invalid.
     InvalidInput,
     /// A specific reason was not recorded.
@@ -430,6 +432,7 @@ impl RefusalReason {
             Self::SelectMainline => "select_mainline",
             Self::ItemInGoal => "item_in_goal",
             Self::GoalWork => "goal_work",
+            Self::NewWorkFromMain => "new_work_from_main",
             Self::InvalidInput => "invalid_input",
             Self::Unspecified => "unspecified",
         }
@@ -485,6 +488,7 @@ impl RefusalReason {
             "select_mainline" => Self::SelectMainline,
             "item_in_goal" => Self::ItemInGoal,
             "goal_work" => Self::GoalWork,
+            "new_work_from_main" => Self::NewWorkFromMain,
             "invalid_input" => Self::InvalidInput,
             "unspecified" => Self::Unspecified,
             _ => return None,
@@ -666,6 +670,10 @@ impl RefusalReason {
                 "This change includes work of the goal {file} that has not been accepted.",
                 "此更改包含目标 {file} 尚未验收的工作。",
             ),
+            Self::NewWorkFromMain => (
+                "New work starts from the main design.",
+                "新工作从主设计开始。",
+            ),
             Self::InvalidInput => (
                 "Some information is missing or not valid.",
                 "部分信息缺失或无效。",
@@ -843,6 +851,10 @@ impl RefusalReason {
                 "Add it to the goal, then accept the goal.",
                 "请将其添加到目标中，然后验收目标。",
             ),
+            Self::NewWorkFromMain => (
+                "Switch to the main design, then create it.",
+                "请切换到主设计，然后创建。",
+            ),
             Self::InvalidInput => (
                 "Check what you entered, then try again.",
                 "请检查输入内容，然后重试。",
@@ -883,7 +895,7 @@ impl Situation {
 }
 
 impl RefusalReason {
-    pub const ALL: [Self; 50] = [
+    pub const ALL: [Self; 51] = [
         Self::SaveOrDiscardChanges, Self::FinishEditing, Self::WaitForSave, Self::SignIn,
         Self::AlreadyDone, Self::Folder, Self::FileChanged, Self::LineEndings, Self::PersonOnly,
         Self::CloseComparison, Self::SelectItem, Self::ProjectUnavailable, Self::CheckoutChanged,
@@ -895,7 +907,7 @@ impl RefusalReason {
         Self::NameTaken, Self::ChooseEachFile, Self::NothingToRecord, Self::NothingToRecover,
         Self::ItemNoLongerListed, Self::ComparisonClosed, Self::SelectVersion, Self::CannotUndo,
         Self::NotReady, Self::TryAgain, Self::ConfirmReplacement, Self::SelectMainline,
-        Self::ItemInGoal, Self::GoalWork,
+        Self::ItemInGoal, Self::GoalWork, Self::NewWorkFromMain,
         Self::InvalidInput, Self::Unspecified,
     ];
 
@@ -907,7 +919,7 @@ impl RefusalReason {
             | Self::ChooseEachFile | Self::SelectVersion | Self::CannotUndo
             | Self::ConfirmReplacement | Self::SelectMainline | Self::InvalidInput
             | Self::ContributionLabel | Self::NameTaken
-            | Self::ItemInGoal | Self::GoalWork
+            | Self::ItemInGoal | Self::GoalWork | Self::NewWorkFromMain
             | Self::SavedNotRecordedNoRetry | Self::SavedDesignName | Self::PublishOpenTask | Self::RecordNowNoRetry | Self::RecordOpenDesign
             | Self::RecordUnfinishedProject => Action::None,
             Self::RecordUnverified | Self::RecordFilesIncomplete => Action::Recover,
