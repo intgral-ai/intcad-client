@@ -1566,6 +1566,30 @@ pub(crate) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
     ctx.request_repaint();
 }
 
+/// What `work_item.inspect` tells the assistant about one item: the summary a list gives, plus
+/// the item's own words and the typed members its kind defines (`work_items::kinds`), so the
+/// assistant can work to a requirement's bounds and source and follow a recorded choice. The
+/// project command refuses a definition whose typed members do not validate, so only validated
+/// members reach here; members of unknown kinds or newer writers are left out.
+fn inspected_item(raw: &Value, summary: Value) -> Value {
+    let mut item = summary;
+    if let Some(description) = raw["description"].as_str().filter(|text| !text.is_empty()) {
+        item["description"] = json!(description);
+    }
+    let members: &[&str] = match raw["kind"].as_str() {
+        Some("requirement") => &["state", "volume_limit", "envelope", "source", "proposed_by", "confirmed_by"],
+        Some("decision") => &["alternatives", "choice"],
+        Some("goal") => &["delivery_target", "design_path"],
+        _ => &[],
+    };
+    for member in members {
+        if let Some(value) = raw.get(*member).filter(|value| !value.is_null()) {
+            item[*member] = value.clone();
+        }
+    }
+    item
+}
+
 fn chat_result(kind: Kind, value: Value) -> Value {
     let item = |item: &Value| {
         let links: Vec<_> = item["links"]
@@ -1589,7 +1613,7 @@ fn chat_result(kind: Kind, value: Value) -> Value {
             json!({"item":item(&value["item"]), "version": value["commit"]})
         }
         Kind::Inspect => {
-            json!({"item":item(&value["item"]), "version":value["version"]})
+            json!({"item":inspected_item(&value["item"], item(&value["item"])), "version":value["version"]})
         }
         Kind::List => json!({"items":items("items")}),
         Kind::OpenDecisions => json!({"decisions":items("decisions")}),

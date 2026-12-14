@@ -1350,6 +1350,27 @@ fn window_work_close_and_deliver_budget_12_and_50_goals() {
 }
 
 #[test]
+fn window_work_inspect_returns_what_the_item_asks_for() {
+    let mut fixture = Goal::new();
+    bind_window_goal(&mut fixture);
+    set_goal_member(&mut fixture, "description", json!("Keep the bracket light."));
+    set_goal_member(&mut fixture, "design_path", json!("Box.sc"));
+    let run = ui::agent_chat::test_run_work_command;
+    let goal = run(&mut fixture.app, &fixture.ctx, "work_item.inspect", json!({"id": "goal"}));
+    assert_eq!(goal["ok"], true, "{goal}");
+    assert_eq!(goal["item"]["description"], "Keep the bracket light.", "{goal}");
+    assert_eq!(goal["item"]["design_path"], "Box.sc", "{goal}");
+    let limit = run(&mut fixture.app, &fixture.ctx, "work_item.inspect", json!({"id": "limit"}));
+    assert_eq!(limit["ok"], true, "{limit}");
+    assert_eq!(limit["item"]["volume_limit"], json!({"path": "Box.sc", "max_mm3": 25}), "{limit}");
+    // A list stays a summary: the assistant inspects an item for its details.
+    let list = run(&mut fixture.app, &fixture.ctx, "work_item.list", json!({}));
+    assert_eq!(list["ok"], true, "{list}");
+    let rows = list["items"].as_array().expect("listed items");
+    assert!(rows.iter().all(|row| row.get("description").is_none() && row.get("volume_limit").is_none()), "{list}");
+}
+
+#[test]
 fn window_work_inspect_refuses_a_malformed_typed_definition() {
     let mut fixture = Goal::new();
     bind_window_goal(&mut fixture);
