@@ -35,8 +35,10 @@ export function GoalHandoffForm({ editor, context, designs, receipt, pending, in
   const submittedActivation = useRef<string>();
   const intent = useRef<HTMLTextAreaElement>(null);
   const current = receipt?.request === request ? receipt : null;
-  const verificationNeeded = !!pending || current?.status === 'unverified' || noAnswer;
-  const busy = !current && (sending || (request !== null && !noAnswer));
+  // A partial record is finished by submitting this same request again, not by starting another.
+  const partial = current?.status === 'partial' && !noAnswer ? current : null;
+  const verificationNeeded = !partial && (!!pending || current?.status === 'unverified' || noAnswer);
+  const busy = sending || (request !== null && !noAnswer && !current);
   const saved = current?.status === 'recorded';
   const acted = useRef(false);
   const lines = requirements.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
@@ -62,7 +64,7 @@ export function GoalHandoffForm({ editor, context, designs, receipt, pending, in
   return <form hidden={!visible} className="space-y-3 rounded-lg border border-border bg-card p-3" onSubmit={event => {
     event.preventDefault();
     if (!canWrite || busy || verificationNeeded || !ready || saved) return;
-    const id = workItemRequestId();
+    const id = request ?? workItemRequestId();
     submittedActivation.current = lastTickets()?.ticketActivation;
     setRequest(id);
     setNoAnswer(false);
@@ -88,6 +90,10 @@ export function GoalHandoffForm({ editor, context, designs, receipt, pending, in
       </label>
     </fieldset>
     {busy && <p role="status" className="text-sm">{words.workItemsHandoffRecording}</p>}
+    {partial && <div role="status" className="space-y-1 text-sm">
+      <p>{words.workItemsHandoffPartial}</p>
+      <ul className="list-disc pl-5">{partial.recorded.map((title, at) => <li key={at}>{title}</li>)}</ul>
+    </div>}
     {current?.status === 'recorded' && <p role="status" className="text-sm">{words.workItemsHandoffRecorded}</p>}
     {verificationNeeded && <p role="alert" className="text-sm">{words.workItemsHandoffUnlinked}</p>}
     {current?.status === 'unverified' && <TechnicalDetails words={words} text={current.error.details} />}

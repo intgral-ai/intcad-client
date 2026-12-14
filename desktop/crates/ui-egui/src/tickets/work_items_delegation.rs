@@ -179,7 +179,10 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, kind: &str, actio
         .ok_or_else(unavailable)?.to_owned();
     let definition = kind == "ticket_work_items_delegate_goal";
     let (change, definition) = if definition {
-        if pipeline.pending_request(app).is_some()
+        // A stopped request keeps its identity: the same person may finish it, but no other
+        // request (nor another account) is taken while it waits.
+        let waiting = pipeline.pending.iter().find(|pending| pending.owner.checkout == owner.checkout);
+        if waiting.is_some_and(|pending| pending.request != request || pending.owner.account != owner.account)
             || pipeline.absent.iter().any(|(checkout, id)| checkout == &owner.checkout && id == &request)
         {
             return Err(unavailable());
@@ -288,7 +291,7 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
                 if !write.checking {
                     pipeline.pending.push(PendingDefinition { owner: write.owner.clone(), request: write.request.clone(), draft });
                 }
-            } else {
+            } else if !matches!(result, DefinitionResult::Partial { .. }) {
                 pipeline.pending.retain(|pending| &pending.owner.checkout != checkout);
                 if matches!(result, DefinitionResult::Absent) {
                     pipeline.absent.push((checkout.clone(), write.request.clone()));

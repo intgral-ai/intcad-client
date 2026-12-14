@@ -497,6 +497,7 @@ export type TicketStringKey =
   | 'workItemsHandoffIntent' | 'workItemsHandoffDesign' | 'workItemsHandoffRequirements' | 'workItemsHandoffExtract'
   | 'workItemsHandoffSubmit' | 'workItemsHandoffRecording' | 'workItemsHandoffRecorded' | 'workItemsHandoffOpen'
   | 'workItemsHandoffBound' | 'workItemsHandoffUnverified' | 'workItemsHandoffUnlinked' | 'workItemsHandoffRecheck'
+  | 'workItemsHandoffPartial'
   | 'workItemsSetupAction' | 'workItemsSetupHint'
   | 'workItemsRecordRecording' | 'workItemsRecordRecorded' | 'workItemsRecordNoChange' | 'workItemsRecordSuperseded'
   | 'workItemsRecordSupersededSaveAgain'
@@ -998,6 +999,7 @@ interface WorkItemPublication { item: string; reference: string; commit: string 
 export type WorkItemDefinitionReceipt = { request: string; operation: 'create' | 'edit' } & (
   | { status: 'unverified'; error: WorkItemsError }
   | { status: 'absent' }
+  | { status: 'partial'; recorded: string[] }
   | ({ status: 'recorded' } & WorkItemPublication)
   | ({ status: 'uncertain'; error: WorkItemsError } & WorkItemPublication)
   | { status: 'stale' }

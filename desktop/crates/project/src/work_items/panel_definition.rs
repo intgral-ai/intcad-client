@@ -202,6 +202,9 @@ pub enum DefinitionResult {
     /// A multi-record create can be reconciled by reusing its reserved request IDs.
     Unverified { error: super::PageError },
     Absent,
+    /// Some of the request's records exist without its goal. The person finishes this same
+    /// request; `recorded` names what already exists, so nothing is recorded twice.
+    Partial { recorded: Vec<String> },
     Stale,
     Refused {
         error: super::PageError,

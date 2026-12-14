@@ -2286,11 +2286,18 @@ pub(crate) fn queue_goal_continuation(app: &mut SolveApp) {
 }
 
 /// Queue one continuation turn with a specific prompt, through the same waiting-handoff path.
-/// Returns whether the choice will continue; a refused queue is reported as stopped, not silent.
+/// A prompt already waiting absorbs this one. Returns whether the choice will continue; a refused
+/// queue is reported as stopped, not silent.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn queue_goal_continuation_with(app: &mut SolveApp, text: String) -> bool {
-    // One waiting continuation already carries this turn.
-    if app.agent_chat.goal_handoff.is_some() {
+    // One waiting turn carries every choice recorded before it starts: a second choice joins the
+    // prompt instead of being dropped, so the assistant sees each of them.
+    if let Some(waiting) = app.agent_chat.goal_handoff.as_mut() {
+        if !waiting.text.split('\n').any(|line| line == text) {
+            waiting.text.push('\n');
+            waiting.text.push_str(&text);
+        }
+        crate::tickets::work_items_inbox::note_continuation_stalled(app, false);
         return true;
     }
     // A continuation needs a live assistant session; a bare page test has none.

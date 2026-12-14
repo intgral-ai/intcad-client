@@ -4859,6 +4859,7 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsHandoffBound", "ui.work_items_handoff_bound"),
         ("workItemsHandoffUnverified", "ui.work_items_handoff_unverified"),
         ("workItemsHandoffUnlinked", "ui.work_items_handoff_unlinked"),
+        ("workItemsHandoffPartial", "ui.work_items_handoff_partial"),
         ("workItemsHandoffRecheck", "ui.work_items_handoff_recheck"),
         ("workItemsActivity", "ui.work_items_activity"),
         ("workItemsComment", "ui.work_items_comment"),

@@ -753,7 +753,20 @@ impl WorkItems {
         format::safe_id(request)?;
         let reference = task_ref(&reserved_panel_id(request, "goal"));
         if self.git.ref_target(&reference)?.is_none() {
-            return Ok(super::panel::DefinitionResult::Absent);
+            // A stopped write can leave some of the request's requirements and no goal. Name
+            // them, so the person finishes this request instead of starting a second set.
+            let mut recorded = Vec::new();
+            for index in 0..draft.requirements.len() {
+                let id = reserved_panel_id(request, &format!("requirement/{index}"));
+                if let Some((_, _, item)) = self.local_definition(&id)? {
+                    recorded.push(item.title);
+                }
+            }
+            return Ok(if recorded.is_empty() {
+                super::panel::DefinitionResult::Absent
+            } else {
+                super::panel::DefinitionResult::Partial { recorded }
+            });
         }
         let item = self.record_delegated_goal(actor, request, draft, true)?;
         let commit = self.load(&item)?.tip;
@@ -3321,7 +3334,15 @@ mod tests {
 
     #[test]
     fn a_stopped_delegation_reads_back_its_recorded_requirements_and_resubmits_without_duplicates() {
-        let (root, git) = project_fixture();
+        let root = test_support::scratch_repo();
+        let design = root.join("Bracket.sc");
+        let mut engine = solidcraft_engine::Session::default();
+        engine.execute("solid.box", &json!({"length":2,"width":3,"height":4})).unwrap();
+        std::fs::write(&design, solidcraft_io::write_design(&engine.doc)).unwrap();
+        crate::project::attach(&design).expect("a project can be attached");
+        let git = Git::open(&root).expect("the repository opens");
+        git.text(&["add", "-A"]).expect("the project files stage");
+        git.text(&["commit", "-qm", "project files"]).expect("the project files commit");
         let store = WorkItems::open(&root).unwrap();
         let alice = Actor::human("alice").unwrap();
         let draft = GoalDelegation {
