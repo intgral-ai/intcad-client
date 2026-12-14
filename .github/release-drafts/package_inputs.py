@@ -40,10 +40,15 @@ resolve to the trusted SHA, working-tree edits are ignored, and nothing in the
 control tree is imported or executed. The build policy constants are parsed as
 data with ``ast`` and only plain top-level literal assignments are accepted.
 
-``export_candidate`` materialises the admitted commit's tree into a new, empty
-directory with ``git archive`` (replacement objects disabled) and verifies the
-exported ``desktop/Cargo.lock`` SHA-256 against the binding. Later steps use
-only the exported directory.
+``export_candidate`` materialises the admitted commit's tree directly from Git
+objects into a new, empty directory (replacement objects and all Git
+configuration disabled), so ``.gitattributes`` such as ``export-ignore`` or
+``export-subst`` cannot omit or rewrite files. It lists the tree with
+``ls-tree -r -z --full-tree``, accepts only regular ``100644``/``100755``
+blobs, refuses ``120000`` symlinks and ``160000`` gitlinks, writes each blob
+from ``cat-file --batch`` with mode 0644/0755, re-hashes the exported inventory
+against the tree, and verifies the exported ``desktop/Cargo.lock`` SHA-256
+against the binding. Later steps use only the exported directory.
 
 This module reads only. It downloads into a private directory, does not run a
 packager, does not upload, and does not approve the waiting environment. The
@@ -54,13 +59,14 @@ those links stay caller-trusted exactly as the existing lanes document.
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import ast
+import hashlib
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import stat
 import subprocess
 import sys
-import tarfile
+import tempfile
 import time
 from typing import Protocol
 from urllib.request import ProxyHandler, Request, build_opener
@@ -120,6 +126,10 @@ MAX_ARTIFACT_PAGE_BYTES = 4 * 1024 * 1024
 MAX_PENDING_BYTES = 256 * 1024
 MAX_CONTROL_BYTES = 8 * 1024 * 1024
 MAX_SOURCE_BYTES = 8 * 1024 * 1024
+MAX_LISTING_BYTES = 64 * 1024 * 1024
+MAX_EXPORT_ENTRIES = 200_000
+MAX_EXPORT_FILE_BYTES = 2 * 1024 * 1024 * 1024
+MAX_EXPORT_BYTES = 4 * 1024 * 1024 * 1024
 MAX_JOBS = 100
 MAX_ARTIFACTS = 500
 MAX_ARTIFACT_PAGES = 5
@@ -316,10 +326,11 @@ def export_candidate(repository: Path, release: ReleaseInputs,
                      destination: Path) -> Path:
     """Materialise the admitted commit's tree into a new, empty directory.
 
-    The commit must exist in ``repository`` (with Git replacement objects
-    disabled), its tree and the exported ``desktop/Cargo.lock`` must equal the
-    binding, and ``destination`` must be new or empty. Working-tree state such
-    as ignored, ``assume-unchanged`` or ``skip-worktree`` files is irrelevant.
+    Objects, not the working tree or ``git archive``, are the source: the
+    admitted commit and its tree must exist with replacement objects disabled,
+    and only regular blobs are written (symlinks, gitlinks, devices and unsafe
+    paths are refused) with modes 0644/0755. The exported inventory is re-hashed
+    against the tree listing and ``desktop/Cargo.lock`` must equal the binding.
     This does not build, qualify or accept the candidate.
     """
     _require_posix()
@@ -329,15 +340,22 @@ def export_candidate(repository: Path, release: ReleaseInputs,
                     "candidate repository is missing")
     binding = release.binding
     revision = binding["sourceRevision"]
-    resolved = _git_text(repository, "candidate commit", "rev-parse", "--verify",
-                         f"{revision}^{{commit}}").strip()
-    intake._require(resolved == revision, "candidate commit is unavailable")
-    tree = _git_text(repository, "candidate tree", "rev-parse", "--verify",
-                     f"{revision}^{{tree}}").strip()
-    intake._require(tree == binding["sourceTree"],
-                    "candidate tree differs from the approved source")
-    _prepare_destination(destination)
-    _archive_tree(repository, revision, destination)
+    with tempfile.TemporaryDirectory(prefix="intcad-export-git-") as home:
+        resolved = _git_text(
+            repository, "candidate commit", home, "rev-parse", "--verify",
+            f"{revision}^{{commit}}",
+        ).strip()
+        intake._require(resolved == revision, "candidate commit is unavailable")
+        tree = _git_text(
+            repository, "candidate tree", home, "rev-parse", "--verify",
+            f"{revision}^{{tree}}",
+        ).strip()
+        intake._require(tree == binding["sourceTree"],
+                        "candidate tree differs from the approved source")
+        _prepare_destination(destination)
+        listing = _tree_listing(repository, revision, home)
+        _write_blobs(repository, home, listing, destination)
+        _verify_export(destination, listing)
     try:
         raw = intake._read_regular(destination / SOURCE_LOCK, MAX_SOURCE_BYTES,
                                    "exported Desktop lock")
@@ -594,29 +612,34 @@ def _approved_release(control, trusted_control_sha, *, run_id, workflow_sha):
     """Return the owner-approved binding read from the trusted control blobs."""
     intake._require(isinstance(control, Path) and control.is_absolute()
                     and control.is_dir(), "control checkout is missing")
-    _require_no_replace_refs(control)
-    _require_control_commit(control, trusted_control_sha)
-    policy = _policy_constants(
-        _control_blob(control, trusted_control_sha, CONTROL_POLICY),
-    )
-    source = {
-        "ref": policy["SOURCE_REF"],
-        "revision": policy["SOURCE_COMMIT"],
-        "tree": policy["SOURCE_TREE"],
-        "lockSha256": "sha256:" + policy["LOCK_SHA256"],
-    }
-    engine = policy["ENGINE_REV"]
-    try:
-        approved = admission_module.approved_admission_from_bytes(
-            _control_blob(control, trusted_control_sha, CONTROL_APPROVALS),
-            source_revision=source["revision"],
+    with tempfile.TemporaryDirectory(prefix="intcad-control-git-") as home:
+        _require_no_replace_refs(control, home)
+        _require_control_commit(control, trusted_control_sha, home)
+        policy = _policy_constants(
+            _control_blob(control, trusted_control_sha, CONTROL_POLICY, home),
         )
-    except admission_module.AdmissionError as error:
-        raise Refused(str(error)) from None
-    qualification = _control_blob(
-        control, trusted_control_sha, CONTROL_QUALIFICATION,
-    )
-    contract = _control_blob(control, trusted_control_sha, CONTROL_CONTRACT)
+        source = {
+            "ref": policy["SOURCE_REF"],
+            "revision": policy["SOURCE_COMMIT"],
+            "tree": policy["SOURCE_TREE"],
+            "lockSha256": "sha256:" + policy["LOCK_SHA256"],
+        }
+        engine = policy["ENGINE_REV"]
+        try:
+            approved = admission_module.approved_admission_from_bytes(
+                _control_blob(
+                    control, trusted_control_sha, CONTROL_APPROVALS, home,
+                ),
+                source_revision=source["revision"],
+            )
+        except admission_module.AdmissionError as error:
+            raise Refused(str(error)) from None
+        qualification = _control_blob(
+            control, trusted_control_sha, CONTROL_QUALIFICATION, home,
+        )
+        contract = _control_blob(
+            control, trusted_control_sha, CONTROL_CONTRACT, home,
+        )
     intake._require(
         _BARE_SHA256.fullmatch(policy["LOCK_SHA256"]) is not None
         and _BARE_SHA256.fullmatch(policy["QUALIFICATION_SHA256"]) is not None
@@ -695,42 +718,52 @@ def _policy_bindings(node):
             yield alias.asname or alias.name
 
 
-def _require_no_replace_refs(control):
-    refs = _git_text(control, "control replace refs", "for-each-ref",
+def _require_no_replace_refs(control, home):
+    refs = _git_text(control, "control replace refs", home, "for-each-ref",
                      "--format=%(refname)", "refs/replace/")
     intake._require(not refs.strip(), "control repository uses replace objects")
 
 
-def _require_control_commit(control, trusted_control_sha):
+def _require_control_commit(control, trusted_control_sha, home):
     resolved = _git_text(
-        control, "control commit", "rev-parse", "--verify",
+        control, "control commit", home, "rev-parse", "--verify",
         f"{trusted_control_sha}^{{commit}}",
     ).strip()
     intake._require(resolved == trusted_control_sha,
                     "control commit is not the trusted revision")
 
 
-def _control_blob(control, revision, relative):
-    raw = _git_bytes(control, f"control file {relative.as_posix()!r}",
+def _control_blob(control, revision, relative, home):
+    raw = _git_bytes(control, f"control file {relative.as_posix()!r}", home,
                      "cat-file", "blob", f"{revision}:{relative.as_posix()}")
     intake._require(0 < len(raw) <= MAX_CONTROL_BYTES,
                     f"control file {relative.as_posix()!r} is unavailable")
     return raw
 
 
-def _git_environment():
+def _git_environment(home):
     environment = dict(os.environ)
-    environment["GIT_NO_REPLACE_OBJECTS"] = "1"
-    environment["GIT_TERMINAL_PROMPT"] = "0"
+    environment.update({
+        "GIT_NO_REPLACE_OBJECTS": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_ATTR_NOSYSTEM": "1",
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(home),
+    })
     return environment
 
 
-def _git_text(path, label, *arguments):
+def _git_command(path, home, *arguments):
+    return ["git", "--no-replace-objects", "-C", str(path), *arguments]
+
+
+def _git_text(path, label, home, *arguments):
     try:
         result = subprocess.run(
-            ["git", "--no-replace-objects", "-C", str(path), *arguments],
-            capture_output=True, text=True, timeout=GIT_TIMEOUT,
-            env=_git_environment(),
+            _git_command(path, home, *arguments), capture_output=True,
+            text=True, timeout=GIT_TIMEOUT, env=_git_environment(home),
         )
     except (OSError, subprocess.SubprocessError):
         raise Refused(f"{label} is unavailable") from None
@@ -738,12 +771,11 @@ def _git_text(path, label, *arguments):
     return result.stdout
 
 
-def _git_bytes(path, label, *arguments):
+def _git_bytes(path, label, home, *arguments):
     try:
         result = subprocess.run(
-            ["git", "--no-replace-objects", "-C", str(path), *arguments],
-            capture_output=True, timeout=GIT_TIMEOUT,
-            env=_git_environment(),
+            _git_command(path, home, *arguments), capture_output=True,
+            timeout=GIT_TIMEOUT, env=_git_environment(home),
         )
     except (OSError, subprocess.SubprocessError):
         raise Refused(f"{label} is unavailable") from None
@@ -766,62 +798,159 @@ def _prepare_destination(destination):
         raise Refused("candidate destination cannot be created") from None
 
 
-def _archive_tree(repository, revision, destination):
+def _tree_listing(repository, revision, home):
+    """Return the ordered (path, mode, blob id) listing of the commit's tree."""
+    raw = _git_bytes(repository, "candidate tree listing", home, "ls-tree",
+                     "-r", "-z", "--full-tree", revision)
+    intake._require(0 < len(raw) <= MAX_LISTING_BYTES,
+                    "candidate tree listing is out of bounds")
+    listing, seen = [], set()
+    for record in raw.split(b"\0"):
+        if not record:
+            continue
+        intake._require(b"\t" in record, "candidate tree entry is malformed")
+        meta, raw_path = record.split(b"\t", 1)
+        fields = meta.split(b" ")
+        intake._require(len(fields) == 3, "candidate tree entry is malformed")
+        mode, kind, oid = (fields[0].decode(), fields[1], fields[2].decode())
+        try:
+            path = raw_path.decode("utf-8")
+        except UnicodeDecodeError:
+            raise Refused("candidate tree path is not UTF-8") from None
+        parts = path.split("/")
+        intake._require(
+            bool(path) and not path.startswith("/") and "\\" not in path
+            and "\x00" not in path
+            and all(part not in ("", ".", "..") for part in parts)
+            and path not in seen,
+            "candidate tree path is unsafe")
+        intake._require(mode not in ("120000", "160000"),
+                        "candidate tree refuses a symlink or gitlink")
+        intake._require(mode in ("100644", "100755") and kind == b"blob",
+                        "candidate tree entry is not a regular blob")
+        intake._require(
+            (len(oid) == 40 and re.fullmatch(r"[0-9a-f]{40}", oid) is not None)
+            or (len(oid) == 64 and re.fullmatch(r"[0-9a-f]{64}", oid) is not None),
+            "candidate tree object id is invalid")
+        seen.add(path)
+        listing.append((path, mode, oid))
+    intake._require(len(listing) <= MAX_EXPORT_ENTRIES,
+                    "candidate tree has too many entries")
+    return listing
+
+
+def _write_blobs(repository, home, listing, destination):
+    """Write every listed blob from ``cat-file --batch`` into the destination."""
     try:
         process = subprocess.Popen(
-            ["git", "--no-replace-objects", "-C", str(repository),
-             "archive", "--format=tar", revision],
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            env=_git_environment(),
+            _git_command(repository, home, "cat-file", "--batch"),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, env=_git_environment(home),
         )
     except (OSError, subprocess.SubprocessError):
-        raise Refused("candidate archive is unavailable") from None
+        raise Refused("candidate blob reader is unavailable") from None
+    written = 0
     try:
-        _extract_tree(process.stdout, destination)
+        for path, mode, oid in listing:
+            process.stdin.write(oid.encode("ascii") + b"\n")
+            process.stdin.flush()
+            header = process.stdout.readline()
+            fields = header.rstrip(b"\n").split(b" ")
+            intake._require(len(fields) == 3
+                            and fields[0].decode("ascii") == oid
+                            and fields[1] == b"blob"
+                            and fields[2].isdigit(),
+                            "candidate blob header is invalid")
+            size = int(fields[2])
+            intake._require(0 <= size <= MAX_EXPORT_FILE_BYTES,
+                            "candidate blob is out of bounds")
+            target = destination.joinpath(*path.split("/"))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("xb") as output:
+                remaining = size
+                while remaining:
+                    block = process.stdout.read(min(1024 * 1024, remaining))
+                    intake._require(bool(block), "candidate blob is truncated")
+                    output.write(block)
+                    remaining -= len(block)
+            intake._require(process.stdout.read(1) == b"\n",
+                            "candidate blob framing is invalid")
+            target.chmod(0o755 if mode == "100755" else 0o644)
+            written += size
+            intake._require(written <= MAX_EXPORT_BYTES,
+                            "candidate export exceeds its byte limit")
+    except (OSError, subprocess.SubprocessError) as error:
+        raise Refused("candidate blob reader failed") from error
     finally:
+        process.stdin.close()
         process.stdout.close()
         try:
             code = process.wait(timeout=GIT_TIMEOUT)
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
-            raise Refused("candidate archive timed out") from None
-    intake._require(code == 0, "candidate archive failed")
+            raise Refused("candidate blob reader timed out") from None
+    intake._require(code == 0, "candidate blob reader failed")
 
 
-def _extract_tree(stream, destination):
-    seen = set()
+def _verify_export(destination, listing):
+    """Re-hash the exported inventory and require it to equal the tree listing."""
+    expected = {path: (mode, oid) for path, mode, oid in listing}
+    intake._require(len(expected) == len(listing),
+                    "candidate tree has duplicate paths")
+    observed, directories = set(), set()
     try:
-        with tarfile.open(fileobj=stream, mode="r|") as archive:
-            for member in archive:
-                name = member.name
-                parts = name.split("/")
+        for root, dirs, files in os.walk(destination,
+                                         onerror=producer._walk_error):
+            current = Path(root)
+            for name in dirs:
+                path = current / name
+                intake._require(stat.S_ISDIR(path.lstat().st_mode),
+                                "exported member is not a directory")
+                directories.add(path.relative_to(destination).as_posix())
+            for name in files:
+                path = current / name
+                key = path.relative_to(destination).as_posix()
+                intake._require(key in expected,
+                                "exported inventory has an unexpected file")
+                mode, oid = expected[key]
+                info = path.lstat()
                 intake._require(
-                    bool(name) and not name.startswith("/")
-                    and "\\" not in name and "\x00" not in name
-                    and all(part not in ("", ".", "..") for part in parts)
-                    and name not in seen,
-                    "candidate archive member is unsafe")
-                seen.add(name)
-                target = destination.joinpath(*parts)
-                if member.isdir():
-                    target.mkdir(parents=True, exist_ok=True)
-                    target.chmod(stat.S_IMODE(member.mode))
-                    continue
-                intake._require(member.isreg() and not member.issparse(),
-                                "candidate archive member is unsafe")
-                target.parent.mkdir(parents=True, exist_ok=True)
-                source = archive.extractfile(member)
-                intake._require(source is not None,
-                                "candidate archive member is unreadable")
-                with source, target.open("xb") as output:
-                    size, _ = producer._measure(
-                        source, output, byte_limit=member.size)
-                intake._require(size == member.size,
-                                "candidate archive member size mismatch")
-                target.chmod(stat.S_IMODE(member.mode))
-    except (tarfile.TarError, OSError, EOFError, producer.Refused) as error:
-        raise Refused("candidate archive is invalid") from error
+                    stat.S_ISREG(info.st_mode) and info.st_nlink == 1,
+                    "exported member is not a regular file")
+                intake._require(
+                    stat.S_IMODE(info.st_mode)
+                    == (0o755 if mode == "100755" else 0o644),
+                    "exported member mode differs from the tree")
+                with path.open("rb") as stream:
+                    intake._require(
+                        _blob_digest(stream, info.st_size, len(oid)) == oid,
+                        "exported member content differs from the tree")
+                observed.add(key)
+    except OSError as error:
+        raise Refused("exported inventory cannot be read") from error
+    intake._require(observed == set(expected),
+                    "exported inventory is incomplete")
+    implied = {str(parent) for name in expected
+               for parent in PurePosixPath(name).parents} - {"."}
+    intake._require(directories == implied,
+                    "exported directories differ from the tree")
+
+
+def _blob_digest(stream, size, oid_length):
+    algorithm = {40: "sha1", 64: "sha256"}.get(oid_length)
+    intake._require(algorithm is not None,
+                    "unsupported candidate object format")
+    digest = hashlib.new(algorithm)
+    digest.update(b"blob " + str(size).encode("ascii") + b"\0")
+    remaining = size
+    while remaining:
+        block = stream.read(min(1024 * 1024, remaining))
+        intake._require(bool(block), "exported member is truncated")
+        digest.update(block)
+        remaining -= len(block)
+    intake._require(stream.read(1) == b"", "exported member size differs")
+    return digest.hexdigest()
 
 
 def _release_documents(path, context, approved):

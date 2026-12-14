@@ -16,8 +16,8 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import os
 import subprocess
-import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -632,12 +632,13 @@ class LoadReleaseTests(ReleaseFixture):
             stderr=subprocess.DEVNULL,
         )
         self.assertNotEqual(naive, self.good_policy)
-        self.assertEqual(
-            package_inputs._control_blob(
-                self.control, original, package_inputs.CONTROL_POLICY,
-            ),
-            self.good_policy,
-        )
+        with tempfile.TemporaryDirectory() as home:
+            self.assertEqual(
+                package_inputs._control_blob(
+                    self.control, original, package_inputs.CONTROL_POLICY, home,
+                ),
+                self.good_policy,
+            )
         with self.assertRaisesRegex(package_inputs.Refused, "replace objects"):
             self.load()
 
@@ -977,6 +978,19 @@ class ExportCandidateTests(ReleaseFixture):
             self.directory / "export" if destination is None else destination,
         )
 
+    def with_source(self, release, revision, tree):
+        return replace(release, binding=release.binding | {
+            "sourceRevision": revision, "sourceTree": tree,
+        })
+
+    def commit_and_rebind(self, release):
+        git(self.source, "add", "-A")
+        git(self.source, "commit", "-qm", "candidate change")
+        return self.with_source(
+            release, git(self.source, "rev-parse", "HEAD"),
+            git(self.source, "rev-parse", "HEAD^{tree}"),
+        )
+
     def test_export_materialises_committed_bytes_despite_working_tree_state(self):
         release = self.load()
         git(self.source, "update-index", "--assume-unchanged",
@@ -1006,6 +1020,96 @@ class ExportCandidateTests(ReleaseFixture):
         self.export(release, destination)
         self.assertEqual((destination / "desktop/Cargo.toml").read_bytes(),
                          b"[workspace]\n")
+
+    def test_in_repo_attributes_do_not_omit_or_rewrite_files(self):
+        release = self.load()
+        (self.source / ".gitattributes").write_bytes(
+            b"desktop/Cargo.toml export-ignore\n"
+            b"desktop/stamped.txt export-subst\n"
+            b"bin/tool export-ignore\n")
+        (self.source / "desktop/stamped.txt").write_bytes(b"$Format:%H$\n")
+        tool = self.source / "bin/tool"
+        tool.parent.mkdir()
+        tool.write_bytes(b"#!/bin/sh\necho fixture\n")
+        tool.chmod(0o755)
+        release = self.commit_and_rebind(release)
+        destination = self.directory / "export"
+        self.export(release, destination)
+        self.assertEqual((destination / ".gitattributes").read_bytes(),
+                         b"desktop/Cargo.toml export-ignore\n"
+                         b"desktop/stamped.txt export-subst\n"
+                         b"bin/tool export-ignore\n")
+        self.assertEqual((destination / "desktop/Cargo.toml").read_bytes(),
+                         b"[workspace]\n")
+        self.assertEqual((destination / "desktop/stamped.txt").read_bytes(),
+                         b"$Format:%H$\n")
+        self.assertEqual((destination / "bin/tool").read_bytes(),
+                         b"#!/bin/sh\necho fixture\n")
+        self.assertEqual((destination / "bin/tool").stat().st_mode & 0o777,
+                         0o755)
+        self.assertEqual((destination / "desktop/Cargo.lock").stat().st_mode
+                         & 0o777, 0o644)
+
+    def test_global_attributes_cannot_omit_exported_files(self):
+        release = self.load()
+        attributes = self.directory / "global-attributes"
+        attributes.write_bytes(b"desktop/Cargo.toml export-ignore\n")
+        config = self.directory / "global-config"
+        config.write_bytes(
+            b"[core]\n\tattributesFile = " + str(attributes).encode() + b"\n")
+        destination = self.directory / "export"
+        with patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(config)}):
+            self.export(release, destination)
+        self.assertEqual((destination / "desktop/Cargo.toml").read_bytes(),
+                         b"[workspace]\n")
+
+    def test_user_attributes_file_cannot_omit_exported_files(self):
+        release = self.load()
+        home = self.directory / "fake-home"
+        (home / ".config/git").mkdir(parents=True)
+        (home / ".config/git/attributes").write_bytes(
+            b"desktop/Cargo.lock export-ignore\n")
+        destination = self.directory / "export"
+        with patch.dict(os.environ, {"HOME": str(home)}):
+            self.export(release, destination)
+        self.assertEqual((destination / "desktop/Cargo.lock").read_bytes(),
+                         linux_fixture.LOCK)
+
+    def test_symlink_tree_entry_is_refused(self):
+        release = self.load()
+        (self.source / "link").symlink_to("desktop/Cargo.lock")
+        release = self.commit_and_rebind(release)
+        with self.assertRaisesRegex(package_inputs.Refused,
+                                    "symlink or gitlink"):
+            self.export(release)
+
+    def test_gitlink_tree_entry_is_refused(self):
+        release = self.load()
+        git(self.source, "update-index", "--add", "--cacheinfo",
+            f"160000,{release.binding['sourceRevision']},vendor")
+        git(self.source, "commit", "-qm", "gitlink")
+        release = self.with_source(
+            release, git(self.source, "rev-parse", "HEAD"),
+            git(self.source, "rev-parse", "HEAD^{tree}"),
+        )
+        with self.assertRaisesRegex(package_inputs.Refused,
+                                    "symlink or gitlink"):
+            self.export(release)
+
+    def test_export_inventory_rejects_a_tampered_file(self):
+        release = self.load()
+        real = package_inputs._write_blobs
+
+        def corrupt(repository, home, listing, destination):
+            real(repository, home, listing, destination)
+            path = destination / "desktop/Cargo.toml"
+            raw = path.read_bytes()
+            path.write_bytes(bytes([raw[0] ^ 1]) + raw[1:])
+
+        with patch.object(package_inputs, "_write_blobs", side_effect=corrupt):
+            with self.assertRaisesRegex(package_inputs.Refused,
+                                        "content differs from the tree"):
+                self.export(release)
 
     def test_wrong_commit_is_refused(self):
         release = self.load()
@@ -1043,56 +1147,6 @@ class ExportCandidateTests(ReleaseFixture):
         release = self.load()
         with self.assertRaisesRegex(package_inputs.Refused, "repository is missing"):
             self.export(release, repository=self.directory / "absent")
-
-    def test_hostile_archive_members_are_refused(self):
-        def member(name, *, kind="file", link=None):
-            info = tarfile.TarInfo(name)
-            if kind == "file":
-                info.size = 4
-            elif kind == "dir":
-                info.type = tarfile.DIRTYPE
-            elif kind == "symlink":
-                info.type = tarfile.SYMTYPE
-                info.linkname = link
-            elif kind == "device":
-                info.type = tarfile.CHRTYPE
-            return info
-
-        cases = {
-            "parent": (member("../escape.txt"), b"evil"),
-            "absolute": (member("/escape.txt"), b"evil"),
-            "symlink": (member("link", kind="symlink", link="/etc/passwd"), None),
-            "device": (member("dev", kind="device"), None),
-        }
-        for label, (info, content) in cases.items():
-            with self.subTest(label=label):
-                buffer = io.BytesIO()
-                with tarfile.open(fileobj=buffer, mode="w") as archive:
-                    archive.addfile(info, io.BytesIO(content) if content else None)
-                destination = self.directory / f"hostile-{label}"
-                destination.mkdir()
-                with self.assertRaisesRegex(package_inputs.Refused, "unsafe"):
-                    package_inputs._extract_tree(
-                        io.BytesIO(buffer.getvalue()), destination,
-                    )
-                self.assertFalse((self.directory / "escape.txt").exists())
-
-    def test_archive_extraction_keeps_regular_modes(self):
-        buffer = io.BytesIO()
-        with tarfile.open(fileobj=buffer, mode="w") as archive:
-            directory = tarfile.TarInfo("bin")
-            directory.type = tarfile.DIRTYPE
-            directory.mode = 0o755
-            archive.addfile(directory)
-            tool = tarfile.TarInfo("bin/tool")
-            tool.size = 3
-            tool.mode = 0o755
-            archive.addfile(tool, io.BytesIO(b"elf"))
-        destination = self.directory / "modes"
-        destination.mkdir()
-        package_inputs._extract_tree(io.BytesIO(buffer.getvalue()), destination)
-        self.assertEqual((destination / "bin/tool").read_bytes(), b"elf")
-        self.assertEqual((destination / "bin/tool").stat().st_mode & 0o777, 0o755)
 
 
 if __name__ == "__main__":
