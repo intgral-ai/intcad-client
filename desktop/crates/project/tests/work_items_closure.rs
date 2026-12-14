@@ -518,7 +518,7 @@ fn panel_accept_delivery_goal_work_refusal_is_plain_text() {
         .err().expect("panel_accept_delivery: the page refuses the same goal work the writer refuses");
     let (summary, next) = failure.error.localized(false);
     assert_eq!(summary, "This change includes work of the goal \u{2068}Ship the bracket\u{2069} that has not been accepted.");
-    assert_eq!(next, "Merge it into the goal, then accept the goal.");
+    assert_eq!(next, "Add it to the goal, then accept the goal.");
     assert_eq!(failure.error.situation().code(), "refused", "{}", failure.error.details());
     assert!(failure.error.details().contains("Ship the bracket"), "{:?}", failure.error.details());
     assert_eq!(project.git.resolve("main").unwrap(), project.base);
