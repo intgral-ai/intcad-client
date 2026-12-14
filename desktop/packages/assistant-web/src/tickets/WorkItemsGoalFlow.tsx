@@ -110,7 +110,7 @@ export function GoalHome({ inbox, otherGoals, words, canCreate, canWrite, open, 
       <p className={`break-words text-sm ${next.verifying ? 'text-muted-foreground' : ''}`} aria-busy={next.verifying}>
         {next.state}{next.verifying && <span className="sr-only"> {words.workItemsGoalProblem}</span>}
       </p>
-      {stalled && <p className="break-words text-sm">{words.workItemsGoalContinueMissed}</p>}
+      {stalled && <p className="break-words text-sm">{goal.assistantAvailable === false ? words.workItemsGoalContinueUnavailable : words.workItemsGoalContinueMissed}</p>}
       {task && <p className="break-words text-xs">{task.title}</p>}
       <p aria-busy={next.verifying} className="text-xs text-muted-foreground">{progressText(goal, words).join(' · ')}</p>
       <WorkItemsRequestCards inbox={inbox} goal={goal} context={context} />
@@ -217,7 +217,7 @@ export function WorkItemsGoalFlow({ goal, request, words, language, nextAction, 
   ];
   return <section data-goal-flow className="space-y-2">
     <p className="break-words text-sm" role="status">{next.state}</p>
-    {stalled && <p className="break-words text-sm">{words.workItemsGoalContinueMissed}</p>}
+    {stalled && <p className="break-words text-sm">{goal.assistantAvailable === false ? words.workItemsGoalContinueUnavailable : words.workItemsGoalContinueMissed}</p>}
     {goal.designName && <p className="break-words text-sm"><bdi>{goal.designName}</bdi></p>}
     {steps.map((step, index) => {
       const body = <div className="space-y-2 pt-2 text-sm">{step.content}</div>;

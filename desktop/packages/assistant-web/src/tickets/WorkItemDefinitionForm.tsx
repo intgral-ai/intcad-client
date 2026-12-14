@@ -4,7 +4,7 @@ import { Button } from '@/ds/components/Button';
 import { Notice } from '@/ds/components/Notice';
 import { Textarea } from '@/ds/components/Textarea';
 import { ask, lastTickets, post, ticketWriteRefusal } from '../host';
-import type { TicketsState, WorkItemDefinitionKind, WorkItemDefinitionPin, WorkItemDefinitionReceipt, WorkItemsDesignChoice, WorkItemsGoalProgress, WorkItemsInbox, WorkItemsSnapshot } from '../host';
+import type { TicketsState, WorkItemDefinitionKind, WorkItemDefinitionPin, WorkItemDefinitionReceipt, WorkItemsDesignChoice, WorkItemsGoalProgress, WorkItemsInbox, WorkItemsPendingHandoff, WorkItemsSnapshot } from '../host';
 import { DefinitionNotice } from './WorkItemDefinitionMessages';
 import { GitIdentity } from './GitIdentity';
 import { TechnicalDetails } from './ErrorNotice';
@@ -13,7 +13,7 @@ import { WorkItemsReview } from './WorkItemsReview';
 
 type Recorded = Extract<WorkItemDefinitionReceipt, { status: 'recorded' }>;
 export type DefinitionEditor = { pin: WorkItemDefinitionPin } & (
-  | { operation: 'create'; goalOnly?: boolean; title?: string; description?: string }
+  | { operation: 'create'; goalOnly?: boolean; title?: string; description?: string; resume?: WorkItemsPendingHandoff }
   | { operation: 'edit'; item: string; title: string; description: string; goal?: boolean }
 );
 
@@ -24,11 +24,11 @@ export function GoalHandoffForm({ editor, context, designs, receipt, pending, in
   openAssistant: (goal: WorkItemsGoalProgress) => void;
   canWrite: boolean; visible: boolean; onClose: (receipt?: Recorded) => void; onPark: () => void; onLocked: (locked: boolean) => void;
 }) {
-  const [description, setDescription] = useState([editor.title, editor.description].filter(Boolean).join('\n\n'));
-  const [design, setDesign] = useState(designs[0]?.path ?? '');
-  const [requirements, setRequirements] = useState('');
-  const [extract, setExtract] = useState(false);
-  const [request, setRequest] = useState<string | null>(null);
+  const [description, setDescription] = useState(editor.resume ? editor.resume.description : [editor.title, editor.description].filter(Boolean).join('\n\n'));
+  const [design, setDesign] = useState(editor.resume ? editor.resume.design : designs[0]?.path ?? '');
+  const [requirements, setRequirements] = useState(editor.resume ? editor.resume.requirements.join('\n') : '');
+  const [extract, setExtract] = useState(editor.resume ? editor.resume.extract : false);
+  const [request, setRequest] = useState<string | null>(editor.resume ? editor.resume.request : null);
   const [sending, setSending] = useState(false);
   const [noAnswer, setNoAnswer] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -36,9 +36,11 @@ export function GoalHandoffForm({ editor, context, designs, receipt, pending, in
   const intent = useRef<HTMLTextAreaElement>(null);
   const current = receipt?.request === request ? receipt : null;
   // A partial record is finished by submitting this same request again, not by starting another.
+  // A resumed partial keeps its request; a lost receipt is not a reason to wait forever.
   const partial = current?.status === 'partial' && !noAnswer ? current : null;
-  const verificationNeeded = !partial && (!!pending || current?.status === 'unverified' || noAnswer);
-  const busy = sending || (request !== null && !noAnswer && !current);
+  const resuming = editor.resume !== undefined;
+  const verificationNeeded = !partial && !resuming && (!!pending || current?.status === 'unverified' || noAnswer);
+  const busy = sending || (request !== null && !noAnswer && !current && !resuming);
   const saved = current?.status === 'recorded';
   const acted = useRef(false);
   const lines = requirements.split(/\r?\n/).map(line => line.trim()).filter(Boolean);

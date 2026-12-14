@@ -526,7 +526,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
       targetTip={flowGoal?.target ? flowGoal.target.tip : inbox?.loaded ? null : undefined} native={goalReply} words={words}
       blocked={owned || goalBusy || refreshing || !!inbox?.refreshing || !!flowGoal?.unknown}
       assistantBound={!!flowGoal?.assistantAvailable && !!flowGoal.session}
-      onContinue={flowGoal ? () => post({ type: 'ticket_work_items_continue_goal', context, goal: flowGoal.goal }) : undefined}
+      onContinue={flowGoal ? () => post({ type: 'ticket_work_items_continue_goal', context, goal: flowGoal.goal, conflict: true }) : undefined}
       onHandBack={flowGoal?.assistantAvailable && flowGoal.session ? () => openAssistant(flowGoal) : undefined}
       onDoItMyself={flowGoal?.target?.tip ? () => setManualPage({ goal: flowGoal.goal, kind: 'update' }) : undefined}
       onClose={() => {
@@ -611,6 +611,15 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
     .map(row => ({ id: row.id, title: row.title, fetched: fetched(row) })) : [];
   const stalled = !!inbox?.continuationStalled && flowGoal?.session != null;
   const next = flowGoal && goalNextStep(flowGoal, flowRequest, words, stalled);
+  // A stopped handoff that still has a request keeps a way to finish it, after Cancel or a reopen.
+  const pendingHandoff = pendingDefinition ?? null;
+  const pendingRecorded = pendingHandoff && view.definitionReceipt?.status === 'partial'
+    && view.definitionReceipt.request === pendingHandoff.request ? view.definitionReceipt.recorded : [];
+  const resumeHandoff = () => {
+    if (!pendingHandoff || !view.createBase || !canWrite || owned) return;
+    openDefinition({ operation: 'create', goalOnly: true, pin: view.createBase,
+      description: pendingHandoff.description, resume: pendingHandoff });
+  };
   const acceptanceBlocked = goalBlocks || owned || waiting || refreshing || !!inbox?.refreshing || !!flowGoal?.unknown;
   const openAcceptance = () => {
     if (!goalPage || !goalPin || !flowGoal || !canComment || goalReadOnly || acceptanceBlocked) return;
@@ -703,10 +712,21 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
         goalTitle={editingGoal?.title} canReturn={canReturnToMain && !owned} />
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
         {handoffNotice && <p role="status" className="mb-3 text-sm">{handoffNotice}</p>}
-        {!editor && pendingDefinition && <div role="status" className="mb-3 space-y-2 text-sm">
-          <p>{words.workItemsHandoffUnlinked}</p>
-          <Button size="sm" onClick={() => ask({ type: 'ticket_work_items_delegate_goal_check', context,
-            request: pendingDefinition })}>{words.workItemsHandoffRecheck}</Button>
+        {!editor && pendingHandoff && <div role="status" className="mb-3 space-y-2 text-sm">
+          <p>{pendingHandoff.partial ? words.workItemsHandoffPartial : words.workItemsHandoffUnlinked}</p>
+          {pendingRecorded.length > 0 && <ul className="list-disc pl-5">
+            {pendingRecorded.map((title, at) => <li key={at}>{title}</li>)}
+          </ul>}
+          <div className="flex flex-wrap gap-2">
+            {pendingHandoff.partial && <Button size="sm" variant="primary" disabled={!canWrite || owned || !view.createBase}
+              onClick={resumeHandoff}>{words.workItemsHandoffFinish}</Button>}
+            <Button size="sm" variant="ghost" onClick={() => ask({ type: 'ticket_work_items_delegate_goal_check', context,
+              request: pendingHandoff.request })}>{words.workItemsHandoffRecheck}</Button>
+          </div>
+        </div>}
+        {!editor && !pendingHandoff && view.definitionReceipt?.status === 'partial' && <div role="status" className="mb-3 space-y-1 text-sm">
+          <p>{words.workItemsHandoffPartial}</p>
+          <ul className="list-disc pl-5">{view.definitionReceipt.recorded.map((title, at) => <li key={at}>{title}</li>)}</ul>
         </div>}
         <WorkItemsNotices notice={notice} additional={additionalNotices} recorded={recordedNotice}
           words={words} context={context} language={language}
@@ -818,7 +838,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
         {editor && <div hidden={definitionParked}>
           {editor.operation === 'create' && editor.goalOnly ? <GoalHandoffForm editor={editor} context={context} words={words}
             designs={designs} receipt={view.definitionReceipt} inbox={inbox} visible={showingDefinition} canWrite={canWrite && !owned}
-            pending={pendingDefinition} openAssistant={openAssistant} onLocked={setDefinitionLocked}
+            pending={pendingHandoff?.request} openAssistant={openAssistant} onLocked={setDefinitionLocked}
             onClose={closeDefinition} onPark={() => setDefinitionParked(true)} />
             : <WorkItemDefinitionForm editor={editor} view={view} words={words} visible={showingDefinition}
               canWrite={canWrite && !owned && !goalEditorReadOnly} writeRefusals={writeRefusals}

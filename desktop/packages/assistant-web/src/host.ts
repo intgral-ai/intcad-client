@@ -497,7 +497,7 @@ export type TicketStringKey =
   | 'workItemsHandoffIntent' | 'workItemsHandoffDesign' | 'workItemsHandoffRequirements' | 'workItemsHandoffExtract'
   | 'workItemsHandoffSubmit' | 'workItemsHandoffRecording' | 'workItemsHandoffRecorded' | 'workItemsHandoffOpen'
   | 'workItemsHandoffBound' | 'workItemsHandoffUnverified' | 'workItemsHandoffUnlinked' | 'workItemsHandoffRecheck'
-  | 'workItemsHandoffPartial'
+  | 'workItemsHandoffPartial' | 'workItemsHandoffFinish'
   | 'workItemsSetupAction' | 'workItemsSetupHint'
   | 'workItemsRecordRecording' | 'workItemsRecordRecorded' | 'workItemsRecordNoChange' | 'workItemsRecordSuperseded'
   | 'workItemsRecordSupersededSaveAgain'
@@ -519,7 +519,7 @@ export type TicketStringKey =
   | 'workItemsManualUpdate' | 'workItemsManualSaved' | 'workItemsManualResume' | 'workItemsManualAbandon'
   | 'workItemsManualHandBack' | 'workItemsAcceptDestinationChanged' | 'workItemsAcceptAskAssistant'
   | 'workItemsGoalCompleted' | 'workItemsGoalHere' | 'workItemsGoalLegacy' | 'workItemsGoalStopped'
-  | 'workItemsGoalContinue' | 'workItemsGoalContinueMissed' | 'workItemsGoalWorking' | 'workItemsGoalProgress' | 'workItemsGoalConfirmRequirements'
+  | 'workItemsGoalContinue' | 'workItemsGoalContinueMissed' | 'workItemsGoalContinueUnavailable' | 'workItemsGoalWorking' | 'workItemsGoalProgress' | 'workItemsGoalConfirmRequirements'
   | 'workItemsGoalDecide' | 'workItemsGoalReviewWork' | 'workItemsGoalViewResult' | 'workItemsGoalDelivered'
   | 'workItemsAcceptReview' | 'workItemsAcceptDeliver' | 'workItemsAcceptLater' | 'workItemsAcceptDecline'
   | 'workItemsAcceptAppChecks' | 'workItemsAcceptManualChecks' | 'workItemsAcceptMain'
@@ -713,6 +713,7 @@ export interface WorkItemsInbox {
   designs?: WorkItemsDesignChoice[];
   words?: WorkItemsRequestWords;
   lastResponse?: { item: string; goal?: string; operation?: string; submission?: string | null;
+    option?: string | null; optionTitle?: string | null;
     error?: 'signIn' | 'changed' | 'busy' | 'unavailable' | 'refused' | null;
     skippedGoals?: string[] } | null;
 }
@@ -1161,6 +1162,11 @@ type WorkItemsNavigation =
 type WorkItemsSetDestination = { type: 'ticket_work_items_set_destination'; context: string; generation: number; goal: string; seen: string; name: string; redirect?: boolean };
 
 export type WorkItemsDesignChoice = { path: string; name: string };
+/** A stopped handoff whose request still exists: the page can reopen the form and finish it. */
+export type WorkItemsPendingHandoff = {
+  request: string; partial: boolean; description: string; design: string;
+  requirements: string[]; extract: boolean;
+};
 export type WorkItemsRequirementWriteReceipt = {
   request: string; status: 'saved' | 'carryNeeded' | 'uncertain'; details?: string | null;
 };
@@ -1174,7 +1180,7 @@ type WorkItemsPanelRecord = (
   | { type: 'ticket_work_items_requirement_write'; draft: WorkItemsRequirementChange }
 ) & { request: string; context: string };
 type WorkItemsOpenAssistant = { type: 'ticket_work_items_resume_goal'; context: string; generation: number; goal: string; seen: string; afterUndo?: true };
-type WorkItemsContinueGoal = { type: 'ticket_work_items_continue_goal'; context: string; goal: string; open?: boolean };
+type WorkItemsContinueGoal = { type: 'ticket_work_items_continue_goal'; context: string; goal: string; open?: boolean; conflict?: boolean };
 type WorkItemsRequestAction = (
   | { type: 'ticket_work_items_request_open' }
   | { type: 'ticket_work_items_request_respond'; response: WorkItemsHumanAnswer }
@@ -1222,7 +1228,7 @@ export interface TicketsState {
   workItemsDelegationDesigns?: WorkItemsDesignChoice[];
   workItemsRequirementWrite?: WorkItemsRequirementWriteReceipt | null;
   workItemsHandoffNotice?: string | null;
-  workItemsDelegatedDefinitionPending?: string | null;
+  workItemsDelegatedDefinitionPending?: WorkItemsPendingHandoff | null;
   workItemsDecision?: WorkItemsDecision | null;
   workItemsCanReturnToMain?: boolean;
   view: 'tickets';

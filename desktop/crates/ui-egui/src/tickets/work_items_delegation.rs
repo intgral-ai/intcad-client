@@ -69,6 +69,20 @@ struct PendingDefinition {
     owner: Owner,
     request: String,
     draft: GoalDelegation,
+    /// The last check found some of this request's records. The person can finish it.
+    partial: bool,
+}
+
+/// The stopped handoff a person may finish, with the draft that would finish it.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PendingHandoff {
+    request: String,
+    partial: bool,
+    description: String,
+    design: String,
+    requirements: Vec<String>,
+    extract: bool,
 }
 
 enum OpenStage {
@@ -103,9 +117,17 @@ impl State {
         owner.current(app).then_some(receipt)
     }
 
-    pub(super) fn pending_request(&self, app: &SolveApp) -> Option<&str> {
+    pub(super) fn pending_handoff(&self, app: &SolveApp) -> Option<PendingHandoff> {
         let checkout = work_items_record::readable_checkout(app)?;
-        self.pending.iter().find(|pending| &pending.owner.checkout == checkout).map(|pending| pending.request.as_str())
+        let pending = self.pending.iter().find(|pending| &pending.owner.checkout == checkout)?;
+        Some(PendingHandoff {
+            request: pending.request.clone(),
+            partial: pending.partial,
+            description: pending.draft.description.clone(),
+            design: pending.draft.design.clone(),
+            requirements: pending.draft.requirements.clone(),
+            extract: pending.draft.extract,
+        })
     }
 
     pub(super) fn notice(&self, app: &SolveApp) -> Option<&'static str> {
@@ -171,8 +193,20 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, kind: &str, actio
         if !bound {
             return Err(crate::i18n::tr_reading("ui.work_items_handoff_conversation").into());
         }
-        let prompt = crate::i18n::tr_reading("ui.work_items_accept_ask_assistant_prompt").to_owned();
-        crate::agent_chat::queue_goal_continuation_with(app, prompt);
+        // Say what actually happened: an acceptance conflict, the choice that was recorded, or
+        // only a stop. The page marks a conflict; a recorded choice is the inbox's last reply.
+        let prompt = if action["conflict"].as_bool() == Some(true) {
+            crate::i18n::tr_reading("ui.work_items_continue_conflict").to_owned()
+        } else if let Some(title) = app.tickets.work_items_inbox.last_chosen_title(goal) {
+            crate::i18n::Locale::for_language(&app.preferences.language)
+                .format("ui.work_items_decision_continue", &[("option", title.as_str())])
+        } else {
+            crate::i18n::tr_reading("ui.work_items_continue_goal").to_owned()
+        };
+        // A refused queue leaves the goal stopped: say how to resume instead of reporting success.
+        if !crate::agent_chat::queue_goal_continuation_with(app, prompt) {
+            return Err(crate::i18n::tr_reading("ui.work_items_goal_continue_unavailable").into());
+        }
         return Ok(());
     }
     let request = action["request"].as_str().filter(|id| id.len() <= 128 && format::safe_id(id).is_ok())
@@ -289,9 +323,20 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
             let checkout = &write.owner.checkout;
             if matches!(result, DefinitionResult::Unverified { .. }) {
                 if !write.checking {
-                    pipeline.pending.push(PendingDefinition { owner: write.owner.clone(), request: write.request.clone(), draft });
+                    pipeline.pending.retain(|pending| &pending.owner.checkout != checkout);
+                    pipeline.pending.push(PendingDefinition { owner: write.owner.clone(), request: write.request.clone(), draft, partial: false });
                 }
-            } else if !matches!(result, DefinitionResult::Partial { .. }) {
+            } else if matches!(result, DefinitionResult::Partial { .. }) {
+                // A stopped record keeps its request and draft: the person finishes this one.
+                if let Some(pending) = pipeline.pending.iter_mut()
+                    .find(|pending| &pending.owner.checkout == checkout && pending.request == write.request)
+                {
+                    pending.partial = true;
+                } else {
+                    pipeline.pending.retain(|pending| &pending.owner.checkout != checkout);
+                    pipeline.pending.push(PendingDefinition { owner: write.owner.clone(), request: write.request.clone(), draft, partial: true });
+                }
+            } else {
                 pipeline.pending.retain(|pending| &pending.owner.checkout != checkout);
                 if matches!(result, DefinitionResult::Absent) {
                     pipeline.absent.push((checkout.clone(), write.request.clone()));

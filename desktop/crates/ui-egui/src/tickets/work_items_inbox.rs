@@ -236,8 +236,10 @@ pub struct ResponseOutcome {
     pub goal: String,
     pub operation: &'static str,
     pub submission: Option<String>,
-    /// The chosen alternative, for the one continuation turn after a recorded choice.
+    /// The chosen alternative's id, as the record names it.
     pub option: Option<String>,
+    /// The chosen alternative's title, for the continuation turn's plain sentence.
+    pub option_title: Option<String>,
     pub error: Option<ResponseError>,
     pub skipped_goals: Vec<String>,
 }
@@ -267,6 +269,13 @@ pub(super) struct State {
 }
 
 impl State {
+    /// The title of the latest recorded choice for this goal, while its continuation is retried.
+    pub(super) fn last_chosen_title(&self, goal: &str) -> Option<String> {
+        self.snapshot.last_response.as_ref()
+            .filter(|response| response.goal == goal && response.operation == "choose" && response.error.is_none())
+            .and_then(|response| response.option_title.clone())
+    }
+
     /// Whether this window's human controls can answer a request right now.
     pub(super) fn human_controls_ready(&self) -> bool {
         self.scope.as_ref().is_some_and(|scope| scope.live.copy().is_some())
@@ -545,6 +554,7 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
                         operation: abandoned_review.map_or("", |_| "choose"),
                         submission: abandoned_review.map(|review| review.id.clone()),
                         option: None,
+                        option_title: None,
                         error: Some(if abandoned_review.is_some() { ResponseError::Uncertain } else { ResponseError::Unavailable }),
                         skipped_goals: Vec::new(),
                     });
@@ -561,7 +571,7 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
                     }
                     state.snapshot.last_response = Some(response);
                 }
-                let chosen = state.snapshot.last_response.as_ref().and_then(|response| response.option.clone());
+                let chosen_title = state.snapshot.last_response.as_ref().and_then(|response| response.option_title.clone());
                 state.writing = None;
                 state.refs = None;
                 state.next = None;
@@ -569,9 +579,12 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
                 if recorded_decision || dismissed_decision {
                     close_decision(app);
                     if bound_decision {
-                        let option = chosen.as_deref().unwrap_or("");
-                        let prompt = crate::i18n::Locale::for_language(&app.preferences.language)
-                            .format("ui.work_items_decision_continue", &[("option", option)]);
+                        // Name the choice by its title; the id is not a person's word.
+                        let prompt = chosen_title.map_or_else(
+                            || crate::i18n::tr_reading("ui.work_items_continue_goal").to_owned(),
+                            |title| crate::i18n::Locale::for_language(&app.preferences.language)
+                                .format("ui.work_items_decision_continue", &[("option", title.as_str())]),
+                        );
                         crate::agent_chat::queue_goal_continuation_with(app, prompt);
                     } else if recorded_decision {
                         crate::agent_chat::notify(app, crate::i18n::Phrase::id("ui.work_items_decision_recorded"), false);
@@ -1054,6 +1067,12 @@ fn apply_human_with_submission(
         HumanAction::Choose { alternative, .. } => Some(alternative.clone()),
         _ => None,
     };
+    // The choice's title travels with its id so a continuation names it, never the id.
+    let option_title = match (&response.action, request.as_ref()) {
+        (HumanAction::Choose { alternative, .. }, Some(request)) => request.alternatives.iter()
+            .find(|choice| &choice.id == alternative).map(|choice| choice.title.clone()),
+        _ => None,
+    };
     std::thread::Builder::new().name("work-items-human-response".into()).spawn(move || {
         let operation = response.action.operation();
         let admit_writer = writer.clone();
@@ -1063,7 +1082,7 @@ fn apply_human_with_submission(
             write(&root, &worker_checkout, &writer, &actor, &response, &goal, selected.as_ref(), &reviewed_pins)
         });
         let (error, skipped_goals) = match result { Ok(skipped) => (None, skipped), Err(error) => (Some(error), Vec::new()) };
-        let _ = send.send(ResponseOutcome { item: response.item, goal: response.goal, operation, submission, option, error, skipped_goals });
+        let _ = send.send(ResponseOutcome { item: response.item, goal: response.goal, operation, submission, option, option_title, error, skipped_goals });
     }).map_err(|_| ResponseError::Unavailable)?;
     let state = &mut app.tickets.work_items_inbox;
     state.writing = Some((scope, checkout, receive));
@@ -1104,7 +1123,7 @@ pub(super) fn receive_panel(app: &mut SolveApp, action: &serde_json::Value, from
         let state = &mut app.tickets.work_items_inbox;
         if submission.is_some() && state.writing.is_none() {
             state.snapshot.last_response = Some(ResponseOutcome {
-                goal, item, operation, submission, option: None, error: Some(error), skipped_goals: Vec::new(),
+                goal, item, operation, submission, option: None, option_title: None, error: Some(error), skipped_goals: Vec::new(),
             });
         }
         return Err(error);

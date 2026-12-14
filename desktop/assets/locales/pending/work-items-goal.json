@@ -57,6 +57,9 @@
     "ui.work_items_goal_stopped": "Stopped",
     "ui.work_items_goal_continue": "Let the assistant continue",
     "ui.work_items_goal_continue_missed": "The assistant did not pick up the choice that was recorded.",
+    "ui.work_items_goal_continue_unavailable": "The assistant is not connected. Open the Assistant, then press Let the assistant continue again.",
+    "ui.work_items_continue_goal": "Continue the goal.",
+    "ui.work_items_continue_conflict": "Bring the main design's changes into the goal, then continue.",
     "ui.work_items_goal_working": "The assistant is working",
     "ui.work_items_goal_progress": "View progress",
     "ui.work_items_goal_confirm_requirements": "Confirm requirements",
@@ -158,7 +161,7 @@
     "ui.work_items_goal_absent": "The original records are missing or were changed for this version.",
     "ui.work_items_goal_refresh": "Use Refresh to reread the local goal separately.",
     "ui.work_items_goal_current_tip": "Now displayed goal commit",
-    "ui.work_items_decision_continue": "The person chose {option} in Tickets. Continue the goal.",
+    "ui.work_items_decision_continue": "The person chose {option}. Continue.",
     "ui.work_items_accept_ask_assistant": "Ask the assistant to bring in the main design's changes",
     "ui.work_items_accept_ask_assistant_prompt": "The person accepted this review. Bring the main design's changes into the goal and continue."
   },
@@ -220,6 +223,9 @@
     "ui.work_items_goal_stopped": "已停下",
     "ui.work_items_goal_continue": "让助手继续",
     "ui.work_items_goal_continue_missed": "助手没有接着处理已记录的选择。",
+    "ui.work_items_goal_continue_unavailable": "助手未连接。请打开助手，然后再次点击“让助手继续”。",
+    "ui.work_items_continue_goal": "请继续该目标。",
+    "ui.work_items_continue_conflict": "请把主设计中的更改引入目标，然后继续。",
     "ui.work_items_goal_working": "助手在做",
     "ui.work_items_goal_progress": "查看进度",
     "ui.work_items_goal_confirm_requirements": "去确认",
@@ -321,7 +327,7 @@
     "ui.work_items_goal_absent": "此版本的原始记录缺失或已被更改。",
     "ui.work_items_goal_refresh": "可用“刷新”单独重新读取本地目标。",
     "ui.work_items_goal_current_tip": "当前显示的目标提交",
-    "ui.work_items_decision_continue": "用户已在零件工单中选择 {option}。请继续该目标。",
+    "ui.work_items_decision_continue": "用户选择了“{option}”。请继续。",
     "ui.work_items_accept_ask_assistant": "请助手引入主设计中的更改",
     "ui.work_items_accept_ask_assistant_prompt": "用户已接受此复核。请把主设计中的更改引入目标并继续。"
   }
