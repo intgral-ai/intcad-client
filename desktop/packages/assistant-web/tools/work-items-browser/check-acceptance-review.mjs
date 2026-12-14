@@ -27,3 +27,28 @@ await fixture(async function reviewShowsTheRequirementAndDestination(page, push,
   assert.doesNotMatch(await shell.innerText(), /Source bracket|refs\/heads/);
   assert.equal(await shell.getByRole('button', { name: words.workItemsAcceptDeliver }).isDisabled(), true);
 });
+
+await fixture(async function boundAssistantConflictAsksOnlyTheContinuation(page, push, _language, words) {
+  const goal = { goal: 'bracket', seen: 'goal-tip', title: 'Finish the bracket', session: 7, assistantAvailable: true,
+    requirements: [], tasks: [], outcome: { kind: 'closed' }, target: { name: 'private-destination', tip: 'target-tip' } };
+  const pin = { reference: 'refs/heads/task/bracket', tip: goal.seen };
+  const workItems = { context: '1', items: [], detail: { id: goal.goal, definition: { kind: 'goal', title: goal.title },
+    locations: [pin], editTarget: pin, events: [] } };
+  const inbox = { loaded: true, generation: 9, goals: [goal], requests: [] };
+  await push({ workItems, workItemsInbox: inbox, workItemsGoalPage: 'page' });
+  const entry = page.getByRole('button', { name: words.workItemsAcceptReview, exact: true });
+  assert.equal(await entry.count(), 1, 'boundAssistantConflictAsksOnlyTheContinuation: a ready goal has one delivery review entry');
+  await entry.click();
+  const sent = await page.evaluate(() => window.messages.filter(message =>
+    message.type === 'ticket_work_items_goal_accept_review').at(-1));
+  await push({ workItems, workItemsInbox: inbox, workItemsGoalPage: 'page',
+    workItemsGoal: { ...sent, status: 'failed', error: { refusal: 'choose_each_file', situation: 'foreign_changes' } } });
+  const ask = page.getByRole('button', { name: words.workItemsAcceptAskAssistant, exact: true });
+  assert.equal(await ask.count(), 1, 'boundAssistantConflictAsksOnlyTheContinuation: a bound assistant offers the continuation');
+  await ask.click();
+  const posted = await page.evaluate(() => window.messages.map(message => message.type));
+  assert.equal(posted.filter(type => type === 'ticket_work_items_continue_goal').length, 1,
+    'boundAssistantConflictAsksOnlyTheContinuation: the conflict action starts one continuation');
+  assert.equal(posted.includes('ticket_work_items_resume_goal'), false,
+    'boundAssistantConflictAsksOnlyTheContinuation: the conflict action must not also take the older route');
+});

@@ -184,9 +184,11 @@ await fixture(async function goalHomeAndFlow(page, push, language) {
     requirements: [{ item: 'confirmed', title: 'Keep it light', verdict: 'pass', confirmed: true }],
   });
   const undone = progress('undone-internal-id', 'Undone goal', { outcome: { kind: 'undone' } });
+  const handDone = progress('hand-done-internal-id', 'Hand-finished goal', { acceptanceReady: true, target: { name: 'main' },
+    requirements: [{ item: 'hand-check', title: 'Check the finish', verdict: 'pass', confirmed: true }] });
   const missing = progress('missing-destination', 'Choose a destination', { seen: 'old', targetChoices: [{ name: 'main', main: true }] });
   const fetched = { id: 'fetched', title: 'Goal from another copy', kind: 'goal', locations: [{ reference: 'refs/remotes/origin/task/fetched' }] };
-  const goals = [legacy, stopped, done, waiting, working, undone, missing];
+  const goals = [legacy, stopped, done, waiting, working, handDone, undone, missing];
   const workItems = { context: '1', items: goals.map(goal => ({
     id: goal.goal, title: goal.title, kind: 'goal', locations: [],
   })).concat(fetched), detail: null, error: null, createBase: { reference: 'refs/heads/main', tip: 'head' } };
@@ -204,6 +206,9 @@ await fixture(async function goalHomeAndFlow(page, push, language) {
   const progressAction = zh ? '查看进度' : 'View progress';
   assert.equal(await action(stopped, progressAction).count(), 1, 'goalHomeAndFlow: stopped goals offer progress while dispatch is off');
   assert.equal(await action(undone, progressAction).count(), 1);
+  // The gate's own answer opens acceptance even when the goal has no child tasks.
+  assert.equal(await action(handDone, zh ? '去验收' : 'Review work').count(), 1,
+    'goalHomeAndFlow: a goal the gate accepts offers Review work with no child tasks');
   assert.equal(await card(fetched).count(), 1, 'goalHomeAndFlow: fetched-only goal stays visible');
   assert.equal(await card(fetched).getByText(zh ? '此副本中还没有这个目标。' : 'This goal is not yet in this copy.').count(), 1);
   assert.equal(await action(done, zh ? '查看结果' : 'View result').isVisible(), false);

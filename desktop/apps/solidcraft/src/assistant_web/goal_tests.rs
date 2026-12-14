@@ -2255,6 +2255,14 @@ fn a_shared_review_open_state_expands_the_tickets_page() {
     assert_eq!(usable.state()["expanded"], true, "a shared review owns the main area");
     usable.send(json!({"type":"ticket_work_items_review_open","context":context,"open":false})).unwrap();
     assert_eq!(usable.state()["expanded"], false, "closing the review returns the main area");
+    // A page closed with a review open must not widen the page it reopens: the shared review
+    // state belongs to the page that opened it, not to the window.
+    usable.send(json!({"type":"ticket_work_items_review_open","context":context,"open":true})).unwrap();
+    assert_eq!(usable.state()["expanded"], true, "a review opened again owns the main area");
+    ui::tickets::test_close_page(&mut usable.app);
+    ui::tickets::page_reopened(&mut usable.app);
+    assert_eq!(usable.state()["expanded"], false,
+        "closing Tickets ends the review state instead of leaving the reopened page wide");
 }
 
 #[test]
