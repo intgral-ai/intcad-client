@@ -1270,7 +1270,7 @@ fn window_work_decision_lookup_reuses_the_inbox_inventory() {
                 &actor,
                 "Review the volume",
                 "",
-                &["limit".into()],
+                &["goal".into()],
                 vec![Alternative {
                     id: "keep".into(),
                     title: "Keep it".into(),
