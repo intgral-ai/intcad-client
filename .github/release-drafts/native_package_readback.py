@@ -11,7 +11,8 @@ from zipfile import BadZipFile, ZipFile
 
 from make_linux_tarball import Refused, SHA, _matches, _measure, _regular, _require
 from linux_format_readback import copy_pinned_tool
-from msi_database_readback import read_tables
+import msi_cab_directory as cabinet
+from msi_database_readback import read_stream, read_tables
 from verify_release_bytes import Blocked, check_zip_members
 
 
@@ -21,6 +22,7 @@ BINARY_LAYOUTS = {
             "intcad-cli": "Intcad.app/Contents/MacOS/intcad-cli"},
 }
 MAX_NATIVE_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024
+MAX_NATIVE_CABINET_BYTES = 1024 * 1024 * 1024
 MSI_UPGRADE_CODE = "984E28EB-86EB-46BE-908D-738A48FE6432"
 MSI_RECIPE_INPUTS = {
     "WixToolset.UI.wixext.dll", "WixToolset.Util.wixext.dll",
@@ -56,15 +58,9 @@ def stage_native_payload(kind, path, digest, pins, stage):
         raise Refused("invalid native packaging payload") from error
 
 
-def verify_installer_tree(root, inventory, absent=()):
-    """Verify every expected file in a private native install readback.
-
-    ``absent`` lists approved empty members a cabinet readback may not
-    materialize; their zero bytes are compared against the MSI table instead.
-    """
+def verify_installer_tree(root, inventory):
+    """Verify every expected file in a private native install readback."""
     _require(stat.S_ISDIR(root.lstat().st_mode), "invalid installer readback directory")
-    _require(all(key in inventory and inventory[key]["size"] == 0 for key in absent),
-             "only empty members may be absent from a readback")
     directories = {str(parent) for name in inventory for parent in PurePosixPath(name).parents} - {"."}
     observed = set()
     for current, dirs, files in os.walk(root):
@@ -87,7 +83,7 @@ def verify_installer_tree(root, inventory, absent=()):
                 _require(_measure(stream, byte_limit=facts["size"])[1] == facts["sha256"],
                          "installer member digest mismatch")
             observed.add(key)
-    _require(inventory.keys() - observed <= set(absent), "missing installer members")
+    _require(observed == inventory.keys(), "missing installer members")
 
 
 def _run_dmg_tool(argv, *, work):
@@ -125,24 +121,52 @@ def produce_dmg(stage, inventory, hdiutil, digest, output):
         raise Refused("DMG production or readback failed") from error
 
 
-def verify_msi_cabinet(extracted, inventory, file_ids, file_sizes):
+def verify_msi_cabinet(extracted, inventory, file_ids, rows, directories):
     """Bind WiX's extracted cabinet file IDs to the approved install paths.
 
-    The decompiled File table gives each member's real size, so approved empty
-    members still compare even when WiX leaves them out of the cabinet.
+    The extracted tree is compared member by member, including empty files.
+    The parsed cabinet directories add only the proof that each approved
+    zero-byte member is a shipped CFFILE with a zero size.
     """
     _require(type(file_ids) is dict and len(file_ids) == len(inventory) and
              set(file_ids.values()) == set(inventory) and
              len({name.casefold() for name in file_ids}) == len(file_ids) and
              all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]{0,71}", name) for name in file_ids),
              "invalid MSI member mapping")
+    _require(type(rows) is list and len(rows) == len(file_ids) and
+             all(type(row) is tuple and len(row) == 3 for row in rows),
+             "invalid MSI file table")
+    ids = [row[0] for row in rows]
+    _require(len(set(ids)) == len(ids) and set(ids) == set(file_ids),
+             "MSI file table differs from the approval")
+    sizes = {row[0]: row[2] for row in rows}
     expected = {key: inventory[name] for key, name in file_ids.items()}
     for key, facts in expected.items():
-        recorded = file_sizes.get(key, "")
-        _require(recorded.isdecimal() and int(recorded) == facts["size"],
-                 "MSI file size mismatch")
-    verify_installer_tree(extracted, expected,
-                          absent={key for key, facts in expected.items() if facts["size"] == 0})
+        recorded = sizes[key]
+        _require(type(recorded) is str and recorded.isdecimal() and
+                 int(recorded) == facts["size"], "MSI file size mismatch")
+    verify_installer_tree(extracted, expected)
+    members = {}
+    for directory in directories:
+        _require(not set(directory) & set(members), "duplicate MSI cabinet member")
+        members.update(directory)
+    _require(all(members.get(key, (None,))[0] == 0
+                 for key, facts in expected.items() if facts["size"] == 0),
+             "missing empty MSI cabinet member")
+
+
+def embedded_cabinet_directories(path, media):
+    """Parse the directory of every cabinet embedded in the package database."""
+    _require(bool(media) and all(re.fullmatch(r"#[A-Za-z0-9_.-]{1,64}", row[2]) for row in media),
+             "MSI media is not an embedded cabinet")
+    directories = []
+    for row in media:
+        try:
+            directories.append(cabinet.parse(
+                read_stream(path, row[2][1:], MAX_NATIVE_CABINET_BYTES)))
+        except cabinet.CabinetError as error:
+            raise Refused("invalid MSI cabinet directory") from error
+    return directories
 
 
 def msi_recipe_arguments(tools, stage, inventory, version):
@@ -286,8 +310,11 @@ def produce_msi(stage, inventory, file_ids, kit, kit_inventory, version, output)
                 raw = stream.read(16 * 1024 * 1024 + 1)
             _require(len(raw) <= 16 * 1024 * 1024, "MSI metadata exceeds byte limit")
             verify_msi_identity(raw, file_ids)
-            verify_msi_cabinet(extracted / "File", inventory, file_ids,
-                               {name: size for name, _, size in tables["File"]})
+            directories = []
+            if any(fact["size"] == 0 for fact in inventory.values()):
+                directories = embedded_cabinet_directories(msi, tables["Media"])
+            verify_msi_cabinet(extracted / "File", inventory, file_ids, tables["File"],
+                               directories)
             os.link(msi, output)
         return output
     except (OSError, subprocess.SubprocessError) as error:

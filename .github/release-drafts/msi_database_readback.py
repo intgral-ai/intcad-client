@@ -2,6 +2,7 @@
 
 import ctypes
 from ctypes import wintypes
+import re
 
 from make_linux_tarball import Refused, _require
 
@@ -14,11 +15,13 @@ TABLES = {
     "Feature": ("Feature", "Level"),
     "FeatureComponents": ("Feature_", "Component_"),
     "File": ("File", "Component_", "FileSize"),
+    "Media": ("DiskId", "LastSequence", "Cabinet"),
 }
+STREAM = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 
 
-def read_tables(path):
-    """Open the package database read-only; do not invoke Windows Installer."""
+def _library():
+    """Bind the read-only Windows Installer calls used by this module."""
     try:
         api = ctypes.WinDLL("msi.dll", winmode=0x800)  # LOAD_LIBRARY_SEARCH_SYSTEM32
     except (AttributeError, OSError) as error:
@@ -31,10 +34,18 @@ def read_tables(path):
         "MsiViewExecute": (handle, handle),
         "MsiViewFetch": (handle, pointer),
         "MsiRecordGetStringW": (handle, wintypes.UINT, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)),
+        "MsiRecordReadStream": (handle, wintypes.UINT, wintypes.LPSTR, ctypes.POINTER(wintypes.DWORD)),
         "MsiCloseHandle": (handle,),
     }.items():
         function = getattr(api, name)
         function.argtypes, function.restype = arguments, wintypes.UINT
+    return api
+
+
+def read_tables(path):
+    """Open the package database read-only; do not invoke Windows Installer."""
+    api = _library()
+    handle = wintypes.UINT
     database = handle()
     _require(api.MsiOpenDatabaseW(str(path), None, ctypes.byref(database)) == 0,
              "cannot open MSI database read-only")
@@ -71,3 +82,47 @@ def read_tables(path):
     finally:
         api.MsiCloseHandle(database)
     return results
+
+
+def read_stream(path, name, limit):
+    """Read one named embedded stream from the package database, read-only."""
+    _require(type(name) is str and STREAM.fullmatch(name) is not None,
+             "invalid MSI stream name")
+    _require(type(limit) is int and limit > 0, "invalid MSI stream byte limit")
+    api = _library()
+    handle = wintypes.UINT
+    database = handle()
+    _require(api.MsiOpenDatabaseW(str(path), None, ctypes.byref(database)) == 0,
+             "cannot open MSI database read-only")
+    try:
+        view = handle()
+        query = f"SELECT `Data` FROM `_Streams` WHERE `Name` = '{name}'"
+        _require(api.MsiDatabaseOpenViewW(database, query, ctypes.byref(view)) == 0,
+                 "cannot read MSI stream")
+        try:
+            _require(api.MsiViewExecute(view, 0) == 0, "cannot read MSI stream")
+            record = handle()
+            _require(api.MsiViewFetch(view, ctypes.byref(record)) == 0, "missing MSI stream")
+            try:
+                return _read_stream(api, record, limit)
+            finally:
+                api.MsiCloseHandle(record)
+        finally:
+            api.MsiCloseHandle(view)
+    finally:
+        api.MsiCloseHandle(database)
+
+
+def _read_stream(api, record, limit):
+    """Copy one binary record field in bounded chunks until it ends."""
+    buffer = ctypes.create_string_buffer(1024 * 1024)
+    chunks, size = [], 0
+    while True:
+        count = wintypes.DWORD(len(buffer))
+        _require(api.MsiRecordReadStream(record, 1, buffer, ctypes.byref(count)) == 0,
+                 "cannot read MSI stream")
+        if count.value == 0:
+            return b"".join(chunks)
+        size += count.value
+        _require(size <= limit, "MSI stream exceeds its byte limit")
+        chunks.append(buffer.raw[:count.value])
