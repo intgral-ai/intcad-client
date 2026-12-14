@@ -3162,6 +3162,15 @@ fn test_work_turn(app: &mut SolveApp) -> Arc<std::sync::atomic::AtomicBool> {
     active
 }
 
+/// Host tests: stop the current message without revoking the bridge admission.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_stop_turn(app: &mut SolveApp) {
+    if let Some(turn) = &app.agent_chat.turn {
+        turn.active.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 #[doc(hidden)]
 pub fn test_in_app_tool_request(

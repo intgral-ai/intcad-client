@@ -1901,6 +1901,30 @@ fn a_promisor_pack_blocks_delivery_before_publication() {
 
 #[test]
 #[cfg(feature = "test-support")]
+fn closure_pins_the_destination_ref_it_prechecked() {
+    let project = Project::new("closure-destination-pin");
+    let (_, candidate) = build_passing(&project, "refs/heads/main", false);
+    let goal_reference = WorkItems::task_ref_for(GOAL);
+    let goal_before = project.git.resolve(&goal_reference).unwrap();
+    let destination = project.base.clone();
+    let root = project.root.to_path_buf();
+    intcad_project::work_items::set_test_after_shared_tree(Box::new(move || {
+        let git = Git::open(&root).unwrap();
+        let tree = git.commit_tree(&destination).unwrap();
+        let moved = git.commit_object(&tree, std::slice::from_ref(&destination), "destination moved\n").unwrap();
+        git.text(&["update-ref", "refs/heads/main", &moved, &destination]).unwrap();
+    }));
+    let refused = close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap_err();
+    assert!(refused.to_string().contains("changed") || refused.to_string().contains("moved"), "{refused}");
+    assert_eq!(
+        project.git.ref_target(&goal_reference).unwrap(),
+        Some(goal_before),
+        "the closure must not publish over a destination that moved after its precheck"
+    );
+}
+
+#[test]
+#[cfg(feature = "test-support")]
 fn closure_revalidates_its_inputs_under_the_writer_lock() {
     let project = Project::new("closure-revalidate");
     let (goal_tip, candidate) = build_passing(&project, "refs/heads/main", false);

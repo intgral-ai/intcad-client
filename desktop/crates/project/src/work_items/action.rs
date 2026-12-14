@@ -1627,6 +1627,8 @@ pub(super) fn commit_on_ref_expecting_held(
     before_shared_commit();
     require_write_admission(git)?;
     let tree = git.tree_from(parent.as_deref(), changes)?;
+    #[cfg(any(test, feature = "test-support"))]
+    after_shared_tree();
     if let Some(base) = &parent
         && base
             == &base_for_new
@@ -1643,6 +1645,8 @@ pub(super) fn commit_on_ref_expecting_held(
     }
     let parents: Vec<String> = parent.iter().cloned().collect();
     let commit = git.commit_object(&tree, &parents, message)?;
+    #[cfg(any(test, feature = "test-support"))]
+    before_shared_ref();
     let update = RefUpdate {
         name: ref_name.into(),
         new: commit.clone(),
@@ -4222,6 +4226,38 @@ thread_local! {
 #[cfg(any(test, feature = "test-support"))]
 pub fn set_test_before_shared_commit(hook: Box<dyn FnOnce()>) {
     BEFORE_SHARED_COMMIT.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// Run once after the shared writer built its tree and before it commits. Test-only.
+    static AFTER_SHARED_TREE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// Run once after the shared writer committed and before it updates the ref. Test-only.
+    static BEFORE_SHARED_REF: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_after_shared_tree(hook: Box<dyn FnOnce()>) {
+    AFTER_SHARED_TREE.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_before_shared_ref(hook: Box<dyn FnOnce()>) {
+    BEFORE_SHARED_REF.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn after_shared_tree() {
+    let hook = AFTER_SHARED_TREE.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook { hook(); }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn before_shared_ref() {
+    let hook = BEFORE_SHARED_REF.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook { hook(); }
 }
 
 #[cfg(any(test, feature = "test-support"))]

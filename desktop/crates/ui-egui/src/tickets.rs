@@ -480,6 +480,13 @@ pub fn test_bump_page_activation(app: &mut SolveApp) {
     app.tickets.page_activation.0 = app.tickets.page_activation.0.wrapping_add(1).max(1);
 }
 
+/// Host tests: reload the goal page under the same window, as a real reload does.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_reload_page(app: &mut SolveApp) {
+    // A real WebView reload: the page generation turns over and its controls are not ready.
+    goal_page_reset(app, false);
+}
+
 /// Host tests: close the Tickets page in this window.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub fn test_close_page(app: &mut SolveApp) {

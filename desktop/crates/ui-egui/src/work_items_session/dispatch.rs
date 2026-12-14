@@ -352,6 +352,37 @@ enum Outcome {
 static AFTER_WINDOW_WRITE: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>> =
     std::sync::Mutex::new(None);
 
+/// Host tests: hold the next window-work worker for one checkout before its first durable write.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+static PAUSE_NEXT_WORKER: std::sync::Mutex<
+    std::collections::BTreeMap<std::path::PathBuf, (mpsc::Sender<()>, mpsc::Receiver<()>)>,
+> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Host tests: arm a pause for the next worker on `root`; `reached` fires once it is held.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_pause_next_worker(root: &std::path::Path, reached: mpsc::Sender<()>, release: mpsc::Receiver<()>) {
+    let key = root.to_path_buf();
+    assert!(
+        PAUSE_NEXT_WORKER.lock().unwrap().insert(key, (reached, release)).is_none(),
+        "a worker pause is already armed for this checkout",
+    );
+}
+
+/// Host tests: drop a pause that no worker reached, so later fixtures are not held.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_disarm_worker_pause(root: &std::path::Path) {
+    PAUSE_NEXT_WORKER.lock().unwrap().remove(root);
+}
+
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+fn pause_worker(root: &std::path::Path) {
+    let gate = PAUSE_NEXT_WORKER.lock().unwrap().remove(root);
+    if let Some((reached, release)) = gate {
+        let _ = reached.send(());
+        let _ = release.recv();
+    }
+}
+
 /// Host tests: run once on the worker thread after its write returns and before it reports the
 /// result, so a test can change the account across that gap.
 #[cfg(feature = "test-support")]
@@ -688,6 +719,8 @@ fn start_with_effect(
     std::thread::Builder::new()
         .name("window-work".into())
         .spawn(move || {
+            #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+            pause_worker(&owner.project());
             let answer = execute(
                 owner,
                 action,

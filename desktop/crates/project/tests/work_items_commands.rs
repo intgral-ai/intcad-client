@@ -7322,6 +7322,75 @@ fn a_human_edit_without_seen_keeps_a_concurrent_person_s_edits() {
 
 #[cfg(feature = "test-support")]
 #[test]
+fn a_parent_link_is_fixed_at_creation_for_every_caller() {
+    let (path, mut session) = project();
+    let human = signed_in("alice");
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let create = |session: &mut Session, host: &Host, body: serde_json::Value| {
+        command::execute(session, host, "work_item.create", &body).unwrap().unwrap()
+    };
+    let first = create(&mut session, &human, json!({"kind": "goal", "title": "First goal"}))
+        ["item"]["id"].as_str().unwrap().to_string();
+    let second = create(&mut session, &human, json!({"kind": "goal", "title": "Second goal"}))
+        ["item"]["id"].as_str().unwrap().to_string();
+    let ticket = create(
+        &mut session, &human,
+        json!({"kind": "ticket", "title": "Bracket", "links": [{"rel": "parent", "id": first}]}),
+    )["item"]["id"].as_str().unwrap().to_string();
+    let reference = format!("refs/heads/task/{ticket}");
+    let before = git.resolve(&reference).unwrap();
+    for host in [human.clone(), agent_host("alice", "claude")] {
+        let refused = command::execute(
+            &mut session, &host, "work_item.edit",
+            &json!({"id": ticket, "seen": before, "links": [
+                {"rel": "parent", "id": first}, {"rel": "parent", "id": second}]}),
+        )
+        .unwrap()
+        .unwrap_err();
+        assert!(refused.to_string().contains("parent"), "{refused}");
+        assert_eq!(git.resolve(&reference).unwrap(), before, "a refused re-parent moved a ref");
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn a_revocation_after_the_tree_but_before_the_ref_moves_nothing() {
+    use intcad_project::work_items::action::WriteAdmission;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let (path, mut session) = project();
+    let human = signed_in("alice");
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let goal = command::execute(
+        &mut session, &human, "work_item.create", &json!({"kind": "goal", "title": "Bracket goal"}),
+    )
+    .unwrap()
+    .unwrap()["item"]["id"].as_str().unwrap().to_string();
+    let revoked = Arc::new(AtomicBool::new(false));
+    let hook = revoked.clone();
+    intcad_project::work_items::set_test_after_shared_tree(Box::new(move || {
+        hook.store(true, Ordering::Release);
+    }));
+    let admission: WriteAdmission = {
+        let revoked = revoked.clone();
+        Arc::new(move || !revoked.load(Ordering::Acquire))
+    };
+    let before_refs = git.text(&["show-ref"]).unwrap();
+    let refused = command::execute_window_create(
+        &session, &human,
+        &json!({"kind": "ticket", "title": "Created after the switch"}),
+        &goal, None, &admission,
+    )
+    .unwrap_err();
+    assert!(refused.to_string().contains("no longer authorized"), "{refused}");
+    assert_eq!(git.text(&["show-ref"]).unwrap(), before_refs, "a refused write moved a ref");
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[cfg(feature = "test-support")]
+#[test]
 fn window_record_writes_recheck_the_admitted_writer_at_the_shared_boundary() {
     use intcad_project::work_items::action::WriteAdmission;
     use std::sync::Arc;

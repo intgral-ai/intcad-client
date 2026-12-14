@@ -503,6 +503,12 @@ fn deliver_with_review_held(
         return Err(DeliveryError::WriterRevoked);
     }
     let publication = publication?;
+    #[cfg(any(test, feature = "test-support"))]
+    if take_test_after_delivery_ref(git.root()) {
+        return Err(DeliveryError::Git(GitError::Repository(
+            "injected failure after the delivery ref update".into(),
+        )));
+    }
     Ok(Delivery {
         commit,
         tree,
@@ -1640,6 +1646,22 @@ fn before_delivery_objects() {
     if let Some(hook) = hook {
         hook();
     }
+}
+
+/// Host tests: the deliveries whose next publication answer is lost after the ref update.
+#[cfg(any(test, feature = "test-support"))]
+static TEST_AFTER_DELIVERY_REF: std::sync::Mutex<std::collections::BTreeSet<std::path::PathBuf>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Host tests: fail the next delivery at `root` after its ref update.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_after_delivery_ref(root: &Path) {
+    TEST_AFTER_DELIVERY_REF.lock().unwrap().insert(root.to_path_buf());
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn take_test_after_delivery_ref(root: &Path) -> bool {
+    TEST_AFTER_DELIVERY_REF.lock().unwrap().remove(root)
 }
 
 /// Run once, immediately before a delivery's publication transaction. Test-only.
