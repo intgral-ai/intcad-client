@@ -663,17 +663,20 @@ impl AcpBackend {
             self.proc.send(&acp::reply_error(rpc, acp::METHOD_NOT_FOUND, "No private CAD dispatcher is attached to this Agent"));
             return;
         };
-        // A mapped Work Items name belongs only to the session that was offered it at
-        // `session/new`. Any other session is refused in plain words before the bridge captures,
-        // admits or bills anything.
-        if let Some(name) = params["name"].as_str()
-            && crate::work_items_session::dispatch::command_of_agent_tool(name).is_some()
-            && cad.work_tools_offered.as_deref() != params["sessionId"].as_str()
-        {
-            let refusal = crate::work_items_session::dispatch::unavailable_in(locale);
-            let message = refusal["error"].as_str().unwrap_or_default().to_owned();
-            self.proc.send(&acp::reply_error(rpc, -32602, &message));
-            return;
+        // A Work Items name belongs only to the session that was offered it at `session/new`,
+        // and only under the exact spelling it was offered (`work_item_list`). The dotted
+        // `work_item.*` command is not a name any session was offered: it is refused before the
+        // bridge captures, admits or bills anything.
+        if let Some(name) = params["name"].as_str() {
+            use crate::work_items_session::dispatch;
+            let mapped = dispatch::command_of_agent_tool(name).is_some();
+            let work = mapped || dispatch::tool_label(name).is_some();
+            if work && (!mapped || cad.work_tools_offered.as_deref() != params["sessionId"].as_str()) {
+                let refusal = dispatch::unavailable_in(locale);
+                let message = refusal["error"].as_str().unwrap_or_default().to_owned();
+                self.proc.send(&acp::reply_error(rpc, -32602, &message));
+                return;
+            }
         }
         if let Some(why) = cad.refusal(&rpc, &params) {
             self.proc.send(&acp::reply_error(rpc, -32602, why));
@@ -947,6 +950,9 @@ impl AcpBackend {
             }
             Incoming::Text { session, thought, text } if self.accepts_session(&session) => out.push(Event::Text { thought, text }),
             Incoming::Tool { session, id, title, kind, status, input, output, picture } if self.accepts_session(&session) => {
+                // A Work Items tool's progress card says the same plain sentence the window's
+                // approval does, in the window's language, never the agent's own tool name.
+                let title = title.map(|title| plain_work_item_title(&self.language, title));
                 out.push(Event::Tool { id: id.clone(), title, kind, status, input, output });
                 if let Some(bytes) = picture {
                     out.push(Event::ToolPicture { id, bytes });
@@ -1352,6 +1358,21 @@ impl ChatBackend for AcpBackend {
     fn shutdown(&mut self, wait: bool) {
         self.revoke_cad();
         self.proc.shutdown(wait);
+    }
+}
+
+/// A Work Items tool's plain sentence for a progress card, in `language`: the agent names it
+/// `intcad-app_work_item_create` (or the dotted command), and the card must say what a person
+/// reads in the approval, never that name. Every other tool keeps the agent's title.
+fn plain_work_item_title(language: &str, title: String) -> String {
+    use crate::work_items_session::dispatch;
+    let command = title
+        .strip_prefix("intcad-app_")
+        .and_then(dispatch::command_of_agent_tool)
+        .or_else(|| dispatch::tool_label(&title).map(|_| title.as_str()));
+    match command {
+        Some(command) => dispatch::approval_title_in(crate::i18n::Locale::for_language(language), command),
+        None => title,
     }
 }
 

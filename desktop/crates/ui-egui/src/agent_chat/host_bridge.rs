@@ -277,12 +277,15 @@ impl ChatBackend {
         // The pin belongs to the turn that queued this call, not to the window at approval.
         request.work_admission = Some(self.work_expected.load(std::sync::atomic::Ordering::Acquire));
         // The design the call was made on goes with it, so the Work Items capture cannot take it
-        // on a revision the agent never saw: the packaged lane's own arrival stamp, or the last
-        // window stamp the inherited lane saw when it forwarded the call.
+        // on a revision the agent never saw: the packaged lane's own arrival stamp, the inherited
+        // lane's stamp for the turn the agent was given, or its last window stamp when it has no
+        // turn pin.
         if work {
-            request.work_document = self.acp_document.clone().or_else(|| {
-                self.turn_document.as_ref().and_then(|slot| slot.lock().ok().and_then(|stamp| stamp.clone()))
-            });
+            request.work_document = self.acp_document.clone()
+                .or_else(|| self.turn_pin.as_ref().and_then(|slot| slot.lock().ok().and_then(|stamp| stamp.clone())))
+                .or_else(|| {
+                    self.turn_document.as_ref().and_then(|slot| slot.lock().ok().and_then(|stamp| stamp.clone()))
+                });
         }
         if self.tools.send(request).is_err() {
             push_event(&self.events, bridge_result(&id, &title, false, work_label.is_none().then_some("the agent chat bridge is closed")));
@@ -642,8 +645,8 @@ pub(crate) struct HostBridge {
     error: Arc<Mutex<Option<String>>>,
     events: Arc<Mutex<VecDeque<Event>>>,
     provenance: Arc<OnceLock<HostProvenance>>,
-    /// The window stamp this lane last saw, written each frame by its backend. A Work Items call
-    /// is pinned to the design it was forwarded on, not the one the window captures it on.
+    /// The window stamp this lane last saw, written each frame by its backend. It is the fallback
+    /// for a Work Items call when the turn has no pin; UI polling must not advance the turn's.
     document: Arc<Mutex<Option<DocumentStamp>>>,
     /// The design revision given to the agent for its current turn, written when the turn starts
     /// and never by UI polling. A Work Items call is judged against this revision.

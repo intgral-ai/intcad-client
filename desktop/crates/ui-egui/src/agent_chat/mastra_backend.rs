@@ -1209,20 +1209,24 @@ impl MastraBackend {
                 ProfileRef { profile_id, version: "1.0".into(), digest }
             }
         };
-        let params = TurnStartParams {
-            binding: TurnBinding { workflow_id, connection_id, model_id: self.next_model.clone(), document, profile },
-            parts: blocks,
-            context: TurnContext { selection: Vec::new(), requirements: RequiredNullable(None) },
-            budgets: Budgets::default(),
-        };
         if let Some(bridge) = self.host_bridge.as_ref() {
             let Some(active) = self.turn_active.clone() else {
                 self.push(Event::Error(Phrase::id("ui.mastra_bridge_unavailable")));
                 self.push(Event::TurnEnded { reason: "error".into() });
                 return;
             };
+            // A Work Items call from this turn is judged on the revision this turn gave the
+            // agent, never one UI polling refreshes while the model is thinking.
+            let (document_id, revision) = document_stamp_to_native(&document);
+            bridge.set_turn_document(Some(solidcraft_engine::DocumentStamp { document_id, revision }));
             self.bridge_generation = Some(bridge.begin_turn(active));
         }
+        let params = TurnStartParams {
+            binding: TurnBinding { workflow_id, connection_id, model_id: self.next_model.clone(), document, profile },
+            parts: blocks,
+            context: TurnContext { selection: Vec::new(), requirements: RequiredNullable(None) },
+            budgets: Budgets::default(),
+        };
         match self.port.request(Scope::Turn(scope.clone()), HostRequest::TurnStart(Box::new(params)), TURN_TIMEOUT) {
             Ok(_) => {
                 if let Ok(mut frozen) = self.config.frozen_binding.lock() {

@@ -219,10 +219,15 @@ pub(crate) fn unavailable_in(locale: crate::i18n::Locale) -> Value {
 }
 
 pub(crate) fn approval_title(app: &SolveApp, command: &str) -> String {
+    approval_title_in(crate::i18n::Locale::for_language(&app.preferences.language), command)
+}
+
+/// The same plain sentence where the window itself is not at hand (a tool progress card built
+/// off the window's thread), in the language that window shows.
+pub(crate) fn approval_title_in(locale: crate::i18n::Locale, command: &str) -> String {
     let key = Kind::from_command(command)
         .map(|kind| kind.command().trim_start_matches("work_item."))
         .unwrap_or_default();
-    let locale = crate::i18n::Locale::for_language(&app.preferences.language);
     let id = format!("ui.window_work_approve_{key}");
     let title = locale.format(&id, &[]);
     // A tool with no question of its own (a read) still says in plain words what it is, never
