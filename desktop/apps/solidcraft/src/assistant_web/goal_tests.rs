@@ -1991,7 +1991,7 @@ fn a_stale_page_generation_refuses_a_bridged_write() {
         "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
             "arguments":{"kind":"ticket","title":"Stale page"}}
     }));
-    let refused = settle_bridge_tool(&mut usable.app, &usable.ctx, request, None);
+    let refused = settle_bridge_tool(&mut usable.app, &usable.ctx, request, Some(true));
     assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_NOT_AVAILABLE",
         "a stale generation is refused in plain words: {refused}");
     assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the stale write changed no ref");

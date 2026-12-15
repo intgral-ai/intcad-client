@@ -2270,7 +2270,7 @@ pub(crate) fn start_goal_handoff(app: &mut SolveApp, ctx: &egui::Context, goal: 
     app.agent_chat.goal_handoff = Some(PendingGoalHandoff {
         binding,
         text,
-        deadline: std::time::Instant::now() + std::time::Duration::from_secs(8),
+        deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
         continuation: false,
     });
     ctx.request_repaint_after(std::time::Duration::from_millis(50));
@@ -3559,11 +3559,17 @@ fn pump_tools(app: &mut SolveApp) {
         // engine runs are the registered one, whatever `command`/`id` and casing arrived.
         gate::canonicalize(&req.method, &mut req.params);
         #[cfg(not(target_arch = "wasm32"))]
-        let project_command = (req.dedicated_window_work && req.method == "engine.execute"
-            && crate::work_items_session::dispatch::ready(app))
+        // A work tool the bridge forwarded for a bound goal. The bridge offers these tools when
+        // the chat opens, before the hand-off binds; `project_command` is the same command only
+        // once the window is ready, so an early call takes the plain refusal below instead of
+        // the generic route.
+        let window_command = (req.dedicated_window_work && req.method == "engine.execute")
             .then(|| gate::command_of(&req.params))
             .flatten()
             .and_then(crate::work_items_session::dispatch::recognized);
+        #[cfg(not(target_arch = "wasm32"))]
+        let project_command = window_command
+            .filter(|_| crate::work_items_session::dispatch::ready(app));
         #[cfg(target_arch = "wasm32")]
         let project_command: Option<bool> = None;
         let verdict_for = |method: &str, params: &Value, undo_left| {
@@ -3587,6 +3593,19 @@ fn pump_tools(app: &mut SolveApp) {
         // overwriting with the current turn would let a replaced turn borrow new permission.
         if req.chat_turn.is_none() {
             req.chat_turn = Some(Arc::clone(&turn.active));
+        }
+        // The bridge offers the Work Items tools as soon as the chat opens. A call that arrives
+        // before the hand-off binds the goal, or before the window is ready for it, is the
+        // window's existing plain refusal: it never takes the generic command route.
+        #[cfg(not(target_arch = "wasm32"))]
+        if window_command.is_some() && project_command.is_none() {
+            if previewing {
+                let _ = req.reply.send(review::refusal());
+                continue;
+            }
+            req.window_work = Some(crate::work_items_session::dispatch::capture(app, &req.params, req.work_admission));
+            crate::work_items_session::dispatch::submit(app, req);
+            continue;
         }
         #[cfg(not(target_arch = "wasm32"))]
         if project_command.is_some()

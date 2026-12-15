@@ -195,9 +195,15 @@ struct ChatBackend {
     helper: Option<String>,
     /// The ACP worker binds each request to the stamp captured by the owning window.
     acp_document: Option<DocumentStamp>,
+    /// The window's live readiness, account epoch and the pins a turn carried. The catalog no
+    /// longer reads them (the session lists once, before the hand-off binds); the pin still
+    /// travels on each request and the window judges it on the call.
+    #[allow(dead_code)]
     work_ready: std::sync::Arc<std::sync::atomic::AtomicU64>,
     work_expected: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    #[allow(dead_code)]
     work_account: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    #[allow(dead_code)]
     work_expected_account: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
@@ -374,11 +380,10 @@ impl Backend for ChatBackend {
     }
 
     fn host_tools(&self) -> Vec<Value> {
-        let live = self.work_ready.load(std::sync::atomic::Ordering::Acquire);
-        let expected = self.work_expected.load(std::sync::atomic::Ordering::Acquire);
-        let account = self.work_account.load(std::sync::atomic::Ordering::Acquire);
-        let expected_account = self.work_expected_account.load(std::sync::atomic::Ordering::Acquire);
-        if expected != 0 && live == expected && account == expected_account && self.provenance.is_some() {
+        // One MCP session lists its tools once, when the chat opens. The hand-off later binds the
+        // goal in that same session without starting a new one, so a bridge with host provenance
+        // offers the catalog up front; every call is admitted by the window when it arrives.
+        if self.provenance.is_some() {
             crate::work_items_session::dispatch::tool_catalog().collect()
         } else {
             Vec::new()
@@ -386,11 +391,10 @@ impl Backend for ChatBackend {
     }
 
     fn call_host_tool(&mut self, name: &str, args: &Value) -> Option<Value> {
-        let live = self.work_ready.load(std::sync::atomic::Ordering::Acquire);
-        let expected = self.work_expected.load(std::sync::atomic::Ordering::Acquire);
-        let account = self.work_account.load(std::sync::atomic::Ordering::Acquire);
-        let expected_account = self.work_expected_account.load(std::sync::atomic::Ordering::Acquire);
-        if expected == 0 || live != expected || account != expected_account {
+        // Only a bridge with host provenance carries the desktop's authority. A call that arrives
+        // before the goal is bound or the window is ready travels to the window like any other and
+        // gets its existing plain refusal there; this side never decides the admission.
+        if self.provenance.is_none() {
             return None;
         }
         let label = crate::work_items_session::dispatch::tool_label(name)?;
