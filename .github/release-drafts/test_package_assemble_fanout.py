@@ -135,8 +135,8 @@ class FanoutTests(FanoutCase):
     def test_arch_declares_the_published_dependencies(self):
         pins, _ = self.lane(self.fanout("arch"))
         self.assertEqual(pins["dependencies"], [
-            "glibc", "gcc-libs", "hicolor-icon-theme", "libxkbcommon",
-            "vulkan-icd-loader", "gtk3", "webkit2gtk-4.1"])
+            "glibc", "gcc-libs", "glib2", "gtk3", "webkit2gtk-4.1",
+            "libxkbcommon", "vulkan-icd-loader", "hicolor-icon-theme"])
         self.assertEqual(set(pins), {"format", "bindingSha256", "tarballSha256", "tools",
                                      "dependencies"})
 

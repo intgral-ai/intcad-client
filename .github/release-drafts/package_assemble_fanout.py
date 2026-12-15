@@ -26,7 +26,8 @@ Flatpak, and the application looks in ``<program folder>/../lib/intcad``
 and ``/app/lib/intcad/mastra-agent``.
 
 Reviewed values that the admitted tree does not carry are constants here:
-the Arch dependencies, the Flatpak permissions of the published v0.1.3
+the Arch dependencies (derived from the installed files; see
+``ARCH_DEPENDENCIES``), the Flatpak permissions of the published v0.1.3
 package with network access added for the built-in agent, and one GNOME 51
 runtime and SDK commit.
 
@@ -69,12 +70,26 @@ import package_tools
 
 Refused = intake.Refused
 
-# The dependencies of the published v0.1.3 Arch package: the fixed list of the
-# packaging action it was built with, plus GTK 3 and WebKitGTK 4.1 for the
-# Assistant's web view.
+# The Arch packages the installed files need, derived on 2026-12-14 and
+# installed by pacman 7.1 from these names with nothing missing:
+# * linked (``readelf -d`` NEEDED, each soname's owner from ``pacman -F``):
+#   ``intcad`` (the debug build of the bin target from develop; no release
+#   binary existed) needs libc/libm (glibc), libgcc_s (libgcc, which gcc-libs
+#   pulls in), libglib-2.0/libgobject-2.0 (glib2), libgtk-3/libgdk-3 (gtk3) and
+#   libwebkit2gtk-4.1/libjavascriptcoregtk-4.1 (webkit2gtk-4.1); the bundled
+#   ``node`` and the three native add-ons need glibc, libgcc_s and libstdc++
+#   (gcc-libs pulls in libgcc and libstdc++).
+# * loaded at run time, so not in NEEDED and kept from the published v0.1.3
+#   package: libvulkan.so.1 (vulkan-icd-loader; the name is in the binary) and
+#   libxkbcommon (the xkbcommon-dl crate in Cargo.lock).
+# * hicolor-icon-theme owns the icon folders the package installs into.
+# The X11 and Wayland libraries the candidate's deb and rpm recipe also names
+# (libx11, libxcb, libxcursor, libxi, wayland) are dependencies of gtk3.
+# libxkbcommon-x11 is not: today it arrives only through webkit2gtk-4.1's
+# GStreamer chain. It is loaded at run time on X11 and is not declared here.
 ARCH_DEPENDENCIES = (
-    "glibc", "gcc-libs", "hicolor-icon-theme", "libxkbcommon", "vulkan-icd-loader",
-    "gtk3", "webkit2gtk-4.1",
+    "glibc", "gcc-libs", "glib2", "gtk3", "webkit2gtk-4.1",
+    "libxkbcommon", "vulkan-icd-loader", "hicolor-icon-theme",
 )
 # The finish-args of the v0.1.3 manifest
 # (packaging/linux/flatpak/ai.intgral.intcad.bundle.yml), and network access,
