@@ -120,6 +120,25 @@ class ClientQueueWorkflowTests(unittest.TestCase):
         self.assertIsNotNone(check)
         self.assertLess(check.start(), guards[0].start(), "the guard runs after the locked check")
 
+    def test_batch_checks_the_build_info_record_after_the_guard(self) -> None:
+        """The record's bytes and About's stamps (tests/build_info.rs) reuse the guard's build."""
+        workflow = self.workflow("develop-batch.yml")
+        batch = self.job(workflow, "batch")
+        tests = [
+            list(re.finditer(
+                r"(?m)^        env:\n"
+                r'          CARGO_PROFILE_DEV_DEBUG: "0"\n'
+                r'          CARGO_INCREMENTAL: "0"\n'
+                r"        working-directory: desktop\n"
+                r"        run: cargo test --locked --target x86_64-unknown-linux-gnu "
+                rf"-p solidcraft-ui-egui --test {name}$",
+                batch,
+            ))
+            for name in ("locale_ids", "build_info")
+        ]
+        self.assertEqual([len(found) for found in tests], [1, 1], "each test runs once, with the guard's settings")
+        self.assertLess(tests[0][0].start(), tests[1][0].start(), "the record test reuses the guard's build")
+
     def test_batch_stops_before_the_queue_gives_up(self) -> None:
         """Mergify's client-develop checks_timeout (.mergify.yml on main) is 30 minutes, no retry."""
         workflow = self.workflow("develop-batch.yml")

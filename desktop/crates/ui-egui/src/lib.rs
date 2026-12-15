@@ -22,6 +22,7 @@ pub mod billing_adapter;
 pub mod blur;
 pub mod bom_panel;
 pub mod browser;
+pub mod build_info;
 pub mod browser_canvas;
 pub mod browser_prompts;
 pub mod canvas;

@@ -1,35 +1,56 @@
-//! Build information for Help › About: the git commit and the build date (UTC). Both fall back to
-//! "unknown" when git is missing (a source tarball). Also one test per UI scenario file
+//! Build information for Help › About: the git commit and the build date (UTC). The commit falls
+//! back to "unknown" when git is missing (a source tarball). A release build pins both:
+//! `SOLIDCRAFT_GIT_REVISION_OVERRIDE` names the commit and, with `SOLIDCRAFT_RELEASE=1`,
+//! `SOURCE_DATE_EPOCH` the date. Also the
+//! values of the build-info record (`src/build_info.rs`), and one test per UI scenario file
 //! (`tests/scenarios/*.json`), so adding a scenario needs no Rust edit.
 
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+
+// The stamp logic, shared with tests/build_info.rs.
+#[path = "src/build_stamps.rs"]
+mod build_stamps;
 
 fn git(args: &[&str]) -> Option<String> {
     let out = Command::new("git").args(args).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|s| !s.is_empty())
 }
 
-/// Days since 1970-01-01 to a civil date (proleptic Gregorian).
-fn civil(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (yoe + era * 400 + i64::from(m <= 2), m, d)
-}
-
 fn main() {
-    let commit = git(&["rev-parse", "--short", "HEAD"]).unwrap_or_else(|| "unknown".into());
-    let dirty = git(&["status", "--porcelain", "--untracked-files=no"]).is_some();
-    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-    let (y, m, d) = civil(secs.div_euclid(86_400));
-    println!("cargo:rustc-env=SOLIDCRAFT_COMMIT={commit}{}", if dirty { "+" } else { "" });
-    println!("cargo:rustc-env=SOLIDCRAFT_BUILD_DATE={y:04}-{m:02}-{d:02}");
+    println!("cargo:rerun-if-env-changed=SOLIDCRAFT_GIT_REVISION_OVERRIDE");
+    println!("cargo:rerun-if-env-changed=SOLIDCRAFT_RELEASE");
+    println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
+    let release = std::env::var("SOLIDCRAFT_RELEASE").as_deref() == Ok("1");
+    let override_value = std::env::var("SOLIDCRAFT_GIT_REVISION_OVERRIDE").ok();
+    let revision_override = build_stamps::revision_override(override_value.as_deref());
+    // The override names the commit being built, so Git (absent in the release sandbox) is not asked.
+    let commit = match revision_override {
+        Some(_) => build_stamps::commit_stamp(revision_override, None, false),
+        None => {
+            let dirty = git(&["status", "--porcelain", "--untracked-files=no"]).is_some();
+            build_stamps::commit_stamp(None, git(&["rev-parse", "--short", "HEAD"]).as_deref(), dirty)
+        }
+    };
+    // Only a release build pins the date (a Nix shell sets SOURCE_DATE_EPOCH to 1980 everywhere).
+    let secs = match build_stamps::build_secs(release, std::env::var_os("SOURCE_DATE_EPOCH").as_deref()) {
+        Ok(secs) => secs,
+        Err(e) => {
+            eprintln!("build date: {e}");
+            std::process::exit(1);
+        }
+    };
+    println!("cargo:rustc-env=SOLIDCRAFT_COMMIT={commit}");
+    println!("cargo:rustc-env=SOLIDCRAFT_BUILD_DATE={}", build_stamps::build_date(secs));
+    // The full revision: the record's `commit` and the packaged Mastra runtime's binding.
+    let revision = revision_override
+        .map(str::to_string)
+        .or_else(|| git(&["rev-parse", "HEAD"]).filter(|revision| build_stamps::is_full_revision(revision)));
+    println!("cargo:rustc-env=SOLIDCRAFT_SOURCE_REVISION={}", revision.as_deref().unwrap_or(""));
+    let account = build_stamps::ACCOUNT_KEYS.map(|key| {
+        println!("cargo:rerun-if-env-changed={key}");
+        std::env::var(key).ok()
+    });
+    println!("cargo:rustc-env=SOLIDCRAFT_ACCOUNT_DIGEST={}", build_stamps::account_digest(account.each_ref().map(Option::as_deref)));
     // A new commit in this checkout (or worktree) restamps the build.
     if let Some(dir) = git(&["rev-parse", "--git-dir"]) {
         println!("cargo:rerun-if-changed={dir}/logs/HEAD");
@@ -48,7 +69,7 @@ fn main() {
         eprintln!("icon data: {e}");
         std::process::exit(1);
     }
-    if let Err(e) = mastra_expectations() {
+    if let Err(e) = mastra_expectations(revision.as_deref()) {
         eprintln!("mastra: {e}");
         std::process::exit(1);
     }
@@ -58,14 +79,13 @@ fn main() {
 /// contract bundle, runtime and Node version, policy and source-record digests, and the
 /// inventory digests the reviewed policy currently approves. An empty approval list makes the
 /// installed-runtime gate fail closed, which is the state until #15 records a legal review.
-fn mastra_expectations() -> Result<(), String> {
+/// `revision` is the full source revision `main` found (override, else Git).
+fn mastra_expectations(revision: Option<&str>) -> Result<(), String> {
     use sha2::{Digest as _, Sha256};
 
     let crate_dir = std::env::var("CARGO_MANIFEST_DIR").map_err(|e| e.to_string())?;
     let root = std::path::Path::new(&crate_dir).join("../..");
-    println!("cargo:rerun-if-env-changed=SOLIDCRAFT_GIT_REVISION_OVERRIDE");
     println!("cargo:rerun-if-env-changed=SOLIDCRAFT_WITH_MASTRA");
-    println!("cargo:rerun-if-env-changed=SOLIDCRAFT_RELEASE");
     const UNBOUND_REVISION: &str = "0000000000000000000000000000000000000000";
     let digest = |relative: &str| -> Result<String, String> {
         let path = root.join(relative);
@@ -81,11 +101,8 @@ fn mastra_expectations() -> Result<(), String> {
     };
 
     let strict = std::env::var("SOLIDCRAFT_WITH_MASTRA").as_deref() == Ok("1") || std::env::var("SOLIDCRAFT_RELEASE").as_deref() == Ok("1");
-    let override_revision =
-        std::env::var("SOLIDCRAFT_GIT_REVISION_OVERRIDE").ok().filter(|value| value.len() == 40 && value.bytes().all(|b| b.is_ascii_hexdigit()));
-    let git_revision = git(&["rev-parse", "HEAD"]).filter(|r| r.len() == 40 && r.bytes().all(|b| b.is_ascii_hexdigit()));
-    let revision = match override_revision.or(git_revision) {
-        Some(revision) => revision,
+    let revision = match revision {
+        Some(revision) => revision.to_string(),
         None if strict => {
             return Err("cannot determine the full 40-character Git revision needed to bind the packaged Mastra runtime; build from a Git checkout or set SOLIDCRAFT_GIT_REVISION_OVERRIDE".to_string());
         }
