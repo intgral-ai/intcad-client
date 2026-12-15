@@ -231,7 +231,7 @@ def assemble(kind: str, release: package_inputs.ReleaseInputs,
              work: Path, *, source: Path, staged: Staged | None = None,
              opener=None, image: package_tools.HostImage | None = None,
              zstd: Path | None = None,
-             local_reference: bool = False, tarball=None):
+             local_reference: bool = False, tarball=None, runtime_check=None):
     """Write one lane's document, kit and evidence for a staged Linux package.
 
     ``source`` is the tree ``export_candidate`` wrote for this release. It is
@@ -263,10 +263,11 @@ def assemble(kind: str, release: package_inputs.ReleaseInputs,
         return package_assemble_fanout.assemble_fanout(
             kind, release, agent, tools, work, source=source, staged=staged,
             tarball=tarball, opener=opener, image=image, zstd=zstd,
-            local_reference=local_reference)
+            local_reference=local_reference, runtime_check=runtime_check)
     intake._require(type(kind) is str and kind in KINDS,
                     f"unknown package kind {kind!r}")
-    intake._require(tarball is None, "only a fan-out lane takes a tarball")
+    intake._require(tarball is None and runtime_check is None,
+                    "only a fan-out lane takes a tarball or a runtime check")
     intake._require(type(tools) is package_tools.ToolLock, "invalid tool lock")
     _arguments(release, agent, work, source)
     intake._require(staged is None or type(staged) is Staged,

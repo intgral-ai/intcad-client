@@ -26,12 +26,19 @@ Flatpak, and the application looks in ``<program folder>/../lib/intcad``
 and ``/app/lib/intcad/mastra-agent``.
 
 Reviewed values that the admitted tree does not carry are constants here:
-the Arch dependencies and the Flatpak permissions of the published v0.1.3
-packages, with network access added for the built-in agent, and the GNOME 51
-runtime and SDK commits the Flatpak was checked against. The lane itself fixes
-the runtime branch (``linux_tar_formats.produce_flatpak``); a bundle cannot
-pin a runtime commit, so the commits are evidence of what was checked, not a
-constraint on what a user's Flatpak installs.
+the Arch dependencies, the Flatpak permissions of the published v0.1.3
+package with network access added for the built-in agent, and one GNOME 51
+runtime and SDK commit.
+
+A ``.flatpak`` bundle cannot bind a runtime commit. It names the runtime
+branch, which the lane fixes (``linux_tar_formats.produce_flatpak``), and a
+user's Flatpak installs whatever commit branch 51 is at when they install or
+update. So the commit constants constrain nothing a user gets: they name the
+one runtime the agent can be tested in. ``check_flatpak_runtime`` does that
+test: it deploys exactly that commit, runs the bundled Node and loads the
+agent's native add-ons inside its sandbox. Only when its record for this
+staged tree is given to ``assemble`` does ``runtime-abi.json`` say PASS, with
+the commit that was deployed; otherwise it says NOT_RUN and why.
 
 Everything lands in the new directory ``work/<kind>``: ``kit/``,
 ``approval.zip`` (artifact ``intcad-<kind>-approval``) and ``evidence/``. The
@@ -44,8 +51,10 @@ this release's.
 import configparser
 from dataclasses import dataclass
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
+import subprocess
 import tarfile
 from types import MappingProxyType
 from typing import Mapping
@@ -89,7 +98,8 @@ FLATPAK_RUNTIME = "org.gnome.Platform/x86_64/51"
 FLATPAK_SDK = "org.gnome.Sdk/x86_64/51"
 # Flathub's commits of the two refs on 2026-12-14 (GNOME 51.2, built
 # 2026-12-12), read with ``flatpak remote-info --show-commit`` from the
-# GPG-verified remote. The bundled Node was run inside this runtime commit.
+# GPG-verified remote. ``check_flatpak_runtime`` deploys the runtime commit;
+# nothing here says the check was run (see the module text above).
 FLATPAK_RUNTIME_COMMITS = MappingProxyType({
     "runtime": "18d6cb3c63a9e3578f1ae8607f67c8889bce00df7d7b57b60b282a9947a3bc1a",
     "sdk": "a85a0c893626c65b93e03268a8e869fc179315687d179f8d6807660f1cadc23f",
@@ -115,6 +125,19 @@ class Tarball:
     name: str
     sha256: str
     bytes: int
+
+
+@dataclass(frozen=True)
+class RuntimeCheck:
+    """What ``check_flatpak_runtime`` measured in the pinned runtime."""
+
+    subject: str
+    staged_identity: str
+    runtime_commit: str
+    node_version: str
+    native_addons: int
+    flatpak_sha256: str
+    bundle_sha256: str | None
 
 
 @dataclass(frozen=True)
@@ -178,8 +201,140 @@ def predict_tarball(artifacts: base.Artifacts, release: package_inputs.ReleaseIn
     return Tarball(path=tarball, name=tarball.name, sha256=digest, bytes=size)
 
 
+def _host_run(argv, *, env, timeout):
+    """Run one command with exactly ``env``; return its status and output."""
+    try:
+        done = subprocess.run(argv, env=env, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return 1, b""
+    return done.returncode, done.stdout
+
+
+# Loads every native add-on below the folder given as its argument.
+_ADDON_SCRIPT = (
+    "const fs=require('fs'),path=require('path');let loaded=0;const failed=[];"
+    "const walk=d=>{for(const e of fs.readdirSync(d,{withFileTypes:true})){"
+    "const f=path.join(d,e.name);if(e.isDirectory())walk(f);"
+    "else if(f.endsWith('.node')){try{process.dlopen({exports:{}},f);loaded++}"
+    "catch(x){failed.push(f+': '+String(x.message).slice(0,200))}}}};"
+    "walk(process.argv[1]);console.log(JSON.stringify({loaded,failed}))")
+RUNTIME_INSTALL_TIMEOUT = 3600
+RUNTIME_RUN_TIMEOUT = 300
+
+
+def check_flatpak_runtime(staged: base.Staged, tools: package_tools.ToolLock,
+                          home: Path, *, bundle: Path | None = None,
+                          runner=_host_run,
+                          flatpak: Path = Path("/usr/bin/flatpak")) -> RuntimeCheck:
+    """Run the bundled Node and its native add-ons inside the pinned runtime.
+
+    The host's ``flatpak``, which must be the tool lock's bytes, deploys the
+    runtime at exactly ``FLATPAK_RUNTIME_COMMITS["runtime"]`` into a user
+    installation below ``home`` (kept, so a later call downloads nothing),
+    and the deployed commit is read back. Then, in that runtime's sandbox:
+    ``node --version`` must be the version the agent states, and every
+    ``*.node`` file of the agent must load. Without ``bundle`` the staged
+    agent folder is mounted read-only into the runtime; its record is what
+    ``assemble("flatpak", ..., runtime_check=...)`` takes. With ``bundle``
+    the produced bundle is installed and its own ``/app`` agent is run; that
+    record cannot enter the evidence the bundle was made from.
+
+    This needs the network (Flathub, about 435 MB once), the Flatpak package,
+    a system bus, ``dbus-run-session`` and a host where ``bwrap`` may create
+    its sandbox. It does not start the application or reach a model service.
+    """
+    intake._require(type(staged) is base.Staged, "invalid staged tree")
+    intake._require(type(tools) is package_tools.ToolLock, "invalid tool lock")
+    intake._require(isinstance(home, Path) and home.is_absolute(),
+                    "Flatpak home must be absolute")
+    try:
+        with producer._regular(flatpak) as stream:
+            digest = producer._measure(stream)[1]
+    except (OSError, producer.Refused):
+        digest = None
+    intake._require(digest == tools.tool("flatpak").executable_sha256,
+                    "the host's flatpak is not the pinned flatpak")
+    agent = staged.stage / base.AGENT.rstrip("/")
+    addons = sum(1 for name in staged.files
+                 if name.startswith(base.AGENT + "node_modules/") and name.endswith(".node"))
+    intake._require(addons > 0, "staged agent has no native add-ons to load")
+    try:
+        with producer._regular(agent / "agent.json") as stream:
+            raw = stream.read(1024 * 1024)
+        manifest = json.loads(raw)
+    except (OSError, ValueError, producer.Refused):
+        raise Refused("staged agent manifest is unreadable") from None
+    intake._require(
+        intake._sha(raw) == staged.files[base.AGENT + "agent.json"]["sha256"]
+        and type(manifest) is dict and type(manifest.get("node")) is str,
+        "staged agent manifest differs from its inventory or names no Node")
+    try:
+        (home / "run").mkdir(parents=True, exist_ok=True)
+        os.chmod(home / "run", 0o700)
+    except OSError:
+        raise Refused("Flatpak home cannot be created") from None
+    env = {"HOME": str(home), "XDG_RUNTIME_DIR": str(home / "run"),
+           "PATH": "/usr/bin:/bin", "LC_ALL": "C"}
+    ref = "runtime/" + FLATPAK_RUNTIME
+    commit = FLATPAK_RUNTIME_COMMITS["runtime"]
+
+    def run(label, *argv, timeout=RUNTIME_INSTALL_TIMEOUT):
+        status, output = runner([str(part) for part in argv], env=dict(env),
+                                timeout=timeout)
+        intake._require(status == 0, f"{label} failed")
+        return output.decode("utf-8", "replace").strip()
+
+    quiet = ("--user", "-y", "--noninteractive")
+    info = (flatpak, "info", "--user", "--show-commit", FLATPAK_RUNTIME)
+    status, output = runner([str(part) for part in info], env=dict(env),
+                            timeout=RUNTIME_RUN_TIMEOUT)
+    if status != 0:
+        run("flatpak remote-add", flatpak, "remote-add", "--user", "--if-not-exists",
+            "flathub", formats.RUNTIME_REPO)
+        run("flatpak install of the runtime", flatpak, "install", *quiet, "--no-related",
+            "flathub", ref)
+    if status != 0 or output.decode("utf-8", "replace").strip() != commit:
+        run("flatpak update to the pinned runtime commit", flatpak, "update", *quiet,
+            "--no-related", f"--commit={commit}", ref)
+    deployed = run("flatpak info", *info, timeout=RUNTIME_RUN_TIMEOUT)
+    intake._require(deployed == commit,
+                    "deployed runtime commit is not the pinned runtime commit")
+    session = ("/usr/bin/dbus-run-session", "--", flatpak, "run", "--user",
+               "--no-a11y-bus", "--no-documents-portal")
+    if bundle is None:
+        node, inside, target = agent / "node", agent, FLATPAK_RUNTIME
+        session += (f"--filesystem={staged.stage}:ro",)
+        bundle_digest = None
+    else:
+        bundle_digest = intake._hash_path(bundle)[1]
+        run("flatpak install of the bundle", flatpak, "install", *quiet, "--reinstall",
+            "--bundle", bundle)
+        inside = PurePosixPath("/app") / base.AGENT.rstrip("/")
+        node, target = inside / "node", formats.APP_ID
+    version = run("sandbox run of the bundled Node", *session, f"--command={node}",
+                  target, "--version", timeout=RUNTIME_RUN_TIMEOUT)
+    intake._require(version == "v" + manifest["node"],
+                    "bundled Node did not report the agent's Node version in the runtime")
+    answer = run("sandbox run of the native add-ons", *session, f"--command={node}",
+                 target, "-e", _ADDON_SCRIPT, inside / "node_modules",
+                 timeout=RUNTIME_RUN_TIMEOUT)
+    try:
+        loaded = json.loads(answer.splitlines()[-1])
+        count, failed = loaded["loaded"], loaded["failed"]
+    except (ValueError, KeyError, IndexError, TypeError):
+        raise Refused("native add-ons gave no answer in the runtime") from None
+    intake._require(failed == [] and count == addons,
+                    f"native add-ons did not all load in the runtime: {failed!r}"[:600])
+    return RuntimeCheck(
+        subject="staged-tree" if bundle is None else "bundle",
+        staged_identity=staged.identity, runtime_commit=deployed, node_version=version,
+        native_addons=count, flatpak_sha256=digest, bundle_sha256=bundle_digest)
+
+
 def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarball,
-                    opener, image, zstd, local_reference):
+                    opener, image, zstd, local_reference, runtime_check=None):
     """Write one fan-out lane's document, kit and evidence.
 
     Called by ``package_assemble.assemble`` for ``arch`` and ``flatpak``, with
@@ -201,6 +356,13 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
     intake._require(version == producer.payload.PRODUCT_VERSION,
                     "release version is not the build policy's product version, "
                     "whose tarball the fan-out lanes look for")
+    intake._require(
+        runtime_check is None or (
+            kind == "flatpak" and type(runtime_check) is RuntimeCheck
+            and runtime_check.subject == "staged-tree"
+            and runtime_check.staged_identity == staged.identity
+            and runtime_check.runtime_commit == FLATPAK_RUNTIME_COMMITS["runtime"]),
+        "runtime check is not of this staged tree in the pinned runtime")
     members = _kit_plan(kind, tools)
     if image is None:
         image = package_tools.host_image(tools)
@@ -248,9 +410,7 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
                  "commit": FLATPAK_RUNTIME_COMMITS["sdk"]},
             remote=dict(FLATPAK_REMOTE),
             agentInstalledAt="/app/" + base.AGENT.rstrip("/"),
-            # Nothing is run in a sandbox while the inputs are assembled.
-            checks={"nodeRunsInRuntime": "NOT_RUN", "agentSmokeInRuntime": "NOT_RUN",
-                    "libraryClosureInRuntime": "NOT_RUN"})
+            **_runtime_checks(runtime_check))
     base._mkdir(evidence)
     paths = {}
     for key, value in documents.items():
@@ -298,6 +458,22 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
         evidence=MappingProxyType(paths), tarball=tarball,
         files=MappingProxyType(files), file_count=len(files),
         total_bytes=sum(row["size"] for row in files.values()))
+
+
+def _runtime_checks(record):
+    """Say PASS only for what ``check_flatpak_runtime`` measured."""
+    if record is None:
+        return {"checks": {"nodeRunsInRuntime": "NOT_RUN",
+                           "nativeAddonsLoadInRuntime": "NOT_RUN",
+                           "agentSmokeInRuntime": "NOT_RUN"},
+                "checksReason": "the runtime check was not run for this assembly"}
+    return {"checks": {"nodeRunsInRuntime": "PASS", "nativeAddonsLoadInRuntime": "PASS",
+                       # The check runs Node and loads the add-ons; no smoke.
+                       "agentSmokeInRuntime": "NOT_RUN"},
+            "measured": {"runtimeCommit": record.runtime_commit,
+                         "nodeVersion": record.node_version,
+                         "nativeAddons": record.native_addons,
+                         "flatpakSha256": record.flatpak_sha256}}
 
 
 def _kit_plan(kind, tools):
