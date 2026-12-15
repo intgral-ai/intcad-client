@@ -4833,6 +4833,14 @@ pub(super) mod save_bridge_fixture {
         fn bridge_generation_matches(&self, scope: &AuthenticatedHostScope) -> bool {
             scope == &self.scope && self.live.load(Ordering::Acquire)
         }
+        fn bridge_scope_check(&self, scope: &AuthenticatedHostScope) -> Option<BridgeScopeCheck> {
+            if scope != &self.scope {
+                return None;
+            }
+            let scope = self.scope.clone();
+            let live = Arc::clone(&self.live);
+            Some(Box::new(move || live.load(Ordering::Acquire).then(|| scope.clone())))
+        }
         fn bridge_worker_account(&self) -> Option<Box<dyn AccountService + Send>> { Some(Box::new(self.clone())) }
         fn bridge_journal(&self) -> Option<BridgeJournal> {
             let root = self.root.clone();

@@ -9377,7 +9377,7 @@ fn goal_delivery_preview_reply_is_a_read_for_the_saved_changes_banner() {
 #[test]
 #[cfg(unix)]
 fn a_packaged_session_offers_the_work_items_tools_under_agent_safe_names() {
-    let chat = ui::agent_chat::test_packaged_session_new(Some("Part tickets are on."), false);
+    let chat = ui::agent_chat::test_packaged_session_new(Some("Part tickets are on."), false, true);
     let bridge = &chat["params"]["_meta"]["intcad"]["cadBridge"];
     assert_eq!(bridge["version"], 1, "{chat}");
     let tools = bridge["tools"].as_array().expect("the packaged session is handed a catalog");
@@ -9399,13 +9399,234 @@ fn a_packaged_session_offers_the_work_items_tools_under_agent_safe_names() {
     assert_eq!(create["annotations"]["readOnlyHint"], false);
 
     // Without the Tickets block the session gets the design's tools and no Work Items ones.
-    let plain = ui::agent_chat::test_packaged_session_new(None, false);
+    let plain = ui::agent_chat::test_packaged_session_new(None, false, true);
     let plain_tools = plain["params"]["_meta"]["intcad"]["cadBridge"]["tools"].as_array().unwrap();
     assert!(plain_tools.iter().all(|tool| !tool["name"].as_str().unwrap_or_default().starts_with("work_item_")));
 
+    // With Tickets but no host provenance (signed out) the session lists no Work Items tools.
+    let signed_out = ui::agent_chat::test_packaged_session_new(Some("Part tickets are on."), false, false);
+    let signed_out_tools = signed_out["params"]["_meta"]["intcad"]["cadBridge"]["tools"].as_array().unwrap();
+    assert!(signed_out_tools.iter().all(|tool| !tool["name"].as_str().unwrap_or_default().starts_with("work_item_")),
+        "a signed-out session is not offered the Work Items tools: {signed_out_tools:?}");
+
     // A next-step guessing session has no design tools at all.
-    let guess = ui::agent_chat::test_packaged_session_new(Some("Part tickets are on."), true);
+    let guess = ui::agent_chat::test_packaged_session_new(Some("Part tickets are on."), true, true);
     assert!(guess["params"]["_meta"]["intcad"].get("cadBridge").is_none(), "a guess gets no design tools: {guess}");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_packaged_handoff_keeps_its_session_and_admits_the_goal_read() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    let (billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    let record = ui::agent_chat::test_install_packaged_chat(&mut usable.app, &usable.ctx);
+    ui::agent_chat::new_chat(&mut usable.app);
+    let lines = drive_packaged_chat(&mut usable, &record, |lines, app| {
+        !packaged_results(&lines, "session/new").is_empty() && app.agent_chat.state() == ui::agent_chat::State::Ready
+    });
+    let first = packaged_session_new(&lines, 0);
+    assert_eq!(packaged_tool_names(&first).iter().any(|name| name == "work_item_list"), true,
+        "a signed-in session with Tickets is offered the Work Items tools: {first}");
+    let s1 = packaged_session_id(&lines, 0);
+    prepare_handoff_goal(&mut usable);
+    ui::agent_chat::test_start_goal_handoff(&mut usable.app, &usable.ctx, "goal").unwrap();
+    settle_ready_window(&mut usable);
+    let lines = drive_packaged_chat(&mut usable, &record, |lines, _| packaged_callback_reply(lines).is_some());
+    let prompt = packaged_prompt(&lines, 0);
+    assert_eq!(prompt["params"]["sessionId"], s1, "the first turn goes on the offered session: {prompt}");
+    let callback = packaged_callback(&lines).expect("the agent's callback");
+    assert_eq!(callback["params"]["sessionId"], s1, "{callback}");
+    assert_eq!(callback["params"]["turn"], prompt["params"]["_meta"]["intcad"]["cadTurn"], "{callback}");
+    let reply = packaged_callback_reply(&lines).unwrap();
+    let items = reply["result"]["structuredContent"]["items"].as_array().unwrap_or_else(|| panic!("the goal's items: {reply}"));
+    assert!(items.iter().any(|item| item["id"] == "goal"), "the admitted read returns the goal: {reply}");
+    assert_eq!(billing.began(), 1, "the admitted read was billed once");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_signed_out_session_is_replaced_before_the_handoff_tools() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    let record = ui::agent_chat::test_install_packaged_chat(&mut usable.app, &usable.ctx);
+    ui::agent_chat::new_chat(&mut usable.app);
+    let lines = drive_packaged_chat(&mut usable, &record, |lines, app| {
+        !packaged_results(&lines, "session/new").is_empty() && app.agent_chat.state() == ui::agent_chat::State::Ready
+    });
+    assert!(packaged_tool_names(&packaged_session_new(&lines, 0)).iter().all(|name| !name.starts_with("work_item_")),
+        "a signed-out session lists no Work Items tools");
+    let (_billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    prepare_handoff_goal(&mut usable);
+    ui::agent_chat::test_start_goal_handoff(&mut usable.app, &usable.ctx, "goal").unwrap();
+    settle_ready_window(&mut usable);
+    let lines = drive_packaged_chat(&mut usable, &record, |lines, _| packaged_callback_reply(lines).is_some());
+    assert_eq!(packaged_results(&lines, "session/new").len(), 2, "the hand-off opened a fresh session after sign-in");
+    assert!(packaged_tool_names(&packaged_session_new(&lines, 1)).iter().any(|name| name == "work_item_list"),
+        "the fresh session lists the Work Items tools");
+    let s2 = packaged_session_id(&lines, 1);
+    assert_eq!(packaged_prompt(&lines, 0)["params"]["sessionId"], s2, "the first turn goes on the fresh session");
+    let reply = packaged_callback_reply(&lines).unwrap();
+    assert_ne!(reply["result"]["isError"], true, "the callback on the fresh session is admitted: {reply}");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_tickets_off_session_cannot_call_a_mapped_name_once_tickets_turn_on() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    usable.app.preferences.part_tickets = false;
+    let record = ui::agent_chat::test_install_packaged_chat(&mut usable.app, &usable.ctx);
+    ui::agent_chat::new_chat(&mut usable.app);
+    let lines = drive_packaged_chat(&mut usable, &record, |lines, app| {
+        !packaged_results(&lines, "session/new").is_empty() && app.agent_chat.state() == ui::agent_chat::State::Ready
+    });
+    assert!(packaged_tool_names(&packaged_session_new(&lines, 0)).iter().all(|name| !name.starts_with("work_item_")),
+        "a session opened with Tickets off is not offered the Work Items tools");
+    usable.app.preferences.part_tickets = true;
+    let (billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    ui::agent_chat::send(&mut usable.app, &usable.ctx, "Check the list".into());
+    let lines = drive_packaged_chat(&mut usable, &record, |lines, _| packaged_callback_reply(lines).is_some());
+    let reply = packaged_callback_reply(&lines).unwrap();
+    assert_eq!(reply["error"]["code"], -32602, "the unoffered mapped name is refused: {reply}");
+    assert_eq!(reply["error"]["message"], "This Work Items action is not available in this window.");
+    assert!(!ui::agent_chat::test_bridge_admission_pending(&usable.app), "the refused call captured nothing");
+    assert_eq!(billing.began(), 0, "the refused call was not billed");
+    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the refused call wrote nothing");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_handoff_from_a_tickets_off_session_starts_a_fresh_session() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    usable.app.preferences.part_tickets = false;
+    let record = ui::agent_chat::test_install_packaged_chat(&mut usable.app, &usable.ctx);
+    ui::agent_chat::new_chat(&mut usable.app);
+    drive_packaged_chat(&mut usable, &record, |lines, app| {
+        !packaged_results(&lines, "session/new").is_empty() && app.agent_chat.state() == ui::agent_chat::State::Ready
+    });
+    usable.app.preferences.part_tickets = true;
+    let (_billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    prepare_handoff_goal(&mut usable);
+    ui::agent_chat::test_start_goal_handoff(&mut usable.app, &usable.ctx, "goal").unwrap();
+    settle_ready_window(&mut usable);
+    let lines = drive_packaged_chat(&mut usable, &record, |lines, _| packaged_callback_reply(lines).is_some());
+    assert_eq!(packaged_results(&lines, "session/new").len(), 2, "the hand-off opened a fresh session");
+    let s2 = packaged_session_id(&lines, 1);
+    assert!(packaged_tool_names(&packaged_session_new(&lines, 1)).iter().any(|name| name == "work_item_list"));
+    assert_eq!(packaged_prompt(&lines, 0)["params"]["sessionId"], s2, "the first turn goes on the fresh session");
+}
+
+#[test]
+fn packaged_work_item_approval_titles_are_plain_in_english_and_chinese() {
+    let mut usable = Goal::new();
+    for (language, expected) in [("en", "Create this work item?"), ("zh", "创建这项工作事项？")] {
+        usable.app.preferences.language = language.into();
+        for title in ["intcad-app_work_item_create", "work_item.create"] {
+            let shown = ui::agent_chat::test_permission_title(&mut usable.app, title);
+            assert_eq!(shown, expected, "{language}: {title} is shown plainly");
+        }
+        usable.app.agent_chat.items.clear();
+    }
+}
+
+#[test]
+fn the_packaged_bridge_refuses_early_in_the_windows_language() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut early = Goal::new();
+    early.app.preferences.language = "zh".into();
+    let (billing, scope) = SaveBridgeAccount::install_in(&mut early.app, &early.root, "alice");
+    let document = early.app.session.document_stamp();
+    let request = ui::agent_chat::test_packaged_cad_tool(
+        &mut early.app, scope, document, "work_item_create", json!({"kind":"ticket","title":"Before the hand-off"}),
+    );
+    let refused = settle_bridge_tool(&mut early.app, &early.ctx, request, None);
+    let structured = &refused["result"]["structuredContent"];
+    assert_eq!(structured["errorDetails"]["code"], "WORK_NOT_AVAILABLE", "{refused}");
+    assert_eq!(structured["error"], "此窗口无法执行这项工作事项操作。", "the bridge answers in the window's language");
+    assert_eq!(billing.began(), 0);
+}
+
+#[cfg(unix)]
+fn chat_lines(record: &std::path::Path) -> Vec<Value> {
+    std::fs::read_to_string(record).unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
+#[cfg(unix)]
+fn prepare_handoff_goal(usable: &mut Goal) {
+    let existing = bind_window_goal(usable);
+    ui::work_items_session::end(&mut usable.app, &existing).unwrap();
+}
+
+#[cfg(unix)]
+fn drive_packaged_chat(usable: &mut Goal, record: &std::path::Path, done: impl Fn(&[Value], &SolveApp) -> bool) -> Vec<Value> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        usable.frame(vec![], false, |_| {});
+        usable.app.logic(&usable.ctx);
+        ui::tickets::poll_background(&mut usable.app, &usable.ctx);
+        let lines = chat_lines(record);
+        if done(&lines, &usable.app) {
+            return lines;
+        }
+        assert!(Instant::now() < deadline, "the packaged chat did not reach the expected point: state {:?}, methods {:?}, results {:?}, found {}", usable.app.agent_chat.state(), lines.iter().filter_map(|line| line["method"].as_str()).collect::<Vec<_>>(), lines.iter().filter(|line| line.get("result").is_some()).map(|line| line["id"].clone()).collect::<Vec<_>>(), packaged_results(&lines, "session/new").len());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[cfg(unix)]
+fn packaged_results<'a>(lines: &'a [Value], method: &str) -> Vec<&'a Value> {
+    let ids: Vec<Value> = lines.iter()
+        .filter(|line| line["method"].as_str() == Some(method))
+        .map(|line| line["id"].clone())
+        .collect();
+    lines.iter().filter(|line| line.get("result").is_some() && ids.contains(&line["id"])).collect()
+}
+
+#[cfg(unix)]
+fn packaged_session_new(lines: &[Value], index: usize) -> Value {
+    lines.iter().filter(|line| line["method"] == "session/new").nth(index).cloned().expect("a session/new request")
+}
+
+#[cfg(unix)]
+fn packaged_session_id(lines: &[Value], index: usize) -> Value {
+    let request = packaged_session_new(lines, index);
+    lines.iter()
+        .find(|line| line["id"] == request["id"] && line.get("result").is_some())
+        .map(|line| line["result"]["sessionId"].clone())
+        .expect("the session/new result")
+}
+
+#[cfg(unix)]
+fn packaged_tool_names(session_new: &Value) -> Vec<String> {
+    session_new["params"]["_meta"]["intcad"]["cadBridge"]["tools"].as_array().map(|tools| {
+        tools.iter().filter_map(|tool| tool["name"].as_str().map(str::to_owned)).collect()
+    }).unwrap_or_default()
+}
+
+#[cfg(unix)]
+fn packaged_prompt(lines: &[Value], index: usize) -> Value {
+    lines.iter().filter(|line| line["method"] == "session/prompt").nth(index).cloned().expect("a prompt")
+}
+
+#[cfg(unix)]
+fn packaged_callback(lines: &[Value]) -> Option<Value> {
+    lines.iter().find(|line| line["method"] == "_intcad/cad/tool").cloned()
+}
+
+#[cfg(unix)]
+fn packaged_callback_reply(lines: &[Value]) -> Option<Value> {
+    let callback = packaged_callback(lines)?;
+    lines.iter().find(|line| line["id"] == callback["id"] && (line.get("result").is_some() || line.get("error").is_some())).cloned()
 }
 
 #[test]

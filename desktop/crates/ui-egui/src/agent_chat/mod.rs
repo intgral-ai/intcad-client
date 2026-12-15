@@ -3547,8 +3547,40 @@ pub fn test_packaged_cad_tool(
 /// only accepts `^[a-z][a-z0-9_]{0,63}$` tool names, so this is what it is really offered.
 #[cfg(all(unix, feature = "test-support"))]
 #[doc(hidden)]
-pub fn test_packaged_session_new(tickets: Option<&str>, guess: bool) -> Value {
-    acp_client::test_packaged_session_new(tickets, guess)
+pub fn test_packaged_session_new(tickets: Option<&str>, guess: bool, provenance: bool) -> Value {
+    acp_client::test_packaged_session_new(tickets, guess, provenance)
+}
+
+/// Install a packaged Assistant whose agent is a real child on the ACP path; returns the file
+/// that records every line either side sends.
+#[cfg(all(unix, feature = "test-support"))]
+#[doc(hidden)]
+pub fn test_install_packaged_chat(app: &mut SolveApp, ctx: &egui::Context) -> std::path::PathBuf {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let record = std::env::temp_dir().join(format!(
+        "intcad-packaged-chat-{}-{}.jsonl",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let (tools, queue) = std::sync::mpsc::channel();
+    app.agent_chat.tools_rx = Some(queue);
+    let wake_ctx = ctx.clone();
+    let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(move || wake_ctx.request_repaint());
+    let backend = acp_client::test_packaged_chat(&record, tools, wake);
+    install_test_backend(app, Box::new(backend));
+    record
+}
+
+/// Host tests: what the approval card or its notice would show for an agent's permission title.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_permission_title(app: &mut SolveApp, title: &str) -> String {
+    on_permission(app, 1, title.to_owned(), Some("other"), Vec::new());
+    match app.agent_chat.items.last() {
+        Some(Item::Permission { title, .. }) => title.clone(),
+        Some(Item::Notice { text, .. }) => text.words(),
+        _ => String::new(),
+    }
 }
 
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]

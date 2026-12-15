@@ -1275,9 +1275,10 @@ impl ChatBackend for AcpBackend {
 
 /// The `session/new` a packaged CAD chat sends, recorded from its own agent process: the agent
 /// only accepts `^[a-z][a-z0-9_]{0,63}$` tool names, so this records exactly what it is offered.
-/// `tickets` is the session's Tickets block; `guess` is a next-step guessing session.
+/// `tickets` is the session's Tickets block; `guess` is a next-step guessing session;
+/// `provenance` is whether the window can prove the host's account at that moment.
 #[cfg(all(unix, feature = "test-support"))]
-pub(super) fn test_packaged_session_new(tickets: Option<&str>, guess: bool) -> Value {
+pub(super) fn test_packaged_session_new(tickets: Option<&str>, guess: bool, provenance: bool) -> Value {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let file = std::env::temp_dir().join(format!(
         "intcad-packaged-session-{}-{}.jsonl",
@@ -1308,6 +1309,11 @@ pub(super) fn test_packaged_session_new(tickets: Option<&str>, guess: bool) -> V
         last_effect: false,
     });
     backend.set_tickets(tickets);
+    if provenance {
+        use intcad_entitlement::{AccountId, AuthenticatedHostScope, HostSessionBinding, InstallationId};
+        let scope = AuthenticatedHostScope::new(AccountId::new("alice"), InstallationId::new("fixture"), HostSessionBinding::new("session"));
+        backend.set_bridge_scope_check(Some(Box::new(move || Some(scope.clone()))));
+    }
     if guess {
         backend.lean_sessions("A guess.");
     }
@@ -1323,6 +1329,70 @@ pub(super) fn test_packaged_session_new(tickets: Option<&str>, guess: bool) -> V
         assert!(Instant::now() < deadline, "the agent child recorded no session/new");
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// A packaged Assistant whose agent is a real child process on the normal ACP path: it answers
+/// `initialize` and `session/new`, and on the first prompt it sends the `_intcad/cad/tool`
+/// callback for `work_item_list` with that prompt's session and turn. Every line either side
+/// sends is recorded, so a test can follow the session, the turn and the admitted reply.
+#[cfg(all(unix, feature = "test-support"))]
+pub(super) fn test_packaged_chat(
+    record: &std::path::Path, tools: Sender<crate::ControlRequest>, wake: Arc<dyn Fn() + Send + Sync>,
+) -> AcpBackend {
+    let script = r#"
+rec="$1"
+: > "$rec"
+awk -v rec="$rec" '
+{ print $0 >> rec; fflush(rec)
+  if ($0 ~ /"method":"initialize"/) {
+    match($0, /"id":[0-9]+/); id = substr($0, RSTART + 5, RLENGTH - 5)
+    out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"agentInfo\":{\"name\":\"fake\"}}}", id)
+    print out; print out >> rec; fflush(); fflush(rec)
+    next
+  }
+  if ($0 ~ /"method":"session\/new"/) {
+    sessions++
+    match($0, /"id":[0-9]+/); id = substr($0, RSTART + 5, RLENGTH - 5)
+    out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"sessionId\":\"s%d\"}}", id, sessions)
+    print out; print out >> rec; fflush(); fflush(rec)
+    next
+  }
+  if ($0 ~ /"method":"session\/prompt"/) {
+    match($0, /"sessionId":"[^"]*"/); session = substr($0, RSTART + 13, RLENGTH - 14)
+    match($0, /"cadTurn":"[^"]*"/); turn = substr($0, RSTART + 11, RLENGTH - 12)
+    callbacks++
+    out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":%d,\"method\":\"_intcad/cad/tool\",\"params\":{\"sessionId\":\"%s\",\"turn\":\"%s\",\"name\":\"work_item_list\",\"arguments\":{}}}", 900 + callbacks, session, turn)
+    print out; print out >> rec; fflush(); fflush(rec)
+    next
+  }
+}'
+"#;
+    let argv = [
+        "sh".to_string(),
+        "-c".to_string(),
+        script.to_string(),
+        "sh".to_string(),
+        record.to_string_lossy().into_owned(),
+    ];
+    let ctx = StartContext { cwd: std::env::temp_dir(), bridge: None, tools: None, wake: Box::new(|| {}) };
+    let mut backend = AcpBackend::spawn(&argv, ctx, &[], ENV_REMOVE, true).expect("the scripted agent starts");
+    backend.cad = Some(PackagedCad {
+        tools,
+        wake,
+        document: None,
+        next_active: None,
+        next_check: None,
+        next_ready: None,
+        next_expected: None,
+        next_account: None,
+        next_expected_account: None,
+        turn: None,
+        reply: None,
+        waiting: Default::default(),
+        stale: Vec::new(),
+        last_effect: false,
+    });
+    backend
 }
 
 /// Test connection: start the agent, say hello, open a session without tools, end it. What it
