@@ -1,12 +1,14 @@
 # Intcad 0.1.4
 
-This release adds Work Items, for planning, checking and delivering design
-work with the Assistant. It also makes the Assistant resizable and simplifies
-account sign-in. Packages cover Linux x86_64, Windows x64 and Apple silicon
-Macs only; read [Installing over 0.1.3](#installing-over-013) before you
-update.
+This release adds Work Items, a preview for planning, checking and
+delivering design work with the Assistant. It also makes the Assistant
+resizable and simplifies account sign-in. Packages cover Linux x86_64,
+Windows x64 and Apple silicon Macs only; read
+[Installing over 0.1.3](#installing-over-013) before you update.
 
-## Work Items
+## Work Items (preview)
+
+Work Items is a preview: its workflow and wording may change in later releases.
 
 - Open **Tickets** in the right rail to plan work in a project folder: set a
   goal, confirm its requirements, and track its tickets.
@@ -54,8 +56,8 @@ update.
 - Not in this release: Linux aarch64 packages, Snap, FreeBSD, Windows x86 and
   ARM64, the Windows portable zip and standalone `.exe` installer, the macOS
   universal (Intel) DMG, and the separate macOS CLI zip.
-- The Flatpak gains network access for the built-in agent's model service;
-  its other permissions are unchanged.
+- The Flatpak gains network access for the built-in agent's model service
+  and now includes Git for Work Items; its other permissions are unchanged.
 - The Windows package includes the Microsoft Visual C++ runtime file that the
   built-in agent needs; to install, accept its terms on the installer's
   license page.
@@ -70,7 +72,8 @@ update.
   notarization. If macOS won't open it, try to open Intcad once, then in
   System Settings click **Privacy & Security**, click **Open Anyway**, and
   confirm.
-- Work Items needs Git 2.34 or later on your computer.
+- Work Items needs Git 2.34 or later on your computer. The Flatpak includes
+  its own Git; that Git's source code is attached to this release.
 
 ## Installing over 0.1.3
 
