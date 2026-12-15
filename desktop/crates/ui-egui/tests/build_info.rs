@@ -13,6 +13,12 @@ use solidcraft_ui_egui::{help, update};
 use std::ffi::OsStr;
 
 const REVISION: &str = "4f0c2b7d9e1a3c5b6d8e0f1a2b3c4d5e6f708192";
+const MALFORMED_EPOCHS: [&str; 8] = ["", "-1", "+5", "1.5", " 1", "1e9", "253402300800", "99999999999999999999"];
+
+/// Today's UTC date on the host clock.
+fn today() -> String {
+    build_stamps::build_date(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0))
+}
 
 /// The record's `key=value` fields, or `None` when it is not one well-formed V1 record. Written
 /// from the layout in `src/build_info.rs`, as the release pipeline's reader is.
@@ -69,8 +75,27 @@ fn known_environment_gives_the_help_stamps() {
     assert_eq!(build_stamps::build_date(0), "1970-01-01");
     assert_eq!(build_stamps::build_date(253_402_300_799), "9999-12-31");
     assert_eq!(build_stamps::source_date_epoch(None), Ok(None));
-    for malformed in ["", "-1", "+5", "1.5", " 1", "1e9", "253402300800", "99999999999999999999"] {
+    for malformed in MALFORMED_EPOCHS {
         assert!(build_stamps::source_date_epoch(Some(OsStr::new(malformed))).is_err(), "SOURCE_DATE_EPOCH={malformed:?}");
+    }
+    // SOURCE_DATE_EPOCH counts only in a release build (SOLIDCRAFT_RELEASE=1): there it is the date.
+    let release_date = build_stamps::build_secs(true, Some(OsStr::new("1797292799"))).map(build_stamps::build_date);
+    assert_eq!(release_date, Ok("2026-12-14".to_string()));
+    // Not a release: today's UTC date on the host clock, whatever SOURCE_DATE_EPOCH says (a Nix
+    // shell sets 315532800, 1980-01-01, for every build), and a malformed value is no error.
+    for epoch in [Some("315532800"), Some("1797292799"), Some("1.5"), None] {
+        let before = today();
+        let date = build_stamps::build_secs(false, epoch.map(OsStr::new)).map(build_stamps::build_date);
+        let after = today();
+        assert!(date == Ok(before.clone()) || date == Ok(after.clone()), "SOURCE_DATE_EPOCH={epoch:?}: {date:?}, today {before}");
+    }
+    // A release without SOURCE_DATE_EPOCH keeps the host clock too.
+    let before = today();
+    let date = build_stamps::build_secs(true, None).map(build_stamps::build_date);
+    assert!(date == Ok(before.clone()) || date == Ok(today()), "{date:?}");
+    // A release with a malformed value: an error, on which build.rs fails the build.
+    for malformed in MALFORMED_EPOCHS {
+        assert!(build_stamps::build_secs(true, Some(OsStr::new(malformed))).is_err(), "SOURCE_DATE_EPOCH={malformed:?}");
     }
     // SOLIDCRAFT_GIT_REVISION_OVERRIDE: a full revision gives its first 12 digits, without `+`.
     assert_eq!(build_stamps::revision_override(Some(REVISION)), Some(REVISION));
@@ -96,8 +121,9 @@ fn known_environment_gives_the_help_stamps() {
 }
 
 /// The compiled record and About's stamps follow the environment this build ran in: `build.rs`
-/// honoured SOURCE_DATE_EPOCH, the revision override and the account values, and `release` is
-/// `update::release_build()`. Cargo compiles this test and the library with the same environment.
+/// honoured SOURCE_DATE_EPOCH (in a release build only), the revision override and the account
+/// values, and `release` is `update::release_build()`. Cargo compiles this test and the library
+/// with the same environment.
 #[test]
 fn this_build_carries_its_environment() {
     let Some(fields) = fields(&RECORD) else { panic!("not one V1 record: {:?}", String::from_utf8_lossy(&RECORD)) };
@@ -110,9 +136,16 @@ fn this_build_carries_its_environment() {
     assert_eq!(value("date"), help::BUILD_DATE);
     let commit = value("commit");
     assert!(commit.is_empty() || build_stamps::is_full_revision(&commit), "commit={commit}");
-    if let Some(epoch) = option_env!("SOURCE_DATE_EPOCH") {
-        let date = build_stamps::source_date_epoch(Some(OsStr::new(epoch))).map(|secs| secs.map(build_stamps::build_date));
-        assert_eq!(date, Ok(Some(help::BUILD_DATE.to_string())), "SOURCE_DATE_EPOCH={epoch}");
+    match option_env!("SOURCE_DATE_EPOCH") {
+        Some(epoch) if option_env!("SOLIDCRAFT_RELEASE") == Some("1") => {
+            let date = build_stamps::source_date_epoch(Some(OsStr::new(epoch))).map(|secs| secs.map(build_stamps::build_date));
+            assert_eq!(date, Ok(Some(help::BUILD_DATE.to_string())), "SOURCE_DATE_EPOCH={epoch}");
+        }
+        // The host clock when build.rs last ran: a well-formed date, not after today.
+        _ => {
+            let date = help::BUILD_DATE;
+            assert!(date.len() == 10 && date <= today().as_str(), "BUILD_DATE={date}");
+        }
     }
     if let Some(revision) = build_stamps::revision_override(option_env!("SOLIDCRAFT_GIT_REVISION_OVERRIDE")) {
         assert_eq!(help::COMMIT, &revision[..12]);

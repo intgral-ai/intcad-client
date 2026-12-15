@@ -1,11 +1,11 @@
 //! Build information for Help › About: the git commit and the build date (UTC). The commit falls
 //! back to "unknown" when git is missing (a source tarball). A release build pins both:
-//! `SOLIDCRAFT_GIT_REVISION_OVERRIDE` names the commit and `SOURCE_DATE_EPOCH` the date. Also the
+//! `SOLIDCRAFT_GIT_REVISION_OVERRIDE` names the commit and, with `SOLIDCRAFT_RELEASE=1`,
+//! `SOURCE_DATE_EPOCH` the date. Also the
 //! values of the build-info record (`src/build_info.rs`), and one test per UI scenario file
 //! (`tests/scenarios/*.json`), so adding a scenario needs no Rust edit.
 
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 // The stamp logic, shared with tests/build_info.rs.
 #[path = "src/build_stamps.rs"]
@@ -18,7 +18,9 @@ fn git(args: &[&str]) -> Option<String> {
 
 fn main() {
     println!("cargo:rerun-if-env-changed=SOLIDCRAFT_GIT_REVISION_OVERRIDE");
+    println!("cargo:rerun-if-env-changed=SOLIDCRAFT_RELEASE");
     println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
+    let release = std::env::var("SOLIDCRAFT_RELEASE").as_deref() == Ok("1");
     let override_value = std::env::var("SOLIDCRAFT_GIT_REVISION_OVERRIDE").ok();
     let revision_override = build_stamps::revision_override(override_value.as_deref());
     // The override names the commit being built, so Git (absent in the release sandbox) is not asked.
@@ -29,9 +31,9 @@ fn main() {
             build_stamps::commit_stamp(None, git(&["rev-parse", "--short", "HEAD"]).as_deref(), dirty)
         }
     };
-    let secs = match build_stamps::source_date_epoch(std::env::var_os("SOURCE_DATE_EPOCH").as_deref()) {
-        Ok(Some(secs)) => secs,
-        Ok(None) => SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+    // Only a release build pins the date (a Nix shell sets SOURCE_DATE_EPOCH to 1980 everywhere).
+    let secs = match build_stamps::build_secs(release, std::env::var_os("SOURCE_DATE_EPOCH").as_deref()) {
+        Ok(secs) => secs,
         Err(e) => {
             eprintln!("build date: {e}");
             std::process::exit(1);
@@ -84,7 +86,6 @@ fn mastra_expectations(revision: Option<&str>) -> Result<(), String> {
     let crate_dir = std::env::var("CARGO_MANIFEST_DIR").map_err(|e| e.to_string())?;
     let root = std::path::Path::new(&crate_dir).join("../..");
     println!("cargo:rerun-if-env-changed=SOLIDCRAFT_WITH_MASTRA");
-    println!("cargo:rerun-if-env-changed=SOLIDCRAFT_RELEASE");
     const UNBOUND_REVISION: &str = "0000000000000000000000000000000000000000";
     let digest = |relative: &str| -> Result<String, String> {
         let path = root.join(relative);

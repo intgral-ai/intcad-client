@@ -59,8 +59,10 @@ jobs:
         working-directory: desktop
         run: cargo test --locked --target x86_64-unknown-linux-gnu -p solidcraft-ui-egui --test locale_ids
       - name: Check the build-info record and About's build stamps
-        # Known inputs give the record's exact bytes and About's commit and date; this build's
-        # record follows its environment. Same settings as the step above, so it reuses its build.
+        # tests/build_info.rs: the record encoder and the stamp logic against known inputs, and
+        # this development build's record against About's stamps and update::release_build().
+        # CI sets no SOLIDCRAFT_RELEASE, SOURCE_DATE_EPOCH or revision override, so the release
+        # stamps are checked only through the known inputs. It reuses the step above's build.
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_INCREMENTAL: "0"

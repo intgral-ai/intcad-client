@@ -11,9 +11,10 @@ pub const ACCOUNT_KEYS: [&str; 3] = ["INTCAD_WORKOS_PUBLIC_CLIENT_ID", "INTCAD_A
 /// The last second whose UTC date has a four-digit year (9999-12-31T23:59:59Z).
 const LAST_FOUR_DIGIT_YEAR: u64 = 253_402_300_799;
 
-/// `SOURCE_DATE_EPOCH` (reproducible-builds.org): unset leaves the date to the host clock. A set
-/// value must be decimal seconds since 1970-01-01 UTC; anything else is an error, so a release
-/// build fails rather than quietly stamping the host clock.
+/// `SOURCE_DATE_EPOCH` (reproducible-builds.org), read by `build_secs` in a release build only:
+/// unset leaves the date to the host clock. A set value must be decimal seconds since 1970-01-01
+/// UTC; anything else is an error, so a release build fails rather than quietly stamping the
+/// host clock.
 pub fn source_date_epoch(value: Option<&std::ffi::OsStr>) -> Result<Option<u64>, String> {
     let Some(value) = value else { return Ok(None) };
     let digits = value.to_str().filter(|text| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()));
@@ -21,6 +22,15 @@ pub fn source_date_epoch(value: Option<&std::ffi::OsStr>) -> Result<Option<u64>,
         Some(secs) => Ok(Some(secs)),
         None => Err(format!("SOURCE_DATE_EPOCH={value:?} is not whole seconds since 1970-01-01 UTC (at most {LAST_FOUR_DIGIT_YEAR})")),
     }
+}
+
+/// The seconds `help::BUILD_DATE` stamps. A release build (`SOLIDCRAFT_RELEASE=1`, `release`)
+/// takes `SOURCE_DATE_EPOCH` when it is set, and a malformed value is an error. Every other build
+/// takes the host clock and ignores the variable: a Nix shell sets it to 315532800 (1980-01-01)
+/// for every build, and a stray value must not break a development build.
+pub fn build_secs(release: bool, source_date_epoch: Option<&std::ffi::OsStr>) -> Result<u64, String> {
+    let pinned = if release { self::source_date_epoch(source_date_epoch)? } else { None };
+    Ok(pinned.unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)))
 }
 
 /// The UTC date `secs` after 1970-01-01, `YYYY-MM-DD`.

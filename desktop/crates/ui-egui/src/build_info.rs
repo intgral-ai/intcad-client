@@ -28,8 +28,9 @@
 //! - `commit`: the source revision, 40 hex digits as given: `SOLIDCRAFT_GIT_REVISION_OVERRIDE`
 //!   when it is 40 hex digits, else `git rev-parse HEAD`; empty with neither. It says nothing about
 //!   uncommitted changes.
-//! - `date`: the build date About shows (`help::BUILD_DATE`), `YYYY-MM-DD`: the UTC date of
-//!   `SOURCE_DATE_EPOCH` when set, else of the build host's clock.
+//! - `date`: the build date About shows (`help::BUILD_DATE`), `YYYY-MM-DD`: with
+//!   `SOLIDCRAFT_RELEASE=1` and `SOURCE_DATE_EPOCH` set, the UTC date of `SOURCE_DATE_EPOCH`;
+//!   otherwise of the build host's clock (any `SOURCE_DATE_EPOCH` is ignored).
 //! - `account`: `none` when none of `INTCAD_WORKOS_PUBLIC_CLIENT_ID`,
 //!   `INTCAD_AUTHKIT_VERIFICATION_ORIGIN` and `INTCAD_PRODUCT_HTTPS_ORIGIN` was set in the build
 //!   environment. Otherwise `sha256:` and 64 lowercase hex digits: the SHA-256 of
@@ -40,8 +41,9 @@
 //!
 //! # Reading it
 //!
-//! Find the 21 bytes `INTCAD_BUILD_INFO_V1` NUL in the file: the shipped binary holds them once.
-//! The record ends at the first RS after them, and the byte before that RS is NUL. Drop that NUL
+//! Find the 21 bytes `INTCAD_BUILD_INFO_V1` NUL in the file. Each architecture's executable holds
+//! them once, so a single-architecture binary has one record and a universal (fat) Mach-O has one
+//! per architecture slice; read and check each slice's record. The record ends at the first RS after them, and the byte before that RS is NUL. Drop that NUL
 //! and split what lies between the marker and it on NUL: five pieces, each a key and a value split
 //! at the first `=`, keys in the order above.
 //!
