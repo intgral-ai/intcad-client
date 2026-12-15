@@ -335,7 +335,7 @@ def _check_structure(doc):
         uses = doc.get(("jobs", job, "uses"))
         if uses is not None and uses.kind != "scalar":
             doc.refuse(uses, "uses is not one scalar")
-        for path in _steps(doc, job):
+        for path in steps(doc, job):
             for key in doc.children(path):
                 if key not in STEP_KEYS:
                     doc.refuse(doc.get(path + (key,)), f"unknown step key {key!r}")
@@ -345,7 +345,7 @@ def _check_structure(doc):
                                  "or not one scalar")
 
 
-def _steps(doc, job):
+def steps(doc, job):
     steps = doc.get(("jobs", job, "steps"))
     if steps is None:
         return []
@@ -435,7 +435,7 @@ def cache_jobs(docs):
     found = set()
     for name, doc in docs.items():
         for job in job_names(doc):
-            for path in _steps(doc, job):
+            for path in steps(doc, job):
                 uses = doc.get(path + ("uses",))
                 if uses is None:
                     continue

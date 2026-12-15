@@ -1,6 +1,7 @@
 # Unit suites of the release control code: the release drafts and the CI
-# scripts. Runs on the runner's system Python, as the release jobs do. Reads
-# the repository only: no secret, no environment, no cache, no artifact.
+# scripts. Runs on the runner's system Python, as the release jobs do; the
+# scripts suite adds the hash-locked cache SDK and requires it. Reads the
+# repository and PyPI only: no secret, no environment, no cache, no artifact.
 name: Release control tests
 
 on:
@@ -33,6 +34,26 @@ jobs:
       - name: Release drafts suite
         run: python3 -B -m unittest discover -s .github/release-drafts -p 'test_*.py'
 
+      # The recipe of client-cache-pilot.yml: the hash-locked SDK in a venv
+      # on the system Python, installed with no inherited pip configuration.
+      - name: Install the pinned cache SDK
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          sdk="$RUNNER_TEMP/client-cache-sdk"
+          sdk_home=$(mktemp -d "$RUNNER_TEMP/client-cache-sdk-home.XXXXXXXX")
+          python=$(command -v python3)
+          clean=(env -i PATH=/usr/bin:/bin HOME="$sdk_home" PIP_CONFIG_FILE=/dev/null)
+          "${clean[@]}" "$python" -Im venv "$sdk"
+          "${clean[@]}" "$sdk/bin/python" -Im pip --isolated --disable-pip-version-check \
+            install --no-cache-dir --index-url https://pypi.org/simple --require-hashes \
+            --only-binary=:all: -r .github/scripts/cache-copy-requirements.txt
+
       - name: CI scripts suite
         if: ${{ !cancelled() }}
-        run: python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
+        env:
+          INTCAD_REQUIRE_PINNED_SDK: "1"
+        run: |
+          "$RUNNER_TEMP/client-cache-sdk/bin/python" -B -m unittest discover -s .github/scripts -p 'test_*.py'

@@ -28,6 +28,8 @@ GITHUB = Path(__file__).resolve().parents[1]
 CONTROL = GITHUB / "workflows/release-control-tests.yml"
 VERIFY = "workflows/verify-release-secrets.yml"
 PROBE = "workflows/probe.yml"
+PILOT = "workflows/client-cache-pilot.yml"
+INSTALL = "Install the pinned cache SDK"
 PINNED = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}")
 SUITES = (".github/release-drafts", ".github/scripts")
 
@@ -274,9 +276,9 @@ class SubsetTests(unittest.TestCase):
 class ControlTestsWorkflowTests(unittest.TestCase):
     def setUp(self):
         self.text = CONTROL.read_text(encoding="utf-8")
-        doc = rules.load({"workflows/release-control-tests.yml": self.text})
-        self.assertEqual(rules.job_names(doc["workflows/release-control-tests.yml"]),
-                         ["control_tests"], "one short job only")
+        self.doc = rules.load({"workflows/release-control-tests.yml": self.text})[
+            "workflows/release-control-tests.yml"]
+        self.assertEqual(rules.job_names(self.doc), ["control_tests"], "one short job only")
         self.top, self.job = self.text.split("\njobs:\n  control_tests:\n")
         self.top += "\n"
 
@@ -322,6 +324,42 @@ class ControlTestsWorkflowTests(unittest.TestCase):
 
     def test_does_not_require_real_tools_yet(self):
         self.assertNotIn("INTCAD_REQUIRE_REAL_TOOLS", self.text)
+
+    def steps(self, doc):
+        """{step name: path} for every named step of ``doc``."""
+        found = {}
+        for name in rules.job_names(doc):
+            for path in rules.steps(doc, name):
+                if doc.get(path + ("name",)) is not None:
+                    found[doc.get(path + ("name",)).text] = path
+        return found
+
+    def commands(self, doc, step):
+        run = doc.get(self.steps(doc)[step] + ("run",)).text
+        return [line.strip() for line in run.splitlines()
+                if line.strip() and not line.strip().startswith("#")]
+
+    def test_installs_the_hash_locked_sdk_with_the_pilot_recipe(self):
+        pilot = rules.load({PILOT: (GITHUB / PILOT).read_text(encoding="utf-8")})[PILOT]
+        recipe = self.commands(pilot, INSTALL)
+        self.assertEqual(self.commands(self.doc, INSTALL), recipe)
+        self.assertIn("--require-hashes", " ".join(recipe))
+        self.assertIn("-r .github/scripts/cache-copy-requirements.txt", " ".join(recipe))
+
+    def test_the_scripts_suite_runs_on_the_sdk_and_requires_it(self):
+        steps = self.steps(self.doc)
+        order = list(steps)
+        self.assertLess(order.index(INSTALL), order.index("CI scripts suite"))
+        scripts = steps["CI scripts suite"]
+        self.assertEqual(self.doc.children(scripts + ("env",)), ["INTCAD_REQUIRE_PINNED_SDK"])
+        self.assertEqual(self.doc.get(scripts + ("env", "INTCAD_REQUIRE_PINNED_SDK")).text, "1")
+        self.assertEqual(self.commands(self.doc, "CI scripts suite"), [
+            '"$RUNNER_TEMP/client-cache-sdk/bin/python" -B -m unittest discover '
+            "-s .github/scripts -p 'test_*.py'"])
+        drafts = steps["Release drafts suite"]
+        self.assertIsNone(self.doc.get(drafts + ("env",)))
+        self.assertEqual(self.doc.get(drafts + ("run",)).text,
+                         "python3 -B -m unittest discover -s .github/release-drafts -p 'test_*.py'")
 
 
 if __name__ == "__main__":
