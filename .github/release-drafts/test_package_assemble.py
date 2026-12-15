@@ -491,6 +491,72 @@ class AssembleTests(Case):
             self.assemble("tar", "again")
 
 
+class SharedStageTests(Case):
+    """One staged tree serves the four lanes without weakening a lane's checks."""
+
+    def shared(self, name="shared", **changes):
+        return assemble_module.stage(
+            changes.get("release", self.release), changes.get("agent") or self.agent(),
+            self.root / name, source=self.source)
+
+    def test_four_documents_come_from_one_staged_tree(self):
+        staged = self.shared()
+        self.assertEqual(sha(staged.auxiliary_archive.read_bytes()),
+                         staged.auxiliary_archive_sha256)
+        for kind in KINDS:
+            with self.subTest(kind):
+                alone = self.assemble(kind, f"alone-{kind}")
+                artifacts = self.assemble(kind, "with-shared", staged=staged)
+                self.assertEqual(artifacts.root, self.root / "with-shared" / kind)
+                self.assertEqual(artifacts.stage, staged.stage)
+                self.assertEqual(artifacts.auxiliary_archive, staged.auxiliary_archive)
+                self.assertFalse((artifacts.root / "stage").exists())
+                self.assertFalse((artifacts.root / "auxiliary.zip").exists())
+                # Byte for byte what a lane staged on its own gets.
+                for name in ("approval", "kit_archive", "auxiliary_archive", "inventory"):
+                    self.assertEqual(getattr(artifacts, name).read_bytes(),
+                                     getattr(alone, name).read_bytes(), name)
+                self.assertEqual(tree_digest(artifacts.stage), tree_digest(alone.stage))
+                self.assertEqual(tree_digest(artifacts.root / "evidence"),
+                                 tree_digest(alone.root / "evidence"))
+                self.lane(artifacts)
+
+    def test_refuses_a_staged_tree_of_another_release_or_agent(self):
+        staged = self.shared()
+        self.refuses("another release or agent", staged=staged,
+                     release=dataclasses.replace(
+                         self.release, created_at="2026-12-15T10:00:00Z"))
+        (self.agent_root / "agent/main.mjs").write_bytes(b"another build\n")
+        self.refuses("another release or agent", staged=staged)
+        self.refuses("invalid staged tree", staged=object())
+
+    def test_refuses_a_staged_tree_or_archive_changed_after_staging(self):
+        staged = self.shared()
+        notice = staged.stage / "share/doc/intcad/NOTICE"
+        raw = notice.read_bytes()
+        notice.write_bytes(raw[::-1])
+        self.refuses("staged tree differs", staged=staged)
+        notice.write_bytes(raw)
+        notice.chmod(0o755)
+        self.refuses("staged tree differs", staged=staged)
+        notice.chmod(0o644)
+        (staged.stage / "share/extra").write_bytes(b"extra\n")
+        self.refuses("staged tree differs", staged=staged)
+        (staged.stage / "share/extra").unlink()
+        self.assemble("tar", "restored", staged=staged)
+        archive = staged.auxiliary_archive.read_bytes()
+        staged.auxiliary_archive.write_bytes(archive[:-1] + bytes([archive[-1] ^ 1]))
+        self.refuses("auxiliary archive differs", staged=staged)
+
+    def test_staging_refuses_what_assembly_refuses(self):
+        with self.assertRaisesRegex(assemble_module.Refused, "agent target"):
+            self.shared("bad-agent", agent=self.agent(target="aarch64-apple-darwin"))
+        (self.source / NOTICES / "NOTICE").unlink()
+        with self.assertRaisesRegex(assemble_module.Refused, "is missing"):
+            self.shared("bad-source")
+        self.assertFalse((self.root / "bad-source").exists())
+
+
 def data_tar(root):
     """Stand in for ``dpkg-deb --fsys-tarfile``: the data tar of ``root/usr``."""
     buffer = io.BytesIO()
