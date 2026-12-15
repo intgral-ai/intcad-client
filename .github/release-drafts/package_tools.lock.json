@@ -1,0 +1,301 @@
+{
+  "schemaVersion": 1,
+  "kind": "intcad-client-package-tools-lock",
+  "runners": {
+    "ubuntu-22.04": {
+      "imageOS": "ubuntu22",
+      "architecture": "X64",
+      "imageVersion": null
+    },
+    "windows-2025": {
+      "imageOS": "win25",
+      "architecture": "X64",
+      "imageVersion": null
+    },
+    "macos-15": {
+      "imageOS": "macos15",
+      "architecture": "ARM64",
+      "imageVersion": null
+    }
+  },
+  "tools": [
+    {
+      "name": "node-linux-x64",
+      "version": "22.23.4",
+      "url": "https://nodejs.org/dist/v22.23.4/node-v22.23.4-linux-x64.tar.xz",
+      "sha256": "sha256:1805bcd35e6815559bd2eb97db438d3fdb0eb3a5e6a977b7c1badca76337e9ce",
+      "bytes": 31029996,
+      "format": "tar.xz",
+      "runner": "ubuntu-22.04",
+      "executable": {
+        "path": "node-v22.23.4-linux-x64/bin/node",
+        "sha256": "sha256:94efd062ed066c1a0b332e18249859c905e920eeada5df55d24c99b919629a90"
+      },
+      "measured": true
+    },
+    {
+      "name": "node-win-x64",
+      "version": "22.23.4",
+      "url": "https://nodejs.org/dist/v22.23.4/node-v22.23.4-win-x64.zip",
+      "sha256": "sha256:cbc74b5e0982c9dbb41525fd8fb5dcd32fbee237863f7829072f4639a1ce5f20",
+      "bytes": 35604229,
+      "format": "zip",
+      "runner": "windows-2025",
+      "executable": {
+        "path": "node-v22.23.4-win-x64/node.exe",
+        "sha256": "sha256:dccc52de28d8df2ee22d2062424f8c563070d95d8ad70c54c4bf01d590dec14f"
+      },
+      "measured": true
+    },
+    {
+      "name": "node-darwin-arm64",
+      "version": "22.23.4",
+      "url": "https://nodejs.org/dist/v22.23.4/node-v22.23.4-darwin-arm64.tar.xz",
+      "sha256": "sha256:037650d0839f457747396f052073fb48333d31bf5abd3c98b74da20d89ebb1ad",
+      "bytes": 25898024,
+      "format": "tar.xz",
+      "runner": "macos-15",
+      "executable": {
+        "path": "node-v22.23.4-darwin-arm64/bin/node",
+        "sha256": "sha256:2cc28a1880d0774616959f2210ee739bffa6ac695c887e8988a496a21271f6c0"
+      },
+      "measured": true
+    },
+    {
+      "name": "npm",
+      "version": "11.19.0",
+      "url": "https://registry.npmjs.org/npm/-/npm-11.19.0.tgz",
+      "sha256": "sha256:31e9770f7dc71119a58509353b27917557aaf0ac9b5ef1a0465ee7d8ec67ae75",
+      "bytes": 2998121,
+      "format": "tar.gz",
+      "runner": null,
+      "executable": {
+        "path": "package/bin/npm-cli.js",
+        "sha256": "sha256:8e5f6f3429f8cdbe693cdc29904e9d5a7b127a494bd15c804bd54c7403bfcbe7"
+      },
+      "measured": true
+    },
+    {
+      "name": "tar",
+      "version": "1.34+dfsg-1ubuntu0.1.22.04.6",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/pool/main/t/tar/tar_1.34+dfsg-1ubuntu0.1.22.04.6_amd64.deb",
+      "sha256": "sha256:9e7a93d96b2c3ed82aa5959933bec3e5082c264b0ae45e86ab450f83886faace",
+      "bytes": 298302,
+      "format": "deb",
+      "runner": "ubuntu-22.04",
+      "executable": {
+        "path": "bin/tar",
+        "sha256": "sha256:fd0d62eed19efd3e115aa1be44160f89d777cd1e6d6d8eb0ce7c8bdc879f59e2"
+      },
+      "measured": true
+    },
+    {
+      "name": "gzip",
+      "version": "1.10-4ubuntu4.2",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/pool/main/g/gzip/gzip_1.10-4ubuntu4.2_amd64.deb",
+      "sha256": "sha256:018db5661b38873d1e650be8612ff7e1d882c4576c95079f94e0d6ac2320342b",
+      "bytes": 96114,
+      "format": "deb",
+      "runner": "ubuntu-22.04",
+      "executable": {
+        "path": "bin/gzip",
+        "sha256": "sha256:cc789a57a20d5d48bc5eecb914dff03ccfa1f35962112093a85fb67d29812d5b"
+      },
+      "measured": true
+    },
+    {
+      "name": "dpkg-deb",
+      "version": "1.21.1ubuntu2.6",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/pool/main/d/dpkg/dpkg_1.21.1ubuntu2.6_amd64.deb",
+      "sha256": "sha256:8759f60fc173cb4ab85599dd66a633dce9473b9c7655128863a214325f52a7bd",
+      "bytes": 1238552,
+      "format": "deb",
+      "runner": "ubuntu-22.04",
+      "executable": {
+        "path": "usr/bin/dpkg-deb",
+        "sha256": "sha256:25ecb9e986bbbf6184f13617c2a31d8afc556d8b0fd5b764cd1eef506f9c9e73"
+      },
+      "measured": true
+    },
+    {
+      "name": "rpm",
+      "version": "4.17.0+dfsg1-4build1",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/pool/universe/r/rpm/rpm_4.17.0+dfsg1-4build1_amd64.deb",
+      "sha256": "sha256:125563b989584f478883241df943813cadd0c9067ecc5ff63c373c8b3b649ed2",
+      "bytes": 150922,
+      "format": "deb",
+      "runner": "ubuntu-22.04",
+      "executable": {
+        "path": "usr/bin/rpm",
+        "sha256": "sha256:16a611de5b3634f66ca10709492d3ac33ec8300c10f436002d4e4ecf9180ec33"
+      },
+      "measured": true
+    },
+    {
+      "name": "rpm2cpio",
+      "version": "4.17.0+dfsg1-4build1",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/pool/universe/r/rpm/rpm2cpio_4.17.0+dfsg1-4build1_amd64.deb",
+      "sha256": "sha256:3221e62595718384418b22ad6566205c3023611b78b03168dc774920818a024c",
+      "bytes": 9882,
+      "format": "deb",
+      "runner": "ubuntu-22.04",
+      "executable": {
+        "path": "usr/bin/rpm2cpio",
+        "sha256": "sha256:49c9c1790f3ec43f3226e4f32947524fe6c0bc2b25ff05ccc9df98c469b7c0a8"
+      },
+      "measured": true
+    },
+    {
+      "name": "unsquashfs",
+      "version": "4.5-3build1",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/pool/main/s/squashfs-tools/squashfs-tools_4.5-3build1_amd64.deb",
+      "sha256": "sha256:96a92cd6f2784d87007b0d057b162df85941a2b42351bbb964ea4d94c72b841e",
+      "bytes": 158782,
+      "format": "deb",
+      "runner": "ubuntu-22.04",
+      "executable": {
+        "path": "usr/bin/unsquashfs",
+        "sha256": "sha256:87cf48c2d709b87c4c7bfbefa066a1749da982e2a288eb50d91932aa919903a5"
+      },
+      "measured": true
+    },
+    {
+      "name": "zstd",
+      "version": "1.4.8+dfsg-3build1",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/pool/main/libz/libzstd/zstd_1.4.8+dfsg-3build1_amd64.deb",
+      "sha256": "sha256:ed24d3ce81f08cce91010b65202301c3193ae22b0e08f50b8829929ff56b0b2a",
+      "bytes": 602632,
+      "format": "deb",
+      "runner": "ubuntu-22.04",
+      "executable": {
+        "path": "usr/bin/zstd",
+        "sha256": "sha256:d304445daa7e6429293dc02035063b7993fb6a489ee90d8851bff497952836dc"
+      },
+      "measured": true
+    },
+    {
+      "name": "flatpak",
+      "version": "1.12.7-1ubuntu0.1",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/pool/universe/f/flatpak/flatpak_1.12.7-1ubuntu0.1_amd64.deb",
+      "sha256": "sha256:c9b114c501d1d82d3be8fb2e483f207bb2451424a0d18d8d5b0132fbc869014f",
+      "bytes": 1310684,
+      "format": "deb",
+      "runner": "ubuntu-22.04",
+      "executable": {
+        "path": "usr/bin/flatpak",
+        "sha256": "sha256:0fdbc3ded578bdf32a76c5e3eabdc1cf00f138c439d0eea1fc6c678dc6e6f7dd"
+      },
+      "measured": true
+    },
+    {
+      "name": "ostree",
+      "version": "2022.2-3",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/pool/universe/o/ostree/ostree_2022.2-3_amd64.deb",
+      "sha256": "sha256:cb7cd5d9f875478cfc649b88bb9b3bc9fc27fbb8eed06368154a519795b1354f",
+      "bytes": 181918,
+      "format": "deb",
+      "runner": "ubuntu-22.04",
+      "executable": {
+        "path": "usr/bin/ostree",
+        "sha256": "sha256:49a12920871731cef550ae806ff775c632f3e099842ed6fa1169150cae906dc7"
+      },
+      "measured": true
+    },
+    {
+      "name": "nfpm",
+      "version": "2.47.0",
+      "url": "https://github.com/goreleaser/nfpm/releases/download/v2.47.0/nfpm_2.47.0_Linux_x86_64.tar.gz",
+      "sha256": "sha256:0660ca602b2d2d2ae4781a06c692b3eeb9d437ffea05b831d76e41f4a3188783",
+      "bytes": 6612023,
+      "format": "tar.gz",
+      "runner": "ubuntu-22.04",
+      "executable": {
+        "path": "nfpm",
+        "sha256": "sha256:17133a2467ffb7cec851c2d7bae0c6098d09d7ed7d3d101a9605f6a473323936"
+      },
+      "measured": true
+    },
+    {
+      "name": "appimagetool",
+      "version": "1.9.1",
+      "url": "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage",
+      "sha256": "sha256:ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0",
+      "bytes": 15092216,
+      "format": "raw",
+      "runner": "ubuntu-22.04",
+      "executable": {
+        "path": "appimagetool-x86_64.AppImage",
+        "sha256": "sha256:ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
+      },
+      "measured": true
+    },
+    {
+      "name": "type2-runtime",
+      "version": "20251108",
+      "url": "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64",
+      "sha256": "sha256:2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d",
+      "bytes": 944632,
+      "format": "raw",
+      "runner": "ubuntu-22.04",
+      "executable": null,
+      "measured": true
+    },
+    {
+      "name": "wix",
+      "version": "5.0.2",
+      "url": "https://api.nuget.org/v3-flatcontainer/wix/5.0.2/wix.5.0.2.nupkg",
+      "sha256": "sha256:f30ef0c74e2a986126539c5780be93ac24e8136eaf723b1937b26272703ae173",
+      "bytes": 4587200,
+      "format": "zip",
+      "runner": "windows-2025",
+      "executable": null,
+      "measured": true
+    },
+    {
+      "name": "wixtoolset.ui.wixext",
+      "version": "5.0.2",
+      "url": "https://api.nuget.org/v3-flatcontainer/wixtoolset.ui.wixext/5.0.2/wixtoolset.ui.wixext.5.0.2.nupkg",
+      "sha256": "sha256:5ef2c707614b9f70b6bbadd2d4abcb4124efee215e9b16bfbc80113079a604c7",
+      "bytes": 795434,
+      "format": "zip",
+      "runner": "windows-2025",
+      "executable": null,
+      "measured": true
+    },
+    {
+      "name": "wixtoolset.util.wixext",
+      "version": "5.0.2",
+      "url": "https://api.nuget.org/v3-flatcontainer/wixtoolset.util.wixext/5.0.2/wixtoolset.util.wixext.5.0.2.nupkg",
+      "sha256": "sha256:dda1cc1b4d3b2305b1246f167c6af6fcded5000be84b3bbff3dda4f442bf4740",
+      "bytes": 888252,
+      "format": "zip",
+      "runner": "windows-2025",
+      "executable": null,
+      "measured": true
+    },
+    {
+      "name": "vcruntime140.dll",
+      "version": "14.52.37029.0",
+      "url": null,
+      "sha256": "sha256:eb1ee979bf02324712346e5bdbfc59c785388bc50d18cc2688aae4b0734915a0",
+      "bytes": null,
+      "format": "raw",
+      "runner": "windows-2025",
+      "executable": null,
+      "measured": false,
+      "reason": "The digest is the reviewed pin in desktop/packaging/windows/vc-runtime-files.json (redist 14.52.37025, Microsoft.VC145.CRT). The file has no direct https source and its byte length is not recorded; it must be measured from the licensed VC\\Redist tree on the windows-2025 runner and given a reviewed source before the Windows agent can be built."
+    },
+    {
+      "name": "hdiutil",
+      "version": null,
+      "url": null,
+      "sha256": null,
+      "bytes": null,
+      "format": "raw",
+      "runner": "macos-15",
+      "executable": null,
+      "measured": false,
+      "reason": "Apple's /usr/bin/hdiutil ships with the macos-15 runner image and has no download source; its digest and the OS build must be measured on that runner."
+    }
+  ]
+}

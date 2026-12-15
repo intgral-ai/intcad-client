@@ -1,0 +1,1171 @@
+"""Pinned packaging tools and the built-in agent build for the package inputs.
+
+``package_tools.lock.json`` is the reviewed list of every third-party tool the
+eight-format producer may use. ``load_tool_lock`` accepts only the exact
+schema; ``fetch_tool`` downloads one entry from its pinned HTTPS address,
+verifies the byte length and SHA-256 before anything is unpacked, and unpacks
+with every member confined to a new directory. A Debian package is never
+unpacked whole: only its pinned executable is taken out, because the stock
+packages carry absolute links and hard links. The Jammy packages compress
+their data with zstd and the release jobs run the runner's own ``python3``
+(3.10 on ubuntu-22.04, which cannot read zstd), so that data is decompressed
+by the host's ``/usr/bin/zstd``, used only when its bytes equal the lock's
+``zstd`` executable pin. Nothing has to be decompressed to trust it, and
+unpacking the pinned zstd package with it yields that same digest. An entry marked
+``"measured": false`` records a tool whose bytes still have to be measured on
+its runner; it loads, and every attempt to use it is refused.
+
+``build_agent`` builds the ``mastra-agent`` folder for one target from the tree
+``package_inputs.export_candidate`` wrote. It runs the candidate's own
+``agent-package.mjs build`` and ``check`` with the pinned Node and npm, a fixed
+``PATH``, a private home, cache and npm configuration, npm lifecycle scripts
+off and no variable inherited from the caller, so no ambient npm setting,
+proxy or credential reaches the build. The smoke (``agent-smoke.mjs``) runs on
+a disposable copy and only when the target is the host; otherwise it is
+recorded as ``NOT_RUN``. ``stage-agent.sh`` is never called: it deletes its
+destination. The smoke refuses to run from a system temporary folder, so
+``work`` must be outside ``/tmp`` when the target is the host.
+
+The Windows target is cross-built on a POSIX host. The Visual C++ runtime file
+named by the candidate's ``desktop/packaging/windows/vc-runtime-files.json`` is
+taken from the lock and placed as ``vc-runtime.ps1 -Action Stage`` places it:
+beside each listed native module, with the receipt as
+``vc-runtime-receipt.json``, ``VC-RUNTIME-TERMS.txt`` in the agent root and
+``licenses/VC-RUNTIME-NOTICE.txt``. The lock digest must equal the receipt's;
+the script's Authenticode and file-version checks need Windows and are not
+repeated here. The Windows smoke has to pass on a Windows x64 host without the
+Visual C++ redistributable installed; this module records it as ``NOT_RUN``.
+
+Each tool names the runner image whose programs it is (``runner``), and the
+lock's ``runners`` table maps each label to the ``ImageOS`` and architecture
+GitHub's runner environment reports. A tool that is executed here (the host
+Node, the host zstd) is refused on any other image. ``imageVersion`` is the
+exact ``ImageVersion`` when an owner pins it; ``null`` means it is not pinned,
+because GitHub replaces its images about weekly and the value can only be
+read on the runner. The observed value is always returned in ``HostImage``
+for the toolchain evidence. ``REFERENCE_HOST`` stands for a machine that is no
+runner image: it is for local reference builds and is recorded as such.
+
+The built tree is inventoried and checked against the rules the native package
+lanes apply to the agent folder (``native_package_workflow.py``): safe,
+case-fold-unique relative paths, regular single-link files only, mode 0644 or
+0755, and an empty file only at mode 0644. Commands run under umask 022 so
+those modes do not depend on the caller's umask.
+
+Empty directories are intentionally not carried. The inventory lists files
+only, as the tar and native approvals do, and those lanes rebuild only the
+parents of files. A built tree holds about 600 empty directories (emptied by
+the builder's pruning, or shipped empty by a package); nothing in the agent's
+own code looks for one, and the Linux smoke passes 28 of 28 on a copy with
+every empty directory removed. Nothing here uploads, approves or accepts a
+package.
+"""
+
+from dataclasses import dataclass
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import platform
+import posixpath
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import time
+from types import MappingProxyType
+from typing import Mapping
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from zipfile import BadZipFile, ZipFile
+
+import linux_tarball_workflow as intake
+import native_package_readback as native
+
+
+Refused = intake.Refused
+
+LOCK_KIND = "intcad-client-package-tools-lock"
+FORMATS = ("tar.xz", "tar.gz", "zip", "deb", "raw")
+RUNNERS = ("ubuntu-22.04", "windows-2025", "macos-15")
+# The official hosts the pinned addresses use, and where GitHub release
+# downloads are redirected.
+SOURCE_HOSTS = frozenset({
+    "nodejs.org", "registry.npmjs.org", "snapshot.ubuntu.com", "github.com",
+    "api.nuget.org",
+})
+REDIRECT_HOSTS = frozenset({
+    "release-assets.githubusercontent.com", "objects.githubusercontent.com",
+})
+USER_AGENT = "intcad-client-package-tools"
+
+MAX_LOCK_BYTES = 1024 * 1024
+MAX_TOOLS = 200
+MAX_TOOL_BYTES = 512 * 1024 * 1024
+MAX_EXTRACT_BYTES = 2 * 1024 * 1024 * 1024
+MAX_EXTRACT_MEMBERS = 100_000
+READ_TIMEOUT = 900
+READ_TIMEOUT_SECONDS = 30
+BLOCK = 1024 * 1024
+
+_NAME = re.compile(r"[a-z0-9][a-z0-9._+-]{0,63}")
+_VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z._+~:-]{0,63}")
+_IMAGE_OS = re.compile(r"[a-z][a-z0-9]{1,31}")
+_IMAGE_VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z._-]{0,63}")
+ARCHITECTURES = ("X64", "ARM64")
+ZSTD_TIMEOUT = 300
+_ENTRY_KEYS = frozenset({
+    "name", "version", "url", "sha256", "bytes", "format", "runner",
+    "executable", "measured",
+})
+
+TARGETS = {
+    "x86_64-unknown-linux-gnu": ("node-linux-x64", "node"),
+    "x86_64-pc-windows-msvc": ("node-win-x64", "node.exe"),
+    "aarch64-apple-darwin": ("node-darwin-arm64", "node"),
+}
+WINDOWS_TARGET = "x86_64-pc-windows-msvc"
+NPM_TOOL = "npm"
+SCRIPTS = PurePosixPath("desktop/packages/mastra-runtime/scripts")
+VC_DIRECTORY = PurePosixPath("desktop/packaging/windows")
+VC_RECEIPT = "vc-runtime-files.json"
+VC_PREFIX = "mastra-agent/"
+REGISTRY = "https://registry.npmjs.org/"
+SYSTEM_PATH = "/usr/bin:/bin"
+
+# A copy of the rules native_package_workflow.py applies to files inside the
+# agent folder (extract_materials, AGENT_NAME and _agent_empty of PR #215):
+# '$' in a name, mode 0644 or 0755, and an empty file only as the empty digest
+# at mode 0644. Replace this copy with an import once #215 is on main.
+AGENT_NAME = re.compile(r"[A-Za-z0-9_.@+ $-]+(?:/[A-Za-z0-9_.@+ $-]+)*")
+EMPTY_SHA256 = intake._sha(b"")
+AGENT_MODES = ("0644", "0755")
+# Beyond the copied rule: the Windows lane's os.path.isreserved exists only on
+# Windows, so a cross-built tree is checked for those names here.
+_RESERVED = re.compile(r"(?i)(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?")
+MAX_AGENT_FILE_BYTES = native.MAX_NATIVE_ARCHIVE_BYTES // 2
+MAX_AGENT_BYTES = native.MAX_NATIVE_ARCHIVE_BYTES
+# The reference builds hold 10,741 files for every target.
+MIN_AGENT_FILES = 5_000
+MAX_AGENT_FILES = 20_000
+MAX_LOG_BYTES = 64 * 1024 * 1024
+MAX_SOURCE_FILE_BYTES = 8 * 1024 * 1024
+BUILD_TIMEOUT = 1800
+CHECK_TIMEOUT = 900
+SMOKE_TIMEOUT = 1800
+WINDOWS_SMOKE = (
+    "the target is not this host; the Windows smoke must pass on a Windows "
+    "x64 host without the Visual C++ redistributable installed"
+)
+
+
+@dataclass(frozen=True)
+class Tool:
+    """One reviewed tool pin."""
+
+    name: str
+    version: str | None
+    url: str | None
+    sha256: str | None
+    bytes: int | None
+    format: str
+    runner: str | None
+    executable_path: str | None
+    executable_sha256: str | None
+    measured: bool
+    reason: str | None
+
+
+@dataclass(frozen=True)
+class ToolLock:
+    """The reviewed tool pins and the digest of the lock file they came from."""
+
+    tools: Mapping[str, Tool]
+    sha256: str
+    runners: Mapping[str, Mapping]
+
+    def tool(self, name: str) -> Tool:
+        """Return one usable pin; an unknown or unmeasured tool is refused."""
+        tool = self.tools.get(name) if type(name) is str else None
+        intake._require(tool is not None,
+                        f"tool {name!r} is not in the tool lock")
+        intake._require(tool.measured, f"tool {name!r} is not measured")
+        return tool
+
+
+@dataclass(frozen=True)
+class HostImage:
+    """The runner image this host is, as GitHub's runner environment names it."""
+
+    label: str | None
+    image_os: str | None
+    image_version: str | None
+    architecture: str | None
+
+
+# A host that is no runner image: local reference builds only. Tools are then
+# bound by their digests alone, and the result says so.
+REFERENCE_HOST = HostImage(None, None, None, None)
+ZSTD_TOOL = "zstd"
+ZSTD_PROGRAM = Path("/usr/bin/zstd")
+
+
+@dataclass(frozen=True)
+class AgentBuild:
+    """One built, checked and inventoried agent folder."""
+
+    target: str
+    root: Path
+    agent_json: dict
+    agent_json_sha256: str
+    inventory: tuple
+    file_count: int
+    check: dict
+    smoke: dict
+    host_image: HostImage
+
+
+class ToolRedirect(HTTPRedirectHandler):
+    """Follow a release download only to GitHub's HTTPS asset hosts."""
+
+    def redirect_request(self, request, fp, code, msg, headers, newurl):
+        target = urlsplit(newurl)
+        intake._require(
+            target.scheme == "https" and target.port in (None, 443)
+            and target.username is None and target.password is None
+            and (target.hostname or "") in REDIRECT_HOSTS,
+            "tool download redirect is not permitted")
+        return Request(newurl, headers={"Accept": "*/*",
+                                        "User-Agent": USER_AGENT})
+
+
+def tool_opener():
+    """Return the default opener: no proxy, pinned redirect hosts only."""
+    return build_opener(ProxyHandler({}), ToolRedirect())
+
+
+def load_tool_lock(path: Path) -> ToolLock:
+    """Load the reviewed tool lock, refusing anything outside its schema."""
+    try:
+        raw = intake._read_regular(path, MAX_LOCK_BYTES, "tool lock")
+    except FileNotFoundError:
+        raise Refused("tool lock is missing") from None
+    document = intake._json(raw, "tool lock")
+    intake._require(
+        type(document) is dict
+        and set(document) == {"schemaVersion", "kind", "runners", "tools"}
+        and type(document["schemaVersion"]) is int
+        and document["schemaVersion"] == 1 and document["kind"] == LOCK_KIND
+        and type(document["tools"]) is list
+        and 0 < len(document["tools"]) <= MAX_TOOLS,
+        "invalid tool lock")
+    runners = _runners(document["runners"])
+    tools = {}
+    for row in document["tools"]:
+        tool = _tool(row)
+        intake._require(tool.name not in tools,
+                        f"duplicate tool {tool.name!r} in the tool lock")
+        intake._require(tool.runner is None or tool.runner in runners,
+                        f"tool {tool.name!r} names a runner the lock does not "
+                        "describe")
+        tools[tool.name] = tool
+    return ToolLock(tools=MappingProxyType(tools), sha256=intake._sha(raw),
+                    runners=MappingProxyType(runners))
+
+
+def _runners(value):
+    """Validate the runner image table: label -> ImageOS, architecture, version."""
+    intake._require(type(value) is dict and bool(value)
+                    and set(value) <= set(RUNNERS), "invalid tool lock runners")
+    seen, runners = set(), {}
+    for label, row in value.items():
+        intake._require(
+            type(row) is dict
+            and set(row) == {"imageOS", "architecture", "imageVersion"}
+            and intake._matches(_IMAGE_OS, row["imageOS"])
+            and row["architecture"] in ARCHITECTURES
+            and (row["imageVersion"] is None
+                 or intake._matches(_IMAGE_VERSION, row["imageVersion"]))
+            and (row["imageOS"], row["architecture"]) not in seen,
+            f"invalid tool lock runner {label!r}")
+        seen.add((row["imageOS"], row["architecture"]))
+        runners[label] = MappingProxyType(dict(row))
+    return runners
+
+
+def host_image(lock: ToolLock, environ=None) -> HostImage:
+    """Return the locked runner image this host is, from the runner environment.
+
+    GitHub-hosted runners export ``ImageOS``, ``ImageVersion`` and
+    ``RUNNER_ARCH``. A host that matches no locked image, or whose version
+    differs from a pinned ``imageVersion``, is refused.
+    """
+    intake._require(type(lock) is ToolLock, "invalid tool lock")
+    environ = os.environ if environ is None else environ
+    image_os, version, architecture = (
+        environ.get(name) for name in ("ImageOS", "ImageVersion", "RUNNER_ARCH"))
+    for label, row in lock.runners.items():
+        if (row["imageOS"], row["architecture"]) != (image_os, architecture):
+            continue
+        intake._require(intake._matches(_IMAGE_VERSION, version),
+                        "this runner reports no image version")
+        intake._require(row["imageVersion"] in (None, version),
+                        f"runner image drift: {label} is {version}, the lock "
+                        f"pins {row['imageVersion']}")
+        return HostImage(label, image_os, version, architecture)
+    raise Refused("this host is not a runner image the tool lock describes")
+
+
+def _require_image(tool, image):
+    """Refuse to execute a tool on a runner image other than its own."""
+    intake._require(type(image) is HostImage, "invalid host image")
+    intake._require(image.label is None or tool.runner in (None, image.label),
+                    f"tool {tool.name!r} is pinned for runner {tool.runner!r}, "
+                    "not this host")
+
+
+def _tool(row):
+    intake._require(type(row) is dict, "invalid tool lock entry")
+    name = row.get("name")
+    intake._require(intake._matches(_NAME, name), "invalid tool name")
+    label = f"tool {name!r}"
+    measured = row.get("measured")
+    intake._require(type(measured) is bool, f"{label} has no measured flag")
+    intake._require(
+        set(row) == (_ENTRY_KEYS if measured else _ENTRY_KEYS | {"reason"}),
+        f"{label} has missing or unknown fields")
+    reason = row.get("reason")
+    intake._require(measured or (type(reason) is str and bool(reason.strip())),
+                    f"{label} is unmeasured without a reason")
+
+    def given(key):
+        # A measured entry states every value; an unmeasured one may leave the
+        # values it could not measure as null.
+        intake._require(row[key] is not None or not measured,
+                        f"{label} has no {key}")
+        return row[key] is not None
+
+    if given("version"):
+        intake._require(intake._matches(_VERSION, row["version"]),
+                        f"{label} has an invalid version")
+    if given("url"):
+        _require_url(row["url"], label)
+    if given("sha256"):
+        intake._require(intake._matches(intake.SHA, row["sha256"]),
+                        f"{label} has a malformed digest")
+    if given("bytes"):
+        intake._require(type(row["bytes"]) is int
+                        and 0 < row["bytes"] <= MAX_TOOL_BYTES,
+                        f"{label} has an invalid byte length")
+    intake._require(row["format"] in FORMATS, f"{label} has an unknown format")
+    intake._require(row["runner"] is None or row["runner"] in RUNNERS,
+                    f"{label} names an unknown runner")
+    executable = row["executable"]
+    if executable is not None:
+        intake._require(
+            type(executable) is dict and set(executable) == {"path", "sha256"}
+            and intake._matches(intake.SHA, executable["sha256"])
+            and type(executable["path"]) is str
+            and bool(_member_parts(executable["path"])),
+            f"{label} has an invalid executable pin")
+    intake._require(row["format"] != "deb" or executable is not None,
+                    f"{label} is a package without an executable pin")
+    return Tool(
+        name=name, version=row["version"], url=row["url"], sha256=row["sha256"],
+        bytes=row["bytes"], format=row["format"], runner=row["runner"],
+        executable_path=None if executable is None else executable["path"],
+        executable_sha256=None if executable is None else executable["sha256"],
+        measured=measured, reason=reason,
+    )
+
+
+def _require_url(url, label):
+    intake._require(type(url) is str and re.fullmatch(r"[!-~]+", url) is not None,
+                    f"{label} has an invalid address")
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        raise Refused(f"{label} has an invalid address") from None
+    intake._require(
+        parts.scheme == "https" and port is None and parts.username is None
+        and parts.password is None and not parts.query and not parts.fragment
+        and "?" not in url and "#" not in url
+        and (parts.hostname or "") in SOURCE_HOSTS
+        and parts.netloc == parts.hostname
+        and _member_parts(parts.path.lstrip("/")) is not None,
+        f"{label} address is not a pinned https source")
+
+
+def _member_parts(name):
+    """Return the safe relative components of an archive member, or None."""
+    if type(name) is not str or not name or "\\" in name or "\x00" in name:
+        return None
+    if name.startswith("/"):
+        return None
+    while name.startswith("./"):
+        name = name[2:]
+    name = name.rstrip("/")
+    if name in ("", "."):
+        return ()
+    parts = name.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        return None
+    return tuple(parts)
+
+
+def fetch_tool(lock: ToolLock, name: str, work: Path, opener, *,
+               image: HostImage | None = None,
+               zstd: Path | None = None) -> Path:
+    """Download, verify and unpack one pinned tool; return the unpacked root.
+
+    The archive lands in the new directory ``work/<name>``. Its length and
+    SHA-256 are verified before it is opened as an archive, and a pinned
+    executable is verified after unpacking. A ``raw`` tool is one file named
+    by the last component of its address. ``image`` and ``zstd`` matter only
+    for a zstd-compressed package: the host image (detected when omitted) and
+    the host's zstd program (``/usr/bin/zstd`` when omitted).
+    """
+    intake._require(type(lock) is ToolLock, "invalid tool lock")
+    tool = lock.tool(name)
+    intake._require(isinstance(work, Path) and work.is_absolute(),
+                    "tool work directory must be absolute")
+    home = work / tool.name
+    try:
+        work.mkdir(parents=True, exist_ok=True)
+        home.mkdir(mode=0o700)
+    except FileExistsError:
+        raise Refused(f"tool {name!r} directory already exists") from None
+    except OSError:
+        raise Refused(f"tool {name!r} directory cannot be created") from None
+    filename = PurePosixPath(urlsplit(tool.url).path).name
+    archive = home / "archive"
+    _download(tool, archive, opener)
+    root = home / "root"
+    root.mkdir()
+    try:
+        if tool.format == "raw":
+            shutil.copyfile(archive, root / filename)
+            (root / filename).chmod(0o755 if tool.executable_path else 0o644)
+        elif tool.format == "zip":
+            _extract_zip(archive, root)
+        elif tool.format == "deb":
+            _extract_deb(archive, root, home,
+                         _member_parts(tool.executable_path),
+                         lambda source, plain: _unzstd(
+                             lock, image, zstd or ZSTD_PROGRAM, source, plain,
+                             home))
+        else:
+            _extract_tar(archive, root,
+                         "r:xz" if tool.format == "tar.xz" else "r:gz")
+        if tool.executable_path is not None:
+            program = tool_executable(lock, name, root)
+            info = program.lstat() if os.path.lexists(program) else None
+            intake._require(
+                info is not None and stat.S_ISREG(info.st_mode)
+                and _file_digest(program, MAX_EXTRACT_BYTES)[1]
+                == tool.executable_sha256,
+                f"tool {name!r} executable differs from its pin")
+    except BaseException:
+        shutil.rmtree(root, ignore_errors=True)
+        raise
+    return root
+
+
+def tool_executable(lock: ToolLock, name: str, root: Path) -> Path:
+    """Return the pinned executable of an unpacked tool."""
+    tool = lock.tool(name)
+    intake._require(tool.executable_path is not None,
+                    f"tool {name!r} pins no executable")
+    return root.joinpath(*_member_parts(tool.executable_path))
+
+
+def _download(tool, destination, opener):
+    request = Request(tool.url, headers={"Accept": "*/*",
+                                         "User-Agent": USER_AGENT})
+    digest, total = hashlib.sha256(), 0
+    deadline = time.monotonic() + READ_TIMEOUT
+    try:
+        with opener.open(request, timeout=READ_TIMEOUT_SECONDS) as response, \
+                destination.open("xb") as sink:
+            while total <= tool.bytes:
+                intake._require(time.monotonic() < deadline,
+                                f"tool {tool.name!r} download timed out")
+                chunk = response.read(min(BLOCK, tool.bytes - total + 1))
+                if not chunk:
+                    break
+                total += len(chunk)
+                digest.update(chunk)
+                sink.write(chunk)
+    except Refused:
+        destination.unlink(missing_ok=True)
+        raise
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise Refused(f"tool {tool.name!r} download is unavailable") from None
+    if total != tool.bytes or "sha256:" + digest.hexdigest() != tool.sha256:
+        destination.unlink(missing_ok=True)
+        raise Refused(f"tool {tool.name!r} length or digest mismatch")
+
+
+def _file_digest(path, limit):
+    """Return (size, sha256) of one regular file opened without following links."""
+    digest, size = hashlib.sha256(), 0
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    with os.fdopen(fd, "rb") as stream:
+        intake._require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode),
+                        "non-regular file")
+        for block in iter(lambda: stream.read(BLOCK), b""):
+            size += len(block)
+            intake._require(size <= limit, "file exceeds its size limit")
+            digest.update(block)
+    return size, "sha256:" + digest.hexdigest()
+
+
+class _Budget:
+    """Count unpacked members and bytes against the extraction limits."""
+
+    def __init__(self):
+        self.members = self.bytes = 0
+
+    def member(self, size=0):
+        self.members += 1
+        self.bytes += size
+        intake._require(type(size) is int and size >= 0
+                        and self.members <= MAX_EXTRACT_MEMBERS
+                        and self.bytes <= MAX_EXTRACT_BYTES,
+                        "tool archive exceeds the extraction limits")
+
+
+def _copy_member(source, target, size, executable):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    written = 0
+    with target.open("xb") as output:
+        for block in iter(lambda: source.read(BLOCK), b""):
+            written += len(block)
+            intake._require(written <= size, "tool archive member is oversized")
+            output.write(block)
+    intake._require(written == size, "tool archive member is truncated")
+    target.chmod(0o755 if executable else 0o644)
+
+
+def _extract_tar(path, root, mode, only=None):
+    """Unpack regular files, directories and links that stay inside ``root``.
+
+    With ``only``, nothing but that one regular member is written.
+    """
+    links, budget = {}, _Budget()
+    try:
+        with tarfile.open(path, mode) as archive:
+            for member in archive:
+                parts = _member_parts(member.name)
+                if only is not None:
+                    if parts == only:
+                        intake._require(member.isreg(),
+                                        "tool package executable is not a "
+                                        "regular member")
+                        budget.member(member.size)
+                        _copy_member(archive.extractfile(member),
+                                     root.joinpath(*parts), member.size, True)
+                    continue
+                intake._require(parts is not None,
+                                "tool archive member path is unsafe")
+                if not parts:
+                    intake._require(member.isdir(),
+                                    "tool archive member path is unsafe")
+                    continue
+                intake._require(
+                    not any("/".join(parts[:end]) in links
+                            for end in range(1, len(parts))),
+                    "tool archive member passes through a link")
+                target = root.joinpath(*parts)
+                if member.isdir():
+                    budget.member()
+                    target.mkdir(parents=True, exist_ok=True)
+                elif member.isreg():
+                    budget.member(member.size)
+                    _copy_member(archive.extractfile(member), target,
+                                 member.size, member.mode & 0o111)
+                elif member.issym():
+                    budget.member()
+                    key = "/".join(parts)
+                    intake._require(key not in links,
+                                    "tool archive repeats a link")
+                    links[key] = member.linkname
+                else:
+                    raise Refused("tool archive holds a hard link, device or "
+                                  "other special member")
+        _place_links(root, links)
+    except Refused:
+        raise
+    except (tarfile.TarError, OSError, EOFError, ValueError):
+        raise Refused("tool archive cannot be unpacked") from None
+    except Exception as error:  # lzma, zlib and zstd raise their own classes.
+        raise Refused("tool archive cannot be unpacked") from error
+
+
+def _place_links(root, links):
+    """Create the archive's links last, then prove none resolves outside."""
+    for key, target in links.items():
+        intake._require(
+            type(target) is str and bool(target) and "\x00" not in target
+            and not target.startswith("/"),
+            "tool archive link leaves the root")
+        lexical = posixpath.normpath(
+            posixpath.join(posixpath.dirname(key), target))
+        intake._require(lexical != ".." and not lexical.startswith("../"),
+                        "tool archive link leaves the root")
+        path = root / key
+        path.parent.mkdir(parents=True, exist_ok=True)
+        os.symlink(target, path)
+    inside = os.path.realpath(root)
+    for key in links:
+        resolved = os.path.realpath(root / key)
+        intake._require(resolved == inside
+                        or resolved.startswith(inside + os.sep),
+                        "tool archive link leaves the root")
+
+
+def _extract_zip(path, root):
+    budget = _Budget()
+    try:
+        with ZipFile(path) as archive:
+            for info in archive.infolist():
+                parts = _member_parts(info.filename)
+                intake._require(bool(parts), "tool archive member path is unsafe")
+                kind = stat.S_IFMT(info.external_attr >> 16)
+                intake._require(kind in (0, stat.S_IFREG, stat.S_IFDIR),
+                                "tool archive holds a link or special member")
+                target = root.joinpath(*parts)
+                if info.is_dir():
+                    budget.member()
+                    target.mkdir(parents=True, exist_ok=True)
+                    continue
+                budget.member(info.file_size)
+                with archive.open(info) as source:
+                    _copy_member(source, target, info.file_size,
+                                 (info.external_attr >> 16) & 0o111)
+    except Refused:
+        raise
+    except (BadZipFile, OSError, EOFError, ValueError, NotImplementedError):
+        raise Refused("tool archive cannot be unpacked") from None
+    except Exception as error:
+        raise Refused("tool archive cannot be unpacked") from error
+
+
+def _unzstd(lock, image, program, source, destination, home):
+    """Decompress with the host zstd, which must be the lock's pinned bytes."""
+    tool = lock.tool(ZSTD_TOOL)
+    intake._require(tool.executable_sha256 is not None,
+                    f"tool {ZSTD_TOOL!r} pins no executable")
+    _require_image(tool, host_image(lock) if image is None else image)
+    # Hash and run one private copy, so the checked bytes are the run bytes.
+    private = home / "host-zstd"
+    try:
+        shutil.copyfile(program, private)
+        private.chmod(0o700)
+        digest = _file_digest(private, MAX_TOOL_BYTES)[1]
+    except (OSError, Refused):
+        raise Refused("host zstd is missing or unreadable") from None
+    intake._require(digest == tool.executable_sha256,
+                    "host zstd differs from its pin")
+    deadline, total, over = time.monotonic() + ZSTD_TIMEOUT, 0, False
+    try:
+        with destination.open("xb") as output, subprocess.Popen(
+            [str(private), "-d", "-c", "--", str(source)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, umask=0o022,
+            env={"PATH": SYSTEM_PATH, "LANG": "C"},
+        ) as process:
+            for block in iter(lambda: process.stdout.read(BLOCK), b""):
+                total += len(block)
+                if total > MAX_EXTRACT_BYTES or time.monotonic() > deadline:
+                    over = True
+                    process.kill()
+                    break
+                output.write(block)
+            code = process.wait(timeout=ZSTD_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        raise Refused("tool package data could not be decompressed") from None
+    intake._require(not over, "tool archive exceeds the extraction limits")
+    intake._require(code == 0, "tool package data could not be decompressed")
+
+
+def _extract_deb(path, root, home, only, unzstd):
+    """Take the one pinned executable out of a Debian package's ``data.tar``."""
+    modes = {"": "r:", ".gz": "r:gz", ".xz": "r:xz", ".zst": "r:"}
+    data = None
+    try:
+        with path.open("rb") as stream:
+            intake._require(stream.read(8) == b"!<arch>\n",
+                            "tool package is not a Debian archive")
+            while data is None:
+                header = stream.read(60)
+                if not header:
+                    break
+                intake._require(len(header) == 60 and header[58:] == b"`\n",
+                                "tool package has a malformed member")
+                name = header[:16].decode("ascii").strip().rstrip("/")
+                size = int(header[48:58].decode("ascii").strip())
+                if not name.startswith("data.tar"):
+                    stream.seek(size + size % 2, os.SEEK_CUR)
+                    continue
+                suffix = name[len("data.tar"):]
+                intake._require(suffix in modes,
+                                "tool package data compression is unknown")
+                data = home / ("data.tar" + suffix)
+                with data.open("xb") as output:
+                    remaining = size
+                    while remaining:
+                        block = stream.read(min(BLOCK, remaining))
+                        intake._require(bool(block),
+                                        "tool package data is truncated")
+                        output.write(block)
+                        remaining -= len(block)
+    except Refused:
+        raise
+    except (OSError, ValueError):
+        raise Refused("tool package cannot be read") from None
+    intake._require(data is not None, "tool package has no data member")
+    if suffix == ".zst":
+        plain = home / "data.tar"
+        unzstd(data, plain)
+        data = plain
+    _extract_tar(data, root, modes[suffix], only)
+
+
+def subprocess_runner(argv, *, env, cwd, log, timeout):
+    """Run one command with exactly ``env``; write its output to ``log``.
+
+    The command runs under umask 022, so the modes of what it writes do not
+    depend on the caller's umask.
+    """
+    try:
+        with log.open("xb") as output:
+            done = subprocess.run(
+                argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL,
+                stdout=output, stderr=subprocess.STDOUT, timeout=timeout,
+                umask=0o022,
+            )
+    except (OSError, subprocess.SubprocessError):
+        raise Refused(f"{Path(argv[0]).name} could not run or timed out") from None
+    return done.returncode
+
+
+def host_target():
+    """Return the target triple this host can run, or None."""
+    machine = platform.machine().lower()
+    if sys.platform == "linux" and machine in ("x86_64", "amd64"):
+        return "x86_64-unknown-linux-gnu"
+    if sys.platform == "darwin" and machine in ("arm64", "aarch64"):
+        return "aarch64-apple-darwin"
+    return None
+
+
+def build_agent(target: str, source: Path, tools: ToolLock, work: Path,
+                runner=subprocess_runner, *, opener=None,
+                host: str | None = None,
+                image: HostImage | None = None) -> AgentBuild:
+    """Build, check, inventory and (on the host's own target) smoke the agent.
+
+    ``source`` is the exported candidate tree. Everything is written under the
+    new or empty directory ``work/<target>``; the agent folder is
+    ``work/<target>/mastra-agent``. ``runner`` runs one command with the given
+    environment and log; ``opener`` downloads the pinned tools. ``host`` names
+    the triple this machine runs and defaults to the detected one. ``image``
+    is the runner image of this host, detected from the runner environment
+    when omitted; only a local reference build passes ``REFERENCE_HOST``.
+    """
+    intake._require(os.name == "posix", "the agent build requires a POSIX host")
+    intake._require(target in TARGETS, f"unknown agent target {target!r}")
+    host = host_target() if host is None else host
+    intake._require(host in TARGETS and host != WINDOWS_TARGET,
+                    "no pinned Node runs on this host")
+    intake._require(type(tools) is ToolLock, "invalid tool lock")
+    intake._require(isinstance(source, Path) and source.is_absolute()
+                    and source.is_dir() and not source.is_symlink(),
+                    "candidate source tree is missing")
+    intake._require(isinstance(work, Path) and work.is_absolute(),
+                    "agent work directory must be absolute")
+    package_script = _source_file(source, SCRIPTS / "agent-package.mjs")
+    smoke_script = _source_file(source, SCRIPTS / "agent-smoke.mjs")
+    on_host = host == target
+
+    # Resolve every pin before anything is created, downloaded or run.
+    names = list(dict.fromkeys((TARGETS[host][0], TARGETS[target][0], NPM_TOOL)))
+    for name in names:
+        intake._require(tools.tool(name).executable_path is not None,
+                        f"tool {name!r} pins no executable")
+    image = host_image(tools) if image is None else image
+    _require_image(tools.tool(TARGETS[host][0]), image)
+    runtime = _vc_plan(source, tools) if target == WINDOWS_TARGET else None
+
+    state = work / target
+    _new_directory(state)
+    opener = tool_opener() if opener is None else opener
+    programs = {
+        name: tool_executable(
+            tools, name,
+            fetch_tool(tools, name, state / "tools", opener, image=image))
+        for name in names
+    }
+    if runtime is not None:
+        _vc_fetch(runtime, tools, state / "tools", opener, image)
+    node = programs[TARGETS[host][0]]
+    target_node = programs[TARGETS[target][0]]
+    environment = _environment(state, node, programs[NPM_TOOL])
+    logs = state / "logs"
+    logs.mkdir()
+    out = state / "mastra-agent"
+
+    def run(name, argv, cwd, timeout):
+        log = logs / f"{name}.log"
+        code = runner([str(part) for part in argv], env=dict(environment),
+                      cwd=cwd, log=log, timeout=timeout)
+        return code, log
+
+    code, _ = run("build", [node, package_script, "build", "--target", target,
+                            "--out", out, "--node", target_node],
+                  state, BUILD_TIMEOUT)
+    intake._require(code == 0 and out.is_dir() and not out.is_symlink(),
+                    "agent build failed")
+    if runtime is not None:
+        _vc_place(runtime, source, out)
+
+    code, log = run("check", [node, package_script, "check", "--target", target,
+                              out], state, CHECK_TIMEOUT)
+    report = _last_json(log)
+    intake._require(code == 0 and report is not None
+                    and report.get("status") == "ok"
+                    and report.get("problemCount") == 0
+                    and report.get("target") == target,
+                    "agent check failed")
+    check = {"status": "PASS", "report": report, **_log_record(log)}
+
+    inventory = _inventory(out)
+    _preflight(inventory, TARGETS[target][1])
+    raw_manifest = intake._read_regular(out / "agent.json",
+                                        MAX_SOURCE_FILE_BYTES, "agent.json")
+    manifest = intake._json(raw_manifest, "agent.json")
+    intake._require(type(manifest) is dict and manifest.get("target") == target,
+                    "agent.json names another target")
+    intake._require(report.get("files") == len(inventory),
+                    "agent file count differs from the check report")
+    # The shipped Node is the pinned Node of the target, whatever was built.
+    program = TARGETS[target][1]
+    intake._require(
+        next(row for row in inventory if row["path"] == program)["sha256"]
+        == tools.tool(TARGETS[target][0]).executable_sha256,
+        "agent Node program differs from its pin")
+
+    if on_host:
+        smoke = _smoke(run, node, smoke_script, out, state / "smoke")
+        intake._require(_inventory(out) == inventory,
+                        "agent tree changed during the smoke")
+    else:
+        reason = (WINDOWS_SMOKE if target == WINDOWS_TARGET
+                  else "the target is not this host")
+        smoke = {"status": "NOT_RUN", "reason": reason, "log": None,
+                 "logSha256": None}
+    return AgentBuild(
+        target=target, root=out, agent_json=manifest,
+        agent_json_sha256=intake._sha(raw_manifest), inventory=inventory,
+        file_count=len(inventory), check=check, smoke=smoke,
+        host_image=image,
+    )
+
+
+def _source_file(source, relative):
+    path = source.joinpath(*relative.parts)
+    try:
+        info = path.lstat()
+    except OSError:
+        raise Refused(f"candidate file {relative} is missing") from None
+    intake._require(stat.S_ISREG(info.st_mode),
+                    f"candidate file {relative} is not a regular file")
+    return path
+
+
+def _new_directory(path):
+    intake._require(not path.is_symlink(), "agent output directory is a link")
+    try:
+        path.mkdir(parents=True, mode=0o700)
+    except FileExistsError:
+        intake._require(path.is_dir(), "agent output is not a directory")
+        intake._require(not any(path.iterdir()),
+                        "agent output directory is not empty")
+    except OSError:
+        raise Refused("agent output directory cannot be created") from None
+
+
+def _environment(state, node, npm):
+    """Return the whole environment of every command; nothing is inherited."""
+    private = {name: state / name for name in ("bin", "home", "tmp", "npm-cache")}
+    for path in private.values():
+        path.mkdir(mode=0o700)
+    # agent-package.mjs starts ``npm`` by name, and npm's entry file starts
+    # ``node`` by name: both resolve to the pinned programs first.
+    os.symlink(node, private["bin"] / "node")
+    os.symlink(npm, private["bin"] / "npm")
+    user, shared = private["home"] / "npmrc", private["home"] / "global-npmrc"
+    for path in (user, shared):
+        path.write_bytes(b"")
+    return {
+        "PATH": f"{private['bin']}:{SYSTEM_PATH}",
+        "HOME": str(private["home"]),
+        "TMPDIR": str(private["tmp"]),
+        "LANG": "C.UTF-8",
+        "npm_config_userconfig": str(user),
+        "npm_config_globalconfig": str(shared),
+        "npm_config_cache": str(private["npm-cache"]),
+        "npm_config_ignore_scripts": "true",
+        "npm_config_registry": REGISTRY,
+        "npm_config_audit": "false",
+        "npm_config_fund": "false",
+        "npm_config_update_notifier": "false",
+    }
+
+
+def _log_record(log):
+    try:
+        size, digest = _file_digest(log, MAX_LOG_BYTES)
+    except OSError:
+        raise Refused(f"{log.name} is missing") from None
+    return {"log": log, "logSha256": digest}
+
+
+def _last_json(log):
+    """Return the object on the last non-empty line of a log, or None."""
+    try:
+        raw = intake._read_regular(log, MAX_LOG_BYTES, log.name)
+    except (FileNotFoundError, Refused):
+        return None
+    lines = [line for line in raw.splitlines() if line.strip()]
+    if not lines:
+        return None
+    try:
+        value = json.loads(lines[-1].decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return None
+    return value if type(value) is dict else None
+
+
+def _smoke(run, node, script, out, scratch):
+    """Run the candidate's smoke on a disposable copy of the built folder."""
+    scratch.mkdir()
+    copy = scratch / "mastra-agent"
+    try:
+        shutil.copytree(out, copy, symlinks=True)
+    except (OSError, shutil.Error):
+        raise Refused("agent smoke copy cannot be made") from None
+    code, log = run("smoke", [node, script, copy], scratch, SMOKE_TIMEOUT)
+    summary = _last_json(log)
+    intake._require(code == 0 and summary is not None
+                    and summary.get("summary") == "all passed",
+                    "agent smoke failed")
+    shutil.rmtree(copy, ignore_errors=True)
+    return {"status": "PASS", "summary": summary, **_log_record(log)}
+
+
+def _inventory(root):
+    """Return the sorted (path, size, mode, sha256) rows of a real file tree."""
+    inside = os.path.realpath(root)
+    rows = []
+
+    def refuse_link(path):
+        resolved = os.path.realpath(path)
+        intake._require(resolved == inside
+                        or resolved.startswith(inside + os.sep),
+                        "agent link leaves the agent root")
+        raise Refused("agent tree holds a link")
+
+    def fail(error):
+        raise error
+
+    try:
+        intake._require(stat.S_ISDIR(os.lstat(root).st_mode),
+                        "agent root is not a directory")
+        for current, directories, files in os.walk(root, onerror=fail):
+            for name in directories + files:
+                path = Path(current) / name
+                info = path.lstat()
+                if stat.S_ISLNK(info.st_mode):
+                    refuse_link(path)
+                if name in directories:
+                    intake._require(stat.S_ISDIR(info.st_mode),
+                                    "agent tree holds a non-regular entry")
+                    continue
+                intake._require(
+                    stat.S_ISREG(info.st_mode) and info.st_nlink == 1,
+                    "agent tree holds a non-regular or multiply linked file")
+                size, digest = _file_digest(path, MAX_AGENT_FILE_BYTES)
+                intake._require(size == info.st_size,
+                                "agent file changed while it was read")
+                rows.append({
+                    "path": path.relative_to(root).as_posix(), "size": size,
+                    "mode": f"{stat.S_IMODE(info.st_mode):04o}",
+                    "sha256": digest,
+                })
+    except OSError:
+        raise Refused("agent tree cannot be read") from None
+    return tuple(sorted(rows, key=lambda row: row["path"]))
+
+
+def _safe_agent_path(name):
+    parts = name.split("/")
+    return (AGENT_NAME.fullmatch(name) is not None
+            and all(part not in ("", ".", "..")
+                    and not part.endswith((" ", "."))
+                    and _RESERVED.fullmatch(part) is None for part in parts))
+
+
+def _preflight(inventory, program):
+    """Apply the native lanes' agent-folder rules to a built inventory."""
+    intake._require(MIN_AGENT_FILES <= len(inventory) <= MAX_AGENT_FILES,
+                    "agent file count is out of bounds")
+    folded, rows = set(), {}
+    for row in inventory:
+        name = row["path"]
+        intake._require(_safe_agent_path(name) and name.casefold() not in folded,
+                        f"agent path is unsafe or collides: {name!r}")
+        folded.add(name.casefold())
+        intake._require(
+            row["size"] > 0 or (row["sha256"] == EMPTY_SHA256
+                                and row["mode"] == "0644"),
+            f"agent file is empty outside the agent rules: {name!r}")
+        intake._require(row["size"] <= MAX_AGENT_FILE_BYTES
+                        and row["mode"] in AGENT_MODES,
+                        f"agent file mode is not 0644 or 0755: {name!r}")
+        rows[name] = row
+    intake._require(sum(row["size"] for row in inventory) <= MAX_AGENT_BYTES,
+                    "agent tree exceeds the native package limit")
+    for name in (program, "agent.json", "agent/main.mjs",
+                 "licenses/THIRD-PARTY-LICENSES.txt", "licenses/NODE-LICENSE.txt",
+                 "node_modules/@mastra/code-sdk/package.json",
+                 "node_modules/@agentclientprotocol/sdk/package.json"):
+        intake._require(name in rows and rows[name]["size"] > 0,
+                        f"required agent file is missing or empty: {name!r}")
+    # agent-package.mjs sets the mode itself except for node.exe, whose mode
+    # means nothing on Windows.
+    intake._require(program.endswith(".exe")
+                    or int(rows[program]["mode"], 8) & 0o100,
+                    "agent Node program is not executable")
+
+
+def _vc_plan(source, tools):
+    """Read the candidate's runtime receipt and resolve its files in the lock."""
+    directory = source.joinpath(*VC_DIRECTORY.parts)
+    for name in (VC_RECEIPT, "VC-RUNTIME-NOTICE.txt", "VC-RUNTIME-TERMS.txt"):
+        _source_file(source, VC_DIRECTORY / name)
+    raw = intake._read_regular(directory / VC_RECEIPT, MAX_SOURCE_FILE_BYTES,
+                               "Visual C++ runtime receipt")
+    try:
+        receipt = intake._json(raw, "Visual C++ runtime receipt")
+    except Refused:
+        raise Refused("Visual C++ runtime receipt is not valid JSON") from None
+    problem = "invalid Visual C++ runtime receipt"
+    source_record = receipt.get("source") if type(receipt) is dict else None
+    intake._require(
+        type(receipt) is dict and type(receipt.get("schema")) is int
+        and receipt["schema"] == 1 and type(source_record) is dict
+        and bool(source_record.get("channel"))
+        and bool(source_record.get("installer"))
+        and type(receipt.get("files")) is list and bool(receipt["files"]),
+        problem)
+    plan, seen = [], set()
+    for file in receipt["files"]:
+        intake._require(
+            type(file) is dict
+            and all(type(file.get(key)) is str and file[key] for key in (
+                "name", "version", "productVersion", "machine", "sha256",
+                "usedBy"))
+            and file["machine"] == "AMD64"
+            and re.fullmatch(r"[0-9a-f]{64}", file["sha256"]) is not None
+            and file.get("redistributable") is True
+            and type(file.get("targets")) is list and bool(file["targets"]),
+            problem)
+        placements = []
+        for target in file["targets"]:
+            intake._require(type(target) is str, problem)
+            within = target.removeprefix(VC_PREFIX)
+            intake._require(_safe_agent_path(within)
+                            and within.casefold() not in seen, problem)
+            seen.add(within.casefold())
+            placements.append(within)
+        tool = tools.tool(file["name"].lower())
+        intake._require(
+            tool.format == "raw" and tool.sha256 == "sha256:" + file["sha256"],
+            f"tool lock and the Visual C++ runtime receipt name different "
+            f"{file['name']} bytes")
+        plan.append({"tool": tool.name, "sha256": tool.sha256,
+                     "name": file["name"], "targets": placements})
+    return {"receipt": raw, "files": plan}
+
+
+def _vc_fetch(runtime, tools, work, opener, image):
+    """Fetch every runtime file and check it before the build starts."""
+    for file in runtime["files"]:
+        root = fetch_tool(tools, file["tool"], work, opener, image=image)
+        names = [path for path in root.iterdir()]
+        intake._require(len(names) == 1, "Visual C++ runtime file is missing")
+        file["path"] = names[0]
+        intake._require(_pe_machine(names[0]) == 0x8664,
+                        f"{file['name']} is not an AMD64 PE file")
+
+
+def _pe_machine(path):
+    """Return the COFF machine of a PE file, or None when it is not one."""
+    try:
+        with path.open("rb") as stream:
+            head = stream.read(64)
+            if len(head) < 64 or head[:2] != b"MZ":
+                return None
+            stream.seek(int.from_bytes(head[60:64], "little"))
+            header = stream.read(6)
+    except OSError:
+        return None
+    if len(header) < 6 or header[:4] != b"PE\0\0":
+        return None
+    return int.from_bytes(header[4:6], "little")
+
+
+def _vc_place(runtime, source, out):
+    """Place the runtime as ``vc-runtime.ps1 -Action Stage`` does."""
+    directory = source.joinpath(*VC_DIRECTORY.parts)
+    copies = []
+    for file in runtime["files"]:
+        # The script checks every file before the first copy; so does this.
+        intake._require(
+            _file_digest(file["path"], MAX_TOOL_BYTES)[1] == file["sha256"],
+            f"{file['name']} changed after it was verified")
+        for within in file["targets"]:
+            target = out.joinpath(*within.split("/"))
+            parent = target.parent
+            intake._require(
+                parent.is_dir() and not parent.is_symlink()
+                and os.path.realpath(parent).startswith(
+                    os.path.realpath(out) + os.sep)
+                and any(parent.iterdir()),
+                f"the built agent has no native module to carry "
+                f"{file['name']} at {within!r}")
+            copies.append((file["path"], target))
+    licenses = out / "licenses"
+    intake._require(licenses.is_dir() and not licenses.is_symlink(),
+                    "the built agent has no licenses folder")
+    copies.append((directory / "VC-RUNTIME-NOTICE.txt",
+                   licenses / "VC-RUNTIME-NOTICE.txt"))
+    copies.append((directory / "VC-RUNTIME-TERMS.txt",
+                   out / "VC-RUNTIME-TERMS.txt"))
+    try:
+        for origin, target in copies:
+            target.unlink(missing_ok=True)
+            shutil.copyfile(origin, target, follow_symlinks=False)
+            target.chmod(0o644)
+        receipt = out / "vc-runtime-receipt.json"
+        receipt.unlink(missing_ok=True)
+        receipt.write_bytes(runtime["receipt"])
+        receipt.chmod(0o644)
+    except OSError:
+        raise Refused("Visual C++ runtime files cannot be placed") from None
