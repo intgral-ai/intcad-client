@@ -11,6 +11,7 @@
 //! - AppImage: the new AppImage is written next to the old one and renamed over it (atomic on
 //!   one file system; the running copy keeps its old inode), then SolidCraft offers a restart.
 //! - Windows installer: the `.msi` is started with `msiexec /i … /passive` as SolidCraft exits.
+//!   Its exit code is kept for the next start, which reports a failed installer (`relaunch_after`).
 //! - Windows portable `.zip` / standalone `.exe`: the running `intcad.exe` is renamed to
 //!   `intcad.exe.old` (Windows allows renaming a running executable), the new one takes its
 //!   name, and SolidCraft offers a restart; the `.old` file is deleted at the next start.
@@ -91,6 +92,9 @@ pub enum Error {
     Cancelled,
     Verification(String),
     Other(String),
+    /// The Windows installer for `version` ended with `code`, which is not a success
+    /// ([`installer_exit`]). Reported by the start that follows it ([`take_installer_report`]).
+    Installer { version: String, code: i64 },
 }
 
 impl From<String> for Error {
@@ -104,8 +108,76 @@ impl std::fmt::Display for Error {
         match self {
             Self::Cancelled => f.write_str("cancelled"),
             Self::Verification(detail) | Self::Other(detail) => f.write_str(detail),
+            Self::Installer { version, code } => {
+                let installer = if version.is_empty() { "the Intcad installer".to_string() } else { format!("the Intcad {version} installer") };
+                let what = match *code {
+                    INSTALLER_NOT_STARTED => return write!(f, "{installer} could not be started"),
+                    1602 => "the installation was cancelled",
+                    1603 => "a fatal error occurred during installation",
+                    1618 => "another installation was already in progress",
+                    1625 => "the installation was not permitted",
+                    _ => "Windows Installer reported an error",
+                };
+                write!(f, "{installer} stopped ({what}; exit code {code})")
+            }
         }
     }
+}
+
+/// The code the waiting script reports when `msiexec` could not be started or returned none.
+pub const INSTALLER_NOT_STARTED: i64 = -1;
+
+/// What a Windows Installer exit code means for an update, after Microsoft's list
+/// (<https://learn.microsoft.com/en-us/windows/win32/msi/error-codes>).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstallerExit {
+    /// `ERROR_SUCCESS` (0) or `ERROR_SUCCESS_REBOOT_REQUIRED` (3010): the new version is in place
+    /// and starts; with 3010 Windows finishes replacing files at its next restart. Nothing to say.
+    Installed,
+    /// `ERROR_SUCCESS_REBOOT_INITIATED` (1641): installed, and Windows is restarting now (`/passive`
+    /// restarts without asking), so nothing is started. Nothing to say at the next start either.
+    Restarting,
+    /// Every other code: nothing was installed (Windows Installer rolls a failure back), and the
+    /// next start says why.
+    Failed,
+}
+
+/// How `msiexec`'s exit code ends the update.
+pub fn installer_exit(code: i64) -> InstallerExit {
+    match code {
+        0 | 3010 => InstallerExit::Installed,
+        1641 => InstallerExit::Restarting,
+        _ => InstallerExit::Failed,
+    }
+}
+
+/// The file the waiting script leaves for the next start: `{"version":"…","code":N}`.
+pub const INSTALLER_REPORT: &str = "intcad-update-installer.json";
+
+/// Where that report goes: the user's temporary folder, which the script, the version it starts
+/// and this one all see.
+pub fn installer_report_path() -> PathBuf {
+    std::env::temp_dir().join(INSTALLER_REPORT)
+}
+
+/// Read and remove the report a Windows installer left for this start, which runs `current`.
+/// `Some` when the installer failed and this copy is still older than the version it tried to
+/// install. `None` when there is no report, the installer succeeded, the report can't be read, or
+/// it is stale: that version was installed since (the full MSI by hand), or this is another copy
+/// already at it or beyond (a portable one, say). The report is removed in every case, so it is
+/// never reported twice.
+pub fn take_installer_report(path: &Path, current: &str) -> Option<Error> {
+    let mut text = String::new();
+    let read = std::fs::File::open(path).ok()?.take(4096).read_to_string(&mut text);
+    let _ = std::fs::remove_file(path);
+    read.ok()?;
+    let report: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}').trim()).ok()?;
+    let code = report["code"].as_i64()?;
+    let version = report["version"].as_str().unwrap_or_default().to_string();
+    if !super::is_newer(&version, current) {
+        return None;
+    }
+    (installer_exit(code) == InstallerExit::Failed).then_some(Error::Installer { version, code })
 }
 
 /// `SHA256SUMS.txt` lines (`<hex>  <name>` or `<hex> *<name>`): the lowercase hex for `name`.
@@ -132,18 +204,40 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// The command that runs an installer, waits for it to finish and then starts `exe` (the
-/// installed program), so the app comes back after an update. Windows has no `wait && start` in
-/// a plain process spawn, so PowerShell does the waiting; the installer's exit code is ignored on
-/// purpose: when the user cancels it, the old version is still there to start.
-pub fn relaunch_after(installer: &Path, args: &[String], exe: &Path) -> (PathBuf, Vec<String>) {
-    // PowerShell single-quoted string: only `'` needs doubling.
-    let q = |s: &str| format!("'{}'", s.replace('\'', "''"));
+/// The command that runs the installer of `version`, waits for it to finish and then starts `exe`
+/// (the installed program), so the app comes back after an update. Windows has no `wait && start`
+/// in a plain process spawn, so PowerShell does the waiting. It writes the installer's exit code
+/// to `report` ([`installer_report_path`]) for the start that follows, which says when the
+/// installer failed ([`take_installer_report`]): `/passive` shows no error of its own, and the old
+/// version, still in place after a failure, must not look updated. `exe` starts after every code
+/// but 1641, where Windows is already restarting ([`installer_exit`]).
+pub fn relaunch_after(installer: &Path, args: &[String], exe: &Path, version: &str, report: &Path) -> (PathBuf, Vec<String>) {
+    // PowerShell single-quoted string: a single quote ends it unless doubled, and PowerShell
+    // counts U+2018–U+201B (`‘’‚‛`) as single quotes as well as `'`.
+    let q = |s: &str| {
+        let mut quoted = String::from("'");
+        for c in s.chars() {
+            if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
+                quoted.push(c);
+            }
+            quoted.push(c);
+        }
+        quoted.push('\'');
+        quoted
+    };
     // msiexec splits its command line itself, so an argument with spaces needs its own quotes.
     let list = args.iter().map(|a| if a.contains(' ') { q(&format!("\"{a}\"")) } else { q(a) }).collect::<Vec<_>>().join(",");
+    // The report's JSON up to the code, which the script appends with the closing brace.
+    let head = format!("{{\"version\":{},\"code\":", serde_json::Value::from(version));
     let script = format!(
-        "Start-Process -FilePath {} -ArgumentList {list} -Wait; Start-Process -FilePath {}",
+        "$c = {INSTALLER_NOT_STARTED}; \
+         try {{ $p = Start-Process -FilePath {} -ArgumentList {list} -Wait -PassThru -ErrorAction Stop; \
+         if ($null -ne $p.ExitCode) {{ $c = $p.ExitCode }} }} catch {{}}; \
+         try {{ Set-Content -LiteralPath {} -Value ({} + $c + '}}') -Encoding ascii -ErrorAction Stop }} catch {{}}; \
+         if ($c -ne 1641) {{ Start-Process -FilePath {} }}",
         q(&installer.to_string_lossy()),
+        q(&report.to_string_lossy()),
+        q(&head),
         q(&exe.to_string_lossy())
     );
     (
