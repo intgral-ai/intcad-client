@@ -420,11 +420,29 @@ class CommittedTableTests(unittest.TestCase):
 
     def test_every_stored_text_matches_its_recorded_digest(self) -> None:
         exceptions = licences.load_exceptions(TABLE)
-        self.assertEqual(len(exceptions), 23)
+        self.assertEqual(len(exceptions), 21)
         self.assertEqual(
             sorted(name for (name, _), entry in exceptions.items() if entry["status"] == "open"),
-            ["@standard-community/standard-json", "@standard-community/standard-openapi", "promise-limit"],
+            ["promise-limit"],
         )
+
+    def test_left_out_packages_are_recorded_apart_from_the_exceptions(self) -> None:
+        document = json.loads(TABLE.read_text(encoding="utf-8"))
+        left_out = {(entry["name"], entry["version"]): entry for entry in document["left_out"]}
+        self.assertEqual(
+            sorted(left_out),
+            [("@standard-community/standard-json", "0.4.1"), ("@standard-community/standard-openapi", "0.2.12")],
+        )
+        exceptions = licences.load_exceptions(TABLE)
+        for key, entry in left_out.items():
+            with self.subTest(package=f"{key[0]} {key[1]}"):
+                self.assertNotIn(key, exceptions)
+                self.assertEqual(entry["left_out_with"], "hono-openapi")
+                self.assertTrue(entry["why"].strip())
+        # The builder's LEFT_OUT list is what keeps them out of the agent folder.
+        builder = (ROOT / "desktop/packages/mastra-runtime/scripts/agent-package.mjs").read_text(encoding="utf-8")
+        left_out_block = builder[builder.index("const LEFT_OUT = [") : builder.index("];", builder.index("const LEFT_OUT = ["))]
+        self.assertIn('packages: ["hono-openapi"]', left_out_block)
 
     def test_every_text_file_is_referenced_and_stored_with_lf_endings(self) -> None:
         exceptions = licences.load_exceptions(TABLE)

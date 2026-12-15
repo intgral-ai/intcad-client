@@ -37,6 +37,13 @@ restored by the recipe they recorded: for the three scripts, keep the shebang an
 from each line after the archive header; for `stage-agent.sh`, remove the
 hold and its separator after the shebang.
 
+The table records the restored donor bytes. On the owner's decision of
+2026-12-15, `scripts/agent-package.mjs` was then changed to leave out
+`hono-openapi` (`AGENT-LICENCE-REVIEW.md`); its row in `SOURCES.tsv` is
+`derived` and carries its current digest. The private Linux controller
+(`packages/mastra-runtime/private-linux/inputs.json`) still pins the donor
+digest above.
+
 `stage-agent.sh` removes its destination before copying, as the donor did.
 Pass it a new destination outside the built folder: a destination that is
 the built folder, holds it or a link on its path, or lies inside it deletes

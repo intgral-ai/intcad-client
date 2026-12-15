@@ -6,6 +6,12 @@ approves distribution. It covers the agent folder `mastra-agent/` built by
 `x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc` and
 `aarch64-apple-darwin` with Node.js 22.23.4.
 
+Updated after the owner's decision of 2026-12-15: the builder now leaves out
+`hono-openapi` and the seven packages only it leads to, including
+`@standard-community/standard-json` and `@standard-community/standard-openapi`
+(see "Left out: `hono-openapi` and the two `@standard-community` packages").
+The counts below are for builds made with that builder.
+
 ## Generated notice
 
 `python3 desktop/tools/agent_licences.py --output OUT AGENT_DIR [AGENT_DIR ...]`
@@ -34,9 +40,9 @@ Add `--fail-on-open` once no open exception is meant to remain.
 
 ### Root files read
 
-The root files of all 349 packages on the three builds were listed. Compared
-without case, these names are read as licence files: `LICENSE` (888 files
-over the three builds), `LICENSE.md` (72), `LICENSE.txt` (24), `LICENCE.md`
+The root files of all 341 packages on the three builds were listed. Compared
+without case, these names are read as licence files: `LICENSE` (873 files
+over the three builds), `LICENSE.md` (69), `LICENSE.txt` (24), `LICENCE.md`
 (3) and `LICENSE-MIT` (3). These are read as notice files and printed in a
 separate part of the output, each under its file name:
 `thirdpartynotices.txt` (12: `vscode-jsonrpc` 8.2.1 and 10.0.0,
@@ -57,9 +63,9 @@ A folder in `node_modules` without a `package.json` is not a package and is
 skipped (none exists in the three builds); a `package.json` that cannot be
 read as a JSON object fails the run.
 
-Each target has 349 installed packages and 19 without a licence file at the
-package root. The union has 344 distinct name-and-version pairs, and 23
-exceptions: 17 common to all targets and two native packages per target.
+Each target has 341 installed packages and 17 without a licence file at the
+package root. The union has 336 distinct name-and-version pairs, and 21
+exceptions: 15 common to all targets and two native packages per target.
 
 ## Exceptions
 
@@ -79,9 +85,13 @@ of the npm archive.
 | `agent-base` 6.0.2, `https-proxy-agent` 5.0.1, `data-uri-to-buffer` 4.0.1 | MIT | resolved | the "License" section of the README each package ships |
 | `js-tiktoken` 1.0.21 | MIT | resolved | `dqbd/tiktoken` root `LICENSE` at the npm gitHead |
 | `undici-types` 5.26.5 | MIT | resolved | `nodejs/undici` `LICENSE` at `v5.26.5` |
-| `@standard-community/standard-json` 0.4.1 | MIT | **open** | no licence file in the package or the repository |
-| `@standard-community/standard-openapi` 0.2.12 | MIT | **open** | no licence file in the package or the repository |
 | `promise-limit` 2.7.0 | ISC | **open** | no licence file or copyright line in the package or the repository |
+
+`@standard-community/standard-json` 0.4.1 and
+`@standard-community/standard-openapi` 0.2.12 were open exceptions and are
+no longer in the agent folder. The table keeps them under `left_out`, with
+what was checked and why they were left out; the generator does not read
+that list.
 
 Points a reviewer should know:
 
@@ -100,30 +110,17 @@ Points a reviewer should know:
   compiled into the native binaries (`@ast-grep/napi-*`, `@libsql/*`) or the
   tokenizer data in `js-tiktoken`.
 
-## The three open packages
+## The open package
 
 "Checked" means the files of the npm package, the root of the upstream
 repository at the release commit and at the default branch, and the README.
 Other places (source file headers, the publishers' sites, other branches)
-were not searched. The same versions are in all three targets.
+were not searched. The same version is in all three targets.
 
 | Package | `package.json` | npm registry metadata | Installed at | Required by |
 |---|---|---|---|---|
-| `@standard-community/standard-json` 0.4.1 | `MIT` | `MIT` | `node_modules/@standard-community/standard-json` | `hono-openapi` 1.6.0 (dependency); `@standard-community/standard-openapi` 0.2.12 (peer dependency) |
-| `@standard-community/standard-openapi` 0.2.12 | `MIT` | `MIT` | `node_modules/hono-openapi/node_modules/@standard-community/standard-openapi` | `hono-openapi` 1.6.0 (dependency) |
 | `promise-limit` 2.7.0 | `ISC` | `ISC` | `node_modules/promise-limit` | `@libsql/client` 0.18.0 (dependency) |
 
-- **The two `@standard-community` packages.** `hono-openapi` 1.6.0 is their
-  only dependant and is itself a declared dependency of `@mastra/core` 1.84.0
-  only. `hono-openapi/dist/index.js` and `index.cjs` import both packages. No
-  `.js`, `.cjs` or `.mjs` file outside `hono-openapi` in `node_modules`, and
-  no file in `agent/`, contains the string `hono-openapi`. By that search the
-  three packages are declared but not loaded by anything in the agent
-  folder. The builder already has a way to leave out a package and everything
-  only it leads to (`LEFT_OUT` in `agent-package.mjs`, by the lock file's
-  graph), so removal looks feasible as a builder change. It has not been
-  tried: no build or smoke run was made without them, and a path that builds
-  the module name at run time would not show in a text search.
 - **`promise-limit`.** `@libsql/client/lib-esm/http.js` and `ws.js` (and the
   `lib-cjs` copies) import it with a static `import`. `lib-esm/node.js`, the
   package's entry under Node, imports both files statically.
@@ -134,6 +131,45 @@ were not searched. The same versions are in all three targets.
   `@libsql/client` fail to load; removal would need `@libsql/client` patched
   or replaced, or the whole libSQL storage path left out. Its library code
   is one file, `index.js` (88 lines), with no licence or copyright line.
+  On 2026-12-15 the owner decided to keep it, as an open exception.
+
+## Left out: `hono-openapi` and the two `@standard-community` packages
+
+On 2026-12-15 the owner decided to leave out of the agent folder, rather
+than ship as open exceptions, the two packages that had no licence text in
+the package or the root of its repository and that the agent does not load.
+The table keeps what was checked for each under `left_out`.
+
+| Package | `package.json` | Was installed at | Required by |
+|---|---|---|---|
+| `@standard-community/standard-json` 0.4.1 | `MIT` | `node_modules/@standard-community/standard-json` | `hono-openapi` 1.6.0 (dependency); `@standard-community/standard-openapi` 0.2.12 (peer dependency) |
+| `@standard-community/standard-openapi` 0.2.12 | `MIT` | `node_modules/hono-openapi/node_modules/@standard-community/standard-openapi` | `hono-openapi` 1.6.0 (dependency) |
+
+`hono-openapi` 1.6.0 is their only dependant, and only `@mastra/core`
+1.84.0 declares it. Every file of the three earlier builds (`agent/`,
+`node_modules/` and the rest) was searched for `hono-openapi`,
+`standard-community`, `standard-json` and `standard-openapi`, for a
+static `import`, `require` or `import()` of any of the eight packages below,
+and for names built from pieces (`"hono-"`, `-openapi"`). Outside those
+eight packages the only hits are the dependency line in
+`@mastra/core/package.json`, a sentence in
+`@mastra/core/dist/docs/references/reference-server-register-api-route.md`
+(the OpenAPI fields of a Mastra HTTP server's routes), and the builder's
+own `agent.json` and `licenses/THIRD-PARTY-LICENSES.txt`. Each of the
+eight is imported only from inside the eight.
+
+`LEFT_OUT` in `agent-package.mjs` names `hono-openapi`. By the lock file's
+graph the builder then drops eight packages on each target, 150 files:
+`hono-openapi` 1.6.0, `@standard-community/standard-json` 0.4.1,
+`@standard-community/standard-openapi` 0.2.12, `@hono/standard-validator`
+0.4.1, `@types/json-schema` 7.0.15, `openapi-types` 12.1.3, `quansync`
+0.2.11 and `zod-to-json-schema` 3.25.2. Every other file is byte-identical
+to the earlier builds except `agent.json` and
+`licenses/THIRD-PARTY-LICENSES.txt`. The new builds pass `check` on all
+three targets and the Linux smoke (`agent-smoke.mjs`, 28 of 28 cases). The
+Windows and macOS smoke were not run. A module name built at run time from
+other pieces would not show in a text search; the smoke covers only its
+cases.
 
 ## Licences other than MIT, ISC, BSD and Apache-2.0
 
@@ -208,12 +244,11 @@ was changed. Proposed line, to replace the open row once the owner decides:
 
 ## Decisions for the owner
 
-1. Ship three packages whose publishers state a licence but for which no
-   licence text was found in the npm package or in the root of the upstream
-   repository (`@standard-community/standard-json`,
-   `@standard-community/standard-openapi`, `promise-limit`), listed as open
-   exceptions; or ask the publishers for a text; or remove the packages. The
-   facts for each are under "The three open packages".
+1. Decided on 2026-12-15 for the three packages whose publishers state a
+   licence but for which no licence text was found in the npm package or in
+   the root of the upstream repository: `@standard-community/standard-json`
+   and `@standard-community/standard-openapi` are left out (see "Left out"),
+   and `promise-limit` ships as an open exception (see "The open package").
 2. Accept licence texts taken from the upstream repositories for the 20
    resolved packages, including the first-tag rule used for the three AWS
    packages and the short `vercel/ai` notice.

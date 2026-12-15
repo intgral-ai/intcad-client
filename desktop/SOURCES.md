@@ -208,7 +208,9 @@ identities, credit and hold details:
 
 - [Built-in Agent (24 inputs)](packaging/mastra/AGENT-SOURCE-INTAKE.md):
   standalone source and lock. Its stage, assembly, pruning and smoke entry
-  points are restored to the donor bytes. Desktop dispatch is unchanged.
+  points are restored to the donor bytes; the assembly script
+  (`agent-package.mjs`) has since been changed to leave out `hono-openapi`
+  (owner decision 2026-12-15) and is `derived`. Desktop dispatch is unchanged.
 - [Agent checking skills (8 inputs)](packaging/mastra/AGENT-SKILLS-INTAKE.md):
   Eight checking files are now present. The seven existing MCP Markdown files
   are reused in place by the private construction controller.

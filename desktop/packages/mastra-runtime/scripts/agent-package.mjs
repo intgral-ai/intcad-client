@@ -17,7 +17,8 @@
  *   3. What Node never loads is dropped: source maps, type declaration files, native binaries of
  *      other systems.
  *   4. Whole packages are left out that only a feature Intcad's agent does not offer reaches, each
- *      through an `import()` on demand (LEFT_OUT below says which, and where it is imported).
+ *      through an `import()` on demand or not imported at all (LEFT_OUT below says which, and
+ *      where it is imported).
  *   5. The agent's entry files and a Node program are put beside `node_modules`, with the licence
  *      texts of every package that is left, and the skill sets the agent installs at start
  *      (`skills/<set>/`, copied from the repository with their stamp; agent/skills.mjs says which).
@@ -70,7 +71,8 @@ const TARGETS = {
 
 /**
  * Packages left out with everything only they need. Each is reached from the agent only by an
- * `import()` that runs when its feature is used; `where` names the importing file.
+ * `import()` that runs when its feature is used, or is declared but imported by no file;
+ * `where` names the importing file.
  */
 const LEFT_OUT = [
   { feature: "browser automation tools", packages: ["@mastra/agent-browser", "@mastra/stagehand"], where: "@mastra/code-sdk dist/onboarding/settings.js" },
@@ -80,6 +82,11 @@ const LEFT_OUT = [
   { feature: "the type-generation command line of @mastra/mcp", packages: ["tsx", "json-schema-to-typescript"], where: "@mastra/mcp dist/cli/ (not its library entry)" },
   // The agent's sessions have no vector store (agent/session.mjs), so nothing asks for an embedding.
   { feature: "embedding text with a model on this computer", packages: ["@mastra/fastembed"], where: "@mastra/code-sdk dist/agents/fastembed-subprocess.js, a child process of a session with a vector store" },
+  // Only @mastra/core declares it, and no file in the agent folder imports it, by name or by `import()`.
+  // @mastra/core's docs name it for the OpenAPI fields of a Mastra HTTP server's routes
+  // (registerApiRoute); the agent serves ACP over stdio. It is the only way to
+  // @standard-community/standard-json and standard-openapi, which ship no licence text.
+  { feature: "OpenAPI descriptions of a Mastra HTTP server's routes", packages: ["hono-openapi"], where: "no file: only @mastra/core package.json declares it" },
 ];
 
 /** Licences the repository refuses whatever a policy says (docs/mastra-distribution.md). */
