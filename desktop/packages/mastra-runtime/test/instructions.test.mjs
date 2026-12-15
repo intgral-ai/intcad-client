@@ -70,6 +70,24 @@ test("the route starts a New chat and then opens the saved goal there", () => {
   assert.ok(start !== -1 && open > start, "New chat must come before Open Assistant");
 });
 
+test("the goal rule is limited to a chat with no goal handed over", () => {
+  // The app continues a handed-over goal in its bound chat, so the rule must say which chat it is for.
+  assert.match(chat(), /no goal has been handed over to this chat/i);
+});
+
+test("a chat with no goal handed over points the person to the route when asked to create or track one", () => {
+  const text = chat();
+  assert.match(text, /asks to create or track/i);
+  assert.match(text, /point them there/i);
+});
+
+test("the goal rule never forbids continuing a handed-over goal", () => {
+  const text = chat();
+  for (const forbidden of [/continues it/i, /nothing said in this chat/i, /cannot continue/i, /does not continue/i]) {
+    assert.doesNotMatch(text, forbidden);
+  }
+});
+
 test("a guess of the next step is not told how a refusal is answered", () => {
   const { project, instructions } = hostOf({ _meta: { intcad: { nextStep: true } } });
   assert.equal(project, null);
