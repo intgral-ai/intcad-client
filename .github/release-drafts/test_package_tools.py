@@ -827,6 +827,12 @@ class BuildTests(Case):
         with self.assertRaisesRegex(tools.Refused, "changed"):
             self.build(runner=Runner(during_smoke=touch))
 
+    def test_agent_folder_rule_is_the_native_lanes_own(self):
+        import native_package_workflow
+        self.assertIs(tools.AGENT_NAME, native_package_workflow.AGENT_NAME)
+        self.assertIs(tools.EMPTY_SHA256, native_package_workflow.EMPTY_SHA256)
+        self.assertIs(tools._agent_empty, native_package_workflow._agent_empty)
+
     def test_inventory_preflight_refusals(self):
         def write(name, raw=b"x", mode=0o644):
             def change(out):

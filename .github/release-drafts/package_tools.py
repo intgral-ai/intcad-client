@@ -83,6 +83,7 @@ from zipfile import BadZipFile, ZipFile
 
 import linux_tarball_workflow as intake
 import native_package_readback as native
+import native_package_workflow as native_workflow
 
 
 Refused = intake.Refused
@@ -135,14 +136,14 @@ VC_PREFIX = "mastra-agent/"
 REGISTRY = "https://registry.npmjs.org/"
 SYSTEM_PATH = "/usr/bin:/bin"
 
-# A copy of the rules native_package_workflow.py applies to files inside the
-# agent folder (extract_materials, AGENT_NAME and _agent_empty of PR #215):
-# '$' in a name, mode 0644 or 0755, and an empty file only as the empty digest
-# at mode 0644. Replace this copy with an import once #215 is on main.
-AGENT_NAME = re.compile(r"[A-Za-z0-9_.@+ $-]+(?:/[A-Za-z0-9_.@+ $-]+)*")
-EMPTY_SHA256 = intake._sha(b"")
+# The rules native_package_workflow.py applies to files inside the agent
+# folder (extract_materials): '$' in a name, mode 0644 or 0755, and an empty
+# file only as the empty digest at mode 0644. They are the lanes' own objects.
+AGENT_NAME = native_workflow.AGENT_NAME
+EMPTY_SHA256 = native_workflow.EMPTY_SHA256
+_agent_empty = native_workflow._agent_empty
 AGENT_MODES = ("0644", "0755")
-# Beyond the copied rule: the Windows lane's os.path.isreserved exists only on
+# Beyond the lanes' rule: the Windows lane's os.path.isreserved exists only on
 # Windows, so a cross-built tree is checked for those names here.
 _RESERVED = re.compile(r"(?i)(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?")
 MAX_AGENT_FILE_BYTES = native.MAX_NATIVE_ARCHIVE_BYTES // 2
@@ -1032,8 +1033,7 @@ def _preflight(inventory, program):
                         f"agent path is unsafe or collides: {name!r}")
         folded.add(name.casefold())
         intake._require(
-            row["size"] > 0 or (row["sha256"] == EMPTY_SHA256
-                                and row["mode"] == "0644"),
+            row["size"] > 0 or _agent_empty(row),
             f"agent file is empty outside the agent rules: {name!r}")
         intake._require(row["size"] <= MAX_AGENT_FILE_BYTES
                         and row["mode"] in AGENT_MODES,
