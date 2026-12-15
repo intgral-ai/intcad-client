@@ -460,6 +460,42 @@ def checkout_facts(candidate, approved, policy):
     )
 
 
+# develop's build_stamps accepts SOURCE_DATE_EPOCH up to 9999-12-31T23:59:59Z.
+_LAST_FOUR_DIGIT_YEAR = 253_402_300_799
+
+
+def admission_outputs(record, binding, *, source_date_epoch):
+    """The job outputs of one admission.
+
+    ``version`` and ``source_date_epoch`` are the expectations of the
+    build-info record checks downstream (design W, section 4).
+    ``source_date_epoch`` is the admitted commit's committer time, which
+    control code read from its Git object in this job; it is not part of the
+    binding.
+    """
+    _require(type(source_date_epoch) is int
+             and 0 < source_date_epoch <= _LAST_FOUR_DIGIT_YEAR,
+             "invalid admitted source date")
+    _require(type(record) is dict and type(binding) is dict
+             and (binding.get("runId"), binding.get("runAttempt"), binding.get("workflowSha"))
+             == (record.get("runId"), record.get("runAttempt"), record.get("workflowSha")),
+             "release admission outputs name another run")
+    return {
+        "approved": "true",
+        "binding_sha256": record["bindingSha256"],
+        "qualification_sha256": record["qualificationSha256"],
+        "engine_revision": record["engineRevision"],
+        "source_revision": record["source"]["revision"],
+        "source_tree": record["source"]["tree"],
+        "lock_sha256": record["source"]["lockSha256"],
+        "workflow_sha": record["workflowSha"],
+        "run_id": record["runId"],
+        "run_attempt": record["runAttempt"],
+        "version": binding["version"],
+        "source_date_epoch": str(source_date_epoch),
+    }
+
+
 def _outputs(path, values):
     with Path(path).open("a", encoding="utf-8") as output:
         for key, value in values.items():
@@ -497,6 +533,8 @@ def main():
             run_attempt=run_attempt, workflow_sha=workflow_sha,
         )
         checkout = checkout_facts(candidate, approved, policy)
+        # The committer time of the admitted commit, from its Git object.
+        source_date_epoch = policy.source_date_epoch(candidate, policy.SOURCE_COMMIT)
         result = admit_from_provider(
             admissions=(ClientAdmission(
                 binding=binding, source_pins=approved.source, checkout=checkout,
@@ -522,18 +560,10 @@ def main():
             os.fchmod(descriptor, 0o600)
             with os.fdopen(descriptor, "wb") as output:
                 output.write(raw)
-        _outputs(os.environ["GITHUB_OUTPUT"], {
-            "approved": "true",
-            "binding_sha256": record["bindingSha256"],
-            "qualification_sha256": record["qualificationSha256"],
-            "engine_revision": record["engineRevision"],
-            "source_revision": record["source"]["revision"],
-            "source_tree": record["source"]["tree"],
-            "lock_sha256": record["source"]["lockSha256"],
-            "workflow_sha": record["workflowSha"],
-            "run_id": run_id,
-            "run_attempt": run_attempt,
-        })
+        _require((record["runId"], record["runAttempt"]) == (run_id, run_attempt),
+                 "release admission record names another run")
+        _outputs(os.environ["GITHUB_OUTPUT"], admission_outputs(
+            record, result.bindings[0], source_date_epoch=source_date_epoch))
     except (AdmissionError, CandidateQualificationError, PlatformEligibilityError,
             KeyError, OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Release admission refused: {error}\n")

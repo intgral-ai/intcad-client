@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import desktop_build_run as build
+from test_desktop_build_native import release_values
 
 
 class ScratchLifecycleTests(unittest.TestCase):
@@ -38,8 +39,9 @@ class ScratchLifecycleTests(unittest.TestCase):
         return fingerprint
 
     def run_controller(self, *, fail=False):
-        def produce(sandbox, candidate, toolchain, scratch, out, *, cache_receipt):
+        def produce(sandbox, candidate, toolchain, scratch, out, *, cache_receipt, release_env):
             self.assertIsNone(cache_receipt)
+            self.assertEqual(release_env, release_values())
             self.scratch = scratch
             self.fingerprint = self.create_fingerprint(scratch)
             (scratch / "producer-link").symlink_to(self.marker)
@@ -56,12 +58,14 @@ class ScratchLifecycleTests(unittest.TestCase):
         }), \
                 patch.object(build.policy, "run_facts", return_value=self.run_facts), \
                 patch.object(build.policy, "verify_checkout"), \
+                patch.object(build.policy, "release_env", return_value=release_values()) as release, \
                 patch.object(build, "runner_facts", return_value={"environment": "github-hosted"}), \
                 patch.object(build, "install_native_dependencies", return_value={}), \
                 patch.object(build, "install_toolchain", return_value=({}, self.root, {})), \
                 patch.object(build, "verify_platform", return_value={}), \
                 patch.object(build, "build_and_test", side_effect=produce):
             build.main()
+        release.assert_called_once_with(self.root / "candidate")
 
     def assert_scratch_untouched(self):
         self.assertEqual(self.scratch.parent, Path("/tmp"))
@@ -76,6 +80,7 @@ class ScratchLifecycleTests(unittest.TestCase):
         inventory_raw = (self.out / "inventory.json").read_bytes()
         inventory = json.loads(inventory_raw)
         self.assertEqual(inventory["run"], self.run_facts)
+        self.assertEqual(inventory["build"]["release"], build.policy.release_evidence(release_values()))
         self.assertEqual({p.name for p in self.out.iterdir()}, {"intcad", "intcad-cli", "inventory.json"})
         self.assertEqual(dict(
             line.split("=", 1) for line in self.output.read_text().splitlines()

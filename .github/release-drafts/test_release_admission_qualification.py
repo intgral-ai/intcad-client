@@ -404,6 +404,36 @@ class ReleaseAdmissionTests(unittest.TestCase):
         self.assertEqual(record["platform"]["artifactId"], 58)
         self.assertNotIn("log", json.dumps(record).lower())
 
+    def test_outputs_carry_the_release_version_and_the_admitted_source_date(self):
+        approved = self.load(control([approval()]))
+        binding = admission.build_release_binding(
+            approved, repository_id=1472230509, run_id=1234, run_attempt=1, workflow_sha="a" * 40,
+        )
+        raw = json.dumps(binding, sort_keys=True, separators=(",", ":")).encode()
+        record = admission.admission_record(
+            approved, binding, raw, run_id=1234, run_attempt=1, workflow_sha="a" * 40,
+        )
+        outputs = admission.admission_outputs(record, binding, source_date_epoch=1797316305)
+        self.assertEqual(outputs, {
+            "approved": "true",
+            "binding_sha256": record["bindingSha256"],
+            "qualification_sha256": record["qualificationSha256"],
+            "engine_revision": record["engineRevision"],
+            "source_revision": SOURCE,
+            "source_tree": CLIENT_TREE,
+            "lock_sha256": CLIENT_LOCK,
+            "workflow_sha": "a" * 40,
+            "run_id": 1234,
+            "run_attempt": 1,
+            "version": binding["version"],
+            "source_date_epoch": "1797316305",
+        })
+        for epoch in (0, -1, 253402300800, True, "1797316305", 1.5):
+            with self.subTest(epoch=epoch), self.assertRaises(admission.AdmissionError):
+                admission.admission_outputs(record, binding, source_date_epoch=epoch)
+        with self.assertRaises(admission.AdmissionError):
+            admission.admission_outputs(record, binding | {"runId": 99}, source_date_epoch=1797316305)
+
 
 if __name__ == "__main__":
     unittest.main()

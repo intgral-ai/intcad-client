@@ -131,6 +131,51 @@ class BuildTimingTests(unittest.TestCase):
             self.assertTrue(all(type(event["elapsed_ms"]) is int for event in phases))
             self.assertEqual(sandbox.phases, ["dependency fetch", "cargo metadata", "desktop build"])
 
+    def test_release_values_reach_the_offline_cargo_steps_without_overriding_the_sandbox_allowlist(self):
+        from test_desktop_build_native import release_values
+
+        class RecordingSandbox:
+            def __init__(self, release):
+                self.release = release
+                self.env = {}
+
+            def run(self, phase, argv, **kwargs):
+                self.env[phase] = kwargs["env"]
+                if phase == "desktop build":
+                    self.release.mkdir(parents=True)
+                    for name in build.policy.BINARIES:
+                        (self.release / name).write_bytes(b"trusted fixture")
+                return b"{}" if phase == "cargo metadata" else b""
+
+        def run_build(release_env):
+            with tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                (root / "candidate").mkdir()
+                scratch = root / "scratch"
+                scratch.mkdir()
+                sandbox = RecordingSandbox(scratch / f"target/{build.TARGET}/release")
+                with real_stdout(), \
+                        patch.object(build.policy, "resolved_engine", return_value="test-engine"), \
+                        patch.object(build, "dependency_proxy", return_value=nullcontext()), \
+                        patch.object(build, "binary_evidence", return_value={}), \
+                        patch.object(build, "test_native_save", return_value=[]):
+                    build.build_and_test(sandbox, root / "candidate", root / "toolchain", scratch,
+                                         root / "out", release_env=release_env)
+                return sandbox.env
+
+        release = release_values()
+        env = run_build(release)
+        offline = build.CARGO_ENV | {"CARGO_NET_OFFLINE": "true"}
+        self.assertEqual(env["desktop build"], offline | release)
+        self.assertEqual(env["cargo metadata"], offline | release)
+        self.assertEqual(env["dependency fetch"], build.CARGO_ENV | {"CARGO_TARGET_DIR": "/tmp/target"})
+        for label, broken in (("overrides PATH", release | {"PATH": "/candidate/bin"}),
+                              ("overrides CARGO_HOME", release | {"CARGO_HOME": "/candidate"}),
+                              ("overrides offline", release | {"CARGO_NET_OFFLINE": "false"}),
+                              ("not a release", release | {"SOLIDCRAFT_RELEASE": "0"})):
+            with self.subTest(label=label), self.assertRaises(build.policy.PolicyError):
+                run_build(broken)
+
     def test_trusted_release_runner_retains_cargo_argv_and_native_checks(self):
         from unittest.mock import Mock
 

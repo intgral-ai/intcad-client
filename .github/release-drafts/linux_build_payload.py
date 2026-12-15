@@ -31,6 +31,22 @@ overrides that length. The metadata size is bounded before ZIP parsing, and
 every member is decompressed and checked against its independent digest with
 ``verify_release_bytes.check_zip_members``.
 
+The inventory's ``build.release`` object records the release variables the
+controller merged into the sandbox and the digest of the reviewed production
+account file; it must be exactly ``desktop_build_policy.release_evidence`` of
+the pinned candidate's values. It is producer evidence: the shipped program's
+build-info record, checked by ``verify_linux_build_info``, is what proves which
+values the compiler saw.
+
+``verify_linux_build_info`` reads the pinned ``intcad`` member and requires
+exactly one build-info record (``build_info_record``), equal to the release
+record the caller expects from control data: ``release=1``, the binding's
+version, the pinned candidate commit, the UTC date of the admitted commit's
+committer time and the production account digest. It runs in the
+``linux_build_payload`` job, which runs no candidate code. A build at the
+current candidate pin (``acfca171``, before develop #232) carries no record and
+fails it by design until the owner moves the pin.
+
 The inventory's ``qualification`` object is only the persistence-only Platform
 record written by the producer. It is producer provenance, never formal release
 eligibility, rights, or an accepted package, and it does not authorize packaging
@@ -47,10 +63,18 @@ from io import BytesIO
 import json
 from pathlib import Path
 import re
+import sys
 from zipfile import BadZipFile, ZipFile
 import zlib
 
 from verify_release_bytes import Blocked, check_zip_members
+
+# The build-info reader is shared with the native lanes. Append the scripts
+# directory so none of its modules can shadow a release-drafts one.
+_SCRIPTS = str(Path(__file__).resolve().parent.parent / "scripts")
+if _SCRIPTS not in sys.path:
+    sys.path.append(_SCRIPTS)
+import build_info_record  # noqa: E402
 
 
 # Reuse the real one-Linux-build contract from the trusted controller checkout.
@@ -365,8 +389,12 @@ def _validate_platform_record(record, pins):
 
 def _validate_build(build, pins):
     _require(_fields(build, {"runner", "toolchain", "apt_packages", "profile", "features",
-                             "engine_source", "cargo_metadata_sha256"}),
+                             "engine_source", "cargo_metadata_sha256", "release"}),
              "invalid Linux build inventory build")
+    try:
+        _POLICY.validate_release_evidence(build["release"], commit=pins.source_revision)
+    except _POLICY.PolicyError as error:
+        raise LinuxBuildPayloadError(f"inventory release evidence: {error}") from None
     _require(type(build["profile"]) is str and build["profile"] == "release"
              and type(build["features"]) is str and build["features"] == "default",
              "inventory build is not the fixed release profile")
@@ -500,3 +528,37 @@ def verify_linux_build_payload(*, artifact, producer, raw_archive, inventory_raw
             for name in BINARIES
         },
     }
+
+
+DESKTOP_PROGRAM = "intcad"
+
+
+def verify_linux_build_info(*, raw_archive, pins, expected):
+    """Require the pinned ``intcad`` member to carry exactly the ``expected`` record.
+
+    ``raw_archive`` is the archive ``verify_linux_build_payload`` admitted with
+    the same ``pins``; ``expected`` is a ``build_info_record.Expected`` built
+    from control data. Returns the per-slice record facts, or raises.
+    """
+    by_name = _validated_binaries(pins)
+    _require(type(expected) is build_info_record.Expected, "invalid build-info expectation")
+    _require(expected.commit == pins.source_revision,
+             "build-info expectation names another candidate than the pins")
+    _require(type(raw_archive) is bytes and 0 < len(raw_archive) <= MAX_ARCHIVE_BYTES,
+             "expected bounded Linux build archive bytes")
+    _require("sha256:" + sha256(raw_archive).hexdigest() == pins.archive_sha256,
+             "Linux build archive digest mismatch")
+    pin = by_name[DESKTOP_PROGRAM]
+    try:
+        with ZipFile(BytesIO(raw_archive)) as archive:
+            with archive.open(DESKTOP_PROGRAM) as member:
+                program = member.read(pin.bytes + 1)
+    except (BadZipFile, EOFError, KeyError, NotImplementedError, OSError, RuntimeError,
+            ValueError, zlib.error, UnicodeError):
+        raise LinuxBuildPayloadError("invalid Linux build archive") from None
+    _require(len(program) == pin.bytes and "sha256:" + sha256(program).hexdigest() == pin.sha256,
+             "Linux desktop program digest mismatch")
+    try:
+        return build_info_record.check(program, "elf", expected)
+    except build_info_record.BuildInfoError as error:
+        raise LinuxBuildPayloadError(f"Linux desktop program build-info: {error}") from None

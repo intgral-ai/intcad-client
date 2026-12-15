@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -15,6 +16,12 @@ import warnings
 from zipfile import ZIP_BZIP2, ZIP_DEFLATED, ZipFile, ZipInfo
 
 import linux_build_payload as payload
+
+SCRIPTS = str(Path(__file__).resolve().parents[1] / "scripts")
+if SCRIPTS not in sys.path:
+    sys.path.append(SCRIPTS)
+import build_info_fixture as info  # noqa: E402
+import build_info_record as reader  # noqa: E402
 
 
 CONTROL = "a" * 40
@@ -24,10 +31,38 @@ ENGINE = "e8c576e144d40e69d2875eac7c4b4da5d28adede"
 LOCK = b"synthetic raw desktop lock bytes\n"
 RUN = 47414539506
 ARTIFACT = 3768310747
+EPOCH = info.SOURCE_DATE_EPOCH
+# The desktop program carries the build-info record of a release of SOURCE.
+RECORD = info.record(version=payload.PRODUCT_VERSION, commit=SOURCE)
 BINARIES = {
-    "intcad": b"synthetic intcad desktop bytes\n",
+    "intcad": info.elf(RECORD, filler=b"synthetic intcad desktop bytes\n"),
     "intcad-cli": b"synthetic intcad cli bytes\n",
 }
+
+
+def release_environment(source=SOURCE, epoch=EPOCH):
+    account, _ = payload._POLICY.account_config()
+    return {
+        "SOLIDCRAFT_RELEASE": "1", "SOLIDCRAFT_VERSION": payload.PRODUCT_VERSION,
+        "SOLIDCRAFT_GIT_REVISION_OVERRIDE": source, "SOLIDCRAFT_WITH_MASTRA": "0",
+        "SOURCE_DATE_EPOCH": str(epoch), **account,
+    }
+
+
+def release_evidence(source=SOURCE, epoch=EPOCH):
+    environment = release_environment(source, epoch)
+    canonical = json.dumps(environment, sort_keys=True, separators=(",", ":")).encode()
+    return {
+        "environment": environment,
+        "environmentSha256": "sha256:" + hashlib.sha256(canonical).hexdigest(),
+        "accountConfigSha256": payload._POLICY.account_config()[1],
+    }
+
+
+def expected_record(*, version=None, commit=SOURCE, epoch=EPOCH):
+    return reader.expected(version=payload.PRODUCT_VERSION if version is None else version,
+                           commit=commit, source_date_epoch=epoch,
+                           account_values=payload._POLICY.account_config()[0])
 
 
 def digest(data):
@@ -52,7 +87,7 @@ def provider_info(name):
     return info
 
 
-def base_inventory(*, run_id=RUN, run_attempt=1, workflow_sha=CONTROL, engine=ENGINE):
+def base_inventory(*, run_id=RUN, run_attempt=1, workflow_sha=CONTROL, engine=ENGINE, source=SOURCE):
     return {
         "schema": "intcad-desktop-build/1",
         "run": {
@@ -83,6 +118,7 @@ def base_inventory(*, run_id=RUN, run_attempt=1, workflow_sha=CONTROL, engine=EN
             "profile": "release", "features": "default",
             "engine_source": f"git+https://github.com/{payload.PLATFORM}?rev={engine}#{engine}",
             "cargo_metadata_sha256": "f" * 64,
+            "release": release_evidence(source),
         },
         "binaries": {
             name: {
@@ -550,6 +586,88 @@ class PayloadZipRefusalTests(PayloadFixture):
         ):
             with self.subTest(reason=reason):
                 self.assert_refused(reason, pins=pins)
+
+
+class ReleaseEvidenceTests(PayloadFixture):
+    def test_inventory_records_the_release_values_the_controller_derived(self):
+        self.verify()
+        evidence = self.inventory["build"]["release"]
+        self.assertEqual(evidence["accountConfigSha256"], "sha256:" + hashlib.sha256(
+            payload._POLICY.ACCOUNT_CONFIG_PATH.read_bytes()).hexdigest())
+
+    def test_rejects_missing_or_inconsistent_release_evidence(self):
+        good = self.inventory["build"]["release"]
+        environment = good["environment"]
+        for label, value, reason in (
+            ("missing", None, "inventory build"),
+            ("not a release", release_evidence() | {"environment": environment | {"SOLIDCRAFT_RELEASE": "0"}},
+             "release"),
+            ("other commit", release_evidence("1" * 40), "release"),
+            ("other version", release_evidence() | {
+                "environment": environment | {"SOLIDCRAFT_VERSION": "9.9.9"}}, "release"),
+            ("other account", release_evidence() | {
+                "environment": environment | {"INTCAD_PRODUCT_HTTPS_ORIGIN": "https://other.example.test"}},
+             "release"),
+            ("malformed epoch", release_evidence(epoch="1.5"), "release"),
+            ("environment digest", good | {"environmentSha256": "sha256:" + "0" * 64}, "release"),
+            ("account file digest", good | {"accountConfigSha256": "sha256:" + "0" * 64}, "release"),
+            ("extra field", good | {"extra": True}, "release"),
+        ):
+            with self.subTest(label=label):
+                changed = deepcopy(self.inventory)
+                if value is None:
+                    changed["build"].pop("release")
+                else:
+                    changed["build"]["release"] = value
+                self.assert_refused(reason, **self.bundle_document(changed))
+
+
+class BuildInfoTests(PayloadFixture):
+    def check(self, *, raw=None, pins=None, expected=None):
+        return payload.verify_linux_build_info(
+            raw_archive=self.archive if raw is None else raw,
+            pins=self.pins if pins is None else pins,
+            expected=expected_record() if expected is None else expected,
+        )
+
+    def assert_build_info_refused(self, reason, **kwargs):
+        with self.assertRaisesRegex(payload.LinuxBuildPayloadError, reason):
+            self.check(**kwargs)
+
+    def test_the_shipped_desktop_program_carries_one_matching_record(self):
+        facts = self.check()
+        self.assertEqual(facts, [{"slice": "elf", "offset": BINARIES["intcad"].index(RECORD),
+                                  "fields": expected_record().fields()}])
+
+    def test_rejects_a_program_without_or_with_a_wrong_record(self):
+        for label, intcad, reason in (
+            ("missing", info.elf(filler=b"no record\n"), "no build-info record"),
+            ("duplicated", info.elf(RECORD, RECORD), "2 build-info records"),
+            ("not a release", info.elf(info.record(release="0", version=payload.PRODUCT_VERSION,
+                                                   commit=SOURCE)), "field release"),
+            ("other commit", info.elf(info.record(version=payload.PRODUCT_VERSION)), "field commit"),
+            ("other version", info.elf(info.record(version="0.1.3", commit=SOURCE)), "field version"),
+            ("other date", info.elf(info.record(version=payload.PRODUCT_VERSION, commit=SOURCE,
+                                                date="2026-12-16")), "field date"),
+            ("no account", info.elf(info.record(version=payload.PRODUCT_VERSION, commit=SOURCE,
+                                                account="none")), "field account"),
+            ("truncated", info.elf(filler=b"") + RECORD[:-1], "truncated"),
+            ("not ELF", RECORD, "ELF"),
+        ):
+            with self.subTest(label=label):
+                binaries = dict(BINARIES) | {"intcad": intcad}
+                bundle = self.bundle(self.make_archive(self.inventory_raw, binaries), binaries=binaries)
+                self.assert_build_info_refused(reason, raw=bundle["raw"], pins=bundle["pins"])
+
+    def test_the_expectation_must_name_the_pinned_candidate(self):
+        self.assert_build_info_refused("candidate", expected=expected_record(commit="1" * 40))
+
+    def test_the_archive_and_program_must_be_the_pinned_bytes(self):
+        self.assert_build_info_refused("archive digest", raw=self.archive + b"x")
+        swapped = dict(BINARIES) | {"intcad": info.elf(RECORD, filler=b"other bytes of a release\n")}
+        archive = self.make_archive(self.inventory_raw, swapped)
+        self.assert_build_info_refused(
+            "digest", raw=archive, pins=replace(self.pins, archive_sha256=digest(archive)))
 
 
 if __name__ == "__main__":

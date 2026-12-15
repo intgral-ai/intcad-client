@@ -235,7 +235,7 @@ class ReleaseFixture(unittest.TestCase):
         self.binding_raw = encode(self.binding)
         inventory = linux_fixture.base_inventory(
             run_id=RUN_ID, run_attempt=1, workflow_sha=self.head_sha,
-            engine=ENGINE_REVISION,
+            engine=ENGINE_REVISION, source=self.source_revision,
         )
         inventory["candidate"] = {
             "ref": SOURCE_REF, "commit": self.source_revision,
