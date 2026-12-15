@@ -425,6 +425,57 @@ class AssembleTests(Case):
         (self.agent_root / "node").chmod(0o644)
         self.refuses("not executable")
 
+    def disposition(self, artifacts):
+        return json.loads(artifacts.evidence["agentDisposition"].read_bytes())
+
+    def test_refuses_an_agent_that_did_not_pass_its_check(self):
+        for check in ({"status": "FAIL", "logSha256": sha(b"log")},
+                      {"status": "NOT_RUN", "reason": "not run"}, {}, None):
+            with self.subTest(check=check):
+                self.refuses("agent check", agent=self.agent(check=check))
+                self.refuses("agent check", agent=self.agent(check=check),
+                             local_reference=True)
+        with self.assertRaisesRegex(assemble_module.Refused, "agent check"):
+            assemble_module.stage(self.release, self.agent(check={"status": "FAIL"}),
+                                  self.root / "stage-check", source=self.source)
+
+    def test_agent_smoke_must_pass_or_honestly_not_apply(self):
+        not_run = {"status": "NOT_RUN", "reason": "the target is not this host",
+                   "log": None, "logSha256": None}
+        self.assertIs(self.disposition(self.assemble("tar", "passed"))[
+            "localReference"], False)
+        for smoke in ({"status": "FAIL", "logSha256": sha(b"log")},
+                      {"status": "SKIPPED"}, {}, None,
+                      {"status": "NOT_RUN", "reason": ""}, {"status": "NOT_RUN"}):
+            with self.subTest(smoke=smoke):
+                self.refuses("agent smoke", agent=self.agent(smoke=smoke))
+                self.refuses("agent smoke", agent=self.agent(smoke=smoke),
+                             local_reference=True)
+        # On a host that runs the Linux agent the smoke has to have run.
+        with patch.object(tools, "host_target", return_value=LINUX):
+            self.refuses("smoke did not run", agent=self.agent(smoke=not_run))
+            with self.assertRaisesRegex(assemble_module.Refused, "smoke did not run"):
+                assemble_module.stage(self.release, self.agent(smoke=not_run),
+                                      self.root / "stage-smoke", source=self.source)
+            artifacts = self.assemble("tar", "reference", agent=self.agent(smoke=not_run),
+                                      local_reference=True)
+            record = self.disposition(artifacts)
+            self.assertIs(record["localReference"], True)
+            self.assertEqual(record["smoke"]["status"], "NOT_RUN")
+            self.assertIn("not a release build", record["localReferenceNotice"])
+        # Elsewhere the smoke cannot run, and saying so is enough.
+        for host in ("aarch64-apple-darwin", None):
+            with self.subTest(host=host), \
+                    patch.object(tools, "host_target", return_value=host):
+                record = self.disposition(self.assemble(
+                    "tar", f"elsewhere-{host}", agent=self.agent(smoke=not_run)))
+                self.assertIs(record["localReference"], False)
+                self.assertNotIn("localReferenceNotice", record)
+                self.assertEqual(record["smoke"], {
+                    "status": "NOT_RUN", "logSha256": None, "summary": None,
+                    "reason": "the target is not this host"})
+        self.refuses("local_reference", local_reference="yes")
+
     def test_refuses_colliding_paths(self):
         # An agent file may never land on a payload or documentation path.
         (self.agent_root / "intcad").write_bytes(b"agent file\n")
@@ -627,6 +678,14 @@ class SharedStageTests(Case):
         (self.source / "desktop/packaging/linux/postinst.sh").write_bytes(
             b"#!/bin/sh\ncurl x\n")
         self.refuses("another release or agent", kind="deb", staged=staged)
+
+    def test_a_local_reference_stage_serves_only_local_reference_lanes(self):
+        reference = assemble_module.stage(self.release, self.agent(), self.root / "ref",
+                                          source=self.source, local_reference=True)
+        self.refuses("another release or agent", staged=reference)
+        self.assemble("tar", "ref-lane", staged=reference, local_reference=True)
+        self.refuses("another release or agent", staged=self.shared("plain"),
+                     local_reference=True)
 
     def test_refuses_a_staged_tree_or_archive_changed_after_staging(self):
         staged = self.shared()

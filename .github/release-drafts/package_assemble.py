@@ -41,7 +41,11 @@ modes (never the caller's umask), every staged, kit and evidence entry has
 modification time 0, archive members carry the fixed ZIP epoch, and no
 document holds a local path or a clock reading. An agent file keeps its built
 mode unless the lane fixes it (``_installed_mode``); each change is listed in
-``agent-disposition.json``. The AppStream release date is
+``agent-disposition.json``. The two ZIP archives are deflated by the host's
+zlib, so their bytes, and so their digests, are reproducible on one runner
+image only: another zlib build (zlib-ng, another version) may compress the
+same members to other bytes. The staged tree, the documents and the inventory
+do not depend on it. The AppStream release date is
 the release run's creation date. File owners are not part of the output: the
 lanes rebuild the tree themselves and the packagers write owner 0.
 
@@ -202,27 +206,30 @@ class Staged:
 
 def stage(release: package_inputs.ReleaseInputs,
           agent: package_tools.AgentBuild, work: Path, *,
-          source: Path) -> Staged:
+          source: Path, local_reference: bool = False) -> Staged:
     """Stage the installed tree once, for ``assemble(..., staged=...)``.
 
     The four lanes install the same files, so one tree and one auxiliary
     archive serve them all. Everything is written to the new directory
-    ``work``: ``stage/`` and ``auxiliary.zip``.
+    ``work``: ``stage/`` and ``auxiliary.zip``. ``local_reference`` is as
+    for ``assemble`` and must be the same there.
     """
     _arguments(release, agent, work, source)
     binding, facts = _release(release)
     candidate = package_inputs.read_candidate(source, release)
-    rows = _agent(agent)
+    rows = _agent(agent, local_reference)
     plan = _plan(release, binding, rows, candidate)
     _new_directory(work)
-    return _stage_tree(plan, work, release, facts, agent, rows, candidate)
+    return _stage_tree(plan, work, release, facts, agent, rows, candidate,
+                       local_reference)
 
 
 def assemble(kind: str, release: package_inputs.ReleaseInputs,
              agent: package_tools.AgentBuild, tools: package_tools.ToolLock,
              work: Path, *, source: Path, staged: Staged | None = None,
              opener=None, image: package_tools.HostImage | None = None,
-             zstd: Path | None = None) -> Artifacts:
+             zstd: Path | None = None,
+             local_reference: bool = False) -> Artifacts:
     """Write one lane's document, kit and evidence for a staged Linux package.
 
     ``source`` is the tree ``export_candidate`` wrote for this release. It is
@@ -234,6 +241,15 @@ def assemble(kind: str, release: package_inputs.ReleaseInputs,
     kit tools; ``image`` is the runner image of this host (detected when
     omitted) and ``zstd`` the host zstd program, both as
     ``package_tools.fetch_tool`` takes them. The tar kind downloads nothing.
+
+    The agent must have passed its check, and its smoke must have passed. A
+    smoke that did not run is accepted, with its reason, only where it cannot
+    run: on a host that does not run the Linux x86-64 agent.
+    ``local_reference=True`` is for a local reference assembly only, never a
+    release: it accepts a smoke that did not run on a host that could have run
+    it. The agent evidence then says ``"localReference": true`` and that it is
+    not a release build, and a staged tree made with one setting is refused
+    with the other.
     """
     intake._require(type(kind) is str and kind in KINDS,
                     f"unknown package kind {kind!r}")
@@ -243,7 +259,7 @@ def assemble(kind: str, release: package_inputs.ReleaseInputs,
                     "invalid staged tree")
     binding, facts = _release(release)
     candidate = package_inputs.read_candidate(source, release)
-    rows = _agent(agent)
+    rows = _agent(agent, local_reference)
     # Resolve everything before anything is created or downloaded.
     plan = _plan(release, binding, rows, candidate) if staged is None else None
     members = _kit_plan(kind, candidate, tools)
@@ -255,9 +271,11 @@ def assemble(kind: str, release: package_inputs.ReleaseInputs,
     root = work / kind
     if staged is None:
         _new_directory(root)
-        staged = _stage_tree(plan, root, release, facts, agent, rows, candidate)
+        staged = _stage_tree(plan, root, release, facts, agent, rows, candidate,
+                             local_reference)
     else:
-        _verify_staged(staged, _identity(release, agent, rows, candidate))
+        _verify_staged(staged, _identity(release, agent, rows, candidate,
+                                         local_reference))
         _new_directory(root)
     tree, files, origins = staged.stage, dict(staged.files), staged.origins
     kit, evidence = root / "kit", root / "evidence"
@@ -269,7 +287,8 @@ def assemble(kind: str, release: package_inputs.ReleaseInputs,
 
     blobs = staged.source_blobs
     documents = _evidence(kind, release, binding, facts, agent, rows, tools,
-                          members, files, origins, image, blobs, candidate)
+                          members, files, origins, image, blobs, candidate,
+                          local_reference)
     _mkdir(evidence)
     paths = {}
     for key, name in EVIDENCE_FILES.items():
@@ -387,21 +406,22 @@ def _plan(release, binding, rows, source):
     return plan
 
 
-def _identity(release, agent, rows, candidate):
+def _identity(release, agent, rows, candidate, local_reference):
     """Digest of everything a staged tree is derived from.
 
     ``candidate`` is the source after it hashed to the admitted Git tree, so
     a staged tree is bound to that tree and can only be used with it.
     """
     return intake._sha(_encode({
-        "sourceTree": candidate.tree,
+        "sourceTree": candidate.tree, "localReference": local_reference,
         "binding": release.binding, "bindingSha256": release.binding_sha256,
         "createdAt": release.created_at, "linuxFacts": release.linux_facts,
         "agentJsonSha256": agent.agent_json_sha256, "inventory": list(rows),
     }))
 
 
-def _stage_tree(plan, root, release, facts, agent, rows, candidate):
+def _stage_tree(plan, root, release, facts, agent, rows, candidate,
+                local_reference):
     """Write ``root/stage`` and ``root/auxiliary.zip`` from a finished plan."""
     tree, archive = root / "stage", root / "auxiliary.zip"
     files, origins = _stage(plan, tree, agent.root, release, facts)
@@ -414,7 +434,7 @@ def _stage_tree(plan, root, release, facts, agent, rows, candidate):
         auxiliary_archive_sha256=intake._hash_path(archive)[1],
         files=MappingProxyType(files), origins=MappingProxyType(origins),
         source_blobs=MappingProxyType(dict(plan.blobs)),
-        identity=_identity(release, agent, rows, candidate))
+        identity=_identity(release, agent, rows, candidate, local_reference))
 
 
 def _verify_staged(staged, identity):
@@ -474,8 +494,34 @@ def _release(release):
     return binding, facts
 
 
-def _agent(agent):
+LOCAL_REFERENCE_NOTICE = (
+    "local reference assembly: the agent smoke did not run on a host that "
+    "could have run it; not a release build")
+
+
+def _agent_outcomes(agent, local_reference):
+    """Refuse an agent that was not checked, or not smoked where it could be."""
+    intake._require(type(local_reference) is bool,
+                    "local_reference must be True or False")
+    check, smoke = agent.check, agent.smoke
+    intake._require(type(check) is dict and check.get("status") == "PASS",
+                    "agent check did not pass")
+    status = smoke.get("status") if type(smoke) is dict else None
+    reason = smoke.get("reason") if type(smoke) is dict else None
+    intake._require(
+        status == "PASS"
+        or (status == "NOT_RUN" and type(reason) is str and bool(reason.strip())),
+        "agent smoke neither passed nor says why it did not run")
+    intake._require(
+        status == "PASS" or local_reference
+        or package_tools.host_target() != TARGET,
+        "agent smoke did not run on a host that runs the agent; only a "
+        "local reference assembly (local_reference=True) may accept that")
+
+
+def _agent(agent, local_reference=False):
     """Return the inventory rows of an agent that is exactly its build."""
+    _agent_outcomes(agent, local_reference)
     intake._require(
         agent.target == TARGET and type(agent.agent_json) is dict
         and agent.agent_json.get("target") == TARGET,
@@ -687,7 +733,7 @@ def _approval(kind, binding, files, members, evidence):
 
 
 def _evidence(kind, release, binding, facts, agent, rows, tools, members,
-              files, origins, image, blobs, candidate):
+              files, origins, image, blobs, candidate, local_reference):
     """Return the five evidence documents; none holds a path or a clock."""
     def document(name, **fields):
         return {"schemaVersion": 1, "kind": EVIDENCE_KIND, "document": name,
@@ -753,6 +799,9 @@ def _evidence(kind, release, binding, facts, agent, rows, tools, members,
                 {"path": row["path"], "built": row["mode"],
                  "installed": _installed_mode(row)}
                 for row in rows if _installed_mode(row) != row["mode"]],
+            localReference=local_reference,
+            **({"localReferenceNotice": LOCAL_REFERENCE_NOTICE}
+               if local_reference else {}),
             check=outcome(agent.check, "files", "problemCount", "target"),
             smoke=outcome(agent.smoke, "summary"),
             hostImage=host(agent.host_image)),
