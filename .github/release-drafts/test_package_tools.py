@@ -1396,6 +1396,29 @@ class WindowsSmokeTests(Case):
             with self.subTest(report=report), self.assertRaises(tools.Refused):
                 tools.check_vc_runtime_loaded(report, root, RECEIPT)
 
+    def test_check_reads_extended_length_paths(self):
+        # Node 22 on Windows 11 24H2 reported the native module and its runtime
+        # with the \\?\ prefix, and its own program without it (R2 clean VM).
+        root = "C:\\r2\\ws\\p"
+        shared = ["C:\\r2\\ws\\p\\node.exe", "C:\\WINDOWS\\System32\\msvcp_win.dll",
+                  "\\\\?\\C:\\r2\\ws\\p\\node_modules\\@libsql\\win32-x64-msvc\\index.node",
+                  "\\\\?\\C:\\r2\\ws\\p\\node_modules\\@libsql\\win32-x64-msvc\\VCRUNTIME140.dll"]
+        report = {"libsql": True, "astGrep": True, "sharedObjects": shared}
+        self.assertEqual(tools.check_vc_runtime_loaded(report, root, RECEIPT)["loaded"],
+                         [LIBSQL_RUNTIME])
+        self.assertEqual(tools.check_vc_runtime_loaded(report, "\\\\?\\" + root, RECEIPT)["loaded"],
+                         [LIBSQL_RUNTIME])
+        unc = {**report, "sharedObjects": [
+            "\\\\?\\UNC\\host\\share\\agent\\node_modules\\@libsql\\win32-x64-msvc\\VCRUNTIME140.dll"]}
+        self.assertEqual(tools.check_vc_runtime_loaded(unc, "\\\\host\\share\\agent", RECEIPT)["loaded"],
+                         [LIBSQL_RUNTIME])
+        for outside in ("\\\\?\\C:\\Windows\\System32\\VCRUNTIME140.dll",
+                        "\\\\.\\C:\\Windows\\System32\\vcruntime140_1.dll"):
+            with self.subTest(outside=outside), \
+                    self.assertRaisesRegex(tools.Refused, "outside the agent folder"):
+                tools.check_vc_runtime_loaded(
+                    {**report, "sharedObjects": [*shared, outside]}, root, RECEIPT)
+
     def test_host_target_names_windows_x64(self):
         with patch.object(tools.sys, "platform", "win32"), \
                 patch.object(tools.platform, "machine", return_value="AMD64"):
