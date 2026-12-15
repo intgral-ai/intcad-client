@@ -217,7 +217,9 @@ identities, credit and hold details:
 - [Microsoft Visual C++ runtime (8 inputs)](packaging/windows/SOURCE-INTAKE.md#microsoft-visual-c-runtime-materials):
   terms, notice, licence page, payload receipt, staging helper, compliance
   record and two probes, imported verbatim under the 2026-12-14 owner decision
-  (#204); no packaging entry point calls them yet.
+  (#204); no packaging entry point calls them yet. The licence page is now
+  generated from the terms file by `tools/msi_licence_page.py`, and the
+  compliance record describes it; both rows are `derived`.
 - [macOS ARM64 DMG (10 inputs)](packaging/macos/PROVENANCE.md):
   app identity and disk image inputs; the package entry point is held.
 

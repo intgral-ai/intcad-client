@@ -59,8 +59,11 @@ entry point either.
 The owner decided on 2026-12-14 (#204) that a Windows package reaches a clean
 machine by shipping the Microsoft Visual C++ runtime app-local beside the
 built-in Agent, using the mechanism the client already has. Eight files from
-donor `packaging/windows/` are imported byte-for-byte; `SOURCES.tsv` records
-their frozen and working SHA-256 and their rights basis. The Microsoft terms,
+donor `packaging/windows/` were imported byte-for-byte; `SOURCES.tsv` records
+their frozen and working SHA-256 and their rights basis. Two have changed since
+and are recorded as `derived`: the licence page `INTCAD-LICENSE.rtf` (see
+"Licence page" below) and `vc-runtime-compliance.md`, whose paragraph about that
+page was updated. The Microsoft terms,
 the payload receipt and the acceptance surfaces are the ones
 `vc-runtime-compliance.md` records, including the 2026-11-27 owner/PP
 confirmation of that terms text and payload table.
@@ -70,7 +73,7 @@ and `packaging/mastra/stage-agent.sh` still exits 78, so no client packaging
 step calls `vc-runtime.ps1`, either probe, or `INTCAD-LICENSE.rtf` yet. The
 protected release workflow on `main` is the caller that will.
 
-The imported files keep their donor text, so their path references still name
+The imported files keep their donor path references, so those references still name
 monorepo locations. The Windows runner these references describe is the donor's
 `package.ps1`; this client's `package.ps1` is the INT-1501 hold stub. Resolved
 against this repository:
@@ -144,35 +147,36 @@ Consumer wiring checked at import time:
   `solidcraft.wxs:70` points `WixUILicenseRtf` at `INTCAD-LICENSE.rtf`, `:72`
   and `:83` use `INTCAD_RUNTIME_TERMS`, and `:175` installs `$(var.AssentPath)`.
 
-Open gap: the licence page does not present the confirmed terms.
-`INTCAD-LICENSE.rtf` states a shortened agreement instead: "You may use the
-Runtime Files only as part of this Intcad installation, without modification or
-separate distribution." Its runtime paragraph identifies the runtime only by a
-receipt path, not by the terms file:
+Licence page (corrected after import). The imported `INTCAD-LICENSE.rtf` stated
+a shortened agreement instead of the confirmed terms, and nothing on it said
+`VC-RUNTIME-TERMS.txt` was the text being accepted, while §7 of that file makes
+selecting "I accept" in the installer the acceptance of it. It also rendered its
+receipt path wrong: the RTF held `mastra-agent\\\vc-runtime-receipt.json`, where
+the first two backslashes are an escaped literal backslash and the third opens
+the control word `\vc`, which is not an RTF keyword and is ignored, so a
+LibreOffice render showed `mastra-agent\runtime-receipt.json`, naming a file
+that does not exist.
 
-> This package also carries the unmodified Microsoft Visual C++ Runtime files it
-> needs (VCRUNTIME140.dll and any other files listed in
-> mastra-agent\runtime-receipt.json). They are licensed by Microsoft
-> Corporation under separate terms, not by the Intcad authors.
+The page is now generated. `desktop/tools/msi_licence_page.py` writes the
+imported page's first two paragraphs (the title and the sentence about Intcad's
+own licences, wording unchanged) followed by the complete text of
+`VC-RUNTIME-TERMS.txt`, one RTF paragraph per paragraph of that file, with `\`,
+`{` and `}` escaped. The summary paragraphs are dropped; the organisation
+sentence is covered by §7. The tool refuses terms bytes other than the confirmed
+SHA-256, and `--check` fails when the page and the terms file disagree.
+`tests/test_msi_licence_page.py` reads the page with a minimal RTF reader and
+requires the whole terms text, both `mastra-agent\` paths with single
+backslashes, and no control word outside the ones the tool emits. `SOURCES.tsv`
+records the page as `derived`. A LibreOffice text conversion of the generated
+page showed the same text; the page has not been rendered in WiX or in the
+Windows installer.
 
-Nothing on the page says `VC-RUNTIME-TERMS.txt` is the text being accepted,
-while §7 of that file makes selecting "I accept" in the installer the
-acceptance of it. The page also renders its receipt path wrong. The RTF holds
-`mastra-agent\\\vc-runtime-receipt.json`: the first two backslashes are an
-escaped literal backslash, and the third opens the control word `\vc`, which is
-not an RTF keyword and is ignored, with the hyphen that ends it dropped by the
-renderer. A LibreOffice render of the unchanged file therefore shows
-`mastra-agent\runtime-receipt.json`, naming a file that does not exist. The
-imported bytes stay unchanged here.
-
-Requirement before activation: the MSI licence page must present the confirmed
-`VC-RUNTIME-TERMS.txt` text, or explicitly incorporate that file, and the
-rendered page must be verified after the change. Two approvals are involved and
-only one is new. PP's 2026-11-27 confirmation covers the text of
-`VC-RUNTIME-TERMS.txt`, and incorporating that file unchanged does not alter it.
-The new MSI licence-page wording — the text that presents or incorporates the
-terms — needs the owner's and PP's confirmation in its own right before the page
-ships.
+Still required before activation: PP's 2026-11-27 confirmation covers the text of
+`VC-RUNTIME-TERMS.txt`, and presenting that file unchanged does not alter it.
+The page as a whole (its two Intcad paragraphs placed above the terms, and the
+removal of the summary) needs the owner's and PP's confirmation in its own
+right before the page ships, and the rendered page must be verified in the
+built MSI.
 
 Requirements for the release workflow that will call these files:
 
