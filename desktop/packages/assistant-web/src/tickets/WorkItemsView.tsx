@@ -98,13 +98,14 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   goalPage, goalBusy, goalReply, goalUncertain, deliveryReply, deliveryHold, snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy,
   contributionPage, contributionPlan, contribution, contributionOpenError, record, unrecorded,
   notice, additionalNotices, recordedNotice, language, writeRefusals, activation, inbox, canReturnToMain,
-  designs = [], requirementWrite, handoffNotice, pendingDefinition, mainDeliveryTarget }: {
+  designs = [], requirementWrite, handoffNotice, handoffAttempt, pendingDefinition, mainDeliveryTarget }: {
   inbox?: WorkItemsInbox;
   canReturnToMain?: boolean;
   mainDeliveryTarget?: string | null;
   designs?: TicketsState['workItemsDelegationDesigns'];
   requirementWrite?: TicketsState['workItemsRequirementWrite'];
   handoffNotice?: TicketsState['workItemsHandoffNotice'];
+  handoffAttempt?: TicketsState['workItemsHandoffAttempt'];
   pendingDefinition?: TicketsState['workItemsDelegatedDefinitionPending'];
   view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean; setupError?: WorkItemsError | null;
   readOnly: boolean; readOnlyNotice?: React.ReactNode;
@@ -255,9 +256,12 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   const refreshButton = useRef<HTMLElement>(null);
   const returnFromDefinition = useRef<'create' | 'edit' | 'recorded' | null>(null);
   const canWrite = canComment && !view.definitionAdmissionError;
-  const openAssistant = (goal: WorkItemsGoalProgress) => {
+  const openAssistant = (goal: WorkItemsGoalProgress, autoOpen = false) => {
     if (!canWrite || owned || inbox?.generation == null || !goal.seen) return;
-    ask({ type: 'ticket_work_items_resume_goal', context, generation: inbox.generation, goal: goal.goal, seen: goal.seen });
+    // An auto-open names the attempt its recorded goal started; a person's Open Assistant starts
+    // one when none is running. An ended attempt's late auto-open is ignored by the host.
+    ask({ type: 'ticket_work_items_resume_goal', context, generation: inbox.generation, goal: goal.goal, seen: goal.seen,
+      ...(autoOpen ? { autoOpen: true, attempt: handoffAttempt ?? undefined } : handoffAttempt ? { attempt: handoffAttempt } : {}) });
   };
   const continueUndone = () => {
     if (!canWrite || owned || inbox?.generation == null || !flowGoal?.seen || flowGoal.outcome?.kind !== 'undone'

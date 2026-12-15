@@ -516,13 +516,64 @@ pub(crate) fn work_items_ready(app: &SolveApp) -> bool {
     readiness_key(app).is_some()
 }
 
-/// Whether a hand-off stage itself is still running: a delegated goal definition being recorded
-/// (the page opens the Assistant once it is saved), an open in any of its stages, or the
-/// first-turn wait. The chat holds the composer's send for the same span, with its own bound.
+/// Whether a goal hand-off attempt is under way. Window-wide: every composer holds while it is,
+/// whichever design the open is showing.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn handoff_stage_active(app: &SolveApp) -> bool {
-    app.tickets.work_items_delegation.under_way()
-        || app.agent_chat.goal_handoff.as_ref().is_some_and(|pending| !pending.continuation)
+pub(crate) fn handoff_attempt_alive(app: &SolveApp) -> bool {
+    app.tickets.work_items_delegation.attempt_alive()
+}
+
+/// Whether `id` names the live attempt; a late result of an ended one is ignored.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn handoff_attempt_matches(app: &SolveApp, id: &str) -> bool {
+    app.tickets.work_items_delegation.attempt_matches(id)
+}
+
+/// End the one attempt: clear the hold everywhere, drop its recording and open so their late
+/// results cannot act, release the goal (Tickets offers Open Assistant again), and say why when
+/// the person did not cause it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn cancel_handoff_attempt(app: &mut SolveApp, notice: Option<&'static str>) {
+    let had = app.tickets.work_items_delegation.end_attempt_work();
+    crate::agent_chat::clear_waiting_handoff(app);
+    if had && let Some(key) = notice {
+        crate::agent_chat::notify(app, crate::i18n::Phrase::id(key), true);
+    }
+}
+
+/// The first turn started: the attempt is over, and its binding and conversation stay.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn handoff_attempt_started(app: &mut SolveApp) {
+    app.tickets.work_items_delegation.end_attempt_work();
+}
+
+/// End an attempt whose fixed deadline has passed, with the plain notice.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn expire_handoff_attempt(app: &mut SolveApp) {
+    if app.tickets.work_items_delegation.attempt_deadline_passed() {
+        cancel_handoff_attempt(app, Some("ui.work_items_handoff_not_ready"));
+    }
+}
+
+/// Host tests: age the attempt past its fixed deadline.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_expire_handoff_attempt(app: &mut SolveApp) {
+    app.tickets.work_items_delegation.test_expire_attempt();
+}
+
+/// Host tests: start the one hand-off attempt directly.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_begin_handoff_attempt(app: &mut SolveApp) -> String {
+    app.tickets.work_items_delegation.begin_attempt()
+}
+
+/// Host tests: the live attempt's id, as the page is told it.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_handoff_attempt_id(app: &SolveApp) -> Option<String> {
+    app.tickets.work_items_delegation.attempt_id().map(str::to_owned)
 }
 
 /// Recompute the live admission id once a frame (or before a pin). The id is 0 while the window
@@ -933,7 +984,7 @@ pub(crate) fn goal_account_changed(app: &mut SolveApp) {
     crate::work_items_session::tick(app);
     // A hand-off that was recording or opening for the old account must not keep holding the
     // composer for the next one.
-    crate::agent_chat::end_handoff_hold(app);
+    cancel_handoff_attempt(app, None);
     revoke_readiness(app);
 }
 
@@ -3146,6 +3197,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "workItemsDelegationDesigns": designs,
             "workItemsRequirementWrite": app.tickets.work_items_delegation.requirement(app),
             "workItemsHandoffNotice": app.tickets.work_items_delegation.notice(app),
+            "workItemsHandoffAttempt": app.tickets.work_items_delegation.attempt_id(),
             "workItemsDelegatedDefinitionPending": app.tickets.work_items_delegation.pending_handoff(app),
             "workItemsAccountEntry": account_entry,
             "workItemsOwned": owner_reason.is_some(),
@@ -5374,16 +5426,4 @@ mod localizer_tests {
         assert_eq!(error["file"], "evil.sc");
         assert!(error["summary"].as_str().unwrap().find("forged").is_none());
     }
-}
-
-/// Host tests: age the hand-off attempt past its fixed bound.
-#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-#[doc(hidden)]
-pub fn test_expire_handoff_attempt(_app: &mut SolveApp) {}
-
-/// Host tests: the live attempt's id, as the page is told it.
-#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-#[doc(hidden)]
-pub fn test_handoff_attempt_id(_app: &SolveApp) -> Option<String> {
-    None
 }

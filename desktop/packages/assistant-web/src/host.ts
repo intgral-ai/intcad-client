@@ -1232,6 +1232,8 @@ export interface TicketsState {
   workItemsDelegationDesigns?: WorkItemsDesignChoice[];
   workItemsRequirementWrite?: WorkItemsRequirementWriteReceipt | null;
   workItemsHandoffNotice?: string | null;
+  /** The live hand-off attempt the page's auto-open must name, if one is running. */
+  workItemsHandoffAttempt?: string | null;
   workItemsDelegatedDefinitionPending?: WorkItemsPendingHandoff | null;
   workItemsDecision?: WorkItemsDecision | null;
   workItemsCanReturnToMain?: boolean;

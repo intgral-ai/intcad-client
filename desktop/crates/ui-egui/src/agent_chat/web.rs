@@ -751,7 +751,7 @@ pub fn state(app: &mut SolveApp) -> String {
         page["ticketActivation"] = json!(crate::tickets::assistant_page_activation(app));
         // A goal and its Assistant conversation are being prepared: the composer keeps its own
         // draft and its send controls stay disabled until the hand-off's first turn starts.
-        page["handoffUnderWay"] = json!(super::handoff_under_way(app));
+        page["handoffUnderWay"] = json!(crate::tickets::handoff_attempt_alive(app));
     }
     page.to_string()
 }
