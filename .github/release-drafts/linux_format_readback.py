@@ -29,11 +29,16 @@ def copy_pinned_tool(source, destination, digest, *, executable):
 
 def verify_deb_data(stream, approved_files):
     """Verify the complete dpkg-deb data tar, without extracting or running it."""
-    verify_tar_members(stream, {"usr/" + name: facts for name, facts in approved_files.items()})
+    verify_tar_members(stream, {"usr/" + name: facts for name, facts in approved_files.items()},
+                       root_owned=True)
 
 
-def verify_tar_members(stream, expected):
-    """Validate a streamed package tar against a canonical installed layout."""
+def verify_tar_members(stream, expected, *, root_owned=False):
+    """Validate a streamed package tar against a canonical installed layout.
+
+    ``root_owned`` also requires every member to be owned by user and group 0,
+    named ``root`` or not named, and every directory to have mode 0755.
+    """
     directories = {str(parent) for name in expected for parent in PurePosixPath(name).parents}
     seen, files = set(), set()
     try:
@@ -43,6 +48,11 @@ def verify_tar_members(stream, expected):
                 name = member.name.removeprefix("./")
                 _require(name not in seen, "duplicate package member")
                 seen.add(name)
+                _require(not root_owned or (
+                    (member.uid, member.gid) == (0, 0)
+                    and member.uname in ("", "root") and member.gname in ("", "root")
+                    and (not member.isdir() or stat.S_IMODE(member.mode) == 0o755)),
+                    "package member owner or directory mode mismatch")
                 if member.isdir():
                     _require(name in directories and member.size == 0,
                              "unexpected package directory")
@@ -127,3 +137,239 @@ def verify_rpm_data(stream, approved_files):
         exact(-size % 4)
         files.add(name)
     raise Refused("too many package members")
+
+
+# What the recipe may say outside the parts read below. Anything else could add
+# a relation, a script or a file property the readback does not know about.
+RECIPE_KEYS = frozenset({
+    "name", "arch", "platform", "version", "version_schema", "release", "section",
+    "priority", "maintainer", "vendor", "homepage", "description", "overrides",
+    "contents", "scripts",
+})
+RECIPE_SCRIPT = "packaging/linux/postinst.sh"
+MAX_RECIPE_BYTES = 64 * 1024
+_RECIPE_ITEM = re.compile(r"[A-Za-z0-9(/][!-~]*(?: [!-~]+)*")
+
+
+def recipe_declarations(raw):
+    """Read what the pinned nfpm recipe declares that a package must show.
+
+    This is not a YAML reader. It accepts the one layout the candidate's
+    ``packaging/linux/nfpm.yaml`` has and refuses anything else: top-level
+    ``name`` and ``release``; under ``overrides``, for ``deb`` and ``rpm``, the
+    plain block lists ``depends`` and ``recommends``; and under ``scripts``
+    exactly ``postinstall`` and ``postremove``, both the one hook file. A
+    top-level key outside ``RECIPE_KEYS`` is refused, so the recipe cannot
+    declare a relation, a scriptlet or a package option that is not returned.
+    """
+    def refuse(reason):
+        raise Refused(f"package recipe is not understood: {reason}")
+
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeError:
+        refuse("not UTF-8")
+    if len(raw) > MAX_RECIPE_BYTES or "\t" in text or "\r" in text:
+        refuse("size, tab or carriage return")
+    blocks, key = {}, None
+    for line in text.split("\n"):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if line[0] != " ":
+            match = re.fullmatch(r"([a-z_]+):(?: (.*))?", line)
+            if match is None or match[1] in blocks or match[1] not in RECIPE_KEYS:
+                refuse(f"top-level line {line!r}")
+            key = match[1]
+            blocks[key] = [match[2] or ""]
+        elif key is None:
+            refuse("indented text before any key")
+        else:
+            blocks[key].append(line)
+    name, release = blocks.get("name", [""]), blocks.get("release", [""])
+    if len(name) != 1 or re.fullmatch(r"[a-z][a-z0-9+.-]*", name[0]) is None:
+        refuse("name")
+    if len(release) != 1 or re.fullmatch(r"[1-9][0-9]*", release[0]) is None:
+        refuse("release")
+    result = {"name": name[0], "release": release[0],
+              "deb": {"depends": [], "recommends": []},
+              "rpm": {"depends": [], "recommends": []}}
+    section = items = None
+    seen = set()
+    for line in blocks.get("overrides", [""])[1:]:
+        packager = re.fullmatch(r"  (deb|rpm):", line)
+        relation = re.fullmatch(r"    (depends|recommends):", line)
+        item = re.fullmatch(r"      - (.+)", line)
+        if packager is not None and packager[1] not in seen:
+            section, items = packager[1], None
+            seen.add(section)
+        elif relation is not None and section and (section, relation[1]) not in seen:
+            seen.add((section, relation[1]))
+            items = result[section][relation[1]]
+        elif (item is not None and items is not None
+              and _RECIPE_ITEM.fullmatch(item[1]) is not None
+              and not any(mark in item[1] for mark in ("\"", "'", " #", ": "))):
+            items.append(item[1])
+        else:
+            refuse(f"overrides line {line!r}")
+    if blocks.get("overrides", [""])[0]:
+        refuse("overrides value")
+    if blocks.get("scripts") != ["", f"  postinstall: {RECIPE_SCRIPT}",
+                                 f"  postremove: {RECIPE_SCRIPT}"]:
+        refuse("scripts")
+    return result
+
+
+# Header tags an nfpm package of this recipe does not have: no epoch, no
+# scriptlet other than post-install and post-remove, no trigger, no file
+# capability, no relocation, and no relation other than Requires, Provides and
+# Recommends.
+RPM_ABSENT = (
+    "EPOCH", "PREIN", "PREUN", "PRETRANS", "POSTTRANS", "VERIFYSCRIPT",
+    "PREINPROG", "PREUNPROG", "PRETRANSPROG", "POSTTRANSPROG", "VERIFYSCRIPTPROG",
+    "TRIGGERNAME", "TRIGGERSCRIPTS", "FILETRIGGERNAME", "FILETRIGGERSCRIPTS",
+    "TRANSFILETRIGGERNAME", "TRANSFILETRIGGERSCRIPTS", "SUGGESTNAME",
+    "SUPPLEMENTNAME", "ENHANCENAME", "CONFLICTNAME", "OBSOLETENAME", "ORDERNAME",
+    "FILECAPS", "PREFIXES",
+)
+# One ``rpm -qp --qf`` format per answer ``verify_rpm_header`` reads. Each
+# presence test is printed as ``TAG=0,``: rpm 4.17 drops one result when
+# such tests follow each other with nothing between them.
+RPM_QUERIES = {
+    "summary": ("%{NAME}\\n%{VERSION}\\n%{RELEASE}\\n%{ARCH}\\n%{OS}\\n"
+                "%{FILEDIGESTALGO}\\n%{POSTINPROG}\\n%{POSTUNPROG}\\n"
+                + "".join(f"{tag}=%|{tag}?{{1}}:{{0}}|," for tag in RPM_ABSENT) + "\\n"),
+    "relations": ("[R\\t%{REQUIRENEVRS}\\n][P\\t%{PROVIDENEVRS}\\n]"
+                  "[W\\t%{RECOMMENDNEVRS}\\n]"),
+    "files": ("[%{FILEMODES:octal}\\t%{FILEUSERNAME}\\t%{FILEGROUPNAME}\\t"
+              "%{FILESIZES}\\t%{FILEDIGESTS}\\t%{FILEFLAGS}\\t%{FILELINKTOS}\\t"
+              "%{FILENAMES}\\n]"),
+    "postin": "%{POSTIN}",
+    "postun": "%{POSTUN}",
+}
+MAX_RPM_ANSWER_BYTES = 64 * 1024 * 1024
+
+
+def verify_rpm_header(answers, approved_files, *, version, recipe, script):
+    """Compare the package header, as the pinned rpm prints it, with the approval.
+
+    ``answers`` maps each ``RPM_QUERIES`` name to that query's output. The
+    header must name the recipe's package at the approved version, release and
+    x86_64; carry SHA-256 file digests; list every approved file, and no other,
+    with its mode, size and digest, owned by root; list only directories that
+    hold approved files, 0755 and owned by root; run the pinned hook file, and
+    nothing else, after install and after removal with ``/bin/sh``; and have
+    exactly the recipe's Requires and Recommends and its own name as the one
+    Provides.
+    """
+    def check(condition, detail):
+        _require(condition, f"RPM header differs from the approval: {detail}")
+
+    check(type(answers) is dict and set(answers) == set(RPM_QUERIES)
+          and all(type(value) is bytes for value in answers.values()), "answers")
+    name, release = recipe["name"], recipe["release"]
+    check(answers["summary"] == "".join(line + "\n" for line in (
+        name, version, release, "x86_64", "linux", "8", "/bin/sh", "/bin/sh",
+        "".join(f"{tag}=0," for tag in RPM_ABSENT))).encode(),
+        "identity, scriptlets or absent tags")
+    check(answers["postin"] == script and answers["postun"] == script and bool(script),
+          "post-install or post-remove script")
+    check(sorted(answers["relations"].split(b"\n")) == sorted(
+        [b""] + [f"R\t{item}".encode() for item in recipe["rpm"]["depends"]]
+        + [f"P\t{name} = {version}-{release}".encode()]
+        + [f"W\t{item}".encode() for item in recipe["rpm"]["recommends"]]),
+        "Requires, Provides or Recommends")
+    expected = {"/usr/" + path: facts for path, facts in approved_files.items()}
+    directories = {str(parent) for path in expected
+                   for parent in PurePosixPath(path).parents} - {"/"}
+    rows = answers["files"].split(b"\n")
+    check(rows[-1] == b"" and len(rows) <= MAX_MEMBERS, "file list")
+    seen = set()
+    for row in rows[:-1]:
+        try:
+            fields = row.decode("utf-8").split("\t")
+        except UnicodeError:
+            fields = ()
+        check(len(fields) == 8, "file row")
+        mode, user, group, size, digest, flags, link, path = fields
+        check(path not in seen and (user, group, flags, link) == ("root", "root", "0", ""),
+              f"owner, flags, link or duplicate of {path!r}")
+        seen.add(path)
+        if path in directories:
+            check((mode, digest) == ("40755", ""), f"directory {path!r}")
+            continue
+        facts = expected.get(path)
+        check(facts is not None and mode == "100" + facts["mode"][1:]
+              and size == str(facts["size"]) and "sha256:" + digest == facts["sha256"],
+              f"file {path!r}")
+    check(seen >= set(expected), "missing files")
+
+
+DEB_CONTROL_FIELDS = frozenset({
+    "Package", "Version", "Section", "Priority", "Architecture", "Maintainer",
+    "Installed-Size", "Depends", "Recommends", "Homepage", "Description",
+})
+MAX_CONTROL_MEMBER_BYTES = 16 * 1024 * 1024
+
+
+def verify_deb_control(stream, approved_files, *, version, recipe, script, maintainer):
+    """Compare the control archive (``dpkg-deb --ctrl-tarfile``) with the approval.
+
+    Its members must be exactly ``control``, ``md5sums``, ``postinst`` and
+    ``postrm``, regular and owned by root: so no other maintainer script, no
+    triggers and no conffiles. Both scripts must be the pinned hook file, 0755.
+    ``control`` must have only the fields the recipe produces, with the recipe's
+    package name, the approved version and release, amd64, the given maintainer
+    and exactly the recipe's Depends and Recommends. ``md5sums`` must list the
+    approved files and no other; its MD5 values are not compared, the data
+    archive's SHA-256 readback covers the bytes.
+    """
+    def check(condition, detail):
+        _require(condition, f"DEB control differs from the approval: {detail}")
+
+    members = {}
+    try:
+        with tarfile.open(fileobj=stream, mode="r|") as archive:
+            for member in archive:
+                name = member.name.removeprefix("./")
+                if member.isdir() and name in ("", "."):
+                    continue
+                check(member.isreg() and name not in members
+                      and (member.uid, member.gid) == (0, 0)
+                      and member.uname in ("", "root") and member.gname in ("", "root")
+                      and member.size <= MAX_CONTROL_MEMBER_BYTES and len(members) < 16,
+                      f"member {name!r}")
+                members[name] = (stat.S_IMODE(member.mode), archive.extractfile(member).read())
+    except (tarfile.TarError, OSError, EOFError) as error:
+        raise Refused("DEB control differs from the approval: unreadable archive") from error
+    check(set(members) == {"control", "md5sums", "postinst", "postrm"}, "member set")
+    check(members["postinst"] == (0o755, script) and members["postrm"] == (0o755, script)
+          and bool(script), "maintainer scripts")
+    fields, last = {}, None
+    try:
+        lines = members["control"][1].decode("utf-8").split("\n")
+    except UnicodeError:
+        lines = [""]
+    check(lines[-1] == "", "control text")
+    for line in lines[:-1]:
+        if line.startswith(" ") and last is not None:
+            continue
+        key, separator, value = line.partition(": ")
+        check(bool(separator) and key not in fields and key in DEB_CONTROL_FIELDS,
+              f"control field {key!r}")
+        fields[key] = last = value
+    relations = recipe["deb"]
+    wanted = {"Package": recipe["name"], "Version": f"{version}-{recipe['release']}",
+              "Architecture": "amd64", "Maintainer": maintainer,
+              "Depends": ", ".join(relations["depends"]) or None,
+              "Recommends": ", ".join(relations["recommends"]) or None}
+    check(all(fields.get(key) == value for key, value in wanted.items()),
+          "package identity or relations")
+    try:
+        sums = members["md5sums"][1].decode("utf-8").split("\n")
+    except UnicodeError:
+        sums = []
+    listed = [line[34:] for line in sums[:-1]
+              if re.fullmatch(r"[0-9a-f]{32}  [^\x00-\x1f]+", line)]
+    check(bool(sums) and sums[-1] == "" and len(listed) == len(sums) - 1
+          and len(set(listed)) == len(listed)
+          and set(listed) == {"usr/" + path for path in approved_files}, "checksum list")
