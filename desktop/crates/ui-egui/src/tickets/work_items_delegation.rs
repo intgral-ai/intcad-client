@@ -349,8 +349,11 @@ fn open_goal(app: &mut SolveApp, ctx: &egui::Context, owner: Owner, action: &Val
     let attempt = match (asked_attempt, live) {
         (Some(asked), Some(live)) if asked == live => asked.to_owned(),
         (Some(_), _) if auto_open => return Ok(()),
+        // A press while an attempt is recording or opening changes nothing: the running one
+        // continues, and a second press gets the existing busy refusal instead of replacing it.
+        (_, Some(_)) => return Err(crate::i18n::tr_reading("ui.work_items_inbox_busy").into()),
         // A person's Open Assistant starts the one attempt for this goal.
-        _ => app.tickets.work_items_delegation.begin_attempt(),
+        (_, None) => app.tickets.work_items_delegation.begin_attempt(),
     };
     if app.work_items_session.session_active() {
         handoff_notice(app, &owner, "ui.work_items_handoff_conversation");
