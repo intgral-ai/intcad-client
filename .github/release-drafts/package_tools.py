@@ -1449,7 +1449,10 @@ def check_vc_runtime_loaded(report: dict, agent_root: str, receipt: dict) -> dic
     modules must have loaded; at least one receipt file must be loaded, every
     loaded copy must be one the receipt places, and no library of the runtime
     family may come from anywhere else, such as ``System32``. Paths compare
-    as Windows compares them: separator- and case-insensitive.
+    as Windows compares them: separator- and case-insensitive, and without
+    the Win32 file namespace prefix (``\\\\?\\C:\\...``, ``\\\\?\\UNC\\...``),
+    which names the same file: Node lists a native module and the runtime
+    it pulled in with that prefix, its own program without it.
     """
     shared = report.get("sharedObjects") if type(report) is dict else None
     intake._require(type(shared) is list and all(type(item) is str for item in shared),
@@ -1460,7 +1463,12 @@ def check_vc_runtime_loaded(report: dict, agent_root: str, receipt: dict) -> dic
                         f"{str(report.get(key + 'Error'))[:160]}")
 
     def norm(value):
-        return str(value).replace("\\", "/").rstrip("/").casefold()
+        text = str(value).replace("\\", "/").casefold()
+        if text.startswith("//?/unc/"):
+            text = "//" + text[len("//?/unc/"):]
+        elif text.startswith("//?/"):
+            text = text[len("//?/"):]
+        return text.rstrip("/")
 
     root = norm(agent_root)
     targets, names = {}, set()
