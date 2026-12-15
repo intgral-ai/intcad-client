@@ -92,6 +92,8 @@ KINDS = MappingProxyType({
     "tar": producer.TARBALL_FORMAT, "deb": "deb", "rpm": "rpm",
     "appimage": "appimage",
 })
+# The lanes that repackage the produced tarball (package_assemble_fanout.py).
+FANOUT_KINDS = ("arch", "flatpak")
 AGENT = producer.AGENT
 APP_ID = "ai.intgral.intcad"
 DOC = "share/doc/intcad/"
@@ -229,7 +231,7 @@ def assemble(kind: str, release: package_inputs.ReleaseInputs,
              work: Path, *, source: Path, staged: Staged | None = None,
              opener=None, image: package_tools.HostImage | None = None,
              zstd: Path | None = None,
-             local_reference: bool = False) -> Artifacts:
+             local_reference: bool = False, tarball=None):
     """Write one lane's document, kit and evidence for a staged Linux package.
 
     ``source`` is the tree ``export_candidate`` wrote for this release. It is
@@ -248,9 +250,23 @@ def assemble(kind: str, release: package_inputs.ReleaseInputs,
     run and says why. The agent evidence then says ``"localReference": true`` and that it is
     not a release build, and a staged tree made with one setting is refused
     with the other.
+
+    The fan-out kinds, ``arch`` and ``flatpak``, repackage the Linux tarball:
+    they need ``staged`` and ``tarball``, what
+    ``package_assemble_fanout.predict_tarball`` returned, and return its
+    ``FanoutArtifacts`` (see that module). Every other kind returns
+    ``Artifacts``.
     """
+    if type(kind) is str and kind in FANOUT_KINDS:
+        # Imported here: that module builds on this one.
+        import package_assemble_fanout
+        return package_assemble_fanout.assemble_fanout(
+            kind, release, agent, tools, work, source=source, staged=staged,
+            tarball=tarball, opener=opener, image=image, zstd=zstd,
+            local_reference=local_reference)
     intake._require(type(kind) is str and kind in KINDS,
                     f"unknown package kind {kind!r}")
+    intake._require(tarball is None, "only a fan-out lane takes a tarball")
     intake._require(type(tools) is package_tools.ToolLock, "invalid tool lock")
     _arguments(release, agent, work, source)
     intake._require(staged is None or type(staged) is Staged,
