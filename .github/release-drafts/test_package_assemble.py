@@ -453,7 +453,7 @@ class AssembleTests(Case):
                 self.refuses("agent smoke", agent=self.agent(smoke=smoke))
                 self.refuses("agent smoke", agent=self.agent(smoke=smoke),
                              local_reference=True)
-        # On a host that runs the Linux agent the smoke has to have run.
+        # A smoke that did not run is never a release build.
         with patch.object(tools, "host_target", return_value=LINUX):
             self.refuses("smoke did not run", agent=self.agent(smoke=not_run))
             with self.assertRaisesRegex(assemble_module.Refused, "smoke did not run"):
@@ -465,14 +465,17 @@ class AssembleTests(Case):
             self.assertIs(record["localReference"], True)
             self.assertEqual(record["smoke"]["status"], "NOT_RUN")
             self.assertIn("not a release build", record["localReferenceNotice"])
-        # Elsewhere the smoke cannot run, and saying so is enough.
+        # The host the assembly runs on changes nothing: the Linux agent's
+        # smoke has to have run, wherever its package inputs are assembled.
         for host in ("aarch64-apple-darwin", None):
             with self.subTest(host=host), \
                     patch.object(tools, "host_target", return_value=host):
+                self.refuses("smoke did not run", agent=self.agent(smoke=not_run))
                 record = self.disposition(self.assemble(
-                    "tar", f"elsewhere-{host}", agent=self.agent(smoke=not_run)))
-                self.assertIs(record["localReference"], False)
-                self.assertNotIn("localReferenceNotice", record)
+                    "tar", f"elsewhere-{host}", agent=self.agent(smoke=not_run),
+                    local_reference=True))
+                self.assertIs(record["localReference"], True)
+                self.assertIn("not a release build", record["localReferenceNotice"])
                 self.assertEqual(record["smoke"], {
                     "status": "NOT_RUN", "logSha256": None, "summary": None,
                     "reason": "the target is not this host"})
