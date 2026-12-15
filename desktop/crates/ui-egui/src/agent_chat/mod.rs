@@ -449,6 +449,14 @@ pub(crate) struct PendingGoalHandoff {
     continuation: bool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+impl PendingGoalHandoff {
+    /// The hand-off's own first turn, which a typed message must not join or precede.
+    pub(crate) fn first_turn(&self) -> bool {
+        !self.continuation
+    }
+}
+
 #[derive(Default)]
 pub struct AgentChat {
     #[cfg(not(target_arch = "wasm32"))]
@@ -456,6 +464,10 @@ pub struct AgentChat {
     /// A handoff (or its successor turn) waiting for readiness of its bound session.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) goal_handoff: Option<PendingGoalHandoff>,
+    /// The message a goal hand-off under way kept in the box. Its own first turn may still start
+    /// on the empty conversation: the words are the person's next message, not a draft it replaces.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) held_message: Option<String>,
     /// The panel is shown (View menu, the application bar's chat button, Ctrl+Shift+A).
     pub open: bool,
     /// Only while dispatching this conversation's own admitted tool request. Window state:
@@ -2250,7 +2262,10 @@ pub fn send(app: &mut SolveApp, ctx: &egui::Context, text: String) {
 pub(crate) fn can_start_goal_handoff(app: &SolveApp) -> bool {
     !app.work_items_session.session_active()
         && !new_chat_needs_confirm(app)
-        && app.agent_chat.input.trim().is_empty()
+        // A box holding only what the hand-off itself held back is not a draft that starting the
+        // hand-off would replace: its own first turn is the message that goes.
+        && (app.agent_chat.input.trim().is_empty()
+            || app.agent_chat.held_message.as_deref() == Some(app.agent_chat.input.as_str()))
         && app.agent_chat.queued.is_none()
         && !app.agent_chat.items.iter().any(|item| matches!(item, Item::User { .. }))
 }
@@ -2435,12 +2450,16 @@ fn poll_goal_handoff(app: &mut SolveApp, ctx: &egui::Context) {
 /// open with the words).
 pub(crate) fn send_with(app: &mut SolveApp, ctx: &egui::Context, text: String, only: Option<Context>) -> Result<(), Phrase> {
     let asked = only.is_some();
-    // While a goal hand-off prepares its first turn, the person's message would go to the
-    // conversation it is about to replace or start. Keep the words in the box and say why.
+    // While a goal hand-off is under way (the definition recording, the open's stages, or the
+    // first-turn wait), the person's message would go to the conversation it is about to replace
+    // or start. Keep the words in the box and say why, until the hand-off ends.
     #[cfg(not(target_arch = "wasm32"))]
-    if app.agent_chat.goal_handoff.as_ref().is_some_and(|pending| !pending.continuation) {
+    if crate::tickets::handoff_under_way(app) {
         if !asked && app.agent_chat.input.trim().is_empty() {
             app.agent_chat.input = text;
+        }
+        if !asked {
+            app.agent_chat.held_message = Some(app.agent_chat.input.clone());
         }
         let why = Phrase::id("ui.work_items_handoff_recording");
         app.agent_chat.notice(why.clone(), false);
@@ -4070,6 +4089,12 @@ pub fn poll(app: &mut SolveApp, ctx: &egui::Context) {
     }
     #[cfg(not(target_arch = "wasm32"))]
     poll_goal_handoff(app, ctx);
+    // The hand-off ended (its first turn started, it stopped, or it was released): the words it
+    // kept back are the person's own box again, and a later hand-off treats them as a draft.
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.agent_chat.held_message.is_some() && !crate::tickets::handoff_under_way(app) {
+        app.agent_chat.held_message = None;
+    }
     take_loaded(app, ctx);
     // The host's current stamp is the final authority for §9.3: a user or turn edit after the
     // captured snapshot must make the passing report historical, even if no new prompt ran.

@@ -117,6 +117,13 @@ impl State {
         owner.current(app).then_some(receipt)
     }
 
+    /// A delegated goal definition is recording (the page opens the Assistant once it saves),
+    /// or an open is in one of its stages.
+    pub(super) fn under_way(&self) -> bool {
+        self.opening.is_some()
+            || self.writing.as_ref().is_some_and(|writing| writing.definition.is_some())
+    }
+
     pub(super) fn pending_handoff(&self, app: &SolveApp) -> Option<PendingHandoff> {
         let checkout = work_items_record::readable_checkout(app)?;
         let pending = self.pending.iter().find(|pending| &pending.owner.checkout == checkout)?;
