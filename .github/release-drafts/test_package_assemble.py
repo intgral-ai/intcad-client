@@ -36,7 +36,7 @@ from test_linux_format_readback import (
     EPOCH, RECIPE, SCRIPT, control_tar, deb_container, rpm_answers,
 )
 from test_package_tools import (
-    BASE, JAMMY, Opener, deb_bytes, entry, lock_bytes, sha, tar_bytes,
+    BASE, FAKE_ZSTD, JAMMY, Opener, deb_bytes, entry, lock_bytes, sha, tar_bytes,
 )
 
 LINUX = "x86_64-unknown-linux-gnu"
@@ -75,7 +75,9 @@ AGENT_FILES = {
     "licenses/NODE-LICENSE.txt": (b"node licence\n", 0o644),
 }
 TOOL_BYTES = {name: f"fixture program {name}\n".encode() for name in (
-    "nfpm", "dpkg-deb", "rpm", "rpm2cpio", "unsquashfs")}
+    "nfpm", "dpkg-deb", "rpm", "rpm2cpio", "unsquashfs", "flatpak", "ostree")}
+# A program that really runs: the fan-out lanes compress and decompress with it.
+TOOL_BYTES["zstd"] = FAKE_ZSTD
 APPIMAGETOOL = b"\x7fELF fixture appimagetool"
 RUNTIME = b"\x7fELF" + bytes(4) + b"AI\x02" + bytes(53)
 
@@ -101,7 +103,8 @@ def lock_entries():
         archive = deb_bytes(tar_bytes([(f"bin/{name}", "file", b"x", 0o755)], "w:xz"))
         rows.append(entry(name, archive, "deb", runner="ubuntu-22.04", executable={
             "path": f"bin/{name}", "sha256": producer.JAMMY_TOOLS[name]}))
-    for name in ("dpkg-deb", "rpm", "rpm2cpio", "unsquashfs"):
+    for name in ("dpkg-deb", "rpm", "rpm2cpio", "unsquashfs", "zstd", "flatpak",
+                 "ostree"):
         row, archive = package(name, f"usr/bin/{name}")
         rows.append(row)
         bodies[row["url"]] = archive
@@ -602,7 +605,7 @@ class AssembleTests(Case):
                          sha(SOURCE_FILES[NOTICES + "NOTICE"]))
 
     def test_refuses_inconsistent_release_inputs_and_bad_arguments(self):
-        self.refuses("unknown package kind", kind="flatpak")
+        self.refuses("unknown package kind", kind="snap")
         self.refuses("verified payload", release=dataclasses.replace(
             self.release, linux_facts={**self.facts, "runId": 457}))
         self.refuses("binding", release=dataclasses.replace(

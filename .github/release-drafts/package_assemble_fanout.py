@@ -1,0 +1,614 @@
+"""Assemble the inputs of the two Linux fan-out lanes: Arch and Flatpak.
+
+Both lanes repackage the release's own Linux tarball (``linux_tar_formats.py``):
+they install the tarball the tar lane produced and uploaded, and build from
+that tree. So they need no staged files of their own. Each needs one small
+document, ``approval.json``, that names the release binding, the tarball's
+SHA-256 and the lane's tools, and beside it the tools themselves:
+
+* Arch: the pinned ``zstd``; the document lists the package dependencies.
+* Flatpak: the pinned ``flatpak`` and ``ostree`` and the ``metadata`` file
+  written here; the document carries the digest of ``runtime-abi.json``.
+
+The tarball does not exist when the inputs are assembled, so its digest is
+predicted: ``predict_tarball`` runs the tar lane's own producer
+(``make_linux_tarball.produce_from_verified_payload``) on the tar inputs
+``package_assemble.assemble("tar", ...)`` wrote. That producer is
+deterministic and uses the measured Jammy ``tar`` and ``gzip`` of the release
+runner, so the tar lane later produces the same bytes; if it did not, the
+fan-out lanes would refuse their documents. ``assemble`` for these kinds reads
+the predicted tarball back against the staged inventory before it names it.
+
+Where the application finds the agent: the lanes install the tarball's ``lib``
+unchanged, under ``/usr`` in the Arch package and under ``/app`` in the
+Flatpak, and the application looks in ``<program folder>/../lib/intcad``
+(``packaged_runtime.rs`` ``roots_named``), so ``/usr/lib/intcad/mastra-agent``
+and ``/app/lib/intcad/mastra-agent``.
+
+Reviewed values that the admitted tree does not carry are constants here:
+the Arch dependencies (the Arch names of the admitted recipe's DEB
+dependencies; see ``DEB_TO_ARCH``), the Flatpak permissions of the published v0.1.3
+package with network access added for the built-in agent, and one GNOME 51
+runtime and SDK commit.
+
+A ``.flatpak`` bundle cannot bind a runtime commit. It names the runtime
+branch, which the lane fixes (``linux_tar_formats.produce_flatpak``), and a
+user's Flatpak installs whatever commit branch 51 is at when they install or
+update. So the commit constants constrain nothing a user gets: they name the
+one runtime the agent can be tested in. ``check_flatpak_runtime`` does that
+test: it deploys exactly that commit, runs the bundled Node and loads the
+agent's native add-ons inside its sandbox. Only when its record for this
+staged tree is given to ``assemble`` does ``runtime-abi.json`` say PASS, with
+the commit that was deployed; otherwise it says NOT_RUN and why.
+
+Everything lands in the new directory ``work/<kind>``: ``kit/``,
+``approval.zip`` (artifact ``intcad-<kind>-approval``) and ``evidence/``. The
+result is checked with the lane's own ``_approval`` before it is returned. The
+refusals of the other lanes hold: the source must be the admitted tree, the
+agent must have passed its check and its smoke, and the staged tree must be
+this release's.
+"""
+
+import configparser
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import subprocess
+import tarfile
+from types import MappingProxyType
+from typing import Mapping
+
+import linux_format_readback as readback
+import linux_tar_formats as formats
+import linux_tarball_workflow as intake
+import make_linux_tarball as producer
+import package_assemble as base
+import package_inputs
+import package_tools
+
+
+Refused = intake.Refused
+
+# The Arch package's dependencies mirror the DEB dependencies of the admitted
+# recipe, desktop/packaging/linux/nfpm.yaml, and must change with it: the
+# recipe is read when the inputs are assembled, every DEB entry must be a key
+# here, and the mapped packages with ARCH_EXTRA must be exactly
+# ARCH_DEPENDENCIES, or the assembly is refused. The recipe names the libraries
+# the program loads at run time as well as the ones it links, so nothing is
+# left to another package's dependencies: winit loads libxkbcommon-x11 with
+# dlopen and does not start on X11 without it.
+DEB_TO_ARCH = MappingProxyType({
+    "libc6 (>= 2.35)": "glibc",
+    "libgcc-s1": "gcc-libs",
+    "libxkbcommon0": "libxkbcommon",
+    "libxkbcommon-x11-0": "libxkbcommon-x11",
+    "libwayland-client0": "wayland",
+    "libx11-6": "libx11",
+    "libx11-xcb1": "libx11",
+    "libxcb1": "libxcb",
+    "libxcursor1": "libxcursor",
+    "libxi6": "libxi",
+    "libvulkan1 | libegl1": "vulkan-icd-loader",
+    "libgtk-3-0t64 | libgtk-3-0": "gtk3",
+    "libwebkit2gtk-4.1-0": "webkit2gtk-4.1",
+})
+# What the recipe does not name and Arch needs: intcad links libglib-2.0 and
+# libgobject-2.0 directly (readelf NEEDED; a DEB gets them with GTK), the
+# bundled Node links libstdc++, which Arch's gcc-libs brings with libgcc, and
+# the package installs icons into folders hicolor-icon-theme owns.
+ARCH_EXTRA = ("glib2", "hicolor-icon-theme")
+ARCH_DEPENDENCIES = (
+    "glibc", "gcc-libs", "glib2", "gtk3", "webkit2gtk-4.1", "libxkbcommon",
+    "libxkbcommon-x11", "wayland", "libx11", "libxcb", "libxcursor", "libxi",
+    "vulkan-icd-loader", "hicolor-icon-theme",
+)
+# The recipe's DEB recommendations and their Arch names. The lane's .PKGINFO
+# writer has only ``depend`` lines (linux_tar_formats.produce_arch), so these
+# are recorded in the evidence and not declared in the package.
+DEB_RECOMMENDS_TO_ARCH = MappingProxyType({
+    "mesa-vulkan-drivers": "vulkan-driver",
+    "libegl-mesa0": "mesa",
+    "xdg-desktop-portal": "xdg-desktop-portal",
+})
+# The finish-args of the v0.1.3 manifest
+# (packaging/linux/flatpak/ai.intgral.intcad.bundle.yml), and network access,
+# which v0.1.3 withheld: the built-in agent has to reach the model service.
+FLATPAK_FINISH_ARGS = (
+    "--socket=wayland", "--socket=x11", "--share=ipc", "--device=dri",
+    "--filesystem=xdg-documents",
+    "--filesystem=~/.var/app/ai.storyteller.solidcraft:ro",
+    "--filesystem=~/.var/app/ai.storyteller.solvecraft:ro",
+    "--share=network",
+)
+# The same permissions as Flatpak writes them in an application's metadata.
+FLATPAK_CONTEXT = (
+    ("shared", ("network", "ipc")),
+    ("sockets", ("x11", "wayland")),
+    ("devices", ("dri",)),
+    ("filesystems", ("xdg-documents", "~/.var/app/ai.storyteller.solidcraft:ro",
+                     "~/.var/app/ai.storyteller.solvecraft:ro")),
+)
+FLATPAK_RUNTIME = "org.gnome.Platform/x86_64/51"
+FLATPAK_SDK = "org.gnome.Sdk/x86_64/51"
+# Flathub's commits of the two refs on 2026-12-14 (GNOME 51.2, built
+# 2026-12-12), read with ``flatpak remote-info --show-commit`` from the
+# GPG-verified remote. ``check_flatpak_runtime`` deploys the runtime commit;
+# nothing here says the check was run (see the module text above).
+FLATPAK_RUNTIME_COMMITS = MappingProxyType({
+    "runtime": "18d6cb3c63a9e3578f1ae8607f67c8889bce00df7d7b57b60b282a9947a3bc1a",
+    "sdk": "a85a0c893626c65b93e03268a8e869fc179315687d179f8d6807660f1cadc23f",
+})
+FLATPAK_REMOTE = MappingProxyType({
+    "url": "https://dl.flathub.org/repo/", "collection": "org.flathub.Stable"})
+MAX_APPROVAL_BYTES = 64 * 1024
+MAX_METADATA_BYTES = 64 * 1024
+MAX_TOOL_BYTES = 128 * 1024 * 1024
+# Kit members per kind: member -> tool lock entry (None: written here). The
+# limits above are linux_tar_formats.prepare_format's.
+KIT = MappingProxyType({
+    "arch": {"zstd": "zstd"},
+    "flatpak": {"flatpak": "flatpak", "ostree": "ostree", "metadata": None},
+})
+
+
+@dataclass(frozen=True)
+class Tarball:
+    """The Linux tarball the fan-out lanes will install, by name and digest."""
+
+    path: Path
+    name: str
+    sha256: str
+    bytes: int
+
+
+@dataclass(frozen=True)
+class RuntimeCheck:
+    """What ``check_flatpak_runtime`` measured in the pinned runtime."""
+
+    subject: str
+    staged_identity: str
+    runtime_commit: str
+    node_version: str
+    native_addons: int
+    flatpak_sha256: str
+    bundle_sha256: str | None
+
+
+@dataclass(frozen=True)
+class FanoutArtifacts:
+    """The assembled inputs of one fan-out lane."""
+
+    kind: str
+    root: Path
+    kit: Path
+    approval: Path
+    approval_sha256: str
+    approval_artifact: str
+    kit_archive: Path
+    kit_archive_sha256: str
+    evidence: Mapping[str, Path]
+    tarball: Tarball
+    files: Mapping[str, Mapping[str, object]]
+    file_count: int
+    total_bytes: int
+
+
+def predict_tarball(artifacts: base.Artifacts, release: package_inputs.ReleaseInputs,
+                    work: Path) -> Tarball:
+    """Produce the tarball the tar lane will produce, from its assembled inputs.
+
+    ``artifacts`` is what ``package_assemble.assemble("tar", ...)`` returned
+    for ``release``. The lane's own code takes the document and the auxiliary
+    archive in and runs the deterministic producer in the new directory
+    ``work``; it refuses unless ``/usr/bin/tar`` and ``/usr/bin/gzip`` are the
+    measured Jammy programs.
+    """
+    intake._require(type(artifacts) is base.Artifacts and artifacts.kind == "tar",
+                    "predicting the tarball needs the tar lane's assembled inputs")
+    intake._require(type(release) is package_inputs.ReleaseInputs,
+                    "invalid release inputs")
+    intake._require(isinstance(work, Path) and work.is_absolute(),
+                    "package work directory must be absolute")
+    base._new_directory(work)
+    raw = intake._read_zip_entries(
+        artifacts.kit_archive, {"approval.json": intake.MAX_APPROVAL_BYTES})["approval.json"]
+    approval = intake._validate_approval(
+        raw, pin=artifacts.approval_sha256, binding=release.binding,
+        facts=release.linux_facts)
+    intake._check_auxiliary(artifacts.auxiliary_archive, approval)
+    auxiliary = intake._extract_auxiliary(artifacts.auxiliary_archive, approval,
+                                          work / "auxiliary")
+    paths = {name: work / name for name in ("approval.json", "binding.json", "facts.json")}
+    base._write(paths["approval.json"], raw, 0o644)
+    base._write(paths["binding.json"], json.dumps(release.binding).encode(), 0o644)
+    base._write(paths["facts.json"], json.dumps(release.linux_facts).encode(), 0o644)
+    try:
+        tarball, _ = producer.produce_from_verified_payload(
+            payload_zip=release.linux_payload, verified_facts=paths["facts.json"],
+            expected_binding=paths["binding.json"], approval_path=paths["approval.json"],
+            approval_sha256=artifacts.approval_sha256, auxiliary_snapshot=auxiliary,
+            output=work / "tarball")
+    except producer.Refused as error:
+        raise Refused(f"the tar lane's producer refused: {error}; predicting the "
+                      "tarball needs the measured Jammy tar and gzip") from None
+    size, digest = intake._hash_path(tarball)
+    return Tarball(path=tarball, name=tarball.name, sha256=digest, bytes=size)
+
+
+def _host_run(argv, *, env, timeout):
+    """Run one command with exactly ``env``; return its status and output."""
+    try:
+        done = subprocess.run(argv, env=env, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return 1, b""
+    return done.returncode, done.stdout
+
+
+# Loads every native add-on below the folder given as its argument.
+_ADDON_SCRIPT = (
+    "const fs=require('fs'),path=require('path');let loaded=0;const failed=[];"
+    "const walk=d=>{for(const e of fs.readdirSync(d,{withFileTypes:true})){"
+    "const f=path.join(d,e.name);if(e.isDirectory())walk(f);"
+    "else if(f.endsWith('.node')){try{process.dlopen({exports:{}},f);loaded++}"
+    "catch(x){failed.push(f+': '+String(x.message).slice(0,200))}}}};"
+    "walk(process.argv[1]);console.log(JSON.stringify({loaded,failed}))")
+RUNTIME_INSTALL_TIMEOUT = 3600
+RUNTIME_RUN_TIMEOUT = 300
+
+
+def check_flatpak_runtime(staged: base.Staged, tools: package_tools.ToolLock,
+                          home: Path, *, bundle: Path | None = None,
+                          runner=_host_run,
+                          flatpak: Path = Path("/usr/bin/flatpak")) -> RuntimeCheck:
+    """Run the bundled Node and its native add-ons inside the pinned runtime.
+
+    The host's ``flatpak``, which must be the tool lock's bytes, deploys the
+    runtime at exactly ``FLATPAK_RUNTIME_COMMITS["runtime"]`` into a user
+    installation below ``home`` (kept, so a later call downloads nothing),
+    and the deployed commit is read back. Then, in that runtime's sandbox:
+    ``node --version`` must be the version the agent states, and every
+    ``*.node`` file of the agent must load. Without ``bundle`` the staged
+    agent folder is mounted read-only into the runtime; its record is what
+    ``assemble("flatpak", ..., runtime_check=...)`` takes. With ``bundle``
+    the produced bundle is installed and its own ``/app`` agent is run; that
+    record cannot enter the evidence the bundle was made from.
+
+    This needs the network (Flathub, about 435 MB once), the Flatpak package,
+    a system bus, ``dbus-run-session`` and a host where ``bwrap`` may create
+    its sandbox. It does not start the application or reach a model service.
+    """
+    intake._require(type(staged) is base.Staged, "invalid staged tree")
+    intake._require(type(tools) is package_tools.ToolLock, "invalid tool lock")
+    intake._require(isinstance(home, Path) and home.is_absolute(),
+                    "Flatpak home must be absolute")
+    try:
+        with producer._regular(flatpak) as stream:
+            digest = producer._measure(stream)[1]
+    except (OSError, producer.Refused):
+        digest = None
+    intake._require(digest == tools.tool("flatpak").executable_sha256,
+                    "the host's flatpak is not the pinned flatpak")
+    agent = staged.stage / base.AGENT.rstrip("/")
+    addons = sum(1 for name in staged.files
+                 if name.startswith(base.AGENT + "node_modules/") and name.endswith(".node"))
+    intake._require(addons > 0, "staged agent has no native add-ons to load")
+    try:
+        with producer._regular(agent / "agent.json") as stream:
+            raw = stream.read(1024 * 1024)
+        manifest = json.loads(raw)
+    except (OSError, ValueError, producer.Refused):
+        raise Refused("staged agent manifest is unreadable") from None
+    intake._require(
+        intake._sha(raw) == staged.files[base.AGENT + "agent.json"]["sha256"]
+        and type(manifest) is dict and type(manifest.get("node")) is str,
+        "staged agent manifest differs from its inventory or names no Node")
+    try:
+        (home / "run").mkdir(parents=True, exist_ok=True)
+        os.chmod(home / "run", 0o700)
+    except OSError:
+        raise Refused("Flatpak home cannot be created") from None
+    env = {"HOME": str(home), "XDG_RUNTIME_DIR": str(home / "run"),
+           "PATH": "/usr/bin:/bin", "LC_ALL": "C"}
+    ref = "runtime/" + FLATPAK_RUNTIME
+    commit = FLATPAK_RUNTIME_COMMITS["runtime"]
+
+    def run(label, *argv, timeout=RUNTIME_INSTALL_TIMEOUT):
+        status, output = runner([str(part) for part in argv], env=dict(env),
+                                timeout=timeout)
+        intake._require(status == 0, f"{label} failed")
+        return output.decode("utf-8", "replace").strip()
+
+    quiet = ("--user", "-y", "--noninteractive")
+    info = (flatpak, "info", "--user", "--show-commit", FLATPAK_RUNTIME)
+    status, output = runner([str(part) for part in info], env=dict(env),
+                            timeout=RUNTIME_RUN_TIMEOUT)
+    if status != 0:
+        run("flatpak remote-add", flatpak, "remote-add", "--user", "--if-not-exists",
+            "flathub", formats.RUNTIME_REPO)
+        run("flatpak install of the runtime", flatpak, "install", *quiet, "--no-related",
+            "flathub", ref)
+    if status != 0 or output.decode("utf-8", "replace").strip() != commit:
+        run("flatpak update to the pinned runtime commit", flatpak, "update", *quiet,
+            "--no-related", f"--commit={commit}", ref)
+    deployed = run("flatpak info", *info, timeout=RUNTIME_RUN_TIMEOUT)
+    intake._require(deployed == commit,
+                    "deployed runtime commit is not the pinned runtime commit")
+    session = ("/usr/bin/dbus-run-session", "--", flatpak, "run", "--user",
+               "--no-a11y-bus", "--no-documents-portal")
+    if bundle is None:
+        node, inside, target = agent / "node", agent, FLATPAK_RUNTIME
+        session += (f"--filesystem={staged.stage}:ro",)
+        bundle_digest = None
+    else:
+        bundle_digest = intake._hash_path(bundle)[1]
+        run("flatpak install of the bundle", flatpak, "install", *quiet, "--reinstall",
+            "--bundle", bundle)
+        inside = PurePosixPath("/app") / base.AGENT.rstrip("/")
+        node, target = inside / "node", formats.APP_ID
+    version = run("sandbox run of the bundled Node", *session, f"--command={node}",
+                  target, "--version", timeout=RUNTIME_RUN_TIMEOUT)
+    intake._require(version == "v" + manifest["node"],
+                    "bundled Node did not report the agent's Node version in the runtime")
+    answer = run("sandbox run of the native add-ons", *session, f"--command={node}",
+                 target, "-e", _ADDON_SCRIPT, inside / "node_modules",
+                 timeout=RUNTIME_RUN_TIMEOUT)
+    try:
+        loaded = json.loads(answer.splitlines()[-1])
+        count, failed = loaded["loaded"], loaded["failed"]
+    except (ValueError, KeyError, IndexError, TypeError):
+        raise Refused("native add-ons gave no answer in the runtime") from None
+    intake._require(failed == [] and count == addons,
+                    f"native add-ons did not all load in the runtime: {failed!r}"[:600])
+    return RuntimeCheck(
+        subject="staged-tree" if bundle is None else "bundle",
+        staged_identity=staged.identity, runtime_commit=deployed, node_version=version,
+        native_addons=count, flatpak_sha256=digest, bundle_sha256=bundle_digest)
+
+
+def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarball,
+                    opener, image, zstd, local_reference, runtime_check=None):
+    """Write one fan-out lane's document, kit and evidence.
+
+    Called by ``package_assemble.assemble`` for ``arch`` and ``flatpak``, with
+    its arguments. ``staged`` is the tree ``package_assemble.stage`` wrote and
+    ``tarball`` what ``predict_tarball`` returned; both are required.
+    """
+    intake._require(kind in KIT, f"unknown package kind {kind!r}")
+    intake._require(type(tools) is package_tools.ToolLock, "invalid tool lock")
+    base._arguments(release, agent, work, source)
+    intake._require(type(staged) is base.Staged,
+                    "a fan-out lane needs the staged tree its tarball was made from")
+    intake._require(type(tarball) is Tarball,
+                    "a fan-out lane needs the predicted tarball")
+    binding, _ = base._release(release)
+    candidate = package_inputs.read_candidate(source, release)
+    rows = base._agent(agent, local_reference)
+    version = binding["version"]
+    # linux_tar_formats.stage_for_format looks for the policy version's name.
+    intake._require(version == producer.payload.PRODUCT_VERSION,
+                    "release version is not the build policy's product version, "
+                    "whose tarball the fan-out lanes look for")
+    intake._require(
+        runtime_check is None or (
+            kind == "flatpak" and type(runtime_check) is RuntimeCheck
+            and runtime_check.subject == "staged-tree"
+            and runtime_check.staged_identity == staged.identity
+            and runtime_check.runtime_commit == FLATPAK_RUNTIME_COMMITS["runtime"]),
+        "runtime check is not of this staged tree in the pinned runtime")
+    members = _kit_plan(kind, tools)
+    optional = _arch_dependencies(candidate) if kind == "arch" else None
+    if image is None:
+        image = package_tools.host_image(tools)
+    base._verify_staged(staged, base._identity(release, agent, rows, candidate,
+                                               local_reference))
+    files = dict(staged.files)
+    _verify_tarball(tarball, f"intcad-{version}-linux-x86_64", files)
+
+    root = work / kind
+    base._new_directory(root)
+    kit, evidence = root / "kit", root / "evidence"
+    base._fetch_kit(members, tools, root / "tools", opener, image, zstd)
+    base._mkdir(kit)
+    for name, member in members.items():
+        base._write(kit / name, member["raw"], member["mode"])
+
+    def document(name, **fields):
+        return {"schemaVersion": 1, "kind": base.EVIDENCE_KIND, "document": name,
+                "format": kind, "target": base.TARGET,
+                "bindingSha256": release.binding_sha256,
+                "source": base._source_identity(binding, candidate),
+                "tarballSha256": tarball.sha256, **fields}
+
+    digests = {name: intake._sha(member["raw"]) for name, member in members.items()}
+    documents = {"toolchain": document(
+        "toolchain", lockSha256=tools.sha256,
+        hostImage={"runner": image.label, "imageOS": image.image_os,
+                   "imageVersion": image.image_version,
+                   "architecture": image.architecture},
+        tarball={"name": tarball.name, "bytes": tarball.bytes},
+        **({"dependencies": list(ARCH_DEPENDENCIES),
+            "optionalDependenciesNotDeclared": optional,
+            "dependencySource": {
+                "path": base.RECIPES + "nfpm.yaml",
+                "gitBlob": candidate.blobs[base.RECIPES + "nfpm.yaml"][1]}}
+           if kind == "arch" else {}),
+        members=[{"member": name, "sha256": digests[name],
+                  "bytes": len(member["raw"]), "mode": f"{member['mode']:04o}",
+                  **({"origin": "generated"} if member["tool"] is None else
+                     {"origin": "tool", "tool": member["tool"].name,
+                      **base._tool_pin(member["tool"])})}
+                 for name, member in members.items()])}
+    if kind == "flatpak":
+        documents["runtimeAbi"] = document(
+            "runtime-abi", metadataSha256=digests["metadata"],
+            finishArgs=list(FLATPAK_FINISH_ARGS),
+            runtime={"ref": "runtime/" + FLATPAK_RUNTIME,
+                     "commit": FLATPAK_RUNTIME_COMMITS["runtime"]},
+            sdk={"ref": "runtime/" + FLATPAK_SDK,
+                 "commit": FLATPAK_RUNTIME_COMMITS["sdk"]},
+            remote=dict(FLATPAK_REMOTE),
+            agentInstalledAt="/app/" + base.AGENT.rstrip("/"),
+            **_runtime_checks(runtime_check))
+    base._mkdir(evidence)
+    paths = {}
+    for key, value in documents.items():
+        paths[key] = evidence / ("runtime-abi.json" if key == "runtimeAbi"
+                                 else "toolchain.json")
+        base._write(paths[key], base._encode(value), 0o644)
+
+    approval = {"format": kind, "bindingSha256": release.binding_sha256,
+                "tarballSha256": tarball.sha256, "tools": digests}
+    if kind == "arch":
+        approval["dependencies"] = list(ARCH_DEPENDENCIES)
+    else:
+        approval["runtimeAbiSha256"] = intake._sha(paths["runtimeAbi"].read_bytes())
+    raw = (json.dumps(approval, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    intake._require(len(raw) <= MAX_APPROVAL_BYTES,
+                    "package document exceeds the lane's size limit")
+    base._write(kit / "approval.json", raw, 0o644)
+    for written in (kit, evidence):
+        base._fix_times(written)
+    kit_archive = root / "approval.zip"
+    base._zip(kit_archive, [(name, kit / name, 0o644 if name == "approval.json"
+                             else members[name]["mode"])
+                            for name in ("approval.json", *members)])
+    size, kit_digest = intake._hash_path(kit_archive)
+    intake._require(size <= intake.MAX_APPROVAL_ARCHIVE_BYTES,
+                    "approval.zip exceeds the lane's transport limit")
+
+    # The lane's own acceptance of exactly what was written
+    # (linux_tar_formats.prepare_format and _approval).
+    pin = intake._sha(raw)
+    entries = intake._read_zip_entries(kit_archive, {
+        "approval.json": MAX_APPROVAL_BYTES,
+        **{name: member["limit"] for name, member in members.items()}})
+    accepted = formats._approval(kind, kit / "approval.json", pin, {
+        "RELEASE_BINDING_SHA256": release.binding_sha256,
+        "INTCAD_LINUX_TAR_TARBALL_SHA256": tarball.sha256})
+    intake._require(set(members) == set(formats.TOOLS[kind])
+                    and all(intake._sha(entries[name]) == accepted["tools"][name]
+                            for name in members),
+                    "kit member differs from the package document")
+    return FanoutArtifacts(
+        kind=kind, root=root, kit=kit, approval=kit / "approval.json",
+        approval_sha256=pin, approval_artifact=f"intcad-{kind}-approval",
+        kit_archive=kit_archive, kit_archive_sha256=kit_digest,
+        evidence=MappingProxyType(paths), tarball=tarball,
+        files=MappingProxyType(files), file_count=len(files),
+        total_bytes=sum(row["size"] for row in files.values()))
+
+
+def _runtime_checks(record):
+    """Say PASS only for what ``check_flatpak_runtime`` measured."""
+    if record is None:
+        return {"checks": {"nodeRunsInRuntime": "NOT_RUN",
+                           "nativeAddonsLoadInRuntime": "NOT_RUN",
+                           "agentSmokeInRuntime": "NOT_RUN"},
+                "checksReason": "the runtime check was not run for this assembly"}
+    return {"checks": {"nodeRunsInRuntime": "PASS", "nativeAddonsLoadInRuntime": "PASS",
+                       # The check runs Node and loads the add-ons; no smoke.
+                       "agentSmokeInRuntime": "NOT_RUN"},
+            "measured": {"runtimeCommit": record.runtime_commit,
+                         "nodeVersion": record.node_version,
+                         "nativeAddons": record.native_addons,
+                         "flatpakSha256": record.flatpak_sha256}}
+
+
+def _kit_plan(kind, tools):
+    """Resolve every kit member's pin or bytes before anything is fetched."""
+    members = {}
+    for name, entry in sorted(KIT[kind].items()):
+        if entry is None:
+            members[name] = {"origin": "generated", "tool": None, "mode": 0o644,
+                             "limit": MAX_METADATA_BYTES, "raw": _flatpak_metadata()}
+            continue
+        tool = tools.tool(entry)
+        intake._require(tool.executable_path is not None,
+                        f"tool {entry!r} pins no executable")
+        members[name] = {"origin": "tool", "tool": tool, "mode": 0o755,
+                         "limit": MAX_TOOL_BYTES, "sha256": tool.executable_sha256}
+    if kind == "arch":
+        # The lane's own rule for a dependency (linux_tar_formats.produce_arch).
+        intake._require(
+            len(set(ARCH_DEPENDENCIES)) == len(ARCH_DEPENDENCIES) and all(
+                re.fullmatch(r"[a-z0-9@_+.-]+(?:[<>=]{1,2}[a-zA-Z0-9:._+-]+)?", name)
+                for name in ARCH_DEPENDENCIES), "invalid Arch dependency list")
+    return members
+
+
+def _arch_dependencies(candidate):
+    """Require the Arch list to mirror the admitted recipe; return the optional names."""
+    raw = base._source_bytes(candidate, base.RECIPES + "nfpm.yaml", 64 * 1024)
+    try:
+        declared = readback.recipe_declarations(raw)["deb"]
+    except producer.Refused as error:
+        raise Refused(str(error)) from None
+    for entry in declared["depends"]:
+        intake._require(entry in DEB_TO_ARCH,
+                        f"DEB dependency {entry!r} has no Arch package in DEB_TO_ARCH")
+    for entry in declared["recommends"]:
+        intake._require(entry in DEB_RECOMMENDS_TO_ARCH,
+                        f"DEB recommendation {entry!r} has no Arch package in "
+                        "DEB_RECOMMENDS_TO_ARCH")
+    # Two DEB entries can share one Arch package (libx11-6, libx11-xcb1), so the
+    # DEB list itself must be the mapped list: dropping or repeating one entry
+    # would otherwise leave the Arch set unchanged.
+    mirrored = {DEB_TO_ARCH[entry] for entry in declared["depends"]} | set(ARCH_EXTRA)
+    intake._require(
+        sorted(declared["depends"]) == sorted(DEB_TO_ARCH)
+        and mirrored == set(ARCH_DEPENDENCIES) and len(set(ARCH_DEPENDENCIES)) == len(ARCH_DEPENDENCIES),
+        "Arch dependencies differ from the admitted recipe's DEB dependencies: "
+        f"{sorted(mirrored ^ set(ARCH_DEPENDENCIES))}")
+    return [DEB_RECOMMENDS_TO_ARCH[entry] for entry in DEB_RECOMMENDS_TO_ARCH
+            if entry in declared["recommends"]]
+
+
+def _flatpak_metadata():
+    """Return the application metadata ``flatpak build-finish`` is given."""
+    lines = ["[Application]", f"name={formats.APP_ID}", f"runtime={FLATPAK_RUNTIME}",
+             f"sdk={FLATPAK_SDK}", "command=intcad", "", "[Context]"]
+    lines += [f"{key}={''.join(value + ';' for value in values)}"
+              for key, values in FLATPAK_CONTEXT]
+    raw = ("\n".join(lines) + "\n").encode()
+    # Every finish-arg is in the context and the context holds nothing else.
+    keys = {"share": "shared", "socket": "sockets", "device": "devices",
+            "filesystem": "filesystems"}
+    declared = {(keys[name], value) for name, value in (
+        argument[2:].split("=", 1) for argument in FLATPAK_FINISH_ARGS)}
+    intake._require(
+        declared == {(key, value) for key, values in FLATPAK_CONTEXT for value in values}
+        and len(declared) == len(FLATPAK_FINISH_ARGS),
+        "Flatpak permissions and finish-args disagree")
+    # The lane's own check of the application group (produce_flatpak).
+    parsed = configparser.ConfigParser(interpolation=None)
+    parsed.read_string(raw.decode())
+    application = parsed["Application"]
+    intake._require(
+        application["name"] == formats.APP_ID and application["runtime"] == FLATPAK_RUNTIME
+        and application["sdk"] == FLATPAK_SDK and application["command"] == "intcad",
+        "Flatpak metadata differs from the lane's runtime contract")
+    return raw
+
+
+def _verify_tarball(tarball, root, files):
+    """Require the tarball to be the tar lane's archive of the staged tree."""
+    intake._require(
+        isinstance(tarball.path, Path) and tarball.name == f"{root}.tar.gz"
+        and tarball.path.name == tarball.name
+        and intake._matches(intake.SHA, tarball.sha256),
+        "tarball name is not the one the fan-out lanes look for")
+    directories = {str(parent) for name in files
+                   for parent in PurePosixPath(name).parents} - {"."}
+    try:
+        size, digest = intake._hash_path(tarball.path)
+        intake._require((size, digest) == (tarball.bytes, tarball.sha256),
+                        "tarball differs from its record")
+        # The tar lane's own readback: every member, mode, owner, time and byte.
+        intake._require(producer._readback(tarball.path, root, files, directories)
+                        == tarball.sha256, "tarball changed while it was read")
+    except (producer.Refused, tarfile.TarError, OSError, EOFError):
+        raise Refused("tarball is not the tar lane's archive of the staged tree") from None
