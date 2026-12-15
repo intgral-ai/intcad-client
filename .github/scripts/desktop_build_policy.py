@@ -17,7 +17,8 @@ import re
 import stat
 import subprocess
 import sys
-from pathlib import Path
+import tempfile
+from pathlib import Path, PurePosixPath
 
 REPOSITORY = "intgral-ai/intcad-client"
 REPOSITORY_ID = 1472230509
@@ -63,6 +64,10 @@ ACCOUNT_KEYS = (
 )
 MAX_ACCOUNT_CONFIG_BYTES = 4096
 MAX_COMMIT_OBJECT_BYTES = 1024 * 1024
+GIT_TIMEOUT = 30
+MAX_CARGO_CONFIG_BYTES = 256 * 1024
+# The files Cargo reads in each `.cargo` directory it searches.
+CARGO_CONFIG_NAMES = ("config.toml", "config")
 # develop's build_stamps accepts SOURCE_DATE_EPOCH up to 9999-12-31T23:59:59Z.
 LAST_FOUR_DIGIT_YEAR = 253_402_300_799
 # Exactly the variables develop's build scripts read for a release
@@ -77,6 +82,14 @@ _ORIGIN = re.compile(r"https://(\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9.-]+)(?::([0-9]{1,5
 _HOST_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
 _EPOCH = re.compile(r"[1-9][0-9]{0,11}")
 _COMMITTER = re.compile(rb"committer [^\n]*> ([0-9]{1,12}) [+-][0-9]{4}")
+# A top-level `env` key in any TOML form ([env], [env.X], env.X =, env = {...},
+# quoted), and `include`, which could pull one in from another file. This
+# over-matches (a nested key named env, a trailing comment) and so fails
+# closed; it never under-matches a key written without escapes.
+_CARGO_FORBIDDEN_KEY = re.compile(
+    r"""(?:^|[\[.,{])[ \t]*(?:env|"env"|'env'|include|"include"|'include')[ \t]*[\].=]""", re.M)
+# TOML escapes could spell either key inside a quoted key.
+_TOML_ESCAPE = re.compile(r"\\[uUx]")
 
 
 class PolicyError(ValueError):
@@ -267,14 +280,36 @@ def commit_time(raw, commit):
     return seconds
 
 
+def _git_environment(home):
+    """The hardened Git environment of ``package_inputs``: no runner configuration."""
+    return dict(os.environ) | {
+        "GIT_NO_REPLACE_OBJECTS": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_ATTR_NOSYSTEM": "1",
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(home),
+    }
+
+
 def read_commit(candidate, commit):
-    """The raw commit object from the candidate checkout's object store."""
-    result = subprocess.run(
-        ["git", "--no-replace-objects", "-C", str(candidate), "-c", "core.fsmonitor=false",
-         "cat-file", "commit", commit],
-        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-        env=os.environ | {"GIT_NO_REPLACE_OBJECTS": "1"},
-    )
+    """The raw commit object from the candidate checkout's object store.
+
+    Git runs with no system, global or XDG configuration, no replacement
+    objects, an empty home and a 30-second timeout. ``commit_time`` checks the
+    returned bytes against the commit ID in any case.
+    """
+    with tempfile.TemporaryDirectory(prefix="intcad-git-home-") as home:
+        try:
+            result = subprocess.run(
+                ["git", "--no-replace-objects", "-C", str(candidate), "-c", "core.fsmonitor=false",
+                 "cat-file", "commit", commit],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                env=_git_environment(home), timeout=GIT_TIMEOUT,
+            )
+        except (OSError, subprocess.SubprocessError):
+            raise PolicyError("cannot read the admitted commit object") from None
     require(result.returncode == 0, "cannot read the admitted commit object")
     return result.stdout
 
@@ -329,15 +364,77 @@ def release_env(candidate):
     return env
 
 
+def merge_disjoint(base, extra, label):
+    """``base`` plus ``extra``; neither may override the other."""
+    require(type(base) is dict and type(extra) is dict, "invalid build environment")
+    # Windows variable names ignore case.
+    overlap = {key.upper() for key in base} & {key.upper() for key in extra}
+    require(not overlap, f"{label} may not override the build environment: " + ", ".join(sorted(overlap)))
+    return base | extra
+
+
 def merge_release_env(base, release):
     """``base`` plus the release values; neither may override the other."""
-    require(type(base) is dict and type(release) is dict, "invalid build environment")
-    # Windows variable names ignore case.
-    overlap = {key.upper() for key in base} & {key.upper() for key in release}
-    require(not overlap, "release values may not override the build environment: "
-            + ", ".join(sorted(overlap)))
+    merged = merge_disjoint(base, release, "release values")
     validate_release_env(release)
-    return base | release
+    return merged
+
+
+def _cargo_config_text(path):
+    label = f"Cargo config {path}"
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise PolicyError(f"{label} is unreadable") from None
+    require(stat.S_ISREG(info.st_mode), f"{label} is not a regular file")
+    require(info.st_size <= MAX_CARGO_CONFIG_BYTES, f"{label} exceeds its size bound")
+    try:
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+        with os.fdopen(descriptor, "rb") as file:
+            raw = file.read(MAX_CARGO_CONFIG_BYTES + 1)
+    except OSError:
+        raise PolicyError(f"{label} is unreadable") from None
+    require(len(raw) <= MAX_CARGO_CONFIG_BYTES, f"{label} exceeds its size bound")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise PolicyError(f"{label} is not UTF-8") from None
+
+
+def require_no_cargo_env(root, build_dir):
+    """Refuse a candidate whose Cargo configuration could set the build's environment.
+
+    Cargo reads ``.cargo/config.toml`` and ``.cargo/config`` in the directory
+    it runs in and in every parent. Of those, ``build_dir`` up to the checkout
+    ``root`` are candidate data; an ``[env]`` table there could set or force
+    the release variables. Python 3.10 has no TOML reader, so the scan is
+    textual and fails closed (see ``_CARGO_FORBIDDEN_KEY``). This is defence in
+    depth: the build-info record check of the shipped program is the backstop.
+    """
+    root = Path(root)
+    relative = PurePosixPath(build_dir)
+    require(not relative.is_absolute() and ".." not in relative.parts, "invalid Cargo build directory")
+    for directory in (root.joinpath(*part.parts) for part in (relative, *relative.parents)):
+        cargo = directory / ".cargo"
+        try:
+            info = os.lstat(cargo)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            raise PolicyError(f"Cargo config directory {cargo} is unreadable") from None
+        require(stat.S_ISDIR(info.st_mode), f"Cargo config directory {cargo} is not a directory")
+        for name in CARGO_CONFIG_NAMES:
+            text = _cargo_config_text(cargo / name)
+            if text is None:
+                continue
+            code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+            require(_TOML_ESCAPE.search(code) is None,
+                    f"Cargo config {cargo / name} uses a TOML escape; it may not name an [env] table")
+            require(_CARGO_FORBIDDEN_KEY.search(code) is None,
+                    f"Cargo config {cargo / name} sets an [env] table or an include; "
+                    "the release environment is control data")
 
 
 def _environment_sha256(env):

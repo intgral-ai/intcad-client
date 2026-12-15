@@ -176,6 +176,63 @@ class BuildTimingTests(unittest.TestCase):
             with self.subTest(label=label), self.assertRaises(build.policy.PolicyError):
                 run_build(broken)
 
+    def test_sandbox_cache_values_may_not_override_the_offline_or_release_values(self):
+        from test_desktop_build_native import release_values
+
+        class RecordingSandbox:
+            def __init__(self):
+                self.phases = []
+
+            def run(self, phase, argv, **kwargs):
+                self.phases.append(phase)
+                return b"{}" if phase == "cargo metadata" else b""
+
+        for label, cache_env in (("CARGO_HOME", {"CARGO_HOME": "/sccache-data"}),
+                                 ("PATH", {"PATH": "/sccache-bin"}),
+                                 ("SOURCE_DATE_EPOCH", {"SOURCE_DATE_EPOCH": "315532800"}),
+                                 ("case-folded", {"cargo_net_offline": "false"})):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                (root / "candidate").mkdir()
+                scratch = root / "scratch"
+                scratch.mkdir()
+                sandbox = RecordingSandbox()
+                cache = {"env": {"RUSTC_WRAPPER": build.CACHE_BINARY_MOUNT} | cache_env,
+                         "readonly": {}, "writable": {root / "cache": build.CACHE_DIRECTORY_MOUNT}}
+                with real_stdout(), \
+                        patch.object(build.policy, "resolved_engine", return_value="test-engine"), \
+                        patch.object(build, "dependency_proxy", return_value=nullcontext()), \
+                        patch.object(build, "prepare_sandbox_cache", return_value=cache), \
+                        self.assertRaisesRegex(build.policy.PolicyError, "override"):
+                    build.build_and_test(sandbox, root / "candidate", root / "toolchain", scratch,
+                                         root / "out", release_env=release_values())
+                self.assertNotIn("sccache wrapper probe", sandbox.phases)
+                self.assertNotIn("desktop build", sandbox.phases)
+
+    def test_a_candidate_cargo_env_table_is_refused_before_any_sandbox_step(self):
+        class RecordingSandbox:
+            def __init__(self):
+                self.phases = []
+
+            def run(self, phase, argv, **kwargs):
+                self.phases.append(phase)
+                return b""
+
+        for place in ("desktop/.cargo/config.toml", ".cargo/config"):
+            with self.subTest(place=place), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                config = root / "candidate" / place
+                config.parent.mkdir(parents=True)
+                config.write_text('[env]\nSOLIDCRAFT_RELEASE = { value = "0", force = true }\n')
+                (root / "candidate/desktop").mkdir(exist_ok=True)
+                scratch = root / "scratch"
+                scratch.mkdir()
+                sandbox = RecordingSandbox()
+                with real_stdout(), patch.object(build, "dependency_proxy", return_value=nullcontext()), \
+                        self.assertRaisesRegex(build.policy.PolicyError, "Cargo config"):
+                    build.build_and_test(sandbox, root / "candidate", root / "toolchain", scratch, root / "out")
+                self.assertEqual(sandbox.phases, [])
+
     def test_trusted_release_runner_retains_cargo_argv_and_native_checks(self):
         from unittest.mock import Mock
 

@@ -675,6 +675,18 @@ class DesktopBuildNativeTest(unittest.TestCase):
                 with self.assertRaisesRegex(policy.PolicyError, "untracked"):
                     self.native.verify_source(repo, policy.SOURCE_COMMIT)
 
+    def test_source_gate_rejects_a_committed_cargo_env_table(self):
+        for place in ("desktop/.cargo/config.toml", ".cargo/config.toml"):
+            with self.subTest(place=place), tempfile.TemporaryDirectory() as temporary:
+                repo, _ = source_repository(temporary)
+                config = repo / place
+                config.parent.mkdir(parents=True)
+                config.write_text('[env]\nSOURCE_DATE_EPOCH = { value = "315532800", force = true }\n')
+                git(repo, "add", ".")
+                git(repo, "commit", "-qm", "cargo env")
+                with pinned_source(repo), self.assertRaisesRegex(policy.PolicyError, "Cargo config"):
+                    self.native.verify_source(repo, policy.SOURCE_COMMIT)
+
     def test_source_gate_rejects_tracked_symlink(self):
         with tempfile.TemporaryDirectory() as temporary:
             repo, _ = source_repository(temporary)

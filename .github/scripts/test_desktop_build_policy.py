@@ -380,6 +380,117 @@ class SourceDateEpochTests(unittest.TestCase):
             with self.assertRaises(policy.PolicyError):
                 policy.source_date_epoch(repo, "0" * 40)
 
+            # Git reads no system, global or XDG configuration of the runner.
+            hostile = Path(temp) / "hostile"
+            (hostile / ".config/git").mkdir(parents=True)
+            bad = "[core]\n\tbare = notabool\n"
+            for path in (hostile / ".gitconfig", hostile / ".config/git/config", hostile / "system"):
+                path.write_text(bad)
+            with patch.dict(os.environ, {"HOME": str(hostile), "XDG_CONFIG_HOME": str(hostile / ".config"),
+                                         "GIT_CONFIG_SYSTEM": str(hostile / "system")}):
+                for name in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_COUNT"):
+                    os.environ.pop(name, None)
+                self.assertEqual(policy.source_date_epoch(repo, head), COMMITTER_TIME)
+
+    def test_the_commit_object_is_read_with_a_hardened_git_and_a_timeout(self):
+        calls = []
+
+        def run(argv, **options):
+            calls.append((argv, options))
+            home = Path(options["env"]["HOME"])
+            self.assertTrue(home.is_dir())
+            self.assertEqual(list(home.iterdir()), [])
+            return subprocess.CompletedProcess(argv, 0, commit_object(), b"")
+
+        with patch.object(policy.subprocess, "run", side_effect=run), \
+                patch.dict(os.environ, {"HOME": "/runner/home", "GIT_CONFIG_GLOBAL": "/runner/gitconfig"}):
+            self.assertEqual(policy.read_commit(Path("/candidate"), "a" * 40), commit_object())
+        argv, options = calls[0]
+        self.assertEqual(argv[:4], ["git", "--no-replace-objects", "-C", "/candidate"])
+        self.assertEqual(argv[-3:], ["cat-file", "commit", "a" * 40])
+        self.assertEqual(options["timeout"], 30)
+        env = options["env"]
+        self.assertEqual({key: env[key] for key in (
+            "GIT_NO_REPLACE_OBJECTS", "GIT_TERMINAL_PROMPT", "GIT_CONFIG_NOSYSTEM",
+            "GIT_CONFIG_GLOBAL", "GIT_ATTR_NOSYSTEM")},
+            {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1",
+             "GIT_CONFIG_GLOBAL": os.devnull, "GIT_ATTR_NOSYSTEM": "1"})
+        self.assertEqual(env["XDG_CONFIG_HOME"], env["HOME"])
+        self.assertNotEqual(env["HOME"], "/runner/home")
+        for failure in (subprocess.TimeoutExpired(["git"], 30), OSError("no git")):
+            with self.subTest(failure=type(failure).__name__), \
+                    patch.object(policy.subprocess, "run", side_effect=failure), \
+                    self.assertRaisesRegex(policy.PolicyError, "commit object"):
+                policy.read_commit(Path("/candidate"), "a" * 40)
+
+
+class CargoEnvTableTests(unittest.TestCase):
+    """A candidate Cargo configuration may not set the build's environment."""
+
+    def tree(self, files):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        (root / "desktop/src").mkdir(parents=True)
+        for relative, raw in files.items():
+            path = root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(raw.encode() if isinstance(raw, str) else raw)
+        return root
+
+    def test_configs_without_an_env_table_are_accepted(self):
+        for label, files in {
+            "none": {},
+            "build and target settings": {
+                "desktop/.cargo/config.toml": '[build]\ntarget-dir = "envy"\n'
+                                              '[target.x86_64-unknown-linux-gnu]\nlinker = "cc"\n'
+                                              '[alias]\nenv-check = "check"\n# [env] in a comment\n',
+                ".cargo/config": '[net]\noffline = true\n'},
+            "outside the search path": {"desktop/src/.cargo/config.toml": "[env]\nX = '1'\n",
+                                        "other/.cargo/config.toml": "[env]\nX = '1'\n"},
+        }.items():
+            with self.subTest(label=label):
+                policy.require_no_cargo_env(self.tree(files), "desktop")
+
+    def test_an_env_table_on_the_cargo_search_path_is_refused(self):
+        for place in ("desktop/.cargo/config.toml", "desktop/.cargo/config",
+                      ".cargo/config.toml", ".cargo/config"):
+            for label, text in {
+                "table": '[env]\nSOLIDCRAFT_RELEASE = "0"\n',
+                "spaced table": '[ env ]\nX = "1"\n',
+                "quoted table": '["env"]\nX = "1"\n',
+                "literal quoted table": "['env']\nX = '1'\n",
+                "sub-table": '[env.SOURCE_DATE_EPOCH]\nvalue = "1"\nforce = true\n',
+                "dotted key": 'env.SOLIDCRAFT_VERSION = "9.9.9"\n',
+                "inline table": 'env = { INTCAD_PRODUCT_HTTPS_ORIGIN = "https://x.test" }\n',
+                "escaped key": '"\\u0065nv".X = "1"\n',
+                "after another table": '[build]\njobs = 2\n\n[env]\nX = "1"\n',
+                "include": 'include = "elsewhere.toml"\n',
+            }.items():
+                with self.subTest(place=place, label=label), \
+                        self.assertRaisesRegex(policy.PolicyError, "Cargo config"):
+                    policy.require_no_cargo_env(self.tree({place: text}), "desktop")
+
+    def test_unreadable_or_linked_configs_are_refused(self):
+        root = self.tree({"desktop/.cargo/config.toml": b"\xff\xfe"})
+        with self.assertRaisesRegex(policy.PolicyError, "Cargo config"):
+            policy.require_no_cargo_env(root, "desktop")
+        root = self.tree({"elsewhere.toml": "[env]\nX = '1'\n"})
+        (root / "desktop/.cargo").mkdir()
+        (root / "desktop/.cargo/config.toml").symlink_to(root / "elsewhere.toml")
+        with self.assertRaisesRegex(policy.PolicyError, "Cargo config"):
+            policy.require_no_cargo_env(root, "desktop")
+        root = self.tree({"cargo-dir/config.toml": "[env]\nX = '1'\n"})
+        (root / ".cargo").symlink_to(root / "cargo-dir")
+        with self.assertRaisesRegex(policy.PolicyError, "Cargo config"):
+            policy.require_no_cargo_env(root, "desktop")
+        root = self.tree({"desktop/.cargo/config.toml/x": "directory"})
+        with self.assertRaisesRegex(policy.PolicyError, "Cargo config"):
+            policy.require_no_cargo_env(root, "desktop")
+        root = self.tree({"desktop/.cargo/config.toml": "# " + "x" * policy.MAX_CARGO_CONFIG_BYTES})
+        with self.assertRaisesRegex(policy.PolicyError, "Cargo config"):
+            policy.require_no_cargo_env(root, "desktop")
+
 
 class ReleaseEnvironmentTests(unittest.TestCase):
     def release_env(self, **environ):

@@ -138,6 +138,9 @@ def verify_source(candidate, admitted):
     policy.require(admitted == policy.SOURCE_COMMIT, "wrong admitted source commit")
     policy.verify_checkout(candidate)
     verify_raw_tree(candidate)
+    # Cargo runs in desktop/: no committed config on its search path may set
+    # the environment. The raw tree check above makes these the HEAD bytes.
+    policy.require_no_cargo_env(candidate, "desktop")
 
 
 def child_environment(scratch, environ=None, *, platform=None, receipt=None, release):

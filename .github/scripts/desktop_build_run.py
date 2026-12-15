@@ -366,15 +366,24 @@ def publish_binaries(tested, out, expected):
 
 def build_and_test(sandbox, candidate, toolchain, scratch, out, *, release_runner=None, cache_receipt=None,
                    release_env=None):
-    # ``release_env`` is policy.release_env(): main() always passes it. It is
-    # merged into the offline Cargo environment as control data and may not
-    # override an allowlisted value. The traced cache-qualification seam
-    # (``release_runner``) predates it and builds without release values.
+    # ``release_env`` is policy.release_env(), merged into the offline Cargo
+    # environment as control data; it may not override an allowlisted value.
+    # Only main(), the protected build whose payload is verified and packaged,
+    # passes it. The two other callers, the cache qualification controller
+    # (desktop_cache_desktop_controller) and the read-only cache rehearsal
+    # (desktop_cache_readonly_rehearsal), pass out=None and a release_runner:
+    # they publish no binary, and they compare traced compiler invocations with
+    # recipes pinned for exactly CARGO_ENV plus CARGO_NET_OFFLINE
+    # (desktop_cache_release_launch.release_mounts), so release values would
+    # only change what they measure.
     # Copy only source bytes into an explicit, read-only mount. The `.git`
     # checkout (including configuration), runner home and control are absent.
     source = scratch / "src"
     shutil.copytree(candidate, source, symlinks=True, ignore=shutil.ignore_patterns(".git"))
     source.chmod(0o755)
+    # Cargo runs in /src/desktop: no candidate config on its search path may
+    # set the environment. Checked on the exact bytes the sandbox mounts.
+    policy.require_no_cargo_env(source, "desktop")
     fetch_script = scratch / "fetch.py"
     shutil.copyfile(Path(__file__).with_name("desktop_build_fetch.py"), fetch_script)
     public = {source: "/src", toolchain: "/tools"}
@@ -412,7 +421,8 @@ def build_and_test(sandbox, candidate, toolchain, scratch, out, *, release_runne
                 cached = offline | {
                     "readonly": public | sandbox_cache["readonly"],
                     "writable": offline["writable"] | sandbox_cache["writable"],
-                    "env": offline["env"] | sandbox_cache["env"],
+                    "env": policy.merge_disjoint(offline["env"], sandbox_cache["env"],
+                                                 "sandbox cache values"),
                 }
                 try:
                     probe = sandbox.run(
