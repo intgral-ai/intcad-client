@@ -26,8 +26,8 @@ Flatpak, and the application looks in ``<program folder>/../lib/intcad``
 and ``/app/lib/intcad/mastra-agent``.
 
 Reviewed values that the admitted tree does not carry are constants here:
-the Arch dependencies (derived from the installed files; see
-``ARCH_DEPENDENCIES``), the Flatpak permissions of the published v0.1.3
+the Arch dependencies (the Arch names of the admitted recipe's DEB
+dependencies; see ``DEB_TO_ARCH``), the Flatpak permissions of the published v0.1.3
 package with network access added for the built-in agent, and one GNOME 51
 runtime and SDK commit.
 
@@ -60,6 +60,7 @@ import tarfile
 from types import MappingProxyType
 from typing import Mapping
 
+import linux_format_readback as readback
 import linux_tar_formats as formats
 import linux_tarball_workflow as intake
 import make_linux_tarball as producer
@@ -70,27 +71,47 @@ import package_tools
 
 Refused = intake.Refused
 
-# The Arch packages the installed files need, derived on 2026-12-14 and
-# installed by pacman 7.1 from these names with nothing missing:
-# * linked (``readelf -d`` NEEDED, each soname's owner from ``pacman -F``):
-#   ``intcad`` (the debug build of the bin target from develop; no release
-#   binary existed) needs libc/libm (glibc), libgcc_s (libgcc, which gcc-libs
-#   pulls in), libglib-2.0/libgobject-2.0 (glib2), libgtk-3/libgdk-3 (gtk3) and
-#   libwebkit2gtk-4.1/libjavascriptcoregtk-4.1 (webkit2gtk-4.1); the bundled
-#   ``node`` and the three native add-ons need glibc, libgcc_s and libstdc++
-#   (gcc-libs pulls in libgcc and libstdc++).
-# * loaded at run time, so not in NEEDED and kept from the published v0.1.3
-#   package: libvulkan.so.1 (vulkan-icd-loader; the name is in the binary) and
-#   libxkbcommon (the xkbcommon-dl crate in Cargo.lock).
-# * hicolor-icon-theme owns the icon folders the package installs into.
-# The X11 and Wayland libraries the candidate's deb and rpm recipe also names
-# (libx11, libxcb, libxcursor, libxi, wayland) are dependencies of gtk3.
-# libxkbcommon-x11 is not: today it arrives only through webkit2gtk-4.1's
-# GStreamer chain. It is loaded at run time on X11 and is not declared here.
+# The Arch package's dependencies mirror the DEB dependencies of the admitted
+# recipe, desktop/packaging/linux/nfpm.yaml, and must change with it: the
+# recipe is read when the inputs are assembled, every DEB entry must be a key
+# here, and the mapped packages with ARCH_EXTRA must be exactly
+# ARCH_DEPENDENCIES, or the assembly is refused. The recipe names the libraries
+# the program loads at run time as well as the ones it links, so nothing is
+# left to another package's dependencies: winit loads libxkbcommon-x11 with
+# dlopen and does not start on X11 without it.
+DEB_TO_ARCH = MappingProxyType({
+    "libc6 (>= 2.35)": "glibc",
+    "libgcc-s1": "gcc-libs",
+    "libxkbcommon0": "libxkbcommon",
+    "libxkbcommon-x11-0": "libxkbcommon-x11",
+    "libwayland-client0": "wayland",
+    "libx11-6": "libx11",
+    "libx11-xcb1": "libx11",
+    "libxcb1": "libxcb",
+    "libxcursor1": "libxcursor",
+    "libxi6": "libxi",
+    "libvulkan1 | libegl1": "vulkan-icd-loader",
+    "libgtk-3-0t64 | libgtk-3-0": "gtk3",
+    "libwebkit2gtk-4.1-0": "webkit2gtk-4.1",
+})
+# What the recipe does not name and Arch needs: intcad links libglib-2.0 and
+# libgobject-2.0 directly (readelf NEEDED; a DEB gets them with GTK), the
+# bundled Node links libstdc++, which Arch's gcc-libs brings with libgcc, and
+# the package installs icons into folders hicolor-icon-theme owns.
+ARCH_EXTRA = ("glib2", "hicolor-icon-theme")
 ARCH_DEPENDENCIES = (
-    "glibc", "gcc-libs", "glib2", "gtk3", "webkit2gtk-4.1",
-    "libxkbcommon", "vulkan-icd-loader", "hicolor-icon-theme",
+    "glibc", "gcc-libs", "glib2", "gtk3", "webkit2gtk-4.1", "libxkbcommon",
+    "libxkbcommon-x11", "wayland", "libx11", "libxcb", "libxcursor", "libxi",
+    "vulkan-icd-loader", "hicolor-icon-theme",
 )
+# The recipe's DEB recommendations and their Arch names. The lane's .PKGINFO
+# writer has only ``depend`` lines (linux_tar_formats.produce_arch), so these
+# are recorded in the evidence and not declared in the package.
+DEB_RECOMMENDS_TO_ARCH = MappingProxyType({
+    "mesa-vulkan-drivers": "vulkan-driver",
+    "libegl-mesa0": "mesa",
+    "xdg-desktop-portal": "xdg-desktop-portal",
+})
 # The finish-args of the v0.1.3 manifest
 # (packaging/linux/flatpak/ai.intgral.intcad.bundle.yml), and network access,
 # which v0.1.3 withheld: the built-in agent has to reach the model service.
@@ -379,6 +400,7 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
             and runtime_check.runtime_commit == FLATPAK_RUNTIME_COMMITS["runtime"]),
         "runtime check is not of this staged tree in the pinned runtime")
     members = _kit_plan(kind, tools)
+    optional = _arch_dependencies(candidate) if kind == "arch" else None
     if image is None:
         image = package_tools.host_image(tools)
     base._verify_staged(staged, base._identity(release, agent, rows, candidate,
@@ -408,7 +430,12 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
                    "imageVersion": image.image_version,
                    "architecture": image.architecture},
         tarball={"name": tarball.name, "bytes": tarball.bytes},
-        **({"dependencies": list(ARCH_DEPENDENCIES)} if kind == "arch" else {}),
+        **({"dependencies": list(ARCH_DEPENDENCIES),
+            "optionalDependenciesNotDeclared": optional,
+            "dependencySource": {
+                "path": base.RECIPES + "nfpm.yaml",
+                "gitBlob": candidate.blobs[base.RECIPES + "nfpm.yaml"][1]}}
+           if kind == "arch" else {}),
         members=[{"member": name, "sha256": digests[name],
                   "bytes": len(member["raw"]), "mode": f"{member['mode']:04o}",
                   **({"origin": "generated"} if member["tool"] is None else
@@ -511,6 +538,29 @@ def _kit_plan(kind, tools):
                 re.fullmatch(r"[a-z0-9@_+.-]+(?:[<>=]{1,2}[a-zA-Z0-9:._+-]+)?", name)
                 for name in ARCH_DEPENDENCIES), "invalid Arch dependency list")
     return members
+
+
+def _arch_dependencies(candidate):
+    """Require the Arch list to mirror the admitted recipe; return the optional names."""
+    raw = base._source_bytes(candidate, base.RECIPES + "nfpm.yaml", 64 * 1024)
+    try:
+        declared = readback.recipe_declarations(raw)["deb"]
+    except producer.Refused as error:
+        raise Refused(str(error)) from None
+    for entry in declared["depends"]:
+        intake._require(entry in DEB_TO_ARCH,
+                        f"DEB dependency {entry!r} has no Arch package in DEB_TO_ARCH")
+    for entry in declared["recommends"]:
+        intake._require(entry in DEB_RECOMMENDS_TO_ARCH,
+                        f"DEB recommendation {entry!r} has no Arch package in "
+                        "DEB_RECOMMENDS_TO_ARCH")
+    mirrored = {DEB_TO_ARCH[entry] for entry in declared["depends"]} | set(ARCH_EXTRA)
+    intake._require(
+        mirrored == set(ARCH_DEPENDENCIES) and len(set(ARCH_DEPENDENCIES)) == len(ARCH_DEPENDENCIES),
+        "Arch dependencies differ from the admitted recipe's DEB dependencies: "
+        f"{sorted(mirrored ^ set(ARCH_DEPENDENCIES))}")
+    return [DEB_RECOMMENDS_TO_ARCH[entry] for entry in DEB_RECOMMENDS_TO_ARCH
+            if entry in declared["recommends"]]
 
 
 def _flatpak_metadata():

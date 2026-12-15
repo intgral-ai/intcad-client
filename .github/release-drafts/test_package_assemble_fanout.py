@@ -22,9 +22,32 @@ import linux_tarball_workflow as intake
 import make_linux_tarball as producer
 import package_assemble as assemble_module
 import package_assemble_fanout as fanout_module
+from test_linux_format_readback import RECIPE
 from test_package_assemble import Case, TOOL_BYTES, sha, tree_digest
 
+NFPM = "desktop/packaging/linux/nfpm.yaml"
+
 FANOUT = ("arch", "flatpak")
+# The DEB dependencies of the candidate's own recipe (nfpm.yaml:36-55).
+DEB_DEPENDS = [
+    "libc6 (>= 2.35)", "libgcc-s1", "libxkbcommon0", "libxkbcommon-x11-0",
+    "libwayland-client0", "libx11-6", "libx11-xcb1", "libxcb1", "libxcursor1", "libxi6",
+    "libvulkan1 | libegl1", "libgtk-3-0t64 | libgtk-3-0", "libwebkit2gtk-4.1-0"]
+DEB_RECOMMENDS = ["mesa-vulkan-drivers", "libegl-mesa0", "xdg-desktop-portal"]
+ARCH_DEPENDS = [
+    "glibc", "gcc-libs", "glib2", "gtk3", "webkit2gtk-4.1", "libxkbcommon",
+    "libxkbcommon-x11", "wayland", "libx11", "libxcb", "libxcursor", "libxi",
+    "vulkan-icd-loader", "hicolor-icon-theme"]
+
+
+def recipe(depends=DEB_DEPENDS, recommends=DEB_RECOMMENDS):
+    """The fixture recipe with the given DEB dependency lists."""
+    start, end = RECIPE.index(b"  deb:\n"), RECIPE.index(b"  rpm:\n")
+    lines = ["  deb:", "    depends:", *(f"      - {item}" for item in depends)]
+    if recommends:
+        lines += ["    recommends:", *(f"      - {item}" for item in recommends)]
+    return RECIPE[:start] + ("\n".join(lines) + "\n").encode() + RECIPE[end:]
+
 V013_FINISH_ARGS = [
     "--socket=wayland", "--socket=x11", "--share=ipc", "--device=dri",
     "--filesystem=xdg-documents",
@@ -64,6 +87,8 @@ class FanoutCase(Case):
         version = patch.object(producer.payload, "PRODUCT_VERSION", "99.0.0")
         version.start()
         self.addCleanup(version.stop)
+        (self.source / NFPM).write_bytes(recipe())
+        self.rebind()
         self.staged = assemble_module.stage(self.release, self.agent(),
                                             self.root / "shared", source=self.source)
         self.tarball = self.write_tarball("tarball")
@@ -134,11 +159,50 @@ class FanoutTests(FanoutCase):
 
     def test_arch_declares_the_published_dependencies(self):
         pins, _ = self.lane(self.fanout("arch"))
-        self.assertEqual(pins["dependencies"], [
-            "glibc", "gcc-libs", "glib2", "gtk3", "webkit2gtk-4.1",
-            "libxkbcommon", "vulkan-icd-loader", "hicolor-icon-theme"])
+        self.assertEqual(pins["dependencies"], ARCH_DEPENDS)
         self.assertEqual(set(pins), {"format", "bindingSha256", "tarballSha256", "tools",
                                      "dependencies"})
+        toolchain = json.loads(self.fanout("arch", "evidence").evidence["toolchain"]
+                               .read_bytes())
+        self.assertEqual(toolchain["dependencies"], ARCH_DEPENDS)
+        # The lane writes only ``depend`` lines, so these are recorded, not declared.
+        self.assertEqual(toolchain["optionalDependenciesNotDeclared"],
+                         ["vulkan-driver", "mesa", "xdg-desktop-portal"])
+        self.assertEqual(toolchain["dependencySource"]["path"], NFPM)
+
+    def test_arch_dependencies_follow_the_admitted_recipe(self):
+        def changed(depends=DEB_DEPENDS, recommends=DEB_RECOMMENDS):
+            (self.source / NFPM).write_bytes(recipe(depends, recommends))
+            self.rebind()
+            staged = assemble_module.stage(
+                self.release, self.agent(),
+                self.root / f"staged-{len(list(self.root.iterdir()))}", source=self.source)
+            raw = tar_gz("intcad-99.0.0-linux-x86_64", staged.stage, staged.files)
+            path = self.root / f"tar-{len(list(self.root.iterdir()))}" \
+                / "intcad-99.0.0-linux-x86_64.tar.gz"
+            path.parent.mkdir()
+            path.write_bytes(raw)
+            return {"staged": staged, "tarball": fanout_module.Tarball(
+                path=path, name=path.name, sha256=sha(raw), bytes=len(raw))}
+
+        cases = {
+            "a new DEB dependency": (
+                "no Arch package", {"depends": [*DEB_DEPENDS, "libfoo1"]}),
+            "a new alternative": (
+                "no Arch package", {"depends": [*DEB_DEPENDS[:-1], "libwebkit2gtk-4.1-0 | x"]}),
+            "a dropped DEB dependency": (
+                "differ from the admitted recipe", {"depends": DEB_DEPENDS[:-4] + DEB_DEPENDS[-3:]}),
+            "a new recommendation": (
+                "no Arch package", {"recommends": [*DEB_RECOMMENDS, "fonts-foo"]}),
+        }
+        for label, (message, options) in cases.items():
+            with self.subTest(label):
+                self.refuses(message, **changed(**options))
+                # Flatpak declares no package dependencies.
+                self.fanout("flatpak", f"flatpak-{label[:8].replace(' ', '-')}",
+                            **changed(**options))
+        # The same list in another order, or without recommendations, is the same.
+        self.fanout("arch", "reordered", **changed(depends=DEB_DEPENDS[::-1], recommends=[]))
 
     def test_flatpak_metadata_adds_only_network_to_the_published_permissions(self):
         artifacts = self.fanout("flatpak")
