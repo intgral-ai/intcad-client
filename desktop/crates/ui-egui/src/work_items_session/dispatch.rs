@@ -222,8 +222,12 @@ pub(crate) fn approval_title(app: &SolveApp, command: &str) -> String {
     let key = Kind::from_command(command)
         .map(|kind| kind.command().trim_start_matches("work_item."))
         .unwrap_or_default();
-    crate::i18n::Locale::for_language(&app.preferences.language)
-        .format(&format!("ui.window_work_approve_{key}"), &[])
+    let locale = crate::i18n::Locale::for_language(&app.preferences.language);
+    let id = format!("ui.window_work_approve_{key}");
+    let title = locale.format(&id, &[]);
+    // A tool with no question of its own (a read) still says in plain words what it is, never
+    // its raw command or message id.
+    if title == id { locale.format("ui.window_work_action_approval", &[]) } else { title }
 }
 
 fn matches_property(value: &Value, property: &Value) -> bool {

@@ -9532,6 +9532,9 @@ fn packaged_work_item_approval_titles_are_plain_in_english_and_chinese() {
             let shown = ui::agent_chat::test_permission_title(&mut usable.app, title);
             assert_eq!(shown, expected, "{language}: {title} is shown plainly");
         }
+        // A read has no question of its own: it still says what it is in plain words.
+        let generic = ui::agent_chat::test_permission_title(&mut usable.app, "intcad-app_work_item_list");
+        assert_eq!(generic, if language == "en" { "Run this Work Items action?" } else { "是否执行这项工作事项操作？" });
         usable.app.agent_chat.items.clear();
     }
 }
@@ -9627,6 +9630,24 @@ fn packaged_callback(lines: &[Value]) -> Option<Value> {
 fn packaged_callback_reply(lines: &[Value]) -> Option<Value> {
     let callback = packaged_callback(lines)?;
     lines.iter().find(|line| line["id"] == callback["id"] && (line.get("result").is_some() || line.get("error").is_some())).cloned()
+}
+
+#[test]
+fn an_inherited_lane_does_not_accept_the_packaged_spelling() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut host = Goal::new();
+    bind_window_goal_on_copy(&mut host);
+    let (billing, scope) = SaveBridgeAccount::install_in(&mut host.app, &host.root, "alice");
+    settle_ready_window(&mut host);
+    let before = host.git.text(&["show-ref"]).unwrap();
+    let reply = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope, true, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"work_item_list","arguments":{}}
+    })).recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(reply["error"]["code"], -32602, "the packaged spelling is not the inherited lane's tool: {reply}");
+    assert!(reply["error"]["message"].as_str().unwrap_or_default().contains("unknown tool"), "{reply}");
+    assert_eq!(billing.began(), 0, "the unknown name was not billed");
+    assert_eq!(host.git.text(&["show-ref"]).unwrap(), before, "the unknown name wrote nothing");
 }
 
 #[test]
