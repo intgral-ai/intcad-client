@@ -72,7 +72,7 @@ const TARGETS = {
 /**
  * Packages left out with everything only they need. Each is reached from the agent only by an
  * `import()` that runs when its feature is used, or is declared but imported by no file;
- * `where` names the importing file.
+ * `where` names the importing file, or says that no file imports it.
  */
 const LEFT_OUT = [
   { feature: "browser automation tools", packages: ["@mastra/agent-browser", "@mastra/stagehand"], where: "@mastra/code-sdk dist/onboarding/settings.js" },

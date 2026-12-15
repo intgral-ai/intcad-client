@@ -42,7 +42,9 @@ The table records the restored donor bytes. On the owner's decision of
 `hono-openapi` (`AGENT-LICENCE-REVIEW.md`); its row in `SOURCES.tsv` is
 `derived` and carries its current digest. The private Linux controller
 (`packages/mastra-runtime/private-linux/inputs.json`) still pins the donor
-digest above.
+digest above, so a real `admit.py build` now stops with a digest mismatch on
+this file. No workflow runs that controller; the release pipeline builds the
+Agent with its own pinned tools.
 
 `stage-agent.sh` removes its destination before copying, as the donor did.
 Pass it a new destination outside the built folder: a destination that is
