@@ -146,6 +146,14 @@ def system_row(name, raw, path, runner="macos-15", **more):
             "origin": {"kind": "system", "path": str(path)}, **more}
 
 
+def apple_row(name, identifier, runner="macos-15", **more):
+    """An Apple program of the runner image, trusted by its platform signature."""
+    return {"name": name, "version": None, "url": None, "sha256": None, "bytes": None,
+            "format": "raw", "runner": runner, "executable": None, "measured": True,
+            "origin": {"kind": "apple-platform", "path": f"/usr/bin/{name}",
+                       "identifier": identifier}, **more}
+
+
 RUNNERS = {
     "ubuntu-22.04": {"imageOS": "ubuntu22", "architecture": "X64",
                      "imageVersion": None},
@@ -216,13 +224,58 @@ class LockTests(Case):
             {"ubuntu-22.04": ("ubuntu22", "X64", None),
              "windows-2025": ("win25", "X64", None),
              "macos-15": ("macos15", "ARM64", None)})
-        unmeasured = sorted(name for name, tool in lock.tools.items()
-                            if not tool.measured)
-        self.assertEqual(unmeasured, ["codesign", "hdiutil"])
-        for name in unmeasured:
-            with self.assertRaisesRegex(tools.Refused, "not measured"):
-                lock.tool(name)
+        self.assertEqual([name for name, tool in lock.tools.items()
+                          if not tool.measured], [])
         self.assertRegex(lock.sha256, r"\Asha256:[0-9a-f]{64}\Z")
+
+    def test_reviewed_lock_pins_the_signing_and_zsync_tools(self):
+        lock = tools.load_tool_lock(HERE / "package_tools.lock.json")
+        minisign = lock.tool("minisign")
+        # jedisct1's static build: no library of the runner is loaded.
+        self.assertEqual(
+            (minisign.version, minisign.url, minisign.sha256, minisign.bytes,
+             minisign.format, minisign.runner, minisign.executable_path,
+             minisign.executable_sha256, minisign.executable_bytes),
+            ("0.12", "https://github.com/jedisct1/minisign/releases/download/0.12/"
+             "minisign-0.12-linux.tar.gz",
+             "sha256:9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73",
+             271043, "tar.gz", "ubuntu-22.04", "minisign-linux/x86_64/minisign",
+             "sha256:2c74dffcc1c9a5ee55957c60971998ace2b89f22585631594ec2152c588af8db",
+             288200))
+        zsyncmake = lock.tool("zsyncmake")
+        self.assertEqual(
+            (zsyncmake.version, zsyncmake.url, zsyncmake.sha256, zsyncmake.bytes,
+             zsyncmake.format, zsyncmake.runner, zsyncmake.executable_path,
+             zsyncmake.executable_sha256, zsyncmake.executable_bytes),
+            ("0.6.2-3ubuntu1", "https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/"
+             "pool/universe/z/zsync/zsync_0.6.2-3ubuntu1_amd64.deb",
+             "sha256:abe0e8d49e237682c51dd83006d6861cfc5d35abc30b4316afb94ca8ea9f5178",
+             77248, "deb", "ubuntu-22.04", "usr/bin/zsyncmake",
+             "sha256:555d009cf62542271794691d1e6b4d856f9d2605e0bcf36c6a5885cb1cadf665",
+             92408))
+        for tool in (minisign, zsyncmake):
+            self.assertIsNone(tool.origin)
+            self.assertIn(urlsplit(tool.url).hostname, tools.SOURCE_HOSTS)
+
+    def test_a_release_archive_with_appledouble_members_unpacks(self):
+        # The upstream minisign archive was packed on macOS: every member has
+        # a "._" companion, and both architectures are present.
+        program = b"\x7fELF static minisign"
+        archive = tar_bytes([
+            ("._minisign-linux", "file", b"mac", 0o755),
+            ("minisign-linux", "dir", None, 0o755),
+            ("minisign-linux/._x86_64", "file", b"mac", 0o755),
+            ("minisign-linux/x86_64", "dir", None, 0o755),
+            ("minisign-linux/x86_64/._minisign", "file", b"mac", 0o755),
+            ("minisign-linux/x86_64/minisign", "file", program, 0o755),
+            ("minisign-linux/aarch64", "dir", None, 0o755),
+            ("minisign-linux/aarch64/minisign", "file", b"\x7fELF arm", 0o755),
+        ], "w:gz")
+        lock, opener = self.one(archive, "tar.gz", runner="ubuntu-22.04", executable={
+            "path": "minisign-linux/x86_64/minisign", "sha256": sha(program),
+            "bytes": len(program)})
+        root = tools.fetch_tool(lock, "tool", self.root / "work", opener)
+        self.assertEqual(tools.tool_executable(lock, "tool", root).read_bytes(), program)
 
     def test_schema_refusals(self):
         good = entry("tool", b"x", "raw")
@@ -1165,14 +1218,17 @@ class OriginTests(Case):
                          "vcruntime140.dll")
         self.assertEqual((runtime.executable_sha256, runtime.executable_bytes,
                           runtime.version), REVIEWED_RUNTIME)
-        for name in ("hdiutil", "codesign"):
+        for name, identifier in (("hdiutil", "com.apple.hdiutil"),
+                                 ("codesign", "com.apple.security.codesign")):
             with self.subTest(name):
-                tool = lock.tools[name]
-                self.assertFalse(tool.measured)
+                tool = lock.tool(name)
                 self.assertEqual(dict(tool.origin),
-                                 {"kind": "system", "path": f"/usr/bin/{name}"})
+                                 {"kind": "apple-platform", "path": f"/usr/bin/{name}",
+                                  "identifier": identifier})
                 self.assertEqual(tool.runner, "macos-15")
-                self.assertIsNone(tool.url)
+                # No byte pin: the hosted image changes about weekly.
+                self.assertEqual((tool.url, tool.sha256, tool.bytes, tool.version),
+                                 (None,) * 4)
         self.assertFalse(hasattr(tools, "export_vc_runtime"))
         self.assertFalse(hasattr(tools, "receive_tool"))
 
@@ -1245,6 +1301,223 @@ class OriginTests(Case):
         program.symlink_to(self.root / "elsewhere")
         with self.assertRaises(tools.Refused):
             tools.take_system_tool(lock, "hdiutil", self.root / "link", image=SEQUOIA)
+
+
+DISPLAY = """Executable={path}
+Identifier={identifier}
+Format=Mach-O universal (x86_64 arm64e)
+CodeDirectory v=20400 size=1741 flags=0x0(none) hashes=44+7 location=embedded
+Platform identifier=15
+Hash type=sha256 size=32
+CandidateCDHash sha256=6a1f0d5c2b3e4f60718293a4b5c6d7e8f9012345
+Hash choices=sha256
+CDHash=6a1f0d5c2b3e4f60718293a4b5c6d7e8f9012345
+Signature size=4442
+Authority=Software Signing
+Authority=Apple Code Signing Certification Authority
+Authority=Apple Root CA
+Signed Time=27 Sep 2026 at 05:11:42
+Info.plist=not bound
+TeamIdentifier=not set
+Sealed Resources=none
+Internal requirements count=1 size=64
+"""
+
+
+class Codesign:
+    """Stands in for /usr/bin/codesign: it never reads a signature."""
+
+    def __init__(self, display=DISPLAY, verify=0, identifier="com.apple.hdiutil",
+                 shown=0, during=None):
+        self.display, self.verify, self.identifier = display, verify, identifier
+        self.shown, self.during, self.calls = shown, during, []
+
+    def __call__(self, argv):
+        argv = [str(part) for part in argv]
+        self.calls.append(argv)
+        if "--verify" in argv:
+            code = self.verify(argv) if callable(self.verify) else self.verify
+            return code, "" if code == 0 else f"{argv[-1]}: code object is not signed at all\n"
+        if self.during is not None:
+            self.during()
+        return self.shown, self.display.format(path=argv[-1], identifier=self.identifier)
+
+
+class ApplePlatformTests(Case):
+    """Apple's own tools are trusted by platform signature, not by a byte pin."""
+
+    def setUp(self):
+        super().setUp()
+        self.system = self.root / "system"
+        (self.system / "usr/bin").mkdir(parents=True)
+        self.program = self.system / "usr/bin/hdiutil"
+        self.program.write_bytes(b"\xca\xfe\xba\xbe hdiutil of this week's image")
+        (self.system / "usr/bin/codesign").write_bytes(b"\xca\xfe\xba\xbe codesign")
+        self.lock = self.load([apple_row("hdiutil", "com.apple.hdiutil"),
+                               entry("download", b"x", "raw")])
+        self.count = 0
+
+    def take(self, codesign=None, lock=None, image=SEQUOIA, name="hdiutil"):
+        self.count += 1
+        codesign = Codesign() if codesign is None else codesign
+        with patch.object(tools, "_APPLE_ROOT", self.system), \
+                patch.object(tools, "_codesign", codesign):
+            return tools.take_apple_tool(self.lock if lock is None else lock, name,
+                                         self.root / f"work-{self.count}", image=image)
+
+    def test_requirement_is_apples_own_anchor_and_the_tools_identifier(self):
+        self.assertEqual(tools.apple_requirement("com.apple.hdiutil"),
+                         'anchor apple and identifier "com.apple.hdiutil"')
+
+    def test_verified_program_is_copied_and_its_digest_recorded(self):
+        codesign = Codesign()
+        taken = self.take(codesign)
+        raw = self.program.read_bytes()
+        self.assertEqual(taken.program.read_bytes(), raw)
+        self.assertEqual(taken.program.name, "hdiutil")
+        self.assertEqual(stat.S_IMODE(taken.program.stat().st_mode), 0o755)
+        self.assertEqual((taken.sha256, taken.bytes), (sha(raw), len(raw)))
+        self.assertEqual(dict(taken.evidence), {
+            "rule": "apple-platform", "path": "/usr/bin/hdiutil",
+            "requirement": 'anchor apple and identifier "com.apple.hdiutil"',
+            "sha256": sha(raw), "bytes": len(raw),
+            "identifier": "com.apple.hdiutil", "platformIdentifier": 15,
+            "cdhash": "6a1f0d5c2b3e4f60718293a4b5c6d7e8f9012345",
+            "teamIdentifier": "not set",
+            "authorities": ["Software Signing",
+                            "Apple Code Signing Certification Authority", "Apple Root CA"],
+            "verifier": {"path": "/usr/bin/codesign",
+                         "sha256": sha(b"\xca\xfe\xba\xbe codesign")},
+        })
+        verifier = str(self.system / "usr/bin/codesign")
+        requirement = '=anchor apple and identifier "com.apple.hdiutil"'
+        # The display step comes first, so a wrong identifier is named.
+        self.assertEqual(codesign.calls, [
+            [verifier, "--display", "--verbose=4", str(self.program)],
+            [verifier, "--verify", "--strict", "-R", requirement, str(self.program)],
+            [verifier, "--verify", "--strict", "-R", requirement, str(taken.program)],
+        ])
+
+    def test_a_wrong_identifier_is_named(self):
+        # As the real codesign behaves: the requirement fails for another identifier.
+        codesign = Codesign(identifier="com.apple.diskimages.hdiutil", verify=1)
+        with self.assertRaisesRegex(
+                tools.Refused,
+                r"is signed as 'com\.apple\.diskimages\.hdiutil', expected "
+                r"'com\.apple\.hdiutil'"):
+            self.take(codesign)
+        self.assertFalse(any("--verify" in call for call in codesign.calls))
+
+    def test_refusals(self):
+        other = lambda old, new: DISPLAY.replace(old, new)
+        cases = {
+            "requirement not satisfied": (Codesign(verify=1), "Apple platform signature"),
+            "copy not satisfied": (
+                Codesign(verify=lambda argv: int("work-" in argv[-1])),
+                "Apple platform signature"),
+            "display fails": (Codesign(shown=1), "cannot be read"),
+            "another identifier": (Codesign(identifier="com.apple.ditto"),
+                                   "com.apple.ditto"),
+            "no platform identifier": (
+                Codesign(other("Platform identifier=15\n", "")), "platform binary"),
+            "platform identifier zero": (
+                Codesign(other("Platform identifier=15", "Platform identifier=0")),
+                "platform binary"),
+            "two identifiers": (
+                Codesign(other("Format=", "Identifier=com.apple.hdiutil\nFormat=")),
+                "cannot be read"),
+            "changed while checked": (
+                Codesign(during=lambda: self.program.write_bytes(b"swapped")),
+                "changed while"),
+        }
+        for label, (codesign, message) in cases.items():
+            with self.subTest(label):
+                self.program.write_bytes(b"\xca\xfe\xba\xbe hdiutil of this week's image")
+                with self.assertRaisesRegex(tools.Refused, message):
+                    self.take(codesign)
+                self.assertFalse((self.root / f"work-{self.count}" / "hdiutil").exists())
+
+    def test_only_on_its_own_runner_and_only_for_this_kind(self):
+        with self.assertRaisesRegex(tools.Refused, "runner"):
+            self.take(image=JAMMY)
+        # A local machine is no runner image: its system programs are not these.
+        with self.assertRaisesRegex(tools.Refused, "runner"):
+            self.take(image=tools.REFERENCE_HOST)
+        with self.assertRaisesRegex(tools.Refused, "not an Apple platform program"):
+            self.take(name="download")
+        codesign = Codesign()
+        self.program.unlink()
+        self.program.symlink_to(self.system / "usr/bin/codesign")
+        with self.assertRaises(tools.Refused):
+            self.take(codesign)
+        self.program.unlink()
+        with self.assertRaisesRegex(tools.Refused, "missing"):
+            self.take(codesign)
+        self.assertEqual(codesign.calls, [])
+
+    def test_a_missing_verifier_is_refused_before_anything_runs(self):
+        (self.system / "usr/bin/codesign").unlink()
+        codesign = Codesign()
+        with self.assertRaisesRegex(tools.Refused, "codesign"):
+            self.take(codesign)
+        self.assertEqual(codesign.calls, [])
+
+    def test_the_other_takers_refuse_an_apple_platform_program(self):
+        opener = Opener({})
+        with self.assertRaisesRegex(tools.Refused, "no download address"):
+            tools.fetch_tool(self.lock, "hdiutil", self.root / "fetch", opener)
+        with self.assertRaisesRegex(tools.Refused, "not a program of the runner"):
+            tools.take_system_tool(self.lock, "hdiutil", self.root / "system-take",
+                                   image=SEQUOIA)
+        self.assertEqual(opener.requests, [])
+
+    def test_schema(self):
+        good = apple_row("hdiutil", "com.apple.hdiutil")
+        self.load([good])
+        self.load([apple_row("codesign", "com.apple.security.codesign")])
+        self.assertEqual(tools.APPLE_TOOLS, ("hdiutil", "codesign"))
+        origin = good["origin"]
+        cases = {
+            "byte pin": {**good, "sha256": sha(b"x"), "bytes": 1},
+            "version": {**good, "version": "1.0"},
+            "address": {**good, "url": f"{BASE}hdiutil"},
+            "no identifier": {**good, "origin": {"kind": "apple-platform",
+                                                 "path": "/usr/bin/hdiutil"}},
+            "identifier with a quote": {**good, "origin": {
+                **origin, "identifier": 'x" or anchor apple generic or identifier "y'}},
+            "identifier not text": {**good, "origin": {**origin, "identifier": 7}},
+            "extra key": {**good, "origin": {**origin, "requirement": "anchor apple generic"}},
+            "relative path": {**good, "origin": {**origin, "path": "usr/bin/hdiutil"}},
+            "other runner": {**good, "runner": "ubuntu-22.04"},
+            "no runner": {**good, "runner": None},
+            "archive": {**good, "format": "zip"},
+            "member": {**good, "executable": {"path": "hdiutil", "sha256": sha(b"x")}},
+            "system kind without a pin": {**good, "origin": {
+                "kind": "system", "path": "/usr/bin/hdiutil"}},
+            "another path": {**good, "origin": {
+                **origin, "path": "/opt/homebrew/bin/hdiutil"}},
+            "another name": {**good, "name": "ditto"},
+            "another name at its own path": {**good, "name": "ditto", "origin": {
+                **origin, "path": "/usr/bin/ditto"}},
+            "another tool's path": {**good, "origin": {
+                **origin, "path": "/usr/bin/codesign"}},
+            "unmeasured": {**good, "measured": False, "reason": "measure on macos-15"},
+        }
+        for label, row in cases.items():
+            with self.subTest(label), self.assertRaises(tools.Refused):
+                self.load([row])
+
+    def test_command_runs_with_a_fixed_environment(self):
+        fake = self.root / "fake-codesign"
+        fake.write_text(f"#!{sys.executable} -I\nimport os, sys\n"
+                        "sys.stderr.write(repr(sorted(os.environ.items())))\n"
+                        "sys.exit(3)\n")
+        fake.chmod(0o755)
+        with patch.dict(os.environ, {"DYLD_INSERT_LIBRARIES": "/tmp/x.dylib"}):
+            code, text = tools._codesign([fake, "--display"])
+        self.assertEqual(code, 3)
+        self.assertEqual(text, repr([("LC_ALL", "C"), ("PATH", "/usr/bin:/bin")]))
+        self.assertEqual(tools._codesign([self.root / "absent"])[0], None)
 
 
 WINDOWS_AGENT = {

@@ -252,6 +252,36 @@
       "measured": true
     },
     {
+      "name": "minisign",
+      "version": "0.12",
+      "url": "https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-linux.tar.gz",
+      "sha256": "sha256:9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73",
+      "bytes": 271043,
+      "format": "tar.gz",
+      "runner": "ubuntu-22.04",
+      "executable": {
+        "path": "minisign-linux/x86_64/minisign",
+        "sha256": "sha256:2c74dffcc1c9a5ee55957c60971998ace2b89f22585631594ec2152c588af8db",
+        "bytes": 288200
+      },
+      "measured": true
+    },
+    {
+      "name": "zsyncmake",
+      "version": "0.6.2-3ubuntu1",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/pool/universe/z/zsync/zsync_0.6.2-3ubuntu1_amd64.deb",
+      "sha256": "sha256:abe0e8d49e237682c51dd83006d6861cfc5d35abc30b4316afb94ca8ea9f5178",
+      "bytes": 77248,
+      "format": "deb",
+      "runner": "ubuntu-22.04",
+      "executable": {
+        "path": "usr/bin/zsyncmake",
+        "sha256": "sha256:555d009cf62542271794691d1e6b4d856f9d2605e0bcf36c6a5885cb1cadf665",
+        "bytes": 92408
+      },
+      "measured": true
+    },
+    {
       "name": "wix",
       "version": "5.0.2",
       "url": "https://api.nuget.org/v3-flatcontainer/wix/5.0.2/wix.5.0.2.nupkg",
@@ -308,11 +338,11 @@
       "format": "raw",
       "runner": "macos-15",
       "executable": null,
-      "measured": false,
-      "reason": "Apple's /usr/bin/hdiutil ships with the macos-15 runner image and has no download source; its digest, size and the OS build must be measured on that runner.",
+      "measured": true,
       "origin": {
-        "kind": "system",
-        "path": "/usr/bin/hdiutil"
+        "kind": "apple-platform",
+        "path": "/usr/bin/hdiutil",
+        "identifier": "com.apple.hdiutil"
       }
     },
     {
@@ -324,11 +354,11 @@
       "format": "raw",
       "runner": "macos-15",
       "executable": null,
-      "measured": false,
-      "reason": "Apple's /usr/bin/codesign seals the bundle ad hoc in the DMG lane, as v0.1.3 did; it ships with the macos-15 runner image and has no download source; its digest, size and the OS build must be measured on that runner.",
+      "measured": true,
       "origin": {
-        "kind": "system",
-        "path": "/usr/bin/codesign"
+        "kind": "apple-platform",
+        "path": "/usr/bin/codesign",
+        "identifier": "com.apple.security.codesign"
       }
     }
   ]

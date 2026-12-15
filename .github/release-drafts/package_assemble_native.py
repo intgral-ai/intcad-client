@@ -44,8 +44,11 @@ DMG (an ``Intcad.app`` bundle):
   ``Contents/Resources/Intcad.icns``; the Linux lanes' notice set in
   ``Contents/Resources/Licenses/``; the macOS agent in
   ``Contents/Resources/mastra-agent/``.
-* The kit: Apple's ``hdiutil`` and ``codesign``, taken from the macOS runner
-  at their pinned bytes. The lane seals the bundle ad hoc before it builds
+* The kit: Apple's ``hdiutil`` and ``codesign``, taken from the macOS runner.
+  The reviewed lock pins no bytes for them, because the hosted image changes
+  about weekly: ``package_tools.take_apple_tool`` accepts each by Apple's
+  platform signature and the approval binds the lane to the digest found
+  (``toolchain.json`` records the check as ``trust``). The lane seals the bundle ad hoc before it builds
   the image (``native_package_readback.seal_app_bundle``), so the approved
   bytes are the bytes before signing. Every file the lane will sign
   (``seal_targets``) must already be Mach-O here.
@@ -586,9 +589,15 @@ def _kit_plan(kind, candidate, tools, image):
     if kind == "dmg":
         for name in sorted(lane.DMG_KIT):
             tool = tools.tool(name)
-            intake._require(tool.origin is not None and tool.origin["kind"] == "system",
+            intake._require(tool.origin is not None,
                             f"tool {name!r} is not a program of the runner image")
-            package_tools._require_image(tool, image)
+            if tool.origin["kind"] == package_tools.APPLE_PLATFORM:
+                intake._require(type(image) is package_tools.HostImage
+                                and image.label == tool.runner,
+                                f"tool {name!r} is trusted only on runner "
+                                f"{tool.runner!r}, not this host")
+            else:
+                package_tools._require_image(tool, image)
             members[name] = {"origin": "system", "tool": tool, "mode": 0o755}
         return members
     for name, origin in MSI_KIT_SOURCES.items():
@@ -612,6 +621,14 @@ def _fetch_kit(kind, members, tools, work, opener, image):
     """Take the pinned tools into the kit members."""
     if kind == "dmg":
         for name, member in members.items():
+            if member["tool"].origin["kind"] == package_tools.APPLE_PLATFORM:
+                taken = package_tools.take_apple_tool(tools, name, work, image=image)
+                member["raw"] = intake._read_regular(
+                    taken.program, package_tools.MAX_TOOL_BYTES, f"tool {name}")
+                intake._require(intake._sha(member["raw"]) == taken.sha256,
+                                f"tool {name!r} changed after it was verified")
+                member["trust"] = dict(taken.evidence)
+                continue
             root = package_tools.take_system_tool(tools, name, work, image=image)
             path = root / PurePosixPath(member["tool"].origin["path"]).name
             member["raw"] = intake._read_regular(path, package_tools.MAX_TOOL_BYTES,
@@ -810,6 +827,8 @@ def _evidence(kind, release, binding, agent, rows, tools, image, files, origins,
             row["gitBlob"] = member["gitBlob"]
         elif member["origin"] in ("tool", "system"):
             row.update(base._tool_pin(member["tool"]))
+            if "trust" in member:
+                row["trust"] = member["trust"]
         kit_rows.append(row)
     return {
         "releasePlatform": document(
