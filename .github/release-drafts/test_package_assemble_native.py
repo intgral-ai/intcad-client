@@ -36,7 +36,7 @@ import package_tools as tools
 from test_native_package_readback import CodesignStandIn
 from test_package_assemble import Case, SOURCE_FILES, lock_entries, tree_digest, write_tree
 from test_package_tools import (
-    DLL, JAMMY, SEQUOIA, Opener, entry, lock_bytes, runtime_row, sha, system_row, tar_bytes,
+    DISPLAY, DLL, JAMMY, SEQUOIA, Codesign, Opener, apple_row, entry, lock_bytes, runtime_row, sha, system_row, tar_bytes,
     zip_bytes,
 )
 
@@ -741,6 +741,64 @@ class DmgTests(NativeCase):
         self.assertEqual(set(record["files"]) - set(approved),
                          {APP + "_CodeSignature/CodeResources"})
         self.assertEqual(Path(outputs["package"]).read_bytes(), b"fixture image")
+
+    def test_reviewed_lock_names_the_dmg_kit_as_apple_platform_programs(self):
+        lock = tools.load_tool_lock(HERE / "package_tools.lock.json")
+        members = native_assemble._kit_plan("dmg", None, lock, SEQUOIA)
+        self.assertEqual(sorted(members), ["codesign", "hdiutil"])
+        for name, member in members.items():
+            self.assertEqual(member["tool"].origin["kind"], "apple-platform", name)
+        with self.assertRaisesRegex(assemble_module.Refused, "runner"):
+            native_assemble._kit_plan("dmg", None, lock, JAMMY)
+
+    def apple_system(self):
+        """A stand-in system volume holding this week's two Apple programs."""
+        system = self.root / "system"
+        (system / "usr/bin").mkdir(parents=True)
+        for name, path in self.programs.items():
+            (system / "usr/bin" / name).write_bytes(path.read_bytes())
+        identifiers = {"hdiutil": "com.apple.hdiutil",
+                       "codesign": "com.apple.security.codesign"}
+        lock = self.lock_with(**{name: apple_row(name, identifier)
+                                 for name, identifier in identifiers.items()})
+
+        def codesign(argv):
+            name = Path(str(argv[-1])).name
+            if "--verify" in argv:
+                return 0, ""
+            return 0, DISPLAY.format(path=argv[-1], identifier=identifiers[name])
+
+        return system, lock, codesign
+
+    def test_dmg_kit_is_taken_by_apple_platform_signature(self):
+        system, lock, codesign = self.apple_system()
+        with patch.object(tools, "_APPLE_ROOT", system), \
+                patch.object(tools, "_codesign", codesign):
+            artifacts = self.native("dmg", tools=lock)
+        approval, _, kit = self.extract(artifacts)
+        toolchain = json.loads(artifacts.evidence["toolchain"].read_bytes())
+        rows = {row["member"]: row for row in toolchain["members"]}
+        self.assertEqual(set(rows), {"hdiutil", "codesign"})
+        for name, path in self.programs.items():
+            raw = path.read_bytes()
+            # The lane is bound to the bytes found on this runner, by digest.
+            self.assertEqual(approval["kit"][name], {"sha256": sha(raw), "size": len(raw),
+                                                     "mode": "0755"})
+            self.assertEqual((kit / name).read_bytes(), raw)
+            row = rows[name]
+            self.assertEqual(row["origin"], f"tool:{name}:/usr/bin/{name}")
+            self.assertEqual((row["sha256"], row["archiveSha256"]), (sha(raw), None))
+            self.assertEqual(row["trust"]["rule"], "apple-platform")
+            self.assertEqual(row["trust"]["sha256"], sha(raw))
+            self.assertEqual(row["trust"]["requirement"],
+                             f'anchor apple and identifier "{row["trust"]["identifier"]}"')
+            self.assertEqual(row["trust"]["platformIdentifier"], 15)
+
+    def test_dmg_kit_without_apples_signature_is_refused(self):
+        system, lock, _ = self.apple_system()
+        with patch.object(tools, "_APPLE_ROOT", system), \
+                patch.object(tools, "_codesign", Codesign(verify=1)):
+            self.refused("Apple platform signature", "dmg", tools=lock)
 
     def test_dmg_refusals(self):
         unmeasured = {**system_row("hdiutil", b"x", "/usr/bin/hdiutil"), "measured": False,
