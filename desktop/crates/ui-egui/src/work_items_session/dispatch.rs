@@ -648,6 +648,12 @@ pub(crate) fn capture(
     document: Option<solidcraft_engine::DocumentStamp>,
 ) -> Result<Pending, WorkFailure> {
     check_conversation(app)?;
+    // The Work Items route belongs to the Assistant this package ships; another chat (a Mastra
+    // connection, an agent found on the computer) never gets its lease. With no chat at all the
+    // app's own control path is the caller, as tests and the page's own steps use it.
+    if !crate::agent_chat::work_items_lane_allowed(app) {
+        return Err(WorkFailure::new(Reason::Unavailable));
+    }
     let binding = app
         .work_items_session
         .active

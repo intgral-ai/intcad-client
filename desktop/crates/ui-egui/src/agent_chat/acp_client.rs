@@ -139,7 +139,7 @@ impl CadTurn {
 struct CadReply {
     turn: u64,
     rpc: Value,
-    result: Receiver<(Result<Value, String>, bool)>,
+    result: Receiver<(Result<Value, String>, bool, Option<DocumentStamp>)>,
 }
 
 /// A call of the turn that waits while an earlier one runs (INT-1530). A design tool starts on
@@ -179,6 +179,13 @@ struct PackagedCad {
     tools: Sender<crate::ControlRequest>,
     wake: Arc<dyn Fn() + Send + Sync>,
     document: Option<DocumentStamp>,
+    /// The design revision the agent was given for its current turn, advanced only by the
+    /// results of its own calls: a Work Items call is judged against what the agent saw, never
+    /// against a person's edit UI polling picked up while the model was thinking.
+    turn_pin: Arc<std::sync::Mutex<Option<DocumentStamp>>>,
+    /// The call just answered may have moved the design itself, so the next window stamp is the
+    /// agent's own and its turn pin follows it.
+    ours_pending: bool,
     next_active: Option<Arc<AtomicBool>>,
     next_check: Option<BridgeScopeCheck>,
     /// The app's live Work Items readiness, read before each bridged Work Items call.
@@ -367,6 +374,8 @@ impl AcpBackend {
             tools,
             wake,
             document: None,
+            turn_pin: Arc::new(std::sync::Mutex::new(None)),
+            ours_pending: false,
             next_active: None,
             next_check: None,
             next_ready: None,
@@ -746,7 +755,14 @@ impl AcpBackend {
             || crate::work_items_session::dispatch::command_of_agent_tool(&call.name).is_some();
         let tools = cad.tools.clone();
         let active = Arc::clone(&turn.active);
-        let document = if work && call.document.document_id == turn.document_id { call.document.clone() } else { stamp.clone() };
+        // A Work Items call is judged against the design the agent was given for this turn,
+        // advanced only by its own results; every design tool starts on the live design.
+        let turn_pin = cad.turn_pin.lock().ok().and_then(|pin| pin.clone());
+        let document = match turn_pin.filter(|pin| pin.document_id == turn.document_id) {
+            Some(pin) if work => pin,
+            _ => stamp.clone(),
+        };
+        let pin_slot = Some(cad.turn_pin.clone());
         let working_dir = self.cwd.clone();
         let QueuedCad { turn: prompt, rpc, name, arguments, .. } = call;
         let wake = Arc::clone(&cad.wake);
@@ -764,7 +780,7 @@ impl AcpBackend {
                 let expected = expected.unwrap_or_else(|| Arc::new(std::sync::atomic::AtomicU64::new(0)));
                 let account = account.unwrap_or_else(|| Arc::new(std::sync::atomic::AtomicU64::new(0)));
                 let expected_account = expected_account.unwrap_or_else(|| Arc::new(std::sync::atomic::AtomicU64::new(0)));
-                let reply = super::host_bridge::serve_acp_cad(tools, check, ready, expected, account, expected_account, active, document, working_dir, locale, name, arguments);
+                let reply = super::host_bridge::serve_acp_cad(tools, check, ready, expected, account, expected_account, active, document, pin_slot, working_dir, locale, name, arguments);
                 let _ = tx.send(reply);
                 wake();
             })
@@ -788,15 +804,25 @@ impl AcpBackend {
                 cad.reply = Some(reply);
                 return;
             }
-            Err(TryRecvError::Disconnected) => (Err("The desktop CAD worker stopped".into()), true),
+            Err(TryRecvError::Disconnected) => (Err("The desktop CAD worker stopped".into()), true, None),
         };
-        let (result, effect) = outcome;
+        let (result, effect, pin_end) = outcome;
         let current = cad.turn.as_ref().is_some_and(|turn| turn.prompt == reply.turn && turn.active.load(Ordering::Acquire));
         if effect {
             cad.last_effect = true;
             if let Some(turn) = cad.turn.as_mut().filter(|turn| turn.prompt == reply.turn) {
                 turn.effect = true;
             }
+        }
+        if current
+            && let Some(pin) = pin_end
+            && let Ok(mut slot) = cad.turn_pin.lock()
+        {
+            // The agent's own call left this revision: its next Work Items call is judged on it.
+            *slot = Some(pin);
+        }
+        if current && effect {
+            cad.ours_pending = true;
         }
         if !current {
             self.proc.send(&acp::reply_error(reply.rpc, -32603, ENDED_DURING));
@@ -1142,6 +1168,12 @@ impl ChatBackend for AcpBackend {
                 cad.retire();
                 // Any effect of the turn that just ended was read by the panel already.
                 cad.last_effect = false;
+                if let Some(document) = &cad.document
+                    && let Ok(mut pin) = cad.turn_pin.lock()
+                {
+                    *pin = Some(document.clone());
+                }
+                cad.ours_pending = false;
                 if let (Some(active), Some(document)) = (active, &cad.document) {
                     cad.turn = Some(CadTurn {
                         prompt,
@@ -1265,6 +1297,15 @@ impl ChatBackend for AcpBackend {
                 cad.retire();
             }
             cad.document = Some(DocumentStamp { document_id: document_id.to_owned(), revision });
+            // Between turns the pin is the live design, so the next turn starts from it. Inside a
+            // turn it follows the window only after the agent's own call left that change: a
+            // person's edit while the model thinks never becomes part of what the agent saw.
+            if cad.turn.is_none() || cad.ours_pending {
+                if let Ok(mut pin) = cad.turn_pin.lock() {
+                    *pin = cad.document.clone();
+                }
+                cad.ours_pending = false;
+            }
         }
     }
 
@@ -1422,6 +1463,8 @@ pub(super) fn test_packaged_session_new(tickets: Option<&str>, guess: bool, prov
         tools,
         wake: Arc::new(|| {}),
         document: None,
+        turn_pin: Arc::new(std::sync::Mutex::new(None)),
+        ours_pending: false,
         next_active: None,
         next_check: None,
         next_ready: None,
@@ -1508,6 +1551,8 @@ awk -v rec="$rec" '
         tools,
         wake,
         document: None,
+        turn_pin: Arc::new(std::sync::Mutex::new(None)),
+        ours_pending: false,
         next_active: None,
         next_check: None,
         next_ready: None,
@@ -1617,6 +1662,8 @@ awk -v rec="$rec" -v first="$2" -v firstargs="$3" -v second="$4" -v secondargs="
         tools,
         wake,
         document: None,
+        turn_pin: Arc::new(std::sync::Mutex::new(None)),
+        ours_pending: false,
         next_active: None,
         next_check: None,
         next_ready: None,
@@ -1685,6 +1732,8 @@ awk -v rec="$rec" '
         tools,
         wake,
         document: None,
+        turn_pin: Arc::new(std::sync::Mutex::new(None)),
+        ours_pending: false,
         next_active: None,
         next_check: None,
         next_ready: None,
@@ -1751,6 +1800,8 @@ awk -v rec="$rec" -v first="$2" -v second="$3" '
         tools,
         wake,
         document: None,
+        turn_pin: Arc::new(std::sync::Mutex::new(None)),
+        ours_pending: false,
         next_active: None,
         next_check: None,
         next_ready: None,
@@ -1812,6 +1863,8 @@ awk -v rec="$rec" '
         tools,
         wake,
         document: None,
+        turn_pin: Arc::new(std::sync::Mutex::new(None)),
+        ours_pending: false,
         next_active: None,
         next_check: None,
         next_ready: None,

@@ -10771,9 +10771,10 @@ fn the_assistants_own_edit_then_its_save_are_recorded_as_the_agent() {
     assert_ne!(saved["result"]["isError"], true, "the agent's own save is admitted: {saved}");
     assert_eq!(saved["result"]["structuredContent"]["result"]["status"], "recorded", "{saved}");
     assert_ne!(usable.git.resolve("refs/heads/task/goal").unwrap(), before, "the save recorded the agent's design");
-    assert_eq!(billing.began(), 1, "the admitted save opened one billing operation");
+    assert_eq!(billing.began(), 2, "the agent's own edit and its save each opened one billing operation");
     let tip = usable.git.resolve("refs/heads/task/goal").unwrap();
     let message = usable.git.text(&["show", "-s", "--format=%B", &tip]).unwrap();
     let actor = intcad_project::work_items::actor::actor_of_commit(&message).unwrap();
-    assert_eq!(actor.agent.as_deref(), Some("fake"), "the save is recorded as the running agent: {message}");
+    assert_eq!(actor.agent.as_deref(), Some("fixture-agent"),
+        "the save is recorded as the agent the window names for the Assistant: {message}");
 }

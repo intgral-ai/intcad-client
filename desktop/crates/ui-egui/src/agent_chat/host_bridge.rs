@@ -281,8 +281,8 @@ impl ChatBackend {
         // lane's stamp for the turn the agent was given, or its last window stamp when it has no
         // turn pin.
         if work {
-            request.work_document = self.acp_document.clone()
-                .or_else(|| self.turn_pin.as_ref().and_then(|slot| slot.lock().ok().and_then(|stamp| stamp.clone())))
+            request.work_document = self.turn_pin.as_ref().and_then(|slot| slot.lock().ok().and_then(|stamp| stamp.clone()))
+                .or_else(|| self.acp_document.clone())
                 .or_else(|| {
                     self.turn_document.as_ref().and_then(|slot| slot.lock().ok().and_then(|stamp| stamp.clone()))
                 });
@@ -305,7 +305,13 @@ impl ChatBackend {
                     && let Ok(answer) = solidcraft_mcp::decode_guarded_reply(&value)
                     && self.acp_document.as_ref().is_some_and(|stamp| stamp.document_id == answer.document_stamp.document_id)
                 {
-                    self.acp_document = Some(answer.document_stamp);
+                    self.acp_document = Some(answer.document_stamp.clone());
+                    // The agent's own call moved the design: its turn pin follows what it built.
+                    if let Some(pin) = self.turn_pin.as_ref()
+                        && let Ok(mut pin) = pin.lock()
+                    {
+                        *pin = Some(answer.document_stamp);
+                    }
                 }
                 Ok(value)
             }
@@ -531,11 +537,12 @@ pub(crate) fn serve_acp_cad(
     expected_account: Arc<std::sync::atomic::AtomicU64>,
     active: Arc<AtomicBool>,
     document: DocumentStamp,
+    turn_pin: Option<Arc<Mutex<Option<DocumentStamp>>>>,
     working_dir: std::path::PathBuf,
     locale: crate::i18n::Locale,
     name: String,
     arguments: Value,
-) -> (Result<Value, String>, bool) {
+) -> (Result<Value, String>, bool, Option<DocumentStamp>) {
     let free = solidcraft_mcp::tool_is_free(&name);
     let provenance = check.and_then(|check| check()).filter(AuthenticatedHostScope::is_provable)
         .map(|scope| HostProvenance::new_in(scope, locale));
@@ -551,7 +558,7 @@ pub(crate) fn serve_acp_cad(
         helper: None,
         acp_document: Some(document),
         turn_document: None,
-        turn_pin: None,
+        turn_pin: turn_pin.clone(),
         work_ready: ready,
         work_expected: expected,
         work_account: account,
@@ -564,15 +571,16 @@ pub(crate) fn serve_acp_cad(
         .ok_or_else(|| "The desktop CAD worker did not answer".to_string())
     {
         Ok(reply) => reply,
-        Err(error) => return (Err(error), !free),
+        Err(error) => return (Err(error), !free, None),
     };
+    let pin_end = turn_pin.as_ref().and_then(|slot| slot.lock().ok().and_then(|stamp| stamp.clone()));
     if let Some(result) = reply.get_mut("result") {
         let result = result.take();
         let effect = !free && !proven_no_design_effect(&result);
-        return (Ok(result), effect);
+        return (Ok(result), effect, pin_end);
     }
     let error = reply.pointer("/error/message").and_then(Value::as_str).unwrap_or("The desktop CAD worker refused the request").to_string();
-    (Err(error), !free)
+    (Err(error), !free, pin_end)
 }
 
 /// The desktop CAD worker's backend for one tool call, bound to `stamp`, as [`serve_acp_cad`]

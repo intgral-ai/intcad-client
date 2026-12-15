@@ -413,6 +413,11 @@ fn advance_opening(app: &mut SolveApp, ctx: &egui::Context, opening: &mut Openin
                 handoff_notice(app, &opening.owner, "ui.work_items_handoff_conversation");
                 return false;
             }
+            // Only the Assistant this package ships may take a goal: another chat says so plainly.
+            if !agent_chat::agents::builtin_running(app) {
+                handoff_notice(app, &opening.owner, "ui.work_items_handoff_not_ready");
+                return false;
+            }
             match app.agent_chat.state() {
                 agent_chat::State::Ready => {
                     let _ = agent_chat::start_goal_handoff(app, ctx, &opening.goal, *extract);

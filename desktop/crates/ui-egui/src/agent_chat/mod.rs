@@ -2292,6 +2292,14 @@ pub(crate) fn work_actor_name(app: &SolveApp) -> String {
     if name.is_empty() { "Intcad Assistant".to_owned() } else { name.to_owned() }
 }
 
+/// Whether this window's conversation may reach Work Items: only the Assistant this package
+/// ships, or the app's own control path when no chat is running. Another chat (a Mastra
+/// connection or an agent found on the computer) is refused at the lease.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_items_lane_allowed(app: &SolveApp) -> bool {
+    app.agent_chat.backend.is_none() || agents::builtin_running(app)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn can_start_goal_handoff(app: &SolveApp) -> bool {
     !app.work_items_session.session_active()
@@ -2304,6 +2312,11 @@ pub(crate) fn can_start_goal_handoff(app: &SolveApp) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn start_goal_handoff(app: &mut SolveApp, ctx: &egui::Context, goal: &str, extract: bool) -> Result<(), Phrase> {
     let _language = crate::i18n::scope(&app.preferences.language);
+    // Only the Assistant this package ships may take a goal: another chat's bridge is refused
+    // before it can bind the window's one session.
+    if !agents::builtin_running(app) {
+        return Err(Phrase::id("ui.work_items_handoff_not_ready"));
+    }
     let mut text = crate::i18n::tr_reading("ui.work_items_handoff_preset").to_owned();
     if extract {
         text.push('\n');
@@ -3741,8 +3754,9 @@ pub fn test_packaged_cad_tool(
     let name = name.to_owned();
     std::thread::spawn(move || {
         let check: intcad_entitlement::BridgeScopeCheck = Box::new(move || Some(scope.clone()));
-        let (result, _) = host_bridge::serve_acp_cad(
-            tools, Some(check), ready, expected, account, expected_account, active, document, working_dir, locale, name, arguments,
+        let pin = Some(std::sync::Arc::new(std::sync::Mutex::new(Some(document.clone()))));
+        let (result, _, _) = host_bridge::serve_acp_cad(
+            tools, Some(check), ready, expected, account, expected_account, active, document, pin, working_dir, locale, name, arguments,
         );
         let answer = match result {
             Ok(value) => json!({"jsonrpc":"2.0","id":1,"result":value}),
