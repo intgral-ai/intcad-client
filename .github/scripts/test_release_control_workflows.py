@@ -4,207 +4,281 @@ These checks read workflow text only. They do not run GitHub Actions or read
 an environment, a secret or a cache. They hold three rules of the protected
 release run (design W, sections 3, 4 and 8):
 
-- at most two jobs, each named here, reference the ``release-signing``
-  environment, and no job computes its environment from an expression;
-- no job restores or saves through the GitHub Actions cache, because release
+- at most two jobs, each named in ``release_workflow_rules``, reference the
+  ``release-signing`` environment; every environment is a literal name, and
+  no workflow calls a signing workflow;
+- no job restores or saves through a GitHub Actions cache, because release
   builds are cold;
 - ``release-control-tests.yml`` runs the unit suites with ``contents: read``
   and no secret, no environment and no cache.
+
+The rules parse a strict subset of YAML and refuse any other form, so a
+workflow cannot hide an environment or a cache step from them.
 """
 
 from pathlib import Path
 import re
 import unittest
 
+import release_workflow_rules as rules
+from release_workflow_rules import Refused
+
 
 GITHUB = Path(__file__).resolve().parents[1]
 CONTROL = GITHUB / "workflows/release-control-tests.yml"
-SIGNING = "release-signing"
-# (workflow, job) pairs that may reference the release-signing environment.
-SIGNING_JOBS = frozenset({
-    ("workflows/verify-release-secrets.yml", "verify"),
-    ("workflows/release-publish.yml", "publish"),
-})
-# (workflow, job) pairs that may use a GitHub Actions cache. None may: release
-# runs restore no cache (design W, section 4), and no other workflow needs one.
-CACHE_JOBS = frozenset()
-CACHE_ACTION = re.compile(
-    r"""^\s*(?:-\s+)?uses:\s*['"]?(?:actions/cache|swatinem/rust-cache)(?:[/@'"\s]|$)""",
-    re.IGNORECASE)
+VERIFY = "workflows/verify-release-secrets.yml"
+PROBE = "workflows/probe.yml"
 PINNED = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}")
 SUITES = (".github/release-drafts", ".github/scripts")
 
 
-def workflow_files():
-    """Every workflow the repository registers, drafts, or composes."""
-    files = [*GITHUB.glob("workflows/*.yml"), *GITHUB.glob("workflows/*.yaml"),
-             *GITHUB.glob("release-drafts/*.yml"), *GITHUB.glob("release-drafts/*.yaml"),
-             *GITHUB.glob("actions/**/action.yml"), *GITHUB.glob("actions/**/action.yaml")]
-    return sorted(files)
+def job(body, name="other", indent=4):
+    """One job named ``name`` whose lines are ``body`` at ``indent`` spaces."""
+    lines = [" " * indent + line if line else "" for line in body.split("\n")]
+    return f"  {name}:\n" + "\n".join(lines) + "\n"
 
 
-def code(lines):
-    """Drop whole-line comments; the rules apply to what YAML reads."""
-    return [line for line in lines if line.strip() and not line.lstrip().startswith("#")]
+def workflow(*jobs, on="workflow_dispatch:\n", top=""):
+    return f"name: probe\non:\n  {on}permissions: {{}}\n{top}jobs:\n" + "".join(jobs)
 
 
-def split_jobs(text, name):
-    """Return the lines outside ``jobs`` and each job's lines, failing closed."""
-    lines = text.splitlines()
-    starts = [index for index, line in enumerate(lines) if re.fullmatch(r"jobs:\s*(#.*)?", line)]
-    if not starts:
-        return lines, {}
-    if len(starts) != 1:
-        raise AssertionError(f"{name}: more than one jobs mapping")
-    top, jobs, current = lines[:starts[0]], {}, None
-    for line in lines[starts[0] + 1:]:
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        indent = len(line) - len(line.lstrip(" "))
-        if indent == 0:
-            top.append(line)
-            current = None
-            continue
-        if indent == 2:
-            match = re.fullmatch(r"  ([A-Za-z_][A-Za-z0-9_-]*):\s*(#.*)?", line)
-            if match is None:
-                raise AssertionError(f"{name}: unreadable job line {line!r}")
-            current = match.group(1)
-            if current in jobs:
-                raise AssertionError(f"{name}: job {current} appears twice")
-            jobs[current] = []
-            continue
-        if current is None or indent < 4:
-            raise AssertionError(f"{name}: unreadable line under jobs {line!r}")
-        jobs[current].append(line)
-    if not jobs:
-        raise AssertionError(f"{name}: no jobs parsed")
-    return top, jobs
+def signing(texts):
+    return rules.signing_jobs(rules.load(texts))
 
 
-def environment(lines):
-    """Return a job's literal environment name, or None; refuse expressions."""
-    for index, line in enumerate(lines):
-        match = re.fullmatch(r"    environment:\s*(.*?)\s*", line)
-        if match is None:
-            continue
-        value = match.group(1)
-        if not value or value.startswith("{"):
-            # A mapping, inline or on the more indented lines that follow.
-            body = value
-            for follow in lines[index + 1:] if not value else ():
-                if len(follow) - len(follow.lstrip(" ")) <= 4:
-                    break
-                body += "\n" + follow
-            named = re.search(r"\bname:\s*([^,}\n]+)", body)
-            value = named.group(1).strip() if named else ""
-        if "${{" in value or not value:
-            raise AssertionError(f"environment is not a literal name: {line.strip()!r}")
-        return value.strip("'\"")
-    return None
+def caches(texts):
+    return rules.cache_jobs(rules.load(texts))
 
 
-def scan(files=None):
-    """Return {(workflow, job): lines} and {workflow: top lines} for ``files``."""
-    jobs, tops = {}, {}
-    for path in workflow_files() if files is None else files:
-        name = path.relative_to(GITHUB).as_posix() if path.is_relative_to(GITHUB) else path.name
-        top, blocks = split_jobs(path.read_text(encoding="utf-8"), name)
-        tops[name] = code(top)
-        for job, lines in blocks.items():
-            jobs[(name, job)] = code(lines)
-    return jobs, tops
+VERIFY_JOB = job("runs-on: ubuntu-24.04\nenvironment: release-signing\nsteps:\n  - run: true",
+                 name="verify")
 
 
-def signing_jobs(jobs, tops):
-    """Return the jobs that reference release-signing, refusing hidden routes."""
-    found = set()
-    for key, lines in jobs.items():
-        named = environment(lines)
-        if named == SIGNING or any(SIGNING in line for line in lines):
-            found.add(key)
-    for name, lines in tops.items():
-        if any(SIGNING in line for line in lines):
-            raise AssertionError(f"{name}: names {SIGNING} outside a job")
-    return found
+class RepositoryTests(unittest.TestCase):
+    def setUp(self):
+        self.texts = rules.repository()
+        self.docs = rules.load(self.texts)
 
+    def test_every_workflow_is_read(self):
+        names = set(self.texts)
+        self.assertIn(VERIFY, names)
+        self.assertIn("workflows/desktop-build.yml", names)
+        self.assertIn("release-drafts/desktop-release.yml", names)
+        self.assertEqual(set(self.docs), names)
 
-def cache_jobs(jobs, tops):
-    found = {key for key, lines in jobs.items() if any(CACHE_ACTION.match(line) for line in lines)}
-    found |= {(name, None) for name, lines in tops.items()
-              if any(CACHE_ACTION.match(line) for line in lines)}
-    return found
-
-
-class SigningEnvironmentTests(unittest.TestCase):
     def test_at_most_two_named_jobs_reference_release_signing(self):
-        found = signing_jobs(*scan())
-        self.assertLessEqual(found, SIGNING_JOBS, "unlisted job references release-signing")
+        found = rules.signing_jobs(self.docs)
+        self.assertLessEqual(found, rules.SIGNING_JOBS, "unlisted job references release-signing")
         self.assertLessEqual(len(found), 2)
-        self.assertIn(("workflows/verify-release-secrets.yml", "verify"), found,
-                      "the detector no longer sees the known reference")
+        self.assertIn((VERIFY, "verify"), found, "the rule no longer sees the known reference")
 
-    def test_no_job_computes_its_environment(self):
-        jobs, _ = scan()
-        for key, lines in jobs.items():
-            with self.subTest(job=key):
-                environment(lines)
-
-    def test_detector_sees_every_way_to_name_the_environment(self):
-        cases = {
-            "inline": "    environment: release-signing\n",
-            "quoted": "    environment: 'release-signing'\n",
-            "mapping": "    environment:\n      name: release-signing\n      url: https://x\n",
-            "flow": "    environment: { name: release-signing }\n",
-            "input": "    uses: ./.github/workflows/x.yml\n    with:\n      target: release-signing\n",
-        }
-        for label, body in cases.items():
-            with self.subTest(form=label):
-                jobs, tops = self.parse(f"on: push\njobs:\n  other:\n{body}    runs-on: x\n")
-                self.assertEqual(signing_jobs(jobs, tops), {("x.yml", "other")})
-        for label, body in {
-            "expression": "    environment: ${{ inputs.target }}\n",
-            "mapped expression": "    environment:\n      name: ${{ inputs.target }}\n",
-        }.items():
-            with self.subTest(form=label), self.assertRaisesRegex(AssertionError, "not a literal"):
-                signing_jobs(*self.parse(f"on: push\njobs:\n  other:\n{body}    runs-on: x\n"))
-        with self.assertRaisesRegex(AssertionError, "outside a job"):
-            signing_jobs(*self.parse("on: push\nenv:\n  TARGET: release-signing\njobs:\n  a:\n    runs-on: x\n"))
-        jobs, tops = self.parse("# release-signing in a comment\non: push\njobs:\n"
-                                "  a:\n    environment: other\n    runs-on: x\n")
-        self.assertEqual(signing_jobs(jobs, tops), set())
-
-    def parse(self, text):
-        top, blocks = split_jobs(text, "x.yml")
-        return {("x.yml", job): code(lines) for job, lines in blocks.items()}, {"x.yml": code(top)}
-
-
-class CacheTests(unittest.TestCase):
-    def test_no_job_uses_the_actions_cache(self):
-        self.assertEqual(cache_jobs(*scan()) - CACHE_JOBS, set(),
+    def test_no_job_uses_a_cache(self):
+        self.assertEqual(rules.cache_jobs(self.docs) - rules.CACHE_JOBS, set(),
                          "release runs build cold; list a non-release exception in CACHE_JOBS")
-        self.assertEqual(CACHE_JOBS, frozenset(), "an exception must not name a release job")
+        self.assertEqual(rules.CACHE_JOBS, frozenset(), "an exception must not name a release job")
 
-    def test_detector_sees_cache_actions(self):
-        for line in ("      - uses: actions/cache@" + "a" * 40,
-                     "      - uses: actions/cache/restore@v4",
-                     "        uses: 'actions/cache/save@v4'",
-                     "      - uses: Swatinem/rust-cache@v2"):
-            with self.subTest(line=line):
-                self.assertTrue(CACHE_ACTION.match(line))
-        for line in ("      - uses: actions/cache-like@v1", "      - run: echo actions/cache@v4",
-                     "      - uses: actions/checkout@v4"):
-            with self.subTest(line=line):
-                self.assertFalse(CACHE_ACTION.match(line))
+
+class SigningRuleTests(unittest.TestCase):
+    def assert_refused(self, texts):
+        with self.assertRaises(Refused):
+            signing(texts)
+
+    def test_every_literal_form_of_the_name_is_seen(self):
+        for label, body in {
+            "plain": "environment: release-signing",
+            "single-quoted": "environment: 'release-signing'",
+            "double-quoted": 'environment: "release-signing"',
+            "commented": "environment: release-signing # why",
+            "mapping": "environment:\n  name: release-signing\n  url: https://example.invalid",
+            "other case": "environment: Release-Signing",
+            "reusable input": "uses: ./.github/workflows/desktop-build.yml\nwith:\n  target: release-signing",
+        }.items():
+            with self.subTest(form=label):
+                text = workflow(job("runs-on: x\n" + body))
+                self.assertEqual(signing({PROBE: text}), {(PROBE, "other")})
+
+    def test_job_body_indent_is_taken_from_its_first_line(self):
+        for indent in (3, 4, 6, 8):
+            with self.subTest(indent=indent):
+                text = workflow(job("runs-on: x\nenvironment: release-signing", indent=indent))
+                self.assertEqual(signing({PROBE: text}), {(PROBE, "other")})
+                self.assert_refused({PROBE: workflow(job("runs-on: x\nenvironment: ${{ vars.X }}",
+                                                         indent=indent))})
+
+    def test_an_environment_is_one_literal_name(self):
+        for label, body in {
+            "escaped": 'environment: "release\\x2dsigning"',
+            "line break": 'environment: "release-\\\n  signing"',
+            "expression": "environment: ${{ vars.X }}",
+            "quoted expression": "environment: '${{ vars.X }}'",
+            "folded name": "environment:\n  name: >-\n    ${{ vars.X }}",
+            "literal name": "environment:\n  name: |\n    release-signing",
+            "folded": "environment: >-\n  release-signing",
+            "alias": "environment: *e",
+            "anchor": "environment: &e release-signing",
+            "flow mapping": "environment: { name: release-signing }",
+            "flow sequence": "environment: [release-signing]",
+            "tag": "environment: !!str release-signing",
+            "empty": "environment:",
+            "mapping without a name": "environment:\n  url: https://example.invalid",
+            "unknown key": "environment:\n  name: production\n  other: release-signing",
+            "plain with spaces": "environment: release signing",
+        }.items():
+            with self.subTest(form=label):
+                self.assert_refused({PROBE: workflow(job("runs-on: x\n" + body))})
+
+    def test_an_alias_cannot_carry_the_allowed_environment(self):
+        anchored = job("runs-on: x\nenvironment: &e release-signing", name="verify")
+        self.assert_refused({VERIFY: workflow(anchored, job("runs-on: x\nenvironment: *e"))})
+        # No environment is read through an alias, even a copy of a whole job.
+        whole = "  verify: &v\n    runs-on: x\n    environment: release-signing\n  other: *v\n"
+        self.assert_refused({VERIFY: workflow(whole)})
+        merged = "  verify: &v\n    runs-on: x\n    environment: release-signing\n  other:\n    <<: *v\n"
+        self.assert_refused({VERIFY: workflow(merged)})
+
+    def test_quoted_keys_are_refused(self):
+        for text in (
+            workflow(job('runs-on: x\n"environment": ${{ vars.X }}')),
+            workflow(job("runs-on: x\n'environment': release-signing")),
+            workflow(job("runs-on: x"), top="").replace("jobs:", '"jobs":'),
+            workflow(job("runs-on: x")).replace("  other:", '  "other":'),
+        ):
+            with self.subTest(text=text):
+                self.assert_refused({PROBE: text})
+
+    def test_a_signing_workflow_cannot_be_called(self):
+        for uses in ("./.github/workflows/verify-release-secrets.yml",
+                     "./.github/workflows/release-publish.yml",
+                     "intgral-ai/intcad-client/.github/workflows/verify-release-secrets.yml@main",
+                     "'./.github/workflows/verify-release-secrets.yaml'"):
+            with self.subTest(uses=uses):
+                self.assert_refused({PROBE: workflow(job(f"uses: {uses}"))})
+
+    def test_a_signing_workflow_has_no_workflow_call_trigger(self):
+        for on in ("workflow_call:\n", "workflow_dispatch:\n  workflow_call:\n",
+                   "workflow_call:\n    inputs:\n      x:\n        type: string\n"):
+            with self.subTest(on=on):
+                self.assert_refused({VERIFY: workflow(VERIFY_JOB, on=on)})
+        for on in ("on: workflow_call\n", "on: [workflow_dispatch, workflow_call]\n"):
+            with self.subTest(on=on):
+                text = workflow(VERIFY_JOB).replace("on:\n  workflow_dispatch:\n", on)
+                self.assert_refused({VERIFY: text})
+        self.assertEqual(signing({VERIFY: workflow(VERIFY_JOB)}), {(VERIFY, "verify")})
+
+    def test_the_name_outside_a_job_is_refused(self):
+        self.assert_refused({PROBE: workflow(job("runs-on: x"), top="env:\n  TARGET: release-signing\n")})
+        text = "# release-signing in a comment\n" + workflow(job("runs-on: x\nenvironment: other"))
+        self.assertEqual(signing({PROBE: text}), set())
+
+    def test_unlisted_signing_job_is_reported_not_hidden(self):
+        found = signing({PROBE: workflow(job("runs-on: x\nenvironment: release-signing"))})
+        self.assertFalse(found <= rules.SIGNING_JOBS)
+
+
+class CacheRuleTests(unittest.TestCase):
+    def steps(self, *steps, name="other"):
+        return job("runs-on: x\nsteps:\n" + "\n".join("  " + step for step in steps), name=name)
+
+    def test_cache_actions_are_seen(self):
+        for step in ("- uses: actions/cache@" + "a" * 40,
+                     "- uses: actions/cache/restore@v4",
+                     "- uses: 'actions/cache/save@v4'",
+                     '- uses: "Actions/Cache@v4"',
+                     "- uses: Swatinem/rust-cache@v2",
+                     "- name: x\n    uses: actions/cache@v4",
+                     "- uses: actions/setup-python@v5\n    with:\n      cache: pip",
+                     "- uses: actions/setup-java@v4\n    with:\n      cache: gradle",
+                     "- uses: actions/setup-node@v4",
+                     "- uses: actions/setup-go@v5",
+                     "- uses: actions/setup-go@v5\n    with:\n      cache: true"):
+            with self.subTest(step=step):
+                self.assertEqual(caches({PROBE: workflow(self.steps(step))}), {(PROBE, "other")})
+
+    def test_uncached_steps_are_not_reported(self):
+        for step in ("- uses: actions/checkout@v4",
+                     "- uses: actions/cache-like@v1",
+                     "- run: echo actions/cache@v4",
+                     "- run: |\n      uses: actions/cache@v4",
+                     "- uses: actions/setup-python@v5",
+                     "- uses: actions/setup-python@v5\n    with:\n      cache: ''",
+                     "- uses: actions/setup-go@v5\n    with:\n      cache: false",
+                     "- uses: actions/setup-node@v5\n    with:\n      package-manager-cache: false"):
+            with self.subTest(step=step):
+                self.assertEqual(caches({PROBE: workflow(self.steps(step))}), set())
+
+    def test_hidden_step_forms_are_refused(self):
+        for step in ("- {uses: actions/cache@v4}",
+                     '- "uses": actions/cache@v4',
+                     "- 'uses': actions/cache@v4",
+                     "- uses: ./.github/actions/local-cache",
+                     "- uses: actions/checkout@v4\n    with: {path: x}",
+                     "-\n    uses: actions/cache@v4"):
+            with self.subTest(step=step), self.assertRaises(Refused):
+                caches({PROBE: workflow(self.steps(step))})
+        with self.assertRaises(Refused):
+            caches({PROBE: workflow(job("runs-on: x\nsteps: [{uses: actions/cache@v4}]"))})
+
+    def test_an_aliased_cache_step_counts_in_every_job(self):
+        first = self.steps("- &c\n    uses: actions/cache@v4", name="first")
+        second = self.steps("- *c", name="second")
+        third = job("runs-on: x\nsteps: [*c]", name="third")
+        self.assertEqual(caches({PROBE: workflow(first, second, third)}),
+                         {(PROBE, "first"), (PROBE, "second"), (PROBE, "third")})
+        inputs = self.steps("- uses: actions/checkout@v4\n    with: &w\n      cache: pip", name="first")
+        setup = self.steps("- uses: actions/setup-python@v5\n    with: *w", name="second")
+        self.assertEqual(caches({PROBE: workflow(inputs, setup)}), {(PROBE, "second")})
+
+
+class SubsetTests(unittest.TestCase):
+    """Only the forms the rules understand are read; anything else is refused."""
+
+    def test_other_yaml_forms_are_refused(self):
+        base = workflow(job("runs-on: x\nsteps:\n  - run: true"))
+        for label, text in {
+            "tab": base.replace("    runs-on", "\truns-on"),
+            "carriage return": base.replace("\n", "\r\n"),
+            "document marker": "---\n" + base,
+            "second document": base + "---\nname: other\n",
+            "directive": "%YAML 1.2\n" + base,
+            "complex key": base.replace("    runs-on: x", "    ? runs-on\n    : x"),
+            "multi-line plain scalar": base.replace("runs-on: x", "runs-on: x\n      y"),
+            "misaligned key": base.replace("    runs-on: x\n", "    runs-on: x\n     if: true\n"),
+            "duplicate key": base.replace("    runs-on: x\n", "    runs-on: x\n    runs-on: y\n"),
+            "duplicate job": base + job("runs-on: x"),
+            "unknown top-level key": "jobz: 1\n" + base,
+            "unknown job key": base.replace("    runs-on: x\n", "    environmnt: x\n    runs-on: x\n"),
+            "job as scalar": workflow("  other: x\n"),
+            "jobs as flow": workflow().rstrip() + " {}\n",
+            "no jobs": "name: x\non: push\n",
+            "indentless sequence": base.replace("  - run: true", "- run: true"),
+            "unknown alias": base.replace("  - run: true", "  - *missing"),
+            "merge key": base.replace("    runs-on: x\n", "    <<: {}\n    runs-on: x\n"),
+            "flow mapping": base.replace("runs-on: x", "runs-on: {a: b}"),
+            "unclosed quote": base.replace("runs-on: x", "runs-on: 'x"),
+            "two spaces after dash": base.replace("  - run: true", "  -   run: true"),
+        }.items():
+            with self.subTest(form=label), self.assertRaises(Refused):
+                rules.load({PROBE: text})
+
+    def test_the_repository_forms_are_read(self):
+        text = (
+            "name: x\non:\n  push:\n    branches: [main]\npermissions: {}\njobs:\n"
+            "  a:\n    if: &gate >-\n      ${{ true }}\n    needs: [b, c]\n    runs-on: x\n"
+            "    steps:\n      - &step\n        name: n\n        run: |\n          echo 'a: b' # c\n"
+            "      - *step\n  b:\n    if: *gate\n    runs-on: x\n    steps: [*step]\n"
+        )
+        doc = rules.load({PROBE: text})[PROBE]
+        self.assertEqual(rules.job_names(doc), ["a", "b"])
 
 
 class ControlTestsWorkflowTests(unittest.TestCase):
     def setUp(self):
         self.text = CONTROL.read_text(encoding="utf-8")
-        top, jobs = split_jobs(self.text, CONTROL.name)
-        self.top = "\n".join(top) + "\n"
-        self.assertEqual(list(jobs), ["control_tests"], "one short job only")
-        self.job = "\n".join(jobs["control_tests"]) + "\n"
+        doc = rules.load({"workflows/release-control-tests.yml": self.text})
+        self.assertEqual(rules.job_names(doc["workflows/release-control-tests.yml"]),
+                         ["control_tests"], "one short job only")
+        self.top, self.job = self.text.split("\njobs:\n  control_tests:\n")
+        self.top += "\n"
 
     def test_runs_on_pull_requests_and_pushes_to_main(self):
         self.assertIn(
@@ -230,7 +304,7 @@ class ControlTestsWorkflowTests(unittest.TestCase):
         self.assertNotIn("setup-python", self.text)
         self.assertIn("sys.version_info[:2] == (3, 10)", self.job)
         for suite in SUITES:
-            self.assertIn(f"python3 -B -m unittest discover -s {suite} -p 'test_*.py'\n", self.job)
+            self.assertIn(f" -B -m unittest discover -s {suite} -p 'test_*.py'\n", self.job)
 
     def test_cancels_superseded_pull_request_runs_only(self):
         self.assertIn("\nconcurrency:\n", self.top)
