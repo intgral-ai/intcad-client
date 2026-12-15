@@ -1,8 +1,13 @@
+import ctypes
 import hashlib
 import json
+import os
 from pathlib import Path
+import re
 import shutil
 import struct
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -578,3 +583,309 @@ class MsiCabinetDirectoryTests(unittest.TestCase):
         with self.assertRaises(cabinets.CabinetError):
             cabinets.parse(data)
         self.assertLess(time.monotonic() - began, 0.5)
+
+
+CONTENTS = "Intcad.app/Contents/"
+AGENT_DIR = CONTENTS + "Resources/mastra-agent/"
+MACHO = b"\xcf\xfa\xed\xfe"
+BUNDLE_FILES = {
+    CONTENTS + "MacOS/Intcad": (MACHO + b" intcad", "0755"),
+    CONTENTS + "MacOS/intcad-cli": (MACHO + b" cli", "0755"),
+    CONTENTS + "Info.plist": (b"<plist/>", "0644"),
+    CONTENTS + "PkgInfo": (b"APPL????", "0644"),
+    CONTENTS + "Resources/Intcad.icns": (b"icns", "0644"),
+    CONTENTS + "Resources/Licenses/NOTICE": (b"notice", "0644"),
+    AGENT_DIR + "node": (MACHO + b" node", "0755"),
+    AGENT_DIR + "agent.json": (b"{}", "0644"),
+    AGENT_DIR + "node_modules/@libsql/darwin-arm64/index.node": (MACHO + b" libsql", "0755"),
+    AGENT_DIR + "node_modules/bufferutil/prebuilds/darwin-arm64/bufferutil.node":
+        (MACHO + b" bufferutil", "0644"),
+    AGENT_DIR + "node_modules/zlib/lib/libz.dylib": (MACHO + b" dylib", "0644"),
+    AGENT_DIR + "node_modules/zlib/lib/index.js": (b"module.exports = 1\n", "0644"),
+}
+# What signing may change: every Mach-O file it signs, the main executable
+# with the bundle, and nothing else.
+SIGNED = {CONTENTS + "MacOS/Intcad", CONTENTS + "MacOS/intcad-cli", AGENT_DIR + "node",
+          AGENT_DIR + "node_modules/@libsql/darwin-arm64/index.node",
+          AGENT_DIR + "node_modules/bufferutil/prebuilds/darwin-arm64/bufferutil.node",
+          AGENT_DIR + "node_modules/zlib/lib/libz.dylib"}
+
+
+class CodesignStandIn:
+    """Behaves as ad-hoc codesign does to the bytes: signatures go into the files."""
+
+    def __init__(self, extra=None):
+        self.calls, self.extra = [], extra
+
+    def __call__(self, argv, *, work):
+        argv = [str(part) for part in argv]
+        self.calls.append(argv)
+        if "--verify" in argv:
+            return
+        target = Path(argv[-1])
+        if target.is_dir():
+            with (target / "Contents/MacOS/Intcad").open("ab") as main:
+                main.write(b" bundle signature")
+            folder = target / "Contents/_CodeSignature"
+            folder.mkdir()
+            (folder / "CodeResources").write_bytes(b"<plist>resources</plist>")
+            (folder / "CodeResources").chmod(0o644)
+            if self.extra:
+                self.extra(target)
+        else:
+            with target.open("ab") as signed:
+                signed.write(b" ad-hoc signature")
+
+
+class BundleSealTests(unittest.TestCase):
+    """Ad-hoc sealing of the approved bundle in the DMG lane, as v0.1.3 did."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.stage = self.root / "stage"
+        self.inventory = {}
+        for name, (raw, mode) in BUNDLE_FILES.items():
+            path = self.stage / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(raw)
+            path.chmod(int(mode, 8))
+            self.inventory[name] = metadata(raw, mode)
+        self.tool = self.root / "codesign"
+        self.tool.write_bytes(b"approved codesign")
+        self.digest = metadata(b"approved codesign")["sha256"]
+
+    def seal(self, codesign=None):
+        codesign = codesign or CodesignStandIn()
+        with patch.object(native, "_run_dmg_tool", side_effect=codesign):
+            return native.seal_app_bundle(self.stage, self.inventory, self.tool, self.digest)
+
+    def test_plan_signs_nested_code_first_then_the_bundle(self):
+        self.assertEqual(native.seal_plan(self.inventory), [
+            (CONTENTS + "MacOS/intcad-cli", "ai.intgral.intcad.cli"),
+            (AGENT_DIR + "node_modules/@libsql/darwin-arm64/index.node", None),
+            (AGENT_DIR + "node_modules/bufferutil/prebuilds/darwin-arm64/bufferutil.node", None),
+            (AGENT_DIR + "node_modules/zlib/lib/libz.dylib", None),
+            (AGENT_DIR + "node", "ai.intgral.intcad.mastra-agent-node"),
+            ("Intcad.app", None),
+        ])
+
+    def test_signs_with_fixed_arguments_and_records_the_post_signing_inventory(self):
+        codesign = CodesignStandIn()
+        sealed, record = self.seal(codesign)
+        signing, verify = codesign.calls[:-1], codesign.calls[-1]
+        for argv, (name, identifier) in zip(signing, native.seal_plan(self.inventory)):
+            self.assertEqual(argv[1:], ["--force", "--sign", "-", "--timestamp=none",
+                                        *(["--identifier", identifier] if identifier else []),
+                                        str(self.stage / name)])
+        self.assertEqual(len(signing), 6)
+        self.assertEqual(verify[1:], ["--verify", "--strict", "--deep", "--verbose=2",
+                                      str(self.stage / "Intcad.app")])
+        # Ad hoc, as v0.1.3 without an identity: no entitlements, no hardened runtime.
+        for argv in codesign.calls:
+            self.assertFalse({"--entitlements", "--options", "--timestamp"} & set(argv))
+        # Every call ran the private copy of the pinned tool, not the kit file.
+        self.assertEqual({Path(argv[0]).name for argv in codesign.calls}, {"codesign"})
+        self.assertNotIn(str(self.tool), {argv[0] for argv in codesign.calls})
+        changed = {name for name, row in sealed.items()
+                   if name in self.inventory and row != self.inventory[name]}
+        self.assertEqual(changed, SIGNED)
+        added = set(sealed) - set(self.inventory)
+        self.assertEqual(added, {CONTENTS + "_CodeSignature/CodeResources"})
+        self.assertEqual(sealed[CONTENTS + "_CodeSignature/CodeResources"]["mode"], "0644")
+        for name in SIGNED:
+            self.assertEqual(sealed[name]["mode"], self.inventory[name]["mode"])
+        self.assertEqual({row["path"]: (row["before"], row["after"]) for row in record["signed"]},
+                         {name: (self.inventory[name]["sha256"], sealed[name]["sha256"])
+                          for name in SIGNED})
+        self.assertEqual(record["added"], {name: sealed[name] for name in added})
+        native.verify_installer_tree(self.stage, sealed)
+
+    def test_refuses_unapproved_bytes_or_tool_before_signing(self):
+        (self.stage / CONTENTS / "Info.plist").write_bytes(b"<plist>other</plist>")
+        codesign = CodesignStandIn()
+        with self.assertRaisesRegex(native.Refused, "size, mode or link mismatch"):
+            self.seal(codesign)
+        self.assertEqual(codesign.calls, [])
+        (self.stage / CONTENTS / "Info.plist").write_bytes(b"<plist/>")
+        self.digest = metadata(b"another codesign")["sha256"]
+        with self.assertRaisesRegex(native.Refused, "tool digest mismatch"):
+            self.seal(codesign)
+        self.assertEqual(codesign.calls, [])
+
+    def test_refuses_any_change_signing_may_not_make(self):
+        def rewrite_plist(bundle):
+            (bundle / "Contents/Info.plist").write_bytes(b"<plist>rewritten</plist>")
+
+        def add_resource(bundle):
+            (bundle / "Contents/Resources/extra").write_bytes(b"extra")
+
+        def add_signature_folder_elsewhere(bundle):
+            (bundle / "Contents/MacOS/_CodeSignature").mkdir()
+
+        def widen_mode(bundle):
+            (bundle / "Contents/Resources/mastra-agent/node").chmod(0o775)
+
+        def no_resources(bundle):
+            (bundle / "Contents/_CodeSignature/CodeResources").unlink()
+
+        def remove_file(bundle):
+            (bundle / "Contents/PkgInfo").unlink()
+
+        cases = {"rewritten metadata": rewrite_plist, "added resource": add_resource,
+                 "stray folder": add_signature_folder_elsewhere, "mode": widen_mode,
+                 "no code resources": no_resources, "removed file": remove_file}
+        for label, extra in cases.items():
+            with self.subTest(label):
+                self.setUp()
+                with self.assertRaisesRegex(native.Refused, "sealing"):
+                    self.seal(CodesignStandIn(extra))
+
+    def test_a_failed_signature_check_is_refused(self):
+        def fail(argv, *, work):
+            if "--verify" in [str(part) for part in argv]:
+                raise subprocess.CalledProcessError(1, argv)
+            CodesignStandIn()(argv, work=work)
+
+        with self.assertRaisesRegex(native.Refused, "sealing"):
+            self.seal(fail)
+
+    def test_only_mach_o_files_are_signed(self):
+        for name in (AGENT_DIR + "node_modules/bufferutil/prebuilds/darwin-arm64/bufferutil.node",
+                     CONTENTS + "MacOS/Intcad", AGENT_DIR + "node"):
+            with self.subTest(name):
+                self.setUp()
+                raw = b"// not machine code\n"
+                (self.stage / name).write_bytes(raw)
+                self.inventory[name] = metadata(raw, self.inventory[name]["mode"])
+                codesign = CodesignStandIn()
+                with self.assertRaisesRegex(native.Refused, "not a Mach-O file"):
+                    self.seal(codesign)
+                self.assertEqual(codesign.calls, [])
+        for magic in ("feedface", "feedfacf", "cefaedfe", "cffaedfe", "cafebabe", "bebafeca"):
+            with self.subTest(magic=magic):
+                self.setUp()
+                name = AGENT_DIR + "node_modules/zlib/lib/libz.dylib"
+                raw = bytes.fromhex(magic) + b" library"
+                (self.stage / name).write_bytes(raw)
+                self.inventory[name] = metadata(raw, "0644")
+                self.seal()
+
+    def set_attribute(self, path):
+        try:
+            os.setxattr(path, "user.intcad-test", b"x", follow_symlinks=False)
+        except (AttributeError, OSError):
+            self.skipTest("this file system takes no user extended attributes")
+
+    def test_an_attribute_present_before_sealing_is_refused_before_any_tool_runs(self):
+        for target in ("Intcad.app/Contents/Info.plist", "Intcad.app/Contents/MacOS",
+                       "Intcad.app", ""):
+            with self.subTest(target or "stage"):
+                self.setUp()
+                self.set_attribute(self.stage / target)
+                codesign = CodesignStandIn()
+                shown = "stage/" + target if target else "stage"
+                with self.assertRaisesRegex(
+                        native.Refused, re.escape(f"extended attributes before sealing: "
+                                                  f"{shown}: user.intcad-test")):
+                    self.seal(codesign)
+                self.assertEqual(codesign.calls, [])
+
+    def test_no_extended_attribute_may_remain_after_sealing(self):
+        for target in ("Contents/Info.plist", "Contents/_CodeSignature",
+                       "Contents/Resources/mastra-agent/node", ""):
+            with self.subTest(target or "bundle"):
+                self.setUp()
+                shown = "stage/Intcad.app" + ("/" + target if target else "")
+                with self.assertRaisesRegex(
+                        native.Refused, re.escape(f"extended attributes after sealing: "
+                                                  f"{shown}: user.intcad-test")):
+                    self.seal(CodesignStandIn(lambda bundle, target=target:
+                                              self.set_attribute(bundle / target)))
+
+    def test_a_refusal_names_a_bounded_list_of_paths_and_attributes(self):
+        names = sorted(name for name in self.inventory if name.startswith(CONTENTS))
+        for name in names:
+            self.set_attribute(self.stage / name)
+        os.setxattr(self.stage / names[0], "user.second", b"y")
+        with self.assertRaises(native.Refused) as caught:
+            self.seal()
+        message = str(caught.exception)
+        self.assertIn(f"stage/{names[0]}: user.intcad-test, user.second", message)
+        self.assertEqual(message.count("user.intcad-test"), native.ATTRIBUTE_REPORT_LIMIT)
+        self.assertIn(f"and {len(names) - native.ATTRIBUTE_REPORT_LIMIT} more", message)
+
+    def test_macos_attribute_listing_asks_about_the_path_itself(self):
+        calls = []
+
+        def listing(names):
+            def listxattr(path, buffer, length, options):
+                calls.append((path, buffer, length, options))
+                if buffer is not None:
+                    ctypes.memmove(buffer, names, len(names))
+                return len(names) if names is not None else -1
+            return listxattr
+
+        path = self.stage / CONTENTS / "PkgInfo"
+        cases = ((b"", None), (b"com.apple.provenance\0com.apple.quarantine\0",
+                               "PkgInfo: com.apple.provenance, com.apple.quarantine"),
+                 (None, "cannot list"))
+        with patch.object(native.sys, "platform", "darwin"):
+            for names, message in cases:
+                with self.subTest(names=names), \
+                        patch.object(native, "_darwin_listxattr", return_value=listing(names)):
+                    if message is None:
+                        native.require_no_extended_attributes(path, "fixture")
+                    else:
+                        with self.assertRaisesRegex(native.Refused, re.escape(message)):
+                            native.require_no_extended_attributes(path, "fixture")
+        self.assertEqual(calls[0], (os.fsencode(path), None, 0, native.XATTR_NOFOLLOW))
+        self.assertEqual((calls[2][0], calls[2][2], calls[2][3]),
+                         (os.fsencode(path), 42, native.XATTR_NOFOLLOW))
+        self.assertEqual(native.XATTR_NOFOLLOW, 0x0001)
+
+    def test_a_mounted_image_with_extended_attributes_is_refused(self):
+        tool = self.root / "hdiutil"
+        tool.write_bytes(b"approved tool")
+        output = self.root / "intcad-0.1.4-macos-aarch64.dmg"
+        commands = []
+
+        def command(argv, **kwargs):
+            argv = [str(part) for part in argv]
+            commands.append(argv[1])
+            if argv[1] == "create":
+                Path(argv[-1]).write_bytes(b"image")
+            elif argv[1] == "attach":
+                mounted = Path(argv[argv.index("-mountpoint") + 1])
+                shutil.copytree(self.stage, mounted, dirs_exist_ok=True)
+                self.set_attribute(mounted / CONTENTS / "Resources/Intcad.icns")
+
+        with patch.object(native, "_run_dmg_tool", side_effect=command):
+            with self.assertRaisesRegex(native.Refused, re.escape(
+                    "extended attributes on the image: "
+                    "Intcad.app/Contents/Resources/Intcad.icns: user.intcad-test")):
+                native.produce_dmg(self.stage, self.inventory, tool,
+                                   metadata(b"approved tool")["sha256"], output)
+        self.assertEqual(commands, ["create", "attach", "detach"])
+        self.assertFalse(output.exists())
+
+    def test_tool_errors_are_kept_in_a_bounded_log(self):
+        work = self.root / "tool-work"
+        work.mkdir()
+        log = self.root / native.TOOL_LOG
+        with self.assertRaises(subprocess.CalledProcessError):
+            native._run_dmg_tool([sys.executable, "-c",
+                                  "import sys; sys.stderr.write('codesign: no such file'); "
+                                  "sys.exit(3)"], work=work)
+        text = log.read_text()
+        self.assertIn("codesign: no such file", text)
+        self.assertIn("exit 3", text)
+        for _ in range(40):
+            with self.assertRaises(subprocess.CalledProcessError):
+                native._run_dmg_tool([sys.executable, "-c",
+                                      "import sys; sys.stderr.write('x' * 200000); sys.exit(1)"],
+                                     work=work)
+        self.assertLessEqual(log.stat().st_size,
+                             native.TOOL_LOG_LIMIT + native.TOOL_STDERR_LIMIT + 4096)
+        native._run_dmg_tool([sys.executable, "-c", "pass"], work=work)

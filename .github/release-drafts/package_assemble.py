@@ -94,6 +94,8 @@ KINDS = MappingProxyType({
 })
 # The lanes that repackage the produced tarball (package_assemble_fanout.py).
 FANOUT_KINDS = ("arch", "flatpak")
+# The Windows and macOS lanes (package_assemble_native.py).
+NATIVE_KINDS = ("msi", "dmg")
 AGENT = producer.AGENT
 APP_ID = "ai.intgral.intcad"
 DOC = "share/doc/intcad/"
@@ -254,9 +256,19 @@ def assemble(kind: str, release: package_inputs.ReleaseInputs,
     The fan-out kinds, ``arch`` and ``flatpak``, repackage the Linux tarball:
     they need ``staged`` and ``tarball``, what
     ``package_assemble_fanout.predict_tarball`` returned, and return its
-    ``FanoutArtifacts`` (see that module). Every other kind returns
+    ``FanoutArtifacts`` (see that module). The native kinds, ``msi`` and
+    ``dmg``, take the Windows or macOS agent and return
+    ``package_assemble_native.NativeArtifacts``. Every other kind returns
     ``Artifacts``.
     """
+    if type(kind) is str and kind in NATIVE_KINDS:
+        intake._require(staged is None and tarball is None and runtime_check is None,
+                        "only a Linux lane takes a staged tree, a tarball or a runtime check")
+        # Imported here: that module builds on this one.
+        import package_assemble_native
+        return package_assemble_native.assemble_native(
+            kind, release, agent, tools, work, source=source, opener=opener, image=image,
+            local_reference=local_reference)
     if type(kind) is str and kind in FANOUT_KINDS:
         # Imported here: that module builds on this one.
         import package_assemble_fanout
@@ -535,13 +547,21 @@ def _agent_outcomes(agent, local_reference):
         "(local_reference=True) may accept that")
 
 
-def _agent(agent, local_reference=False):
-    """Return the inventory rows of an agent that is exactly its build."""
+def _agent(agent, local_reference=False, *, target=TARGET, required=None,
+           executable="node"):
+    """Return the inventory rows of an agent that is exactly its build.
+
+    ``target`` is the lane's target; ``required`` the agent paths that must
+    be present and non-empty (default: the Linux lanes' required files) and
+    ``executable`` the one that must be built executable (None: mode means
+    nothing on the target).
+    """
     _agent_outcomes(agent, local_reference)
     intake._require(
-        agent.target == TARGET and type(agent.agent_json) is dict
-        and agent.agent_json.get("target") == TARGET,
-        "agent target is not Linux x86-64")
+        agent.target == target and type(agent.agent_json) is dict
+        and agent.agent_json.get("target") == target,
+        "agent target is not Linux x86-64" if target == TARGET
+        else f"agent target is not {target}")
     rows = agent.inventory
     intake._require(type(rows) is tuple and bool(rows),
                     "invalid agent inventory")
@@ -562,12 +582,13 @@ def _agent(agent, local_reference=False):
     intake._require(by_path.get("agent.json", {}).get("sha256")
                     == agent.agent_json_sha256,
                     "agent tree differs from its build")
-    for name in producer.AGENT_REQUIRED:
-        row = by_path.get(name[len(producer.AGENT):])
+    if required is None:
+        required = {name[len(producer.AGENT):] for name in producer.AGENT_REQUIRED}
+    for name in sorted(required):
+        row = by_path.get(name)
         intake._require(row is not None and row["size"] > 0,
-                        "required agent file is missing or empty: "
-                        f"{name[len(producer.AGENT):]!r}")
-    intake._require(by_path["node"]["mode"] == "0755",
+                        f"required agent file is missing or empty: {name!r}")
+    intake._require(executable is None or by_path[executable]["mode"] == "0755",
                     "agent Node program is not executable")
     return rows
 
