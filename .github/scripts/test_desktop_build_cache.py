@@ -739,8 +739,12 @@ class SignatureTests(unittest.TestCase):
 
 class SessionProtocolTests(unittest.TestCase):
     def test_oidc_request_accepts_a_larger_but_bounded_runner_bearer(self):
+        # The runner's URL always has a query. On Python 3.10, strict parse_qsl
+        # refuses an empty one, which would hide why the bearers are refused.
         env = {
-            "ACTIONS_ID_TOKEN_REQUEST_URL": "https://pipelines.actions.githubusercontent.com/oidc",
+            "ACTIONS_ID_TOKEN_REQUEST_URL": (
+                "https://pipelines.actions.githubusercontent.com/oidc?api-version=2.0"
+            ),
         }
         credential = "a" * 32768
         try:

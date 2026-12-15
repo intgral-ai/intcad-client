@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 import linux_build_payload as payload
 import linux_tarball_workflow as consumer
+import real_tools
 import test_linux_tarball_workflow as base
 
 
@@ -501,7 +502,7 @@ class JammyRealVerifierToConsumersTests(FanoutFixture):
             and base.sha(Path(f"/usr/bin/{tool}").read_bytes()) == digest
             for tool, digest in producer.JAMMY_TOOLS.items()
         ):
-            self.skipTest("requires the previously measured Jammy image")
+            real_tools.missing("requires the previously measured Jammy image")
 
     def test_real_tar_bytes_reach_all_three_consumers_unchanged(self):
         self.require_jammy()

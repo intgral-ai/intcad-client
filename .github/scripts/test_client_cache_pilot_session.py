@@ -15,6 +15,7 @@ from urllib.request import HTTPSHandler
 import client_cache_pilot_session as broker
 from client_cache_pilot_admission import PilotBinding
 from client_cache_pilot_session import SessionError, mint_session
+from pinned_sdk import needs_sdk
 
 
 SHA = "a" * 40
@@ -136,6 +137,7 @@ class PilotSessionTests(unittest.TestCase):
         self.assertIsNone(raised.exception.__context__)
         return raised.exception
 
+    @needs_sdk("requires pinned SDK to build the STS request")
     def test_one_unsigned_regional_sts_request_with_closed_arm_policy(self):
         bucket = "arn:aws:s3:::intgral-intcad-ci-cache-568714296605-eu-west-2"
         prefix = "client-private/d2/sccache/diagnostic-v1/linux-x86_64-ubuntu2404-rust1.99.1-sccache0.18.0/"
@@ -238,6 +240,7 @@ class PilotSessionTests(unittest.TestCase):
                 self.denied()
                 self.assertEqual(len(self.requests), 1)
 
+    @needs_sdk("requires pinned SDK to build the STS request")
     def test_sts_errors_and_bad_credentials_are_fixed_failures_without_retry(self):
         for response in (
             RuntimeError("upstream " + self.token),
@@ -257,6 +260,7 @@ class PilotSessionTests(unittest.TestCase):
             self.assertNotIn(self.token, "".join(traceback.format_exception(error)))
             self.assertEqual(len(self.requests), 2)
 
+    @needs_sdk("requires pinned SDK to build the STS request")
     def test_ambient_credentials_endpoints_proxy_and_debug_do_not_leak(self):
         ambient = {
             "AWS_ACCESS_KEY_ID": "ambient-id",
@@ -308,6 +312,7 @@ class BrokerWorkerTests(unittest.TestCase):
                   self.assertRaisesRegex(SessionError, r"^Client cache pilot session unavailable\.$")):
                 mint_session(PilotBinding("reader", SHA, "12345", "42"), RUNNER, **expected)
 
+    @needs_sdk("requires pinned SDK to build the STS request")
     def test_one_deadline_kills_and_reaps_worker_during_second_request(self):
         token = jwt(json.dumps(CLAIMS).encode())
         marks, mark = os.pipe()

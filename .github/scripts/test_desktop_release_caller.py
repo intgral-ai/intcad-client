@@ -208,6 +208,15 @@ def build_contexts(*, release, result="success", approved="true", run_id=RUN_ID,
     return {"admit": admitted, "release_admission": gate}
 
 
+def step_block(job, step_id):
+    """Return the text of the one step of ``job`` whose id is ``step_id``."""
+    blocks = [block for block in re.split(r"^      - ", job, flags=re.M)[1:]
+              if re.search(rf"^(?:        )?id: {re.escape(step_id)}$", block, flags=re.M)]
+    if len(blocks) != 1:
+        raise AssertionError(f"expected one step with id {step_id}, found {len(blocks)}")
+    return blocks[0]
+
+
 def step_if(job, name):
     block = job.split(f"      - name: {name}\n", 1)[1].split("\n      - ", 1)[0]
     return re.search(r"^        if: (.+)$", block, flags=re.M).group(1)
@@ -358,10 +367,11 @@ class ProtectedBuildGateTests(unittest.TestCase):
             self.assertIn(f"PAYLOAD_ID: ${{{{ needs.{build}.outputs.package_payload_id }}}}", job)
             self.assertIn(f"NATIVE_PIN_NAME: INTCAD_{kind.upper()}_ENVIRONMENT_PIN", job)
             self.assertIn(f"native_package_workflow.py {kind} readback", job)
-            stage = job.split("Package approved bytes and verify the private installer")[1].split(
-                "Upload only the private installer")[0]
-            self.assertNotIn("github.token", stage)
+            self.assertNotIn("github.token", step_block(job, "stage"))
             self.assertNotIn("cargo", job)
+        # The DMG lane seals the bundle ad hoc; it reports the sealed inventory.
+        self.assertIn("sealed_inventory_sha256: ${{ steps.stage.outputs.sealed_inventory_sha256 }}",
+                      self.jobs["macos_dmg"])
 
     def test_native_packaging_payload_is_default_off_and_uses_build_step_pins(self):
         windows = self.jobs["windows"]

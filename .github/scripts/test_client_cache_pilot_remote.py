@@ -10,6 +10,13 @@ from client_cache_pilot_remote import RemotePilotError, main, run_pilot
 import test_client_cache_pilot_admission as admission
 
 
+def enter(case, manager):
+    """TestCase.enterContext, which is Python 3.11+: the jobs run Jammy's 3.10."""
+    value = manager.__enter__()
+    case.addCleanup(manager.__exit__, None, None, None)
+    return value
+
+
 class ClientCachePilotRemoteTest(unittest.TestCase):
     def setUp(self):
         fixture = admission.ClientCachePilotAdmissionTests()
@@ -24,7 +31,7 @@ class ClientCachePilotRemoteTest(unittest.TestCase):
             "ADMITTED_RUN_ID": self.env["GITHUB_RUN_ID"],
             "ADMITTED_RUN_NUMBER": self.env["GITHUB_RUN_NUMBER"],
         })
-        self.temp = self.enterContext(TemporaryDirectory())
+        self.temp = enter(self, TemporaryDirectory())
         self.env["RUNNER_TEMP"] = self.temp
         workspace = Path(self.temp, "checkout")
         workspace.mkdir()

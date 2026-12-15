@@ -22,6 +22,7 @@ import linux_tarball_workflow as intake
 import make_linux_tarball as producer
 import package_assemble as assemble_module
 import package_assemble_fanout as fanout_module
+import real_tools
 from test_linux_format_readback import RECIPE
 from test_package_assemble import Case, TOOL_BYTES, sha, tree_digest
 
@@ -492,7 +493,7 @@ class PredictTarballTests(FanoutCase):
         if not jammy:
             with self.assertRaisesRegex(assemble_module.Refused, "Jammy"):
                 fanout_module.predict_tarball(tar, self.release, self.root / "predict")
-            self.skipTest("requires the previously measured Jammy image")
+            real_tools.missing("requires the previously measured Jammy image")
         tarball = fanout_module.predict_tarball(tar, self.release, self.root / "predict")
         again = fanout_module.predict_tarball(tar, self.release, self.root / "again")
         self.assertEqual((tarball.sha256, tarball.bytes), (again.sha256, again.bytes))
@@ -530,15 +531,15 @@ class RuntimeRealTests(FanoutCase):
         programs = {name: Path("/usr/bin") / name for name in ("flatpak", "ostree")}
         for name, path in programs.items():
             if not path.is_file() or sha(path.read_bytes()) != lock.tool(name).executable_sha256:
-                self.skipTest(f"needs the pinned {name} at {path}")
+                real_tools.missing(f"needs the pinned {name} at {path}")
         if not all(Path(f"/usr/bin/{tool}").is_file()
                    and sha(Path(f"/usr/bin/{tool}").read_bytes()) == digest
                    for tool, digest in producer.JAMMY_TOOLS.items()):
-            self.skipTest("requires the previously measured Jammy image")
+            real_tools.missing("requires the previously measured Jammy image")
         if subprocess.run(["bwrap", "--unshare-ipc", "--unshare-net", "--unshare-pid",
                            "--ro-bind", "/", "/", "--tmpfs", "/tmp", "--proc", "/proc",
                            "--dev", "/dev", "true"], capture_output=True).returncode:
-            self.skipTest("needs a host where bwrap may create its sandbox")
+            real_tools.missing("needs a host where bwrap may create its sandbox")
         self.agent_root = Path(agent)
         # flatpak validates what it exports: real icons and a real desktop entry.
         from test_linux_real_tools import APP, TREE, png

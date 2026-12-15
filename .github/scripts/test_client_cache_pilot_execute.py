@@ -13,9 +13,16 @@ from client_cache_pilot_execute import PilotExecutionError, _run, execute
 from test_client_cache_pilot_stats import S3_LOCATION, native_stats
 
 
+def enter(case, manager):
+    """TestCase.enterContext, which is Python 3.11+: the jobs run Jammy's 3.10."""
+    value = manager.__enter__()
+    case.addCleanup(manager.__exit__, None, None, None)
+    return value
+
+
 class PilotExecutionTest(unittest.TestCase):
     def setUp(self):
-        scratch = self.enterContext(tempfile.TemporaryDirectory())
+        scratch = enter(self, tempfile.TemporaryDirectory())
         self.root = Path(scratch) / "run"
         self.root.mkdir(mode=0o700)
         self.workspace = Path(scratch) / "src"
@@ -50,9 +57,9 @@ class PilotExecutionTest(unittest.TestCase):
         self.daemon.poll.side_effect = lambda: self.daemon_returncode
         self.daemon.wait.side_effect = self.wait
         self.daemon.kill.side_effect = self.kill
-        self.enterContext(patch("client_cache_pilot_execute.subprocess.Popen", side_effect=self.launch))
-        self.enterContext(patch("client_cache_pilot_execute._owned_socket", side_effect=self.owned_socket))
-        self.enterContext(patch("client_cache_pilot_execute._run", side_effect=self.run_fixture))
+        enter(self, patch("client_cache_pilot_execute.subprocess.Popen", side_effect=self.launch))
+        enter(self, patch("client_cache_pilot_execute._owned_socket", side_effect=self.owned_socket))
+        enter(self, patch("client_cache_pilot_execute._run", side_effect=self.run_fixture))
 
     def launch(self, argv, *, cwd, env, **_):
         self.assertEqual(cwd, self.workspace)

@@ -15,6 +15,7 @@ import desktop_cache_copy_runner as runner
 from desktop_cache_transfer import TransferError
 from test_desktop_cache_transfer import PRIVATE, SHARED, SUFFIX
 import test_desktop_cache_admission as fixtures
+from pinned_sdk import needs_sdk
 
 try:
     from botocore.exceptions import BotoCoreError, ClientError
@@ -126,7 +127,7 @@ class CopyRunnerTests(unittest.TestCase):
                 runner.require_aws_destination("s3", request=Mock(url=url))
         runner.require_aws_destination("s3", request=Mock(url="https://s3.eu-west-2.amazonaws.com/bucket?list-type=2"))
 
-    @unittest.skipIf(Session is None, "requires pinned SDK for fixed-endpoint verification")
+    @needs_sdk("requires pinned SDK for fixed-endpoint verification")
     def test_bad_sts_endpoint_never_sends_web_identity(self):
         sdk = Session()
         create = sdk.create_client
@@ -147,7 +148,7 @@ class CopyRunnerTests(unittest.TestCase):
         self.assertEqual(captured["sts"]["config"].proxies, {})
         captured["send"].assert_not_called()
 
-    @unittest.skipIf(Session is None, "requires pinned SDK for HTTP loopback")
+    @needs_sdk("requires pinned SDK for HTTP loopback")
     def test_seed_reader_rejects_non_object_put_before_http_sender(self):
         sts = Mock()
         sts.assume_role_with_web_identity.return_value = {"Credentials": {
@@ -171,7 +172,7 @@ class CopyRunnerTests(unittest.TestCase):
                 store.put_bucket_tagging(Bucket=runner.BUCKET, Tagging={"TagSet": [{"Key": "k", "Value": "v"}]})
         sender.assert_not_called()
 
-    @unittest.skipIf(Session is None, "requires pinned SDK for HTTP loopback")
+    @needs_sdk("requires pinned SDK for HTTP loopback")
     def test_private_writer_blocks_regional_redirect_before_second_http_put(self):
         sent = []
 
