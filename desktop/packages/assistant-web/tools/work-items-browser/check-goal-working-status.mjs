@@ -51,12 +51,15 @@ await fixture(async function aBoundAssistantIsWorkingNotReadyForReview(page, pus
   await doesNotSay(unavailableCard, words.workItemsGoalReviewReady,
     'a bound goal without a usable Assistant never looks ready for review');
 
-  // (b) Work exists and no Assistant conversation is bound: the gate's review still leads.
-  const worked = goalOf({ goal: 'worked', title: 'Finish the worked bracket', acceptanceReady: true,
+  // (b) Work exists and the gate accepts it: the bound conversation has finished its work, so
+  // the card says it is ready for review. The page has no turn state; the work and the gate are
+  // what tell it there is something to review.
+  const worked = goalOf({ goal: 'worked', title: 'Finish the worked bracket', session: 2,
+    acceptanceReady: true,
     requirements: [{ item: 'req', title: 'Keep it light', verdict: 'pass', confirmed: true }],
     tasks: [{ item: 'ticket', title: 'Make the bracket lighter', integrated: true }] });
   const workedCard = await show(worked);
-  await says(workedCard, words.workItemsGoalReviewReady, 'a goal with work and no bound conversation is ready');
+  await says(workedCard, words.workItemsGoalReviewReady, 'a goal with work and an accepting gate is ready');
   assert.equal((await primary(workedCard).innerText()).trim(), words.workItemsGoalReviewWork,
     `${language}: Review work leads a goal that is ready for review`);
 
