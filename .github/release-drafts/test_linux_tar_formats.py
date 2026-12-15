@@ -278,6 +278,9 @@ class ExtraTreeTests(unittest.TestCase):
             "absolute": {"/bin/git": good},
             "parent": {"bin/../git": good},
             "outside the app folders": {"etc/gitconfig": good},
+            # /app/lib is on the loader path: a library there could shadow the runtime's.
+            "a library folder": {"lib/libz.so.1": good},
+            "the agent folder": {"lib/intcad/mastra-agent/node_modules/x.js": good},
             "a file where a folder is": {"bin/git": good, "bin/git/x": good},
             "a mode": {"bin/git": {**good, "mode": "0775"}},
             "a digest": {"bin/git": {**good, "sha256": "sha256:12"}},
@@ -315,6 +318,34 @@ class FlatpakExtraTreeTests(unittest.TestCase):
                     self.produce(root, bundle, extra=(extra_tree(root / "extra"), EXTRA_FILES),
                                  checked_out=change)
                 self.assertFalse((root / "intcad-0.1.4-linux-x86_64.flatpak").exists())
+
+    def test_extra_tree_cannot_nest_inside_a_tarball_folder(self):
+        # The stand-in tarball has bin/intcad and share/metainfo/<id>.metainfo.xml.
+        refused = {
+            "a folder below bin": {"bin/tools/git": (b"x", "0755")},
+            "a folder below a tarball folder": {"share/metainfo/extra/x.xml": (b"x", "0644")},
+        }
+        for label, files in refused.items():
+            with self.subTest(label), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                inventory = {name: pin(raw, mode) for name, (raw, mode) in files.items()}
+                with self.assertRaisesRegex(formats.Refused, "nests"):
+                    self.produce(root, bundle, extra=(extra_tree(root / "extra", files), inventory))
+                self.assertFalse((root / "intcad-0.1.4-linux-x86_64.flatpak").exists())
+        # Beside the tarball's files, in a folder of its own, or below share/ itself.
+        allowed = {"bin/git": (b"x", "0755"), "share/metainfo/git.xml": (b"x", "0644"),
+                   "libexec/git-core/git": (b"x", "0755"),
+                   "share/git-core/templates/description": (b"x", "0644")}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inventory = {name: pin(raw, mode) for name, (raw, mode) in allowed.items()}
+            self.produce(root, bundle, extra=(extra_tree(root / "extra", allowed), inventory))
+        formats.check_extra_placement(
+            {"bin/git": pin(b"x")}, {"bin/intcad": pin(b"y"), "share/doc/intcad/NOTICE": pin(b"n")})
+        with self.assertRaisesRegex(formats.Refused, "nests"):
+            formats.check_extra_placement(
+                {"share/doc/intcad/git/COPYING": pin(b"x", "0644")},
+                {"share/doc/intcad/NOTICE": pin(b"n", "0644")})
 
     def test_extra_tree_cannot_replace_or_differ_from_its_approval(self):
         cases = {
