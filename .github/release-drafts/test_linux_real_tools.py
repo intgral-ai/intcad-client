@@ -297,6 +297,21 @@ class RealToolTests(unittest.TestCase):
             formats.produce_flatpak(
                 self.tree("stage-changed", 0), self.changed(), assets=assets, pins=pins,
                 version="0.1.4", output=self.root / "changed.flatpak")
+        # A permission added between the approval and the export reaches the
+        # bundle's metadata, and the readback against the approved bytes sees it.
+        real = subprocess.run
+
+        def widened(argv, **options):
+            if len(argv) > 1 and argv[1] == "build-finish":
+                argv = [argv[0], argv[1], "--filesystem=home", *argv[2:]]
+            return real(argv, **options)
+
+        with patch.object(formats.subprocess, "run", side_effect=widened), \
+                self.assertRaisesRegex(formats.Refused, "approved metadata"):
+            formats.produce_flatpak(
+                self.tree("stage-widened", 0), FILES, assets=assets, pins=pins,
+                version="0.1.4", output=self.root / "widened.flatpak")
+        self.assertFalse((self.root / "widened.flatpak").exists())
 
 
 if __name__ == "__main__":

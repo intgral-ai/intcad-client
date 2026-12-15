@@ -37,6 +37,10 @@ class ArchPackageReadbackTests(unittest.TestCase):
                         formats.verify_arch_payload(archive, expected)
 
 
+APPROVED_METADATA = (
+    "[Application]\nname=ai.intgral.intcad\nruntime=org.gnome.Platform/x86_64/51\n"
+    "sdk=org.gnome.Sdk/x86_64/51\ncommand=intcad\n\n[Context]\nshared=network;ipc;\n"
+    "sockets=x11;wayland;\ndevices=dri;\nfilesystems=xdg-documents;~/old-one:ro;~/old-two:ro;\n")
 EPOCH = 1797206400  # 2026-12-14T00:00:00Z
 METAINFO = b'<component><releases><release version="0.1.4" date="2026-12-14"/></releases></component>\n'
 COMMIT = hashlib.sha256(b"fixture commit").hexdigest()
@@ -49,7 +53,8 @@ def bundle(*stamps, commit=COMMIT):
 
 
 class FlatpakProducerTests(unittest.TestCase):
-    def produce(self, root, written, *, metainfo=METAINFO, commit=COMMIT + "\n"):
+    def produce(self, root, written, *, metainfo=METAINFO, commit=COMMIT + "\n",
+                finish=None):
         stage = root / "stage"
         files = {"bin/intcad": (b"same tar bytes", "0755"),
                  formats.APP_METAINFO: (metainfo, "0644")}
@@ -63,14 +68,16 @@ class FlatpakProducerTests(unittest.TestCase):
         assets = {name: root / name for name in ("flatpak", "ostree", "metadata")}
         assets["flatpak"].write_bytes(b"tool fixture")
         assets["ostree"].write_bytes(b"tool fixture")
-        assets["metadata"].write_text(
-            "[Application]\nname=ai.intgral.intcad\nruntime=org.gnome.Platform/x86_64/51\n"
-            "sdk=org.gnome.Sdk/x86_64/51\ncommand=intcad\n")
+        assets["metadata"].write_text(APPROVED_METADATA)
         pins = {name: pin(path.read_bytes())["sha256"] for name, path in assets.items()}
         calls = []
 
         def runner(argv, *, cwd, stdout, **_kwargs):
             calls.append([str(part) for part in argv])
+            if argv[1] == "build-finish" and finish is not None:
+                # build-finish replaces the metadata it is given.
+                (cwd / "build/metadata").unlink()
+                (cwd / "build/metadata").write_text(finish)
             if argv[1] == "build-bundle":
                 Path(argv[-3]).write_bytes(written(int(time.time())))
             if "rev-parse" in argv:
@@ -101,6 +108,37 @@ class FlatpakProducerTests(unittest.TestCase):
                 next(index for index, argv in enumerate(calls) if "rev-parse" in argv),
                 next(index for index, argv in enumerate(calls)
                      if argv[1] == "build-import-bundle"))
+
+    def test_final_permissions_are_the_approved_permissions(self):
+        # The pinned flatpak rewrites the metadata and reorders its lists.
+        reordered = APPROVED_METADATA.replace(
+            "xdg-documents;~/old-one:ro;~/old-two:ro;", "~/old-two:ro;xdg-documents;~/old-one:ro;")
+        with tempfile.TemporaryDirectory() as directory:
+            self.produce(Path(directory), bundle, finish=reordered)
+        cases = {
+            "added filesystem": APPROVED_METADATA.replace("~/old-two:ro;", "~/old-two:ro;home;"),
+            "removed permission": APPROVED_METADATA.replace("network;ipc;", "ipc;"),
+            "widened filesystem": APPROVED_METADATA.replace("~/old-one:ro;", "~/old-one;"),
+            "repeated entry": APPROVED_METADATA.replace("devices=dri;", "devices=dri;dri;"),
+            "added context key": APPROVED_METADATA + "persistent=.config;\n",
+            "session bus": APPROVED_METADATA + "\n[Session Bus Policy]\norg.freedesktop.Flatpak=talk\n",
+            "environment": APPROVED_METADATA + "\n[Environment]\nLD_PRELOAD=/app/lib/x.so\n",
+            "another command": APPROVED_METADATA.replace("command=intcad", "command=sh"),
+            "extension point": APPROVED_METADATA.replace(
+                "command=intcad\n", "command=intcad\ntags=devel;\n"),
+            "no context": APPROVED_METADATA[:APPROVED_METADATA.index("[Context]")],
+            "not a keyfile": "permissions\n",
+        }
+        for label, final in cases.items():
+            with self.subTest(label), tempfile.TemporaryDirectory() as directory:
+                with self.assertRaisesRegex(formats.Refused, "Flatpak"):
+                    self.produce(Path(directory), bundle, finish=final)
+                self.assertFalse(
+                    (Path(directory) / "intcad-0.1.4-linux-x86_64.flatpak").exists())
+        formats.verify_flatpak_metadata(APPROVED_METADATA.encode(), reordered.encode())
+        with self.assertRaisesRegex(formats.Refused, "approved metadata"):
+            formats.verify_flatpak_metadata(APPROVED_METADATA.encode(),
+                                            cases["added filesystem"].encode())
 
     def test_bundle_without_exactly_one_delta_time_is_refused(self):
         cases = {

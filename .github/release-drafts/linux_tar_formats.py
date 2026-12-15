@@ -104,6 +104,38 @@ FLATPAK_REF = f"app/{APP_ID}/x86_64/stable"
 RUNTIME_REPO = "https://dl.flathub.org/repo/flathub.flatpakrepo"
 
 
+def verify_flatpak_metadata(approved, final):
+    """Require a bundle's metadata to grant exactly what the approved bytes grant.
+
+    ``flatpak build-finish`` rewrites the metadata it is given and reorders
+    its lists, and takes further permissions on its command line, so the
+    bundle's metadata is compared with the pinned ``metadata`` file itself:
+    the same groups and keys, the ``[Context]`` lists as sets without
+    repeats, every other value exactly.
+    """
+    def read(raw):
+        parsed = configparser.ConfigParser(interpolation=None, delimiters=("=",),
+                                           comment_prefixes=("#",))
+        parsed.optionxform = str
+        parsed.read_string(raw.decode("utf-8"))
+        groups = {name: dict(parsed[name]) for name in parsed.sections()}
+        items = {}
+        for key, value in groups.get("Context", {}).items():
+            listed = value.split(";")
+            intake._require(listed[-1] == "" and len(set(listed)) == len(listed),
+                            "Flatpak permission list is malformed")
+            items[key] = frozenset(listed[:-1])
+        groups["Context"] = items
+        return groups
+
+    try:
+        wanted, found = read(approved), read(final)
+    except (configparser.Error, UnicodeError, AttributeError) as error:
+        raise Refused("Flatpak metadata is unreadable") from error
+    intake._require(bool(wanted["Context"]) and wanted == found,
+                    "Flatpak bundle permissions differ from the approved metadata")
+
+
 def fix_delta_time(path, commit, epoch, started, finished):
     """Replace the one clock reading in a bundle with the release time.
 
@@ -134,7 +166,9 @@ def produce_flatpak(stage, inventory, *, assets, pins, output, version):
     The bundle bytes depend on the approved inputs only. The commit time is
     the release date of the staged AppStream metadata (``release_epoch``),
     given to ``build-export``; the delta time ``build-bundle`` adds is
-    replaced by it (``fix_delta_time``). ``build-export`` checks the exported
+    replaced by it (``fix_delta_time``). The bundle's metadata must grant
+    exactly what the pinned ``metadata`` grants (``verify_flatpak_metadata``).
+    ``build-export`` checks the exported
     icons with the host's ``flatpak-validate-icon`` under ``bwrap``, so the
     host needs the Flatpak package and unprivileged user namespaces, not only
     the two pinned programs.
@@ -153,6 +187,7 @@ def produce_flatpak(stage, inventory, *, assets, pins, output, version):
                 copy_pinned_tool(source, (build if name == "metadata" else tools) / name,
                                  pins[name], executable=name != "metadata")
             metadata = build / "metadata"
+            approved = metadata.read_bytes()
             parsed = configparser.ConfigParser(interpolation=None)
             parsed.read_string(metadata.read_text(encoding="utf-8"))
             intake._require(parsed["Application"]["name"] == APP_ID and
@@ -194,6 +229,8 @@ def produce_flatpak(stage, inventory, *, assets, pins, output, version):
             run(ostree, f"--repo={read_repo}", "checkout", "--user-mode", "--force-copy",
                 FLATPAK_REF, checkout)
             verify_installer_tree(checkout / "files", inventory)
+            with _regular(checkout / "metadata") as final:
+                verify_flatpak_metadata(approved, final.read(64 * 1024))
             with _regular(checkout / "metadata") as read, _regular(metadata) as finished:
                 intake._require(_measure(read, byte_limit=64 * 1024) == _measure(finished, byte_limit=64 * 1024),
                                 "Flatpak readback metadata differs from the exported bytes")
