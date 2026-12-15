@@ -2871,6 +2871,84 @@ fn a_message_typed_during_the_handoff_wait_stays_in_the_box_and_is_not_sent() {
     assert!(!sent.iter().any(|text| text.contains("Also rename the bracket")), "{sent:?}");
 }
 
+/// The words a hand-off keeps back, and the plain wait it shows instead of sending them.
+fn held_by_the_handoff(fixture: &Goal, words: &str) {
+    assert!(!fixture.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })),
+        "a message typed while the goal hands over is not sent into the conversation it is about to start");
+    assert_eq!(fixture.app.agent_chat.input, words, "the typed text stays in the box");
+    let notices: Vec<String> = fixture.app.agent_chat.items.iter().filter_map(|item| match item {
+        ui::agent_chat::Item::Notice { text, .. } => Some(text.words()),
+        _ => None,
+    }).collect();
+    assert!(notices.iter().any(|text| text == "Preparing the goal and Assistant conversation…"),
+        "the wait is stated plainly: {notices:?}");
+}
+
+#[test]
+fn a_message_typed_while_a_goal_definition_records_waits_for_the_hand_off() {
+    // The recording that will open the Assistant keeps the person's message until it is done.
+    let mut fixture = Goal::bare();
+    ready_assistant(&mut fixture);
+    let state = fixture.state();
+    fixture.send(json!({"type":"ticket_work_items_delegate_goal","context":state["workItemsContext"],"request":"recording",
+        "draft":{"description":"Improve the bracket","design":"Box.sc","requirements":["Keep the mounting holes"],"extract":true}}))
+        .expect("the native handoff admits a goal");
+    ui::agent_chat::send(&mut fixture.app, &fixture.ctx, "Also rename the bracket".into());
+    held_by_the_handoff(&fixture, "Also rename the bracket");
+}
+
+#[test]
+fn a_message_typed_while_the_goal_opens_waits_and_the_handoff_still_opens() {
+    let mut usable = Goal::bare();
+    let receipt = delegate(&mut usable);
+    ready_assistant(&mut usable);
+    // The person pressed Open Assistant; the open is under way (Verify → Open → Connect).
+    let action = open_assistant_action(&mut usable, receipt["item"].as_str().unwrap(), None);
+    usable.send(action).unwrap();
+    ui::agent_chat::send(&mut usable.app, &usable.ctx, "Also rename the bracket".into());
+    held_by_the_handoff(&usable, "Also rename the bracket");
+    // The hand-off still opens on the empty conversation: the held words are no refusal.
+    await_preset(&mut usable);
+    let sent: Vec<String> = usable.app.agent_chat.items.iter().filter_map(|item| match item {
+        ui::agent_chat::Item::User { text, .. } => Some(text.clone()),
+        _ => None,
+    }).collect();
+    assert_eq!(sent.len(), 1, "only the hand-off's own first turn started: {sent:?}");
+    assert!(sent[0].contains("contribution copy"), "{sent:?}");
+    let refusal = usable.state()["workItemsHandoffNotice"].clone();
+    assert!(refusal.is_null() || !refusal.as_str().unwrap().contains("conversation"),
+        "the held message did not make the hand-off refuse: {refusal}");
+    assert_eq!(usable.app.agent_chat.input, "Also rename the bracket",
+        "the held words wait for the person's next message");
+    // Once the first turn started, the box sends normally again.
+    ui::agent_chat::send(&mut usable.app, &usable.ctx, "Thanks".into());
+    assert!(usable.app.agent_chat.items.iter().any(|item| matches!(item,
+        ui::agent_chat::Item::User { text, .. } if text.contains("Thanks"))),
+        "a message after the first turn is sent: {:?}", usable.app.agent_chat.items.len());
+}
+
+#[test]
+fn a_message_held_by_a_stopped_handoff_sends_once_it_stops() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    ready_assistant(&mut usable);
+    let existing = bind_window_goal(&mut usable);
+    ui::work_items_session::end(&mut usable.app, &existing).unwrap();
+    let (_billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    ui::agent_chat::test_start_goal_handoff(&mut usable.app, &usable.ctx, "goal").unwrap();
+    ui::agent_chat::send(&mut usable.app, &usable.ctx, "Also rename the bracket".into());
+    held_by_the_handoff(&usable, "Also rename the bracket");
+    // The wait ends without a turn: the words are free to go as the person's own message.
+    ui::agent_chat::test_expire_handoff(&mut usable.app);
+    ui::agent_chat::test_poll_goal_handoff(&mut usable.app, &usable.ctx);
+    assert_eq!(ui::agent_chat::test_handoff_pending(&usable.app), None, "the hand-off stopped");
+    ui::agent_chat::send(&mut usable.app, &usable.ctx, "Also rename the bracket".into());
+    assert!(usable.app.agent_chat.items.iter().any(|item| matches!(item,
+        ui::agent_chat::Item::User { text, .. } if text.contains("Also rename the bracket"))),
+        "the words send once the hand-off stops");
+}
+
 #[test]
 fn the_handoff_stops_plainly_before_replacing_a_conversation_that_gained_a_message() {
     use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
