@@ -47,7 +47,12 @@ DMG (an ``Intcad.app`` bundle):
 * The kit: Apple's ``hdiutil`` and ``codesign``, taken from the macOS runner
   at their pinned bytes. The lane seals the bundle ad hoc before it builds
   the image (``native_package_readback.seal_app_bundle``), so the approved
-  bytes are the bytes before signing.
+  bytes are the bytes before signing. Every file the lane will sign
+  (``seal_targets``) must already be Mach-O here.
+* v0.1.3 also made the agent folder read-only (``chmod -R a-w``). That is
+  not done: the agent writes only below ``MASTRA_APP_DATA_DIR``
+  (``desktop/packages/mastra-runtime/agent/main.mjs`` lines 37-58), and the
+  lane accepts no mode but 0644 and 0755.
 
 Both: agent files keep their built mode, except the files every lane fixes
 (``make_linux_tarball.AGENT_REQUIRED``: the agent's Node 0755, its entry,
@@ -209,6 +214,10 @@ def assemble_native(kind, release, agent, tools, work, *, source, opener=None,
     base._new_directory(root)
     stage, kit, evidence = root / "stage", root / "kit", root / "evidence"
     files, origins = _stage(kind, plan, stage, agent.root, payload, payload_sha256, pins)
+    if kind == "dmg":
+        # The lane signs these; codesign would put a signature for anything
+        # else into extended attributes, which the lane refuses.
+        _lane(native.require_macho, stage, native.seal_targets(files))
     _fetch_kit(kind, members, tools, root / "tools", opener, image)
     _require_unique(members, "kit")
     base._mkdir(kit)

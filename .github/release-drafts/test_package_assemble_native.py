@@ -718,6 +718,18 @@ class DmgTests(NativeCase):
                 self.refused("Info.plist", "dmg")
         template.write_bytes(PLIST)
 
+    def test_every_file_the_lane_will_sign_must_be_mach_o(self):
+        for name, mode in (("node_modules/bufferutil/prebuilds/darwin-arm64/bufferutil.node",
+                            0o644),
+                           ("node_modules/@libsql/darwin-arm64/index.node", 0o755)):
+            with self.subTest(name):
+                self.write_agent_dmg(name, b"module.exports = {}\n", mode)
+                self.refused("not a Mach-O file", "dmg")
+                self.write_agent_dmg(name, MACOS_AGENT[name][0], mode)
+        # A file the lane does not sign may be anything.
+        self.write_agent_dmg("node_modules/proto/lib/data.node.txt", b"text", 0o644)
+        self.native("dmg")
+
     def write_agent_dmg(self, name, raw, mode):
         path = self.agent_roots["dmg"] / name
         path.write_bytes(raw)

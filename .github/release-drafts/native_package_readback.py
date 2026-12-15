@@ -1,10 +1,15 @@
 """Native packaging byte handoff and installer readback, without a rebuild."""
 
+import ctypes
+import ctypes.util
+import errno
+import functools
 import os
 from pathlib import Path, PurePosixPath
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
@@ -89,10 +94,81 @@ def verify_installer_tree(root, inventory):
     _require(observed == inventory.keys(), "missing installer members")
 
 
+# What hdiutil and codesign write to standard error is kept, bounded, in this
+# file beside the lane's work folder, and repeated on a failure, so a real
+# failure can be diagnosed from the job log.
+TOOL_LOG = "native-tools.log"
+TOOL_LOG_LIMIT = 1024 * 1024
+TOOL_STDERR_LIMIT = 64 * 1024
+
+
 def _run_dmg_tool(argv, *, work):
-    subprocess.run(argv, cwd=work, env={"HOME": str(work), "LC_ALL": "C", "TZ": "UTC"},
-                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                   timeout=180, check=True)
+    argv = [str(part) for part in argv]
+    try:
+        done = subprocess.run(argv, cwd=work, env={"HOME": str(work), "LC_ALL": "C", "TZ": "UTC"},
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.PIPE, timeout=180)
+    except subprocess.TimeoutExpired as error:
+        _log_tool(work, argv, "timed out", error.stderr or b"")
+        raise
+    _log_tool(work, argv, f"exit {done.returncode}", done.stderr)
+    if done.returncode:
+        raise subprocess.CalledProcessError(done.returncode, argv)
+
+
+def _log_tool(work, argv, outcome, stderr):
+    tail = stderr[-TOOL_STDERR_LIMIT:].decode("utf-8", "replace")
+    entry = f"$ {' '.join(argv)}\n{outcome}\n{tail}{'' if tail.endswith(chr(10)) else chr(10)}"
+    if outcome != "exit 0":
+        print(entry, file=sys.stderr, end="")
+    log = Path(work).parent / TOOL_LOG
+    try:
+        if not log.exists() or log.stat().st_size < TOOL_LOG_LIMIT:
+            with log.open("a", encoding="utf-8") as output:
+                output.write(entry)
+    except OSError:
+        pass
+
+
+# Extended attributes: none may be on any file or folder of the sealed bundle
+# or of the mounted image. On macOS the file system is asked directly, for the
+# path itself (XATTR_NOFOLLOW); elsewhere os.listxattr stands in.
+XATTR_NOFOLLOW = 0x0001
+
+
+@functools.lru_cache(maxsize=1)
+def _darwin_listxattr():
+    library = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+    function = library.listxattr
+    function.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_int)
+    function.restype = ctypes.c_ssize_t
+    return function
+
+
+def _attribute_bytes(path):
+    """The length of the name list of ``path``'s own extended attributes."""
+    if sys.platform == "darwin":
+        size = _darwin_listxattr()(os.fsencode(path), None, 0, XATTR_NOFOLLOW)
+        _require(size >= 0, f"cannot list the extended attributes of {path}")
+        return size
+    try:
+        names = os.listxattr(path, follow_symlinks=False)
+    except OSError as error:
+        _require(error.errno in (errno.ENOTSUP, errno.EOPNOTSUPP),
+                 f"cannot list the extended attributes of {path}")
+        return 0
+    return sum(len(os.fsencode(name)) + 1 for name in names)
+
+
+def require_no_extended_attributes(root, label):
+    """Refuse any extended attribute on ``root`` or anything below it."""
+    paths = [Path(root)]
+    if Path(root).is_dir():
+        for current, directories, files in os.walk(root):
+            paths += [Path(current) / name for name in directories + files]
+    for path in paths:
+        _require(_attribute_bytes(path) == 0,
+                 f"{label}: {path} carries extended attributes")
 
 
 # Ad-hoc sealing of the approved bundle, as v0.1.3's packaging/macos/package.sh
@@ -125,6 +201,29 @@ def seal_plan(inventory):
     return plan + [(SEAL_BUNDLE, None)]
 
 
+# Mach-O magic numbers, both byte orders, 32 and 64 bit, and universal (fat).
+MACHO_MAGICS = frozenset(bytes.fromhex(value) for value in (
+    "feedface", "feedfacf", "cefaedfe", "cffaedfe", "cafebabe", "bebafeca"))
+
+
+def seal_targets(inventory):
+    """Every file sealing signs: the planned nested code and the main executable."""
+    return [name for name, _ in seal_plan(inventory)[:-1]] + [SEAL_MAIN]
+
+
+def require_macho(stage, names):
+    """Refuse a planned signing target that is not a Mach-O file.
+
+    ``codesign`` signs any other file by writing its signature into extended
+    attributes, which neither the approval nor the image may carry.
+    """
+    for name in names:
+        with _regular(stage / name) as stream:
+            magic = stream.read(4)
+        _require(magic in MACHO_MAGICS,
+                 f"planned signing target {name} is not a Mach-O file")
+
+
 def seal_app_bundle(stage, inventory, codesign, digest):
     """Seal the approved bundle ad hoc; return its sealed inventory and record.
 
@@ -133,13 +232,16 @@ def seal_app_bundle(stage, inventory, codesign, digest):
     arguments and verifies the bundle. Afterwards the tree may differ from the
     approval only in the files it signed (same mode, any bytes) and in new
     files below ``Intcad.app/Contents/_CodeSignature/`` (0644); anything else
-    is refused. The returned inventory is what the disk image must hold.
+    is refused. Every file it signs must be Mach-O, and no file or folder may
+    carry an extended attribute afterwards. The returned inventory is what
+    the disk image must hold.
     """
     verify_installer_tree(stage, inventory)
     plan = seal_plan(inventory)
     _require(all(name in inventory for name, _ in plan[:-1]) and SEAL_MAIN in inventory,
              "the approved bundle has no executable to seal")
-    signed = {name for name, _ in plan[:-1]} | {SEAL_MAIN}
+    signed = set(seal_targets(inventory))
+    require_macho(stage, sorted(signed))
     try:
         with tempfile.TemporaryDirectory(dir=stage.parent) as temporary:
             work = Path(temporary)
@@ -151,6 +253,7 @@ def seal_app_bundle(stage, inventory, codesign, digest):
             _run_dmg_tool([tool, "--verify", "--strict", "--deep", "--verbose=2",
                            stage / SEAL_BUNDLE], work=work)
         sealed = _sealed_inventory(stage, inventory, signed)
+        require_no_extended_attributes(stage, "after sealing")
     except (OSError, subprocess.SubprocessError) as error:
         raise Refused("bundle sealing failed") from error
     record = {
@@ -220,6 +323,7 @@ def produce_dmg(stage, inventory, hdiutil, digest, output):
                                  for name, facts in inventory.items() if name.startswith(f"{bundle}/")}
                 _require(len(package_files) == len(inventory), "DMG layout is not an Intcad app bundle")
                 verify_installer_tree(mounted / bundle, package_files)
+                require_no_extended_attributes(mounted / bundle, "mounted image")
             finally:
                 _run_dmg_tool([tool, "detach", mounted], work=work)
             os.link(image, output)

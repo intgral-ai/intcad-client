@@ -1,9 +1,11 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -746,3 +748,104 @@ class BundleSealTests(unittest.TestCase):
 
         with self.assertRaisesRegex(native.Refused, "sealing"):
             self.seal(fail)
+
+    def test_only_mach_o_files_are_signed(self):
+        for name in (AGENT_DIR + "node_modules/bufferutil/prebuilds/darwin-arm64/bufferutil.node",
+                     CONTENTS + "MacOS/Intcad", AGENT_DIR + "node"):
+            with self.subTest(name):
+                self.setUp()
+                raw = b"// not machine code\n"
+                (self.stage / name).write_bytes(raw)
+                self.inventory[name] = metadata(raw, self.inventory[name]["mode"])
+                codesign = CodesignStandIn()
+                with self.assertRaisesRegex(native.Refused, "not a Mach-O file"):
+                    self.seal(codesign)
+                self.assertEqual(codesign.calls, [])
+        for magic in ("feedface", "feedfacf", "cefaedfe", "cffaedfe", "cafebabe", "bebafeca"):
+            with self.subTest(magic=magic):
+                self.setUp()
+                name = AGENT_DIR + "node_modules/zlib/lib/libz.dylib"
+                raw = bytes.fromhex(magic) + b" library"
+                (self.stage / name).write_bytes(raw)
+                self.inventory[name] = metadata(raw, "0644")
+                self.seal()
+
+    def set_attribute(self, path):
+        try:
+            os.setxattr(path, "user.intcad-test", b"x", follow_symlinks=False)
+        except (AttributeError, OSError):
+            self.skipTest("this file system takes no user extended attributes")
+
+    def test_no_extended_attribute_may_remain_after_sealing(self):
+        for target in ("Contents/Info.plist", "Contents/_CodeSignature",
+                       "Contents/Resources/mastra-agent/node", ""):
+            with self.subTest(target or "bundle"):
+                self.setUp()
+                with self.assertRaisesRegex(native.Refused, "extended attributes"):
+                    self.seal(CodesignStandIn(lambda bundle, target=target:
+                                              self.set_attribute(bundle / target)))
+
+    def test_macos_attribute_listing_asks_about_the_path_itself(self):
+        calls = []
+
+        def listing(size):
+            def listxattr(path, names, length, options):
+                calls.append((path, names, length, options))
+                return size
+            return listxattr
+
+        path = self.stage / CONTENTS / "PkgInfo"
+        with patch.object(native.sys, "platform", "darwin"):
+            for size, accepted in ((0, True), (17, False), (-1, False)):
+                with self.subTest(size=size), \
+                        patch.object(native, "_darwin_listxattr", return_value=listing(size)):
+                    if accepted:
+                        native.require_no_extended_attributes(path, "fixture")
+                    else:
+                        with self.assertRaises(native.Refused):
+                            native.require_no_extended_attributes(path, "fixture")
+        self.assertEqual(calls[0], (os.fsencode(path), None, 0, native.XATTR_NOFOLLOW))
+        self.assertEqual(native.XATTR_NOFOLLOW, 0x0001)
+
+    def test_a_mounted_image_with_extended_attributes_is_refused(self):
+        tool = self.root / "hdiutil"
+        tool.write_bytes(b"approved tool")
+        output = self.root / "intcad-0.1.4-macos-aarch64.dmg"
+        commands = []
+
+        def command(argv, **kwargs):
+            argv = [str(part) for part in argv]
+            commands.append(argv[1])
+            if argv[1] == "create":
+                Path(argv[-1]).write_bytes(b"image")
+            elif argv[1] == "attach":
+                mounted = Path(argv[argv.index("-mountpoint") + 1])
+                shutil.copytree(self.stage, mounted, dirs_exist_ok=True)
+                self.set_attribute(mounted / CONTENTS / "Resources/Intcad.icns")
+
+        with patch.object(native, "_run_dmg_tool", side_effect=command):
+            with self.assertRaisesRegex(native.Refused, "extended attributes"):
+                native.produce_dmg(self.stage, self.inventory, tool,
+                                   metadata(b"approved tool")["sha256"], output)
+        self.assertEqual(commands, ["create", "attach", "detach"])
+        self.assertFalse(output.exists())
+
+    def test_tool_errors_are_kept_in_a_bounded_log(self):
+        work = self.root / "tool-work"
+        work.mkdir()
+        log = self.root / native.TOOL_LOG
+        with self.assertRaises(subprocess.CalledProcessError):
+            native._run_dmg_tool([sys.executable, "-c",
+                                  "import sys; sys.stderr.write('codesign: no such file'); "
+                                  "sys.exit(3)"], work=work)
+        text = log.read_text()
+        self.assertIn("codesign: no such file", text)
+        self.assertIn("exit 3", text)
+        for _ in range(40):
+            with self.assertRaises(subprocess.CalledProcessError):
+                native._run_dmg_tool([sys.executable, "-c",
+                                      "import sys; sys.stderr.write('x' * 200000); sys.exit(1)"],
+                                     work=work)
+        self.assertLessEqual(log.stat().st_size,
+                             native.TOOL_LOG_LIMIT + native.TOOL_STDERR_LIMIT + 4096)
+        native._run_dmg_tool([sys.executable, "-c", "pass"], work=work)
