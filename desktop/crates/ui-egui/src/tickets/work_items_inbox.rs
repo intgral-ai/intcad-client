@@ -345,6 +345,14 @@ pub fn test_stalled_inbox_read(app: &mut SolveApp) {
     state.reading = Some((state.snapshot.generation, read));
 }
 
+/// Host tests: a person's inbox response is in flight, so the snapshot is no longer loaded
+/// while the frame's readiness atomics still name the generation it held (`apply_human`).
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn test_response_in_flight(app: &mut SolveApp) {
+    app.tickets.work_items_inbox.snapshot.loaded = false;
+}
+
 /// Feed the owner the error returned by a timed-out final ref probe.
 #[cfg(feature = "test-support")]
 #[doc(hidden)]

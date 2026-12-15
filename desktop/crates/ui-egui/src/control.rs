@@ -91,6 +91,11 @@ pub struct ControlRequest {
     /// a newer one for a queued call; a missing or stale pin refuses.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) work_admission: Option<u64>,
+    /// The design a packaged Assistant call was made on. The Work Items capture pins this, so a
+    /// design changed between the agent's call and the window's pump refuses instead of acting
+    /// on another revision. `None` (the host bridge lane) pins the design at capture.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) work_document: Option<solidcraft_engine::DocumentStamp>,
     /// Original document precondition and tab context, pinned at first host admission.
     pub(crate) guarded: Option<crate::execution_guard::GuardedAdmission>,
     /// Where this request entered Intcad. Only the host's named constructors set it from the
@@ -321,6 +326,8 @@ impl ControlRequest {
             chat_turn: None,
             #[cfg(not(target_arch = "wasm32"))]
             work_admission: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            work_document: None,
             guarded: None,
             entry,
             operation,
@@ -388,6 +395,8 @@ impl ControlRequest {
             chat_turn: None,
             #[cfg(not(target_arch = "wasm32"))]
             work_admission: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            work_document: None,
             guarded: None,
             entry,
             operation,
@@ -427,6 +436,8 @@ impl ControlRequest {
             chat_turn: None,
             #[cfg(not(target_arch = "wasm32"))]
             work_admission: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            work_document: None,
             guarded: None,
             entry: EntryCategory::GuiBridgeMcp,
             operation: None,
@@ -487,6 +498,8 @@ impl ControlRequest {
             chat_turn: None,
             #[cfg(not(target_arch = "wasm32"))]
             work_admission: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            work_document: None,
             guarded: None,
             entry: EntryCategory::Unknown,
             operation: None,
@@ -610,6 +623,8 @@ pub(crate) fn reissue(parts: Reissue, method: impl Into<String>, params: Value) 
         chat_turn: None,
         #[cfg(not(target_arch = "wasm32"))]
         work_admission: None,
+        #[cfg(not(target_arch = "wasm32"))]
+        work_document: None,
         guarded: None,
         entry,
         operation,

@@ -142,13 +142,16 @@ struct CadReply {
     result: Receiver<(Result<Value, String>, bool)>,
 }
 
-/// A call of the turn that waits while an earlier one runs (INT-1530). It starts on the design
-/// as it is when its turn comes, not as it was when it arrived.
+/// A call of the turn that waits while an earlier one runs (INT-1530). A design tool starts on
+/// the design as it is when its turn comes; a Work Items call is judged on the design it arrived
+/// on, so a person's edit while it waited is not taken as its baseline.
 struct QueuedCad {
     turn: u64,
     rpc: Value,
     name: String,
     arguments: Value,
+    /// The design the call was made on, read when it arrived.
+    document: DocumentStamp,
 }
 
 /// Calls of one turn that may wait at once: the agent sends the calls of a step together.
@@ -192,6 +195,11 @@ struct PackagedCad {
     stale: Vec<(Value, &'static str)>,
     /// The last turn had (or may have had) a design effect. Read before the next prompt clears it.
     last_effect: bool,
+    /// The ACP session that was offered the Work Items tools at `session/new`, if any. A mapped
+    /// name from another session is refused before it reaches the bridge.
+    work_tools_offered: Option<String>,
+    /// What each outstanding `session/new` was offered, by request id, until its id arrives.
+    pending_work_tools: HashMap<u64, bool>,
 }
 
 impl PackagedCad {
@@ -307,6 +315,8 @@ pub struct AcpBackend {
     /// The kind of sign-in the agent last reported (`_auth/status_update`).
     sign_in: Option<String>,
     cad: Option<PackagedCad>,
+    /// The window's language, for a refusal the bridge makes before the window is at hand.
+    language: String,
     /// The variables taken out of the agent's environment when it was started.
     #[cfg(test)]
     env_removed: &'static [&'static str],
@@ -368,6 +378,8 @@ impl AcpBackend {
             waiting: Default::default(),
             stale: Vec::new(),
             last_effect: false,
+            work_tools_offered: None,
+            pending_work_tools: HashMap::new(),
         });
         Ok(backend)
     }
@@ -485,6 +497,7 @@ impl AcpBackend {
             lean_on_plans: LEAN_ON_PLANS,
             sign_in: None,
             cad: None,
+            language: String::new(),
             #[cfg(test)]
             env_removed: remove,
         };
@@ -578,9 +591,14 @@ impl AcpBackend {
             if guesses { acp::without_mcp(params) } else { params }
         });
         // A guessing session is never handed the design's tools.
+        let mut work_tools = false;
         if self.cad.is_some() && !guesses {
-            // The part tickets' tools go only with the Tickets block (part tickets on).
-            params["_meta"]["intcad"]["cadBridge"] = json!({"version":1,"tools":acp::bridge_tools(self.tickets.is_some())});
+            // The part tickets' tools go only with the Tickets block (part tickets on); the Work
+            // Items catalog goes with it too, under the packaged agent's safe names, when the
+            // window can also prove the host's account for this session.
+            let (offered, tools) = self.cad_bridge_tools();
+            work_tools = offered;
+            params["_meta"]["intcad"]["cadBridge"] = json!({"version":1,"tools":tools});
         }
         // INT-1533: the tools whose calls the app never runs here are not offered: a save, which
         // is the person's (the guard refuses `file.save`), and `check_parameters`, whose later
@@ -590,6 +608,10 @@ impl AcpBackend {
             tools.retain(|tool| !matches!(tool["name"].as_str(), Some("save" | "check_parameters")));
         }
         self.request(Pending::SessionNew, "session/new", params);
+        let id = self.next_id;
+        if let Some(cad) = self.cad.as_mut() {
+            cad.pending_work_tools.insert(id, work_tools);
+        }
         self.lean_request = sent_lean.then_some(self.next_id);
         self.lean_session = sent_lean;
     }
@@ -600,6 +622,35 @@ impl AcpBackend {
         }
     }
 
+    /// The design's tools this session is handed (`_meta.intcad.cadBridge`): `acp::bridge_tools`
+    /// and, with the Tickets block and a provable host account at this moment, the Work Items
+    /// catalog under the packaged agent's own names (`work_item.list` → `work_item_list`: its
+    /// tool names allow no dot). That agent accepts at most 128 tools; a mapped name that would
+    /// collide with a design tool is not offered. The flag says whether the Work Items tools were
+    /// offered, so the session can be remembered as the one that may call them.
+    fn cad_bridge_tools(&self) -> (bool, Vec<Value>) {
+        let tickets = self.tickets.is_some();
+        let provenance = self.cad.as_ref().and_then(|cad| cad.next_check.as_ref())
+            .is_some_and(|check| check().is_some_and(|scope| scope.is_provable()));
+        let offer = tickets && provenance;
+        let mut tools = acp::bridge_tools(tickets);
+        if offer {
+            let mut names: std::collections::BTreeSet<String> =
+                tools.iter().filter_map(|tool| tool["name"].as_str().map(str::to_owned)).collect();
+            for tool in crate::work_items_session::dispatch::agent_tool_catalog() {
+                if tools.len() >= 128 {
+                    break;
+                }
+                if let Some(name) = tool["name"].as_str().map(str::to_owned)
+                    && names.insert(name)
+                {
+                    tools.push(tool);
+                }
+            }
+        }
+        (offer, tools)
+    }
+
     fn end_cad_prompt(&mut self, id: u64) {
         if self.cad.as_ref().and_then(|cad| cad.turn.as_ref()).is_some_and(|turn| turn.prompt == id) {
             self.revoke_cad();
@@ -607,16 +658,44 @@ impl AcpBackend {
     }
 
     fn dispatch_cad(&mut self, rpc: Value, params: Value) {
+        let locale = crate::i18n::Locale::for_language(&self.language);
         let Some(cad) = self.cad.as_mut() else {
             self.proc.send(&acp::reply_error(rpc, acp::METHOD_NOT_FOUND, "No private CAD dispatcher is attached to this Agent"));
             return;
         };
+        // A Work Items name belongs only to the session that was offered it at `session/new`,
+        // and only under the exact spelling it was offered (`work_item_list`). The dotted
+        // `work_item.*` command is not a name any session was offered: it is refused before the
+        // bridge captures, admits or bills anything.
+        if let Some(name) = params["name"].as_str() {
+            use crate::work_items_session::dispatch;
+            let mapped = dispatch::command_of_agent_tool(name).is_some();
+            let work = mapped || dispatch::tool_label(name).is_some();
+            if work && (!mapped || cad.work_tools_offered.as_deref() != params["sessionId"].as_str()) {
+                let refusal = dispatch::unavailable_in(locale);
+                let message = refusal["error"].as_str().unwrap_or_default().to_owned();
+                self.proc.send(&acp::reply_error(rpc, -32602, &message));
+                return;
+            }
+        }
         if let Some(why) = cad.refusal(&rpc, &params) {
             self.proc.send(&acp::reply_error(rpc, -32602, why));
             return;
         }
-        let (Some(turn), Some(name)) = (cad.turn.as_ref(), params["name"].as_str()) else { return };
-        let call = QueuedCad { turn: turn.prompt, rpc, name: name.to_string(), arguments: params["arguments"].clone() };
+        // The design the call arrived on goes with it: a Work Items call waiting behind another
+        // must never be judged on a revision the agent did not see when it made the call.
+        let (Some(turn), Some(name), Some(document)) =
+            (cad.turn.as_ref(), params["name"].as_str(), cad.document.clone())
+        else {
+            return;
+        };
+        let call = QueuedCad {
+            turn: turn.prompt,
+            rpc,
+            name: name.to_string(),
+            arguments: params["arguments"].clone(),
+            document,
+        };
         // INT-1530: calls sent together run one after another, in the order they came. The app
         // takes one request at a time from a turn anyway, and each call starts on the design its
         // predecessor left.
@@ -629,6 +708,7 @@ impl AcpBackend {
 
     /// Start `call` on a worker, on the design as it is now, if its turn is still the live one.
     fn start_cad(&mut self, call: QueuedCad) {
+        let locale = crate::i18n::Locale::for_language(&self.language);
         let Some(cad) = self.cad.as_mut() else { return };
         let live = cad.turn.as_ref().filter(|turn| turn.prompt == call.turn && turn.active.load(Ordering::Acquire));
         let (Some(turn), Some(stamp)) = (live, cad.document.as_ref().filter(|stamp| live.is_some_and(|turn| turn.document_id == stamp.document_id)))
@@ -636,11 +716,16 @@ impl AcpBackend {
             self.proc.send(&acp::reply_error(call.rpc, -32603, ENDED_BEFORE));
             return;
         };
+        // A Work Items call keeps the stamp it arrived with: the window judges it against the
+        // design the agent saw, not one a person edited while it waited. Every other design tool
+        // still starts on the design its predecessor left (INT-1530).
+        let work = crate::work_items_session::dispatch::tool_label(&call.name).is_some()
+            || crate::work_items_session::dispatch::command_of_agent_tool(&call.name).is_some();
         let tools = cad.tools.clone();
         let active = Arc::clone(&turn.active);
-        let document = stamp.clone();
+        let document = if work && call.document.document_id == turn.document_id { call.document.clone() } else { stamp.clone() };
         let working_dir = self.cwd.clone();
-        let QueuedCad { turn: prompt, rpc, name, arguments } = call;
+        let QueuedCad { turn: prompt, rpc, name, arguments, .. } = call;
         let wake = Arc::clone(&cad.wake);
         let (tx, result) = std::sync::mpsc::sync_channel(1);
         // This check remains reusable within one active turn and is run only off the window.
@@ -656,7 +741,7 @@ impl AcpBackend {
                 let expected = expected.unwrap_or_else(|| Arc::new(std::sync::atomic::AtomicU64::new(0)));
                 let account = account.unwrap_or_else(|| Arc::new(std::sync::atomic::AtomicU64::new(0)));
                 let expected_account = expected_account.unwrap_or_else(|| Arc::new(std::sync::atomic::AtomicU64::new(0)));
-                let reply = super::host_bridge::serve_acp_cad(tools, check, ready, expected, account, expected_account, active, document, working_dir, name, arguments);
+                let reply = super::host_bridge::serve_acp_cad(tools, check, ready, expected, account, expected_account, active, document, working_dir, locale, name, arguments);
                 let _ = tx.send(reply);
                 wake();
             })
@@ -753,6 +838,10 @@ impl AcpBackend {
                                 out.push(Event::TurnEnded { reason: "cancelled".into() });
                             }
                             self.session = Some(s.to_string());
+                            if let Some(cad) = self.cad.as_mut() {
+                                let offered = cad.pending_work_tools.remove(&id).unwrap_or(false);
+                                cad.work_tools_offered = offered.then(|| s.to_string());
+                            }
                             // The panel retires the previous session's state with this id before
                             // anything else the new session sends.
                             out.push(Event::Session(s.to_string()));
@@ -861,6 +950,9 @@ impl AcpBackend {
             }
             Incoming::Text { session, thought, text } if self.accepts_session(&session) => out.push(Event::Text { thought, text }),
             Incoming::Tool { session, id, title, kind, status, input, output, picture } if self.accepts_session(&session) => {
+                // A Work Items tool's progress card says the same plain sentence the window's
+                // approval does, in the window's language, never the agent's own tool name.
+                let title = title.map(|title| plain_work_item_title(&self.language, title));
                 out.push(Event::Tool { id: id.clone(), title, kind, status, input, output });
                 if let Some(bytes) = picture {
                     out.push(Event::ToolPicture { id, bytes });
@@ -1082,7 +1174,13 @@ impl ChatBackend for AcpBackend {
         if self.pending.values().any(|p| *p == Pending::Prompt) {
             self.cancel();
         }
+        // New chat keeps the window's current scope check for the session about to open: the
+        // panel sets it just before asking for the session, and the retired turn's pins are gone.
+        let check = self.cad.as_mut().and_then(|cad| cad.next_check.take());
         self.revoke_cad();
+        if let Some(cad) = self.cad.as_mut() {
+            cad.next_check = check;
+        }
         // A guessing session is asked once and not gone back to: left open, each would keep the
         // agent's processes for it (Claude Code: two, about 320 MB). The chat's stay as they were.
         if let Some(s) = self.session.take().filter(|_| self.lean.is_some() && acp::closes_sessions(&self.init)) {
@@ -1106,6 +1204,21 @@ impl ChatBackend for AcpBackend {
 
     fn tickets_rules(&self) -> bool {
         self.tickets.is_some()
+    }
+
+    fn set_language(&mut self, language: &str) {
+        self.language = language.to_owned();
+    }
+
+    fn offered_work_tools(&self) -> Option<bool> {
+        self.cad.as_ref().map(|cad| {
+            self.session.as_deref().is_some_and(|session| cad.work_tools_offered.as_deref() == Some(session))
+        })
+    }
+
+    #[cfg(feature = "test-support")]
+    fn queued_calls(&self) -> usize {
+        self.cad.as_ref().map_or(0, |cad| cad.waiting.len())
     }
 
     fn key_sign_in(&self) -> bool {
@@ -1246,6 +1359,256 @@ impl ChatBackend for AcpBackend {
         self.revoke_cad();
         self.proc.shutdown(wait);
     }
+}
+
+/// A Work Items tool's plain sentence for a progress card, in `language`: the agent names it
+/// `intcad-app_work_item_create` (or the dotted command), and the card must say what a person
+/// reads in the approval, never that name. Every other tool keeps the agent's title.
+fn plain_work_item_title(language: &str, title: String) -> String {
+    use crate::work_items_session::dispatch;
+    let command = title
+        .strip_prefix("intcad-app_")
+        .and_then(dispatch::command_of_agent_tool)
+        .or_else(|| dispatch::tool_label(&title).map(|_| title.as_str()));
+    match command {
+        Some(command) => dispatch::approval_title_in(crate::i18n::Locale::for_language(language), command),
+        None => title,
+    }
+}
+
+/// The `session/new` a packaged CAD chat sends, recorded from its own agent process: the agent
+/// only accepts `^[a-z][a-z0-9_]{0,63}$` tool names, so this records exactly what it is offered.
+/// `tickets` is the session's Tickets block; `guess` is a next-step guessing session;
+/// `provenance` is whether the window can prove the host's account at that moment.
+#[cfg(all(unix, feature = "test-support"))]
+pub(super) fn test_packaged_session_new(tickets: Option<&str>, guess: bool, provenance: bool) -> Value {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let file = std::env::temp_dir().join(format!(
+        "intcad-packaged-session-{}-{}.jsonl",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_file(&file);
+    let script = r#"cat >> "$1""#;
+    let argv = ["sh".to_string(), "-c".to_string(), script.to_string(), "sh".to_string(), file.to_string_lossy().into_owned()];
+    let ctx = StartContext { cwd: std::env::temp_dir(), bridge: None, tools: None, wake: Box::new(|| {}) };
+    let mut backend = AcpBackend::spawn(&argv, ctx, &[], ENV_REMOVE, true).expect("the recording agent starts");
+    backend.handle(Incoming::Reply { id: 1, result: Ok(json!({"agentInfo":{"name":"fake"}})) }, &mut Vec::new());
+    let (tools, _queue) = std::sync::mpsc::channel();
+    backend.cad = Some(PackagedCad {
+        tools,
+        wake: Arc::new(|| {}),
+        document: None,
+        next_active: None,
+        next_check: None,
+        next_ready: None,
+        next_expected: None,
+        next_account: None,
+        next_expected_account: None,
+        turn: None,
+        reply: None,
+        waiting: Default::default(),
+        stale: Vec::new(),
+        last_effect: false,
+        work_tools_offered: None,
+        pending_work_tools: HashMap::new(),
+    });
+    backend.set_tickets(tickets);
+    if provenance {
+        use intcad_entitlement::{AccountId, AuthenticatedHostScope, HostSessionBinding, InstallationId};
+        let scope = AuthenticatedHostScope::new(AccountId::new("alice"), InstallationId::new("fixture"), HostSessionBinding::new("session"));
+        backend.set_bridge_scope_check(Some(Box::new(move || Some(scope.clone()))));
+    }
+    if guess {
+        backend.lean_sessions("A guess.");
+    }
+    backend.new_session();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(recorded) = std::fs::read_to_string(&file)
+            && let Some(line) = recorded.lines().rev().find(|line| line.contains("\"session/new\""))
+        {
+            let _ = std::fs::remove_file(&file);
+            return serde_json::from_str(line).expect("the recorded session/new is JSON");
+        }
+        assert!(Instant::now() < deadline, "the agent child recorded no session/new");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A packaged Assistant whose agent is a real child process on the normal ACP path: it answers
+/// `initialize` and `session/new`, and on the first prompt it sends the `_intcad/cad/tool`
+/// callback for `work_item_list` with that prompt's session and turn. Every line either side
+/// sends is recorded, so a test can follow the session, the turn and the admitted reply.
+#[cfg(all(unix, feature = "test-support"))]
+pub(super) fn test_packaged_chat(
+    record: &std::path::Path, tools: Sender<crate::ControlRequest>, wake: Arc<dyn Fn() + Send + Sync>,
+) -> AcpBackend {
+    let script = r#"
+rec="$1"
+: > "$rec"
+awk -v rec="$rec" '
+{ print $0 >> rec; fflush(rec)
+  if ($0 ~ /"method":"initialize"/) {
+    match($0, /"id":[0-9]+/); id = substr($0, RSTART + 5, RLENGTH - 5)
+    out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"agentInfo\":{\"name\":\"fake\"}}}", id)
+    print out; print out >> rec; fflush(); fflush(rec)
+    next
+  }
+  if ($0 ~ /"method":"session\/new"/) {
+    sessions++
+    match($0, /"id":[0-9]+/); id = substr($0, RSTART + 5, RLENGTH - 5)
+    out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"sessionId\":\"s%d\"}}", id, sessions)
+    print out; print out >> rec; fflush(); fflush(rec)
+    next
+  }
+  if ($0 ~ /"method":"session\/prompt"/) {
+    match($0, /"sessionId":"[^"]*"/); session = substr($0, RSTART + 13, RLENGTH - 14)
+    match($0, /"cadTurn":"[^"]*"/); turn = substr($0, RSTART + 11, RLENGTH - 12)
+    callbacks++
+    out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":%d,\"method\":\"_intcad/cad/tool\",\"params\":{\"sessionId\":\"%s\",\"turn\":\"%s\",\"name\":\"work_item_list\",\"arguments\":{}}}", 900 + callbacks, session, turn)
+    print out; print out >> rec; fflush(); fflush(rec)
+    next
+  }
+}'
+"#;
+    let argv = [
+        "sh".to_string(),
+        "-c".to_string(),
+        script.to_string(),
+        "sh".to_string(),
+        record.to_string_lossy().into_owned(),
+    ];
+    let ctx = StartContext { cwd: std::env::temp_dir(), bridge: None, tools: None, wake: Box::new(|| {}) };
+    let mut backend = AcpBackend::spawn(&argv, ctx, &[], ENV_REMOVE, true).expect("the scripted agent starts");
+    backend.cad = Some(PackagedCad {
+        tools,
+        wake,
+        document: None,
+        next_active: None,
+        next_check: None,
+        next_ready: None,
+        next_expected: None,
+        next_account: None,
+        next_expected_account: None,
+        turn: None,
+        reply: None,
+        waiting: Default::default(),
+        stale: Vec::new(),
+        last_effect: false,
+        work_tools_offered: None,
+        pending_work_tools: HashMap::new(),
+    });
+    backend
+}
+
+/// A packaged Assistant whose agent sends one Work Items tool-call update per prompt and ends
+/// the turn: for the progress card's title. Every line either side sends is recorded.
+#[cfg(all(unix, feature = "test-support"))]
+pub(super) fn test_packaged_chat_tool_card(
+    record: &std::path::Path, _tools: Sender<crate::ControlRequest>, _wake: Arc<dyn Fn() + Send + Sync>,
+) -> AcpBackend {
+    let script = r#"
+rec="$1"
+: > "$rec"
+awk -v rec="$rec" '
+{ print $0 >> rec; fflush(rec)
+  if ($0 ~ /"method":"initialize"/) {
+    match($0, /"id":[0-9]+/); id = substr($0, RSTART + 5, RLENGTH - 5)
+    out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"agentInfo\":{\"name\":\"fake\"}}}", id)
+    print out; print out >> rec; fflush(); fflush(rec)
+    next
+  }
+  if ($0 ~ /"method":"session\/new"/) {
+    match($0, /"id":[0-9]+/); id = substr($0, RSTART + 5, RLENGTH - 5)
+    out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"sessionId\":\"s1\"}}", id)
+    print out; print out >> rec; fflush(); fflush(rec)
+    next
+  }
+  if ($0 ~ /"method":"session\/prompt"/) {
+    match($0, /"id":[0-9]+/); id = substr($0, RSTART + 5, RLENGTH - 5)
+    out = "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"card-1\",\"title\":\"intcad-app_work_item_create\",\"kind\":\"other\",\"status\":\"in_progress\"}}}"
+    print out; print out >> rec; fflush(); fflush(rec)
+    out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"stopReason\":\"end_turn\"}}", id)
+    print out; print out >> rec; fflush(); fflush(rec)
+    next
+  }
+}'
+"#;
+    let argv = [
+        "sh".to_string(),
+        "-c".to_string(),
+        script.to_string(),
+        "sh".to_string(),
+        record.to_string_lossy().into_owned(),
+    ];
+    let ctx = StartContext { cwd: std::env::temp_dir(), bridge: None, tools: None, wake: Box::new(|| {}) };
+    AcpBackend::spawn(&argv, ctx, &[], ENV_REMOVE, true).expect("the scripted agent starts")
+}
+
+/// A packaged Assistant whose agent sends two `_intcad/cad/tool` callbacks for each prompt, in
+/// order, with the given names and JSON arguments: for a call that waits behind another and must
+/// still be judged on the design it arrived on. Every line either side sends is recorded.
+#[cfg(all(unix, feature = "test-support"))]
+pub(super) fn test_packaged_chat_pair(
+    record: &std::path::Path, tools: Sender<crate::ControlRequest>, wake: Arc<dyn Fn() + Send + Sync>,
+    first: &str, first_arguments: &str, second: &str, second_arguments: &str,
+) -> AcpBackend {
+    let script = r#"
+rec="$1"
+: > "$rec"
+awk -v rec="$rec" -v first="$2" -v firstargs="$3" -v second="$4" -v secondargs="$5" '
+{ print $0 >> rec; fflush(rec)
+  if ($0 ~ /"method":"initialize"/) {
+    match($0, /"id":[0-9]+/); id = substr($0, RSTART + 5, RLENGTH - 5)
+    out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"agentInfo\":{\"name\":\"fake\"}}}", id)
+    print out; print out >> rec; fflush(); fflush(rec)
+    next
+  }
+  if ($0 ~ /"method":"session\/new"/) {
+    sessions++
+    match($0, /"id":[0-9]+/); id = substr($0, RSTART + 5, RLENGTH - 5)
+    out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"sessionId\":\"s%d\"}}", id, sessions)
+    print out; print out >> rec; fflush(); fflush(rec)
+    next
+  }
+  if ($0 ~ /"method":"session\/prompt"/) {
+    match($0, /"sessionId":"[^"]*"/); session = substr($0, RSTART + 13, RLENGTH - 14)
+    match($0, /"cadTurn":"[^"]*"/); turn = substr($0, RSTART + 11, RLENGTH - 12)
+    out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":901,\"method\":\"_intcad/cad/tool\",\"params\":{\"sessionId\":\"%s\",\"turn\":\"%s\",\"name\":\"%s\",\"arguments\":%s}}", session, turn, first, firstargs)
+    print out; print out >> rec; fflush(); fflush(rec)
+    out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":902,\"method\":\"_intcad/cad/tool\",\"params\":{\"sessionId\":\"%s\",\"turn\":\"%s\",\"name\":\"%s\",\"arguments\":%s}}", session, turn, second, secondargs)
+    print out; print out >> rec; fflush(); fflush(rec)
+    next
+  }
+}'
+"#;
+    let argv = [
+        "sh".to_string(), "-c".to_string(), script.to_string(), "sh".to_string(),
+        record.to_string_lossy().into_owned(), first.to_owned(), first_arguments.to_owned(),
+        second.to_owned(), second_arguments.to_owned(),
+    ];
+    let ctx = StartContext { cwd: std::env::temp_dir(), bridge: None, tools: None, wake: Box::new(|| {}) };
+    let mut backend = AcpBackend::spawn(&argv, ctx, &[], ENV_REMOVE, true).expect("the scripted agent starts");
+    backend.cad = Some(PackagedCad {
+        tools,
+        wake,
+        document: None,
+        next_active: None,
+        next_check: None,
+        next_ready: None,
+        next_expected: None,
+        next_account: None,
+        next_expected_account: None,
+        turn: None,
+        reply: None,
+        waiting: Default::default(),
+        stale: Vec::new(),
+        last_effect: false,
+        work_tools_offered: None,
+        pending_work_tools: HashMap::new(),
+    });
+    backend
 }
 
 /// Test connection: start the agent, say hello, open a session without tools, end it. What it
@@ -1458,7 +1821,10 @@ mod tests {
         for running in [true, false] {
             let (tools, _requests) = std::sync::mpsc::channel();
             let (_tx, result) = std::sync::mpsc::sync_channel(1);
-            let waiting = |id: u64| QueuedCad { turn: 3, rpc: json!(id), name: "measure".into(), arguments: json!({}) };
+            let waiting = |id: u64| QueuedCad {
+                turn: 3, rpc: json!(id), name: "measure".into(), arguments: json!({}),
+                document: DocumentStamp { document_id: "d1".into(), revision: 7 },
+            };
             let mut cad = PackagedCad {
                 tools,
                 wake: Arc::new(|| {}),
@@ -1478,6 +1844,8 @@ mod tests {
                 waiting: [waiting(72), waiting(73)].into(),
                 stale: Vec::new(),
                 last_effect: false,
+                work_tools_offered: None,
+                pending_work_tools: HashMap::new(),
             };
             cad.retire();
             let mut owed = vec![(json!(72), ENDED_BEFORE), (json!(73), ENDED_BEFORE)];
@@ -1546,6 +1914,8 @@ mod tests {
             waiting: Default::default(),
             stale: Vec::new(),
             last_effect: false,
+            work_tools_offered: None,
+            pending_work_tools: HashMap::new(),
         });
         let call = |turn: &str, name: &str| json!({"sessionId":"s1","turn":turn,"name":name,"arguments":{"compact":true}});
         backend.dispatch_cad(json!(1), call("1", "list_commands"));

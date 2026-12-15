@@ -707,6 +707,9 @@ pub struct MastraConfig {
     pub connection_auth: Arc<Mutex<Option<bool>>>,
     /// The connection/model pair frozen for the turn in progress; host calls must match it.
     pub frozen_binding: Arc<Mutex<Option<(String, String)>>>,
+    /// The window's language, so a refusal the host bridge makes before the window is at hand
+    /// is in the words the person would see.
+    pub locale: crate::i18n::Locale,
     /// The host-owned local validation port, when this build can run it. Without it the
     /// backend never publishes `validated_success`, even if the runtime proposes one.
     pub validation: Option<Arc<HostValidation>>,
@@ -861,7 +864,7 @@ impl MastraBackend {
                 .unwrap_or_else(|| std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)));
             let work_expected_account = config.work_expected_account.clone()
                 .unwrap_or_else(|| std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)));
-            match HostBridge::open_checked(tools, config.bridge_scope_check.take(), work_ready, work_expected, work_account, work_expected_account) {
+            match HostBridge::open_checked(tools, config.bridge_scope_check.take(), work_ready, work_expected, work_account, work_expected_account, config.locale) {
                 Ok(bridge) => {
                     let fd = bridge.child_fd();
                     launch.args.push(std::ffi::OsString::from(format!("--bridge-fd={fd}")));
@@ -1206,20 +1209,24 @@ impl MastraBackend {
                 ProfileRef { profile_id, version: "1.0".into(), digest }
             }
         };
-        let params = TurnStartParams {
-            binding: TurnBinding { workflow_id, connection_id, model_id: self.next_model.clone(), document, profile },
-            parts: blocks,
-            context: TurnContext { selection: Vec::new(), requirements: RequiredNullable(None) },
-            budgets: Budgets::default(),
-        };
         if let Some(bridge) = self.host_bridge.as_ref() {
             let Some(active) = self.turn_active.clone() else {
                 self.push(Event::Error(Phrase::id("ui.mastra_bridge_unavailable")));
                 self.push(Event::TurnEnded { reason: "error".into() });
                 return;
             };
+            // A Work Items call from this turn is judged on the revision this turn gave the
+            // agent, never one UI polling refreshes while the model is thinking.
+            let (document_id, revision) = document_stamp_to_native(&document);
+            bridge.set_turn_document(Some(solidcraft_engine::DocumentStamp { document_id, revision }));
             self.bridge_generation = Some(bridge.begin_turn(active));
         }
+        let params = TurnStartParams {
+            binding: TurnBinding { workflow_id, connection_id, model_id: self.next_model.clone(), document, profile },
+            parts: blocks,
+            context: TurnContext { selection: Vec::new(), requirements: RequiredNullable(None) },
+            budgets: Budgets::default(),
+        };
         match self.port.request(Scope::Turn(scope.clone()), HostRequest::TurnStart(Box::new(params)), TURN_TIMEOUT) {
             Ok(_) => {
                 if let Ok(mut frozen) = self.config.frozen_binding.lock() {
@@ -2321,6 +2328,13 @@ impl ChatBackend for MastraBackend {
 
     fn set_document(&mut self, document_id: &str, revision: u64) {
         self.document = document_stamp_from_native(document_id, revision).ok();
+        // The lane's own bridge pins a Work Items call to the stamp it had when it forwarded it.
+        if let Some(bridge) = &self.host_bridge {
+            bridge.set_document(self.document.as_ref().map(|stamp| solidcraft_engine::DocumentStamp {
+                document_id: stamp.document_id.as_str().to_owned(),
+                revision: stamp.revision.as_u64(),
+            }));
+        }
     }
 
     fn set_turn_control(&mut self, active: Arc<AtomicBool>) {
