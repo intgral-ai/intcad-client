@@ -171,13 +171,18 @@ def fix_delta_time(path, commit, epoch, started, finished):
 
 # The approved extra tree of the Flatpak (its bundled Git): one plain tar in
 # the kit, and its inventory in the approval. It is installed under /app beside
-# the tarball's files, in these top-level folders only. Not lib/: /app/lib is on
-# the loader path, so a library there could shadow the runtime's, and the
-# tarball keeps the agent there.
+# the tarball's files, and only at these paths: git on PATH, Git's exec path
+# and data folders, and its notices beside the product's. Nothing else: /app/lib
+# is on the loader path, another bin/ program would shadow a runtime command,
+# and data under other share/ folders (Vulkan layers, GSettings schemas,
+# fontconfig) steers runtime libraries.
 EXTRA_MEMBER = "extra.tar"
-EXTRA_FOLDERS = frozenset({"bin", "libexec", "share"})
-# The one tarball folder below which the extra tree may add folders of its own.
-EXTRA_SHARED_FOLDER = "share"
+EXTRA_PATHS = frozenset({"bin/git"})
+EXTRA_PREFIXES = ("libexec/git-core/", "share/git-core/")
+EXTRA_NOTICES = frozenset("share/doc/intcad/" + name for name in (
+    "GIT-COPYING.txt", "GIT-LGPL-2.1.txt", "GIT-SHA1DC-LICENSE.txt",
+    "GIT-REFTABLE-LICENSE.txt", "GIT-XHISTOGRAM-LICENSE.txt", "GIT-KHASH-LICENSE.txt",
+    "GIT-SOURCE.txt"))
 MAX_EXTRA_FILES = 1000
 MAX_EXTRA_BYTES = 128 * 1024 * 1024
 _EXTRA_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
@@ -186,18 +191,22 @@ _EXTRA_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
 def check_extra_inventory(files):
     """Refuse an extra-tree inventory outside the lane's rules; return it.
 
-    Each entry is a relative path of plain name parts below one of
-    ``EXTRA_FOLDERS`` with exactly its size, mode (0644 or 0755) and SHA-256,
-    and no entry may be a folder of another.
+    Each entry is a relative path of plain name parts on the allowlist
+    (``EXTRA_PATHS``, below ``EXTRA_PREFIXES`` or one of ``EXTRA_NOTICES``)
+    with exactly its size, mode (0644 or 0755) and SHA-256, and no entry may
+    be a folder of another.
     """
     intake._require(type(files) is dict and 0 < len(files) <= MAX_EXTRA_FILES,
                     "invalid extra tree inventory")
     for name, row in files.items():
         parts = name.split("/") if type(name) is str else []
         intake._require(
-            len(parts) >= 2 and parts[0] in EXTRA_FOLDERS
-            and all(_EXTRA_PART.fullmatch(part) for part in parts)
-            and type(row) is dict and set(row) == {"size", "mode", "sha256"}
+            len(parts) >= 2 and all(_EXTRA_PART.fullmatch(part) for part in parts)
+            and (name in EXTRA_PATHS or name in EXTRA_NOTICES
+                 or name.startswith(EXTRA_PREFIXES)),
+            f"extra tree path {name!r} is not on the lane's allowlist")
+        intake._require(
+            type(row) is dict and set(row) == {"size", "mode", "sha256"}
             and type(row["size"]) is int and 0 <= row["size"] <= MAX_EXTRA_BYTES
             and row["mode"] in ("0644", "0755") and intake._matches(intake.SHA, row["sha256"]),
             f"invalid extra tree entry {name!r}")
@@ -249,16 +258,7 @@ def install_extra_tree(archive, destination, files):
 
 
 def check_extra_placement(files, inventory):
-    """Keep the extra tree out of the tarball's own files and folders.
-
-    No extra file may replace a tarball file or folder, or sit below a
-    tarball file. An extra file may sit directly in a folder the tarball
-    provides (``bin/git`` beside ``bin/intcad``, a notice beside the
-    tarball's notices), but may not open a folder of its own inside one
-    (``bin/tools/x``, ``share/doc/intcad/git/x``). The one exception is
-    ``share/`` itself, where other software keeps its data
-    (``share/git-core``).
-    """
+    """Refuse an extra file that replaces a tarball file or folder or sits below a tarball file."""
     staged = {str(parent) for name in inventory for parent in PurePosixPath(name).parents}
     staged.discard(".")
     folders = {str(parent) for name in files for parent in PurePosixPath(name).parents}
@@ -266,13 +266,6 @@ def check_extra_placement(files, inventory):
     intake._require(not files.keys() & inventory.keys() and not files.keys() & staged
                     and not inventory.keys() & folders,
                     "extra tree overlaps the tarball's files")
-    for name in files:
-        parents = PurePosixPath(name).parents
-        deepest = next((str(parent) for parent in parents if str(parent) in staged), None)
-        intake._require(
-            deepest is None or deepest == EXTRA_SHARED_FOLDER
-            or str(PurePosixPath(name).parent) == deepest,
-            f"extra tree file {name!r} nests in the tarball's folder {deepest!r}")
 
 
 def _add_extra(root, files_dir, files, inventory):

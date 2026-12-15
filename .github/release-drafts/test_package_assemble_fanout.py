@@ -64,7 +64,7 @@ GIT_ENV_ARGS = ["--env=GIT_EXEC_PATH=/app/libexec/git-core",
 # A stand-in for the built Git tree: path -> (bytes, mode).
 GIT_TREE = {
     "bin/git": (b"\x7fELF fixture git\n", "0755"),
-    "bin/git-upload-pack": (b"\x7fELF fixture git\n", "0755"),
+    "libexec/git-core/git-upload-pack": (b"\x7fELF fixture git\n", "0755"),
     "libexec/git-core/git-remote-https": (b"\x7fELF fixture remote\n", "0755"),
     "share/git-core/templates/description": (b"Unnamed repository\n", "0644"),
     "share/doc/intcad/GIT-COPYING.txt": (b"GPL v2\n", "0644"),

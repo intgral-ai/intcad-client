@@ -143,6 +143,8 @@ class ReviewedPinTests(unittest.TestCase):
         self.assertEqual(git.GIT_FILES["libexec/git-core/git-remote-http"],
                          git.GIT_FILES["libexec/git-core/git-remote-https"])
         formats.check_extra_inventory(dict(git.GIT_FILES))
+        # The lane accepts exactly the notices this module ships.
+        self.assertEqual(formats.EXTRA_NOTICES, frozenset([*git.NOTICES, git.SOURCE_NOTICE]))
 
     def test_notices_cover_the_licences_compiled_into_the_programs(self):
         # Whole licence files, and the notice headers of two sources whose

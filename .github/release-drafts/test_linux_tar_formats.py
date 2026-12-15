@@ -281,7 +281,19 @@ class ExtraTreeTests(unittest.TestCase):
             # /app/lib is on the loader path: a library there could shadow the runtime's.
             "a library folder": {"lib/libz.so.1": good},
             "the agent folder": {"lib/intcad/mastra-agent/node_modules/x.js": good},
-            "a file where a folder is": {"bin/git": good, "bin/git/x": good},
+            "a file where a folder is": {"libexec/git-core/x": good,
+                                         "libexec/git-core/x/y": good},
+            # Under /app/share these steer runtime libraries: Vulkan layers,
+            # GSettings schemas, fontconfig.
+            "a Vulkan layer": {"share/vulkan/implicit_layer.d/x.json": good},
+            "a GSettings schema": {"share/glib-2.0/schemas/x.gschema.xml": good},
+            "fontconfig data": {"share/fontconfig/conf.d/50-x.conf": good},
+            "another program on PATH": {"bin/other": good},
+            "another notice": {"share/doc/intcad/NOTICE": good},
+            "an unshipped Git notice": {"share/doc/intcad/GIT-OTHER.txt": good},
+            "below the notices": {"share/doc/intcad/git/COPYING": good},
+            "other app data": {"share/metainfo/x.xml": good},
+            "another libexec folder": {"libexec/other/x": good},
             "a mode": {"bin/git": {**good, "mode": "0775"}},
             "a digest": {"bin/git": {**good, "sha256": "sha256:12"}},
             "a size": {"bin/git": {**good, "size": -1}},
@@ -291,6 +303,20 @@ class ExtraTreeTests(unittest.TestCase):
             with self.subTest(label), self.assertRaises(formats.Refused):
                 formats.check_extra_inventory(inventory)
         formats.check_extra_inventory(EXTRA_FILES)
+
+    def test_accepts_exactly_the_git_allowlist(self):
+        good = EXTRA_FILES["bin/git"]
+        notices = ("GIT-COPYING.txt", "GIT-LGPL-2.1.txt", "GIT-SHA1DC-LICENSE.txt",
+                   "GIT-REFTABLE-LICENSE.txt", "GIT-XHISTOGRAM-LICENSE.txt",
+                   "GIT-KHASH-LICENSE.txt", "GIT-SOURCE.txt")
+        self.assertEqual(formats.EXTRA_NOTICES,
+                         frozenset("share/doc/intcad/" + name for name in notices))
+        for name in ("bin/git", "libexec/git-core/git", "libexec/git-core/git-remote-https",
+                     "libexec/git-core/mergetools/x", "share/git-core/templates/description",
+                     "share/git-core/templates/hooks/pre-commit.sample",
+                     *("share/doc/intcad/" + notice for notice in notices)):
+            with self.subTest(name):
+                formats.check_extra_inventory({name: good})
 
 
 class FlatpakExtraTreeTests(unittest.TestCase):
@@ -319,33 +345,27 @@ class FlatpakExtraTreeTests(unittest.TestCase):
                                  checked_out=change)
                 self.assertFalse((root / "intcad-0.1.4-linux-x86_64.flatpak").exists())
 
-    def test_extra_tree_cannot_nest_inside_a_tarball_folder(self):
-        # The stand-in tarball has bin/intcad and share/metainfo/<id>.metainfo.xml.
+    def test_only_allowlisted_paths_reach_the_bundle(self):
         refused = {
             "a folder below bin": {"bin/tools/git": (b"x", "0755")},
-            "a folder below a tarball folder": {"share/metainfo/extra/x.xml": (b"x", "0644")},
+            "another program in bin": {"bin/other": (b"x", "0755")},
+            "beside the tarball's metadata": {"share/metainfo/git.xml": (b"x", "0644")},
+            "a Vulkan layer": {"share/vulkan/implicit_layer.d/git.json": (b"{}", "0644")},
         }
         for label, files in refused.items():
             with self.subTest(label), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 inventory = {name: pin(raw, mode) for name, (raw, mode) in files.items()}
-                with self.assertRaisesRegex(formats.Refused, "nests"):
+                with self.assertRaisesRegex(formats.Refused, "allowlist"):
                     self.produce(root, bundle, extra=(extra_tree(root / "extra", files), inventory))
                 self.assertFalse((root / "intcad-0.1.4-linux-x86_64.flatpak").exists())
-        # Beside the tarball's files, in a folder of its own, or below share/ itself.
-        allowed = {"bin/git": (b"x", "0755"), "share/metainfo/git.xml": (b"x", "0644"),
-                   "libexec/git-core/git": (b"x", "0755"),
-                   "share/git-core/templates/description": (b"x", "0644")}
+        allowed = {"bin/git": (b"x", "0755"), "libexec/git-core/git": (b"x", "0755"),
+                   "share/git-core/templates/description": (b"x", "0644"),
+                   "share/doc/intcad/GIT-COPYING.txt": (b"x", "0644")}
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             inventory = {name: pin(raw, mode) for name, (raw, mode) in allowed.items()}
             self.produce(root, bundle, extra=(extra_tree(root / "extra", allowed), inventory))
-        formats.check_extra_placement(
-            {"bin/git": pin(b"x")}, {"bin/intcad": pin(b"y"), "share/doc/intcad/NOTICE": pin(b"n")})
-        with self.assertRaisesRegex(formats.Refused, "nests"):
-            formats.check_extra_placement(
-                {"share/doc/intcad/git/COPYING": pin(b"x", "0644")},
-                {"share/doc/intcad/NOTICE": pin(b"n", "0644")})
 
     def test_extra_tree_cannot_replace_or_differ_from_its_approval(self):
         cases = {
