@@ -9599,6 +9599,82 @@ fn a_tickets_off_session_cannot_call_a_mapped_name_once_tickets_turn_on() {
 
 #[test]
 #[cfg(unix)]
+fn a_packaged_dotted_work_item_callback_is_refused_even_from_the_offered_session() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    let (billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    let record = ui::agent_chat::test_install_packaged_chat_pair(
+        &mut usable.app, &usable.ctx,
+        "work_item.list", &json!({}),
+        "work_item_list", &json!({}),
+    );
+    ui::agent_chat::new_chat(&mut usable.app);
+    drive_packaged_chat(&mut usable, &record, |lines, app| {
+        !packaged_results(lines, "session/new").is_empty() && app.agent_chat.state() == ui::agent_chat::State::Ready
+    });
+    assert!(packaged_tool_names(&packaged_session_new(&chat_lines(&record), 0)).iter().any(|name| name == "work_item_list"),
+        "the session was offered the mapped Work Items tools");
+    bind_window_goal_on_copy(&mut usable);
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    ui::agent_chat::send(&mut usable.app, &usable.ctx, "Read the list".into());
+    let lines = drive_packaged_chat(&mut usable, &record, |lines, _| {
+        let callbacks: Vec<&Value> = lines.iter().filter(|line| line["method"] == "_intcad/cad/tool").collect();
+        callbacks.len() == 2 && callbacks.iter().all(|callback| packaged_reply_for(lines, callback).is_some())
+    });
+    let dotted = packaged_callback_named(&lines, "work_item.list").expect("the dotted callback");
+    let refused = packaged_reply_for(&lines, dotted).expect("the dotted reply");
+    assert_eq!(refused["error"]["code"], -32602, "the dotted spelling is not an offered name: {refused}");
+    assert_eq!(refused["error"]["message"], "This Work Items action is not available in this window.");
+    let mapped = packaged_callback_named(&lines, "work_item_list").expect("the mapped callback");
+    let admitted = packaged_reply_for(&lines, mapped).expect("the mapped reply");
+    assert_ne!(admitted["result"]["isError"], true, "the mapped name the session was offered is admitted: {admitted}");
+    assert_eq!(billing.began(), 1, "only the admitted read was billed");
+    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "nothing was written");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_packaged_dotted_work_item_callback_from_an_unoffered_session_is_refused() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    let record = ui::agent_chat::test_install_packaged_chat_pair(
+        &mut usable.app, &usable.ctx,
+        "work_item.list", &json!({}),
+        "work_item_list", &json!({}),
+    );
+    ui::agent_chat::new_chat(&mut usable.app);
+    drive_packaged_chat(&mut usable, &record, |lines, app| {
+        !packaged_results(lines, "session/new").is_empty() && app.agent_chat.state() == ui::agent_chat::State::Ready
+    });
+    assert!(packaged_tool_names(&packaged_session_new(&chat_lines(&record), 0)).iter().all(|name| !name.starts_with("work_item_")),
+        "a session opened signed out was offered no Work Items tools");
+    let (billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    bind_window_goal_on_copy(&mut usable);
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    ui::agent_chat::send(&mut usable.app, &usable.ctx, "Read the list".into());
+    let lines = drive_packaged_chat(&mut usable, &record, |lines, _| {
+        let callbacks: Vec<&Value> = lines.iter().filter(|line| line["method"] == "_intcad/cad/tool").collect();
+        callbacks.len() == 2 && callbacks.iter().all(|callback| packaged_reply_for(lines, callback).is_some())
+    });
+    for name in ["work_item.list", "work_item_list"] {
+        let callback = packaged_callback_named(&lines, name).expect("the callback");
+        let refused = packaged_reply_for(&lines, callback).expect("the reply");
+        assert_eq!(refused["error"]["code"], -32602, "{name} is not an offered name: {refused}");
+        assert_eq!(refused["error"]["message"], "This Work Items action is not available in this window.");
+    }
+    assert!(!ui::agent_chat::test_bridge_admission_pending(&usable.app), "nothing was captured");
+    assert_eq!(billing.began(), 0, "nothing was billed");
+    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "nothing was written");
+}
+
+#[test]
+#[cfg(unix)]
 fn a_handoff_from_a_tickets_off_session_starts_a_fresh_session() {
     use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
     let mut usable = Goal::new();
@@ -9634,6 +9710,32 @@ fn packaged_work_item_approval_titles_are_plain_in_english_and_chinese() {
         let generic = ui::agent_chat::test_permission_title(&mut usable.app, "intcad-app_work_item_list");
         assert_eq!(generic, if language == "en" { "Run this Work Items action?" } else { "是否执行这项工作事项操作？" });
         usable.app.agent_chat.items.clear();
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn a_work_item_tool_progress_card_shows_the_plain_approval_title() {
+    use ui::agent_chat::Item;
+    for (language, expected) in [("en", "Create this work item?"), ("zh", "创建这项工作事项？")] {
+        let mut usable = Goal::new();
+        usable.app.preferences.ai_features = true;
+        usable.app.preferences.language = language.into();
+        let record = ui::agent_chat::test_install_packaged_chat_tool_card(&mut usable.app, &usable.ctx);
+        ui::agent_chat::new_chat(&mut usable.app);
+        drive_packaged_chat(&mut usable, &record, |lines, app| {
+            !packaged_results(lines, "session/new").is_empty() && app.agent_chat.state() == ui::agent_chat::State::Ready
+        });
+        ui::agent_chat::send(&mut usable.app, &usable.ctx, "Create a ticket".into());
+        drive_packaged_chat(&mut usable, &record, |_lines, app| {
+            app.agent_chat.items.iter().any(|item| matches!(item, Item::Tool { .. }))
+        });
+        let state: Value = serde_json::from_str(&ui::agent_chat::web::state(&mut usable.app)).unwrap();
+        let card = state["items"].as_array().and_then(|items| items.iter().find(|item| item["kind"] == "tool"))
+            .unwrap_or_else(|| panic!("{language}: the tool progress card: {state}"));
+        assert_eq!(card["title"], expected, "{language}: the card is not the agent's raw title: {card}");
+        assert!(!card["title"].as_str().unwrap_or_default().contains("intcad-app_"), "{language}: {card}");
+        assert!(!card["words"].as_str().unwrap_or_default().contains("intcad-app_"), "{language}: {card}");
     }
 }
 
@@ -10019,6 +10121,54 @@ fn an_inherited_lane_work_item_call_is_bound_to_the_revision_it_was_forwarded_on
     assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_CHANGED", "{refused}");
     assert_eq!(billing.began(), 0, "the stale call opened no billing operation");
     assert_eq!(host.git.text(&["show-ref"]).unwrap(), before, "the stale call wrote nothing");
+}
+
+#[test]
+fn an_inherited_lane_write_after_the_turn_started_is_refused_on_the_turn_revision() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut host = Goal::new();
+    bind_window_goal_on_copy(&mut host);
+    let (billing, scope) = SaveBridgeAccount::install_in(&mut host.app, &host.root, "alice");
+    settle_ready_window(&mut host);
+    ui::tickets::pin_readiness_generation(&mut host.app);
+    let before = host.git.text(&["show-ref"]).unwrap();
+    // The turn starts on this revision; UI polling later sees the person's edit, but the agent
+    // was never given that revision.
+    let turn_started = host.app.session.document_stamp();
+    host.app.session.execute("solid.sphere", &json!({"diameter": 2})).unwrap();
+    let live = host.app.session.document_stamp();
+    assert_ne!(live, turn_started, "the person's edit advanced the window's stamp");
+    let request = ui::agent_chat::test_in_app_tool_request_at_turn_document(&mut host.app, scope, turn_started, live, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
+            "arguments":{"kind":"ticket","title":"Edited while the model thought"}}
+    }));
+    let refused = settle_bridge_tool(&mut host.app, &host.ctx, request, Some(true));
+    assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_CHANGED", "{refused}");
+    assert_eq!(billing.began(), 0, "the stale call opened no billing operation");
+    assert_eq!(host.git.text(&["show-ref"]).unwrap(), before, "the stale call wrote nothing");
+}
+
+#[test]
+fn an_inherited_lane_write_on_an_unedited_design_is_admitted() {
+    use intcad_project::work_items::WorkItems;
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut host = Goal::new();
+    bind_window_goal_on_copy(&mut host);
+    let (billing, scope) = SaveBridgeAccount::install_in(&mut host.app, &host.root, "alice");
+    settle_ready_window(&mut host);
+    ui::tickets::pin_readiness_generation(&mut host.app);
+    let before = host.git.text(&["show-ref"]).unwrap();
+    let turn_started = host.app.session.document_stamp();
+    let request = ui::agent_chat::test_in_app_tool_request_at_turn_document(&mut host.app, scope, turn_started.clone(), turn_started, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
+            "arguments":{"kind":"ticket","title":"On the turn's revision"}}
+    }));
+    let created = settle_bridge_tool(&mut host.app, &host.ctx, request, Some(true));
+    assert_ne!(created["result"]["isError"], true, "an unedited design admits the call: {created}");
+    let ticket = created["result"]["structuredContent"]["item"]["id"].as_str().expect("a created ticket");
+    assert!(WorkItems::open(&host.root).unwrap().load(ticket).is_ok(), "the ticket is in the goal's project");
+    assert_ne!(host.git.text(&["show-ref"]).unwrap(), before, "the goal's copy recorded the ticket");
+    assert_eq!(billing.began(), 1, "the admitted write was billed once");
 }
 
 #[test]

@@ -3638,6 +3638,34 @@ pub fn test_in_app_tool_request_live_at_document(
     reply
 }
 
+/// The inherited lane at a turn: `turn` is the design revision the lane gave the agent for this
+/// turn, while `document` is the window stamp UI polling keeps advancing. A Work Items call must
+/// be judged against the former.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_in_app_tool_request_at_turn_document(
+    app: &mut SolveApp, scope: intcad_entitlement::AuthenticatedHostScope,
+    turn: solidcraft_engine::DocumentStamp, live: solidcraft_engine::DocumentStamp, request: Value,
+) -> std::sync::mpsc::Receiver<Value> {
+    let active = test_work_turn(app);
+    crate::tickets::pin_readiness_generation(app);
+    let ready = app.work_items_ready.clone();
+    let expected = app.work_items_expected.clone();
+    let account = app.work_items_account.clone();
+    let expected_account = app.work_items_expected_account.clone();
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(live)));
+    let (tools, queue) = std::sync::mpsc::channel();
+    app.agent_chat.tools_rx = Some(queue);
+    let (send, reply) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let answer = host_bridge::test_in_app_server_at_turn(
+            tools, active, scope, Some(turn), Some(slot), ready, expected, account, expected_account,
+        ).handle(request);
+        let _ = send.send(answer.expect("the fixture sends a request with an id"));
+    });
+    reply
+}
+
 /// Host tests: how many Intcad tool calls of the packaged turn wait behind another.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 #[doc(hidden)]
@@ -3694,6 +3722,17 @@ pub fn test_packaged_session_new(tickets: Option<&str>, guess: bool, provenance:
 pub fn test_install_packaged_chat(app: &mut SolveApp, ctx: &egui::Context) -> std::path::PathBuf {
     let (record, tools, wake) = packaged_chat_parts(app, ctx);
     let backend = acp_client::test_packaged_chat(&record, tools, wake);
+    install_test_backend(app, Box::new(backend));
+    record
+}
+
+/// Install a packaged Assistant whose agent sends a Work Items tool-call update per prompt; for
+/// the progress card's title.
+#[cfg(all(unix, feature = "test-support"))]
+#[doc(hidden)]
+pub fn test_install_packaged_chat_tool_card(app: &mut SolveApp, ctx: &egui::Context) -> std::path::PathBuf {
+    let (record, tools, wake) = packaged_chat_parts(app, ctx);
+    let backend = acp_client::test_packaged_chat_tool_card(&record, tools, wake);
     install_test_backend(app, Box::new(backend));
     record
 }

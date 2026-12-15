@@ -1481,6 +1481,50 @@ awk -v rec="$rec" '
     backend
 }
 
+/// A packaged Assistant whose agent sends one Work Items tool-call update per prompt and ends
+/// the turn: for the progress card's title. Every line either side sends is recorded.
+#[cfg(all(unix, feature = "test-support"))]
+pub(super) fn test_packaged_chat_tool_card(
+    record: &std::path::Path, _tools: Sender<crate::ControlRequest>, _wake: Arc<dyn Fn() + Send + Sync>,
+) -> AcpBackend {
+    let script = r#"
+rec="$1"
+: > "$rec"
+awk -v rec="$rec" '
+{ print $0 >> rec; fflush(rec)
+  if ($0 ~ /"method":"initialize"/) {
+    match($0, /"id":[0-9]+/); id = substr($0, RSTART + 5, RLENGTH - 5)
+    out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"agentInfo\":{\"name\":\"fake\"}}}", id)
+    print out; print out >> rec; fflush(); fflush(rec)
+    next
+  }
+  if ($0 ~ /"method":"session\/new"/) {
+    match($0, /"id":[0-9]+/); id = substr($0, RSTART + 5, RLENGTH - 5)
+    out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"sessionId\":\"s1\"}}", id)
+    print out; print out >> rec; fflush(); fflush(rec)
+    next
+  }
+  if ($0 ~ /"method":"session\/prompt"/) {
+    match($0, /"id":[0-9]+/); id = substr($0, RSTART + 5, RLENGTH - 5)
+    out = "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"card-1\",\"title\":\"intcad-app_work_item_create\",\"kind\":\"other\",\"status\":\"in_progress\"}}}"
+    print out; print out >> rec; fflush(); fflush(rec)
+    out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"stopReason\":\"end_turn\"}}", id)
+    print out; print out >> rec; fflush(); fflush(rec)
+    next
+  }
+}'
+"#;
+    let argv = [
+        "sh".to_string(),
+        "-c".to_string(),
+        script.to_string(),
+        "sh".to_string(),
+        record.to_string_lossy().into_owned(),
+    ];
+    let ctx = StartContext { cwd: std::env::temp_dir(), bridge: None, tools: None, wake: Box::new(|| {}) };
+    AcpBackend::spawn(&argv, ctx, &[], ENV_REMOVE, true).expect("the scripted agent starts")
+}
+
 /// A packaged Assistant whose agent sends two `_intcad/cad/tool` callbacks for each prompt, in
 /// order, with the given names and JSON arguments: for a call that waits behind another and must
 /// still be judged on the design it arrived on. Every line either side sends is recorded.

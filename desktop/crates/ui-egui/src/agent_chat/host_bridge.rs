@@ -199,9 +199,11 @@ struct ChatBackend {
     helper: Option<String>,
     /// The ACP worker binds each request to the stamp captured by the owning window.
     acp_document: Option<DocumentStamp>,
-    /// The inherited lane's latest window stamp, written each frame by the backend that owns it:
-    /// a Work Items call is pinned to the design the lane had when it forwarded the call.
+    /// The inherited lane's latest window stamp, written each frame by the backend that owns it.
     turn_document: Option<Arc<Mutex<Option<DocumentStamp>>>>,
+    /// The design revision the lane actually gave the agent for its current turn. A Work Items
+    /// call is judged against this, never the stamp UI polling refreshes while the model thinks.
+    turn_pin: Option<Arc<Mutex<Option<DocumentStamp>>>>,
     /// The window's live readiness, account epoch and the pins a turn carried. The catalog is
     /// offered whenever a turn can reach the window, but a call is answered at once with the
     /// window's plain refusal while the pins say it cannot be taken.
@@ -463,6 +465,30 @@ pub(super) fn test_in_app_server(
         tools, state, events: Arc::default(), next_call: Arc::default(),
         provenance: Some(HostProvenance::new_in(scope, crate::i18n::Locale::for_language(""))), forwarded: None, helper: None, acp_document: None,
         turn_document: document,
+        turn_pin: None,
+        work_ready, work_expected, work_account, work_expected_account,
+    }))
+}
+
+/// A host test whose turn was given `turn_document` for its current turn, while the window's
+/// stamp (the `document` slot) keeps advancing as UI polling writes it.
+#[cfg(feature = "test-support")]
+pub(super) fn test_in_app_server_at_turn(
+    tools: Sender<ControlRequest>, active: Arc<AtomicBool>, scope: AuthenticatedHostScope,
+    turn_document: Option<DocumentStamp>,
+    document: Option<Arc<Mutex<Option<DocumentStamp>>>>,
+    work_ready: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    work_expected: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    work_account: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    work_expected_account: std::sync::Arc<std::sync::atomic::AtomicU64>,
+) -> Server {
+    let state = Arc::new(BridgeState { turn: Mutex::new(None), generation: AtomicU64::new(0) });
+    state.begin(active);
+    Server::with_forwarded_authority(Box::new(ChatBackend {
+        tools, state, events: Arc::default(), next_call: Arc::default(),
+        provenance: Some(HostProvenance::new_in(scope, crate::i18n::Locale::for_language(""))), forwarded: None, helper: None, acp_document: None,
+        turn_document: document,
+        turn_pin: Some(Arc::new(Mutex::new(turn_document))),
         work_ready, work_expected, work_account, work_expected_account,
     }))
 }
@@ -483,6 +509,7 @@ pub(super) fn test_in_app_server_without_provenance(
     Server::new(Box::new(ChatBackend {
         tools, state, events: Arc::default(), next_call: Arc::default(),
         provenance: None, forwarded: None, helper: None, acp_document: None, turn_document: document,
+        turn_pin: None,
         work_ready, work_expected, work_account, work_expected_account,
     }))
 }
@@ -521,6 +548,7 @@ pub(crate) fn serve_acp_cad(
         helper: None,
         acp_document: Some(document),
         turn_document: None,
+        turn_pin: None,
         work_ready: ready,
         work_expected: expected,
         work_account: account,
@@ -560,6 +588,7 @@ pub(crate) fn acp_backend_for_tests(tools: Sender<ControlRequest>, stamp: Docume
         helper: None,
         acp_document: Some(stamp),
         turn_document: None,
+        turn_pin: None,
         work_ready: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         work_expected: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         work_account: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -616,6 +645,9 @@ pub(crate) struct HostBridge {
     /// The window stamp this lane last saw, written each frame by its backend. A Work Items call
     /// is pinned to the design it was forwarded on, not the one the window captures it on.
     document: Arc<Mutex<Option<DocumentStamp>>>,
+    /// The design revision given to the agent for its current turn, written when the turn starts
+    /// and never by UI polling. A Work Items call is judged against this revision.
+    turn_pin: Arc<Mutex<Option<DocumentStamp>>>,
 }
 
 impl HostBridge {
@@ -667,6 +699,7 @@ impl HostBridge {
             let writer = host.try_clone().map_err(|error| format!("the Mastra bridge lane could not be cloned: {error}"))?;
             let events = Arc::new(Mutex::new(VecDeque::new()));
             let document = Arc::new(Mutex::new(None));
+            let turn_pin = Arc::new(Mutex::new(None));
             let mut backend = ChatBackend {
                 tools,
                 state: Arc::clone(&state),
@@ -677,6 +710,7 @@ impl HostBridge {
                 helper: None,
                 acp_document: None,
                 turn_document: Some(Arc::clone(&document)),
+                turn_pin: Some(Arc::clone(&turn_pin)),
                 // Plan 3 supplies the native readiness check and human controls.
                 work_ready: ready,
         work_expected: expected,
@@ -710,13 +744,21 @@ impl HostBridge {
                     }
                 })
                 .map_err(|error| format!("the Mastra bridge server could not start: {error}"))?;
-            Ok(Self { host, child: Some(child), state, error, events, provenance, document })
+            Ok(Self { host, child: Some(child), state, error, events, provenance, document, turn_pin })
         }
     }
 
     /// The window stamp the lane last saw: a Work Items call it forwards is pinned to this design.
     pub(crate) fn set_document(&self, document: Option<DocumentStamp>) {
         if let Ok(mut slot) = self.document.lock() {
+            *slot = document;
+        }
+    }
+
+    /// The design revision the lane gave the agent for its current turn: the only stamp a Work
+    /// Items call from that turn may be judged against.
+    pub(crate) fn set_turn_document(&self, document: Option<DocumentStamp>) {
+        if let Ok(mut slot) = self.turn_pin.lock() {
             *slot = document;
         }
     }
