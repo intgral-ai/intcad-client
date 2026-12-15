@@ -82,6 +82,11 @@ await fixture(async function theGoalCardFollowsItsOwnRunningTurn(page, push, lan
 
   // (e) From the working card, Review work opens the goal detail, which keeps the same gated
   // review action and opens acceptance from there.
+  const freshCardAgain = await show(fresh);
+  await freshCardAgain.getByRole('button', { name: words.workItemsGoalReviewWork, exact: true }).click();
+  const cardOpen = await page.evaluate(() => window.messages.filter(message => message.type === 'ticket_work_items_open').at(-1));
+  assert.ok(cardOpen, `${language}: the working card's Review work opens the goal detail`);
+  assert.equal(cardOpen.id, fresh.goal, `${language}: the working card opens this goal`);
   const pin = { reference: `refs/heads/task/${fresh.goal}`, tip: fresh.seen };
   const detail = { id: fresh.goal, definition: { id: fresh.goal, kind: 'goal', title: fresh.title },
     editTarget: pin, locations: [pin], events: [] };
