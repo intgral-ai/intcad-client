@@ -377,6 +377,12 @@ class LinuxFormatReadbackTests(unittest.TestCase):
 
     def test_deb_control_equals_the_document_and_the_recipe(self):
         self.check_deb(control_tar())
+        # The size is the approved file total in whole KiB, as nfpm writes it.
+        big = {**FILES, "bin/intcad": {**FILES["bin/intcad"], "size": 5 * 1024 + 700}}
+        readback.verify_deb_control(
+            io.BytesIO(control_tar(big, fields={"Installed-Size": "5"})), big,
+            version="0.1.4", recipe=DECLARED, script=SCRIPT, maintainer=MAINTAINER,
+            epoch=EPOCH)
         without = {key: value for key, value in FILES.items() if key != "bin/intcad"}
         cases = {
             "pre-install script": control_tar(extra=[("./preinst", SCRIPT, 0o755)]),
@@ -393,6 +399,7 @@ class LinuxFormatReadbackTests(unittest.TestCase):
             "dependency": control_tar(fields={"Depends": "libc6 (>= 2.35), curl"}),
             "no dependencies": control_tar(fields={"Depends": None}),
             "recommendation": control_tar(fields={"Recommends": "other"}),
+            "installed size": control_tar(fields={"Installed-Size": "5"}),
             "pre-dependency": control_tar(fields={"Pre-Depends": "dpkg"}),
             "provides": control_tar(fields={"Provides": "solidcraft"}),
             "conflicts": control_tar(fields={"Conflicts": "solidcraft"}),
