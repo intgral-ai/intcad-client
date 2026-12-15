@@ -56,7 +56,7 @@ def bundle(*stamps, commit=COMMIT):
 
 class FlatpakProducerTests(unittest.TestCase):
     def produce(self, root, written, *, metainfo=METAINFO, commit=COMMIT + "\n",
-                finish=None, extra=None, checked_out=None):
+                finish=None, extra=None, checked_out=None, timeouts=None):
         stage = root / "stage"
         files = {"bin/intcad": (b"same tar bytes", "0755"),
                  formats.APP_METAINFO: (metainfo, "0644")}
@@ -74,8 +74,10 @@ class FlatpakProducerTests(unittest.TestCase):
         pins = {name: pin(path.read_bytes())["sha256"] for name, path in assets.items()}
         calls = []
 
-        def runner(argv, *, cwd, stdout, **_kwargs):
+        def runner(argv, *, cwd, stdout, **kwargs):
             calls.append([str(part) for part in argv])
+            if timeouts is not None:
+                timeouts.append(([str(part) for part in argv], kwargs["timeout"]))
             if argv[1] == "build-finish" and finish is not None:
                 # build-finish replaces the metadata it is given.
                 (cwd / "build/metadata").unlink()
@@ -113,6 +115,20 @@ class FlatpakProducerTests(unittest.TestCase):
                 next(index for index, argv in enumerate(calls) if "rev-parse" in argv),
                 next(index for index, argv in enumerate(calls)
                      if argv[1] == "build-import-bundle"))
+
+    def test_bundle_has_its_own_command_limit(self):
+        # R1 (real 0.1.4 tree, 152 MB bundle): build-bundle took 205.8 s;
+        # build-export 34.3 s and build-import-bundle 34.1 s.
+        self.assertEqual((formats.FLATPAK_COMMAND_TIMEOUT, formats.FLATPAK_BUNDLE_TIMEOUT),
+                         (180, 900))
+        calls = []
+        with tempfile.TemporaryDirectory() as directory:
+            self.produce(Path(directory), bundle, timeouts=calls)
+        limits = {(Path(argv[0]).name, argv[1]): timeout for argv, timeout in calls}
+        self.assertEqual(limits.pop(("flatpak", "build-bundle")), 900)
+        self.assertIn(("flatpak", "build-export"), limits)
+        self.assertIn(("flatpak", "build-import-bundle"), limits)
+        self.assertEqual(set(limits.values()), {180})
 
     def test_final_permissions_are_the_approved_permissions(self):
         # The pinned flatpak rewrites the metadata and reorders its lists.

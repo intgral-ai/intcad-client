@@ -103,6 +103,14 @@ def produce_arch(stage, inventory, *, version, dependencies, zstd, zstd_digest, 
 APP_ID = "ai.intgral.intcad"
 FLATPAK_REF = f"app/{APP_ID}/x86_64/stable"
 RUNTIME_REPO = "https://dl.flathub.org/repo/flathub.flatpakrepo"
+# Seconds per command of produce_flatpak. The R1 rehearsal of the real 0.1.4
+# tree (about 10,600 files, a 152 MB bundle; host load 13-17 on 16 cores)
+# measured build-bundle at 205.8 s, over the old common 180 s, so it gets
+# 900 s. The others keep 180 s, at least five times what R1 measured:
+# build-finish 0.3 s, build-export 34.3 s, build-import-bundle 34.1 s,
+# ostree checkout 3.5 s, rev-parse and init 0.1 s or less.
+FLATPAK_COMMAND_TIMEOUT = 180
+FLATPAK_BUNDLE_TIMEOUT = 900
 
 
 def verify_flatpak_metadata(approved, final):
@@ -329,18 +337,18 @@ def produce_flatpak(stage, inventory, *, assets, pins, output, version, extra=No
             candidate = work / output.name
             flatpak, ostree = tools / "flatpak", tools / "ostree"
 
-            def run(*argv, stdout=subprocess.DEVNULL):
+            def run(*argv, stdout=subprocess.DEVNULL, timeout=FLATPAK_COMMAND_TIMEOUT):
                 subprocess.run(argv, cwd=work,
                                env={"HOME": str(work), "LC_ALL": "C", "PATH": "/usr/bin:/bin"},
                                stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.DEVNULL,
-                               timeout=180, check=True)
+                               timeout=timeout, check=True)
 
             run(flatpak, "build-finish", build)
             run(flatpak, "build-export", "--arch=x86_64", "--timestamp=" + stamp, repo, build,
                 "stable")
             started = int(time.time())
             run(flatpak, "build-bundle", "--runtime-repo=" + RUNTIME_REPO, repo, candidate,
-                APP_ID, "stable")
+                APP_ID, "stable", timeout=FLATPAK_BUNDLE_TIMEOUT)
             finished = int(time.time())
             with tempfile.TemporaryFile(dir=work) as answer:
                 run(ostree, f"--repo={repo}", "rev-parse", FLATPAK_REF, stdout=answer)
