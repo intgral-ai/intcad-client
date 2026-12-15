@@ -4749,6 +4749,8 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsGoalContinueMissed", "ui.work_items_goal_continue_missed"),
         ("workItemsGoalContinueUnavailable", "ui.work_items_goal_continue_unavailable"),
         ("workItemsGoalWorking", "ui.work_items_goal_working"),
+        // The goal card says the bound Assistant waits for the person with the chat's own words.
+        ("workItemsGoalWaiting", "ui.agent_chat_waiting"),
         ("workItemsGoalProgress", "ui.work_items_goal_progress"),
         ("workItemsGoalConfirmRequirements", "ui.work_items_goal_confirm_requirements"),
         ("workItemsGoalDecide", "ui.work_items_goal_decide"),

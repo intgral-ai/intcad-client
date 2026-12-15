@@ -616,7 +616,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   const otherGoals = inbox ? items.filter(row => row.kind === 'goal' && !inbox.goals.some(goal => goal.goal === row.id))
     .map(row => ({ id: row.id, title: row.title, fetched: fetched(row) })) : [];
   const stalled = !!inbox?.continuationStalled && flowGoal?.session != null;
-  const next = flowGoal && goalNextStep(flowGoal, flowRequest, words, stalled);
+  const next = flowGoal && goalNextStep(flowGoal, flowRequest, words, stalled, inbox?.assistantTurn);
   // A stopped handoff that still has a request keeps a way to finish it, after Cancel or a reopen.
   const pendingHandoff = pendingDefinition ?? null;
   const pendingRecorded = pendingHandoff && view.definitionReceipt?.status === 'partial'
@@ -956,7 +956,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
             {detail.probeError && !detail.error && <ErrorNotice error={detail.probeError} words={words} context={context} />}
             {detail.definition?.description && <p className="whitespace-pre-wrap break-words text-sm">{detail.definition.description}</p>}
             {flowGoal && <WorkItemsGoalFlow goal={flowGoal} request={flowRequest} words={words} language={language}
-              nextAction={goalAction()} stalled={stalled} />}
+              nextAction={goalAction()} stalled={stalled} turn={inbox?.assistantTurn} />}
             {flowGoal && inbox && <WorkItemsRequestCards inbox={inbox} goal={flowGoal} context={context} />}
             {goalReadOnly && !flowGoal && !detail.error && <p role="status">{fetched(detail) ? words.workItemsGoalFetched : words.workItemsGoalProblem}</p>}
             {!goalReadOnly && <Manual className="space-y-3">
