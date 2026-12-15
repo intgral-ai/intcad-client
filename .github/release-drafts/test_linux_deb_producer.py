@@ -10,7 +10,8 @@ import linux_deb_producer as deb
 import linux_deb_workflow as workflow
 import linux_format_readback as readback
 from test_linux_format_readback import (
-    RECIPE, SCRIPT, TRAILER, control_tar, newc, pin, rpm_answers,
+    EPOCH, METAINFO, RECIPE, SCRIPT, TRAILER, control_tar, deb_container, newc, pin,
+    rpm_answers,
 )
 
 
@@ -49,6 +50,8 @@ class DebProducerTests(unittest.TestCase):
             approved = root / "approved"
             (approved / "bin").mkdir(parents=True)
             (approved / "bin/intcad").write_bytes(b"verified")
+            (approved / readback.APP_METAINFO).parent.mkdir(parents=True)
+            (approved / readback.APP_METAINFO).write_bytes(METAINFO)
             assets = {}
             for name in ("nfpm", "dpkg-deb", "nfpm.yaml", "postinst.sh"):
                 assets[name] = root / name
@@ -69,7 +72,14 @@ class DebProducerTests(unittest.TestCase):
                 if Path(argv[0]).name == "nfpm":
                     self.assertEqual(argv[1], "package")
                     self.assertEqual((cwd / "usr/bin/intcad").read_bytes(), b"verified")
-                    Path(argv[-1]).write_bytes(b"!<arch>\nfixture")
+                    # One fixed time, the release date, reaches the packager:
+                    # by its environment and on every staged file and folder.
+                    self.assertEqual(env["SOURCE_DATE_EPOCH"], str(EPOCH))
+                    self.assertEqual(
+                        {int(path.lstat().st_mtime)
+                         for path in [cwd / "usr", *(cwd / "usr").rglob("*")]}, {EPOCH})
+                    self.assertNotIn("buildhost", Path(argv[argv.index("-f") + 1]).read_text())
+                    Path(argv[-1]).write_bytes(deb_container())
                 elif argv[1] == "--ctrl-tarfile":
                     stdout.write(control_tar(files={}))
                     stdout.flush()
@@ -144,10 +154,15 @@ class DebProducerTests(unittest.TestCase):
                 def stage(*args, **kwargs):
                     tree = Path(kwargs["workspace"]) / "input-tree"
                     (tree / "bin").mkdir(parents=True)
+                    (tree / readback.APP_METAINFO).parent.mkdir(parents=True)
+                    (tree / readback.APP_METAINFO).write_bytes(METAINFO)
                     yield tree, approval
 
                 def command(argv, *, cwd, env, stdout):
                     if Path(argv[0]).name == "nfpm":
+                        self.assertEqual(env["SOURCE_DATE_EPOCH"], str(EPOCH))
+                        self.assertTrue(Path(argv[argv.index("-f") + 1]).read_text().endswith(
+                            f"\nrpm:\n  buildhost: {readback.BUILD_HOST}\n"))
                         Path(argv[-1]).write_bytes(b"\xed\xab\xee\xdbfixture")
                     elif "%{LONGARCHIVESIZE}" in argv:
                         stdout.write(recorded.encode())

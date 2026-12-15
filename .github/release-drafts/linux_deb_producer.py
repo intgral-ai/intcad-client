@@ -7,7 +7,8 @@ import subprocess
 import tempfile
 
 from linux_format_readback import (
-    MAX_RPM_ANSWER_BYTES, RPM_QUERIES, copy_pinned_tool, recipe_declarations,
+    APP_METAINFO, BUILD_HOST, MAX_RPM_ANSWER_BYTES, RPM_QUERIES, copy_pinned_tool,
+    recipe_declarations, release_epoch, set_tree_times, verify_deb_container,
     verify_deb_control, verify_deb_data, verify_rpm_data, verify_rpm_header,
 )
 from make_linux_tarball import FORMAT_TOOLS, Refused, _publish, _regular, _require, verified_format_stage
@@ -66,7 +67,17 @@ def _decode_rpm(tools, package, data, file_bytes, *, cwd, env):
 
 
 def produce(*, assets, output, inputs, format_name="deb"):
-    """Publish one DEB or RPM locally only after exact readback."""
+    """Publish one DEB or RPM locally only after exact readback.
+
+    The package bytes depend on the approved inputs only. Every time in it is
+    the release date of the approved AppStream metadata (``release_epoch``):
+    nfpm gets it as ``SOURCE_DATE_EPOCH``, which the pinned 2.47 uses for the
+    archive members, the control members and the RPM build time, and on every
+    staged file and folder, whose own time nfpm copies for the files of a
+    ``tree``. An RPM also records the build host, which the recipe written
+    here fixes to ``BUILD_HOST`` instead of the runner's name. The readback
+    requires those times and that host.
+    """
     output = Path(output)
     _require(format_name in ("deb", "rpm"), "unsupported nfpm format")
     _require(output.is_absolute() and not os.path.lexists(output), "need a new absolute output directory")
@@ -87,6 +98,9 @@ def produce(*, assets, output, inputs, format_name="deb"):
                 # The version and logical usr/ tree come from approved inputs.
                 # A relative src avoids interpolating the runner path into YAML.
                 stage.rename(work / "usr")
+                version = approval["binding"]["version"]
+                epoch = release_epoch((work / "usr" / APP_METAINFO).read_bytes(), version)
+                set_tree_times(work / "usr", epoch)
                 template = (config / "nfpm.yaml").read_text(encoding="utf-8")
                 # What the package must show: the recipe's own declarations
                 # and the one hook file, both pinned by the approval.
@@ -95,27 +109,36 @@ def produce(*, assets, output, inputs, format_name="deb"):
                 files = approval["files"]
                 _require("${STAGE}/usr/" in template, "invalid pinned DEB layout")
                 recipe = config / "resolved.yaml"
-                recipe.write_text(template.replace("${STAGE}/usr/", "./usr/"), encoding="utf-8")
-                version = approval["binding"]["version"]
+                # The candidate recipe has no ``rpm`` section (recipe_declarations
+                # refuses one), so this adds the key once.
+                host = f"\nrpm:\n  buildhost: {BUILD_HOST}\n" if format_name == "rpm" else ""
+                recipe.write_text(template.replace("${STAGE}/usr/", "./usr/") + host,
+                                  encoding="utf-8")
                 result = work / "result"
                 result.mkdir()
                 package = result / f"intcad-{version}-linux-x86_64.{format_name}"
                 maintainer = "Intgral <https://github.com/intgral-ai/intcad>"
                 env = {"HOME": str(work), "LC_ALL": "C", "TZ": "UTC",
                        "VERSION": version, "NFPM_ARCH": "amd64",
+                       "SOURCE_DATE_EPOCH": str(epoch),
                        "SOLIDCRAFT_MAINTAINER": maintainer}
                 _run([tools / "nfpm", "package", "-f", recipe, "-p", format_name, "-t", package],
                      cwd=work, env=env, stdout=subprocess.DEVNULL)
                 if format_name == "deb":
                     with _regular(package) as archive:
                         _require(archive.read(8) == b"!<arch>\n", "invalid DEB container")
+                    verify_deb_container(package, epoch)
                     with tempfile.TemporaryFile(dir=work) as control:
                         _run([tools / "dpkg-deb", "--ctrl-tarfile", package],
                              cwd=work, env=env, stdout=control)
                         control.seek(0)
-                        verify_deb_control(control, files, version=version, recipe=declared,
-                                           script=script, maintainer=maintainer)
-                    decoder, verify = [tools / "dpkg-deb", "--fsys-tarfile"], verify_deb_data
+                        sums = verify_deb_control(
+                            control, files, version=version, recipe=declared,
+                            script=script, maintainer=maintainer, epoch=epoch)
+                    decoder = [tools / "dpkg-deb", "--fsys-tarfile"]
+
+                    def verify(stream, approved):
+                        verify_deb_data(stream, approved, epoch=epoch, md5sums=sums)
                 else:
                     with _regular(package) as archive:
                         _require(archive.read(4) == b"\xed\xab\xee\xdb", "invalid RPM container")
@@ -128,7 +151,8 @@ def produce(*, assets, output, inputs, format_name="deb"):
                     verify_rpm_header(
                         {name: _rpm_query(tools, package, query, cwd=work, env=env)
                          for name, query in RPM_QUERIES.items()},
-                        files, version=version, recipe=declared, script=script)
+                        files, version=version, recipe=declared, script=script,
+                        epoch=epoch)
                     decoder, verify = None, verify_rpm_data
                 with tempfile.TemporaryFile(dir=work) as data:
                     if decoder is None:

@@ -32,7 +32,9 @@ import package_assemble as assemble_module
 import package_inputs
 import package_tools as tools
 import linux_format_readback as readback
-from test_linux_format_readback import RECIPE, SCRIPT, control_tar, rpm_answers
+from test_linux_format_readback import (
+    EPOCH, RECIPE, SCRIPT, control_tar, deb_container, rpm_answers,
+)
 from test_package_tools import (
     BASE, JAMMY, Opener, deb_bytes, entry, lock_bytes, sha, tar_bytes,
 )
@@ -762,7 +764,10 @@ class LaneTests(Case):
                     self.assertEqual(Path(argv[0]).read_bytes(), TOOL_BYTES[name])
                     if name == "nfpm":
                         self.assertEqual(env["VERSION"], "99.0.0")
-                        Path(argv[-1]).write_bytes(magic + b"fixture")
+                        # The release date the assembled metadata carries.
+                        self.assertEqual(env["SOURCE_DATE_EPOCH"], str(EPOCH))
+                        Path(argv[-1]).write_bytes(
+                            deb_container() if kind == "deb" else magic + b"fixture")
                     elif name == "rpm" and argv[3] in readback.RPM_QUERIES.values():
                         stdout.write(next(
                             answers[key] for key, query in readback.RPM_QUERIES.items()
@@ -773,7 +778,9 @@ class LaneTests(Case):
                                      if "%{LONGARCHIVESIZE}" in argv
                                      else b"intcad 99.0.0 x86_64")
                     elif "--ctrl-tarfile" in argv:
-                        stdout.write(control_tar(approval["files"], "99.0.0"))
+                        stdout.write(control_tar(approval["files"], "99.0.0", sums={
+                            name: hashlib.md5((cwd / "usr" / name).read_bytes()).hexdigest()
+                            for name in approval["files"]}))
                     else:
                         stdout.write(data_tar(cwd))
                     if hasattr(stdout, "flush"):
@@ -803,7 +810,9 @@ class LaneTests(Case):
             name = Path(argv[0]).name
             if name == "appimagetool":
                 self.assertEqual(Path(argv[0]).read_bytes(), APPIMAGETOOL)
-                Path(argv[-1]).write_bytes(RUNTIME + b"hsqs")
+                self.assertEqual(env["SOURCE_DATE_EPOCH"], str(EPOCH))
+                Path(argv[-1]).write_bytes(
+                    RUNTIME + b"hsqs" + bytes(4) + EPOCH.to_bytes(4, "little"))
             else:
                 self.assertEqual(Path(argv[0]).read_bytes(), TOOL_BYTES["unsquashfs"])
                 shutil.copytree(cwd / "Intcad.AppDir", argv[argv.index("-d") + 1],

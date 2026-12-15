@@ -1,7 +1,10 @@
 """Intake of pinned Linux packaging tools and byte-level package readback."""
 
 from pathlib import PurePosixPath
+import calendar
+import datetime
 import hashlib
+import os
 import re
 import stat
 import tarfile
@@ -27,17 +30,28 @@ def copy_pinned_tool(source, destination, digest, *, executable):
     return destination
 
 
-def verify_deb_data(stream, approved_files):
-    """Verify the complete dpkg-deb data tar, without extracting or running it."""
+def verify_deb_data(stream, approved_files, *, epoch=None, md5sums=None):
+    """Verify the complete dpkg-deb data tar, without extracting or running it.
+
+    ``epoch`` requires every member's modification time to be that second.
+    ``md5sums`` is the control archive's checksum list (approved path to MD5):
+    it must name each data file with the MD5 of the bytes read here.
+    """
+    measured = {} if md5sums is not None else None
     verify_tar_members(stream, {"usr/" + name: facts for name, facts in approved_files.items()},
-                       root_owned=True)
+                       root_owned=True, epoch=epoch, md5=measured)
+    _require(md5sums is None
+             or {"usr/" + name: value for name, value in md5sums.items()} == measured,
+             "DEB checksum list differs from the data archive")
 
 
-def verify_tar_members(stream, expected, *, root_owned=False):
+def verify_tar_members(stream, expected, *, root_owned=False, epoch=None, md5=None):
     """Validate a streamed package tar against a canonical installed layout.
 
     ``root_owned`` also requires every member to be owned by user and group 0,
     named ``root`` or not named, and every directory to have mode 0755.
+    ``epoch`` requires every member's modification time; ``md5`` is filled
+    with the MD5 of each file read.
     """
     directories = {str(parent) for name in expected for parent in PurePosixPath(name).parents}
     seen, files = set(), set()
@@ -53,6 +67,8 @@ def verify_tar_members(stream, expected, *, root_owned=False):
                     and member.uname in ("", "root") and member.gname in ("", "root")
                     and (not member.isdir() or stat.S_IMODE(member.mode) == 0o755)),
                     "package member owner or directory mode mismatch")
+                _require(epoch is None or member.mtime == epoch,
+                         "package member time is not the release time")
                 if member.isdir():
                     _require(name in directories and member.size == 0,
                              "unexpected package directory")
@@ -66,13 +82,113 @@ def verify_tar_members(stream, expected, *, root_owned=False):
                 source = data.extractfile(member)
                 _require(source is not None, "package member unreadable")
                 with source:
+                    if md5 is not None:
+                        source = _Md5Reader(source)
                     size, digest = _measure(source, byte_limit=member.size)
+                if md5 is not None:
+                    md5[name] = source.digest.hexdigest()
                 _require(size == facts["size"] and digest == facts["sha256"],
                          "package member digest mismatch")
                 files.add(name)
     except (tarfile.TarError, OSError, EOFError) as error:
         raise Refused("invalid DEB data archive") from error
     _require(files == set(expected), "missing package members")
+
+
+class _Md5Reader:
+    """Read through to a stream, also taking the MD5 a DEB checksum list names."""
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.digest = hashlib.md5(usedforsecurity=False)
+
+    def read(self, size=-1):
+        block = self.stream.read(size)
+        self.digest.update(block)
+        return block
+
+
+# The build host recorded in an RPM, so no runner name reaches a package.
+BUILD_HOST = "intcad-release"
+APP_METAINFO = "share/metainfo/ai.intgral.intcad.metainfo.xml"
+_RELEASE = re.compile(r'<release\b[^<>]*\bversion="([^"<>]*)"[^<>]*>')
+_RELEASE_DATE = re.compile(r'\bdate="([0-9]{4})-([0-9]{2})-([0-9]{2})"')
+
+
+def release_epoch(metainfo, version):
+    """Return the one build time of a package: its release date, midnight UTC.
+
+    The date is read from the approved AppStream metadata, the staged
+    ``APP_METAINFO``, whose ``<release>`` for the approved version carries the
+    release run's creation date. It is already part of every package, so using
+    it as the time of every member adds nothing a package does not hold, and
+    no producer clock is read.
+    """
+    def refuse():
+        raise Refused("approved metadata does not give one release date")
+
+    try:
+        text = metainfo.decode("utf-8")
+    except UnicodeError:
+        refuse()
+    elements = [match[0] for match in _RELEASE.finditer(text) if match[1] == version]
+    dates = _RELEASE_DATE.findall(elements[0]) if len(elements) == 1 else []
+    if len(dates) != 1:
+        refuse()
+    year, month, day = map(int, dates[0])
+    try:
+        epoch = calendar.timegm(datetime.date(year, month, day).timetuple())
+    except ValueError:
+        refuse()
+    if year < 1980:
+        refuse()
+    return epoch
+
+
+def set_tree_times(root, epoch):
+    """Give a staged tree, its folders and links included, one modification time.
+
+    nfpm takes the time of a file it finds in a ``tree`` from the file itself,
+    whatever ``SOURCE_DATE_EPOCH`` says, so the staged files must carry it.
+    """
+    for current, directories, names in os.walk(root):
+        for name in directories + names:
+            os.utime(os.path.join(current, name), (epoch, epoch), follow_symlinks=False)
+    os.utime(root, (epoch, epoch))
+
+
+def verify_tree_times(root, epoch):
+    """Require every entry of an extracted tree to have the release time."""
+    for current, directories, names in os.walk(root):
+        for name in directories + names:
+            _require(int(os.lstat(os.path.join(current, name)).st_mtime) == epoch,
+                     "package member time is not the release time")
+
+
+def verify_deb_container(path, epoch):
+    """Require the DEB's three ar members, in order, at the release time."""
+    names = []
+    try:
+        with _regular(path) as stream:
+            _require(stream.read(8) == b"!<arch>\n", "invalid DEB container")
+            while True:
+                header = stream.read(60)
+                if not header:
+                    break
+                _require(len(header) == 60 and header[58:] == b"`\n" and len(names) < 3,
+                         "invalid DEB container member")
+                fields = header[:58].decode("ascii")
+                size = int(fields[48:58])
+                _require((int(fields[16:28]), int(fields[28:34]), int(fields[34:40]))
+                         == (epoch, 0, 0),
+                         "DEB container member time or owner is not the release's")
+                names.append(fields[:16].strip().rstrip("/"))
+                body = stream.read(size + size % 2)
+                _require(len(body) == size + size % 2, "truncated DEB container")
+    except (OSError, ValueError) as error:
+        raise Refused("invalid DEB container") from error
+    _require(names == ["debian-binary", "control.tar.gz", "data.tar.gz"],
+             "unexpected DEB container members")
 
 
 def verify_rpm_data(stream, approved_files):
@@ -237,19 +353,20 @@ RPM_ABSENT = (
 RPM_QUERIES = {
     "summary": ("%{NAME}\\n%{VERSION}\\n%{RELEASE}\\n%{ARCH}\\n%{OS}\\n"
                 "%{FILEDIGESTALGO}\\n%{POSTINPROG}\\n%{POSTUNPROG}\\n"
+                "%{BUILDTIME}\\n%{BUILDHOST}\\n"
                 + "".join(f"{tag}=%|{tag}?{{1}}:{{0}}|," for tag in RPM_ABSENT) + "\\n"),
     "relations": ("[R\\t%{REQUIRENEVRS}\\n][P\\t%{PROVIDENEVRS}\\n]"
                   "[W\\t%{RECOMMENDNEVRS}\\n]"),
     "files": ("[%{FILEMODES:octal}\\t%{FILEUSERNAME}\\t%{FILEGROUPNAME}\\t"
               "%{FILESIZES}\\t%{FILEDIGESTS}\\t%{FILEFLAGS}\\t%{FILELINKTOS}\\t"
-              "%{FILENAMES}\\n]"),
+              "%{FILEMTIMES}\\t%{FILENAMES}\\n]"),
     "postin": "%{POSTIN}",
     "postun": "%{POSTUN}",
 }
 MAX_RPM_ANSWER_BYTES = 64 * 1024 * 1024
 
 
-def verify_rpm_header(answers, approved_files, *, version, recipe, script):
+def verify_rpm_header(answers, approved_files, *, version, recipe, script, epoch):
     """Compare the package header, as the pinned rpm prints it, with the approval.
 
     ``answers`` maps each ``RPM_QUERIES`` name to that query's output. The
@@ -259,7 +376,8 @@ def verify_rpm_header(answers, approved_files, *, version, recipe, script):
     hold approved files, 0755 and owned by root; run the pinned hook file, and
     nothing else, after install and after removal with ``/bin/sh``; and have
     exactly the recipe's Requires and Recommends and its own name as the one
-    Provides.
+    Provides. The build time and every file time must be ``epoch`` and the
+    build host ``BUILD_HOST``, so the header holds no clock or runner name.
     """
     def check(condition, detail):
         _require(condition, f"RPM header differs from the approval: {detail}")
@@ -269,7 +387,7 @@ def verify_rpm_header(answers, approved_files, *, version, recipe, script):
     name, release = recipe["name"], recipe["release"]
     check(answers["summary"] == "".join(line + "\n" for line in (
         name, version, release, "x86_64", "linux", "8", "/bin/sh", "/bin/sh",
-        "".join(f"{tag}=0," for tag in RPM_ABSENT))).encode(),
+        str(epoch), BUILD_HOST, "".join(f"{tag}=0," for tag in RPM_ABSENT))).encode(),
         "identity, scriptlets or absent tags")
     check(answers["postin"] == script and answers["postun"] == script and bool(script),
           "post-install or post-remove script")
@@ -289,10 +407,11 @@ def verify_rpm_header(answers, approved_files, *, version, recipe, script):
             fields = row.decode("utf-8").split("\t")
         except UnicodeError:
             fields = ()
-        check(len(fields) == 8, "file row")
-        mode, user, group, size, digest, flags, link, path = fields
-        check(path not in seen and (user, group, flags, link) == ("root", "root", "0", ""),
-              f"owner, flags, link or duplicate of {path!r}")
+        check(len(fields) == 9, "file row")
+        mode, user, group, size, digest, flags, link, mtime, path = fields
+        check(path not in seen and (user, group, flags, link, mtime)
+              == ("root", "root", "0", "", str(epoch)),
+              f"owner, flags, link, time or duplicate of {path!r}")
         seen.add(path)
         if path in directories:
             check((mode, digest) == ("40755", ""), f"directory {path!r}")
@@ -311,7 +430,8 @@ DEB_CONTROL_FIELDS = frozenset({
 MAX_CONTROL_MEMBER_BYTES = 16 * 1024 * 1024
 
 
-def verify_deb_control(stream, approved_files, *, version, recipe, script, maintainer):
+def verify_deb_control(stream, approved_files, *, version, recipe, script, maintainer,
+                       epoch):
     """Compare the control archive (``dpkg-deb --ctrl-tarfile``) with the approval.
 
     Its members must be exactly ``control``, ``md5sums``, ``postinst`` and
@@ -320,8 +440,10 @@ def verify_deb_control(stream, approved_files, *, version, recipe, script, maint
     ``control`` must have only the fields the recipe produces, with the recipe's
     package name, the approved version and release, amd64, the given maintainer
     and exactly the recipe's Depends and Recommends. ``md5sums`` must list the
-    approved files and no other; its MD5 values are not compared, the data
-    archive's SHA-256 readback covers the bytes.
+    approved files and no other. Every member's time must be ``epoch``.
+    Returns the checksum list, approved path to MD5, for ``verify_deb_data`` to
+    compare with the data archive's bytes. ``Installed-Size`` is not compared:
+    the pinned nfpm writes 0 for this recipe.
     """
     def check(condition, detail):
         _require(condition, f"DEB control differs from the approval: {detail}")
@@ -334,7 +456,7 @@ def verify_deb_control(stream, approved_files, *, version, recipe, script, maint
                 if member.isdir() and name in ("", "."):
                     continue
                 check(member.isreg() and name not in members
-                      and (member.uid, member.gid) == (0, 0)
+                      and (member.uid, member.gid, member.mtime) == (0, 0, epoch)
                       and member.uname in ("", "root") and member.gname in ("", "root")
                       and member.size <= MAX_CONTROL_MEMBER_BYTES and len(members) < 16,
                       f"member {name!r}")
@@ -368,8 +490,8 @@ def verify_deb_control(stream, approved_files, *, version, recipe, script, maint
         sums = members["md5sums"][1].decode("utf-8").split("\n")
     except UnicodeError:
         sums = []
-    listed = [line[34:] for line in sums[:-1]
-              if re.fullmatch(r"[0-9a-f]{32}  [^\x00-\x1f]+", line)]
+    listed = {line[38:]: line[:32] for line in sums[:-1]
+              if re.fullmatch(r"[0-9a-f]{32}  usr/[^\x00-\x1f]+", line)}
     check(bool(sums) and sums[-1] == "" and len(listed) == len(sums) - 1
-          and len(set(listed)) == len(listed)
-          and set(listed) == {"usr/" + path for path in approved_files}, "checksum list")
+          and set(listed) == set(approved_files), "checksum list")
+    return listed
