@@ -98,7 +98,9 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
                           for phase in ("restore", "save")} |
                          {"linux_build_payload", "linux_tar_policy", "linux_tar_input",
                           "linux_tar", "linux_arch", "linux_flatpak", "linux_deb", "linux_rpm",
-                          "linux_appimage", "windows_msi", "macos_dmg", "release_readiness"})
+                          "linux_appimage", "windows_msi", "macos_dmg", "release_readiness"} |
+                         {"agent_linux", "agent_windows", "agent_macos",
+                          "agent_windows_smoke", "agent_macos_smoke"})
         self.assertIn("int1501-protected-desktop-build", top)
         self.assertIn("queue: max", top)
         self.assertIn("cancel-in-progress: false", top)

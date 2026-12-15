@@ -1,0 +1,788 @@
+"""Offline contract for the agent tree handoff: packer, verifier, smoke records.
+
+Every tree is built in the test from synthetic bytes and every command goes
+to a fake runner. No test opens a network connection or starts Node.
+"""
+
+import contextlib
+import dataclasses
+import io
+import json
+import os
+from pathlib import Path
+import stat
+import struct
+import tempfile
+import unittest
+import warnings
+from unittest.mock import patch
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
+
+import agent_tree
+import package_tools as tools
+import test_package_tools as fixtures
+
+
+LINUX = "x86_64-unknown-linux-gnu"
+WINDOWS = "x86_64-pc-windows-msvc"
+MACOS = "aarch64-apple-darwin"
+NODES = {LINUX: ("node-linux-x64", "node", "ubuntu-22.04"),
+         WINDOWS: ("node-win-x64", "node.exe", "windows-2025"),
+         MACOS: ("node-darwin-arm64", "node", "macos-15")}
+RUN = {"runId": 17, "runAttempt": 1, "workflowSha": "a" * 40}
+REVISION = "c" * 40
+sha = fixtures.sha
+
+
+def node_bytes(target):
+    return f"node for {target}".encode()
+
+
+def tree_files(target):
+    """path -> (bytes, mode): every rule the agent folder is allowed to use."""
+    program = NODES[target][1]
+    return {
+        program: (node_bytes(target), 0o644 if program.endswith(".exe") else 0o755),
+        "agent.json": (json.dumps({"target": target, "node": "v22.0.0"}).encode(), 0o644),
+        "agent/main.mjs": (b"main", 0o644),
+        "licenses/THIRD-PARTY-LICENSES.txt": (b"licences", 0o644),
+        "licenses/NODE-LICENSE.txt": (b"node licence", 0o644),
+        "node_modules/@mastra/code-sdk/package.json": (b"{}", 0o644),
+        "node_modules/@agentclientprotocol/sdk/package.json": (b"{}", 0o644),
+        "node_modules/pkg/empty.js": (b"", 0o644),
+        "node_modules/pkg/$meta.js": (b"dollar", 0o644),
+        "node_modules/.bin/tool": (b"#!/bin/sh\n", 0o755),
+    }
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        patcher = patch.object(tools, "MIN_AGENT_FILES", 1)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        rows = []
+        for target, (name, program, runner) in NODES.items():
+            raw = fixtures.tar_bytes([(program, "file", node_bytes(target), 0o755)])
+            rows.append(fixtures.entry(name, raw, "tar.xz", runner=runner, executable={
+                "path": program, "sha256": sha(node_bytes(target))}))
+        path = self.root / "lock.json"
+        path.write_bytes(fixtures.lock_bytes(rows))
+        self.lock = tools.load_tool_lock(path)
+
+    def agent(self, target=LINUX, name="built", files=None, smoke=None):
+        root = self.root / name / "mastra-agent"
+        for path, (raw, mode) in (files or tree_files(target)).items():
+            file = root / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(raw)
+            file.chmod(mode)
+        inventory = tools._inventory(root)
+        raw = (root / "agent.json").read_bytes()
+        log = self.root / name / "check.log"
+        log.write_bytes(b"check\n")
+        return tools.AgentBuild(
+            target=target, root=root, agent_json=json.loads(raw),
+            agent_json_sha256=sha(raw), inventory=inventory, file_count=len(inventory),
+            check={"status": "PASS", "log": log, "logSha256": sha(b"check\n"),
+                   "report": {"status": "ok", "problemCount": 0, "target": target,
+                              "files": len(inventory)}},
+            smoke=smoke or {"status": "NOT_RUN", "reason": "the target is not this host",
+                            "log": None, "logSha256": None},
+            host_image=fixtures.JAMMY)
+
+    def pack(self, agent=None, name="handoff", **more):
+        agent = agent or self.agent()
+        options = {"tools": self.lock, "source_revision": REVISION, "run": RUN, **more}
+        return agent, agent_tree.pack_tree(agent, self.root / name, **options)
+
+    def load(self, handoff, name="loaded", target=LINUX, **change):
+        options = {"tree_sha256": handoff.tree_sha256,
+                   "record_sha256": handoff.record_sha256, "target": target,
+                   "tools": self.lock, **change}
+        archive = options.pop("archive", handoff.archive)
+        record = options.pop("record", handoff.record)
+        return agent_tree.load_tree(archive, record, self.root / name, **options)
+
+    def rewrite(self, handoff, name, *, members=None, record=None):
+        """A hostile handoff: other ZIP members and/or another record.
+
+        ``members`` is a list of (ZipInfo, bytes); ``record`` changes the
+        decoded record before it is written. The record's archive pin is
+        updated, so only the rule under test refuses.
+        """
+        folder = self.root / name
+        folder.mkdir()
+        archive, target = folder / agent_tree.ARCHIVE_NAME, folder / agent_tree.RECORD_NAME
+        if members is None:
+            archive.write_bytes(handoff.archive.read_bytes())
+        else:
+            with ZipFile(archive, "x") as output:
+                for info, raw in members:
+                    output.writestr(info, raw)
+        document = json.loads(handoff.record.read_bytes())
+        raw = archive.read_bytes()
+        document["archive"] = {"name": agent_tree.ARCHIVE_NAME, "sha256": sha(raw),
+                               "bytes": len(raw)}
+        if record is not None:
+            record(document)
+        target.write_bytes(json.dumps(document, sort_keys=True).encode() + b"\n")
+        return dataclasses.replace(
+            handoff, archive=archive, record=target, tree_sha256=sha(raw),
+            record_sha256=sha(target.read_bytes()))
+
+    def members(self, handoff):
+        with ZipFile(handoff.archive) as archive:
+            return [(info, archive.read(info)) for info in archive.infolist()]
+
+
+def member(name, raw=b"x", mode=0o644, kind=stat.S_IFREG):
+    info = ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+    info.create_system = 3
+    info.external_attr = (kind | mode) << 16
+    info.compress_type = ZIP_DEFLATED
+    return info, raw
+
+
+class PackTests(Case):
+    def test_round_trip_keeps_every_file_mode_and_outcome(self):
+        agent, handoff = self.pack()
+        self.assertEqual(handoff.file_count, len(agent.inventory))
+        self.assertEqual(handoff.total_bytes, sum(row["size"] for row in agent.inventory))
+        self.assertEqual(handoff.tree_sha256, sha(handoff.archive.read_bytes()))
+        self.assertEqual(handoff.record_sha256, sha(handoff.record.read_bytes()))
+        self.assertEqual({path.name for path in handoff.archive.parent.iterdir()},
+                         {agent_tree.ARCHIVE_NAME, agent_tree.RECORD_NAME})
+        loaded = self.load(handoff)
+        self.assertEqual(loaded.inventory, agent.inventory)
+        self.assertEqual(tools._inventory(loaded.root), agent.inventory)
+        self.assertEqual(loaded.root, self.root / "loaded" / "mastra-agent")
+        self.assertEqual((loaded.target, loaded.agent_json, loaded.agent_json_sha256,
+                          loaded.file_count, loaded.host_image),
+                         (agent.target, agent.agent_json, agent.agent_json_sha256,
+                          agent.file_count, agent.host_image))
+        self.assertEqual(stat.S_IMODE((loaded.root / "node").stat().st_mode), 0o755)
+        self.assertEqual(stat.S_IMODE((loaded.root / "agent.json").stat().st_mode), 0o644)
+        self.assertEqual((loaded.root / "node_modules/pkg/empty.js").read_bytes(), b"")
+        self.assertEqual(loaded.check["status"], "PASS")
+        self.assertEqual(loaded.check["report"], agent.check["report"])
+        self.assertEqual(loaded.check["logSha256"], agent.check["logSha256"])
+        self.assertEqual((loaded.smoke["status"], loaded.smoke["reason"]),
+                         ("NOT_RUN", "the target is not this host"))
+
+    def test_record_is_self_attested_and_holds_no_local_path(self):
+        agent, handoff = self.pack()
+        raw = handoff.record.read_bytes()
+        record = json.loads(raw)
+        self.assertEqual(record["kind"], "intcad-client-agent-tree")
+        self.assertIs(record["selfAttested"], True)
+        self.assertEqual(record["target"], LINUX)
+        self.assertEqual(record["run"], RUN)
+        self.assertEqual(record["sourceRevision"], REVISION)
+        self.assertEqual(record["toolLockSha256"], self.lock.sha256)
+        self.assertEqual(record["fileCount"], len(agent.inventory))
+        self.assertEqual(record["files"]["node"],
+                         {"sha256": sha(node_bytes(LINUX)), "size": len(node_bytes(LINUX)),
+                          "mode": "0755"})
+        self.assertEqual(record["hostImage"]["runner"], "ubuntu-22.04")
+        self.assertNotIn(str(self.root).encode(), raw)
+
+    def test_archive_bytes_depend_only_on_the_tree(self):
+        agent, first = self.pack()
+        os.utime(agent.root / "agent.json", (1, 1))
+        _, second = self.pack(agent, "again")
+        self.assertEqual(first.tree_sha256, second.tree_sha256)
+        self.assertEqual(first.record_sha256, second.record_sha256)
+        with ZipFile(first.archive) as archive:
+            infos = archive.infolist()
+        self.assertEqual([info.filename for info in infos],
+                         sorted(row["path"] for row in agent.inventory))
+        for info in infos:
+            self.assertEqual(stat.S_IFMT(info.external_attr >> 16), stat.S_IFREG)
+            self.assertEqual(info.date_time, (1980, 1, 1, 0, 0, 0))
+
+    def test_pack_refuses_a_tree_that_is_not_its_build(self):
+        agent = self.agent()
+        (agent.root / "agent/main.mjs").write_bytes(b"changed")
+        with self.assertRaisesRegex(tools.Refused, "differs from its build"):
+            self.pack(agent)
+        (agent.root / "agent/main.mjs").write_bytes(b"main")
+        os.symlink("main.mjs", agent.root / "agent/link.mjs")
+        with self.assertRaisesRegex(tools.Refused, "differs from its build|link"):
+            self.pack(agent, "link")
+
+    def test_pack_refuses_a_failed_check_a_failed_smoke_and_a_used_folder(self):
+        agent = self.agent()
+        with self.assertRaisesRegex(tools.Refused, "check"):
+            self.pack(dataclasses.replace(agent, check={"status": "FAIL"}))
+        with self.assertRaisesRegex(tools.Refused, "smoke"):
+            self.pack(dataclasses.replace(agent, smoke={"status": "FAIL"}), "smoke")
+        (self.root / "used").mkdir()
+        (self.root / "used" / "left").write_bytes(b"x")
+        with self.assertRaises(tools.Refused):
+            self.pack(agent, "used")
+
+    def test_pack_refuses_a_node_that_is_not_the_lock_pin(self):
+        files = tree_files(LINUX)
+        files["node"] = (b"another node", 0o755)
+        with self.assertRaisesRegex(tools.Refused, "Node program differs"):
+            self.pack(self.agent(files=files))
+
+
+class LoadTests(Case):
+    def setUp(self):
+        super().setUp()
+        self.built, self.handoff = self.pack()
+
+    def refused(self, message, handoff=None, **change):
+        name = f"case-{len(list(self.root.iterdir()))}"
+        with self.assertRaisesRegex(tools.Refused, message):
+            self.load(handoff or self.handoff, name, **change)
+        # Nothing of a refused tree is left to be used.
+        self.assertFalse((self.root / name / "mastra-agent").exists())
+
+    def test_refuses_other_digests_target_and_lock(self):
+        self.refused("archive digest", tree_sha256=sha(b"other"))
+        self.refused("record digest", record_sha256=sha(b"other"))
+        self.refused("target", target=MACOS)
+        self.refused("target", target="riscv64-unknown-linux-gnu")
+        self.refused("digest", tree_sha256="sha256:XYZ")
+
+    def test_refuses_an_archive_changed_after_the_record(self):
+        folder = self.root / "tampered"
+        folder.mkdir()
+        raw = bytearray(self.handoff.archive.read_bytes())
+        raw[len(raw) // 2] ^= 1
+        (folder / "a.zip").write_bytes(bytes(raw))
+        self.refused("archive digest", archive=folder / "a.zip")
+        self.refused("archive digest", archive=folder / "a.zip",
+                     tree_sha256=sha(bytes(raw)))
+
+    def test_refuses_links_and_special_members(self):
+        base = self.members(self.handoff)
+        for label, kind in (("symlink", stat.S_IFLNK), ("directory", stat.S_IFDIR),
+                            ("device", stat.S_IFCHR), ("fifo", stat.S_IFIFO),
+                            ("no type", 0)):
+            with self.subTest(label):
+                members = [(member(info.filename, raw, 0o644, kind)
+                            if info.filename == "agent/main.mjs" else (info, raw))
+                           for info, raw in base]
+                self.refused("regular file",
+                             self.rewrite(self.handoff, f"kind-{label.replace(' ', '-')}",
+                                          members=members))
+
+    def test_refuses_a_link_target_smuggled_as_a_listed_file(self):
+        # A symlink member whose "content" is its target, listed in the record
+        # as an ordinary file of that size and digest.
+        target = b"../../../../etc/passwd"
+
+        def record(document):
+            document["files"]["agent/main.mjs"] = {
+                "sha256": sha(target), "size": len(target), "mode": "0644"}
+            document["totalBytes"] += len(target) - len(b"main")
+
+        members = [(member(info.filename, target, 0o777, stat.S_IFLNK)
+                    if info.filename == "agent/main.mjs" else (info, raw))
+                   for info, raw in self.members(self.handoff)]
+        self.refused("regular file",
+                     self.rewrite(self.handoff, "smuggled", members=members, record=record))
+
+    def test_refuses_members_the_record_does_not_list_exactly(self):
+        base = self.members(self.handoff)
+        cases = {
+            "extra": base + [member("extra.txt")],
+            "traversal": base + [member("../escape.txt")],
+            "absolute": base + [member("/etc/passwd")],
+            "missing": base[:-1],
+            "duplicate": base + [base[0]],
+            "directory entry": base + [member("agent/", b"", 0o755, stat.S_IFDIR)],
+        }
+        for label, members in cases.items():
+            with self.subTest(label), warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)  # zipfile: duplicate name
+                self.refused("member set",
+                             self.rewrite(self.handoff, "set-" + label.replace(" ", "-"),
+                                          members=members))
+
+    def test_refuses_member_bytes_size_or_mode_that_differ_from_the_record(self):
+        base = self.members(self.handoff)
+
+        def swap(name, raw=None, mode=None):
+            return [((member(info.filename, data if raw is None else raw,
+                             (info.external_attr >> 16) & 0o7777 if mode is None else mode))
+                     if info.filename == name else (info, data)) for info, data in base]
+
+        self.refused("size", self.rewrite(self.handoff, "longer",
+                                          members=swap("agent/main.mjs", b"mainx")))
+        self.refused("digest", self.rewrite(self.handoff, "other",
+                                            members=swap("agent/main.mjs", b"niam")))
+        self.refused("mode", self.rewrite(self.handoff, "mode",
+                                          members=swap("agent/main.mjs", mode=0o755)))
+        self.refused("mode", self.rewrite(self.handoff, "setuid",
+                                          members=swap("node", mode=0o4755)))
+
+    def test_refuses_a_zip_bomb_before_writing_it(self):
+        # 64 MiB of zeros deflate to a few KiB; the record says four bytes.
+        bomb = [(member(info.filename, bytes(64 * 1024 * 1024))
+                 if info.filename == "agent/main.mjs" else (info, raw))
+                for info, raw in self.members(self.handoff)]
+        hostile = self.rewrite(self.handoff, "bomb", members=bomb)
+        self.assertLess(hostile.archive.stat().st_size, 1024 * 1024)
+        self.refused("size", hostile)
+
+    def test_refuses_a_member_whose_stored_size_lies(self):
+        # The central directory says four bytes; the deflate stream holds more.
+        raw = bytearray(self.rewrite(
+            self.handoff, "lie-source",
+            members=[(member(info.filename, b"main" + bytes(1 << 20))
+                      if info.filename == "agent/main.mjs" else (info, data))
+                     for info, data in self.members(self.handoff)]).archive.read_bytes())
+        at = raw.rfind(b"PK\x01\x02")
+        while at != -1:
+            length = struct.unpack_from("<H", raw, at + 28)[0]
+            if raw[at + 46:at + 46 + length] == b"agent/main.mjs":
+                struct.pack_into("<I", raw, at + 24, 4)
+                break
+            at = raw.rfind(b"PK\x01\x02", 0, at)
+        self.assertNotEqual(at, -1)
+        folder = self.root / "lie"
+        folder.mkdir()
+        (folder / "a.zip").write_bytes(bytes(raw))
+        document = json.loads(self.handoff.record.read_bytes())
+        document["archive"] = {"name": agent_tree.ARCHIVE_NAME, "sha256": sha(bytes(raw)),
+                               "bytes": len(raw)}
+        (folder / "r.json").write_bytes(json.dumps(document).encode())
+        self.refused("size|digest|cannot be read", archive=folder / "a.zip",
+                     record=folder / "r.json", tree_sha256=sha(bytes(raw)),
+                     record_sha256=sha((folder / "r.json").read_bytes()))
+
+    def test_refuses_an_encrypted_or_oddly_compressed_member(self):
+        base = self.members(self.handoff)
+        raw = bytearray(self.handoff.archive.read_bytes())
+        at = raw.find(b"PK\x01\x02")
+        struct.pack_into("<H", raw, at + 8, struct.unpack_from("<H", raw, at + 8)[0] | 1)
+        folder = self.root / "encrypted"
+        folder.mkdir()
+        (folder / "a.zip").write_bytes(bytes(raw))
+        document = json.loads(self.handoff.record.read_bytes())
+        document["archive"] = {"name": agent_tree.ARCHIVE_NAME, "sha256": sha(bytes(raw)),
+                               "bytes": len(raw)}
+        (folder / "r.json").write_bytes(json.dumps(document).encode())
+        self.refused("regular file|cannot be read", archive=folder / "a.zip",
+                     record=folder / "r.json", tree_sha256=sha(bytes(raw)),
+                     record_sha256=sha((folder / "r.json").read_bytes()))
+        import zipfile
+        odd = []
+        for info, data in base:
+            if info.filename == "agent/main.mjs":
+                info, data = member(info.filename, data)
+                info.compress_type = zipfile.ZIP_BZIP2
+            odd.append((info, data))
+        self.refused("regular file", self.rewrite(self.handoff, "bzip2", members=odd))
+
+    def test_refuses_records_outside_the_agent_rules(self):
+        def change(path, **fact):
+            def apply(document):
+                document["files"][path] = {**document["files"].get(path, {
+                    "sha256": sha(b"x"), "size": 1, "mode": "0644"}), **fact}
+            return apply
+
+        def drop(path):
+            return lambda document: document["files"].pop(path)
+
+        cases = {
+            "unsafe path": (change("../escape"), "unsafe"),
+            "absolute path": (change("/etc/passwd"), "unsafe"),
+            "backslash": (change("agent\\evil.js"), "unsafe"),
+            "reserved name": (change("agent/NUL.txt"), "unsafe"),
+            "trailing dot": (change("agent/name."), "unsafe"),
+            "case collision": (change("AGENT/main.mjs"), "collides"),
+            "writable mode": (change("agent/main.mjs", mode="0666"), "mode"),
+            "numeric mode": (change("agent/main.mjs", mode=0o644), "invalid|mode"),
+            "empty executable": (change("node_modules/pkg/empty.js", mode="0755"), "empty"),
+            "empty with a digest": (change("node_modules/pkg/empty.js", sha256=sha(b"x")),
+                                    "empty"),
+            "negative size": (change("agent/main.mjs", size=-1), "invalid"),
+            "boolean size": (change("agent/main.mjs", size=True), "invalid"),
+            "extra fact": (change("agent/main.mjs", link="x"), "invalid"),
+            "missing required": (drop("licenses/NODE-LICENSE.txt"), "required"),
+            "node not executable": (change("node", mode="0644"), "executable|mode"),
+        }
+        for label, (apply, message) in cases.items():
+            with self.subTest(label):
+                self.refused(message, self.rewrite(
+                    self.handoff, "rule-" + label.replace(" ", "-"), record=apply))
+
+    def test_refuses_counts_and_sizes_outside_the_caps(self):
+        def set_key(key, value):
+            return lambda document: document.__setitem__(key, value)
+
+        self.refused("count", self.rewrite(self.handoff, "count",
+                                           record=set_key("fileCount", 3)))
+        self.refused("size", self.rewrite(self.handoff, "total",
+                                          record=set_key("totalBytes", 1)))
+        with patch.object(tools, "MIN_AGENT_FILES", 5_000):
+            self.refused("file count")
+        with patch.object(tools, "MAX_AGENT_FILES", 3):
+            self.refused("file count")
+        with patch.object(tools, "MAX_AGENT_BYTES", 8):
+            self.refused("exceeds")
+        with patch.object(tools, "MAX_AGENT_FILE_BYTES", 8):
+            self.refused("mode|size|exceeds")
+        with patch.object(agent_tree, "MAX_ARCHIVE_BYTES", 64):
+            self.refused("size")
+        with patch.object(agent_tree, "MAX_RECORD_BYTES", 64):
+            self.refused("record")
+
+    def test_refuses_a_record_outside_its_schema(self):
+        def apply(change):
+            return lambda document: change(document)
+
+        cases = {
+            "kind": lambda d: d.__setitem__("kind", "other"),
+            "schema": lambda d: d.__setitem__("schemaVersion", 2),
+            "not attested": lambda d: d.__setitem__("selfAttested", False),
+            "unknown key": lambda d: d.__setitem__("extra", 1),
+            "missing key": lambda d: d.pop("check"),
+            "archive name": lambda d: d["archive"].__setitem__("name", "../x.zip"),
+            "check failed": lambda d: d["check"].__setitem__("status", "FAIL"),
+            "smoke failed": lambda d: d["smoke"].__setitem__("status", "FAIL"),
+            "files list": lambda d: d.__setitem__("files", []),
+            "run": lambda d: d.__setitem__("run", {"runId": "17"}),
+        }
+        for label, change in cases.items():
+            with self.subTest(label):
+                self.refused("record|check|smoke", self.rewrite(
+                    self.handoff, "schema-" + label.replace(" ", "-"), record=apply(change)))
+        folder = self.root / "notjson"
+        folder.mkdir()
+        (folder / "r.json").write_bytes(b'{"kind": 1, "kind": 2}')
+        self.refused("record", record=folder / "r.json",
+                     record_sha256=sha(b'{"kind": 1, "kind": 2}'))
+
+    def test_refuses_a_node_or_manifest_that_is_not_the_admitted_one(self):
+        files = tree_files(LINUX)
+        files["agent.json"] = (json.dumps({"target": MACOS}).encode(), 0o644)
+        agent = self.agent(name="mac-manifest", files=files)
+        agent = dataclasses.replace(agent, agent_json={"target": LINUX})
+        _, handoff = self.pack(agent, "mac-handoff")
+        self.refused("agent.json", handoff)
+
+        def node(document):
+            document["files"]["node"] = {"sha256": sha(b"another node"),
+                                         "size": len(b"another node"), "mode": "0755"}
+
+        members = [(member("node", b"another node", 0o755) if info.filename == "node"
+                    else (info, raw)) for info, raw in self.members(self.handoff)]
+        self.refused("Node program differs",
+                     self.rewrite(self.handoff, "node", members=members, record=node))
+
+    def test_refuses_a_work_folder_that_is_a_link_or_in_use(self):
+        (self.root / "real").mkdir()
+        os.symlink(self.root / "real", self.root / "linked")
+        with self.assertRaises(tools.Refused):
+            self.load(self.handoff, "linked")
+        (self.root / "real" / "left").write_bytes(b"x")
+        with self.assertRaises(tools.Refused):
+            self.load(self.handoff, "real")
+
+    def test_windows_tree_round_trips_with_its_recorded_modes(self):
+        agent, handoff = self.pack(self.agent(WINDOWS, "win"), "win-handoff")
+        loaded = self.load(handoff, "win-loaded", target=WINDOWS)
+        self.assertEqual(loaded.inventory, agent.inventory)
+        self.assertTrue((loaded.root / "node.exe").is_file())
+        # On POSIX the unpacked modes are the record's: a tree left at other
+        # modes is refused by the native lanes' own tree check. (On Windows a
+        # file has no such mode and that check skips it; the record's stand.)
+        with patch.object(agent_tree, "_apply_mode", lambda path, mode: path.chmod(0o600)):
+            self.refused("differs from its record", handoff, target=WINDOWS)
+
+
+class ArtifactTests(Case):
+    def artifact(self, handoff, members=None, name="artifact.zip"):
+        path = self.root / name
+        with ZipFile(path, "x", ZIP_STORED) as archive:
+            for member_name, raw in (members if members is not None else [
+                    (agent_tree.RECORD_NAME, handoff.record.read_bytes()),
+                    (agent_tree.ARCHIVE_NAME, handoff.archive.read_bytes())]):
+                archive.writestr(member_name, raw)
+        return path
+
+    def test_reads_exactly_the_two_members_of_the_artifact(self):
+        _, handoff = self.pack()
+        archive, record = agent_tree.read_handoff(self.artifact(handoff), self.root / "in")
+        self.assertEqual(archive.read_bytes(), handoff.archive.read_bytes())
+        self.assertEqual(record.read_bytes(), handoff.record.read_bytes())
+        loaded = agent_tree.load_tree(
+            archive, record, self.root / "tree", tree_sha256=handoff.tree_sha256,
+            record_sha256=handoff.record_sha256, target=LINUX, tools=self.lock)
+        self.assertEqual(tools._inventory(loaded.root), loaded.inventory)
+
+    def test_refuses_any_other_member_set(self):
+        _, handoff = self.pack()
+        pair = [(agent_tree.RECORD_NAME, b"{}"), (agent_tree.ARCHIVE_NAME, b"PK")]
+        for index, members in enumerate((pair[:1], pair + [("extra", b"x")],
+                                         [("../" + agent_tree.RECORD_NAME, b"{}"), pair[1]],
+                                         [(agent_tree.RECORD_NAME, b""), pair[1]])):
+            with self.subTest(index), self.assertRaises(tools.Refused):
+                agent_tree.read_handoff(
+                    self.artifact(handoff, members, f"bad-{index}.zip"),
+                    self.root / f"in-{index}")
+
+
+class SmokeTests(Case):
+    def setUp(self):
+        super().setUp()
+        self.source = self.root / "source"
+        scripts = self.source / "desktop/packages/mastra-runtime/scripts"
+        scripts.mkdir(parents=True)
+        (scripts / "agent-smoke.mjs").write_text("// smoke\n")
+        self.calls, self.code = [], 0
+        self.summary = {"summary": "all passed", "cases": 28}
+
+    def runner(self, argv, *, env, cwd, log, timeout):
+        self.calls.append(([str(part) for part in argv], dict(env), Path(cwd)))
+        (Path(argv[2]) / "left-by-the-smoke.txt").write_bytes(b"x")
+        log.write_bytes(json.dumps(self.summary).encode() + b"\n")
+        return self.code
+
+    def smoke(self, agent, name="smoke", host=MACOS):
+        return agent_tree.posix_smoke(agent, self.source, self.root / name,
+                                      runner=self.runner, host=host)
+
+    def loaded(self, target=MACOS):
+        _, handoff = self.pack(self.agent(target, "b-" + target), "h-" + target)
+        return handoff, self.load(handoff, "l-" + target, target=target)
+
+    def test_smoke_runs_the_trees_own_node_on_a_disposable_copy(self):
+        handoff, agent = self.loaded()
+        ambient = {"GITHUB_TOKEN": "t", "NODE_OPTIONS": "--inspect", "HOME": "/ambient"}
+        with patch.dict(os.environ, ambient):
+            smoked = self.smoke(agent)
+        (argv, env, cwd), = self.calls
+        copy = self.root / "smoke" / "smoke" / "mastra-agent"
+        self.assertEqual(argv, [str(copy / "node"), str(
+            self.source / "desktop/packages/mastra-runtime/scripts/agent-smoke.mjs"), str(copy)])
+        self.assertEqual(set(env), {"PATH", "HOME", "TMPDIR", "LANG"})
+        self.assertEqual(env["PATH"], tools.SYSTEM_PATH)
+        self.assertTrue(env["HOME"].startswith(str(self.root / "smoke")))
+        self.assertEqual(smoked.smoke["status"], "PASS")
+        self.assertEqual(smoked.smoke["summary"]["cases"], 28)
+        self.assertEqual(smoked.smoke["logSha256"], sha(smoked.smoke["log"].read_bytes()))
+        # The verified tree is untouched: the smoke wrote into its copy.
+        self.assertEqual(tools._inventory(agent.root), agent.inventory)
+
+    def test_smoke_refuses_another_host_a_failure_and_a_changed_tree(self):
+        handoff, agent = self.loaded()
+        with self.assertRaisesRegex(tools.Refused, "host"):
+            self.smoke(agent, "linux", host=LINUX)
+        with self.assertRaisesRegex(tools.Refused, "host"):
+            self.smoke(dataclasses.replace(agent, target=WINDOWS), "windows", host=MACOS)
+        self.code = 1
+        with self.assertRaisesRegex(tools.Refused, "smoke failed"):
+            self.smoke(agent, "failed")
+        self.code, self.summary = 0, {"summary": "failed: a case", "cases": 28}
+        with self.assertRaisesRegex(tools.Refused, "smoke failed"):
+            self.smoke(agent, "case")
+        self.summary = {"summary": "all passed", "cases": 28}
+        (agent.root / "agent/main.mjs").write_bytes(b"changed")
+        with self.assertRaisesRegex(tools.Refused, "differs from its build"):
+            self.smoke(agent, "changed")
+
+    def test_smoke_record_is_self_attested_and_bound_to_the_tree(self):
+        handoff, agent = self.loaded()
+        smoked = self.smoke(agent)
+        raw = agent_tree.smoke_record(smoked, tree_sha256=handoff.tree_sha256,
+                                      record_sha256=handoff.record_sha256, run=RUN)
+        record = json.loads(raw)
+        self.assertEqual(record["kind"], "intcad-client-agent-smoke")
+        self.assertIs(record["selfAttested"], True)
+        self.assertEqual((record["target"], record["treeSha256"], record["recordSha256"],
+                          record["run"]),
+                         (MACOS, handoff.tree_sha256, handoff.record_sha256, RUN))
+        self.assertEqual(record["smoke"]["status"], "PASS")
+        self.assertNotIn(str(self.root).encode(), raw)
+        accepted = agent_tree.accept_smoke(agent, raw, tree_sha256=handoff.tree_sha256,
+                                           record_sha256=handoff.record_sha256)
+        self.assertEqual(accepted.smoke["status"], "PASS")
+        self.assertEqual(accepted.smoke["summary"]["cases"], 28)
+        self.assertIs(accepted.smoke["selfAttested"], True)
+        self.assertEqual(accepted.inventory, agent.inventory)
+
+    def test_accept_refuses_a_record_for_another_tree_or_a_failure(self):
+        handoff, agent = self.loaded()
+        raw = agent_tree.smoke_record(self.smoke(agent), tree_sha256=handoff.tree_sha256,
+                                      record_sha256=handoff.record_sha256, run=RUN)
+
+        def accept(data=raw, agent=agent, **change):
+            options = {"tree_sha256": handoff.tree_sha256,
+                       "record_sha256": handoff.record_sha256, **change}
+            return agent_tree.accept_smoke(agent, data, **options)
+
+        def changed(apply):
+            document = json.loads(raw)
+            apply(document)
+            return json.dumps(document).encode()
+
+        with self.assertRaisesRegex(tools.Refused, "another tree"):
+            accept(tree_sha256=sha(b"other"))
+        with self.assertRaisesRegex(tools.Refused, "another tree"):
+            accept(record_sha256=sha(b"other"))
+        with self.assertRaisesRegex(tools.Refused, "another tree"):
+            accept(agent=dataclasses.replace(agent, target=LINUX))
+        for label, apply in {
+                "failed": lambda d: d["smoke"].__setitem__("status", "FAIL"),
+                "not run": lambda d: d["smoke"].__setitem__("status", "NOT_RUN"),
+                "not attested": lambda d: d.__setitem__("selfAttested", False),
+                "kind": lambda d: d.__setitem__("kind", "intcad-client-agent-tree"),
+                "unknown": lambda d: d.__setitem__("extra", 1)}.items():
+            with self.subTest(label), self.assertRaises(tools.Refused):
+                accept(changed(apply))
+        with self.assertRaises(tools.Refused):
+            accept(b"not json")
+
+    def test_windows_record_needs_the_runtime_probe_result(self):
+        _, handoff = self.pack(self.agent(WINDOWS, "bw"), "hw")
+        agent = self.load(handoff, "lw", target=WINDOWS)
+        log = self.root / "smoke.log"
+        log.write_bytes(b"s")
+        runtime = {"status": "PASS", "loaded": ["node_modules/a/VCRUNTIME140.dll"],
+                   "sha256": sha(b"dll"), "log": log, "logSha256": sha(b"s")}
+        passed = {"status": "PASS", "summary": {"summary": "all passed", "cases": 28},
+                  "log": log, "logSha256": sha(b"s")}
+        with self.assertRaisesRegex(tools.Refused, "VCRUNTIME140"):
+            agent_tree.smoke_record(dataclasses.replace(agent, smoke=passed),
+                                    tree_sha256=handoff.tree_sha256,
+                                    record_sha256=handoff.record_sha256, run=RUN)
+        smoked = dataclasses.replace(agent, smoke={**passed, "vcRuntime": runtime})
+        raw = agent_tree.smoke_record(smoked, tree_sha256=handoff.tree_sha256,
+                                      record_sha256=handoff.record_sha256, run=RUN)
+        accepted = agent_tree.accept_smoke(agent, raw, tree_sha256=handoff.tree_sha256,
+                                           record_sha256=handoff.record_sha256)
+        self.assertEqual(accepted.smoke["vcRuntime"]["status"], "PASS")
+        self.assertEqual(accepted.smoke["vcRuntime"]["loaded"],
+                         ["node_modules/a/VCRUNTIME140.dll"])
+        document = json.loads(raw)
+        document["smoke"].pop("vcRuntime")
+        with self.assertRaisesRegex(tools.Refused, "VCRUNTIME140"):
+            agent_tree.accept_smoke(agent, json.dumps(document).encode(),
+                                    tree_sha256=handoff.tree_sha256,
+                                    record_sha256=handoff.record_sha256)
+
+
+class BinaryReadTests(Case):
+    def test_file_digest_opens_in_binary_mode(self):
+        # Windows' C runtime opens a descriptor in text mode unless O_BINARY
+        # is given: line ends would be translated and Ctrl-Z would end the file.
+        seen = []
+        real = os.open
+
+        def spy(path, flags, *more, **options):
+            seen.append(flags)
+            return real(path, flags & ~0x8000, *more, **options)
+
+        path = self.root / "file"
+        raw = b"a\r\nb\x1ac"
+        path.write_bytes(raw)
+        with patch.object(tools.os, "O_BINARY", 0x8000, create=True), \
+                patch.object(tools.os, "open", spy):
+            self.assertEqual(tools._file_digest(path, 64), (len(raw), sha(raw)))
+        self.assertTrue(seen and all(flags & 0x8000 for flags in seen))
+
+
+class CommandTests(Case):
+    """The job entry points, with the build and the smoke replaced by stand-ins."""
+
+    def environment(self, **more):
+        output = self.root / f"output-{len(list(self.root.iterdir()))}"
+        output.write_bytes(b"")
+        temp = self.root / "runner-temp"
+        temp.mkdir(exist_ok=True)
+        return {"RUNNER_TEMP": str(temp), "GITHUB_OUTPUT": str(output),
+                "GITHUB_RUN_ID": "17", "GITHUB_RUN_ATTEMPT": "1",
+                "GITHUB_WORKFLOW_SHA": "a" * 40, "GITHUB_WORKSPACE": str(self.root),
+                "INTCAD_AGENT_SOURCE_COMMIT": REVISION,
+                "INTCAD_AGENT_TOOL_LOCK": str(self.root / "lock.json"),
+                "ImageOS": "macos15", "ImageVersion": "20261201.0001",
+                "RUNNER_ARCH": "ARM64", **more}, output
+
+    def main(self, argv, environ):
+        with contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            return agent_tree.main(argv, environ)
+
+    def outputs(self, path):
+        return dict(line.split("=", 1) for line in path.read_text().splitlines())
+
+    def test_build_packs_the_built_tree_and_writes_its_pins(self):
+        (self.root / "candidate").mkdir()
+        environ, output = self.environment()
+        seen = {}
+
+        def build(target, source, lock, work, **more):
+            seen.update(target=target, source=source, work=work)
+            return self.agent(MACOS, "cmd")
+
+        with patch.object(agent_tree.package_tools, "build_agent", build):
+            self.assertEqual(self.main(["build", "--platform", "macos-arm64"], environ), 0)
+        self.assertEqual((seen["target"], seen["source"]), (MACOS, self.root / "candidate"))
+        values = self.outputs(output)
+        folder = self.root / "runner-temp" / "intcad-agent-tree"
+        self.assertEqual(values["tree_sha256"],
+                         sha((folder / agent_tree.ARCHIVE_NAME).read_bytes()))
+        self.assertEqual(values["record_sha256"],
+                         sha((folder / agent_tree.RECORD_NAME).read_bytes()))
+        self.assertEqual(values["target"], MACOS)
+        self.assertEqual(set(values), {"tree_sha256", "record_sha256", "target",
+                                       "file_count", "total_bytes", "tree_bytes"})
+        self.assertEqual(json.loads((folder / agent_tree.RECORD_NAME).read_bytes())["run"], RUN)
+
+    def test_linux_build_must_have_smoked(self):
+        (self.root / "candidate").mkdir()
+        environ, output = self.environment()
+        with patch.object(agent_tree.package_tools, "build_agent",
+                          lambda *a, **k: self.agent(LINUX, "cmd")):
+            self.assertEqual(self.main(["build", "--platform", "linux-x64"], environ), 1)
+        self.assertEqual(output.read_bytes(), b"")
+
+    def test_smoke_verifies_the_digests_before_anything_runs(self):
+        (self.root / "candidate").mkdir()
+        _, handoff = self.pack(self.agent(MACOS, "cmd"), "runner-temp/intcad-agent-handoff")
+        ran = []
+
+        def smoke(agent, source, work, **more):
+            ran.append(agent.root)
+            log = self.root / "s.log"
+            log.write_bytes(b"s")
+            return dataclasses.replace(agent, smoke={
+                "status": "PASS", "summary": {"summary": "all passed", "cases": 28},
+                "log": log, "logSha256": sha(b"s")})
+
+        pins = {"INTCAD_AGENT_TREE_SHA256": handoff.tree_sha256,
+                "INTCAD_AGENT_RECORD_SHA256": handoff.record_sha256}
+        with patch.object(agent_tree, "posix_smoke", smoke):
+            environ, output = self.environment(
+                **{**pins, "INTCAD_AGENT_TREE_SHA256": sha(b"other")})
+            self.assertEqual(self.main(["smoke", "--platform", "macos-arm64"], environ), 1)
+            self.assertEqual((ran, output.read_bytes()), ([], b""))
+            environ, output = self.environment(**pins)
+            self.assertEqual(self.main(["smoke", "--platform", "macos-arm64"], environ), 0)
+        self.assertEqual(len(ran), 1)
+        values = self.outputs(output)
+        record = self.root / "runner-temp" / "intcad-agent-smoke" / agent_tree.SMOKE_RECORD_NAME
+        self.assertEqual(values, {"smoke_sha256": sha(record.read_bytes()), "status": "PASS",
+                                  "tree_sha256": handoff.tree_sha256})
+        document = json.loads(record.read_bytes())
+        self.assertEqual((document["treeSha256"], document["selfAttested"]),
+                         (handoff.tree_sha256, True))
+        self.assertEqual(document["hostImage"]["runner"], "macos-15")
+        # A runner that is not the image the tree's Node is pinned for is refused.
+        environ, output = self.environment(**pins, ImageOS="ubuntu22", RUNNER_ARCH="X64")
+        self.assertEqual(self.main(["smoke", "--platform", "macos-arm64"], environ), 1)
+        self.assertEqual(output.read_bytes(), b"")
+
+
+if __name__ == "__main__":
+    unittest.main()

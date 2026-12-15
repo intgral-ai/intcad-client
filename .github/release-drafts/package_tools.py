@@ -837,7 +837,10 @@ def _download(tool, destination, opener):
 def _file_digest(path, limit):
     """Return (size, sha256) of one regular file opened without following links."""
     digest, size = hashlib.sha256(), 0
-    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    # O_BINARY: Windows' C runtime otherwise opens a descriptor in text mode,
+    # which translates line ends and stops at Ctrl-Z.
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                 | getattr(os, "O_BINARY", 0))
     with os.fdopen(fd, "rb") as stream:
         intake._require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode),
                         "non-regular file")
