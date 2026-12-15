@@ -24,6 +24,12 @@ type GoalAction = 'new' | 'retry' | 'result' | 'confirm' | 'choose' | 'setTarget
 type Group = 'pending' | 'active' | 'completed';
 type NextStep = { kind: GoalAction; group: Group; state: string; action: string; step: number; secondary?: boolean; verifying?: boolean; second?: { kind: GoalAction; action: string } };
 
+/// The gate decides whether a person can open acceptance; child-task progress cannot.
+export function canOpenAcceptance(goal: Goal) {
+  const outcome = goal.outcome?.kind ?? goal.scanLayout?.outcome;
+  return outcome === 'closed' || (goal.scanLayout?.acceptanceReady ?? goal.acceptanceReady) === true;
+}
+
 export function goalNextStep(goal: Goal, request: Request | undefined, words: Words, stalled?: boolean): NextStep {
   const next = describeGoal(goal, request, words, stalled);
   return goal.scanLayout ? { ...next, verifying: true } : next;
@@ -44,8 +50,6 @@ function describeGoal(goal: Goal, request: Request | undefined, words: Words, st
   };
   const outcome = goal.outcome?.kind ?? goal.scanLayout?.outcome;
   const integrated = goal.scanLayout?.allTasksIntegrated ?? goal.tasks.every(task => task.integrated);
-  // The gate says whether a person can open acceptance; child-task progress cannot tell us.
-  const acceptanceReady = goal.scanLayout?.acceptanceReady ?? goal.acceptanceReady;
   if (outcome === 'delivered') return { kind: 'result', group: 'completed', state: words.workItemsGoalDelivered, action: words.workItemsGoalViewResult, step: 3, secondary: true };
   if (request?.kind === 'confirm') return { kind: 'confirm', group: 'pending', state: request.title, action: words.workItemsGoalConfirmRequirements, step: 0 };
   if (request?.kind === 'choose') return { kind: 'choose', group: 'pending', state: request.title, action: words.workItemsGoalDecide, step: 2 };
@@ -64,9 +68,9 @@ function describeGoal(goal: Goal, request: Request | undefined, words: Words, st
   // the secondary action.
   if (!goal.session && goal.designPath && !goal.readOnly && outcome !== 'closed') {
     return { kind: 'openAssistant', group: 'active', state: words.workItemsGoalStopped, action: words.workItemsHandoffOpen, step: 3,
-      second: { kind: 'review', action: words.workItemsGoalReviewWork } };
+      ...(canOpenAcceptance(goal) ? { second: { kind: 'review' as const, action: words.workItemsGoalReviewWork } } : {}) };
   }
-  if (outcome === 'closed' || acceptanceReady) {
+  if (canOpenAcceptance(goal)) {
     return { kind: 'review', group: 'active', state: words.workItemsGoalReviewReady, action: words.workItemsGoalReviewWork, step: 3 };
   }
   const step = !integrated ? 1 : goal.requirements.length ? 2 : 0;
