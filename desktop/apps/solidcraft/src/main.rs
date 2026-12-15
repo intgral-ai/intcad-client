@@ -338,11 +338,13 @@ impl eframe::App for App {
         // After the frame's UI, which says where the Assistant panel is this frame.
         #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
         {
+            // A reopen (rail or chat request) reloads the reused page; only its own ready
+            // handshake makes the new generation usable. It is taken before the views are ticked:
+            // a view this frame's tick made and showed would be dropped at its end, and on Linux
+            // left its GTK window mapped over the app (#207).
+            self.tickets_web.reload_if_requested(&mut self.solve);
             self.assistant_web.tick(&mut self.solve, ui.ctx(), frame);
             self.tickets_web.tick(&mut self.solve, ui.ctx(), frame);
-            // A reopen (rail or chat request) reloads the reused page; only its own ready
-            // handshake makes the new generation usable.
-            self.tickets_web.reload_if_requested(&mut self.solve);
         }
         #[cfg(target_os = "macos")]
         {

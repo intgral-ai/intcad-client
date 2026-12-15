@@ -415,7 +415,9 @@ impl AssistantWeb {
         Self { page: Page::Tickets, ..Self::default() }
     }
 
-    /// The view goes before the window it is a child of does.
+    /// The view goes before the window it is a child of does. On Linux the window is hidden and
+    /// destroyed, not only dropped: the GTK timers that correct its place hold it, so a dropped
+    /// window could stay mapped over the app's content (#207).
     pub fn close(&mut self) {
         self.view = None;
         #[cfg(target_os = "macos")]
@@ -424,7 +426,9 @@ impl AssistantWeb {
         }
         #[cfg(target_os = "linux")]
         {
-            self.gtk_window = None;
+            retire_gtk_window(&mut self.gtk_window);
+            self.gtk_shape = None;
+            self.applied_shape = None;
         }
         self.placed = None;
         self.shown = false;
@@ -436,21 +440,17 @@ impl AssistantWeb {
         }
     }
 
-    /// The panel's Retry: the view goes, and the next frame makes it again from the conversation
-    /// the app kept.
+    /// The panel's Retry: the view and the window it is in go, and the next frame makes the view
+    /// again from the conversation the app kept. The old GTK window is hidden and destroyed here
+    /// too: should that next view fail, nothing of the retried one may stay mapped (#207).
     fn retry(&mut self) {
-        self.view = None;
-        self.placed = None;
-        self.shown = false;
-        #[cfg(target_os = "linux")]
-        {
-            self.gtk_shape = None;
-            self.applied_shape = None;
-        }
+        self.close();
     }
 
-    /// A pending reload (a rail or chat reopen) closes the reused view; only the page's own
-    /// `ready` handshake makes the new generation usable. Returns whether it took one.
+    /// Before a frame's views are ticked: a pending reload (a rail or chat reopen) closes the
+    /// reused view. A frame that ticked first would create and show a view and drop it at its
+    /// end, which on Linux left a mapped GTK window over the app (#207). Returns whether it took
+    /// one; the page's own `ready` handshake makes the new generation usable.
     pub fn reload_if_requested(&mut self, solve: &mut SolveApp) -> bool {
         if self.page != Page::Tickets || !solidcraft_ui_egui::tickets::take_page_reload(solve) {
             return false;
@@ -638,6 +638,10 @@ impl AssistantWeb {
         let placement = if assistant { web::placement(solve, ctx) } else { solidcraft_ui_egui::tickets::placement(solve, ctx) };
         let Some(rect) = placement else {
             self.show(false);
+            // `show(false)` returns early when the host already believes the view hidden. A
+            // window that GTK mapped anyway, or one a reload's frame left, is put away regardless
+            // (#207): cheap, and it only ever hides.
+            self.assert_hidden();
             return;
         };
         let reveal = if assistant { web::reveal(solve) } else { None };
@@ -1037,6 +1041,10 @@ impl AssistantWeb {
                 true
             }
             Err(error) => {
+                // A window half-made by a failed build is put away too (#207): it may have been
+                // realized or even mapped before the failure, and the timers above hold it.
+                #[cfg(target_os = "linux")]
+                retire_gtk_window(&mut gtk_window);
                 note(&format!("could not be created: {error}"));
                 false
             }
@@ -1076,6 +1084,19 @@ impl AssistantWeb {
             }
         }
         self.shown = shown;
+    }
+
+    /// Put the view away even when the host already believes it hidden (#207). `show(false)`
+    /// costs nothing to repeat, and a window GTK mapped after a hide, or one left by a frame that
+    /// closed the view, must not stay over the app.
+    fn assert_hidden(&mut self) {
+        #[cfg(target_os = "linux")]
+        if let Some(window) = &self.gtk_window {
+            use gtk::prelude::WidgetExt;
+            self.applied_shape = None;
+            window.hide();
+        }
+        self.shown = false;
     }
 
     #[cfg(target_os = "linux")]
@@ -1129,6 +1150,19 @@ fn place(at: Placed) -> wry::Rect {
     if cfg!(target_os = "macos") { bounds(at.rect, at.zoom) } else { bounds_in_pixels(at.rect, at.pixels_per_point) }
 }
 
+/// Hide and destroy the GTK window a view was in, then forget it. Dropping it is not enough: GLib
+/// timers that correct its place hold it, so a dropped window can stay alive and mapped over the
+/// app's content (#207). Calling `gtk_widget_destroy` here is safe: GTK runs on this thread, the
+/// view (its child) is already gone, and nothing of the window is used afterwards.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn retire_gtk_window(slot: &mut Option<gtk::Window>) {
+    use gtk::prelude::{WidgetExt, WidgetExtManual};
+    let Some(window) = slot.take() else { return };
+    window.hide();
+    unsafe { window.destroy() };
+}
+
 /// The page in a GTK window of its own, reparented into the app's X11 window (Linux). wry's
 /// `build_as_child` wraps a foreign GdkWindow that GDK selects no focus events on, so GTK never
 /// marks the window active and the page's input method never starts. A GtkWindow owns its
@@ -1143,7 +1177,7 @@ fn build_embedded_gtk(
     slot: &mut Option<gtk::Window>,
 ) -> Result<wry::WebView, String> {
     use gtk::glib::Cast as _;
-    use gtk::prelude::{ContainerExt, GtkWindowExt, WidgetExt, WidgetExtManual};
+    use gtk::prelude::{ContainerExt, GtkWindowExt, ObjectExt, WidgetExt, WidgetExtManual};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use wry::WebViewBuilderExtUnix;
     let parent = match frame.window_handle().map_err(|error| error.to_string())?.as_raw() {
@@ -1169,15 +1203,17 @@ fn build_embedded_gtk(
         .ok_or_else(|| "the GTK window has no X11 window".to_string())?;
     {
         // A window that is mapped again (the Assistant hidden and shown, or the window system
-        // replaying it) is put back on the panel after GTK has finished mapping it. The signal
-        // keeps this window alive, so it must not capture a clone of the window: the one-shot
-        // timer takes the only owned clone and drops it when the correction is done.
+        // replaying it) is put back on the panel after GTK has finished mapping it. The timer
+        // holds a weak reference only: a window that was closed and destroyed (#207) must not be
+        // kept alive by a correction, nor be placed again.
         let map_latest = latest.clone();
         window.connect_map_event(move |window, _| {
-            let mapped = window.clone();
+            let mapped = window.downgrade();
             let map_latest = map_latest.clone();
             gtk::glib::timeout_add_local(std::time::Duration::ZERO, move || {
-                place_gtk(&mapped, delayed_place(map_latest.get(), at));
+                if let Some(mapped) = mapped.upgrade() {
+                    place_gtk(&mapped, delayed_place(map_latest.get(), at));
+                }
                 gtk::glib::ControlFlow::Break
             });
             gtk::glib::Propagation::Proceed
@@ -1198,11 +1234,14 @@ fn build_embedded_gtk(
     place_gtk(&window, at);
     // GTK may set a toplevel's position as it maps it; put the child back on its panel once
     // more after the map has gone through. The panel's place may have changed since the view
-    // was made (the compositor tiles the new window), so read the latest place here.
-    let placed = window.clone();
+    // was made (the compositor tiles the new window), so read the latest place here. Weak, as
+    // above: this correction must not keep a closed window alive or put it back (#207).
+    let placed = window.downgrade();
     let captured = at;
     gtk::glib::timeout_add_local(std::time::Duration::from_millis(120), move || {
-        place_gtk(&placed, delayed_place(latest.get(), captured));
+        if let Some(placed) = placed.upgrade() {
+            place_gtk(&placed, delayed_place(latest.get(), captured));
+        }
         gtk::glib::ControlFlow::Break
     });
     *slot = Some(window);
@@ -1637,13 +1676,18 @@ mod tests {
     static GTK_WINDOW_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// A GTK window of the shape the page's is, shown so that a test can see it put away. `None`
-    /// when GTK cannot start here: a machine with no display skips these assertions, it does not
-    /// fail them.
+    /// when GTK cannot be used here: no display, or another test's thread started GTK first (GTK
+    /// records that thread as the only one that may use it, and the harness runs each test on its
+    /// own thread). The assertions are skipped then, not failed.
     #[cfg(target_os = "linux")]
     fn shown_gtk_window() -> Option<gtk::Window> {
         use gtk::prelude::{GtkWindowExt, WidgetExt};
         if !super::start_gtk() {
             eprintln!("GTK cannot start here (no display): the GTK window assertions are skipped");
+            return None;
+        }
+        if !gtk::is_initialized_main_thread() {
+            eprintln!("GTK was started on another test's thread: the GTK window assertions are skipped");
             return None;
         }
         let window = gtk::Window::new(gtk::WindowType::Toplevel);
@@ -1655,10 +1699,11 @@ mod tests {
     }
 
     /// #207: a closed view's GTK window was only dropped, and the timers that correct its place
-    /// kept it alive and mapped over the app.
+    /// kept it alive and mapped over the app; a retry kept the window while dropping the view, so
+    /// a retry whose new view then failed left the old window over the panel.
     #[cfg(target_os = "linux")]
     #[test]
-    fn closing_the_view_hides_and_destroys_its_gtk_window() {
+    fn closing_or_retrying_a_view_hides_and_destroys_its_gtk_window() {
         use gtk::prelude::WidgetExt;
         let _turn = GTK_WINDOW_TESTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let Some(window) = shown_gtk_window() else { return };
@@ -1673,15 +1718,9 @@ mod tests {
         assert!(destroyed.get(), "close destroys the GTK window, it does not only drop it");
         assert!(!window.get_visible(), "the closed window is no longer visible");
         assert!(web.gtk_window.is_none(), "the host forgets it");
-    }
 
-    /// #207: a retry kept `gtk_window` while dropping the view, so a retry whose new view then
-    /// failed left the old window over the panel.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_retry_hides_and_destroys_the_old_window_before_the_next_view() {
-        use gtk::prelude::WidgetExt;
-        let _turn = GTK_WINDOW_TESTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        // A retry does the same before the next view is made: should that one fail, nothing of
+        // the retried one may stay over the panel.
         let Some(window) = shown_gtk_window() else { return };
         let destroyed = Rc::new(Cell::new(false));
         let flag = destroyed.clone();
