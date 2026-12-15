@@ -278,12 +278,17 @@
       "version": "14.52.37029.0",
       "url": null,
       "sha256": "sha256:eb1ee979bf02324712346e5bdbfc59c785388bc50d18cc2688aae4b0734915a0",
-      "bytes": null,
+      "bytes": 176488,
       "format": "raw",
       "runner": "windows-2025",
       "executable": null,
-      "measured": false,
-      "reason": "The digest is the reviewed pin in desktop/packaging/windows/vc-runtime-files.json (redist 14.52.37025, Microsoft.VC145.CRT). The file has no direct https source and its byte length is not recorded; it must be measured from the licensed VC\\Redist tree on the windows-2025 runner and given a reviewed source before the Windows agent can be built."
+      "measured": true,
+      "origin": {
+        "kind": "job",
+        "job": "windows_vc_runtime",
+        "artifact": "intcad-vc-runtime-windows-2025",
+        "member": "VCRUNTIME140.dll"
+      }
     },
     {
       "name": "hdiutil",
@@ -295,7 +300,27 @@
       "runner": "macos-15",
       "executable": null,
       "measured": false,
-      "reason": "Apple's /usr/bin/hdiutil ships with the macos-15 runner image and has no download source; its digest and the OS build must be measured on that runner."
+      "reason": "Apple's /usr/bin/hdiutil ships with the macos-15 runner image and has no download source; its digest, size and the OS build must be measured on that runner.",
+      "origin": {
+        "kind": "system",
+        "path": "/usr/bin/hdiutil"
+      }
+    },
+    {
+      "name": "codesign",
+      "version": null,
+      "url": null,
+      "sha256": null,
+      "bytes": null,
+      "format": "raw",
+      "runner": "macos-15",
+      "executable": null,
+      "measured": false,
+      "reason": "Apple's /usr/bin/codesign seals the bundle ad hoc in the DMG lane, as v0.1.3 did; it ships with the macos-15 runner image and has no download source; its digest, size and the OS build must be measured on that runner.",
+      "origin": {
+        "kind": "system",
+        "path": "/usr/bin/codesign"
+      }
     }
   ]
 }

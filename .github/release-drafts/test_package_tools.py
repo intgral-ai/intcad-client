@@ -6,6 +6,7 @@ connection, starts Node or npm, or reads a credential.
 """
 
 import contextlib
+import dataclasses
 import hashlib
 import io
 import json
@@ -85,6 +86,23 @@ def entry(name, raw, fmt, *, executable=None, runner=None, url=None):
     }
 
 
+HANDOFF = {"kind": "job", "job": "windows_vc_runtime",
+           "artifact": "intcad-vc-runtime-windows-2025",
+           "member": "VCRUNTIME140.dll"}
+
+
+def handed(name, raw, **more):
+    """A tool whose bytes a named job hands over as an artifact; no address."""
+    return {**entry(name, raw, "raw", runner="windows-2025"), "url": None,
+            "origin": dict(HANDOFF), **more}
+
+
+def system_row(name, raw, path, runner="macos-15", **more):
+    """A program of the runner image itself, read from its path there."""
+    return {**entry(name, raw, "raw", runner=runner), "url": None,
+            "origin": {"kind": "system", "path": str(path)}, **more}
+
+
 RUNNERS = {
     "ubuntu-22.04": {"imageOS": "ubuntu22", "architecture": "X64",
                      "imageVersion": None},
@@ -157,7 +175,7 @@ class LockTests(Case):
              "macos-15": ("macos15", "ARM64", None)})
         unmeasured = sorted(name for name, tool in lock.tools.items()
                             if not tool.measured)
-        self.assertEqual(unmeasured, ["hdiutil", "vcruntime140.dll"])
+        self.assertEqual(unmeasured, ["codesign", "hdiutil"])
         for name in unmeasured:
             with self.assertRaisesRegex(tools.Refused, "not measured"):
                 lock.tool(name)
@@ -518,8 +536,12 @@ RECEIPT = {
     "schema": 1,
     "source": {"channel": "fixture channel", "installer": "https://example/vs"},
     "files": [{
-        "name": "VCRUNTIME140.dll", "version": "1.0", "productVersion": "1.0",
+        "name": "VCRUNTIME140.dll", "version": "1.0.0", "productVersion": "1.0.0",
         "machine": "AMD64", "sha256": hashlib.sha256(DLL).hexdigest(),
+        "redistVersion": "14.52.37025",
+        "sourcePath": "Microsoft.VC145.CRT\\VCRUNTIME140.dll",
+        "signer": "CN=Microsoft Windows Software Compatibility Publisher, "
+                  "O=Microsoft Corporation, L=Redmond, S=Washington, C=US",
         "usedBy": "fixture modules", "redistributable": True,
         "targets": [
             "mastra-agent/node_modules/@libsql/win32-x64-msvc/VCRUNTIME140.dll",
@@ -637,14 +659,15 @@ class BuildTests(Case):
         self.bodies[row["url"]] = raw
 
     def build(self, target=LINUX, runner=None, host=LINUX, image=JAMMY,
-              **change):
+              received=None, **change):
         entries = {**self.entries, **change}
         lock = self.load([row for row in entries.values() if row])
         self.opener = Opener(self.bodies)
         self.runner = runner or Runner()
+        options = {} if received is None else {"received": received}
         return tools.build_agent(target, self.source, lock, self.work,
                                  self.runner, opener=self.opener, host=host,
-                                 image=image)
+                                 image=image, **options)
 
     def build_off_runner(self):
         with patch.dict(os.environ):
@@ -984,6 +1007,54 @@ class BuildTests(Case):
                 self.assertEqual(len(self.runner.calls), calls)
                 self.bodies[f"{BASE}VCRUNTIME140.dll"] = DLL
 
+    def handover(self, raw=DLL, name="handover"):
+        """Hand the runtime over as the exporting job does: a ZIP of one file."""
+        archive = self.root / f"{name}.zip"
+        archive.write_bytes(zip_bytes([("VCRUNTIME140.dll", raw, 0o100644)]))
+        return archive, sha(archive.read_bytes())
+
+    def test_windows_build_takes_the_runtime_handed_over_by_digest(self):
+        row = handed("vcruntime140.dll", DLL)
+        lock = self.load([*(r for n, r in self.entries.items()
+                            if n != "vcruntime140.dll"), row])
+        archive, digest = self.handover()
+        received = tools.receive_tool(lock, "vcruntime140.dll", archive, digest,
+                                      self.root / "received")
+        built = self.build(WINDOWS, received={"vcruntime140.dll": received},
+                           **{"vcruntime140.dll": row})
+        for module in ("@libsql/win32-x64-msvc", "@ast-grep/napi-win32-x64-msvc"):
+            self.assertEqual(
+                (built.root / "node_modules" / module / "VCRUNTIME140.dll").read_bytes(),
+                DLL)
+        # Nothing was downloaded for it: it has no address.
+        self.assertFalse(any("VCRUNTIME" in url for url in self.opener.requests))
+
+    def test_windows_build_refuses_a_runtime_that_was_not_handed_over(self):
+        row = handed("vcruntime140.dll", DLL)
+        with self.assertRaisesRegex(tools.Refused, "handed over"):
+            self.build(WINDOWS, **{"vcruntime140.dll": row})
+        self.assertEqual(self.runner.calls, [])
+        lock = self.load([*(r for n, r in self.entries.items()
+                            if n != "vcruntime140.dll"), row])
+        archive, digest = self.handover()
+        received = tools.receive_tool(lock, "vcruntime140.dll", archive, digest,
+                                      self.root / "received")
+        (received / "VCRUNTIME140.dll").write_bytes(DLL + b"swapped")
+        self.work = self.root / "swapped"
+        with self.assertRaisesRegex(tools.Refused, "differs from its pin"):
+            self.build(WINDOWS, received={"vcruntime140.dll": received},
+                       **{"vcruntime140.dll": row})
+        self.assertEqual(self.runner.calls, [])
+
+    def test_lock_and_receipt_must_name_the_same_runtime_version(self):
+        path = self.source / "desktop/packaging/windows/vc-runtime-files.json"
+        document = json.loads(self.receipt)
+        document["files"][0]["version"] = "1.0.1"
+        path.write_bytes(json.dumps(document).encode())
+        with self.assertRaisesRegex(tools.Refused, "receipt"):
+            self.build(WINDOWS)
+        self.assertEqual(self.runner.calls, [])
+
     def test_subprocess_runner_writes_the_log_and_returns_the_exit_code(self):
         log = self.root / "run.log"
         code = tools.subprocess_runner(
@@ -1008,6 +1079,443 @@ class BuildTests(Case):
         self.assertEqual(code, 0)
         self.assertEqual(stat.S_IMODE((made / "file").stat().st_mode), 0o644)
         self.assertEqual((made / "mask").read_text().strip(), "0022")
+
+
+REVIEWED_RUNTIME = ("sha256:eb1ee979bf02324712346e5bdbfc59c785388bc50d18cc2688aae4b0734915a0",
+                    176488, "14.52.37029.0")
+
+
+class OriginTests(Case):
+    """Tools without a download address: handed over by a job, or the runner's own."""
+
+    def test_reviewed_lock_hands_the_runtime_over_and_reads_apple_tools_on_the_runner(self):
+        lock = tools.load_tool_lock(HERE / "package_tools.lock.json")
+        runtime = lock.tool("vcruntime140.dll")
+        self.assertIsNone(runtime.url)
+        self.assertEqual(dict(runtime.origin), HANDOFF)
+        # The receipt's digest and version; the size vc-runtime-compliance.md records.
+        self.assertEqual((runtime.sha256, runtime.bytes, runtime.version), REVIEWED_RUNTIME)
+        self.assertEqual((runtime.format, runtime.runner), ("raw", "windows-2025"))
+        for name in ("hdiutil", "codesign"):
+            with self.subTest(name):
+                tool = lock.tools[name]
+                self.assertFalse(tool.measured)
+                self.assertEqual(dict(tool.origin),
+                                 {"kind": "system", "path": f"/usr/bin/{name}"})
+                self.assertEqual(tool.runner, "macos-15")
+                self.assertIsNone(tool.url)
+
+    def test_origin_schema(self):
+        job = handed("dll", b"x")
+        program = system_row("hdiutil", b"x", "/usr/bin/hdiutil")
+        self.load([job])
+        self.load([program])
+        self.load([{**program, "measured": False, "reason": "measure on macos-15",
+                    "sha256": None, "bytes": None, "version": None}])
+        cases = {
+            "job with an address": {**job, "url": f"{BASE}dll.raw"},
+            "unknown origin": {**job, "origin": {"kind": "mirror"}},
+            "origin not an object": {**job, "origin": "job"},
+            "job keys": {**job, "origin": {k: v for k, v in HANDOFF.items()
+                                           if k != "member"}},
+            "job name": {**job, "origin": {**HANDOFF, "job": "Windows Job"}},
+            "artifact name": {**job, "origin": {**HANDOFF, "artifact": "../x"}},
+            "member path": {**job, "origin": {**HANDOFF, "member": "../x.dll"}},
+            "job archive format": {**job, "format": "zip"},
+            "job executable": {**job, "executable": {"path": "x", "sha256": sha(b"x")}},
+            "measured job without bytes": {**job, "bytes": None},
+            "measured job without digest": {**job, "sha256": None},
+            "system relative path": {**program, "origin": {"kind": "system",
+                                                           "path": "usr/bin/hdiutil"}},
+            "system path with parent": {**program, "origin": {
+                "kind": "system", "path": "/usr/../bin/hdiutil"}},
+            "system keys": {**program, "origin": {"kind": "system",
+                                                  "path": "/usr/bin/x", "job": "j"}},
+            "system without runner": {**program, "runner": None},
+            "system with an address": {**program, "url": f"{BASE}hdiutil"},
+            "download without an address": {**entry("x", b"x", "raw"), "url": None},
+        }
+        for label, row in cases.items():
+            with self.subTest(label), self.assertRaises(tools.Refused):
+                self.load([row])
+
+    def test_tools_without_an_address_are_never_downloaded(self):
+        lock = self.load([handed("dll", b"x"),
+                          system_row("hdiutil", b"x", "/usr/bin/hdiutil")])
+        opener = Opener({})
+        for name in ("dll", "hdiutil"):
+            with self.subTest(name), \
+                    self.assertRaisesRegex(tools.Refused, "no download address"):
+                tools.fetch_tool(lock, name, self.root / f"work-{name}", opener)
+        self.assertEqual(opener.requests, [])
+
+    def handover(self, members, name="artifact.zip"):
+        path = self.root / name
+        path.write_bytes(zip_bytes(members))
+        return path, sha(path.read_bytes())
+
+    def test_receive_tool_takes_exactly_the_handed_over_bytes(self):
+        lock = self.load([handed("vcruntime140.dll", DLL)])
+        archive, digest = self.handover([("VCRUNTIME140.dll", DLL, 0o100644)])
+        root = tools.receive_tool(lock, "vcruntime140.dll", archive, digest,
+                                  self.root / "received")
+        self.assertEqual(root, self.root / "received/vcruntime140.dll/root")
+        self.assertEqual([path.name for path in root.iterdir()], ["VCRUNTIME140.dll"])
+        self.assertEqual((root / "VCRUNTIME140.dll").read_bytes(), DLL)
+        self.assertEqual(stat.S_IMODE((root / "VCRUNTIME140.dll").stat().st_mode), 0o644)
+
+    def test_receive_tool_refusals(self):
+        lock = self.load([handed("vcruntime140.dll", DLL),
+                          entry("download", b"x", "raw"),
+                          {**handed("later", b"y"), "measured": False, "reason": "later"}])
+        good = [("VCRUNTIME140.dll", DLL, 0o100644)]
+        cases = {
+            "archive digest": (good, "sha256:" + "0" * 64, "vcruntime140.dll",
+                               "handed-over archive"),
+            "extra member": (good + [("notes.txt", b"x", 0o100644)], None,
+                             "vcruntime140.dll", "exactly"),
+            "other member": ([("vcruntime140.dll", DLL, 0o100644)], None,
+                             "vcruntime140.dll", "exactly"),
+            "other bytes": ([("VCRUNTIME140.dll", DLL + b"!", 0o100644)], None,
+                            "vcruntime140.dll", "differs from its pin"),
+            "a downloaded tool": (good, None, "download", "not handed over"),
+            "unmeasured": (good, None, "later", "not measured"),
+        }
+        for index, (label, (members, digest, name, message)) in enumerate(cases.items()):
+            with self.subTest(label):
+                archive, actual = self.handover(members, f"case-{index}.zip")
+                with self.assertRaisesRegex(tools.Refused, message):
+                    tools.receive_tool(lock, name, archive, digest or actual,
+                                       self.root / f"received-{index}")
+        archive, digest = self.handover(good, "twice.zip")
+        tools.receive_tool(lock, "vcruntime140.dll", archive, digest, self.root / "twice")
+        with self.assertRaisesRegex(tools.Refused, "already exists"):
+            tools.receive_tool(lock, "vcruntime140.dll", archive, digest, self.root / "twice")
+
+    def test_take_system_tool_reads_the_runner_program(self):
+        program = self.root / "bin" / "hdiutil"
+        program.parent.mkdir()
+        program.write_bytes(b"\xcf\xfa\xed\xfe hdiutil")
+        lock = self.load([system_row("hdiutil", program.read_bytes(), program),
+                          entry("download", b"x", "raw")])
+        root = tools.take_system_tool(lock, "hdiutil", self.root / "taken", image=SEQUOIA)
+        self.assertEqual((root / "hdiutil").read_bytes(), program.read_bytes())
+        self.assertEqual(stat.S_IMODE((root / "hdiutil").stat().st_mode), 0o755)
+        with self.assertRaisesRegex(tools.Refused, "runner"):
+            tools.take_system_tool(lock, "hdiutil", self.root / "jammy", image=JAMMY)
+        with self.assertRaisesRegex(tools.Refused, "not a program of the runner"):
+            tools.take_system_tool(lock, "download", self.root / "dl", image=SEQUOIA)
+        program.write_bytes(b"\xcf\xfa\xed\xfe another build")
+        with self.assertRaisesRegex(tools.Refused, "differs from its pin"):
+            tools.take_system_tool(lock, "hdiutil", self.root / "drift", image=SEQUOIA)
+        program.unlink()
+        program.symlink_to(self.root / "elsewhere")
+        with self.assertRaises(tools.Refused):
+            tools.take_system_tool(lock, "hdiutil", self.root / "link", image=SEQUOIA)
+
+
+SIGNER = RECEIPT["files"][0]["signer"]
+VSWHERE = "Microsoft Visual Studio/Installer/vswhere.exe"
+
+
+class ExportTests(Case):
+    """export_vc_runtime on a stand-in Windows runner: vswhere and PowerShell answer."""
+
+    def setUp(self):
+        super().setUp()
+        self.source = self.root / "source"
+        windows = self.source / "desktop/packaging/windows"
+        windows.mkdir(parents=True)
+        (windows / "vc-runtime-files.json").write_bytes(json.dumps(RECEIPT).encode())
+        (windows / "VC-RUNTIME-NOTICE.txt").write_bytes(b"notice")
+        (windows / "VC-RUNTIME-TERMS.txt").write_bytes(b"terms")
+        self.lock = self.load([handed("vcruntime140.dll", DLL)])
+        self.system = self.root / "Windows"
+        shell = self.system / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        shell.parent.mkdir(parents=True)
+        shell.write_bytes(b"MZ powershell")
+        self.programs = self.root / "Program Files (x86)"
+        (self.programs / VSWHERE).parent.mkdir(parents=True)
+        (self.programs / VSWHERE).write_bytes(b"MZ vswhere")
+        self.environ = {"SystemRoot": str(self.system),
+                        "ProgramFiles(x86)": str(self.programs)}
+        self.instances, self.answers, self.calls = [], {}, []
+        self.vswhere_code = 0
+
+    def install(self, name, folder, raw, *, crt="Microsoft.VC145.CRT", version="1.0.0",
+                product="1.0.0", status="Valid", signer=SIGNER, under=None):
+        installation = (under or self.root / "VS") / name
+        if str(installation) not in self.instances:
+            self.instances.append(str(installation))
+        path = installation / "VC/Redist/MSVC" / folder / "x64" / crt / "VCRUNTIME140.dll"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw)
+        self.answers[str(path)] = {"fileVersion": version, "productVersion": product,
+                                   "status": status, "signer": signer}
+        return path
+
+    def runner(self, argv, *, env, cwd, log, timeout):
+        self.calls.append([str(part) for part in argv])
+        if Path(argv[0]).name == "vswhere.exe":
+            log.write_bytes(json.dumps([
+                {"installationPath": path, "installationVersion": "18.0.0.0",
+                 "displayName": "fixture"} for path in self.instances]).encode())
+            return self.vswhere_code
+        paths = json.loads(Path(argv[-2]).read_bytes().decode("utf-8-sig"))
+        # Windows PowerShell 5.1 writes UTF-8 with a byte order mark.
+        Path(argv[-1]).write_bytes(b"\xef\xbb\xbf" + json.dumps(
+            [{"path": path, **self.answers[path]} for path in paths]).encode())
+        log.write_bytes(b"")
+        return 0
+
+    def export(self, name="out", **options):
+        return tools.export_vc_runtime(self.source, self.lock, self.root / name,
+                                       runner=self.runner, environ=self.environ,
+                                       host=WINDOWS, **options)
+
+    def test_accepts_only_the_file_the_receipt_and_lock_name(self):
+        match = self.install("2026", "14.52.37025", DLL)
+        newer = self.install("2027", "14.60.12345", DLL + b"newer", version="14.60.0.0",
+                             product="14.60.0.0")
+        exported = self.export()
+        self.assertEqual(exported.path, self.root / "out/handoff/VCRUNTIME140.dll")
+        self.assertEqual(exported.path.read_bytes(), DLL)
+        self.assertEqual([path.name for path in exported.path.parent.iterdir()],
+                         ["VCRUNTIME140.dll"])
+        record = exported.record
+        self.assertEqual(record["source"], str(match))
+        self.assertEqual(record["redistFolder"], "14.52.37025")
+        self.assertEqual((record["sha256"], record["bytes"], record["version"],
+                          record["signer"]), (sha(DLL), len(DLL), "1.0.0", SIGNER))
+        self.assertEqual({row["path"]: row["sha256"] for row in record["candidates"]},
+                         {str(match): sha(DLL), str(newer): sha(DLL + b"newer")})
+        vswhere, shell = self.calls
+        self.assertEqual(vswhere[1:], [
+            "-all", "-products", "*", "-requires",
+            "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-format", "json",
+            "-utf8"])
+        self.assertEqual(shell[0], str(self.system
+                                       / "System32/WindowsPowerShell/v1.0/powershell.exe"))
+        self.assertEqual(shell[1:6], ["-NoProfile", "-NonInteractive", "-ExecutionPolicy",
+                                      "Bypass", "-File"])
+        self.assertEqual(Path(shell[6]).read_text(), tools.VC_RUNTIME_INSPECT)
+
+    def test_refuses_and_lists_every_candidate_when_none_matches(self):
+        newer = self.install("2027", "14.60.12345", DLL + b"newer", version="14.60.0.0")
+        other = self.install("2026", "14.52.37025", DLL, signer="CN=Someone Else")
+        with self.assertRaises(tools.Refused) as caught:
+            self.export()
+        message = str(caught.exception)
+        for text in ("14.52.37025", "1.0.0", sha(DLL), str(newer), str(other),
+                     sha(DLL + b"newer"), "14.60.0.0", "CN=Someone Else"):
+            self.assertIn(text, message)
+        self.assertFalse((self.root / "out/handoff").exists())
+
+    def test_each_reviewed_field_must_match(self):
+        arm = DLL.replace((0x8664).to_bytes(2, "little"), (0xAA64).to_bytes(2, "little"))
+        cases = {
+            "signer": {"signer": "CN=Microsoft Corporation, O=Microsoft Corporation"},
+            "signature status": {"status": "NotSigned"},
+            "file version": {"version": "1.0.1"},
+            "product version": {"product": "1.0.1"},
+        }
+        for index, (label, change) in enumerate(cases.items()):
+            with self.subTest(label):
+                self.instances, self.answers = [], {}
+                self.install(f"case-{index}", "14.52.37025", DLL, **change)
+                with self.assertRaisesRegex(tools.Refused, "no Visual C\\+\\+ runtime file"):
+                    self.export(f"out-{index}")
+        with self.subTest("machine"):
+            self.instances, self.answers = [], {}
+            self.lock = self.load([handed("vcruntime140.dll", arm)])
+            document = json.loads(json.dumps(RECEIPT))
+            document["files"][0]["sha256"] = hashlib.sha256(arm).hexdigest()
+            (self.source / "desktop/packaging/windows/vc-runtime-files.json").write_bytes(
+                json.dumps(document).encode())
+            self.install("arm", "14.52.37025", arm)
+            with self.assertRaisesRegex(tools.Refused, "AMD64"):
+                self.export("out-arm")
+
+    def test_never_takes_a_file_from_the_windows_folder(self):
+        self.install("System32", "14.52.37025", DLL, under=self.system)
+        with self.assertRaisesRegex(tools.Refused, "Windows system folder"):
+            self.export()
+
+    def test_refuses_without_vswhere_or_an_installation(self):
+        with self.assertRaisesRegex(tools.Refused, "found: none"):
+            self.export("none")
+        self.install("2026", "14.52.37025", DLL)
+        self.vswhere_code = 1
+        with self.assertRaisesRegex(tools.Refused, "vswhere"):
+            self.export("failed")
+        (self.programs / VSWHERE).unlink()
+        self.vswhere_code = 0
+        with self.assertRaisesRegex(tools.Refused, "vswhere"):
+            self.export("missing")
+
+    def test_refused_off_windows_and_for_a_downloaded_runtime(self):
+        self.install("2026", "14.52.37025", DLL)
+        with self.assertRaisesRegex(tools.Refused, "Windows"):
+            tools.export_vc_runtime(self.source, self.lock, self.root / "linux",
+                                    runner=self.runner, environ=self.environ, host=LINUX)
+        self.lock = self.load([entry("vcruntime140.dll", DLL, "raw",
+                                     url=f"{BASE}VCRUNTIME140.dll")])
+        with self.assertRaisesRegex(tools.Refused, "handed over"):
+            self.export("downloaded")
+        self.assertEqual(self.calls, [])
+
+
+WINDOWS_AGENT = {
+    "node.exe": b"MZ node",
+    "agent.json": json.dumps({"target": WINDOWS}).encode(),
+    "agent/main.mjs": b"main",
+    "licenses/THIRD-PARTY-LICENSES.txt": b"licences",
+    "licenses/NODE-LICENSE.txt": b"node licence",
+    "licenses/VC-RUNTIME-NOTICE.txt": b"notice",
+    "VC-RUNTIME-TERMS.txt": b"terms",
+    "node_modules/@mastra/code-sdk/package.json": b"{}",
+    "node_modules/@agentclientprotocol/sdk/package.json": b"{}",
+    "node_modules/@libsql/win32-x64-msvc/index.node": b"MZ libsql",
+    "node_modules/@libsql/win32-x64-msvc/VCRUNTIME140.dll": DLL,
+    "node_modules/@ast-grep/napi-win32-x64-msvc/a.node": b"MZ ast-grep",
+    "node_modules/@ast-grep/napi-win32-x64-msvc/VCRUNTIME140.dll": DLL,
+}
+LIBSQL_RUNTIME = "node_modules/@libsql/win32-x64-msvc/VCRUNTIME140.dll"
+
+
+class WindowsSmokeTests(Case):
+    """The release smoke on Windows: the candidate's smoke, then the runtime probe."""
+
+    def setUp(self):
+        super().setUp()
+        self.source = self.root / "source"
+        scripts = self.source / "desktop/packages/mastra-runtime/scripts"
+        scripts.mkdir(parents=True)
+        (scripts / "agent-smoke.mjs").write_text("// smoke\n")
+        windows = self.source / "desktop/packaging/windows"
+        windows.mkdir(parents=True)
+        self.receipt = json.dumps(RECEIPT, indent=2).encode() + b"\n"
+        (windows / "vc-runtime-files.json").write_bytes(self.receipt)
+        self.agent_root = self.root / "agent/mastra-agent"
+        for name, raw in {**WINDOWS_AGENT, "vc-runtime-receipt.json": self.receipt}.items():
+            path = self.agent_root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(raw)
+            path.chmod(0o644)
+        inventory = tools._inventory(self.agent_root)
+        raw = (self.agent_root / "agent.json").read_bytes()
+        self.agent = tools.AgentBuild(
+            target=WINDOWS, root=self.agent_root, agent_json=json.loads(raw),
+            agent_json_sha256=sha(raw), inventory=inventory, file_count=len(inventory),
+            check={"status": "PASS", "report": {}, "log": None, "logSha256": sha(b"c")},
+            smoke={"status": "NOT_RUN", "reason": tools.WINDOWS_SMOKE, "log": None,
+                   "logSha256": None},
+            host_image=JAMMY)
+        self.calls, self.codes = [], {}
+        self.shared = lambda root: [
+            "C:\\Windows\\System32\\KERNEL32.DLL", str(root / "node.exe"),
+            str(root / "node_modules/@libsql/win32-x64-msvc/index.node"),
+            str(root / LIBSQL_RUNTIME), "C:\\Windows\\System32\\ucrtbase.dll"]
+        self.report = {"node": "v22.23.4", "libsql": True, "astGrep": True}
+
+    def runner(self, argv, *, env, cwd, log, timeout):
+        script = Path(argv[1]).name
+        self.calls.append((script, [str(part) for part in argv], Path(cwd)))
+        if script == "agent-smoke.mjs":
+            log.write_bytes(b'{"summary":"all passed","cases":28}\n')
+            return self.codes.get("smoke", 0)
+        root = Path(argv[2])
+        log.write_bytes(json.dumps({**self.report,
+                                    "sharedObjects": self.shared(root)}).encode() + b"\n")
+        return self.codes.get("probe", 0)
+
+    def smoke(self, name="work", host=WINDOWS, agent=None):
+        return tools.windows_smoke(agent or self.agent, self.source, self.root / name,
+                                   runner=self.runner, host=host)
+
+    def test_smoke_passes_when_the_runtime_loads_from_the_agent_folder(self):
+        smoked = self.smoke()
+        self.assertEqual(smoked.inventory, self.agent.inventory)
+        self.assertEqual(smoked.check, self.agent.check)
+        record = smoked.smoke
+        self.assertEqual(record["status"], "PASS")
+        self.assertEqual(record["summary"]["cases"], 28)
+        self.assertEqual(record["vcRuntime"]["status"], "PASS")
+        self.assertEqual(record["vcRuntime"]["loaded"], [LIBSQL_RUNTIME])
+        self.assertEqual(record["vcRuntime"]["sha256"], sha(DLL))
+        self.assertEqual(record["logSha256"], sha(record["log"].read_bytes()))
+        self.assertEqual(record["vcRuntime"]["logSha256"],
+                         sha(record["vcRuntime"]["log"].read_bytes()))
+        (smoke, smoke_argv, _), (probe, probe_argv, probe_cwd) = self.calls
+        self.assertEqual((smoke, probe), ("agent-smoke.mjs", "vc-runtime-probe.cjs"))
+        self.assertEqual(Path(probe_argv[1]).read_text(), tools.VC_RUNTIME_PROBE)
+        # Each run has its own disposable copy; the built tree is untouched.
+        self.assertNotEqual(Path(smoke_argv[2]), Path(probe_argv[2]))
+        self.assertEqual(probe_cwd, Path(probe_argv[2]))
+        self.assertTrue(Path(probe_argv[0]).is_relative_to(Path(probe_argv[2])))
+        self.assertEqual(tools._inventory(self.agent_root), self.agent.inventory)
+
+    def test_refuses_a_runtime_loaded_from_anywhere_else(self):
+        cases = {
+            "system copy": (lambda root: ["C:\\Windows\\System32\\VCRUNTIME140.dll"],
+                            "outside the agent folder"),
+            "system copy beside the agent copy": (
+                lambda root: [str(root / LIBSQL_RUNTIME),
+                              "C:\\Windows\\System32\\vcruntime140_1.dll"],
+                "outside the agent folder"),
+            "look-alike folder": (lambda root: [str(root) + "-other\\VCRUNTIME140.dll"],
+                                  "outside the agent folder"),
+            "not loaded": (lambda root: [str(root / "node.exe")], "no VCRUNTIME140.dll"),
+            "beside node.exe": (lambda root: [str(root / "VCRUNTIME140.dll")],
+                                "not where the receipt places it"),
+        }
+        for index, (label, (shared, message)) in enumerate(cases.items()):
+            with self.subTest(label):
+                self.shared = shared
+                with self.assertRaisesRegex(tools.Refused, message):
+                    self.smoke(f"case-{index}")
+        self.shared = lambda root: [str(root / LIBSQL_RUNTIME)]
+        self.report = {**self.report, "astGrep": False, "astGrepError": "load failed"}
+        with self.assertRaisesRegex(tools.Refused, "did not load"):
+            self.smoke("ast-grep")
+
+    def test_refuses_off_windows_a_changed_agent_or_a_failed_smoke(self):
+        with self.assertRaisesRegex(tools.Refused, "Windows x64 host"):
+            self.smoke("linux", host=LINUX)
+        with self.assertRaisesRegex(tools.Refused, "Windows"):
+            self.smoke("target", agent=dataclasses.replace(self.agent, target=LINUX))
+        (self.agent_root / "agent/main.mjs").write_bytes(b"changed")
+        with self.assertRaisesRegex(tools.Refused, "differs from its build"):
+            self.smoke("changed")
+        (self.agent_root / "agent/main.mjs").write_bytes(b"main")
+        (self.source / "desktop/packaging/windows/vc-runtime-files.json").write_bytes(b"{}")
+        with self.assertRaisesRegex(tools.Refused, "receipt"):
+            self.smoke("receipt")
+        (self.source / "desktop/packaging/windows/vc-runtime-files.json").write_bytes(
+            self.receipt)
+        self.codes = {"smoke": 1}
+        with self.assertRaisesRegex(tools.Refused, "smoke failed"):
+            self.smoke("failed")
+        self.assertEqual([call[0] for call in self.calls], ["agent-smoke.mjs"])
+
+    def test_check_reads_windows_paths_case_insensitively(self):
+        root = "C:\\Program Files\\Intcad\\mastra-agent"
+        loaded = ("c:\\program files\\intcad\\MASTRA-AGENT\\node_modules\\@ast-grep\\"
+                  "napi-win32-x64-msvc\\VCRUNTIME140.DLL")
+        result = tools.check_vc_runtime_loaded(
+            {"libsql": True, "astGrep": True, "sharedObjects": [
+                "C:\\WINDOWS\\SYSTEM32\\ntdll.dll", loaded]}, root, RECEIPT)
+        self.assertEqual(result["loaded"],
+                         ["node_modules/@ast-grep/napi-win32-x64-msvc/VCRUNTIME140.dll"])
+        for report in ({}, {"libsql": True, "astGrep": True, "sharedObjects": "x"},
+                       {"libsql": True, "astGrep": True}):
+            with self.subTest(report=report), self.assertRaises(tools.Refused):
+                tools.check_vc_runtime_loaded(report, root, RECEIPT)
+
+    def test_host_target_names_windows_x64(self):
+        with patch.object(tools.sys, "platform", "win32"), \
+                patch.object(tools.platform, "machine", return_value="AMD64"):
+            self.assertEqual(tools.host_target(), WINDOWS)
 
 
 if __name__ == "__main__":
