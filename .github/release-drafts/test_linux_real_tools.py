@@ -8,14 +8,19 @@ then ``/usr/bin/<kit member>``, and is used only if its SHA-256 is the lock's.
 Otherwise the test is skipped and says which bytes it needs. Nothing is
 downloaded. The programs also need their own shared libraries on the host
 (for rpm, rpm2cpio and unsquashfs: the Jammy ``rpm`` and ``squashfs-tools``
-packages).
+packages). The Flatpak lane also needs the Jammy ``flatpak`` package's icon
+validator and a host where ``bwrap`` may create a user namespace, because
+``flatpak build-export`` checks every exported icon in a sandbox.
 """
 
 from contextlib import contextmanager
 import hashlib
+import io
 import os
 from pathlib import Path
 import struct
+import subprocess
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -23,6 +28,8 @@ import zlib
 
 import linux_appimage_producer as appimage
 import linux_deb_producer as deb
+import linux_tar_formats as formats
+import package_assemble_fanout as fanout
 import package_tools
 import linux_format_readback as readback
 from test_linux_format_readback import METAINFO, RECIPE, SCRIPT
@@ -32,7 +39,8 @@ LOCK = package_tools.load_tool_lock(HERE / "package_tools.lock.json")
 # Kit member -> tool lock entry.
 MEMBERS = {"nfpm": "nfpm", "dpkg-deb": "dpkg-deb", "rpm": "rpm",
            "rpm2cpio": "rpm2cpio", "appimagetool": "appimagetool",
-           "runtime": "type2-runtime", "unsquashfs": "unsquashfs"}
+           "runtime": "type2-runtime", "unsquashfs": "unsquashfs",
+           "zstd": "zstd", "flatpak": "flatpak", "ostree": "ostree"}
 APP = "ai.intgral.intcad"
 # The candidate recipe's own contents: two programs and two trees.
 CONTENTS = b"""contents:
@@ -218,6 +226,77 @@ class RealToolTests(unittest.TestCase):
                 self.assertRaises(appimage.Refused):
             appimage.produce(assets=assets, output=self.root / "changed", inputs={})
         self.assertFalse((self.root / "changed").exists())
+
+    def tree(self, name, moment):
+        """Write the fixture tree, as the installed tarball, with given times."""
+        root = self.root / name
+        for path, (raw, mode) in TREE.items():
+            target = root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(raw)
+            target.chmod(int(mode, 8))
+        for path in [root, *root.rglob("*")]:
+            if path.is_dir():
+                path.chmod(0o755)
+            os.utime(path, (moment, moment))
+        return root
+
+    def test_arch_through_the_pinned_zstd(self):
+        zstd = pinned("zstd")
+        packages = []
+        for index, name in enumerate(("out", "again")):
+            packages.append(formats.produce_arch(
+                self.tree(f"stage-{name}", 1_600_000_000 + 86_400 * index), FILES,
+                version="0.1.4", dependencies=list(fanout.ARCH_DEPENDENCIES), zstd=zstd,
+                zstd_digest=sha(zstd.read_bytes()),
+                output=self.root / f"{name}.pkg.tar.zst"))
+        self.assertEqual(packages[0].read_bytes(), packages[1].read_bytes(),
+                         "two builds of the same approved inputs differ")
+        decoded = subprocess.run([zstd, "-q", "-d", "-c", packages[0]], check=True,
+                                 capture_output=True).stdout
+        with tarfile.open(fileobj=io.BytesIO(decoded)) as archive:
+            self.assertEqual(sorted(archive.getnames()),
+                             sorted([".PKGINFO", *("usr/" + name for name in FILES)]))
+            info = archive.extractfile(".PKGINFO").read().decode()
+            self.assertEqual({(item.uid, item.gid, item.mtime) for item in archive},
+                             {(0, 0, 0)})
+        self.assertIn("pkgver = 0.1.4-1\n", info)
+        self.assertEqual([line[9:] for line in info.splitlines()
+                          if line.startswith("depend = ")], list(fanout.ARCH_DEPENDENCIES))
+        changed = self.changed()
+        with self.assertRaises(formats.Refused):
+            formats.produce_arch(self.tree("stage-changed", 0), changed, version="0.1.4",
+                                 dependencies=["glibc"], zstd=zstd,
+                                 zstd_digest=sha(zstd.read_bytes()),
+                                 output=self.root / "changed.pkg.tar.zst")
+
+    def test_flatpak_through_the_pinned_flatpak_and_ostree(self):
+        assets = self.kit(("flatpak", "ostree"), {"metadata": fanout._flatpak_metadata()})
+        if not Path("/usr/libexec/flatpak-validate-icon").is_file():
+            self.skipTest("needs the Jammy flatpak package's icon validator")
+        # The sandbox flatpak-validate-icon asks bwrap for.
+        probe = subprocess.run(
+            ["bwrap", "--unshare-ipc", "--unshare-net", "--unshare-pid", "--ro-bind", "/",
+             "/", "--tmpfs", "/tmp", "--proc", "/proc", "--dev", "/dev", "true"],
+            capture_output=True) if Path("/usr/bin/bwrap").is_file() else None
+        if probe is None or probe.returncode:
+            self.skipTest("needs a host where bwrap may create a user namespace: "
+                          "flatpak build-export validates icons in a sandbox")
+        pins = {name: sha(path.read_bytes()) for name, path in assets.items()}
+        packages = []
+        for index, name in enumerate(("out", "again")):
+            (self.root / name).mkdir()
+            packages.append(formats.produce_flatpak(
+                self.tree(f"stage-{name}", 1_600_000_000 + 86_400 * index), FILES,
+                assets=assets, pins=pins, version="0.1.4",
+                output=self.root / name / "intcad-0.1.4-linux-x86_64.flatpak"))
+        self.assertEqual(packages[0].read_bytes(), packages[1].read_bytes(),
+                         "two builds of the same approved inputs differ")
+        self.assertEqual(packages[0].read_bytes()[:8], b"flatpak\0")
+        with self.assertRaises(formats.Refused):
+            formats.produce_flatpak(
+                self.tree("stage-changed", 0), self.changed(), assets=assets, pins=pins,
+                version="0.1.4", output=self.root / "changed.flatpak")
 
 
 if __name__ == "__main__":
