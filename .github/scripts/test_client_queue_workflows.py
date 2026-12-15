@@ -134,10 +134,11 @@ class ClientQueueWorkflowTests(unittest.TestCase):
                 rf"-p solidcraft-ui-egui --test {name}$",
                 batch,
             ))
-            for name in ("locale_ids", "build_info")
+            for name in ("locale_ids", "build_info", "update_installer")
         ]
-        self.assertEqual([len(found) for found in tests], [1, 1], "each test runs once, with the guard's settings")
+        self.assertEqual([len(found) for found in tests], [1, 1, 1], "each test runs once, with the guard's settings")
         self.assertLess(tests[0][0].start(), tests[1][0].start(), "the record test reuses the guard's build")
+        self.assertLess(tests[0][0].start(), tests[2][0].start(), "the installer test reuses the guard's build")
 
     def test_batch_stops_before_the_queue_gives_up(self) -> None:
         """Mergify's client-develop checks_timeout (.mergify.yml on main) is 30 minutes, no retry."""
