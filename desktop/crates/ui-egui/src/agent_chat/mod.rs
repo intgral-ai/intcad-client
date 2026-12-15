@@ -3305,6 +3305,25 @@ pub fn test_start_goal_handoff(app: &mut SolveApp, ctx: &egui::Context, goal: &s
     start_goal_handoff(app, ctx, goal, false)
 }
 
+/// Host tests: move a waiting hand-off's deadline back as if time had passed, without waiting.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_handoff_elapse(app: &mut SolveApp, millis: u64) {
+    if let Some(pending) = app.agent_chat.goal_handoff.as_mut() {
+        pending.deadline = pending
+            .deadline
+            .checked_sub(std::time::Duration::from_millis(millis))
+            .unwrap_or_else(std::time::Instant::now);
+    }
+}
+
+/// Host tests: whether a hand-off is still waiting for its first turn.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_handoff_waiting(app: &SolveApp) -> bool {
+    app.agent_chat.goal_handoff.is_some()
+}
+
 /// Host tests: run the waiting-handoff poll exactly as the panel does each frame.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 #[doc(hidden)]
@@ -3437,6 +3456,32 @@ pub fn test_in_app_tool_request_at_generation(
     let (send, reply) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let answer = host_bridge::test_in_app_server(tools, active, scope, ready, expected, account, expected_account).handle(request);
+        let _ = send.send(answer.expect("the fixture sends a request with an id"));
+    });
+    reply
+}
+
+/// The in-app bridge as a lane with no host provenance: it cannot prove the desktop account.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_in_app_tool_request_without_provenance(
+    app: &mut SolveApp, ready: bool, request: Value,
+) -> std::sync::mpsc::Receiver<Value> {
+    let active = test_work_turn(app);
+    if ready {
+        crate::work_items_session::dispatch::test_ready(app);
+    }
+    let (tools, queue) = std::sync::mpsc::channel();
+    app.agent_chat.tools_rx = Some(queue);
+    let (send, reply) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(u64::from(ready)));
+        let expected = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(u64::from(ready)));
+        let account = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let expected_account = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let answer = host_bridge::test_in_app_server_without_provenance(
+            tools, active, flag, expected, account, expected_account,
+        ).handle(request);
         let _ = send.send(answer.expect("the fixture sends a request with an id"));
     });
     reply

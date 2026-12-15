@@ -1949,7 +1949,8 @@ fn panel_readiness_admits_only_through_the_live_in_app_bridge() {
     let before = closed.git.text(&["show-ref"]).unwrap();
     let request = ui::agent_chat::test_in_app_tool_request_live(&mut closed.app, closed_scope, create());
     let refused = settle_bridge_tool(&mut closed.app, &closed.ctx, request, None);
-    assert_eq!(refused["error"]["code"], -32602, "no human page withholds the tool: {refused}");
+    assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_NOT_AVAILABLE",
+        "no human page refuses the tool in plain words: {refused}");
     assert_eq!(closed.git.text(&["show-ref"]).unwrap(), before, "the refused write changed no ref");
 
     // The Tickets entry off is not readiness either.
@@ -1991,7 +1992,8 @@ fn a_stale_page_generation_refuses_a_bridged_write() {
             "arguments":{"kind":"ticket","title":"Stale page"}}
     }));
     let refused = settle_bridge_tool(&mut usable.app, &usable.ctx, request, None);
-    assert_eq!(refused["error"]["code"], -32602, "a stale generation is withheld: {refused}");
+    assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_NOT_AVAILABLE",
+        "a stale generation is refused in plain words: {refused}");
     assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the stale write changed no ref");
 }
 
@@ -2011,7 +2013,8 @@ fn a_page_closed_mid_turn_refuses_a_bridged_write() {
             "arguments":{"kind":"ticket","title":"Closed page"}}
     }));
     let refused = settle_bridge_tool(&mut usable.app, &usable.ctx, request, None);
-    assert_eq!(refused["error"]["code"], -32602, "a closed page is withheld: {refused}");
+    assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_NOT_AVAILABLE",
+        "a closed page is refused in plain words: {refused}");
     assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the closed-page write changed no ref");
 }
 
@@ -2144,7 +2147,8 @@ fn a_turn_admitted_on_one_generation_refuses_after_a_reload() {
             "arguments":{"kind":"ticket","title":"After the reload"}}
     }));
     let refused = settle_bridge_tool(&mut usable.app, &usable.ctx, request, None);
-    assert_eq!(refused["error"]["code"], -32602, "a reloaded turn is a typed readiness refusal: {refused}");
+    assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_NOT_AVAILABLE",
+        "a reloaded turn is a typed readiness refusal: {refused}");
     assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the reloaded turn wrote nothing");
 }
 
@@ -2249,7 +2253,8 @@ fn panel_readiness_is_revoked_by_a_page_reload() {
         &mut usable.app, scope, generation, create(),
     );
     let refused = settle_bridge_tool(&mut usable.app, &usable.ctx, request, None);
-    assert_eq!(refused["error"]["code"], -32602, "a reloaded page is withheld: {refused}");
+    assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_NOT_AVAILABLE",
+        "a reloaded page is refused in plain words: {refused}");
     assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the reloaded write changed no ref");
 }
 
@@ -2610,9 +2615,10 @@ fn closing_and_reopening_the_rail_restores_readiness_in_a_new_generation() {
             "arguments":{"kind":"ticket","title":"Old turn after reopen"}}
     }));
     let refused = super::work_items_record_tests::settle_bridge_tool(
-        &mut usable.app, &usable.ctx, request, None,
+        &mut usable.app, &usable.ctx, request, Some(true),
     );
-    assert_eq!(refused["error"]["code"], -32602, "the old turn is not revived: {refused}");
+    assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_NOT_AVAILABLE",
+        "the old turn is not revived: {refused}");
 }
 
 #[test]
@@ -2735,6 +2741,77 @@ fn the_handoff_waits_for_readiness_and_starts_a_successor_in_the_copy() {
     let saved = settle_bridge_tool(&mut usable.app, &usable.ctx, save, Some(true));
     assert_eq!(saved["result"]["structuredContent"]["result"]["status"], "recorded", "{saved}");
 }
+
+#[test]
+fn a_chat_created_before_the_handoff_lists_and_later_uses_the_work_items_tools() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let work_tools = |reply: &Value| -> Vec<String> {
+        reply["result"]["tools"].as_array().unwrap().iter().filter_map(|tool| {
+            let name = tool["name"].as_str()?;
+            name.starts_with("work_item.").then(|| name.to_string())
+        }).collect()
+    };
+    let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+    let create = |id: u64| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{
+        "name":"work_item.create","arguments":{"kind":"ticket","title":"From the early chat"}}});
+
+    // The person opens the Assistant / New chat before any goal is handed over: the session
+    // exists, its MCP tool list is served, and no goal is bound yet.
+    let mut early = Goal::new();
+    let (_, scope) = SaveBridgeAccount::install_in(&mut early.app, &early.root, "alice");
+    assert_ne!(early.state()["workItemsReady"], true, "the window is not ready before the hand-off");
+    let listed = ui::agent_chat::test_in_app_tool_request_live(&mut early.app, scope.clone(), list);
+    let listed = listed.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(work_tools(&listed).iter().any(|name| name == "work_item.create"),
+        "a chat that exists before binding still lists the Work Items tools: {listed}");
+
+    // A call made before binding is the existing plain refusal and records nothing.
+    let before = early.git.text(&["show-ref"]).unwrap();
+    let refused = ui::agent_chat::test_in_app_tool_request_live(&mut early.app, scope.clone(), create(2));
+    let refused = settle_bridge_tool(&mut early.app, &early.ctx, refused, None);
+    let structured = &refused["result"]["structuredContent"];
+    assert_eq!(structured["errorDetails"]["code"], "WORK_NOT_AVAILABLE", "{refused}");
+    assert_eq!(structured["error"], "This Work Items action is not available in this window.");
+    assert_eq!(early.git.text(&["show-ref"]).unwrap(), before, "the refused call wrote nothing");
+
+    // The hand-off binds the goal and the window becomes ready; the same chat admits the call.
+    bind_window_goal(&mut early);
+    settle_ready_window(&mut early);
+    assert_eq!(early.state()["workItemsReady"], true);
+    let admitted = ui::agent_chat::test_in_app_tool_request_live(&mut early.app, scope, create(3));
+    let admitted = settle_bridge_tool(&mut early.app, &early.ctx, admitted, Some(true));
+    assert_ne!(admitted["result"]["isError"], true, "{admitted}");
+    assert!(admitted["result"]["structuredContent"]["item"]["id"].is_string(), "{admitted}");
+    assert_ne!(early.git.text(&["show-ref"]).unwrap(), before, "the admitted call recorded");
+}
+
+#[test]
+fn the_handoff_starts_its_first_turn_after_eight_seconds_but_before_sixty() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    ready_assistant(&mut usable);
+    let existing = bind_window_goal(&mut usable);
+    ui::work_items_session::end(&mut usable.app, &existing).unwrap();
+    let (_, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    ui::agent_chat::test_start_goal_handoff(&mut usable.app, &usable.ctx, "goal").unwrap();
+    // Eight seconds pass with the goal still not open: the old bound had expired already, but
+    // the hand-off must keep waiting for its first turn.
+    ui::agent_chat::test_handoff_elapse(&mut usable.app, 8_000);
+    ui::agent_chat::test_poll_goal_handoff(&mut usable.app, &usable.ctx);
+    assert!(!usable.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })),
+        "no first turn starts before readiness");
+    assert!(ui::agent_chat::test_handoff_waiting(&usable.app), "the hand-off is still waiting after eight seconds");
+    settle_ready_window(&mut usable);
+    ui::agent_chat::test_poll_goal_handoff(&mut usable.app, &usable.ctx);
+    let prompts: Vec<String> = usable.app.agent_chat.items.iter().filter_map(|item| match item {
+        ui::agent_chat::Item::User { text, .. } => Some(text.clone()),
+        _ => None,
+    }).collect();
+    assert!(prompts.iter().any(|text| text.contains("contribution copy")),
+        "the handoff's first turn started once readiness arrived: {prompts:?}");
+}
+
 
 #[test]
 fn a_page_close_revokes_before_the_next_frame() {

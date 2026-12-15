@@ -422,6 +422,25 @@ pub(super) fn test_in_app_server(
     }))
 }
 
+/// Host tests: an in-app bridge with no host provenance, as a lane that cannot prove the
+/// desktop's account gets it.
+#[cfg(feature = "test-support")]
+pub(super) fn test_in_app_server_without_provenance(
+    tools: Sender<ControlRequest>, active: Arc<AtomicBool>,
+    work_ready: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    work_expected: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    work_account: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    work_expected_account: std::sync::Arc<std::sync::atomic::AtomicU64>,
+) -> Server {
+    let state = Arc::new(BridgeState { turn: Mutex::new(None), generation: AtomicU64::new(0) });
+    state.begin(active);
+    Server::new(Box::new(ChatBackend {
+        tools, state, events: Arc::default(), next_call: Arc::default(),
+        provenance: None, forwarded: None, helper: None, acp_document: None,
+        work_ready, work_expected, work_account, work_expected_account,
+    }))
+}
+
 /// Serve one ACP reverse request on a worker. The child supplies only the
 /// tool and arguments; transport, account scope, document, and cancellation
 /// are supplied by the desktop. This uses the same server as the inherited lane.
