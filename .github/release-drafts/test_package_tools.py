@@ -1391,11 +1391,22 @@ class ApplePlatformTests(Case):
         })
         verifier = str(self.system / "usr/bin/codesign")
         requirement = '=anchor apple and identifier "com.apple.hdiutil"'
+        # The display step comes first, so a wrong identifier is named.
         self.assertEqual(codesign.calls, [
+            [verifier, "--display", "--verbose=4", str(self.program)],
             [verifier, "--verify", "--strict", "-R", requirement, str(self.program)],
             [verifier, "--verify", "--strict", "-R", requirement, str(taken.program)],
-            [verifier, "--display", "--verbose=4", str(self.program)],
         ])
+
+    def test_a_wrong_identifier_is_named(self):
+        # As the real codesign behaves: the requirement fails for another identifier.
+        codesign = Codesign(identifier="com.apple.diskimages.hdiutil", verify=1)
+        with self.assertRaisesRegex(
+                tools.Refused,
+                r"is signed as 'com\.apple\.diskimages\.hdiutil', expected "
+                r"'com\.apple\.hdiutil'"):
+            self.take(codesign)
+        self.assertFalse(any("--verify" in call for call in codesign.calls))
 
     def test_refusals(self):
         other = lambda old, new: DISPLAY.replace(old, new)
@@ -1463,6 +1474,8 @@ class ApplePlatformTests(Case):
     def test_schema(self):
         good = apple_row("hdiutil", "com.apple.hdiutil")
         self.load([good])
+        self.load([apple_row("codesign", "com.apple.security.codesign")])
+        self.assertEqual(tools.APPLE_TOOLS, ("hdiutil", "codesign"))
         origin = good["origin"]
         cases = {
             "byte pin": {**good, "sha256": sha(b"x"), "bytes": 1},
@@ -1481,6 +1494,14 @@ class ApplePlatformTests(Case):
             "member": {**good, "executable": {"path": "hdiutil", "sha256": sha(b"x")}},
             "system kind without a pin": {**good, "origin": {
                 "kind": "system", "path": "/usr/bin/hdiutil"}},
+            "another path": {**good, "origin": {
+                **origin, "path": "/opt/homebrew/bin/hdiutil"}},
+            "another name": {**good, "name": "ditto"},
+            "another name at its own path": {**good, "name": "ditto", "origin": {
+                **origin, "path": "/usr/bin/ditto"}},
+            "another tool's path": {**good, "origin": {
+                **origin, "path": "/usr/bin/codesign"}},
+            "unmeasured": {**good, "measured": False, "reason": "measure on macos-15"},
         }
         for label, row in cases.items():
             with self.subTest(label), self.assertRaises(tools.Refused):
