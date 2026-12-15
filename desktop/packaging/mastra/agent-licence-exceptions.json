@@ -1,5 +1,5 @@
 {
-  "about": "Reviewed table for desktop/tools/agent_licences.py: every package in the built-in agent's node_modules that ships no licence file. 'resolved' entries name the primary source of the text stored under agent-licence-texts/ (URL, tag or commit, SHA-256 of the stored bytes). 'open' entries have no licence text from a primary source and list what was checked. Entries bind name, version and the licence the package declares; a change in any of them reopens the review. Sources were read on 2026-12-14.",
+  "about": "Reviewed table for desktop/tools/agent_licences.py: every package in the built-in agent's node_modules that ships no licence file. 'resolved' entries name the primary source of the text stored under agent-licence-texts/ (URL, tag or commit, SHA-256 of the stored bytes). 'open' entries have no licence text from a primary source and list what was checked. Entries bind name, version and the licence the package declares; a change in any of them reopens the review. Sources were read on 2026-12-14. 'left_out' lists packages that were open exceptions until the builder stopped carrying them; they are not in the agent folder and are not read by agent_licences.py.",
   "exceptions": [
     {
       "name": "@ai-sdk/provider-utils",
@@ -299,28 +299,6 @@
       "note": "Repository LICENSE at tag v0.5.29, which is also the gitHead npm records for the parent package libsql 0.5.29; npm records no gitHead for this native package. Licences of code compiled into the native binary (libSQL/SQLite and Rust crates) were not reviewed here."
     },
     {
-      "name": "@standard-community/standard-json",
-      "version": "0.4.1",
-      "declared": "MIT",
-      "status": "open",
-      "checked": [
-        "npm package @standard-community/standard-json 0.4.1: README.md, dist/, package.json only; package.json declares MIT; README has no licence text.",
-        "https://github.com/standard-community/standard-json at tag 0.4.1 (commit 43624779c118ddb26f134db3c4006dc38465583b) and at the default branch on 2026-12-14: no LICENSE, COPYING or NOTICE file in the repository root.",
-        "npm records no gitHead for this version."
-      ]
-    },
-    {
-      "name": "@standard-community/standard-openapi",
-      "version": "0.2.12",
-      "declared": "MIT",
-      "status": "open",
-      "checked": [
-        "npm package @standard-community/standard-openapi 0.2.12: README.md, dist/, package.json only; package.json declares MIT; README links a LICENSE badge to a file that does not exist.",
-        "https://github.com/standard-community/standard-openapi at tag 0.2.12 (commit 67e963e312987088e2011d66be3fa63b70b7170c) and at the default branch on 2026-12-14: no LICENSE, COPYING or NOTICE file in the repository root.",
-        "npm records no gitHead for this version."
-      ]
-    },
-    {
       "name": "agent-base",
       "version": "6.0.2",
       "declared": "MIT",
@@ -420,6 +398,32 @@
         }
       ],
       "note": "undici-types is published from the types/ directory of nodejs/undici; the repository LICENSE at the commit npm records as gitHead (shared with undici 5.26.5). types/ has no LICENSE of its own."
+    }
+  ],
+  "left_out": [
+    {
+      "name": "@standard-community/standard-json",
+      "version": "0.4.1",
+      "declared": "MIT",
+      "left_out_with": "hono-openapi",
+      "why": "Owner decision 2026-12-15: left out of the agent folder instead of shipped as an open exception. In the lock it is reached only through hono-openapi 1.6.0, which only @mastra/core declares and which no file in the built agent (agent/ or node_modules/, Linux, Windows and macOS builds) imports by static import, require, import() or a built name. agent-package.mjs LEFT_OUT drops hono-openapi and every package only it leads to; the rebuilt agent passes check on all three targets and the Linux smoke (28/28).",
+      "checked": [
+        "npm package @standard-community/standard-json 0.4.1: README.md, dist/, package.json only; package.json declares MIT; README has no licence text.",
+        "https://github.com/standard-community/standard-json at tag 0.4.1 (commit 43624779c118ddb26f134db3c4006dc38465583b) and at the default branch on 2026-12-14: no LICENSE, COPYING or NOTICE file in the repository root.",
+        "npm records no gitHead for this version."
+      ]
+    },
+    {
+      "name": "@standard-community/standard-openapi",
+      "version": "0.2.12",
+      "declared": "MIT",
+      "left_out_with": "hono-openapi",
+      "why": "Owner decision 2026-12-15: left out of the agent folder instead of shipped as an open exception. In the lock it is reached only through hono-openapi 1.6.0, which only @mastra/core declares and which no file in the built agent (agent/ or node_modules/, Linux, Windows and macOS builds) imports by static import, require, import() or a built name. agent-package.mjs LEFT_OUT drops hono-openapi and every package only it leads to; the rebuilt agent passes check on all three targets and the Linux smoke (28/28).",
+      "checked": [
+        "npm package @standard-community/standard-openapi 0.2.12: README.md, dist/, package.json only; package.json declares MIT; README links a LICENSE badge to a file that does not exist.",
+        "https://github.com/standard-community/standard-openapi at tag 0.2.12 (commit 67e963e312987088e2011d66be3fa63b70b7170c) and at the default branch on 2026-12-14: no LICENSE, COPYING or NOTICE file in the repository root.",
+        "npm records no gitHead for this version."
+      ]
     }
   ]
 }
