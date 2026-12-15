@@ -248,10 +248,20 @@ class AgentJobTests(unittest.TestCase):
                 # first and only warn on a mismatch.
                 fetch = steps[2]
                 self.assertNotIn("uses", fetch)
+                # Each runner uses the same interpreter and shell as its smoke
+                # step: Windows has python and needs bash for the quoting,
+                # macOS has python3 under its default shell.
                 self.assertEqual(
                     fetch["run"].text,
-                    'python3 -B control/.github/release-drafts/agent_tree.py fetch '
+                    f'{python} -B control/.github/release-drafts/agent_tree.py fetch '
                     '--platform "$INTCAD_AGENT_PLATFORM"')
+                shell = fetch.get("shell")
+                if platform == "windows-x64":
+                    self.assertIsNotNone(shell)
+                    self.assertEqual(shell.text, "bash")
+                    self.assertEqual(steps[3]["shell"].text, shell.text)
+                else:
+                    self.assertIsNone(shell)
                 fetched = {key: self.doc.get(fetch["env"].path + (key,)).text
                            for key in self.doc.children(fetch["env"].path)}
                 self.assertEqual(fetched, {
