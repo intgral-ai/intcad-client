@@ -1851,7 +1851,10 @@ jobs:
     if: *fanout_gate
     runs-on: ubuntu-22.04
     env: *fanout_inputs
-    timeout-minutes: 35
+    # produce_flatpak's command limits add up to 33 minutes (build-bundle 900 s,
+    # six others 180 s each; linux_tar_formats.py), plus the downloads, the
+    # tarball install, the upload and its readback.
+    timeout-minutes: 60
     environment:
       name: intcad-linux-tarball-approval
     permissions:

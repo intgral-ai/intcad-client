@@ -602,6 +602,18 @@ class RegisteredFanoutWorkflowTests(unittest.TestCase):
                     "workflows/desktop-release.yml@refs/heads/main'", gate,
                 )
 
+    def test_flatpak_job_outlasts_its_command_limits_and_transfers(self):
+        import re
+        import linux_tar_formats as formats
+        found = re.findall(r"\n    timeout-minutes: (\d+)\n", JOBS["linux_flatpak"])
+        self.assertEqual(len(found), 1)
+        # produce_flatpak: build-finish, build-export, rev-parse, init,
+        # build-import-bundle and checkout, and build-bundle with its own limit.
+        commands = 6 * formats.FLATPAK_COMMAND_TIMEOUT + formats.FLATPAK_BUNDLE_TIMEOUT
+        # Twenty minutes for the downloads, the tarball install, the upload and
+        # its readback (R1: the whole lane took 289 s on a 16-core host).
+        self.assertGreaterEqual(int(found[0]) * 60, commands + 20 * 60)
+
     def test_three_consumer_gates_share_one_anchor(self):
         text = WORKFLOW.read_text(encoding="utf-8")
         self.assertEqual(text.count("&fanout_gate"), 1)
