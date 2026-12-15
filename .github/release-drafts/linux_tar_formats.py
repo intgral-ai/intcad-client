@@ -9,10 +9,13 @@ import re
 import subprocess
 import tarfile
 import tempfile
+import time
 import sys
 
 import linux_tarball_workflow as intake
-from linux_format_readback import copy_pinned_tool, verify_tar_members
+from linux_format_readback import (
+    APP_METAINFO, copy_pinned_tool, release_epoch, verify_tar_members,
+)
 from make_linux_tarball import _measure, _regular, _snapshot
 from native_package_readback import verify_installer_tree
 from native_package_workflow import Reader, download
@@ -101,8 +104,41 @@ FLATPAK_REF = f"app/{APP_ID}/x86_64/stable"
 RUNTIME_REPO = "https://dl.flathub.org/repo/flathub.flatpakrepo"
 
 
-def produce_flatpak(stage, inventory, *, assets, pins, output):
-    """Export pinned tar content locally and reimport the bundle for byte verification."""
+def fix_delta_time(path, commit, epoch, started, finished):
+    """Replace the one clock reading in a bundle with the release time.
+
+    A bundle is a static delta. ostree 2022.2 writes the time the delta was
+    made into its superblock, big-endian, directly before the 32 bytes of the
+    commit it leads to (ostree-repo-static-delta-compilation.c:1558), and has
+    no option or variable to set it. Exactly one such time, read between
+    ``started`` and ``finished``, must stand before ``commit``; it becomes
+    ``epoch``. No checksum covers the superblock, and the caller imports and
+    reads back the rewritten bundle.
+    """
+    target = bytes.fromhex(commit)
+    with _regular(path) as stream:
+        raw = bytearray(stream.read())
+    places, at = [], raw.find(target)
+    while at != -1:
+        if at >= 8 and started - 1 <= int.from_bytes(raw[at - 8:at], "big") <= finished + 1:
+            places.append(at - 8)
+        at = raw.find(target, at + 1)
+    intake._require(len(places) == 1, "Flatpak bundle does not hold exactly one delta time")
+    raw[places[0]:places[0] + 8] = epoch.to_bytes(8, "big")
+    path.write_bytes(raw)
+
+
+def produce_flatpak(stage, inventory, *, assets, pins, output, version):
+    """Export pinned tar content locally and reimport the bundle for byte verification.
+
+    The bundle bytes depend on the approved inputs only. The commit time is
+    the release date of the staged AppStream metadata (``release_epoch``),
+    given to ``build-export``; the delta time ``build-bundle`` adds is
+    replaced by it (``fix_delta_time``). ``build-export`` checks the exported
+    icons with the host's ``flatpak-validate-icon`` under ``bwrap``, so the
+    host needs the Flatpak package and unprivileged user namespaces, not only
+    the two pinned programs.
+    """
     output = Path(output)
     intake._require(output.is_absolute() and not os.path.lexists(output) and
                     set(assets) == set(pins) == {"flatpak", "ostree", "metadata"},
@@ -126,22 +162,37 @@ def produce_flatpak(stage, inventory, *, assets, pins, output):
                             "Flatpak metadata differs from the approved runtime contract")
             directories = {str(parent) for name in inventory for parent in PurePosixPath(name).parents} - {"."}
             _snapshot(stage, build / "files", inventory, directories)
+            with _regular(build / "files" / APP_METAINFO) as stream:
+                epoch = release_epoch(stream.read(8 * 1024 * 1024), version)
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
             repo, read_repo, checkout = (work / name for name in ("repo", "readback", "checkout"))
             candidate = work / output.name
             flatpak, ostree = tools / "flatpak", tools / "ostree"
-            commands = (
-                [flatpak, "build-finish", build],
-                [flatpak, "build-export", "--arch=x86_64", repo, build, "stable"],
-                [flatpak, "build-bundle", "--runtime-repo=" + RUNTIME_REPO, repo, candidate, APP_ID, "stable"],
-                [ostree, f"--repo={read_repo}", "init", "--mode=archive-z2"],
-                [flatpak, "build-import-bundle", read_repo, candidate],
-                [ostree, f"--repo={read_repo}", "checkout", "--user-mode", "--force-copy", FLATPAK_REF, checkout],
-            )
-            for argv in commands:
+
+            def run(*argv, stdout=subprocess.DEVNULL):
                 subprocess.run(argv, cwd=work,
                                env={"HOME": str(work), "LC_ALL": "C", "PATH": "/usr/bin:/bin"},
-                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.DEVNULL,
                                timeout=180, check=True)
+
+            run(flatpak, "build-finish", build)
+            run(flatpak, "build-export", "--arch=x86_64", "--timestamp=" + stamp, repo, build,
+                "stable")
+            started = int(time.time())
+            run(flatpak, "build-bundle", "--runtime-repo=" + RUNTIME_REPO, repo, candidate,
+                APP_ID, "stable")
+            finished = int(time.time())
+            with tempfile.TemporaryFile(dir=work) as answer:
+                run(ostree, f"--repo={repo}", "rev-parse", FLATPAK_REF, stdout=answer)
+                answer.seek(0)
+                commit = answer.read(128).decode("ascii", "replace").strip()
+            intake._require(re.fullmatch(r"[0-9a-f]{64}", commit) is not None,
+                            "Flatpak export names no commit")
+            fix_delta_time(candidate, commit, epoch, started, finished)
+            run(ostree, f"--repo={read_repo}", "init", "--mode=archive-z2")
+            run(flatpak, "build-import-bundle", read_repo, candidate)
+            run(ostree, f"--repo={read_repo}", "checkout", "--user-mode", "--force-copy",
+                FLATPAK_REF, checkout)
             verify_installer_tree(checkout / "files", inventory)
             with _regular(checkout / "metadata") as read, _regular(metadata) as finished:
                 intake._require(_measure(read, byte_limit=64 * 1024) == _measure(finished, byte_limit=64 * 1024),
@@ -213,7 +264,7 @@ def build_format(kind, env, work):
                      zstd=work / "zstd", zstd_digest=approval["tools"]["zstd"], output=package)
     else:
         produce_flatpak(stage, inventory, assets={name: work / name for name in TOOLS[kind]},
-                        pins=approval["tools"], output=package)
+                        pins=approval["tools"], output=package, version=version)
     record = intake._file_record(package)
     intake._write_output(env, {"package": str(package), "name": package.name,
                               "size": record["bytes"], "sha256": record["sha256"]})
