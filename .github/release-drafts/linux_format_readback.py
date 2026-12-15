@@ -66,10 +66,18 @@ def verify_tar_members(stream, expected):
 
 
 def verify_rpm_data(stream, approved_files):
-    """Verify the rpm2cpio newc stream without extracting or running a package."""
+    """Verify the rpm2cpio newc stream without extracting or running a package.
+
+    A member is named by its install path in one of three spellings, and one
+    archive uses one spelling throughout: ``/usr/...`` (the pinned nfpm 2.47,
+    whose rpmpack 0.7.1 writes the absolute install path), ``./usr/...``
+    (rpmbuild) or ``usr/...``. Only that prefix is taken off; what remains must
+    already be a clean relative path, so an empty, ``.`` or ``..`` component is
+    refused, and one file under two names is a duplicate.
+    """
     expected = {"usr/" + name: facts for name, facts in approved_files.items()}
     directories = {str(parent) for name in expected for parent in PurePosixPath(name).parents}
-    seen, files = set(), set()
+    seen, files, spelling = set(), set(), None
 
     def exact(size):
         data = stream.read(size)
@@ -87,7 +95,7 @@ def verify_rpm_data(stream, approved_files):
         _require(path.endswith(b"\0") and b"\0" not in path[:-1], "invalid RPM member path")
         exact(-(110 + namesize) % 4)
         try:
-            name = path[:-1].decode("utf-8").removeprefix("./")
+            name = path[:-1].decode("utf-8")
         except UnicodeError as error:
             raise Refused("invalid RPM member path") from error
         if name == "TRAILER!!!":
@@ -95,6 +103,12 @@ def verify_rpm_data(stream, approved_files):
             tail = stream.read(512)
             _require(len(tail) < 512 and not any(tail), "unexpected RPM trailing bytes")
             return
+        prefix = next((item for item in ("/", "./") if name.startswith(item)), "")
+        _require(spelling in (None, prefix), "invalid RPM member path")
+        spelling = prefix
+        name = name[len(prefix):]
+        _require(all(part not in ("", ".", "..") for part in name.split("/")),
+                 "invalid RPM member path")
         _require(name not in seen, "duplicate package member")
         seen.add(name)
         if stat.S_ISDIR(mode):
