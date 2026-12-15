@@ -62,16 +62,20 @@ Nothing here uploads, approves or accepts a package.
 """
 
 import argparse
+import contextlib
 from dataclasses import dataclass, replace
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import stat
 import struct
 import sys
+import traceback
 from zipfile import BadZipFile, ZIP_DEFLATED, ZIP_STORED, ZipFile
 import zlib
 
@@ -988,7 +992,26 @@ def _log_tails(environ, limit=6000):
                     tail = stream.read(limit).decode("utf-8", "replace")
             except OSError:
                 continue
-            print(f"---- end of {log.name} ----\n{tail}", file=sys.stderr)
+            print(f"---- end of {log.name} ----\n{tail}")
+
+
+def _emit(text, stream):
+    """Write a job's whole output as text the runner does not interpret.
+
+    A candidate's log, a refusal that quotes a path or an error it wrote, and
+    the summaries of its smoke are candidate-controlled text. A line of it
+    such as ``::add-mask::``, ``::error::`` or ``##[error]`` would otherwise
+    be obeyed as a workflow command. Everything is therefore written inside
+    one ``::stop-commands::`` region, on one stream, so no line can reach the
+    runner ahead of the marker. The token is made here, after the candidate's
+    last command returned, so no candidate output can contain its end marker;
+    a line that happens to equal it is altered all the same.
+    """
+    token = secrets.token_hex(32)
+    lines = [line if line.strip() != f"::{token}::" else line + " "
+             for line in text.splitlines()]
+    stream.write("\n".join([f"::stop-commands::{token}", *lines, f"::{token}::"]) + "\n")
+    stream.flush()
 
 
 def main(argv=None, environ=None):
@@ -997,18 +1020,22 @@ def main(argv=None, environ=None):
     parser.add_argument("--platform", choices=sorted(PLATFORMS), required=True)
     args = parser.parse_args(argv)
     environ = os.environ if environ is None else environ
-    try:
-        {"build": _build, "fetch": _fetch, "smoke": _smoke}[args.phase](
-            args.platform, environ)
-    except (Refused, producer.Refused) as error:
-        print(f"Agent {args.phase} refused: {error}", file=sys.stderr)
-        _log_tails(environ)
-        return 1
-    except Exception:
-        print(f"Agent {args.phase} failed unexpectedly", file=sys.stderr)
-        _log_tails(environ)
-        return 1
-    return 0
+    code, text, console = 0, io.StringIO(), sys.stdout
+    # Nothing is written to the job log until every command has returned.
+    with contextlib.redirect_stdout(text), contextlib.redirect_stderr(text):
+        try:
+            {"build": _build, "fetch": _fetch, "smoke": _smoke}[args.phase](
+                args.platform, environ)
+        except (Refused, producer.Refused) as error:
+            print(f"Agent {args.phase} refused: {error}")
+            _log_tails(environ)
+            code = 1
+        except Exception:
+            print(f"Agent {args.phase} failed unexpectedly:\n{traceback.format_exc()}")
+            _log_tails(environ)
+            code = 1
+    _emit(text.getvalue(), console)
+    return code
 
 
 if __name__ == "__main__":

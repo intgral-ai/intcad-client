@@ -10,6 +10,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import struct
 import tempfile
@@ -1075,6 +1076,84 @@ class FetchTests(Case):
                 self.refused("member set", self.reader(raw), sha(raw), f"extra-{index}")
                 self.assertFalse((self.root / f"extra-{index}").exists()
                                  and any((self.root / f"extra-{index}").rglob("*.sh")))
+
+
+class LogTests(Case):
+    """Nothing a candidate wrote may reach the runner as a workflow command."""
+
+    HOSTILE = ("::set-output name=tree_sha256::sha256:" + "0" * 64,
+               "::add-mask::sha256", "::error file=a.py::forged", "##[error]forged",
+               "::stop-commands::guess", "::guess::")
+
+    def environment(self):
+        output = self.root / "output"
+        output.write_bytes(b"")
+        temp = self.root / "runner-temp"
+        shutil.rmtree(temp, ignore_errors=True)
+        temp.mkdir()
+        (self.root / "candidate").mkdir(exist_ok=True)
+        return {"RUNNER_TEMP": str(temp), "GITHUB_OUTPUT": str(output),
+                "GITHUB_RUN_ID": "17", "GITHUB_RUN_ATTEMPT": "1",
+                "GITHUB_WORKFLOW_SHA": "a" * 40, "GITHUB_WORKSPACE": str(self.root),
+                "INTCAD_AGENT_SOURCE_COMMIT": REVISION,
+                "INTCAD_AGENT_TOOL_LOCK": str(self.root / "lock.json")}
+
+    def run_main(self, build, argv=("build", "--platform", "linux-x64")):
+        environ = self.environment()
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(agent_tree.package_tools, "build_agent", build), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = agent_tree.main(list(argv), environ)
+        return code, out.getvalue(), err.getvalue()
+
+    def guarded(self, text):
+        """Require one stop-commands region around everything; return its token."""
+        lines = text.splitlines()
+        self.assertRegex(lines[0], r"^::stop-commands::[0-9a-f]{64}$")
+        token = lines[0][len("::stop-commands::"):]
+        self.assertEqual(lines[-1], f"::{token}::")
+        self.assertNotIn(f"::{token}::", lines[1:-1])
+        self.assertTrue(text.endswith("\n"))
+        return token
+
+    def test_a_failed_build_replays_candidate_output_only_inside_stop_commands(self):
+        def build(target, source, lock, work, **more):
+            logs = work / target / "logs"
+            logs.mkdir(parents=True)
+            (logs / "build.log").write_text("npm said:\n" + "\n".join(self.HOSTILE) + "\n")
+            raise tools.Refused("agent build failed\n::error::from the message")
+
+        code, out, err = self.run_main(build)
+        self.assertEqual((code, err), (1, ""))
+        token = self.guarded(out)
+        for line in self.HOSTILE:
+            self.assertIn(line, out.splitlines()[1:-1])
+        self.assertIn("::error::from the message", out)
+        # Each run has its own token, made after the candidate's last command.
+        self.assertNotEqual(token, self.guarded(self.run_main(build)[1]))
+
+    def test_a_passing_build_and_a_crash_are_guarded_too(self):
+        hostile = "all passed\n::add-mask::x"
+
+        def build(target, source, lock, work, **more):
+            log = self.root / "smoke.log"
+            log.write_bytes(b"s")
+            return self.agent(LINUX, "ok", smoke={
+                "status": "PASS", "log": log, "logSha256": sha(b"s"),
+                "summary": {"summary": "all passed", "cases": 28, "system": hostile}})
+
+        code, out, err = self.run_main(build)
+        self.assertEqual((code, err), (0, ""))
+        self.guarded(out)
+        self.assertNotIn("\n::add-mask::x", out)   # JSON keeps it on its line, escaped
+
+        def crash(target, source, lock, work, **more):
+            raise RuntimeError("unexpected\n::set-output name=a::b")
+
+        code, out, err = self.run_main(crash)
+        self.assertEqual((code, err), (1, ""))
+        self.guarded(out)
+        self.assertIn("::set-output name=a::b", out.splitlines()[1:-1])
 
 
 class BinaryReadTests(Case):
