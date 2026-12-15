@@ -13,7 +13,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 import desktop_build_policy as policy
+from windows_pe_fixture import pe_image
 
+
+STATIC_CRT_KEY = "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS"
+STATIC_CRT_FLAG = "-C target-feature=+crt-static"
 
 CACHE_LANES = {"build": "linux_x64", "windows": "windows_x64", "macos": "macos_arm64"}
 WORKFLOW = Path(__file__).resolve().parents[1] / "workflows/desktop-build.yml"
@@ -657,6 +661,97 @@ class DesktopBuildNativeTest(unittest.TestCase):
             self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
             self.assertEqual(Path(env["CARGO_HOME"]).parent, Path(temporary))
 
+    def test_windows_environment_links_the_static_crt_for_the_target_only(self):
+        inherited = {key: "-C target-feature=-crt-static" for key in (
+            "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS", "rustflags",
+            STATIC_CRT_KEY)}
+        for platform, expected in (("windows-x64", {STATIC_CRT_KEY: STATIC_CRT_FLAG}),
+                                   ("macos-arm64", {}), (None, {})):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temporary:
+                env = self.native.child_environment(Path(temporary), dict(os.environ) | inherited,
+                                                    platform=platform)
+                self.assertEqual({key: value for key, value in env.items()
+                                  if "RUSTFLAGS" in key.upper()}, expected)
+                self.native.require_rustflags(env, platform)
+
+    def test_rustflags_that_would_replace_the_target_flag_are_refused(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            windows = self.native.child_environment(Path(temporary), {}, platform="windows-x64")
+        without = {key: value for key, value in windows.items() if key != STATIC_CRT_KEY}
+        for label, env, platform in (
+            ("RUSTFLAGS", windows | {"RUSTFLAGS": ""}, "windows-x64"),
+            ("CARGO_ENCODED_RUSTFLAGS", windows | {"CARGO_ENCODED_RUSTFLAGS": ""}, "windows-x64"),
+            ("CARGO_BUILD_RUSTFLAGS", windows | {"CARGO_BUILD_RUSTFLAGS": ""}, "windows-x64"),
+            ("lowercase RUSTFLAGS", windows | {"rustflags": "-C opt-level=0"}, "windows-x64"),
+            ("lowercase duplicate", windows | {STATIC_CRT_KEY.lower(): STATIC_CRT_FLAG}, "windows-x64"),
+            ("missing flag", without, "windows-x64"),
+            ("changed flag", windows | {STATIC_CRT_KEY: "-C target-feature=-crt-static"}, "windows-x64"),
+            ("flag outside Windows", windows, "macos-arm64"),
+        ):
+            with self.subTest(label=label), self.assertRaisesRegex(policy.PolicyError, "rustflags"):
+                self.native.require_rustflags(env, platform)
+
+    def test_release_build_checks_the_rustflags_before_cargo_runs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            env = self.native.child_environment(Path(temporary), {}, platform="windows-x64")
+        env["CARGO"] = "cargo"
+        with patch.object(self.native, "run") as run:
+            self.native.build_release(env, "windows-x64", "x86_64-pc-windows-msvc",
+                                      Path("target"), Path("desktop"))
+        run.assert_called_once_with(
+            *self.native.release_command("cargo", "x86_64-pc-windows-msvc", Path("target")),
+            cwd=Path("desktop"), env=env)
+        with patch.object(self.native, "run") as run, \
+                self.assertRaisesRegex(policy.PolicyError, "rustflags"):
+            self.native.build_release(env | {"RUSTFLAGS": ""}, "windows-x64",
+                                      "x86_64-pc-windows-msvc", Path("target"), Path("desktop"))
+        run.assert_not_called()
+
+    def test_windows_smoke_refuses_a_vc_runtime_import_before_running_anything(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            cases = {
+                "static": (pe_image(), None),
+                "dynamic": (pe_image(("KERNEL32.dll", "VCRUNTIME140.dll")), "VCRUNTIME140.dll"),
+                "ucrt": (pe_image(("KERNEL32.dll", "api-ms-win-crt-heap-l1-1-0.dll")),
+                         "api-ms-win-crt-heap-l1-1-0.dll"),
+                "delayed": (pe_image(delay_imports=("MSVCP140.dll",)), "MSVCP140.dll"),
+                "not an image": (b"MZ not an image", "intcad-cli.exe"),
+            }
+            for label, (raw, refusal) in cases.items():
+                with self.subTest(label=label):
+                    folder = root / label
+                    folder.mkdir()
+                    binaries = (folder / "intcad.exe", folder / "intcad-cli.exe")
+                    binaries[0].write_bytes(pe_image())
+                    binaries[1].write_bytes(raw)
+                    calls = []
+
+                    def run(*args, **_):
+                        calls.append(args)
+                        return f"{Path(args[0]).stem} {policy.PRODUCT_VERSION}\n"
+
+                    with patch.object(self.native, "run", side_effect=run):
+                        if refusal is None:
+                            self.native.smoke_binaries(binaries, ".exe", root, root, {})
+                            self.assertEqual([call[1] for call in calls],
+                                             ["--version", "--version", "-NoProfile"])
+                            continue
+                        with self.assertRaisesRegex(policy.PolicyError, refusal):
+                            self.native.smoke_binaries(binaries, ".exe", root, root, {})
+                    self.assertEqual(calls, [])
+
+    def test_macos_smoke_does_not_read_windows_imports(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            binaries = (root / "intcad", root / "intcad-cli")
+            for binary in binaries:
+                binary.write_bytes(b"\xcf\xfa\xed\xfe Mach-O fixture")
+            with patch.object(self.native, "run",
+                              side_effect=lambda *args, **_: f"{Path(args[0]).name} "
+                                                             f"{policy.PRODUCT_VERSION}\n"):
+                self.native.smoke_binaries(binaries, "", root, root, {})
+
     def test_native_release_invocation_and_receipt_scope(self):
         for label, target, suffix in (("windows-2025", "x86_64-pc-windows-msvc", ".exe"),
                                       ("macos-15", "aarch64-apple-darwin", "")):
@@ -676,6 +771,7 @@ class DesktopBuildNativeTest(unittest.TestCase):
                 self.assertEqual(receipt["build"], {"profile": "release", "target": target, "rust": "1.99.1"})
                 self.assertIn("platform-qualification", receipt["excluded"])
                 self.assertIn("binary-publication", receipt["excluded"])
+                self.assertEqual("windows-static-crt" in receipt["checks"], label == "windows-2025")
 
 
 if __name__ == "__main__":

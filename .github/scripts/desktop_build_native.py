@@ -16,6 +16,7 @@ from zipfile import ZipFile
 
 import desktop_build_cache as desktop_cache
 import desktop_build_policy as policy
+import windows_crt_imports as crt
 
 
 RUST = "1.99.1"
@@ -34,6 +35,14 @@ if (-not $rc) { throw 'Missing Windows SDK resource compiler' }
 
 
 REGULAR_MODES = {b"100644", b"100755"}
+# Link the C runtime statically on Windows so intcad.exe and intcad-cli.exe
+# start on a machine without the VC++ redistributable, as v0.1.3 did
+# (intgral-ai/intcad packaging/windows/package.ps1 at v0.1.3, lines 76-80).
+# The flag is scoped to the target triple, so build scripts and proc macros
+# keep the host's default runtime.
+NATIVE_RUSTFLAGS = {
+    "windows-x64": {"CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS": "-C target-feature=+crt-static"},
+}
 
 
 def _git_bytes(candidate, *args, input=None):
@@ -162,14 +171,30 @@ def child_environment(scratch, environ=None, *, platform=None, receipt=None):
             "SCCACHE_CONF": str(config / "config.toml"),
             "SCCACHE_CACHED_CONF": str(config / "cached-config.toml"),
         }
-    return {key: environ[key] for key in native_keys if key in environ} | {
+    env = {key: environ[key] for key in native_keys if key in environ} | {
         "HOME": str(home), "USERPROFILE": str(home),
         "APPDATA": str(app_data), "LOCALAPPDATA": str(local_app_data),
         "TEMP": str(temporary), "TMP": str(temporary), "TMPDIR": str(temporary),
         "CARGO_HOME": str(scratch / "cargo"), "RUSTUP_HOME": str(scratch / "rustup"),
         "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": str(home / "empty.gitconfig"),
         "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "https",
-    } | cache_env
+    } | cache_env | NATIVE_RUSTFLAGS.get(platform, {})
+    require_rustflags(env, platform)
+    return env
+
+
+def require_rustflags(env, platform):
+    """Require exactly this lane's target-scoped rustflags and no other source.
+
+    Cargo uses only the first source it finds: CARGO_ENCODED_RUSTFLAGS,
+    RUSTFLAGS, the target's rustflags, then build.rustflags
+    (https://doc.rust-lang.org/cargo/reference/config.html#buildrustflags).
+    Either of the first two would silently drop +crt-static. Windows
+    variable names ignore case, so they are compared folded.
+    """
+    present = sorted((key.upper(), value) for key, value in env.items() if "RUSTFLAGS" in key.upper())
+    policy.require(present == sorted(NATIVE_RUSTFLAGS.get(platform, {}).items()),
+                   "unexpected rustflags in the native build environment")
 
 
 def run(*args, cwd, env, capture=False):
@@ -207,6 +232,39 @@ def release_command(cargo, target, target_dir):
 
 def release_binaries(target_dir, target, suffix):
     return tuple(target_dir / target / "release" / (name + suffix) for name in policy.BINARIES)
+
+
+def build_release(env, platform, target, target_dir, desktop):
+    require_rustflags(env, platform)
+    run(*release_command(env["CARGO"], target, target_dir), cwd=desktop, env=env)
+
+
+def require_static_crt(binary):
+    """Refuse a Windows executable that imports or delay-loads a VC runtime DLL."""
+    try:
+        found = crt.vc_runtime_imports(binary)
+    except (OSError, crt.MalformedImage) as error:
+        raise policy.PolicyError(f"cannot read the imports of {binary.name}: {error}") from None
+    policy.require(not found, f"{binary.name} loads {', '.join(found)}; "
+                              "the static C runtime is required")
+
+
+def smoke_binaries(binaries, suffix, desktop, scratch, env):
+    if suffix == ".exe":
+        # Fail a dynamic-runtime build early, before anything runs. This job
+        # has already run candidate build scripts, so later jobs do not trust
+        # this result; the control-only windows_msi stage reads the pinned
+        # bytes again. The candidate's check-static-crt.ps1 is not run: it
+        # would execute candidate code, and it checks neither the UCRT API
+        # sets nor delay-loaded DLLs.
+        for binary in binaries:
+            require_static_crt(binary)
+    for name, binary in zip(policy.BINARIES, binaries):
+        version = run(binary, "--version", cwd=scratch, env=env, capture=True)
+        policy.require(version.strip() == f"{name} {policy.PRODUCT_VERSION}", f"wrong version: {name}")
+    if suffix == ".exe":
+        run("pwsh", "-NoProfile", "-NonInteractive", "-File", desktop / "packaging/windows/check-icon.ps1",
+            "-Path", binaries[0], cwd=scratch, env=env)
 
 
 MAX_NATIVE_BINARY_BYTES = 1024 * 1024 * 1024
@@ -284,7 +342,8 @@ def receipt(facts, runner, target, durations):
         "runner": runner,
         "build": {"profile": "release", "target": target, "rust": RUST},
         "checks": ["release-build-link", "desktop-version", "cli-version"]
-        + (["windows-embedded-app-icon"] if runner["label"] == "windows-2025" else []),
+        + (["windows-static-crt", "windows-embedded-app-icon"]
+           if runner["label"] == "windows-2025" else []),
         "durations_ms": durations,
         "excluded": ["platform-qualification", "gui", "cli-save-reopen", "installer",
                      "signing-notarization", "updates", "binary-publication", "public-release"],
@@ -334,23 +393,14 @@ def main(cache_receipt=None):
     binaries = release_binaries(target_dir, target, suffix)
     packaging = os.environ.get("INTCAD_NATIVE_PACKAGE_PAYLOAD") == "true"
 
-    def smoke():
-        for name, binary in zip(policy.BINARIES, binaries):
-            version = run(binary, "--version", cwd=scratch, env=env, capture=True)
-            policy.require(version.strip() == f"{name} {policy.PRODUCT_VERSION}", f"wrong version: {name}")
-        if suffix == ".exe":
-            run("pwsh", "-NoProfile", "-NonInteractive", "-File", desktop / "packaging/windows/check-icon.ps1",
-                "-Path", binaries[0], cwd=scratch, env=env)
-
     # Build scripts and the linked binaries are candidate code. Do not
     # interpret their stdout or stderr as runner workflow commands.
     marker = uuid.uuid4().hex
     print(f"::stop-commands::{marker}", flush=True)
     try:
-        timed("cargo-release-build",
-              lambda: run(*release_command(env["CARGO"], target, target_dir), cwd=desktop, env=env))
+        timed("cargo-release-build", lambda: build_release(env, lane, target, target_dir, desktop))
         pins = {path.name: packaging_binary_facts(path) for path in binaries} if packaging else {}
-        timed("binary-smoke", smoke)
+        timed("binary-smoke", lambda: smoke_binaries(binaries, suffix, desktop, scratch, env))
     finally:
         print(f"::{marker}::", flush=True)
         if "RUSTC_WRAPPER" in env and desktop_cache.approved_local_cache(
