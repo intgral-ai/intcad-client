@@ -42,4 +42,23 @@ await fixture(async function reviewDeliveryWaitsForTheGateOnBothSurfaces(page, p
   const review = page.getByRole('button', { name: words.workItemsAcceptReview, exact: true });
   assert.equal(await review.count(), 1, 'ready: the goal page keeps Review delivery when acceptance can open');
   assert.equal(await review.getAttribute('data-variant'), 'ghost', 'ready: Review delivery is secondary on the goal page');
+  // A returned goal the gate would let a person review keeps Review on both surfaces: the card
+  // and the goal page decide its secondary action the same way.
+  const returnedReady = goalOf({ goal: 'returned-ready', title: 'Finish the returned ready bracket',
+    acceptanceReady: true, outcome: { kind: 'returned' } });
+  await show(returnedReady, false);
+  const returnedCard = page.locator('[data-goal-card]').filter({ hasText: returnedReady.title });
+  assert.equal((await returnedCard.locator('button[data-variant="primary"]').innerText()).trim(), words.workItemsHandoffOpen,
+    'returned + gate-ready: the hand-off leads the card');
+  const returnedCardReview = returnedCard.getByRole('button', { name: words.workItemsGoalReviewWork, exact: true });
+  assert.equal(await returnedCardReview.count(), 1, 'returned + gate-ready: the card keeps Review work');
+  assert.equal(await returnedCardReview.getAttribute('data-variant'), 'ghost',
+    'returned + gate-ready: Review work is the secondary action on the card');
+  await show(returnedReady, true);
+  assert.equal((await page.getByRole('button', { name: words.workItemsHandoffOpen, exact: true }).getAttribute('data-variant')),
+    'primary', 'returned + gate-ready: Open Assistant leads the goal page');
+  const returnedPageReview = page.getByRole('button', { name: words.workItemsAcceptReview, exact: true });
+  assert.equal(await returnedPageReview.count(), 1, 'returned + gate-ready: the goal page keeps Review delivery');
+  assert.equal(await returnedPageReview.getAttribute('data-variant'), 'ghost',
+    'returned + gate-ready: the goal page agrees with the card that Review delivery is secondary');
 });

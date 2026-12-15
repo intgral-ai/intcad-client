@@ -827,11 +827,39 @@ fn panel_delegate_goal_opens_from_goal_home_without_a_refresh() {
     // "Review work" post this open, with no manual Refresh first.
     fixture.inbox(|inbox| inbox["goals"].as_array().unwrap().iter().any(|goal| goal["goal"] == id));
     let context = fixture.state()["workItemsContext"].clone();
-    fixture.post(json!({"type":"ticket_work_items_open","context":context,"id":id}));
+    fixture.send(json!({"type":"ticket_work_items_open","context":context,"id":id}))
+        .expect("the goal the hand-off recorded answers this open, from Goal Home without a manual Refresh");
     fixture.settle_read();
     let state = fixture.state();
     assert_eq!(state["workItems"]["detail"]["id"], id,
         "the goal the hand-off recorded opens from Goal Home without a manual Refresh: {state}");
+}
+
+#[test]
+fn panel_delegate_worker_keeps_the_persons_selection() {
+    let mut fixture = Goal::bare();
+    // The person leaves the goal form to read the goal already listed while the worker writes.
+    let context = fixture.state()["workItemsContext"].clone();
+    fixture.send(json!({"type":"ticket_work_items_open","context":context,"id":"goal"}))
+        .expect("the goal already listed opens before the worker finishes");
+    fixture.settle_read();
+    assert_eq!(fixture.state()["workItems"]["detail"]["id"], "goal");
+    let receipt = delegate(&mut fixture);
+    assert_eq!(receipt["status"], "recorded", "{receipt}");
+    let id = receipt["item"].as_str().unwrap().to_owned();
+    assert_ne!(id, "goal");
+    let state = fixture.state();
+    assert_eq!(state["workItems"]["detail"]["id"], "goal",
+        "the worker finishing does not move the person off the item they were reading: {state}");
+    assert!(state["workItems"]["items"].as_array().unwrap().iter().any(|row| row["id"] == id),
+        "the list gains the goal the worker recorded without moving the person: {state}");
+    // The goal still opens when the person chooses it.
+    let context = state["workItemsContext"].clone();
+    fixture.send(json!({"type":"ticket_work_items_open","context":context,"id":id}))
+        .expect("the recorded goal answers this open when the person chooses it");
+    fixture.settle_read();
+    assert_eq!(fixture.state()["workItems"]["detail"]["id"], id,
+        "the recorded goal opens when the person chooses it: {}", fixture.state());
 }
 
 #[test]
