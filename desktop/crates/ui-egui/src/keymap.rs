@@ -995,7 +995,7 @@ fn shortcut_row(
 fn outcome(app: &SolveApp, ui: &mut egui::Ui) -> Option<&'static str> {
     let mut chosen = None;
     if let Some(m) = &app.keymap.message {
-        ui_kit::text(ui, m, ui_kit::Text::Report("keymap_message", true));
+        ui_kit::text(ui, &crate::i18n::tr_diagnostic(m), ui_kit::Text::Report("keymap_message", true));
     }
     if let Some((_, key, _, _)) = app.keymap.conflict.clone() {
         ui.horizontal_wrapped(|ui| {

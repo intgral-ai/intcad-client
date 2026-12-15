@@ -6954,7 +6954,11 @@ mod tests {
                 assert_eq!(status.as_deref(), Some("Theme imported: Paper"));
                 assert_eq!(h.app.preferences.theme, "paper");
             } else {
-                assert!(status.as_deref().is_some_and(|s| s.contains("outside the folders this agent may use")), "{status:?}");
+                assert!(
+                    status.as_deref().is_some_and(|s| s.contains("This needs a file outside the folders")),
+                    "{status:?}"
+                );
+                assert!(!status.as_deref().unwrap_or_default().contains("--allow-path"), "{status:?}");
                 assert!(h.app.preferences.custom_themes.is_empty(), "nothing imported");
             }
         }
@@ -8347,7 +8351,11 @@ mod tests {
                 let file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
                 assert_eq!(file, super::theme_file(&h.app, "dark", true));
             } else {
-                assert!(status.as_deref().is_some_and(|s| s.contains("outside the folders this agent may use")), "{status:?}");
+                assert!(
+                    status.as_deref().is_some_and(|s| s.contains("This needs a file outside the folders")),
+                    "{status:?}"
+                );
+                assert!(!status.as_deref().unwrap_or_default().contains("--allow-path"), "{status:?}");
                 assert!(!path.exists(), "nothing written outside");
             }
         }
