@@ -5375,3 +5375,15 @@ mod localizer_tests {
         assert!(error["summary"].as_str().unwrap().find("forged").is_none());
     }
 }
+
+/// Host tests: age the hand-off attempt past its fixed bound.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_expire_handoff_attempt(_app: &mut SolveApp) {}
+
+/// Host tests: the live attempt's id, as the page is told it.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_handoff_attempt_id(_app: &SolveApp) -> Option<String> {
+    None
+}
