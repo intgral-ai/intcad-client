@@ -22,6 +22,12 @@ Everything lands in the new directory ``work/<kind>``:
 * ``approval.zip`` and ``auxiliary.zip``: the two archives the lane's intake
   reads (``linux_tarball_workflow.acquire_from_environment``): the kit, and the
   staged tree without ``bin/``.
+
+The four lanes install the same files. ``stage`` writes ``stage/`` and
+``auxiliary.zip`` once; ``assemble(kind, ..., staged=...)`` then writes only
+that lane's kit, document and evidence beside them. A staged tree is bound to
+its release and agent and is read back in full, with its archive, each time a
+lane uses it, and every lane still runs its own acceptance below.
 * ``evidence/``: the five evidence documents whose SHA-256 the document
   carries, and ``inventory.json``, every staged file with its origin.
 * ``tools/``: the downloaded tool archives; scratch, not an output.
@@ -174,62 +180,61 @@ class Artifacts:
     total_bytes: int
 
 
+@dataclass(frozen=True)
+class Staged:
+    """One staged installed tree and its auxiliary archive, for any lane."""
+
+    root: Path
+    stage: Path
+    auxiliary_archive: Path
+    auxiliary_archive_sha256: str
+    files: Mapping[str, Mapping[str, object]]
+    origins: Mapping[str, str]
+    identity: str
+
+
+def stage(release: package_inputs.ReleaseInputs,
+          agent: package_tools.AgentBuild, work: Path, *,
+          source: Path) -> Staged:
+    """Stage the installed tree once, for ``assemble(..., staged=...)``.
+
+    The four lanes install the same files, so one tree and one auxiliary
+    archive serve them all. Everything is written to the new directory
+    ``work``: ``stage/`` and ``auxiliary.zip``.
+    """
+    _arguments(release, agent, work, source)
+    binding, facts = _release(release)
+    rows = _agent(agent)
+    plan = _plan(release, binding, rows, source)
+    _new_directory(work)
+    return _stage_tree(plan, work, release, facts, agent, rows)
+
+
 def assemble(kind: str, release: package_inputs.ReleaseInputs,
              agent: package_tools.AgentBuild, tools: package_tools.ToolLock,
-             work: Path, *, source: Path, opener=None,
-             image: package_tools.HostImage | None = None,
+             work: Path, *, source: Path, staged: Staged | None = None,
+             opener=None, image: package_tools.HostImage | None = None,
              zstd: Path | None = None) -> Artifacts:
-    """Stage one Linux package and write its lane's document, kit and evidence.
+    """Write one lane's document, kit and evidence for a staged Linux package.
 
     ``source`` is the tree ``export_candidate`` wrote for this release.
-    ``opener`` downloads the pinned kit tools; ``image`` is the runner image
-    of this host (detected when omitted) and ``zstd`` the host zstd program,
-    both as ``package_tools.fetch_tool`` takes them. The tar kind downloads
-    nothing.
+    ``staged`` is the tree ``stage`` wrote for this release and agent; it is
+    read back in full against its inventory before it is used. Without it the
+    tree is staged here, in ``work/<kind>``. ``opener`` downloads the pinned
+    kit tools; ``image`` is the runner image of this host (detected when
+    omitted) and ``zstd`` the host zstd program, both as
+    ``package_tools.fetch_tool`` takes them. The tar kind downloads nothing.
     """
     intake._require(type(kind) is str and kind in KINDS,
                     f"unknown package kind {kind!r}")
-    intake._require(type(release) is package_inputs.ReleaseInputs,
-                    "invalid release inputs")
-    intake._require(type(agent) is package_tools.AgentBuild,
-                    "invalid agent build")
     intake._require(type(tools) is package_tools.ToolLock, "invalid tool lock")
-    intake._require(isinstance(work, Path) and work.is_absolute(),
-                    "package work directory must be absolute")
-    intake._require(isinstance(source, Path) and source.is_absolute()
-                    and source.is_dir() and not source.is_symlink(),
-                    "candidate source tree is missing")
+    _arguments(release, agent, work, source)
+    intake._require(staged is None or type(staged) is Staged,
+                    "invalid staged tree")
     binding, facts = _release(release)
     rows = _agent(agent)
-
-    # Plan every staged path before anything is created or downloaded.
-    plan = _Plan()
-    for name in producer.payload.BINARIES:
-        plan.add(f"bin/{name}", "payload", None, 0o755, f"payload:{name}")
-    for row in rows:
-        plan.add(AGENT + row["path"], "agent", row,
-                 int(_installed_mode(row), 8), f"agent:{row['path']}")
-    for name, origin in SOURCE_DOCS.items():
-        plan.source(source, DOC + name, origin)
-        intake._require(
-            name not in PRODUCT_NOTICES
-            or intake._sha(plan.entries[DOC + name][1]) == PRODUCT_NOTICES[name],
-            f"candidate file {origin} is not the reviewed product notice")
-    for name, origin in AGENT_DOCS.items():
-        row = next(row for row in rows if row["path"] == origin)
-        plan.add(DOC + name, "agent", row, 0o644, f"agent:{origin}")
-    plan.source(source, f"share/applications/{APP_ID}.desktop",
-                PLATFORM + f"{APP_ID}.desktop")
-    plan.source(source, f"share/mime/packages/{APP_ID}.xml",
-                PLATFORM + f"{APP_ID}.mime.xml")
-    template = PLATFORM + f"{APP_ID}.metainfo.xml.in"
-    plan.add(METAINFO, "bytes",
-             _metainfo(_source_bytes(source, template), binding, release),
-             0o644, f"rendered:{template}")
-    for size in ICON_SIZES:
-        name = f"{size}x{size}/apps/{APP_ID}.png"
-        plan.source(source, "share/icons/hicolor/" + name, ICONS + name)
-    plan.finish()
+    # Resolve everything before anything is created or downloaded.
+    plan = _plan(release, binding, rows, source) if staged is None else None
     members = _kit_plan(kind, source, tools)
     if members and image is None:
         # As build_agent: a host that is no locked runner image is refused
@@ -237,9 +242,14 @@ def assemble(kind: str, release: package_inputs.ReleaseInputs,
         image = package_tools.host_image(tools)
 
     root = work / kind
-    _new_directory(root)
-    stage, kit, evidence = root / "stage", root / "kit", root / "evidence"
-    files, origins = _stage(plan, stage, agent.root, release, facts)
+    if staged is None:
+        _new_directory(root)
+        staged = _stage_tree(plan, root, release, facts, agent, rows)
+    else:
+        _verify_staged(staged, _identity(release, agent, rows))
+        _new_directory(root)
+    tree, files, origins = staged.stage, dict(staged.files), staged.origins
+    kit, evidence = root / "kit", root / "evidence"
     _fetch_kit(members, tools, root / "tools", opener, image, zstd)
     _mkdir(kit)
     for name, member in members.items():
@@ -268,17 +278,14 @@ def assemble(kind: str, release: package_inputs.ReleaseInputs,
     intake._require(len(raw) <= intake.MAX_APPROVAL_BYTES,
                     "package document exceeds the lane's size limit")
     _write(kit / "approval.json", raw, 0o644)
-    for tree in (stage, kit, evidence):
-        _fix_times(tree)
+    for written in (kit, evidence):
+        _fix_times(written)
 
-    kit_archive, auxiliary_archive = root / "approval.zip", root / "auxiliary.zip"
+    kit_archive, auxiliary_archive = root / "approval.zip", staged.auxiliary_archive
     _zip(kit_archive, [(name, kit / name, 0o644 if name == "approval.json"
                         else members[name]["mode"])
                        for name in ("approval.json", *members)
                        if name == "approval.json" or "raw" in members[name]])
-    _zip(auxiliary_archive, [
-        (name, stage / name, int(row["mode"], 8))
-        for name, row in files.items() if name not in producer.BINARIES])
     digests = {}
     for path, limit in ((kit_archive, intake.MAX_APPROVAL_ARCHIVE_BYTES),
                         (auxiliary_archive, intake.MAX_AUXILIARY_ARCHIVE_BYTES)):
@@ -302,7 +309,7 @@ def assemble(kind: str, release: package_inputs.ReleaseInputs,
 
     tarball = kind == "tar"
     return Artifacts(
-        kind=kind, root=root, stage=stage, kit=kit,
+        kind=kind, root=root, stage=tree, kit=kit,
         approval=kit / "approval.json", approval_sha256=pin,
         approval_artifact=(intake.APPROVAL_ARTIFACT_NAME if tarball
                            else f"intcad-linux-{kind}-approval"),
@@ -315,6 +322,106 @@ def assemble(kind: str, release: package_inputs.ReleaseInputs,
         files=MappingProxyType(files), file_count=len(files),
         total_bytes=sum(row["size"] for row in files.values()),
     )
+
+
+def _arguments(release, agent, work, source):
+    intake._require(type(release) is package_inputs.ReleaseInputs,
+                    "invalid release inputs")
+    intake._require(type(agent) is package_tools.AgentBuild,
+                    "invalid agent build")
+    intake._require(isinstance(work, Path) and work.is_absolute(),
+                    "package work directory must be absolute")
+    intake._require(isinstance(source, Path) and source.is_absolute()
+                    and source.is_dir() and not source.is_symlink(),
+                    "candidate source tree is missing")
+
+
+def _plan(release, binding, rows, source):
+    """Plan every staged path; nothing is created."""
+    plan = _Plan()
+    for name in producer.payload.BINARIES:
+        plan.add(f"bin/{name}", "payload", None, 0o755, f"payload:{name}")
+    for row in rows:
+        plan.add(AGENT + row["path"], "agent", row,
+                 int(_installed_mode(row), 8), f"agent:{row['path']}")
+    for name, origin in SOURCE_DOCS.items():
+        plan.source(source, DOC + name, origin)
+        intake._require(
+            name not in PRODUCT_NOTICES
+            or intake._sha(plan.entries[DOC + name][1]) == PRODUCT_NOTICES[name],
+            f"candidate file {origin} is not the reviewed product notice")
+    for name, origin in AGENT_DOCS.items():
+        row = next(row for row in rows if row["path"] == origin)
+        plan.add(DOC + name, "agent", row, 0o644, f"agent:{origin}")
+    plan.source(source, f"share/applications/{APP_ID}.desktop",
+                PLATFORM + f"{APP_ID}.desktop")
+    plan.source(source, f"share/mime/packages/{APP_ID}.xml",
+                PLATFORM + f"{APP_ID}.mime.xml")
+    template = PLATFORM + f"{APP_ID}.metainfo.xml.in"
+    plan.add(METAINFO, "bytes",
+             _metainfo(_source_bytes(source, template), binding, release),
+             0o644, f"rendered:{template}")
+    for size in ICON_SIZES:
+        name = f"{size}x{size}/apps/{APP_ID}.png"
+        plan.source(source, "share/icons/hicolor/" + name, ICONS + name)
+    plan.finish()
+    return plan
+
+
+def _identity(release, agent, rows):
+    """Digest of everything a staged tree is derived from, bar the source."""
+    return intake._sha(_encode({
+        "binding": release.binding, "bindingSha256": release.binding_sha256,
+        "createdAt": release.created_at, "linuxFacts": release.linux_facts,
+        "agentJsonSha256": agent.agent_json_sha256, "inventory": list(rows),
+    }))
+
+
+def _stage_tree(plan, root, release, facts, agent, rows):
+    """Write ``root/stage`` and ``root/auxiliary.zip`` from a finished plan."""
+    tree, archive = root / "stage", root / "auxiliary.zip"
+    files, origins = _stage(plan, tree, agent.root, release, facts)
+    _fix_times(tree)
+    _zip(archive, [(name, tree / name, int(row["mode"], 8))
+                   for name, row in files.items()
+                   if name not in producer.BINARIES])
+    return Staged(
+        root=root, stage=tree, auxiliary_archive=archive,
+        auxiliary_archive_sha256=intake._hash_path(archive)[1],
+        files=MappingProxyType(files), origins=MappingProxyType(origins),
+        identity=_identity(release, agent, rows))
+
+
+def _verify_staged(staged, identity):
+    """Read a staged tree and its archive back before another lane uses them."""
+    intake._require(staged.identity == identity,
+                    "staged tree is for another release or agent")
+    seen = set()
+    try:
+        for current, _, names in os.walk(staged.stage):
+            for name in names:
+                path = Path(current) / name
+                relative = path.relative_to(staged.stage).as_posix()
+                row = staged.files.get(relative)
+                with producer._regular(path) as stream:
+                    info = os.fstat(stream.fileno())
+                    intake._require(
+                        row is not None and info.st_nlink == 1
+                        and f"{stat.S_IMODE(info.st_mode):04o}" == row["mode"]
+                        and producer._measure(stream)
+                        == (row["size"], row["sha256"]),
+                        "staged tree differs from its inventory")
+                seen.add(relative)
+    except (OSError, producer.Refused):
+        raise Refused("staged tree differs from its inventory") from None
+    intake._require(seen == set(staged.files),
+                    "staged tree differs from its inventory")
+    try:
+        digest = intake._hash_path(staged.auxiliary_archive)[1]
+    except (OSError, Refused):
+        raise Refused("auxiliary archive differs from the staged tree") from None
+    intake._require(digest == staged.auxiliary_archive_sha256,
+                    "auxiliary archive differs from the staged tree")
 
 
 def _release(release):
