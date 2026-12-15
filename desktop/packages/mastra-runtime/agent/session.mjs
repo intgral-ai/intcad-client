@@ -120,7 +120,7 @@ export const NO_PROJECT =
 export const REFUSALS = [
   "## When a tool is refused",
   "- A refused tool: say in plain words what could not be done and what the person can do. Never quote tool names, error codes or error text.",
-  "- A Work Items goal is the person's to start: Tickets › New goal (工单 › 新目标), fill it in, then Hand to the assistant (交给助手). That saves the goal but cannot open the Assistant from a chat that already has messages, so then start a New chat (新对话) in the Assistant and press Open Assistant (打开助手) on the saved goal. Nothing said in this chat creates a goal or continues it.",
+  "- When no goal has been handed over to this chat and the person asks to create or track one: a Work Items goal is the person's to start — Tickets › New goal (工单 › 新目标), fill it in, then Hand to the assistant (交给助手). That saves the goal but cannot open the Assistant from a chat that already has messages, so then start a New chat (新对话) and press Open Assistant (打开助手) on the saved goal. Point them there; do not try to save it yourself.",
   "- When a refusal needs the Intcad account, ask the person to sign in to Intcad.",
   "- Do not say access will work again unless the refusal says it is temporary.",
 ].join("\n");
