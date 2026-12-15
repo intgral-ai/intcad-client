@@ -715,8 +715,13 @@ fn open_assistant_action(fixture: &mut Goal, id: &str, title: Option<&str>) -> V
     let inbox = fixture.inbox(|inbox| inbox["goals"].as_array().unwrap().iter()
         .any(|goal| goal["goal"] == id && title.is_none_or(|title| goal["title"] == title)));
     let goal = inbox["goals"].as_array().unwrap().iter().find(|goal| goal["goal"] == id).unwrap();
-    json!({"type":"ticket_work_items_resume_goal","context":fixture.state()["workItemsContext"],
-        "generation":inbox["generation"],"goal":id,"seen":goal["seen"]})
+    let mut action = json!({"type":"ticket_work_items_resume_goal","context":fixture.state()["workItemsContext"],
+        "generation":inbox["generation"],"goal":id,"seen":goal["seen"]});
+    // The person's press carries the live attempt, as the page's own state does.
+    if let Some(attempt) = ui::tickets::test_handoff_attempt_id(&fixture.app) {
+        action["attempt"] = json!(attempt);
+    }
+    action
 }
 
 fn await_preset(fixture: &mut Goal) {
@@ -3251,6 +3256,33 @@ fn a_missing_or_unreadable_design_ends_with_the_plain_notice() {
         assert!(goal_offers_open(&mut fixture, &id), "the goal is released");
         assert_eq!(ui::agent_chat::test_handoff_pending(&fixture.app), None);
     }
+}
+
+#[test]
+fn a_second_open_press_during_the_open_is_busy_and_the_first_hand_off_continues() {
+    let mut fixture = Goal::bare();
+    ready_assistant(&mut fixture);
+    let receipt = delegate(&mut fixture);
+    let id = receipt["item"].as_str().unwrap().to_owned();
+    let attempt = live_attempt(&mut fixture);
+    let first = open_assistant_attempt_action(&mut fixture, &id, Some(&attempt), true);
+    fixture.send(first).unwrap();
+    assert!(handoff_under_way(&mut fixture), "the first press starts the one attempt");
+    // The page can be pressed again while the open runs; it carries no attempt this time.
+    let mut second = open_assistant_action(&mut fixture, &id, None);
+    second.as_object_mut().unwrap().remove("attempt");
+    let refusal = fixture.send(second).unwrap_err();
+    assert!(refusal.contains("Another change is in progress"), "the second press is refused busy: {refusal}");
+    assert_eq!(live_attempt(&mut fixture), attempt, "the running attempt is not replaced");
+    assert!(handoff_under_way(&mut fixture), "the first hand-off keeps holding");
+    await_preset(&mut fixture);
+    let sent: Vec<String> = fixture.app.agent_chat.items.iter().filter_map(|item| match item {
+        ui::agent_chat::Item::User { text, .. } => Some(text.clone()),
+        _ => None,
+    }).collect();
+    assert_eq!(sent.len(), 1, "the first hand-off reached its first turn: {sent:?}");
+    assert!(sent[0].contains("contribution copy"), "{sent:?}");
+    assert!(!handoff_under_way(&mut fixture), "the first turn started: the hold ends");
 }
 
 #[test]
