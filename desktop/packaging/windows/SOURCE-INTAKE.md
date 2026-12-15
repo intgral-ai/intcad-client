@@ -106,7 +106,7 @@ licence texts, the receipt and the probes name the files inside it:
 | `mastra-agent/node_modules/@libsql/win32-x64-msvc/VCRUNTIME140.dll` | `vc-runtime-files.json` target | `vc-runtime.ps1 -Action Stage` from the licensed `VC\Redist` tree |
 | `mastra-agent/node_modules/@ast-grep/napi/` | `agent-runtime-probe.mjs` (`require('@ast-grep/napi')`) | Held builder's install of the same lock (`@ast-grep/napi-win32-x64-msvc` optional dependency) |
 | `mastra-agent/node_modules/@ast-grep/napi-win32-x64-msvc/VCRUNTIME140.dll` | `vc-runtime-files.json` target | `vc-runtime.ps1 -Action Stage` from the licensed `VC\Redist` tree |
-| `LICENSE-MIT`, `LICENSE-APACHE`, `THIRD-PARTY-LICENSES.txt` in the installation folder | `INTCAD-LICENSE.rtf`, `VC-RUNTIME-TERMS.txt` §intro | Missing from this repository. `desktop/packaging/linux/package.sh:109` requires these as source files at the desktop root (`$ROOT`); that is a source prerequisite and says nothing about a package layout. For Windows, `solidcraft.wxs:154`, `:155` and `:157` install them from `$(var.BinDir)`, so the Windows stage must place them in `BinDir`. |
+| `LICENSE-MIT`, `LICENSE-APACHE`, `THIRD-PARTY-LICENSES.txt` in the installation folder | `INTCAD-LICENSE.rtf`, `VC-RUNTIME-TERMS.txt` §intro | Missing from this repository. `desktop/packaging/linux/package.sh:109` requires these as source files at the desktop root (`$ROOT`); that is a source prerequisite and says nothing about a package layout. For Windows, `solidcraft.wxs:159`, `:160` and `:162` install them from `$(var.BinDir)`, so the Windows stage must place them in `BinDir`. |
 
 The probes' remaining paths are process-local, not package paths: they pass
 `process.cwd()` as the agent folder, `agent-runtime-probe.mjs` builds
@@ -145,7 +145,13 @@ Consumer wiring checked at import time:
   The client's hold stub produces no such file.
 - The WiX inputs are wired in the template, not in this repository's runner:
   `solidcraft.wxs:70` points `WixUILicenseRtf` at `INTCAD-LICENSE.rtf`, `:72`
-  and `:83` use `INTCAD_RUNTIME_TERMS`, and `:175` installs `$(var.AssentPath)`.
+  and `:88` use `INTCAD_RUNTIME_TERMS`, and `:183` installs `$(var.AssentPath)`.
+  Since the upgrade fix, the launch condition (`:88`) also lets through an
+  installed copy's repair and removal and a major upgrade, which the in-app
+  updater runs with `/passive`, and `:182` installs the assent record only when
+  the licence page (full UI) or `INTCAD_RUNTIME_TERMS=1` was the assent. An
+  upgrade without either leaves no record, and the app asks at first start;
+  `vc-runtime-compliance.md` states the flow.
 
 Licence page (corrected after import). The imported `INTCAD-LICENSE.rtf` stated
 a shortened agreement instead of the confirmed terms, and nothing on it said
@@ -186,6 +192,6 @@ Requirements for the release workflow that will call these files:
   without the terms file, while the donor's `scripts/ci/package_contents.py:56-61`
   (`VC_RUNTIME_REQUIRED`) checks only the other four.
 - A caller that sets `HasMastraAgent=1` must pass both WiX inputs: `LicenseRtf`
-  (`solidcraft.wxs:70`) and `AssentPath` (`:175`). The donor runner supplied
+  (`solidcraft.wxs:70`) and `AssentPath` (`:183`). The donor runner supplied
   both; the client hold stub supplies neither, and the template's build comment
   (`:7`) does not list them.

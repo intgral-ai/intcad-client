@@ -216,12 +216,16 @@ identities, credit and hold details:
   are reused in place by the private construction controller.
 - [Windows x64 MSI (6 inputs)](packaging/windows/SOURCE-INTAKE.md):
   installer identity and source inputs; the package entry point is held.
+  `solidcraft.wxs` is now `derived`: its runtime-terms launch condition lets
+  upgrades, repair and removal through, and the installer's acceptance record
+  is installed only when the terms were accepted in the installer (#204).
 - [Microsoft Visual C++ runtime (8 inputs)](packaging/windows/SOURCE-INTAKE.md#microsoft-visual-c-runtime-materials):
   terms, notice, licence page, payload receipt, staging helper, compliance
   record and two probes, imported verbatim under the 2026-12-14 owner decision
   (#204); no packaging entry point calls them yet. The licence page is now
   generated from the terms file by `tools/msi_licence_page.py`, and the
-  compliance record describes it; both rows are `derived`.
+  compliance record describes it and the acceptance flow for MSI upgrades;
+  both rows are `derived`.
 - [macOS ARM64 DMG (10 inputs)](packaging/macos/PROVENANCE.md):
   app identity and disk image inputs; the package entry point is held.
 
