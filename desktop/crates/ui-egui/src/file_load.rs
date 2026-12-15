@@ -61,6 +61,8 @@ pub struct Request {
     pub design: Option<String>,
     /// The chat turn that requested the load. It must still be current when the file lands.
     pub(crate) chat_turn: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// The goal hand-off that asked for this open: an ended attempt discards its result.
+    pub handoff: Option<String>,
 }
 
 impl Request {
@@ -74,6 +76,7 @@ impl Request {
             allow_hosts: Vec::new(),
             design: None,
             chat_turn: None,
+            handoff: None,
         }
     }
     fn insert(&self) -> bool {
@@ -475,6 +478,7 @@ pub fn control(app: &mut SolveApp, mut req: crate::control::ControlRequest) -> O
         allow_hosts: Vec::new(),
         design: None,
         chat_turn: req.chat_turn,
+        handoff: None,
     };
     let _ = begin_request(app, request);
     None
@@ -1113,6 +1117,13 @@ pub fn tick(app: &mut SolveApp, ctx: &egui::Context) {
     if let Some(job) = result
         && let Some(running) = app.file_load.running.take()
     {
+        // The hand-off ended while its design was loading: do not adopt or switch to it for
+        // that purpose. Its own tab is not opened by this result.
+        #[cfg(not(target_arch = "wasm32"))]
+        if running.request.handoff.as_ref().is_some_and(|attempt| !crate::tickets::handoff_attempt_matches(app, attempt)) {
+            running.request.answer(Err("the hand-off ended before the design opened".into()));
+            return;
+        }
         let request = &running.request;
         match job {
             Ok(made) if request.kind == Kind::ExportDxf => {
