@@ -130,7 +130,13 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   const owned = useContext(WorkItemsOwned);
   const { context, detail, items } = view;
   const byId = new Map(items.map(row => [row.id, row]));
-  const open = (id: string) => post({ type: 'ticket_work_items_open', context, id });
+  // Opening can be refused when the view it was named in is no longer current: say so
+  // on the page instead of leaving the press with no visible effect.
+  const [openNotice, setOpenNotice] = useState<string | null>(null);
+  const open = (id: string) => {
+    setOpenNotice(null);
+    ask({ type: 'ticket_work_items_open', context, id }, ok => setOpenNotice(ok ? null : words.workItemsOpenStale));
+  };
   const heading = useRef<HTMLHeadingElement>(null);
   const focusDetail = useCallback(() => heading.current?.focus(), []);
   const previous = useRef<string | null>(null);
@@ -625,7 +631,13 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
     if (!goalPage || !goalPin || !flowGoal || !canComment || goalReadOnly || acceptanceBlocked) return;
     const request = { page: goalPage, context, item: flowGoal.goal, tip: goalPin.tip, request: workItemRequestId() };
     setAcceptanceRequest(request);
-    post({ type: 'ticket_work_items_goal_accept_review', ...request });
+    setOpenNotice(null);
+    ask({ type: 'ticket_work_items_goal_accept_review', ...request }, ok => {
+      if (!ok) {
+        setAcceptanceRequest(undefined);
+        setOpenNotice(words.workItemsOpenStale);
+      }
+    });
   };
   const review = goalItem && goalPage && <WorkItemsGoalView
     key={`${goalPage}/${goalItem}`} page={goalPage} context={context} item={goalItem} pin={goalPin || undefined}
@@ -653,9 +665,13 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
       </div>;
     }
     if (inbox?.humanControlsReady && inbox.words && ['confirm', 'choose', 'setTarget', 'carry'].includes(next.kind)) return null;
+    const reviewEntry = (variant: 'primary' | 'ghost') => canComment && !goalReadOnly && goalPage && goalPin && <Button
+      ref={variant === 'primary' ? acceptanceButton : undefined} size="sm" variant={variant}
+      disabled={acceptanceBlocked} onClick={openAcceptance}>{words.workItemsAcceptReview}</Button>;
+    const reviewBlocked = canComment && !goalReadOnly && goalPage && goalPin && acceptanceBlocked &&
+      <p data-work-items-review-blocked className="text-xs text-muted-foreground">{words.workItemsAcceptReviewBlocked}</p>;
     switch (next.kind) {
-      case 'review': return canComment && !goalReadOnly && goalPage && goalPin && <Button ref={acceptanceButton} size="sm" variant="primary"
-        disabled={acceptanceBlocked} onClick={openAcceptance}>{words.workItemsAcceptReview}</Button>;
+      case 'review': return <>{reviewEntry('primary')}{reviewBlocked}</>;
       case 'new': return canWrite && <Button size="sm" variant="primary" disabled={!view.createBase || owned || !designs.length}
         onClick={() => createGoal(flowGoal)}>{next.action}</Button>;
       case 'retry': return <Button size="sm" onClick={refresh}>{next.action}</Button>;
@@ -666,8 +682,14 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
       case 'setTarget': return canWrite && inbox && flowRequest && <MissingDestination
         key={`${context}/${flowGoal.goal}`} goal={flowGoal} request={flowRequest} inbox={inbox} context={context}
         blocked={owned || goalBlocks} words={words} />;
-      case 'openAssistant': return canWrite && <Button size="sm" disabled={owned || goalBlocks}
-        onClick={() => openAssistant(flowGoal)}>{next.action}</Button>;
+      case 'openAssistant': return canWrite && <>
+        <div className="mt-2 flex flex-wrap gap-2">
+          <Button size="sm" variant="primary" disabled={owned || goalBlocks}
+            onClick={() => openAssistant(flowGoal)}>{next.action}</Button>
+          {next.second && reviewEntry('ghost')}
+        </div>
+        {next.second && reviewBlocked}
+      </>;
       case 'continue': return canWrite && <Button size="sm" variant="primary" disabled={owned || goalBlocks}
         onClick={() => post({ type: 'ticket_work_items_continue_goal', context, goal: flowGoal.goal })}>{next.action}</Button>;
       default: return null;
@@ -712,6 +734,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
         goalTitle={editingGoal?.title} canReturn={canReturnToMain && !owned} />
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
         {handoffNotice && <p role="status" className="mb-3 text-sm">{handoffNotice}</p>}
+        {openNotice && <p role="alert" data-work-items-open-notice className="mb-3 text-sm">{openNotice}</p>}
         {!editor && pendingHandoff && <div role="status" className="mb-3 space-y-2 text-sm">
           <p>{pendingHandoff.partial ? words.workItemsHandoffPartial : words.workItemsHandoffUnlinked}</p>
           {pendingRecorded.length > 0 && <ul className="list-disc pl-5">
