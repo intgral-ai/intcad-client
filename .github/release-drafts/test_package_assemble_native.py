@@ -44,6 +44,7 @@ WINDOWS = "x86_64-pc-windows-msvc"
 MACOS = "aarch64-apple-darwin"
 WXS = (HERE / "fixtures/client-ee4c57f-desktop-solidcraft.wxs").read_bytes()
 PLIST = (HERE / "fixtures/client-ee4c57f-desktop-Info.plist.in").read_bytes()
+PAGE = (HERE / "fixtures/client-9d64786-desktop-INTCAD-LICENSE.rtf").read_bytes()
 HARVEST = '      <Files Include="$(var.BinDir)\\mastra-agent\\**" />'
 SIGNER = ("CN=Microsoft Windows Software Compatibility Publisher, "
           "O=Microsoft Corporation, L=Redmond, S=Washington, C=US")
@@ -67,7 +68,8 @@ NATIVE_SOURCES = {
     "desktop/assets/platforms/windows/solidcraft.wxs": WXS,
     "desktop/assets/platforms/windows/solidcraft.en-us.wxl": b"<WixLocalization/>\n",
     "desktop/assets/icons/app/windows/exports/solidcraft.ico": b"\0\0\1\0 fixture ico",
-    "desktop/packaging/windows/INTCAD-LICENSE.rtf": b"{\\rtf1\\ansi regenerated page}\n",
+    # The page PR #220 regenerated, as develop 9d647860 carries it.
+    "desktop/packaging/windows/INTCAD-LICENSE.rtf": PAGE,
     "desktop/packaging/windows/vc-runtime-files.json": RECEIPT_RAW,
     "desktop/packaging/windows/VC-RUNTIME-NOTICE.txt": b"vc notice\n",
     "desktop/packaging/windows/VC-RUNTIME-TERMS.txt": b"vc terms\n",
@@ -549,7 +551,12 @@ class MsiTests(NativeCase):
             cases["no harvest"])
         self.refused("harvest", "msi")
 
-    def test_the_old_licence_page_is_refused(self):
+    def test_the_regenerated_licence_page_is_taken_and_the_old_one_refused(self):
+        artifacts = self.native("msi")
+        self.assertEqual((artifacts.kit / "INTCAD-LICENSE.rtf").read_bytes(), PAGE)
+        page = json.loads(artifacts.evidence["noticeDisposition"].read_bytes())["licencePage"]
+        self.assertEqual(page["sha256"], "sha256:29c35f6c99fdd3bf75c5b4f7dfd350571f4a1"
+                                         "18cfe1b93161ba49ff0c5537b1f")
         self.assertIn("sha256:879d8aaedecdc173c64bd056982d4a959ab97c41fb1c0176ae91dc32fb4b2b69",
                       native_assemble.REFUSED_LICENCE_PAGES)
         page = NATIVE_SOURCES["desktop/packaging/windows/INTCAD-LICENSE.rtf"]
