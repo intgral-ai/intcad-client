@@ -15,7 +15,7 @@ import hashlib
 import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
 import stat
 import tarfile
@@ -49,6 +49,7 @@ SOURCE_FILES = {
        for name in ("LICENSE-MIT", "LICENSE-APACHE", "NOTICE")},
     "desktop/packages/assistant-web/THIRD-PARTY-NOTICES.txt": b"assistant\n",
     "desktop/packaging/notices/WEB-VIEW-PLATFORM-NOTICES.txt": b"web view\n",
+    "desktop/packaging/notices/README": b"keeps the folder in the tree\n",
     f"desktop/assets/platforms/linux/{APP}.desktop": b"[Desktop Entry]\n",
     f"desktop/assets/platforms/linux/{APP}.mime.xml": b"<mime-info/>\n",
     f"desktop/assets/platforms/linux/{APP}.metainfo.xml.in":
@@ -195,6 +196,15 @@ class Case(unittest.TestCase):
             linux_payload=self.payload, linux_facts=self.facts,
             native_payloads={}, native_facts={},
         )
+        self.rebind()
+
+    def rebind(self):
+        """Make the fixture source, as it is now, the admitted tree."""
+        tree = package_inputs._hash_directory(self.source, PurePosixPath(""), {})
+        self.binding = {**self.binding, "sourceTree": tree}
+        self.facts = {**self.facts, "sourceTree": tree}
+        self.release = dataclasses.replace(
+            self.release, binding=self.binding, linux_facts=self.facts)
 
     def agent(self, **changes):
         raw = (self.agent_root / "agent.json").read_bytes()
@@ -211,7 +221,11 @@ class Case(unittest.TestCase):
         )
         return dataclasses.replace(build, **changes)
 
-    def assemble(self, kind, work="work", **changes):
+    def assemble(self, kind, work="work", rebind=True, **changes):
+        # By default the admitted tree is the fixture source as it now is, so
+        # a test that edits the source tests the edit, not the drift.
+        if rebind and "release" not in changes:
+            self.rebind()
         options = {"source": self.source, "opener": Opener(self.bodies),
                    "image": JAMMY}
         arguments = {"release": self.release, "agent": None, "tools": self.lock}
@@ -430,12 +444,79 @@ class AssembleTests(Case):
         notice = self.source / NOTICES / "NOTICE"
         notice.unlink()
         notice.symlink_to(outside)
-        self.refuses("not a regular file")
+        self.refuses("not a regular file", rebind=False)
         notice.unlink()
         notice.write_bytes(SOURCE_FILES[NOTICES + "NOTICE"])
         shutil.move(self.source / "desktop/packaging", self.root / "moved")
         (self.source / "desktop/packaging").symlink_to(self.root / "moved")
-        self.refuses("outside the candidate")
+        self.refuses("not a regular file", rebind=False)
+
+    def test_refuses_a_source_that_is_not_the_admitted_tree(self):
+        recipe = self.source / "desktop/packaging/linux/nfpm.yaml"
+        raw = recipe.read_bytes()
+        cases = {
+            "changed recipe": lambda: recipe.write_bytes(raw + b"# changed\n"),
+            "added file": lambda: (self.source / "desktop/extra").write_bytes(b"x"),
+            "executable recipe": lambda: recipe.chmod(0o755),
+            "removed file": lambda: (
+                self.source / "desktop/packaging/notices/README").unlink(),
+        }
+        for label, change in cases.items():
+            with self.subTest(label):
+                self.rebind()
+                change()
+                for kind in ("tar", "deb"):
+                    self.refuses("differs from the admitted tree", kind=kind,
+                                 rebind=False)
+                with self.assertRaisesRegex(assemble_module.Refused,
+                                            "differs from the admitted tree"):
+                    assemble_module.stage(self.release, self.agent(),
+                                          self.root / f"stage-{label[:5]}",
+                                          source=self.source)
+
+    def test_a_source_file_is_verified_again_when_it_is_read(self):
+        real = package_inputs.read_candidate
+        for name, kind in (("desktop/packaging/linux/postinst.sh", "deb"),
+                           ("desktop/packaging/linux/AppRun", "appimage"),
+                           (f"desktop/assets/platforms/linux/{APP}.desktop", "tar"),
+                           ("desktop/ATTRIBUTION.md", "tar")):
+            def then_change(source, release, name=name):
+                candidate = real(source, release)
+                (source / name).write_bytes(b"changed after the tree was read\n")
+                return candidate
+
+            with self.subTest(name), patch.object(
+                    package_inputs, "read_candidate", side_effect=then_change):
+                self.refuses("differs from the admitted tree", kind=kind)
+
+    def test_evidence_names_the_admitted_tree_and_each_source_blob(self):
+        def blob(raw):
+            return hashlib.sha1(b"blob %d\0" % len(raw) + raw).hexdigest()
+
+        artifacts = self.assemble("deb", "blobs")
+        tree = self.binding["sourceTree"]
+        for key, path in artifacts.evidence.items():
+            with self.subTest(key):
+                self.assertEqual(json.loads(path.read_bytes())["source"], {
+                    "revision": self.binding["sourceRevision"], "tree": tree})
+        toolchain = json.loads(artifacts.evidence["toolchain"].read_bytes())
+        self.assertEqual(
+            {row["member"]: row.get("gitBlob") for row in toolchain["members"]},
+            {"nfpm": None, "dpkg-deb": None,
+             "nfpm.yaml": blob(RECIPE), "postinst.sh": blob(SCRIPT)})
+        notices = json.loads(
+            artifacts.evidence["noticeDisposition"].read_bytes())["notices"]
+        self.assertEqual(notices["share/doc/intcad/NOTICE"]["gitBlob"],
+                         blob(SOURCE_FILES[NOTICES + "NOTICE"]))
+        self.assertNotIn("gitBlob",
+                         notices["share/doc/intcad/MASTRA-AGENT-NODE-LICENSE.txt"])
+        inventory = json.loads(artifacts.inventory.read_bytes())["files"]
+        self.assertEqual(
+            inventory[f"share/metainfo/{APP}.metainfo.xml"]["templateGitBlob"],
+            blob(SOURCE_FILES[f"desktop/assets/platforms/linux/{APP}.metainfo.xml.in"]))
+        self.assertEqual(
+            inventory[f"share/applications/{APP}.desktop"]["gitBlob"],
+            blob(SOURCE_FILES[f"desktop/assets/platforms/linux/{APP}.desktop"]))
 
     def test_refuses_missing_licence_files(self):
         for name in (NOTICES + "LICENSE-MIT", NOTICES + "LICENSE-APACHE",
@@ -496,6 +577,8 @@ class SharedStageTests(Case):
     """One staged tree serves the four lanes without weakening a lane's checks."""
 
     def shared(self, name="shared", **changes):
+        if "release" not in changes:
+            self.rebind()
         return assemble_module.stage(
             changes.get("release", self.release), changes.get("agent") or self.agent(),
             self.root / name, source=self.source)
@@ -530,6 +613,20 @@ class SharedStageTests(Case):
         (self.agent_root / "agent/main.mjs").write_bytes(b"another build\n")
         self.refuses("another release or agent", staged=staged)
         self.refuses("invalid staged tree", staged=object())
+
+    def test_refuses_a_staged_tree_with_another_source(self):
+        staged = self.shared()
+        # Another directory, however alike, must itself be the admitted tree.
+        other = self.root / "other-source"
+        shutil.copytree(self.source, other)
+        self.assemble("deb", "same-tree", staged=staged, source=other, rebind=False)
+        (other / "desktop/packaging/linux/postinst.sh").write_bytes(b"#!/bin/sh\ncurl x\n")
+        self.refuses("differs from the admitted tree", kind="deb", staged=staged,
+                     source=other, rebind=False)
+        # A release admitted with that other tree is another release.
+        (self.source / "desktop/packaging/linux/postinst.sh").write_bytes(
+            b"#!/bin/sh\ncurl x\n")
+        self.refuses("another release or agent", kind="deb", staged=staged)
 
     def test_refuses_a_staged_tree_or_archive_changed_after_staging(self):
         staged = self.shared()

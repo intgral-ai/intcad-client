@@ -45,7 +45,13 @@ mode unless the lane fixes it (``_installed_mode``); each change is listed in
 the release run's creation date. File owners are not part of the output: the
 lanes rebuild the tree themselves and the packagers write owner 0.
 
-Refused: an agent that is not for Linux x86-64, an agent folder that differs
+The source directory is bound to the release: ``stage`` and ``assemble`` each
+re-hash it to the binding's admitted Git tree, a staged tree carries that tree
+in its identity, every file read from the source is verified against the tree
+again as it is read, and the evidence names the tree and each file's Git blob.
+
+Refused: a source that is not the admitted tree, an agent that is not for
+Linux x86-64, an agent folder that differs
 from its ``AgentBuild``, a staged path that collides with another (also by
 case, or a file where a directory is needed), a source file reached through a
 link or outside the admitted tree, a missing or empty licence, notice or
@@ -190,6 +196,7 @@ class Staged:
     auxiliary_archive_sha256: str
     files: Mapping[str, Mapping[str, object]]
     origins: Mapping[str, str]
+    source_blobs: Mapping[str, tuple]
     identity: str
 
 
@@ -204,10 +211,11 @@ def stage(release: package_inputs.ReleaseInputs,
     """
     _arguments(release, agent, work, source)
     binding, facts = _release(release)
+    candidate = package_inputs.read_candidate(source, release)
     rows = _agent(agent)
-    plan = _plan(release, binding, rows, source)
+    plan = _plan(release, binding, rows, candidate)
     _new_directory(work)
-    return _stage_tree(plan, work, release, facts, agent, rows)
+    return _stage_tree(plan, work, release, facts, agent, rows, candidate)
 
 
 def assemble(kind: str, release: package_inputs.ReleaseInputs,
@@ -217,8 +225,10 @@ def assemble(kind: str, release: package_inputs.ReleaseInputs,
              zstd: Path | None = None) -> Artifacts:
     """Write one lane's document, kit and evidence for a staged Linux package.
 
-    ``source`` is the tree ``export_candidate`` wrote for this release.
-    ``staged`` is the tree ``stage`` wrote for this release and agent; it is
+    ``source`` is the tree ``export_candidate`` wrote for this release. It is
+    not trusted as a directory: it is re-hashed to the admitted Git tree
+    (``package_inputs.read_candidate``), and every file taken from it is
+    verified against that tree again as it is read. ``staged`` is the tree ``stage`` wrote for this release and agent; it is
     read back in full against its inventory before it is used. Without it the
     tree is staged here, in ``work/<kind>``. ``opener`` downloads the pinned
     kit tools; ``image`` is the runner image of this host (detected when
@@ -232,10 +242,11 @@ def assemble(kind: str, release: package_inputs.ReleaseInputs,
     intake._require(staged is None or type(staged) is Staged,
                     "invalid staged tree")
     binding, facts = _release(release)
+    candidate = package_inputs.read_candidate(source, release)
     rows = _agent(agent)
     # Resolve everything before anything is created or downloaded.
-    plan = _plan(release, binding, rows, source) if staged is None else None
-    members = _kit_plan(kind, source, tools)
+    plan = _plan(release, binding, rows, candidate) if staged is None else None
+    members = _kit_plan(kind, candidate, tools)
     if members and image is None:
         # As build_agent: a host that is no locked runner image is refused
         # unless the caller names it a reference host.
@@ -244,9 +255,9 @@ def assemble(kind: str, release: package_inputs.ReleaseInputs,
     root = work / kind
     if staged is None:
         _new_directory(root)
-        staged = _stage_tree(plan, root, release, facts, agent, rows)
+        staged = _stage_tree(plan, root, release, facts, agent, rows, candidate)
     else:
-        _verify_staged(staged, _identity(release, agent, rows))
+        _verify_staged(staged, _identity(release, agent, rows, candidate))
         _new_directory(root)
     tree, files, origins = staged.stage, dict(staged.files), staged.origins
     kit, evidence = root / "kit", root / "evidence"
@@ -256,8 +267,9 @@ def assemble(kind: str, release: package_inputs.ReleaseInputs,
         if "raw" in member:
             _write(kit / name, member["raw"], member["mode"])
 
+    blobs = staged.source_blobs
     documents = _evidence(kind, release, binding, facts, agent, rows, tools,
-                          members, files, origins, image)
+                          members, files, origins, image, blobs, candidate)
     _mkdir(evidence)
     paths = {}
     for key, name in EVIDENCE_FILES.items():
@@ -267,7 +279,9 @@ def assemble(kind: str, release: package_inputs.ReleaseInputs,
     _write(inventory, _encode({
         "schemaVersion": 1, "kind": INVENTORY_KIND, "format": KINDS[kind],
         "target": TARGET, "bindingSha256": release.binding_sha256,
-        "files": {name: {**files[name], "origin": origins[name]}
+        "source": _source_identity(binding, candidate),
+        "files": {name: {**files[name], "origin": origins[name],
+                         **dict(blobs.get(name, ()))}
                   for name in sorted(files)},
     }), 0o644)
 
@@ -336,6 +350,10 @@ def _arguments(release, agent, work, source):
                     "candidate source tree is missing")
 
 
+def _source_identity(binding, candidate):
+    return {"revision": binding["sourceRevision"], "tree": candidate.tree}
+
+
 def _plan(release, binding, rows, source):
     """Plan every staged path; nothing is created."""
     plan = _Plan()
@@ -361,6 +379,7 @@ def _plan(release, binding, rows, source):
     plan.add(METAINFO, "bytes",
              _metainfo(_source_bytes(source, template), binding, release),
              0o644, f"rendered:{template}")
+    plan.blobs[METAINFO] = (("templateGitBlob", source.blobs[template][1]),)
     for size in ICON_SIZES:
         name = f"{size}x{size}/apps/{APP_ID}.png"
         plan.source(source, "share/icons/hicolor/" + name, ICONS + name)
@@ -368,16 +387,21 @@ def _plan(release, binding, rows, source):
     return plan
 
 
-def _identity(release, agent, rows):
-    """Digest of everything a staged tree is derived from, bar the source."""
+def _identity(release, agent, rows, candidate):
+    """Digest of everything a staged tree is derived from.
+
+    ``candidate`` is the source after it hashed to the admitted Git tree, so
+    a staged tree is bound to that tree and can only be used with it.
+    """
     return intake._sha(_encode({
+        "sourceTree": candidate.tree,
         "binding": release.binding, "bindingSha256": release.binding_sha256,
         "createdAt": release.created_at, "linuxFacts": release.linux_facts,
         "agentJsonSha256": agent.agent_json_sha256, "inventory": list(rows),
     }))
 
 
-def _stage_tree(plan, root, release, facts, agent, rows):
+def _stage_tree(plan, root, release, facts, agent, rows, candidate):
     """Write ``root/stage`` and ``root/auxiliary.zip`` from a finished plan."""
     tree, archive = root / "stage", root / "auxiliary.zip"
     files, origins = _stage(plan, tree, agent.root, release, facts)
@@ -389,7 +413,8 @@ def _stage_tree(plan, root, release, facts, agent, rows):
         root=root, stage=tree, auxiliary_archive=archive,
         auxiliary_archive_sha256=intake._hash_path(archive)[1],
         files=MappingProxyType(files), origins=MappingProxyType(origins),
-        identity=_identity(release, agent, rows))
+        source_blobs=MappingProxyType(dict(plan.blobs)),
+        identity=_identity(release, agent, rows, candidate))
 
 
 def _verify_staged(staged, identity):
@@ -502,6 +527,7 @@ class _Plan:
 
     def __init__(self):
         self.entries, self.origins, self._folded = {}, {}, set()
+        self.blobs = {}
 
     def add(self, name, kind, value, mode, origin):
         parts = name.split("/")
@@ -519,6 +545,7 @@ class _Plan:
     def source(self, source, name, origin):
         self.add(name, "bytes", _source_bytes(source, origin), 0o644,
                  f"source:{origin}")
+        self.blobs[name] = (("gitBlob", source.blobs[origin][1]),)
 
     def finish(self):
         directories = {str(parent).casefold() for name in self.entries
@@ -530,22 +557,13 @@ class _Plan:
                         "staged tree has too many files")
 
 
-def _source_bytes(source, relative, limit=MAX_SOURCE_FILE_BYTES):
-    """Read one regular, non-empty file that really lies in the admitted tree."""
-    path = source.joinpath(*relative.split("/"))
-    try:
-        info = path.lstat()
-    except OSError:
-        raise Refused(f"candidate file {relative} is missing") from None
-    intake._require(stat.S_ISREG(info.st_mode),
-                    f"candidate file {relative} is not a regular file")
-    inside = os.path.join(os.path.realpath(source), *relative.split("/"))
-    intake._require(os.path.realpath(path) == inside,
-                    f"candidate file {relative} is outside the candidate tree")
-    intake._require(info.st_size > 0, f"candidate file {relative} is empty")
-    intake._require(info.st_size <= limit,
-                    f"candidate file {relative} exceeds its size limit")
-    return intake._read_regular(path, limit, f"candidate file {relative}")
+def _source_bytes(candidate, relative, limit=MAX_SOURCE_FILE_BYTES):
+    """Read one non-empty file of the admitted tree, verified as it is read."""
+    intake._require(relative in candidate.blobs,
+                    f"candidate file {relative} is missing")
+    raw = package_inputs.read_candidate_file(candidate, relative, limit)
+    intake._require(bool(raw), f"candidate file {relative} is empty")
+    return raw
 
 
 def _metainfo(template, binding, release):
@@ -574,6 +592,7 @@ def _kit_plan(kind, source, tools):
         member = {"origin": origin, "name": value, "mode": mode, "limit": limit}
         if origin == "source":
             member["raw"] = _source_bytes(source, value, limit)
+            member["gitBlob"] = source.blobs[value][1]
         else:
             tool = tools.tool(value)
             member["tool"] = tool
@@ -668,12 +687,13 @@ def _approval(kind, binding, files, members, evidence):
 
 
 def _evidence(kind, release, binding, facts, agent, rows, tools, members,
-              files, origins, image):
+              files, origins, image, blobs, candidate):
     """Return the five evidence documents; none holds a path or a clock."""
     def document(name, **fields):
         return {"schemaVersion": 1, "kind": EVIDENCE_KIND, "document": name,
                 "format": KINDS[kind], "target": TARGET,
-                "bindingSha256": release.binding_sha256, **fields}
+                "bindingSha256": release.binding_sha256,
+                "source": _source_identity(binding, candidate), **fields}
 
     def host(value):
         return None if value is None else {
@@ -700,7 +720,8 @@ def _evidence(kind, release, binding, facts, agent, rows, tools, members,
         kit = [{"member": name, "origin": member["origin"],
                 "sha256": intake._sha(member["raw"]),
                 "bytes": len(member["raw"]), "mode": f"{member['mode']:04o}",
-                **({"path": member["name"]} if member["origin"] == "source"
+                **({"path": member["name"], "gitBlob": member["gitBlob"]}
+                   if member["origin"] == "source"
                    else {"tool": member["name"], **_tool_pin(member["tool"])})}
                for name, member in members.items()]
     return {
@@ -716,7 +737,8 @@ def _evidence(kind, release, binding, facts, agent, rows, tools, members,
                     "productAcceptance": "NOT_RUN"}),
         "noticeDisposition": document(
             "notice-disposition",
-            notices={name: {**files[name], "origin": origins[name]}
+            notices={name: {**files[name], "origin": origins[name],
+                            **dict(blobs.get(name, ()))}
                      for name in sorted(files) if name.startswith(DOC)},
             agentNotices={name: files[name] for name in sorted(files)
                           if name.startswith(AGENT + "licenses/")}),
