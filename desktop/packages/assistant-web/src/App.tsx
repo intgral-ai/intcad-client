@@ -1180,6 +1180,9 @@ function AssistantComposer({ state, onConnections, header }: { state: AssistantS
   const listbox = useRef<HTMLDivElement>(null);
   const busy = state.state === 'busy';
   const reading = state.loading.length > 0;
+  // A goal hand-off is under way: a message now would go to the conversation it starts or
+  // replaces, so the box keeps its own draft and neither Send nor Enter sends it.
+  const held = state.handoffUnderWay === true;
   // The agent's own slash commands: the menu is open while the draft starts with `/` and the
   // agent has a command whose name starts with what follows it.
   const afterSlash = text.startsWith('/') ? text.slice(1) : null;
@@ -1192,7 +1195,7 @@ function AssistantComposer({ state, onConnections, header }: { state: AssistantS
     if (!menuOpen) return;
     listbox.current?.children.item(highlighted)?.scrollIntoView({ block: 'nearest' });
   }, [highlighted, menuOpen]);
-  const canSend = !reading && (text.trim().length > 0 || state.attachments.length > 0);
+  const canSend = !held && !reading && (text.trim().length > 0 || state.attachments.length > 0);
   const selection = state.selected > 0 ? `${strings.attachSelection} (${state.selected})` : strings.attachSelection;
   const modes = [
     { value: 'ask' as const, label: strings.modeAsk },
@@ -1280,7 +1283,7 @@ function AssistantComposer({ state, onConnections, header }: { state: AssistantS
       // Send now: this message and what is queued go next, the running step stops for them.
       event.preventDefault();
       if (canSend) submit(true);
-      else if (!reading && state.pending.length > 0) post({ type: 'send_now' });
+      else if (!held && !reading && state.pending.length > 0) post({ type: 'send_now' });
     } else if (event.key === 'Enter' && !event.shiftKey && !composing) {
       event.preventDefault();
       submit();
@@ -1298,6 +1301,9 @@ function AssistantComposer({ state, onConnections, header }: { state: AssistantS
       }}
     >
       {header}
+      {held && (
+        <p role="status" className="px-1 text-sm text-muted-foreground">{strings.workItemsHandoffRecording}</p>
+      )}
       {menuOpen && (
         <div
           ref={listbox}

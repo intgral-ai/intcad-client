@@ -108,7 +108,7 @@ export function GoalHome({ inbox, otherGoals, words, canCreate, canWrite, open, 
   inbox: WorkItemsInbox; words: Words; canCreate: boolean; canWrite: boolean;
   otherGoals: { id: string; title: string | null; fetched: boolean }[];
   context: string;
-  open: (id: string) => void; openResult: (id: string) => void; openAssistant: (goal: Goal) => void; create: (goal?: Goal) => void; retry: () => void;
+  open: (id: string) => void; openResult: (id: string) => void; openAssistant: (goal: Goal, autoOpen?: boolean) => void; create: (goal?: Goal) => void; retry: () => void;
 }) {
   const cards = inbox.goals.map(goal => {
     const stalled = !!inbox.continuationStalled && goal.session != null;

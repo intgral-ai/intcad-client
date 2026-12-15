@@ -148,7 +148,7 @@ function TicketsContent({ state }: { state: TicketsState }) {
       inbox={state.workItemsInbox} canReturnToMain={state.workItemsCanReturnToMain === true}
       mainDeliveryTarget={state.workItemsMainDeliveryTarget}
       designs={state.workItemsDelegationDesigns} requirementWrite={state.workItemsRequirementWrite}
-      handoffNotice={state.workItemsHandoffNotice}
+      handoffNotice={state.workItemsHandoffNotice} handoffAttempt={state.workItemsHandoffAttempt}
       pendingDefinition={state.workItemsDelegatedDefinitionPending}
       activation={state.ticketActivation}
       readOnly={state.ticketPanelReadOnly === true} readOnlyNotice={<ReadOnlyNotice state={state} />}
