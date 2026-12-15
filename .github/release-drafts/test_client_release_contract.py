@@ -18,8 +18,11 @@ from client_release_contract import (
     ExpectedAsset,
     ExpectedRelease,
     ReleaseContractError,
+    Supplemental,
     check_inventory,
+    check_supplemental_source,
     load_contract,
+    required_supplemental,
 )
 
 TEST_VERSION = "0.0.0-testonly.1"
@@ -66,6 +69,7 @@ EXPECTED = tuple(
 )
 
 CONTRACT_PATH = Path(__file__).with_name("client_release_formats.v1.json")
+LOCK_PATH = Path(__file__).with_name("package_tools.lock.json")
 SHIPPED_RAW = CONTRACT_PATH.read_bytes()
 
 
@@ -187,7 +191,15 @@ class ReleaseContractTest(unittest.TestCase):
             self.contract.sha256,
             "sha256:" + hashlib.sha256(SHIPPED_RAW).hexdigest(),
         )
-        self.assertTrue(all(row.supplemental == () for row in self.contract.rows))
+        # Only the Flatpak carries a supplemental file: the corresponding
+        # source of the Git it bundles, exactly the tool lock's archive.
+        self.assertEqual(
+            {(row.target, row.format): row.supplemental for row in self.contract.rows
+             if row.supplemental},
+            {("x86_64-unknown-linux-gnu", "flatpak"): (Supplemental(
+                "git-2.56.1.tar.xz", 8494608,
+                "sha256:f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f"),)})
+        check_supplemental_source(self.contract, LOCK_PATH.read_bytes())
 
     def test_one_inventory_with_independent_archive_bindings_is_accepted(self) -> None:
         self.assertIsNone(
@@ -418,17 +430,64 @@ class ReleaseContractTest(unittest.TestCase):
         self.assert_contract_refused(contract_bytes(mode="diagnostic"))
         self.assert_inventory_refused(inventory(self.release, mode="diagnostic"))
 
-    def test_all_nonempty_supplemental_lists_are_denied(self) -> None:
+    def test_supplemental_files_other_than_the_flatpak_git_source_are_denied(self) -> None:
+        source = {"name": "git-2.56.1.tar.xz", "bytes": 8494608,
+                  "sha256": "sha256:" + "a" * 64}
         for proposal in (
             ["intcad-{version}-windows-x64.testonly"],
             ["intcad-{version}-windows-x64.MSI"],
             ["intcad-*-linux-x86_64.deb"],
             ["intcad-linux-x86_64.testonly.zsync"],
+            [source],
         ):
             value = shipped_value()
             value["formats"][0]["supplemental"] = proposal
             with self.assertRaisesRegex(ReleaseContractError, "supplemental"):
                 load_contract(canonical(value))
+        flatpak = next(index for index, row in enumerate(shipped_value()["formats"])
+                       if row["format"] == "flatpak")
+        for label, proposal in {
+            "none": [],
+            "two": [source, {**source, "name": "git-2.56.2.tar.xz"}],
+            "a name only": ["git-2.56.1.tar.xz"],
+            "another file": [{**source, "name": "git-2.56.1.tar.gz"}],
+            "a path": [{**source, "name": "../git-2.56.1.tar.xz"}],
+            "no size": [{key: value for key, value in source.items() if key != "bytes"}],
+            "a zero size": [{**source, "bytes": 0}],
+            "a boolean size": [{**source, "bytes": True}],
+            "a bare digest": [{**source, "sha256": "a" * 64}],
+            "another field": [{**source, "url": "https://www.kernel.org/x"}],
+        }.items():
+            with self.subTest(label):
+                value = shipped_value()
+                value["formats"][flatpak]["supplemental"] = proposal
+                with self.assertRaisesRegex(ReleaseContractError, "supplemental"):
+                    load_contract(canonical(value))
+
+    def test_required_supplemental_follows_the_formats_released(self) -> None:
+        archive = required_supplemental(self.contract, {"flatpak", "deb"})
+        self.assertEqual(list(archive), ["git-2.56.1.tar.xz"])
+        self.assertEqual(archive["git-2.56.1.tar.xz"].bytes, 8494608)
+        self.assertEqual(required_supplemental(self.contract, {"deb", "rpm"}), {})
+        with self.assertRaises(ReleaseContractError):
+            required_supplemental(self.contract, {"snap"})
+
+    def test_the_git_source_must_be_the_tool_lock_entry(self) -> None:
+        lock = json.loads(LOCK_PATH.read_bytes())
+        row = next(row for row in lock["tools"] if row["name"] == "git-source")
+        for label, change in {
+            "size": {"bytes": row["bytes"] + 1},
+            "digest": {"sha256": "sha256:" + "b" * 64},
+            "name": {"url": row["url"].replace("2.56.1", "2.56.2")},
+        }.items():
+            with self.subTest(label):
+                other = {**lock, "tools": [{**item, **change} if item is row else item
+                                           for item in lock["tools"]]}
+                with self.assertRaisesRegex(ReleaseContractError, "tool lock"):
+                    check_supplemental_source(self.contract, canonical(other))
+        missing = {**lock, "tools": [item for item in lock["tools"] if item is not row]}
+        with self.assertRaisesRegex(ReleaseContractError, "tool lock"):
+            check_supplemental_source(self.contract, canonical(missing))
 
     def test_unknown_inventory_field_is_refused(self) -> None:
         self.assert_inventory_refused(inventory(self.release, releaseApproved=True))

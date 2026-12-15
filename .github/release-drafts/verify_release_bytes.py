@@ -1,9 +1,12 @@
-"""Read back the exact eight Client packages and their transport archives.
+"""Read back the exact eight Client packages, their transport archives and supplemental files.
 
 The protected caller supplies the current --repository-id, --run-id and
 --run-attempt, and separate --expected, --upload-receipts and --downloads
 metadata with independent SHA-256 pins. Use isolated, immutable --packages
-and --transports directories containing only the expected flat file sets.
+and --transports directories containing only the expected flat file sets,
+and a --supplemental directory holding exactly the supplemental files the
+contract requires for the released formats: Git's source archive, because the
+Flatpak bundles Git, at the size and digest the contract pins.
 The --contract must match the independent contract pin. The offered
 --inventory is untrusted.
 Each transport is a ZIP containing exactly its assigned regular package
@@ -50,6 +53,7 @@ from client_release_contract import (
     ReleaseContractError,
     check_inventory,
     load_contract,
+    required_supplemental,
 )
 from release_upload_receipts import ReceiptError, check_receipts
 
@@ -431,6 +435,19 @@ def measure_set(folder, expected, label, *, zip_members=None):
     return sizes
 
 
+def verify_supplemental(folder, contract, formats):
+    """Require exactly the contract's supplemental files of ``formats``, by digest and size.
+
+    The Flatpak's release must carry Git's source archive, and a release
+    without the Flatpak must not carry it.
+    """
+    files = required_supplemental(contract, set(formats))
+    sizes = measure_set(folder, {name: row.sha256 for name, row in files.items()}, "supplemental")
+    for name, row in files.items():
+        require(sizes[name] == row.bytes, f"supplemental size mismatch: {name}")
+    return len(files)
+
+
 def load_expectations(args):
     release = expected_release(pinned_json(args.expected, args.expected_sha256, "expectation"))
     require((release.run_id, release.run_attempt) == (args.run_id, args.run_attempt),
@@ -442,6 +459,8 @@ def verify_release(args, release, receipts):
     """Verify bytes with receipts supplied by an already trusted input channel."""
     contract = load_contract(metadata(args.contract, "contract"))
     check_inventory(contract, metadata(args.inventory, "inventory"), release)
+    supplemental = verify_supplemental(args.supplemental, contract,
+                                       {row.format for row in release.assets})
 
     packages = {row.name: row.sha256 for row in release.assets}
     transports = {row.archive_name: row.archive_sha256 for row in release.assets}
@@ -453,7 +472,7 @@ def verify_release(args, release, receipts):
     for row in release.assets:
         members[row.archive_name][row.name] = (row.sha256, sizes[row.name])
     measure_set(args.transports, transports, "transport", zip_members=members)
-    return len(packages), len(transports)
+    return len(packages), len(transports), supplemental
 
 
 def verify(args):
@@ -464,7 +483,8 @@ def verify(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    for name in ("contract", "expected", "inventory", "upload-receipts", "downloads", "packages", "transports"):
+    for name in ("contract", "expected", "inventory", "upload-receipts", "downloads", "packages",
+                 "transports", "supplemental"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     for name in ("expected-sha256", "upload-receipts-sha256", "downloads-sha256"):
         parser.add_argument(f"--{name}", required=True)
@@ -472,14 +492,15 @@ def main():
         parser.add_argument(f"--{name}", type=int, required=True)
     args = parser.parse_args()
     try:
-        packages, transports = verify(args)
+        packages, transports, supplemental = verify(args)
     except (Blocked, ReceiptError, ReleaseContractError) as exc:
         parser.exit(1, f"Release byte readback blocked: {exc}\n")
     except OSError:
         parser.exit(1, "Release byte readback blocked: cannot read local inputs\n")
     except (ValueError, RecursionError):
         parser.exit(1, "Release byte readback blocked: invalid local metadata\n")
-    print(f"PASS: {packages} packages and {transports} transports match for "
+    print(f"PASS: {packages} packages, {transports} transports and {supplemental} "
+          f"supplemental file{'' if supplemental == 1 else 's'} match for "
           f"run {args.run_id}/{args.run_attempt}; no release authorization.")
 
 

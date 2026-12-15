@@ -15,7 +15,9 @@ import unittest
 from zipfile import ZipFile, ZipInfo, ZIP_BZIP2, ZIP_DEFLATED
 import zlib
 
-from test_client_release_contract import EXPECTED, expected, inventory_rows
+from test_client_release_contract import (
+    EXPECTED, canonical, expected, inventory_rows, shipped_value,
+)
 from test_release_upload_receipts import emit, emitter_env
 import verify_release_bytes as verifier
 
@@ -41,6 +43,27 @@ def fixture_zip(members, compression=ZIP_DEFLATED, *, streaming=False):
     return stream.getvalue()
 
 
+def fixture_contract(git_source):
+    """The shipped contract with the Flatpak's Git source pinned to fixture bytes."""
+    value = shipped_value()
+    for row in value["formats"]:
+        if row["format"] == "flatpak":
+            row["supplemental"] = [{"name": "git-2.56.1.tar.xz", "bytes": len(git_source),
+                                    "sha256": sha(git_source)}]
+    return canonical(value)
+
+
+def fixture_lock(git_source):
+    """A tool lock whose git-source entry is the fixture archive."""
+    return canonical({"schemaVersion": 1, "kind": "intcad-client-package-tools-lock",
+                      "runners": {}, "tools": [{
+                          "name": "git-source", "version": "2.56.1",
+                          "url": "https://www.kernel.org/pub/software/scm/git/git-2.56.1.tar.xz",
+                          "sha256": sha(git_source), "bytes": len(git_source),
+                          "format": "tar.xz", "runner": None, "executable": None,
+                          "measured": True}]})
+
+
 class ReleaseByteTests(unittest.TestCase):
     run_attempt = 2
 
@@ -56,8 +79,22 @@ class ReleaseByteTests(unittest.TestCase):
         self.offer = root / "inventory.json"
         self.receipts = root / "upload-receipts.json"
         self.observations = root / "downloads.json"
+        # The Flatpak's supplemental file: a stand-in for Git's source archive,
+        # with a contract and a tool lock (trusted control, outside the stage)
+        # that pin its size and digest.
+        self.supplemental = root / "supplemental"
+        self.supplemental.mkdir()
+        self.git_source = self.supplemental / "git-2.56.1.tar.xz"
+        self.git_source.write_bytes(b"fixture git source archive\n")
+        control = tempfile.TemporaryDirectory()
+        self.addCleanup(control.cleanup)
+        self.control = Path(control.name)
+        self.contract = self.control / "client_release_formats.v1.json"
+        self.contract.write_bytes(fixture_contract(self.git_source.read_bytes()))
+        self.tool_lock = self.control / "package_tools.lock.json"
+        self.tool_lock.write_bytes(fixture_lock(self.git_source.read_bytes()))
 
-        release = expected(run_attempt=self.run_attempt)
+        release = expected(self.contract.read_bytes(), run_attempt=self.run_attempt)
         self.current = release.run_id, release.run_attempt
         self.repository_id = 8765
         # Shared Linux transports and distinct Windows/macOS transports.
@@ -136,7 +173,8 @@ class ReleaseByteTests(unittest.TestCase):
     def readback(self, *, attempt=None, contract=None):
         return subprocess.run(
             [sys.executable, "-B", str(HERE / "verify_release_bytes.py"),
-             "--contract", str(contract or HERE / "client_release_formats.v1.json"),
+             "--contract", str(contract or self.contract),
+             "--supplemental", str(self.supplemental),
              "--expected", str(self.independent), "--expected-sha256", self.expectation_pin,
              "--inventory", str(self.offer), "--upload-receipts", str(self.receipts),
              "--upload-receipts-sha256", self.receipt_pin, "--downloads", str(self.observations),
@@ -155,7 +193,7 @@ class ReleaseByteTests(unittest.TestCase):
     def test_eight_packages_and_three_distinct_transports(self):
         result = self.readback()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("8 packages and 3 transports", result.stdout)
+        self.assertIn("8 packages, 3 transports and 1 supplemental file", result.stdout)
         self.assertIn("run 9101/2", result.stdout)
         self.assertIn("no release authorization", result.stdout)
 
@@ -163,7 +201,30 @@ class ReleaseByteTests(unittest.TestCase):
         self.replace_download_and_pins(fixture_zip(self.uploads[self.transport.name], streaming=True))
         result = self.readback()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("8 packages and 3 transports", result.stdout)
+        self.assertIn("8 packages, 3 transports", result.stdout)
+
+    def test_the_flatpak_needs_its_git_source_archive(self):
+        content = self.git_source.read_bytes()
+        self.git_source.unlink()
+        self.refuses("supplemental file set mismatch")
+        self.git_source.write_bytes(content + b"changed")
+        self.refuses("supplemental digest mismatch")
+        self.git_source.write_bytes(content)
+        (self.supplemental / "git-2.56.2.tar.xz").write_bytes(content)
+        self.refuses("supplemental file set mismatch")
+
+    def test_supplemental_files_follow_the_formats_released(self):
+        from client_release_contract import load_contract
+        contract = load_contract(self.contract.read_bytes())
+        # The archive without the Flatpak, or the Flatpak without the archive.
+        with self.assertRaisesRegex(verifier.Blocked, "supplemental file set mismatch"):
+            verifier.verify_supplemental(self.supplemental, contract, {"deb", "rpm"})
+        self.assertEqual(verifier.verify_supplemental(self.supplemental, contract,
+                                                      {"deb", "flatpak"}), 1)
+        self.git_source.unlink()
+        self.assertEqual(verifier.verify_supplemental(self.supplemental, contract, {"deb"}), 0)
+        with self.assertRaisesRegex(verifier.Blocked, "supplemental file set mismatch"):
+            verifier.verify_supplemental(self.supplemental, contract, {"flatpak"})
 
     def test_missing_or_extra_file_in_either_directory(self):
         for path, label in ((self.package, "package"), (self.transport, "transport")):
@@ -324,7 +385,7 @@ class ReleaseByteTests(unittest.TestCase):
 
     def test_contract_bytes_must_match_the_independent_pin(self):
         other = self.offer.parent / "changed-contract.json"
-        other.write_bytes((HERE / "client_release_formats.v1.json").read_bytes() + b"\n")
+        other.write_bytes(self.contract.read_bytes() + b"\n")
         self.refuses("expected contract digest", contract=other)
 
     def test_non_regular_entries_and_links_are_refused(self):
