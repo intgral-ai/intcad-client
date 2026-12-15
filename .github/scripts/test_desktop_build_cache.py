@@ -643,6 +643,103 @@ class SnapshotKeyTests(unittest.TestCase):
                         cache.upload_snapshot(artifact, key, CREDENTIALS)
 
 
+class SessionPolicyTests(unittest.TestCase):
+    """AWS enforces each session's reach: one exact key, read or create-only."""
+
+    def setUp(self):
+        self.key = admitted_key()
+        self.object = f"arn:aws:s3:::{cache.BUCKET}/{self.key}"
+
+    def test_a_restore_session_may_only_read_the_exact_key(self):
+        self.assertEqual(json.loads(cache.session_policy("restore", self.key)), {
+            "Version": "2012-10-17",
+            "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": self.object}],
+        })
+
+    def test_a_save_session_may_only_create_the_exact_key(self):
+        self.assertEqual(json.loads(cache.session_policy("save", self.key)), {
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Effect": "Allow", "Action": "s3:PutObject", "Resource": self.object,
+                "Condition": {"StringEquals": {"s3:if-none-match": "*",
+                                               "s3:x-amz-server-side-encryption": "AES256"}},
+            }],
+        })
+
+    def test_policies_are_compact_and_within_the_sts_limit(self):
+        for mode in ("restore", "save"):
+            for platform in PLATFORMS:
+                with self.subTest(mode=mode, platform=platform):
+                    text = cache.session_policy(mode, admitted_key(platform))
+                    self.assertEqual(text, json.dumps(json.loads(text), separators=(",", ":")))
+                    # STS caps the plaintext of a session policy at 2,048 characters.
+                    self.assertLess(len(text), 2048)
+                    self.assertNotIn("ListBucket", text)
+                    self.assertNotIn("DeleteObject", text)
+                    self.assertNotIn(f"{cache.BUCKET}/{KEY_ROOT}*", text)
+
+    def test_other_modes_and_keys_are_refused(self):
+        for mode, key in (("replace", self.key), ("write", self.key), (None, self.key),
+                          ("restore", f"{KEY_ROOT}*"), ("save", f"{KEY_ROOT}linux-x64/snapshot.tar.gz"),
+                          ("save", "client-private/d2/sccache/release-v1/linux-x64/snapshot.tar.gz"),
+                          ("restore", None)):
+            with self.subTest(mode=mode, key=key), self.assertRaises(cache.CacheError):
+                cache.session_policy(mode, key)
+
+    def opener(self):
+        xml = (b'<AssumeRoleWithWebIdentityResponse><AssumeRoleWithWebIdentityResult><Credentials>'
+               b'<AccessKeyId>a</AccessKeyId><SecretAccessKey>b</SecretAccessKey>'
+               b'<SessionToken>c</SessionToken></Credentials></AssumeRoleWithWebIdentityResult>'
+               b'</AssumeRoleWithWebIdentityResponse>')
+
+        class Response(io.BytesIO):
+            status = 200
+
+        opener = Mock()
+        opener.open.return_value.__enter__ = lambda self: Response(xml)
+        opener.open.return_value.__exit__ = lambda *args: None
+        return opener
+
+    def test_the_role_request_carries_the_session_policy(self):
+        from urllib.parse import parse_qs
+
+        policy = cache.session_policy("save", self.key)
+        opener = self.opener()
+        with patch.object(cache, "_https_opener", return_value=opener):
+            cache._sts_credentials("fake-token", {"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1"},
+                                   "linux-x64", policy=policy)
+        body = parse_qs(opener.open.call_args.args[0].data.decode("ascii"), strict_parsing=True)
+        self.assertEqual(body["Policy"], [policy])
+
+    def test_no_role_session_is_requested_without_a_policy(self):
+        for policy in (None, "", "x" * 2049, b"{}"):
+            with self.subTest(policy=policy), \
+                    patch.object(cache, "_https_opener", side_effect=AssertionError("network")), \
+                    self.assertRaises(cache.CacheError):
+                cache._sts_credentials("fake-token", {"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1"},
+                                       "linux-x64", policy=policy)
+
+    def test_restore_and_save_each_request_their_own_policy(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            raw = cache.create_snapshot(make_cache(root), root).read_bytes()
+            output = root / "output"
+            output.write_text("", encoding="utf-8")
+            with patch.object(cache, "_exchange_session", return_value=CREDENTIALS) as session, \
+                    patch.object(cache, "_s3_connection", return_value=FakeConnection(get_response(raw))), \
+                    redirect_stdout(io.StringIO()):
+                self.assertTrue(cache.restore_from_environment(snapshot_environ(root, output=output),
+                                                               "linux-x64"))
+            self.assertEqual(session.call_args.kwargs["policy"], cache.session_policy("restore", self.key))
+            environ = snapshot_environ(root, INTCAD_CACHE_RESTORE_STATE="cold",
+                                       INTCAD_CACHE_ARTIFACT=str(write_snapshot(root, raw)))
+            with patch.object(cache, "_exchange_session", return_value=CREDENTIALS) as session, \
+                    patch.object(cache, "_s3_connection", return_value=FakeConnection()), \
+                    redirect_stdout(io.StringIO()):
+                self.assertTrue(cache.save_from_environment(environ, "linux-x64"))
+            self.assertEqual(session.call_args.kwargs["policy"], cache.session_policy("save", self.key))
+
+
 class SignatureTests(unittest.TestCase):
     """The literal worked examples from the Amazon S3 API reference."""
 
@@ -888,6 +985,7 @@ class SessionProtocolTests(unittest.TestCase):
         with patch.object(cache, "_https_opener", return_value=opener):
             credentials = cache._sts_credentials(
                 "fake-token", {"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1"}, "linux-x64",
+                policy=cache.session_policy("save", admitted_key()),
             )
         self.assertEqual(credentials, {
             "AWS_ACCESS_KEY_ID": "temporary-access",
@@ -1190,14 +1288,18 @@ class ColdStartTests(unittest.TestCase):
                             "INTCAD_CACHE_SNAPSHOT_SHA256": hit["sha256"]}))
                     restored = Path(read_environment(next_job/"env")["SCCACHE_DIR"])
                     self.assertEqual((restored/"compiler-entry").read_bytes(), b"first-build-output")
-                    # Only after that verified hit of the same key may a save replace it.
-                    replace = FakeConnection(FakeResponse(200, b"", {}))
-                    with patch.object(cache, "_s3_connection", return_value=replace):
-                        self.assertTrue(cache.save_from_environment(env | {
-                            "INTCAD_CACHE_ARTIFACT": save_env["INTCAD_CACHE_ARTIFACT"],
-                            "INTCAD_CACHE_RESTORE_STATE": hit["available"]}))
-                    self.assertEqual(replace.requests[0]["path"], request["path"])
-                    self.assertNotIn("if-none-match", replace.requests[0]["headers"])
+                    # The key is written once: after a hit nothing is saved,
+                    # and no session is even requested.
+                    for state in (hit["available"], None, "false"):
+                        with patch.object(cache, "_exchange_session", return_value=CREDENTIALS) as session, \
+                                patch.object(cache, "_s3_connection") as connection, \
+                                redirect_stdout(io.StringIO()):
+                            changed = env | {"INTCAD_CACHE_ARTIFACT": save_env["INTCAD_CACHE_ARTIFACT"],
+                                             "INTCAD_CACHE_RESTORE_STATE": state}
+                            self.assertFalse(cache.save_from_environment(
+                                {key: value for key, value in changed.items() if value is not None}))
+                        session.assert_not_called()
+                        connection.assert_not_called()
 
 
 class ReleaseRunTests(unittest.TestCase):
@@ -1968,7 +2070,7 @@ class PackageTests(unittest.TestCase):
 class SaveTests(unittest.TestCase):
     def save(self, root, artifact, response=None, credentials=CREDENTIALS):
         connection = FakeConnection(response or FakeResponse(200, b"", {"ETag": '"e"'}))
-        environ = snapshot_environ(root)
+        environ = snapshot_environ(root, INTCAD_CACHE_RESTORE_STATE="cold")
         environ["INTCAD_CACHE_ARTIFACT"] = str(artifact)
         with patch.object(cache, "_exchange_session", return_value=credentials), \
                 patch.object(cache, "_s3_connection", return_value=connection), \
@@ -1993,6 +2095,8 @@ class SaveTests(unittest.TestCase):
                 "/" + admitted_key(),
             )
             self.assertEqual(request["body"], raw)
+            self.assertEqual(request["headers"]["if-none-match"], "*")
+            self.assertIn("if-none-match", request["headers"]["Authorization"])
             self.assertEqual(request["headers"]["content-length"], str(len(raw)))
             self.assertEqual(
                 request["headers"]["x-amz-server-side-encryption"], "AES256",
@@ -2045,7 +2149,7 @@ class SaveTests(unittest.TestCase):
                         patch.object(cache, "_s3_connection",
                                      side_effect=AssertionError("must not connect")), \
                         redirect_stdout(io.StringIO()) as stdout:
-                    environ = snapshot_environ(root)
+                    environ = snapshot_environ(root, INTCAD_CACHE_RESTORE_STATE="cold")
                     environ["INTCAD_CACHE_ARTIFACT"] = str(artifact)
                     self.assertFalse(cache.save_from_environment(environ, "linux-x64"))
                     self.assertEqual(stdout.getvalue().strip(), cache.SAVE_FALLBACK_LINE)
@@ -2062,7 +2166,7 @@ class SaveTests(unittest.TestCase):
                     patch.object(cache, "_s3_connection",
                                  side_effect=AssertionError("must not connect")), \
                     redirect_stdout(io.StringIO()) as stdout:
-                environ = snapshot_environ(root)
+                environ = snapshot_environ(root, INTCAD_CACHE_RESTORE_STATE="cold")
                 environ["INTCAD_CACHE_ARTIFACT"] = str(artifact)
                 self.assertFalse(cache.save_from_environment(environ, "linux-x64"))
             self.assertEqual(stdout.getvalue().strip(), cache.SAVE_FALLBACK_LINE)
@@ -2072,7 +2176,7 @@ class SaveTests(unittest.TestCase):
             root = Path(temporary)
             source = make_cache(root)
             artifact = write_snapshot(root, cache.create_snapshot(source, root).read_bytes())
-            environ = snapshot_environ(root)
+            environ = snapshot_environ(root, INTCAD_CACHE_RESTORE_STATE="cold")
             environ["INTCAD_CACHE_ARTIFACT"] = str(artifact)
             with patch.dict(os.environ, environ, clear=True), \
                     patch.object(cache, "_exchange_session", return_value=CREDENTIALS), \
@@ -2087,7 +2191,7 @@ class SaveTests(unittest.TestCase):
             root = Path(temporary)
             source = make_cache(root)
             artifact = write_snapshot(root, cache.create_snapshot(source, root).read_bytes())
-            environ = snapshot_environ(root)
+            environ = snapshot_environ(root, INTCAD_CACHE_RESTORE_STATE="cold")
             environ["INTCAD_CACHE_ARTIFACT"] = str(artifact)
             with patch.object(cache, "_exchange_session", return_value=CREDENTIALS), \
                     patch.object(cache, "_s3_connection",
@@ -2209,7 +2313,7 @@ class HelperTotalDeadlineTests(unittest.TestCase):
 
     def save_environ(self, root):
         artifact = write_snapshot(root, self.raw)
-        environ = snapshot_environ(root)
+        environ = snapshot_environ(root, INTCAD_CACHE_RESTORE_STATE="cold")
         environ["INTCAD_CACHE_ARTIFACT"] = str(artifact)
         return artifact, environ
 

@@ -405,9 +405,10 @@ class ProtectedBuildGateTests(unittest.TestCase):
                 repository=SimpleNamespace(visibility="public"))))
             for value in ("", "false"):
                 self.assertFalse(allowed(restore, skipped, value))
-            for result, upload, state, expected in (("success", "42", "true", True),
-                    ("success", "42", "cold", True), ("failure", "42", "true", False),
-                    ("success", "", "true", False), ("success", "42", "false", False)):
+            # A key is written once: only a build that restored it cold saves it.
+            for result, upload, state, expected in (("success", "42", "cold", True),
+                    ("success", "42", "true", False), ("failure", "42", "cold", False),
+                    ("success", "", "cold", False), ("success", "42", "false", False)):
                 facts = skipped | {
                     builder: SimpleNamespace(result=result, outputs=SimpleNamespace(cache_handoff=upload)),
                     restore: SimpleNamespace(result="success", outputs=SimpleNamespace(available=state))}
@@ -515,13 +516,16 @@ class ProtectedBuildGateTests(unittest.TestCase):
                                               cancelled=cancelled,
                                               variables={flag: "true"} | variables))
 
-    def test_only_a_successful_direct_build_packages_a_snapshot(self):
+    def test_only_a_successful_cold_direct_build_packages_a_snapshot(self):
         for builder in BUILDERS:
             with self.subTest(builder=builder):
                 condition = step_if(self.jobs[builder], "Package the local sccache snapshot")
                 self.assertTrue(
                     condition.startswith(f"github.workflow_ref == '{BUILD_REF}' && "), condition)
                 self.assertIn("steps.build.outcome == 'success'", condition)
+                # After a hit the key already holds a snapshot; nothing is packaged.
+                self.assertIn(f"needs.cache_restore_{LANES[builder][0]}.outputs.available == 'cold'",
+                              condition)
 
     def test_only_verified_handoffs_reach_helpers(self):
         for builder, (suffix, switch) in LANES.items():

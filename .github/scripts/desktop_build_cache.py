@@ -30,8 +30,12 @@ A direct build runs two kinds of jobs:
 Each snapshot has one exact key (``snapshot_key``): the platform, the admitted
 source commit, the SHA-256 of ``desktop/Cargo.lock`` and the Rust toolchain,
 all taken from control data. A build restores only the key of its own inputs.
-A save replaces the object only after the same run restored that same key (a
-verified hit); otherwise it creates the object only if none exists.
+A key is written once: only a build whose restore found it absent (``cold``)
+saves, with ``If-None-Match: *``, so an existing snapshot is never replaced.
+AWS enforces both rules: each role session carries a session policy
+(``session_policy``) that allows a restore only ``s3:GetObject`` on that one
+key and a save only ``s3:PutObject`` on that one key, with
+``s3:if-none-match`` ``*`` and AES256 encryption.
 
 The snapshot crosses jobs only as a run-scoped GitHub artifact in the private
 repository. Repository artifact access requires repository read access, which
@@ -206,6 +210,8 @@ ASSETS = {
         "tar.gz",
     ),
 }
+# STS caps the plaintext of a session policy at 2,048 characters.
+MAX_SESSION_POLICY_BYTES = 2048
 # Every snapshot key lives under this root; the owner rotates it to drop them
 # all. It is apart from the diagnostic pilot's prefix (client_cache_pilot_policy).
 SNAPSHOT_ROOT = "client-private/d2/sccache/candidate-v1/"
@@ -276,6 +282,28 @@ def admitted_snapshot_key(environ, platform):
     _require(type(commit) is str and commit == policy.SOURCE_COMMIT,
              "the snapshot key names another candidate")
     return snapshot_key(platform, commit, policy.LOCK_SHA256, policy.RUST_TOOLCHAIN)
+
+
+def session_policy(mode, key):
+    """Return the session policy of one role session: ``restore`` or ``save`` of ``key``.
+
+    It narrows the role, never widens it. A restore may only read the one
+    key; without ``s3:ListBucket`` an absent key answers 403, which restore
+    treats as cold. A save may only create the one key: S3 refuses its PUT
+    unless it carries ``If-None-Match: *`` and AES256 encryption.
+    """
+    _require(type(key) is str and _SNAPSHOT_KEY.fullmatch(key) is not None, "invalid snapshot key")
+    resource = f"arn:aws:s3:::{BUCKET}/{key}"
+    if mode == "restore":
+        statement = {"Effect": "Allow", "Action": "s3:GetObject", "Resource": resource}
+    else:
+        _require(mode == "save", "invalid session mode")
+        statement = {"Effect": "Allow", "Action": "s3:PutObject", "Resource": resource,
+                     "Condition": {"StringEquals": {"s3:if-none-match": "*",
+                                                    "s3:x-amz-server-side-encryption": "AES256"}}}
+    policy = json.dumps({"Version": "2012-10-17", "Statement": [statement]}, separators=(",", ":"))
+    _require(len(policy) < MAX_SESSION_POLICY_BYTES, "session policy is too long")
+    return policy
 
 
 def cache_permitted(environ):
@@ -1159,8 +1187,12 @@ def download_snapshot(key, destination, credentials, check=None):
                 pass
 
 
-def upload_snapshot(snapshot, key, credentials, check=None, *, create_only=False):
-    """Upload one bounded snapshot object with a single signed PutObject."""
+def upload_snapshot(snapshot, key, credentials, check=None):
+    """Create one bounded snapshot object with a single conditional, signed PutObject.
+
+    ``If-None-Match: *`` makes S3 refuse the PUT when the key already holds an
+    object; the save session policy refuses an unconditional PUT as well.
+    """
     _require(type(key) is str and _SNAPSHOT_KEY.fullmatch(key) is not None, "invalid snapshot key")
     _require(set(credentials) == set(_CREDENTIAL_KEYS))
     snapshot = Path(snapshot)
@@ -1168,8 +1200,7 @@ def upload_snapshot(snapshot, key, credentials, check=None, *, create_only=False
     payload_hash, size = _file_fingerprint(snapshot, check)
     uri, headers = _signed_request(
         "PUT", key, credentials, payload_hash,
-        extra_headers={"x-amz-server-side-encryption": "AES256",
-                       **({"if-none-match": "*"} if create_only else {})},
+        extra_headers={"x-amz-server-side-encryption": "AES256", "if-none-match": "*"},
     )
     headers["content-length"] = str(size)
     connection = _s3_connection()
@@ -1322,7 +1353,10 @@ def _oidc_token(request, environ, *, mark_stage=None):
     return token
 
 
-def _sts_credentials(token, environ, platform):
+def _sts_credentials(token, environ, platform, *, policy):
+    # Every session is narrowed to one key and one operation (session_policy).
+    _require(type(policy) is str and 0 < len(policy) < MAX_SESSION_POLICY_BYTES,
+             "missing or oversized session policy")
     run_id = environ["GITHUB_RUN_ID"]
     attempt = environ["GITHUB_RUN_ATTEMPT"]
     session_name = f"intcad-desktop-cache-{platform}-{run_id}-{attempt}"
@@ -1334,6 +1368,7 @@ def _sts_credentials(token, environ, platform):
         "RoleSessionName": session_name,
         "WebIdentityToken": token,
         "DurationSeconds": str(ROLE_DURATION),
+        "Policy": policy,
     }).encode("ascii")
     request = Request(
         STS_ENDPOINT, method="POST", data=body,
@@ -1371,7 +1406,7 @@ def _sts_credentials(token, environ, platform):
     }
 
 
-def _exchange_session(environ, platform, check=None, *, mark_stage=None):
+def _exchange_session(environ, platform, check=None, *, policy, mark_stage=None):
     if mark_stage is not None:
         mark_stage("oidc-request")
     request = _oidc_request(environ)
@@ -1384,7 +1419,7 @@ def _exchange_session(environ, platform, check=None, *, mark_stage=None):
         check()
     if mark_stage is not None:
         mark_stage("sts")
-    credentials = _sts_credentials(token, environ, platform)
+    credentials = _sts_credentials(token, environ, platform, policy=policy)
     if check is not None:
         check()
     return credentials
@@ -1619,7 +1654,8 @@ def restore_from_environment(environ=None, platform=None):
         directory.chmod(0o700)
         destination = directory / "snapshot.tar.gz"
         stage = "session"
-        credentials = _exchange_session(environ, platform, check, mark_stage=mark_stage)
+        credentials = _exchange_session(environ, platform, check, mark_stage=mark_stage,
+                                        policy=session_policy("restore", key))
         stage = "s3-read"
         try:
             download_snapshot(key, destination, credentials, check)
@@ -1772,17 +1808,18 @@ def save_from_environment(environ=None, platform=None):
             return False
         check = _helper_deadline()
         _require(cache_permitted(environ), "only a direct desktop build saves a snapshot")
+        # A key is written once: save only after this run found it absent.
+        _require(environ.get("INTCAD_CACHE_RESTORE_STATE") == "cold",
+                 "the snapshot key already holds a snapshot")
         key = admitted_snapshot_key(environ, platform)
         artifact = _absolute_file(
             environ.get("INTCAD_CACHE_ARTIFACT"), "INTCAD_CACHE_ARTIFACT",
         )
         validate_snapshot_file(artifact, check)
-        credentials = _exchange_session(environ, platform, check)
-        # Only a verified restore hit of this same key, in this run, permits
-        # replacement. On a cold start (including an ambiguous 403), a
-        # concurrent or existing object must win.
-        upload_snapshot(artifact, key, credentials, check,
-                        create_only=environ.get("INTCAD_CACHE_RESTORE_STATE") != "true")
+        credentials = _exchange_session(environ, platform, check, policy=session_policy("save", key))
+        # Create-only, also after a cold start that was an ambiguous 403: a
+        # concurrent or existing object wins (S3 answers 412).
+        upload_snapshot(artifact, key, credentials, check)
         del credentials
         return True
     except Exception:
