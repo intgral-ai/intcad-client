@@ -1144,7 +1144,8 @@ jobs:
           INTCAD_AGENT_ARTIFACT_ID: ${{ needs.agent_windows.outputs.artifact_id }}
           INTCAD_AGENT_ARTIFACT_SHA256: ${{ needs.agent_windows.outputs.artifact_digest }}
           INTCAD_AGENT_ARTIFACT_TOKEN: ${{ github.token }}
-        run: python3 -B control/.github/release-drafts/agent_tree.py fetch --platform "$INTCAD_AGENT_PLATFORM"
+        run: python -B control/.github/release-drafts/agent_tree.py fetch --platform "$INTCAD_AGENT_PLATFORM"
+        shell: bash
       - name: Verify the tree, then smoke it and probe the runtime
         id: smoke
         env:
