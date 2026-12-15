@@ -2329,17 +2329,44 @@ pub(crate) fn poll_goal_handoff_frame(app: &mut SolveApp, ctx: &egui::Context) {
     poll_goal_handoff(app, ctx);
 }
 
+/// Release the goal binding a first-turn hand-off still holds while it waits. The timeout, a
+/// stop, a sign-out and a session replacement that would lose a message all end it here, so the
+/// goal can be offered from Tickets again. A continuation has already handed the goal over.
+#[cfg(not(target_arch = "wasm32"))]
+fn release_handoff_binding(app: &mut SolveApp, pending: &PendingGoalHandoff) {
+    if !pending.continuation {
+        let _ = crate::work_items_session::end(app, &pending.binding);
+    }
+}
+
+/// Drop a waiting hand-off (and, before its first turn, its goal binding).
+#[cfg(not(target_arch = "wasm32"))]
+fn clear_waiting_handoff(app: &mut SolveApp) {
+    if let Some(pending) = app.agent_chat.goal_handoff.take() {
+        release_handoff_binding(app, &pending);
+    }
+}
+
+/// Whether the conversation is still empty, so replacing its session loses nothing the person
+/// can see. The typed box is a draft, not a message; a sent or queued message is not.
+#[cfg(not(target_arch = "wasm32"))]
+fn handoff_conversation_empty(app: &SolveApp) -> bool {
+    app.agent_chat.queued.is_none()
+        && app.agent_chat.pending.is_empty()
+        && !app.agent_chat.items.iter().any(|item| matches!(item, Item::User { .. }))
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn poll_goal_handoff(app: &mut SolveApp, ctx: &egui::Context) {
     let Some(pending) = app.agent_chat.goal_handoff.as_ref() else { return };
     // A continuation that did not start inside its bounded wait is reported as stopped, not
     // silently dropped, even if the assistant's current message is still running.
     if std::time::Instant::now() >= pending.deadline {
-        let pending = app.agent_chat.goal_handoff.take().expect("an expired handoff");
-        if pending.continuation {
+        let continuation = pending.continuation;
+        clear_waiting_handoff(app);
+        if continuation {
             crate::tickets::work_items_inbox::note_continuation_stalled(app, true);
         } else {
-            let _ = crate::work_items_session::end(app, &pending.binding);
             app.agent_chat.notice(Phrase::id("ui.work_items_handoff_not_ready"), true);
         }
         return;
@@ -2369,6 +2396,13 @@ fn poll_goal_handoff(app: &mut SolveApp, ctx: &egui::Context) {
                 ctx.request_repaint_after(std::time::Duration::from_millis(50));
                 return;
             }
+            // Replacing the session drops this conversation. If it gained a message after the
+            // hand-off began, that message is visible and would be lost: stop instead.
+            if !handoff_conversation_empty(app) {
+                clear_waiting_handoff(app);
+                app.agent_chat.notice(Phrase::id("ui.work_items_handoff_not_ready"), true);
+                return;
+            }
             if let Some(b) = app.agent_chat.backend.as_mut() {
                 b.set_tickets(block.as_deref());
                 b.set_bridge_scope_check(check);
@@ -2378,9 +2412,10 @@ fn poll_goal_handoff(app: &mut SolveApp, ctx: &egui::Context) {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
             return;
         }
-        let pending = app.agent_chat.goal_handoff.take().expect("a waiting handoff");
-        if send_with(app, ctx, pending.text, Some(Context::default())).is_err() {
-            let _ = crate::work_items_session::end(app, &pending.binding);
+        let mut pending = app.agent_chat.goal_handoff.take().expect("a waiting handoff");
+        let text = std::mem::take(&mut pending.text);
+        if send_with(app, ctx, text, Some(Context::default())).is_err() {
+            release_handoff_binding(app, &pending);
             app.agent_chat.notice(Phrase::id("ui.work_items_handoff_not_ready"), true);
             if pending.continuation {
                 crate::tickets::work_items_inbox::note_continuation_stalled(app, true);
@@ -2400,6 +2435,17 @@ fn poll_goal_handoff(app: &mut SolveApp, ctx: &egui::Context) {
 /// open with the words).
 pub(crate) fn send_with(app: &mut SolveApp, ctx: &egui::Context, text: String, only: Option<Context>) -> Result<(), Phrase> {
     let asked = only.is_some();
+    // While a goal hand-off prepares its first turn, the person's message would go to the
+    // conversation it is about to replace or start. Keep the words in the box and say why.
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.agent_chat.goal_handoff.as_ref().is_some_and(|pending| !pending.continuation) {
+        if !asked && app.agent_chat.input.trim().is_empty() {
+            app.agent_chat.input = text;
+        }
+        let why = Phrase::id("ui.work_items_handoff_recording");
+        app.agent_chat.notice(why.clone(), false);
+        return Err(why);
+    }
     // The agent's previewed changes wait for Accept or Reject before it gets another message.
     if review::waiting(&app.agent_chat) && app.agent_chat.state() != State::Busy {
         let why = Phrase::id("ui.agent_chat_review_first");
@@ -2572,7 +2618,7 @@ pub fn new_chat(app: &mut SolveApp) {
     end_turn(app);
     #[cfg(not(target_arch = "wasm32"))]
     {
-        app.agent_chat.goal_handoff = None;
+        clear_waiting_handoff(app);
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -2930,7 +2976,7 @@ pub fn cancel(app: &mut SolveApp) {
     // The terminal event still owns finish_turn and its undo bookkeeping.
     #[cfg(not(target_arch = "wasm32"))]
     {
-        app.agent_chat.goal_handoff = None;
+        clear_waiting_handoff(app);
     }
     if let Some(turn) = &app.agent_chat.turn {
         turn.active.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -2996,11 +3042,18 @@ pub fn answer_permission(app: &mut SolveApp, index: usize, option: Option<&str>)
 /// What a permission card or its automatic notice says: a Work Items tool the packaged agent
 /// named under its own spelling (`intcad-app_work_item_create`, or the dotted command) is shown
 /// with the same plain sentence the window's Work Items approval uses, never the raw tool name.
+#[cfg(not(target_arch = "wasm32"))]
 fn plain_permission_title(app: &SolveApp, title: &str) -> String {
     use crate::work_items_session::dispatch;
     let command = title.strip_prefix("intcad-app_").and_then(dispatch::command_of_agent_tool)
         .or_else(|| dispatch::tool_label(title).map(|_| title));
     command.map_or_else(|| title.to_owned(), |command| dispatch::approval_title(app, command))
+}
+
+/// The browser has no native dispatch; the agent's title is shown as it came.
+#[cfg(target_arch = "wasm32")]
+fn plain_permission_title(_app: &SolveApp, title: &str) -> String {
+    title.to_owned()
 }
 
 /// The agent asks before running something of its own. The chat's own MCP tools are checked by
