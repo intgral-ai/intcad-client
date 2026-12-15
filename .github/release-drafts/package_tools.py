@@ -26,8 +26,8 @@ from that path on its own runner image and accepts the copy at the pinned size
 and digest.
 
 ``minisign`` is upstream's static Linux build of 0.12 from its GitHub
-release, not Jammy's package: Jammy has 0.10, which needs ``libsodium23``, and
-only the one pinned member of a Debian package is unpacked here. The archive's
+release: the pinned Ubuntu snapshot lists no ``minisign`` package for Jammy,
+and a static program needs no library from the runner. The archive's
 ``.minisig`` was verified under the key in upstream's README when the entry
 was measured, and 0.12 signs in the prehashed ``ED`` form by default. The 2.0
 line appeared in December 2026 and was not evaluated.
