@@ -1150,6 +1150,9 @@ impl Drop for DriverClient {
 }
 
 fn main() -> eframe::Result {
+    // Keep the build-info record (solidcraft_ui_egui::build_info) whole in the shipped binary:
+    // the release pipeline reads it there.
+    std::hint::black_box(&solidcraft_ui_egui::build_info::RECORD);
     #[cfg(target_os = "macos")]
     objc2_foundation::NSProcessInfo::processInfo().setProcessName(objc2_foundation::ns_string!("Intcad"));
     mark("main");
