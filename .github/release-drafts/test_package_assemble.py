@@ -31,6 +31,8 @@ import make_linux_tarball as producer
 import package_assemble as assemble_module
 import package_inputs
 import package_tools as tools
+import linux_format_readback as readback
+from test_linux_format_readback import RECIPE, SCRIPT, control_tar, rpm_answers
 from test_package_tools import (
     BASE, JAMMY, Opener, deb_bytes, entry, lock_bytes, sha, tar_bytes,
 )
@@ -53,9 +55,8 @@ SOURCE_FILES = {
         b'<release version="@VERSION@" date="@DATE@"/>\n',
     **{f"desktop/assets/icons/app/linux/exports/hicolor/{size}x{size}/apps/"
        f"{APP}.png": f"png {size}".encode() for size in SIZES},
-    "desktop/packaging/linux/nfpm.yaml":
-        b"contents:\n  - src: ${STAGE}/usr/bin/intcad\n",
-    "desktop/packaging/linux/postinst.sh": b"#!/bin/sh\nexit 0\n",
+    "desktop/packaging/linux/nfpm.yaml": RECIPE,
+    "desktop/packaging/linux/postinst.sh": SCRIPT,
     "desktop/packaging/linux/AppRun": b"#!/bin/sh\nexec intcad\n",
 }
 AGENT_FILES = {
@@ -561,7 +562,14 @@ def data_tar(root):
     """Stand in for ``dpkg-deb --fsys-tarfile``: the data tar of ``root/usr``."""
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w") as archive:
-        archive.add(root / "usr", arcname="./usr")
+        def as_nfpm(member):
+            member.uid = member.gid = 0
+            member.uname = member.gname = "root"
+            if member.isdir():
+                member.mode = 0o755
+            return member
+
+        archive.add(root / "usr", arcname="./usr", filter=as_nfpm)
     return buffer.getvalue()
 
 
@@ -590,7 +598,8 @@ class LaneTests(Case):
         for kind, magic in (("deb", b"!<arch>\n"), ("rpm", b"\xed\xab\xee\xdb")):
             with self.subTest(kind):
                 artifacts = self.assemble(kind, f"lane-{kind}")
-                _, staging, inputs = self.lane(artifacts)
+                approval, staging, inputs = self.lane(artifacts)
+                answers = rpm_answers(approval["files"], "99.0.0")
 
                 def run(argv, *, cwd, env, stdout, kind=kind, magic=magic):
                     name = Path(argv[0]).name
@@ -598,13 +607,21 @@ class LaneTests(Case):
                     if name == "nfpm":
                         self.assertEqual(env["VERSION"], "99.0.0")
                         Path(argv[-1]).write_bytes(magic + b"fixture")
+                    elif name == "rpm" and argv[3] in readback.RPM_QUERIES.values():
+                        stdout.write(next(
+                            answers[key] for key, query in readback.RPM_QUERIES.items()
+                            if query == argv[3]))
                     elif name == "rpm":
                         # As nfpm: the recorded archive size is the file bytes.
                         stdout.write(b"%d" % artifacts.total_bytes
                                      if "%{LONGARCHIVESIZE}" in argv
                                      else b"intcad 99.0.0 x86_64")
+                    elif "--ctrl-tarfile" in argv:
+                        stdout.write(control_tar(approval["files"], "99.0.0"))
                     else:
                         stdout.write(data_tar(cwd))
+                    if hasattr(stdout, "flush"):
+                        stdout.flush()
 
                 def decode(argv, *, cwd, env, stdout):
                     self.assertEqual(Path(argv[0]).read_bytes(),

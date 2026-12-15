@@ -8,7 +8,10 @@ from zipfile import ZipFile
 
 import linux_deb_producer as deb
 import linux_deb_workflow as workflow
-from test_linux_format_readback import TRAILER, newc, pin
+import linux_format_readback as readback
+from test_linux_format_readback import (
+    RECIPE, SCRIPT, TRAILER, control_tar, newc, pin, rpm_answers,
+)
 
 
 class DebProducerTests(unittest.TestCase):
@@ -49,7 +52,8 @@ class DebProducerTests(unittest.TestCase):
             assets = {}
             for name in ("nfpm", "dpkg-deb", "nfpm.yaml", "postinst.sh"):
                 assets[name] = root / name
-                assets[name].write_text("layout: ${STAGE}/usr/bin/intcad" if name == "nfpm.yaml" else name)
+                assets[name].write_bytes({"nfpm.yaml": RECIPE, "postinst.sh": SCRIPT}.get(
+                    name, name.encode()))
             approval = {"binding": {"version": "0.1.4"}, "files": {},
                         "tools": {name: pin(path.read_bytes()) for name, path in assets.items()}}
 
@@ -66,6 +70,9 @@ class DebProducerTests(unittest.TestCase):
                     self.assertEqual(argv[1], "package")
                     self.assertEqual((cwd / "usr/bin/intcad").read_bytes(), b"verified")
                     Path(argv[-1]).write_bytes(b"!<arch>\nfixture")
+                elif argv[1] == "--ctrl-tarfile":
+                    stdout.write(control_tar(files={}))
+                    stdout.flush()
                 else:
                     self.assertEqual(argv[1], "--fsys-tarfile")
 
@@ -75,7 +82,16 @@ class DebProducerTests(unittest.TestCase):
                     patch.object(deb, "verify_deb_data", side_effect=deb.Refused("digest mismatch")):
                 with self.assertRaisesRegex(deb.Refused, "digest mismatch"):
                     deb.produce(assets=assets, output=output, inputs={})
-                self.assertEqual(run.call_count, 2)
+                self.assertEqual(run.call_count, 3)
+                self.assertFalse(output.exists())
+
+                # The control archive is read back too: an added maintainer
+                # script is refused before the data archive is looked at.
+                with patch.object(deb, "verify_deb_data") as data, \
+                        patch.object(readback, "DEB_CONTROL_FIELDS", frozenset()):
+                    with self.assertRaisesRegex(deb.Refused, "DEB control"):
+                        deb.produce(assets=assets, output=output, inputs={})
+                    data.assert_not_called()
                 self.assertFalse(output.exists())
 
                 assets["nfpm"].write_bytes(b"substitution")
@@ -96,8 +112,12 @@ class DebProducerTests(unittest.TestCase):
         raw = b"verified"
         files = {"bin/intcad": {"sha256": pin(raw), "size": len(raw), "mode": "0755"}}
         cpio = newc("/usr/bin/intcad", raw, 0o100755) + TRAILER
+        answers = rpm_answers(files)
         cases = {
             "nfpm size, complete stream": (1, cpio, str(len(raw)), None),
+            "failed exit, a size that is not the file total":
+                (1, cpio, str(len(raw) + 1), "decoder failed"),
+            "header differs": (1, cpio, str(len(raw)), "RPM header"),
             "true size, clean exit": (0, cpio, str(len(cpio)), None),
             "true size, failed exit": (1, cpio, str(len(cpio)), "decoder failed"),
             "clean exit, other size": (0, cpio, str(len(raw)), "decoder failed"),
@@ -114,8 +134,8 @@ class DebProducerTests(unittest.TestCase):
                 assets = {}
                 for name in ("nfpm", "rpm", "rpm2cpio", "nfpm.yaml", "postinst.sh"):
                     assets[name] = root / name
-                    assets[name].write_text(
-                        "layout: ${STAGE}/usr/bin/intcad" if name == "nfpm.yaml" else name)
+                    assets[name].write_bytes({"nfpm.yaml": RECIPE, "postinst.sh": SCRIPT}.get(
+                        name, name.encode()))
                 approval = {"binding": {"version": "0.1.4"}, "files": files,
                             "tools": {name: pin(path.read_bytes())
                                       for name, path in assets.items()}}
@@ -131,8 +151,16 @@ class DebProducerTests(unittest.TestCase):
                         Path(argv[-1]).write_bytes(b"\xed\xab\xee\xdbfixture")
                     elif "%{LONGARCHIVESIZE}" in argv:
                         stdout.write(recorded.encode())
+                    elif argv[3] in readback.RPM_QUERIES.values():
+                        query = next(key for key, value in readback.RPM_QUERIES.items()
+                                     if value == argv[3])
+                        stdout.write(answers[query] + (
+                            b"R\tcurl\n" if (label, query) == ("header differs", "relations")
+                            else b""))
                     else:
                         stdout.write(b"intcad 0.1.4 x86_64")
+                    if hasattr(stdout, "flush"):
+                        stdout.flush()
 
                 def decode(argv, *, cwd, env, stdout):
                     self.assertEqual(Path(argv[0]).name, "rpm2cpio")

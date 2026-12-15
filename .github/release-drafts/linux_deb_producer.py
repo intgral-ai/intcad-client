@@ -6,7 +6,10 @@ import re
 import subprocess
 import tempfile
 
-from linux_format_readback import copy_pinned_tool, verify_deb_data, verify_rpm_data
+from linux_format_readback import (
+    MAX_RPM_ANSWER_BYTES, RPM_QUERIES, copy_pinned_tool, recipe_declarations,
+    verify_deb_control, verify_deb_data, verify_rpm_data, verify_rpm_header,
+)
 from make_linux_tarball import FORMAT_TOOLS, Refused, _publish, _regular, _require, verified_format_stage
 
 
@@ -24,7 +27,17 @@ def _run_status(argv, *, cwd, env, stdout):
                           stderr=subprocess.DEVNULL, timeout=180).returncode
 
 
-def _decode_rpm(tools, package, data, *, cwd, env):
+def _rpm_query(tools, package, query, *, cwd, env):
+    """Return what the pinned rpm prints for one header query of the package."""
+    with tempfile.TemporaryFile(dir=cwd) as answer:
+        _run([tools / "rpm", "-qp", "--qf", query, package], cwd=cwd, env=env, stdout=answer)
+        _require(os.fstat(answer.fileno()).st_size <= MAX_RPM_ANSWER_BYTES,
+                 "RPM header answer exceeds its size limit")
+        answer.seek(0)
+        return answer.read()
+
+
+def _decode_rpm(tools, package, data, file_bytes, *, cwd, env):
     """Write the package's cpio payload to ``data`` with the pinned rpm2cpio.
 
     rpm2cpio 4.17 copies the whole decompressed payload and then exits 0 only
@@ -33,22 +46,22 @@ def _decode_rpm(tools, package, data, *, cwd, env):
     pinned nfpm 2.47 (rpmpack 0.7.1) records the sum of the file sizes there,
     not the size of the cpio archive, whatever compression the recipe names, so
     rpm2cpio exits 1 on every package nfpm writes. The exit status is therefore
-    judged against the recorded size, read with the pinned rpm: 0 with that
-    many bytes written, or 1 with another number. Anything else is a decoder
-    failure. A short or damaged stream also gives 1 with another number; the
-    caller's complete readback (every member and digest, the trailer, nothing
-    after it) is what accepts the bytes.
+    judged against the recorded size, read with the pinned rpm. Exit 0 is
+    accepted with exactly that many bytes written. Exit 1 is accepted only for
+    that one known cause: the recorded size is ``file_bytes``, the sum of the
+    approved file sizes, and another number of bytes was written. Anything
+    else is a decoder failure. A short or damaged stream can also give that
+    exit 1; the caller's complete readback (every member and digest, the
+    trailer, nothing after it) is what accepts the bytes.
     """
-    with tempfile.TemporaryFile(dir=cwd) as header:
-        _run([tools / "rpm", "-qp", "--qf", "%{LONGARCHIVESIZE}", package],
-             cwd=cwd, env=env, stdout=header)
-        header.seek(0)
-        recorded = header.read(32)
+    recorded = _rpm_query(tools, package, "%{LONGARCHIVESIZE}", cwd=cwd, env=env)
     _require(re.fullmatch(rb"[1-9][0-9]{0,18}", recorded) is not None,
              "RPM records no archive size")
+    recorded = int(recorded)
     status = _run_status([tools / "rpm2cpio", package], cwd=cwd, env=env, stdout=data)
     written = os.fstat(data.fileno()).st_size
-    _require(status in (0, 1) and (status == 0) == (written == int(recorded)),
+    _require((status == 0 and written == recorded)
+             or (status == 1 and recorded == file_bytes and written != recorded),
              "RPM payload decoder failed")
 
 
@@ -75,6 +88,11 @@ def produce(*, assets, output, inputs, format_name="deb"):
                 # A relative src avoids interpolating the runner path into YAML.
                 stage.rename(work / "usr")
                 template = (config / "nfpm.yaml").read_text(encoding="utf-8")
+                # What the package must show: the recipe's own declarations
+                # and the one hook file, both pinned by the approval.
+                declared = recipe_declarations(template.encode("utf-8"))
+                script = (config / "postinst.sh").read_bytes()
+                files = approval["files"]
                 _require("${STAGE}/usr/" in template, "invalid pinned DEB layout")
                 recipe = config / "resolved.yaml"
                 recipe.write_text(template.replace("${STAGE}/usr/", "./usr/"), encoding="utf-8")
@@ -82,14 +100,21 @@ def produce(*, assets, output, inputs, format_name="deb"):
                 result = work / "result"
                 result.mkdir()
                 package = result / f"intcad-{version}-linux-x86_64.{format_name}"
+                maintainer = "Intgral <https://github.com/intgral-ai/intcad>"
                 env = {"HOME": str(work), "LC_ALL": "C", "TZ": "UTC",
                        "VERSION": version, "NFPM_ARCH": "amd64",
-                       "SOLIDCRAFT_MAINTAINER": "Intgral <https://github.com/intgral-ai/intcad>"}
+                       "SOLIDCRAFT_MAINTAINER": maintainer}
                 _run([tools / "nfpm", "package", "-f", recipe, "-p", format_name, "-t", package],
                      cwd=work, env=env, stdout=subprocess.DEVNULL)
                 if format_name == "deb":
                     with _regular(package) as archive:
                         _require(archive.read(8) == b"!<arch>\n", "invalid DEB container")
+                    with tempfile.TemporaryFile(dir=work) as control:
+                        _run([tools / "dpkg-deb", "--ctrl-tarfile", package],
+                             cwd=work, env=env, stdout=control)
+                        control.seek(0)
+                        verify_deb_control(control, files, version=version, recipe=declared,
+                                           script=script, maintainer=maintainer)
                     decoder, verify = [tools / "dpkg-deb", "--fsys-tarfile"], verify_deb_data
                 else:
                     with _regular(package) as archive:
@@ -100,14 +125,20 @@ def produce(*, assets, output, inputs, format_name="deb"):
                         header.seek(0)
                         _require(header.read(256) == f"intcad {version} x86_64".encode(),
                                  "RPM identity or architecture mismatch")
+                    verify_rpm_header(
+                        {name: _rpm_query(tools, package, query, cwd=work, env=env)
+                         for name, query in RPM_QUERIES.items()},
+                        files, version=version, recipe=declared, script=script)
                     decoder, verify = None, verify_rpm_data
                 with tempfile.TemporaryFile(dir=work) as data:
                     if decoder is None:
-                        _decode_rpm(tools, package, data, cwd=work, env=env)
+                        _decode_rpm(tools, package, data,
+                                    sum(row["size"] for row in files.values()),
+                                    cwd=work, env=env)
                     else:
                         _run([*decoder, package], cwd=work, env=env, stdout=data)
                     data.seek(0)
-                    verify(data, approval["files"])
+                    verify(data, files)
                 _publish(result, output)
                 return output / package.name
     except (OSError, UnicodeError, subprocess.SubprocessError) as error:
