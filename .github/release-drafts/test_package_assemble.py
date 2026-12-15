@@ -81,6 +81,7 @@ TOOL_BYTES = {name: f"fixture program {name}\n".encode() for name in (
 TOOL_BYTES["zstd"] = FAKE_ZSTD
 APPIMAGETOOL = b"\x7fELF fixture appimagetool"
 RUNTIME = b"\x7fELF" + bytes(4) + b"AI\x02" + bytes(53)
+GIT_SOURCE = tar_bytes([("git-2.56.1/COPYING", "file", b"GPL v2\n", 0o644)], "w:xz")
 
 
 def write_tree(root, files):
@@ -122,6 +123,9 @@ def lock_entries():
     rows.append(entry("type2-runtime", RUNTIME, "raw", runner="ubuntu-22.04",
                       url=BASE + "runtime-x86_64"))
     bodies[rows[-1]["url"]] = RUNTIME
+    # The Flatpak's Git is built from this source; assembly records its pin.
+    rows.append(entry("git-source", GIT_SOURCE, "tar.xz"))
+    bodies[rows[-1]["url"]] = GIT_SOURCE
     return rows, bodies
 
 
