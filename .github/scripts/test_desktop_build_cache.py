@@ -2518,7 +2518,19 @@ class SandboxBuildCacheTests(unittest.TestCase):
                 patch("builtins.print", side_effect=BrokenPipeError):
             build.report_sccache_stats(b"")
 
-    def run_build(self, probe_fails=False, probe_output=b"sccache 0.18.0", stats_output=b"{}"):
+    def test_a_cold_release_build_gets_two_hours(self):
+        # Design W, section 4: a cold Linux build is estimated at about 60
+        # minutes; the rehearsal (T12) measures it. The cached call adds the
+        # bounded stats read.
+        self.assertEqual(build.BUILD_TIMEOUT_SECONDS, 7200)
+        calls = {phase: kwargs for phase, _, kwargs in self.run_build(cached=False).calls}
+        self.assertEqual(calls["desktop build"]["timeout"], 7200)
+        self.assertFalse(set(calls["desktop build"]["env"]) & CLIENT_KEYS)
+        self.assertNotIn("sccache wrapper probe", calls)
+        calls = {phase: kwargs for phase, _, kwargs in self.run_build().calls}
+        self.assertEqual(calls["desktop build"]["timeout"], 7208)
+
+    def run_build(self, probe_fails=False, probe_output=b"sccache 0.18.0", stats_output=b"{}", cached=True):
         from contextlib import nullcontext
 
         class FakeSandbox:
@@ -2567,7 +2579,7 @@ class SandboxBuildCacheTests(unittest.TestCase):
             }
             with patch.object(build.policy, "resolved_engine", return_value="test-engine"), \
                     patch.object(build, "dependency_proxy", return_value=nullcontext()), \
-                    patch.object(build, "prepare_sandbox_cache", return_value=context), \
+                    patch.object(build, "prepare_sandbox_cache", return_value=context if cached else None), \
                     patch.object(build, "binary_evidence", return_value={}), \
                     patch.object(build, "test_native_save", return_value=[]):
                 build.build_and_test(sandbox, candidate, root / "toolchain", scratch, out)

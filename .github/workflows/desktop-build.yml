@@ -328,7 +328,10 @@ jobs:
          needs.release_admission.outputs.source_revision == needs.admit.outputs.source_commit)
       )
     runs-on: ubuntu-22.04
-    timeout-minutes: 90
+    # Sized for a cold release build: design W, section 4 estimates about 60
+    # minutes (desktop_build_run.BUILD_TIMEOUT_SECONDS caps cargo at 7,200 s);
+    # the rehearsal (T12) measures it.
+    timeout-minutes: 150
     permissions:
       contents: read
     # No OIDC identity, AWS variable, or cloud step is exposed here: candidate
@@ -519,7 +522,9 @@ jobs:
     # independently of the other two siblings.
     if: *build_gate
     runs-on: windows-2025
-    timeout-minutes: 90
+    # Sized for a cold release build: design W, section 4 estimates about 100
+    # minutes (a local 8 vCPU VM took 1,409 s); the rehearsal (T12) measures it.
+    timeout-minutes: 180
     permissions:
       contents: read
     outputs:
@@ -619,7 +624,9 @@ jobs:
     # independently of the other two siblings.
     if: *build_gate
     runs-on: macos-15
-    timeout-minutes: 90
+    # Sized for a cold release build: design W, section 4 estimates about 70
+    # minutes; the rehearsal (T12) measures it.
+    timeout-minutes: 150
     permissions:
       contents: read
     outputs:

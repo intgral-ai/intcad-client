@@ -38,6 +38,11 @@ CARGO_ENV = {
     "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
     "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "https",
 }
+# The sandboxed `cargo build --release` limit, sized for a cold release build:
+# design W, section 4 estimates about 60 minutes (a local cold build took
+# 469 s of cargo build on 16 cores); the rehearsal (T12) measures it. The
+# build job's 150-minute timeout covers it and the other phases.
+BUILD_TIMEOUT_SECONDS = 7200
 TIMING_PREFIX = "INTCAD_BUILD_TIMING "
 CACHE_BINARY_MOUNT = "/sccache-bin/sccache"
 CACHE_DIRECTORY_MOUNT = "/sccache-data"
@@ -448,14 +453,15 @@ def build_and_test(sandbox, candidate, toolchain, scratch, out, *, release_runne
                     print(desktop_cache.FALLBACK_LINE, flush=True)
                     sandbox_cache = None
             if sandbox_cache is None:
-                sandbox.run("desktop build", argv, timeout=3900, **offline)
+                sandbox.run("desktop build", argv, timeout=BUILD_TIMEOUT_SECONDS, **offline)
             else:
                 # The wrapper and daemon both run inside this sandbox. The
                 # cache directory is the writable local-disk bind; no socket,
                 # bucket, region, prefix, or AWS/session variable is mounted.
+                # The extra seconds cover the bounded stats read.
                 stats = sandbox.run(
                     "desktop build", ["/bin/bash", "-c", SCCACHE_BUILD_WITH_STATS, "cached-build", *argv],
-                    limit=MAX_SCCACHE_STATS_BYTES + 1, timeout=3908, **cached,
+                    limit=MAX_SCCACHE_STATS_BYTES + 1, timeout=BUILD_TIMEOUT_SECONDS + 8, **cached,
                 )
                 report_sccache_stats(stats)
 

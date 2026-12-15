@@ -445,6 +445,13 @@ class ProtectedBuildGateTests(unittest.TestCase):
             self.assertNotIn(CALLER_REF, self.jobs[restore])
             self.assertNotIn(CALLER_REF, self.jobs[save])
 
+    def test_cold_build_timeouts(self):
+        # Design W, section 4: estimated cold builds (Linux about 60, Windows
+        # about 100, macOS about 70 minutes), to be measured by the rehearsal.
+        for builder, minutes in (("build", "150"), ("windows", "180"), ("macos", "150")):
+            with self.subTest(builder=builder):
+                self.assertEqual(field(self.jobs[builder], "timeout-minutes"), minutes)
+
     def test_cache_helper_jobs_run_on_linux(self):
         for suffix, platform in PLATFORMS.items():
             for op in ("restore", "save"):
