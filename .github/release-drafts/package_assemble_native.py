@@ -334,14 +334,15 @@ def _vc_runtime(by_path, tools, candidate):
         for file in files), "invalid Visual C++ runtime receipt")
     for file in files:
         tool = tools.tool(file["name"].lower())
-        intake._require(tool.sha256 == "sha256:" + file["sha256"]
+        digest, size = package_tools._runtime_pin(tool)
+        intake._require(digest == "sha256:" + file["sha256"]
                         and tool.version == file.get("version"),
                         "tool lock and the Visual C++ runtime receipt name different "
                         f"{file['name']} bytes")
         for target in file["targets"]:
             within = target.removeprefix(package_tools.VC_PREFIX)
             row = by_path.get(within, {})
-            intake._require((row.get("sha256"), row.get("size")) == (tool.sha256, tool.bytes),
+            intake._require(row.get("sha256") == digest and size in (None, row.get("size")),
                             f"{file['name']} at {within} is missing or not the reviewed "
                             "bytes")
 

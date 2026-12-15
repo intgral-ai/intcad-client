@@ -35,7 +35,7 @@ import package_tools as tools
 from test_native_package_readback import CodesignStandIn
 from test_package_assemble import Case, SOURCE_FILES, lock_entries, tree_digest, write_tree
 from test_package_tools import (
-    DLL, JAMMY, SEQUOIA, Opener, entry, handed, lock_bytes, sha, system_row, tar_bytes,
+    DLL, JAMMY, SEQUOIA, Opener, entry, lock_bytes, runtime_row, sha, system_row, tar_bytes,
     zip_bytes,
 )
 
@@ -51,7 +51,7 @@ RECEIPT = {
     "schema": 1,
     "source": {"channel": "fixture channel", "installer": "https://example/vs"},
     "files": [{
-        "name": "VCRUNTIME140.dll", "version": "1.0.0", "productVersion": "1.0.0",
+        "name": "VCRUNTIME140.dll", "version": "1.0.0.0", "productVersion": "1.0.0.0",
         "machine": "AMD64", "sha256": hashlib.sha256(DLL).hexdigest(),
         "redistVersion": "14.52.37025",
         "sourcePath": "Microsoft.VC145.CRT\\VCRUNTIME140.dll", "signer": SIGNER,
@@ -256,7 +256,7 @@ class NativeCase(Case):
             entry("node-darwin-arm64", mac_tar, "tar.xz", runner="macos-15", executable={
                 "path": "node-mac/bin/node", "sha256": sha(node_mac)}),
             entry("wix", WIX_PACKAGE, "zip", runner="windows-2025"),
-            handed("vcruntime140.dll", DLL, version="1.0.0"),
+            runtime_row()[0],
             *(system_row(name, path.read_bytes(), path) for name, path in self.programs.items()),
         ]
         self.native_bodies[next(row["url"] for row in rows if row["name"] == "wix")] = \
@@ -582,7 +582,7 @@ class MsiTests(NativeCase):
         self.refused("VCRUNTIME140", "msi")
         self.write_agent("msi", AST_GREP + "VCRUNTIME140.dll", DLL)
         self.refused("lock", "msi", tools=self.lock_with(**{
-            "vcruntime140.dll": handed("vcruntime140.dll", DLL + b"!", version="1.0.0")}))
+            "vcruntime140.dll": runtime_row(DLL + b"!")[0]}))
 
     def test_agent_refusals_hold_for_the_native_lanes(self):
         not_run = {"status": "NOT_RUN", "reason": tools.WINDOWS_SMOKE, "log": None,

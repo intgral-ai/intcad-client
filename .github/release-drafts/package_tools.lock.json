@@ -276,19 +276,17 @@
     {
       "name": "vcruntime140.dll",
       "version": "14.52.37029.0",
-      "url": null,
-      "sha256": "sha256:eb1ee979bf02324712346e5bdbfc59c785388bc50d18cc2688aae4b0734915a0",
-      "bytes": 176488,
-      "format": "raw",
-      "runner": "windows-2025",
-      "executable": null,
-      "measured": true,
-      "origin": {
-        "kind": "job",
-        "job": "windows_vc_runtime",
-        "artifact": "intcad-vc-runtime-windows-2025",
-        "member": "VCRUNTIME140.dll"
-      }
+      "url": "https://download.visualstudio.microsoft.com/download/pr/aad09a18-fd5d-45d3-91e5-9fc87e932d9f/40d09d7e3ee369b84c7fb47cb76e773c54f2614e24d72fbcbf38a3821f67f86b/Microsoft.VC.14.52.CRT.Redist.X64.base.vsix",
+      "sha256": "sha256:40d09d7e3ee369b84c7fb47cb76e773c54f2614e24d72fbcbf38a3821f67f86b",
+      "bytes": 3380682,
+      "format": "zip",
+      "runner": null,
+      "executable": {
+        "path": "Contents/VC/Redist/MSVC/14.52.37025/x64/Microsoft.VC145.CRT/vcruntime140.dll",
+        "sha256": "sha256:eb1ee979bf02324712346e5bdbfc59c785388bc50d18cc2688aae4b0734915a0",
+        "bytes": 176488
+      },
+      "measured": true
     },
     {
       "name": "hdiutil",

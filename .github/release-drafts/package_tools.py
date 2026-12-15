@@ -15,20 +15,15 @@ unpacking the pinned zstd package with it yields that same digest. An entry mark
 ``"measured": false`` records a tool whose bytes still have to be measured on
 its runner; it loads, and every attempt to use it is refused.
 
-Two kinds of entry have no download address and name an ``origin`` instead;
-``fetch_tool`` refuses both:
+The ``executable`` pin of an archive names the one member that is used, with
+its SHA-256 and, where the lock records it, its byte length; ``fetch_tool``
+checks both after unpacking.
 
-* ``{"kind": "job", ...}``: one file a named job hands over as a GitHub
-  artifact. ``receive_tool`` takes the downloaded artifact ZIP and the digest
-  it was handed over with, and accepts exactly that one member at the pinned
-  size and SHA-256, whoever produced it. The Visual C++ runtime file is such
-  an entry: ``export_vc_runtime`` takes it on a Windows runner, and anyone
-  who can supply the same bytes as an artifact (for example from a licensed
-  Visual Studio Community tree) hands over an equal input, with no code
-  change.
-* ``{"kind": "system", "path": ...}``: a program of the runner image itself,
-  such as Apple's ``hdiutil``. ``take_system_tool`` copies it from that path
-  on its own runner image and accepts the copy at the pinned size and digest.
+A program of a runner image itself, such as Apple's ``hdiutil``, has no
+download address: its entry names ``"origin": {"kind": "system", "path":
+...}`` instead, ``fetch_tool`` refuses it, and ``take_system_tool`` copies it
+from that path on its own runner image and accepts the copy at the pinned size
+and digest.
 
 ``build_agent`` builds the ``mastra-agent`` folder for one target from the tree
 ``package_inputs.export_candidate`` wrote. It runs the candidate's own
@@ -46,15 +41,17 @@ named by the candidate's ``desktop/packaging/windows/vc-runtime-files.json`` is
 taken from the lock and placed as ``vc-runtime.ps1 -Action Stage`` places it:
 beside each listed native module, with the receipt as
 ``vc-runtime-receipt.json``, ``VC-RUNTIME-TERMS.txt`` in the agent root and
-``licenses/VC-RUNTIME-NOTICE.txt``. The lock digest and version must equal
-the receipt's. The runtime file itself is handed over (see above):
-``export_vc_runtime`` runs on the Windows runner, finds every Visual Studio
-installation with ``vswhere``, and accepts only a ``VC\\Redist\\MSVC\\<version>
-\\x64\\Microsoft.VC14*.CRT`` copy whose SHA-256, size, PE machine, file and
-product version and Authenticode signer all equal the receipt and the lock.
-The signature is read by Windows PowerShell's own ``Get-AuthenticodeSignature``,
-as ``vc-runtime.ps1 -Action Stage`` reads it; a file below the Windows folder
-is never taken. Otherwise it refuses and lists every candidate it found.
+``licenses/VC-RUNTIME-NOTICE.txt``. The file comes from Microsoft's Visual
+Studio package server: the lock pins the redist package
+``Microsoft.VC.14.52.CRT.Redist.X64.base`` (a ZIP) by address, length and
+SHA-256, and its member ``.../x64/Microsoft.VC145.CRT/vcruntime140.dll`` by
+length and SHA-256. The member digest and the lock version must equal the
+receipt's, and before the file is placed its PE header must say AMD64 and its
+version resource the receipt's file and product version, read here in Python.
+``vc-runtime.ps1`` also requires a valid Authenticode signature by Microsoft;
+that cannot be checked on a POSIX host. The check here is the digest: the
+bytes are exactly those of the reviewed record, whose signer was verified on
+Windows when it was recorded.
 
 ``build_agent`` records the Windows smoke as ``NOT_RUN``: it cannot run on the
 building host. ``windows_smoke`` runs it on a Windows x64 runner: the
@@ -124,7 +121,7 @@ RUNNERS = ("ubuntu-22.04", "windows-2025", "macos-15")
 # downloads are redirected.
 SOURCE_HOSTS = frozenset({
     "nodejs.org", "registry.npmjs.org", "snapshot.ubuntu.com", "github.com",
-    "api.nuget.org",
+    "api.nuget.org", "download.visualstudio.microsoft.com",
 })
 REDIRECT_HOSTS = frozenset({
     "release-assets.githubusercontent.com", "objects.githubusercontent.com",
@@ -150,10 +147,9 @@ _ENTRY_KEYS = frozenset({
     "name", "version", "url", "sha256", "bytes", "format", "runner",
     "executable", "measured",
 })
-# An entry without a download address names where its bytes come from.
-ORIGIN_KINDS = ("job", "system")
-_JOB = re.compile(r"[a-z][a-z0-9_-]{0,63}")
-_ARTIFACT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+# An entry without a download address names where its bytes come from: only
+# a program of the runner image itself.
+ORIGIN_KINDS = ("system",)
 
 TARGETS = {
     "x86_64-unknown-linux-gnu": ("node-linux-x64", "node"),
@@ -210,9 +206,10 @@ class Tool:
     executable_sha256: str | None
     measured: bool
     reason: str | None
-    # None: downloaded from ``url``. Otherwise {"kind": "job", "job",
-    # "artifact", "member"} or {"kind": "system", "path"}.
+    # None: downloaded from ``url``. Otherwise {"kind": "system", "path"}.
     origin: Mapping | None = None
+    # The byte length of the pinned member, where the lock records it.
+    executable_bytes: int | None = None
 
 
 @dataclass(frozen=True)
@@ -406,11 +403,15 @@ def _tool(row):
                     f"{label} names an unknown runner")
     executable = row["executable"]
     if executable is not None:
+        size = executable.get("bytes") if type(executable) is dict else None
         intake._require(
-            type(executable) is dict and set(executable) == {"path", "sha256"}
+            type(executable) is dict
+            and set(executable) in ({"path", "sha256"}, {"path", "sha256", "bytes"})
             and intake._matches(intake.SHA, executable["sha256"])
             and type(executable["path"]) is str
-            and bool(_member_parts(executable["path"])),
+            and bool(_member_parts(executable["path"]))
+            and ("bytes" not in executable
+                 or (type(size) is int and 0 < size <= MAX_EXTRACT_BYTES)),
             f"{label} has an invalid executable pin")
     intake._require(row["format"] != "deb" or executable is not None,
                     f"{label} is a package without an executable pin")
@@ -421,24 +422,16 @@ def _tool(row):
         executable_sha256=None if executable is None else executable["sha256"],
         measured=measured, reason=reason,
         origin=None if origin is None else MappingProxyType(dict(origin)),
+        executable_bytes=None if executable is None else executable.get("bytes"),
     )
 
 
 def _require_origin(origin, row, label):
-    """Validate where an entry without a download address comes from."""
+    """Validate a runner program's origin: its absolute path on its runner."""
     intake._require(type(origin) is dict and origin.get("kind") in ORIGIN_KINDS,
                     f"{label} has an invalid origin")
     intake._require(row["format"] == "raw" and row["executable"] is None,
                     f"{label}: a tool without a download address is one raw file")
-    if origin["kind"] == "job":
-        member = origin.get("member")
-        intake._require(
-            set(origin) == {"kind", "job", "artifact", "member"}
-            and intake._matches(_JOB, origin["job"])
-            and intake._matches(_ARTIFACT, origin["artifact"])
-            and type(member) is str and _member_parts(member) == (member,),
-            f"{label} has an invalid job origin")
-        return
     path = origin.get("path")
     parts = _member_parts(path[1:]) if type(path) is str and path.startswith("/") else None
     intake._require(
@@ -448,9 +441,6 @@ def _require_origin(origin, row, label):
 
 
 def _origin_text(tool):
-    if tool.origin["kind"] == "job":
-        return (f"job {tool.origin['job']} hands it over as artifact "
-                f"{tool.origin['artifact']}")
     return f"it is {tool.origin['path']} of the {tool.runner} runner image"
 
 
@@ -529,10 +519,11 @@ def fetch_tool(lock: ToolLock, name: str, work: Path, opener, *,
         if tool.executable_path is not None:
             program = tool_executable(lock, name, root)
             info = program.lstat() if os.path.lexists(program) else None
+            measured = (_file_digest(program, MAX_EXTRACT_BYTES)
+                        if info is not None and stat.S_ISREG(info.st_mode) else None)
             intake._require(
-                info is not None and stat.S_ISREG(info.st_mode)
-                and _file_digest(program, MAX_EXTRACT_BYTES)[1]
-                == tool.executable_sha256,
+                measured is not None and measured[1] == tool.executable_sha256
+                and tool.executable_bytes in (None, measured[0]),
                 f"tool {name!r} executable differs from its pin")
     except BaseException:
         shutil.rmtree(root, ignore_errors=True)
@@ -568,55 +559,6 @@ def _copy_pinned(source, target, tool, label):
         raise Refused(f"{label} cannot be copied") from None
     intake._require(_file_digest(target, MAX_TOOL_BYTES) == (tool.bytes, tool.sha256),
                     f"{label} differs from its pin")
-
-
-def receive_tool(lock: ToolLock, name: str, archive: Path, archive_sha256: str,
-                 work: Path) -> Path:
-    """Accept the one file a job handed over; return its new directory.
-
-    ``archive`` is the artifact ZIP as downloaded and ``archive_sha256`` the
-    digest it was handed over with (the uploading step's artifact digest).
-    The archive must hash to it and hold exactly the pinned member, whose
-    bytes must be the pinned size and SHA-256. How the file was obtained does
-    not matter; only its bytes are trusted. The file lands in the new
-    directory ``work/<name>/root``, the layout ``fetch_tool`` returns.
-    """
-    intake._require(type(lock) is ToolLock, "invalid tool lock")
-    tool = lock.tool(name)
-    intake._require(tool.origin is not None and tool.origin["kind"] == "job",
-                    f"tool {name!r} is not handed over by a job")
-    intake._require(intake._matches(intake.SHA, archive_sha256),
-                    "invalid handed-over archive digest")
-    try:
-        digest = _file_digest(archive, MAX_TOOL_BYTES)[1]
-    except (OSError, Refused):
-        raise Refused(f"handed-over archive for {name!r} is unreadable") from None
-    intake._require(digest == archive_sha256,
-                    f"handed-over archive for {name!r} differs from the digest it "
-                    "was handed over with")
-    member = tool.origin["member"]
-    home = _tool_home(work, tool)
-    root = home / "root"
-    root.mkdir()
-    try:
-        with ZipFile(archive) as handed:
-            entries = handed.infolist()
-            intake._require(
-                len(entries) == 1 and entries[0].filename == member
-                and not entries[0].is_dir()
-                and stat.S_IFMT(entries[0].external_attr >> 16) in (0, stat.S_IFREG),
-                f"handed-over archive for {name!r} must hold exactly {member}")
-            with handed.open(entries[0]) as source:
-                _copy_pinned(source, root / member, tool,
-                             f"handed-over tool {name!r}")
-    except (BadZipFile, OSError, EOFError, ValueError, NotImplementedError):
-        shutil.rmtree(home, ignore_errors=True)
-        raise Refused(f"handed-over archive for {name!r} cannot be read") from None
-    except Refused:
-        shutil.rmtree(home, ignore_errors=True)
-        raise
-    (root / member).chmod(0o644)
-    return root
 
 
 def take_system_tool(lock: ToolLock, name: str, work: Path, *,
@@ -947,8 +889,7 @@ def host_target():
 def build_agent(target: str, source: Path, tools: ToolLock, work: Path,
                 runner=subprocess_runner, *, opener=None,
                 host: str | None = None,
-                image: HostImage | None = None,
-                received: Mapping[str, Path] | None = None) -> AgentBuild:
+                image: HostImage | None = None) -> AgentBuild:
     """Build, check, inventory and (on the host's own target) smoke the agent.
 
     ``source`` is the exported candidate tree. Everything is written under the
@@ -958,8 +899,6 @@ def build_agent(target: str, source: Path, tools: ToolLock, work: Path,
     the triple this machine runs and defaults to the detected one. ``image``
     is the runner image of this host, detected from the runner environment
     when omitted; only a local reference build passes ``REFERENCE_HOST``.
-    ``received`` maps each handed-over tool the build needs (the Windows
-    target's Visual C++ runtime) to what ``receive_tool`` returned for it.
     """
     intake._require(os.name == "posix", "the agent build requires a POSIX host")
     intake._require(target in TARGETS, f"unknown agent target {target!r}")
@@ -995,7 +934,7 @@ def build_agent(target: str, source: Path, tools: ToolLock, work: Path,
         for name in names
     }
     if runtime is not None:
-        _vc_fetch(runtime, tools, state / "tools", opener, image, received)
+        _vc_fetch(runtime, tools, state / "tools", opener, image)
     node = programs[TARGETS[host][0]]
     target_node = programs[TARGETS[target][0]]
     environment = _environment(state, node, programs[NPM_TOOL])
@@ -1277,58 +1216,132 @@ def _vc_plan(source, tools):
             seen.add(within.casefold())
             placements.append(within)
         tool = tools.tool(file["name"].lower())
+        digest, size = _runtime_pin(tool)
         intake._require(
-            tool.format == "raw" and tool.sha256 == "sha256:" + file["sha256"],
+            digest == "sha256:" + file["sha256"],
             f"tool lock and the Visual C++ runtime receipt name different "
             f"{file['name']} bytes")
         intake._require(
             tool.version == file["version"],
             f"tool lock and the Visual C++ runtime receipt name different "
             f"{file['name']} versions")
-        plan.append({"tool": tool.name, "sha256": tool.sha256,
-                     "name": file["name"], "targets": placements})
+        plan.append({"tool": tool.name, "sha256": digest, "bytes": size,
+                     "name": file["name"], "version": file["version"],
+                     "productVersion": file["productVersion"], "targets": placements})
     return {"receipt": raw, "files": plan}
 
 
-def _vc_fetch(runtime, tools, work, opener, image, received=None):
-    """Fetch or take every runtime file and check it before the build starts."""
+def _runtime_pin(tool):
+    """The digest and length of the runtime file a lock entry pins."""
+    if tool.executable_path is not None:
+        return tool.executable_sha256, tool.executable_bytes
+    intake._require(tool.format == "raw",
+                    f"tool {tool.name!r} pins no single runtime file")
+    return tool.sha256, tool.bytes
+
+
+def _vc_fetch(runtime, tools, work, opener, image):
+    """Fetch every runtime file and check it before the build starts."""
     for file in runtime["files"]:
         tool = tools.tool(file["tool"])
-        if tool.origin is None:
-            root = fetch_tool(tools, file["tool"], work, opener, image=image)
+        root = fetch_tool(tools, file["tool"], work, opener, image=image)
+        if tool.executable_path is not None:
+            path = tool_executable(tools, tool.name, root)
         else:
-            root = (received or {}).get(tool.name)
-            intake._require(
-                isinstance(root, Path) and root.is_dir() and not root.is_symlink(),
-                f"{file['name']} is handed over ({_origin_text(tool)}); pass "
-                "what receive_tool returned for it")
-        names = [path for path in root.iterdir()]
-        intake._require(len(names) == 1, "Visual C++ runtime file is missing")
-        file["path"] = names[0]
+            names = [path for path in root.iterdir()]
+            intake._require(len(names) == 1, "Visual C++ runtime file is missing")
+            path = names[0]
+        file["path"] = path
         try:
-            measured = _file_digest(names[0], MAX_TOOL_BYTES)
+            size, digest = _file_digest(path, MAX_TOOL_BYTES)
         except (OSError, Refused):
-            measured = None
-        intake._require(measured == (tool.bytes, tool.sha256),
+            size = digest = None
+        intake._require(digest == file["sha256"] and file["bytes"] in (None, size),
                         f"{file['name']} differs from its pin")
-        intake._require(_pe_machine(names[0]) == 0x8664,
-                        f"{file['name']} is not an AMD64 PE file")
+        machine, version, product = _pe_info(path)
+        intake._require(machine == 0x8664, f"{file['name']} is not an AMD64 PE file")
+        intake._require(
+            (version, product) == (file["version"], file["productVersion"]),
+            f"{file['name']} is file version {version}, product version {product}; "
+            f"the receipt names {file['version']} and {file['productVersion']}")
 
 
-def _pe_machine(path):
-    """Return the COFF machine of a PE file, or None when it is not one."""
+def _pe_info(path):
+    """Return a PE file's (machine, file version, product version).
+
+    The versions come from the fixed part of its ``VS_VERSIONINFO`` resource,
+    as ``major.minor.build.revision``. Each value is None where the file
+    does not have it.
+    """
     try:
-        with path.open("rb") as stream:
-            head = stream.read(64)
-            if len(head) < 64 or head[:2] != b"MZ":
-                return None
-            stream.seek(int.from_bytes(head[60:64], "little"))
-            header = stream.read(6)
+        with open(path, "rb") as stream:
+            data = stream.read(MAX_TOOL_BYTES + 1)
     except OSError:
-        return None
-    if len(header) < 6 or header[:4] != b"PE\0\0":
-        return None
-    return int.from_bytes(header[4:6], "little")
+        return None, None, None
+    if len(data) > MAX_TOOL_BYTES or data[:2] != b"MZ":
+        return None, None, None
+
+    def word(offset):
+        return int.from_bytes(data[offset:offset + 2], "little") \
+            if 0 <= offset and offset + 2 <= len(data) else None
+
+    def dword(offset):
+        return int.from_bytes(data[offset:offset + 4], "little") \
+            if 0 <= offset and offset + 4 <= len(data) else None
+
+    pe = dword(0x3C)
+    if pe is None or data[pe:pe + 4] != b"PE\0\0":
+        return None, None, None
+    machine = word(pe + 4)
+    try:
+        return machine, *_pe_versions(data, pe, word, dword)
+    except (TypeError, StopIteration, ValueError, IndexError):
+        return machine, None, None
+
+
+def _pe_versions(data, pe, word, dword):
+    """Walk the resource tree to RT_VERSION and read VS_FIXEDFILEINFO."""
+    sections, optional = word(pe + 6), pe + 24
+    magic = word(optional)
+    count_at, directories = (optional + 108, optional + 112) if magic == 0x20B \
+        else (optional + 92, optional + 96)
+    if magic not in (0x10B, 0x20B) or dword(count_at) <= 2:
+        return None, None
+    rva = dword(directories + 16)
+    table = optional + word(pe + 20)
+    spans = [(dword(entry + 12), max(dword(entry + 8), dword(entry + 16)), dword(entry + 20))
+             for entry in range(table, table + 40 * sections, 40)]
+
+    def offset(address):
+        return next(start + address - base for base, size, start in spans
+                    if base <= address < base + size)
+
+    root = offset(rva)
+
+    def entries(directory):
+        total = word(directory + 12) + word(directory + 14)
+        if total > 4096:
+            raise ValueError("resource directory too large")
+        return [(dword(directory + 16 + 8 * index), dword(directory + 20 + 8 * index))
+                for index in range(total)]
+
+    kind = next(value for name, value in entries(root) if name == 16)
+    names = entries(root + (kind & 0x7FFFFFFF))
+    languages = entries(root + (names[0][1] & 0x7FFFFFFF))
+    data_entry = root + languages[0][1]
+    info = offset(dword(data_entry))
+    key = "VS_VERSION_INFO\0".encode("utf-16-le")
+    if data[info + 6:info + 6 + len(key)] != key:
+        return None, None
+    fixed = info + ((6 + len(key) + 3) & ~3)
+    if dword(fixed) != 0xFEEF04BD:
+        return None, None
+
+    def version(high, low):
+        return f"{high >> 16}.{high & 0xFFFF}.{low >> 16}.{low & 0xFFFF}"
+
+    return (version(dword(fixed + 8), dword(fixed + 12)),
+            version(dword(fixed + 16), dword(fixed + 20)))
 
 
 def _vc_place(runtime, source, out):
@@ -1371,37 +1384,9 @@ def _vc_place(runtime, source, out):
         raise Refused("Visual C++ runtime files cannot be placed") from None
 
 
-# ---- On the Windows runner: export the runtime file, smoke the agent ----
+# ---- On the Windows runner: smoke the agent ----
 
-VC_COMPONENT = "Microsoft.VisualStudio.Component.VC.Tools.x86.x64"
-VC_CRT_FOLDER = re.compile(r"Microsoft\.VC14[0-9]\.CRT", re.IGNORECASE)
-WINDOWS_TOOL_TIMEOUT = 300
 PROBE_TIMEOUT = 300
-# What vc-runtime.ps1 -Action Stage reads from Windows itself for each file
-# (Test-File): the file and product version and the Authenticode signature.
-# Windows PowerShell runs it; it reads the listed files and writes JSON.
-VC_RUNTIME_INSPECT = """\
-# Reads, for every file listed in the JSON file $Paths, what vc-runtime.ps1
-# checks with Windows itself: the file and product version and the Authenticode
-# signature. Writes them as JSON to $Out. Changes nothing else.
-param(
-  [Parameter(Mandatory = $true)][string] $Paths,
-  [Parameter(Mandatory = $true)][string] $Out
-)
-$ErrorActionPreference = 'Stop'
-$rows = @(foreach ($path in @(Get-Content -LiteralPath $Paths -Raw | ConvertFrom-Json)) {
-  $info = (Get-Item -LiteralPath $path).VersionInfo
-  $signature = Get-AuthenticodeSignature -LiteralPath $path
-  [ordered]@{
-    path = $path
-    fileVersion = $info.FileVersion
-    productVersion = $info.ProductVersion
-    status = [string]$signature.Status
-    signer = if ($signature.SignerCertificate) { $signature.SignerCertificate.Subject } else { $null }
-  }
-})
-ConvertTo-Json -InputObject $rows -Depth 3 | Set-Content -LiteralPath $Out -Encoding UTF8
-"""
 # Loads the two native modules that import VCRUNTIME140.dll, as the donor
 # desktop/packaging/windows/agent-runtime-probe.mjs does, then prints the
 # libraries this Node process has loaded (Node's diagnostic report lists them
@@ -1440,15 +1425,6 @@ VC_FAMILY = re.compile(
     r"(?:vcruntime|msvcp|concrt|vccorlib|vcomp|vcamp|mfc)140[a-z0-9_]*\.dll")
 
 
-@dataclass(frozen=True)
-class HandedOver:
-    """One file a job hands over: upload ``path`` as the tool's artifact."""
-
-    tool: str
-    path: Path
-    record: dict
-
-
 def _windows_environment(state, environ):
     """A private environment for a Windows command: nothing else is inherited."""
     system_root = environ.get("SystemRoot") or "C:\\Windows"
@@ -1458,198 +1434,11 @@ def _windows_environment(state, environ):
     return {
         "SystemRoot": system_root, "WINDIR": system_root,
         "PATH": f"{system_root}\\System32;{system_root}",
-        "PSModulePath": f"{system_root}\\System32\\WindowsPowerShell\\v1.0\\Modules",
         "TEMP": str(private["tmp"]), "TMP": str(private["tmp"]),
         "USERPROFILE": str(private["home"]), "HOME": str(private["home"]),
         "APPDATA": str(private["appdata"]),
         "LOCALAPPDATA": str(private["localappdata"]),
     }
-
-
-def _inside(path, folder):
-    """Whether ``path`` lies in ``folder``, compared as Windows compares names."""
-    def norm(value):
-        return os.path.normcase(str(value)).replace("\\", "/").rstrip("/").casefold()
-    return norm(path).startswith(norm(folder) + "/")
-
-
-def export_vc_runtime(source: Path, tools: ToolLock, out: Path, *,
-                      runner=subprocess_runner, environ=None,
-                      host: str | None = None) -> HandedOver:
-    """Take the reviewed Visual C++ runtime file on a Windows runner.
-
-    ``source`` is the exported candidate tree; its
-    ``desktop/packaging/windows/vc-runtime-files.json`` is the reviewed record
-    and the tool lock must agree with it. ``vswhere`` lists every installed
-    Visual Studio with the C++ tools; every ``VC\\Redist\\MSVC\\<version>\\x64\\
-    Microsoft.VC14*.CRT`` copy of the file is a candidate, whatever the Visual
-    Studio or redist version. A candidate is taken only when its SHA-256,
-    size, PE machine, file and product version, Authenticode status and
-    signer all equal the record (version and signature read by Windows
-    PowerShell, as ``vc-runtime.ps1`` reads them), and never from below the
-    Windows folder. Otherwise this refuses and lists every candidate it found.
-
-    The accepted bytes are copied to ``out/handoff/<member>``; upload that
-    file as the lock's artifact and hand its digest to the consumer, which
-    checks the bytes alone (``receive_tool``).
-    """
-    host = host_target() if host is None else host
-    intake._require(host == WINDOWS_TARGET,
-                    "the Visual C++ runtime is exported on a Windows x64 runner only")
-    intake._require(type(tools) is ToolLock, "invalid tool lock")
-    intake._require(isinstance(source, Path) and source.is_absolute()
-                    and source.is_dir() and not source.is_symlink(),
-                    "candidate source tree is missing")
-    intake._require(isinstance(out, Path) and out.is_absolute(),
-                    "export directory must be absolute")
-    plan = _vc_plan(source, tools)
-    receipt = intake._json(plan["receipt"], "Visual C++ runtime receipt")
-    intake._require(len(receipt["files"]) == 1 and len(plan["files"]) == 1,
-                    "the exporter hands over exactly one runtime file")
-    record, wanted = receipt["files"][0], plan["files"][0]
-    tool = tools.tool(wanted["tool"])
-    intake._require(tool.origin is not None and tool.origin["kind"] == "job",
-                    f"tool {tool.name!r} is not handed over by a job")
-    intake._require(type(record.get("signer")) is str and bool(record["signer"]),
-                    "the Visual C++ runtime receipt names no signer")
-    environ = os.environ if environ is None else environ
-    system_root, programs = environ.get("SystemRoot"), environ.get("ProgramFiles(x86)")
-    intake._require(all(type(value) is str and value for value in (system_root, programs)),
-                    "this runner names no Windows or Program Files folder")
-    vswhere = Path(programs, "Microsoft Visual Studio", "Installer", "vswhere.exe")
-    shell = Path(system_root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
-    for program in (vswhere, shell):
-        intake._require(program.is_file() and not program.is_symlink(),
-                        f"{program} is missing")
-    _new_directory(out)
-    logs = out / "logs"
-    logs.mkdir()
-    env = _windows_environment(out, environ)
-
-    def run(name, argv):
-        log = logs / f"{name}.log"
-        return runner([str(part) for part in argv], env=dict(env), cwd=out, log=log,
-                      timeout=WINDOWS_TOOL_TIMEOUT), log
-
-    code, log = run("vswhere", [vswhere, "-all", "-products", "*", "-requires",
-                                VC_COMPONENT, "-format", "json", "-utf8"])
-    try:
-        instances = json.loads(log.read_bytes().decode("utf-8-sig"))
-    except (OSError, UnicodeDecodeError, ValueError):
-        instances = None
-    intake._require(code == 0 and type(instances) is list
-                    and all(type(row) is dict
-                            and type(row.get("installationPath")) is str
-                            for row in instances),
-                    "vswhere could not list the Visual Studio installations")
-    candidates = []
-    for instance in instances:
-        redist = Path(instance["installationPath"], "VC", "Redist", "MSVC")
-        for folder in sorted(redist.iterdir()) if redist.is_dir() else ():
-            x64 = folder / "x64"
-            for crt in sorted(x64.iterdir()) if x64.is_dir() else ():
-                if not (VC_CRT_FOLDER.fullmatch(crt.name) and crt.is_dir()):
-                    continue
-                for item in sorted(crt.iterdir()):
-                    if item.name.casefold() == record["name"].casefold():
-                        candidates.append(_vc_candidate(
-                            item, instance["installationPath"], folder.name,
-                            crt.name, system_root))
-    if candidates:
-        script, paths, answers = (out / "inspect.ps1", out / "inspect-paths.json",
-                                  out / "inspect.json")
-        script.write_text(VC_RUNTIME_INSPECT, encoding="utf-8")
-        paths.write_text(json.dumps([row["path"] for row in candidates]), encoding="utf-8")
-        code, _ = run("inspect", [shell, "-NoProfile", "-NonInteractive",
-                                  "-ExecutionPolicy", "Bypass", "-File", script,
-                                  paths, answers])
-        try:
-            read = json.loads(answers.read_bytes().decode("utf-8-sig"))
-        except (OSError, UnicodeDecodeError, ValueError):
-            read = None
-        read = [read] if type(read) is dict else read
-        intake._require(code == 0 and type(read) is list
-                        and all(type(row) is dict for row in read),
-                        "Windows PowerShell could not read the candidates' "
-                        "versions and signatures")
-        by_path = {row.get("path"): row for row in read}
-        for row in candidates:
-            answer = by_path.get(row["path"], {})
-            row.update({key: answer.get(key) for key in (
-                "fileVersion", "productVersion", "status", "signer")})
-    for row in candidates:
-        row["problems"] = _vc_problems(row, record, tool)
-    accepted = [row for row in candidates if not row["problems"]]
-    if not accepted:
-        found = "; ".join(_vc_describe(row) for row in candidates) or "none"
-        raise Refused(
-            f"no Visual C++ runtime file matches the reviewed record "
-            f"({record['name']} {record['version']}, product "
-            f"{record['productVersion']}, {tool.bytes} bytes, {tool.sha256}, "
-            f"AMD64, Valid signature by {record['signer']}; reviewed from redist "
-            f"{record.get('redistVersion')}); found: {found}")
-    chosen = accepted[0]
-    handoff = out / "handoff"
-    handoff.mkdir()
-    target = handoff / tool.origin["member"]
-    try:
-        with open(chosen["path"], "rb") as stream:
-            _copy_pinned(stream, target, tool, f"{record['name']} at {chosen['path']}")
-    except OSError:
-        raise Refused(f"{chosen['path']} cannot be read") from None
-    target.chmod(0o644)
-    return HandedOver(tool=tool.name, path=target, record={
-        "tool": tool.name, "source": chosen["path"],
-        "installation": chosen["installation"],
-        "redistFolder": chosen["redistFolder"], "crtFolder": chosen["crtFolder"],
-        "sha256": tool.sha256, "bytes": tool.bytes, "machine": "AMD64",
-        "version": chosen["fileVersion"], "productVersion": chosen["productVersion"],
-        "signatureStatus": chosen["status"], "signer": chosen["signer"],
-        "artifact": tool.origin["artifact"], "member": tool.origin["member"],
-        "candidates": [{key: row[key] for key in (
-            "path", "redistFolder", "sha256", "bytes", "fileVersion", "signer",
-            "problems")} for row in candidates],
-    })
-
-
-def _vc_candidate(path, installation, folder, crt, system_root):
-    row = {"path": str(path), "installation": installation, "redistFolder": folder,
-           "crtFolder": crt, "underWindows": _inside(path, system_root)}
-    try:
-        row["bytes"], row["sha256"] = _file_digest(path, MAX_TOOL_BYTES)
-    except (OSError, Refused):
-        row["bytes"], row["sha256"] = None, None
-    machine = _pe_machine(path)
-    row["machine"] = None if machine is None else f"0x{machine:04X}"
-    return row
-
-
-def _vc_problems(row, record, tool):
-    """Every way one candidate differs from the reviewed record."""
-    problems = []
-    if row["underWindows"]:
-        problems.append("below the Windows system folder")
-    if row["sha256"] != tool.sha256:
-        problems.append("SHA-256")
-    if row["bytes"] != tool.bytes:
-        problems.append("size")
-    if row["machine"] != "0x8664":
-        problems.append(f"machine {row['machine']}, not AMD64")
-    for key, wanted, label in (("fileVersion", record["version"], "file version"),
-                               ("productVersion", record["productVersion"],
-                                "product version"),
-                               ("status", "Valid", "signature status"),
-                               ("signer", record["signer"], "signer")):
-        if row.get(key) != wanted:
-            problems.append(label)
-    return problems
-
-
-def _vc_describe(row):
-    return (f"{row['path']} (redist folder {row['redistFolder']}, file version "
-            f"{row.get('fileVersion')}, {row['bytes']} bytes, {row['sha256']}, "
-            f"signature {row.get('status')} by {row.get('signer')}; differs in "
-            f"{', '.join(row['problems'])})")
 
 
 def check_vc_runtime_loaded(report: dict, agent_root: str, receipt: dict) -> dict:
@@ -1709,9 +1498,11 @@ def _same_files(root, inventory):
                     "agent tree differs from its build")
 
 
-def _disposable(root, scratch):
-    scratch.mkdir()
-    copy = scratch / "mastra-agent"
+def _disposable(root, scratch, name="mastra-agent"):
+    """Copy the agent to ``scratch/name``; without a name, to ``scratch`` itself."""
+    copy = scratch / name if name else scratch
+    if name:
+        scratch.mkdir()
     try:
         shutil.copytree(root, copy, symlinks=True)
     except (OSError, shutil.Error):
@@ -1769,7 +1560,9 @@ def windows_smoke(agent: AgentBuild, source: Path, work: Path, *,
                     and summary.get("summary") == "all passed", "agent smoke failed")
     probe = work / "vc-runtime-probe.cjs"
     probe.write_text(VC_RUNTIME_PROBE, encoding="utf-8")
-    copy = _disposable(agent.root, work / "probe")
+    # A short root keeps the deepest node_modules paths as short as the work
+    # folder allows; Windows' classic path limit is 260 characters.
+    copy = _disposable(agent.root, work / "p", name=None)
     code, probe_log = run("vc-runtime-probe", [copy / "node.exe", probe, copy], copy,
                           PROBE_TIMEOUT)
     report = _last_json(probe_log)
