@@ -1,0 +1,425 @@
+{
+  "about": "Reviewed table for desktop/tools/agent_licences.py: every package in the built-in agent's node_modules that ships no licence file. 'resolved' entries name the primary source of the text stored under agent-licence-texts/ (URL, tag or commit, SHA-256 of the stored bytes). 'open' entries have no licence text from a primary source and list what was checked. Entries bind name, version and the licence the package declares; a change in any of them reopens the review. Sources were read on 2026-12-14.",
+  "exceptions": [
+    {
+      "name": "@ai-sdk/provider-utils",
+      "version": "4.0.66",
+      "declared": "Apache-2.0",
+      "status": "resolved",
+      "texts": [
+        {
+          "file": "agent-licence-texts/vercel-ai-LICENSE.txt",
+          "sha256": "b4f9adb7c568904834d0dd6cc98d16c390d21ca32fc17ae7a267715269bd5529",
+          "repository": "https://github.com/vercel/ai",
+          "ref": "tag @ai-sdk/provider-utils@4.0.66",
+          "commit": "a917e151b77594a52055e4342aa0ce08ca61b728",
+          "path": "LICENSE",
+          "url": "https://raw.githubusercontent.com/vercel/ai/a917e151b77594a52055e4342aa0ce08ca61b728/LICENSE"
+        }
+      ],
+      "note": "Monorepo root LICENSE at the package's release tag; packages/provider-utils has no LICENSE of its own. The upstream file is the short Apache-2.0 notice with Vercel's copyright line, not the full licence text."
+    },
+    {
+      "name": "@ai-sdk/provider-utils",
+      "version": "5.0.81",
+      "declared": "Apache-2.0",
+      "status": "resolved",
+      "texts": [
+        {
+          "file": "agent-licence-texts/vercel-ai-LICENSE.txt",
+          "sha256": "b4f9adb7c568904834d0dd6cc98d16c390d21ca32fc17ae7a267715269bd5529",
+          "repository": "https://github.com/vercel/ai",
+          "ref": "tag @ai-sdk/provider-utils@5.0.81",
+          "commit": "8bc7652cdb13fc84722666eb93f45acd0d131eee",
+          "path": "LICENSE",
+          "url": "https://raw.githubusercontent.com/vercel/ai/8bc7652cdb13fc84722666eb93f45acd0d131eee/LICENSE"
+        }
+      ],
+      "note": "Monorepo root LICENSE at the package's release tag; packages/provider-utils has no LICENSE of its own. The upstream file is the short Apache-2.0 notice with Vercel's copyright line, not the full licence text."
+    },
+    {
+      "name": "@ai-sdk/provider-utils",
+      "version": "5.0.82",
+      "declared": "Apache-2.0",
+      "status": "resolved",
+      "texts": [
+        {
+          "file": "agent-licence-texts/vercel-ai-LICENSE.txt",
+          "sha256": "b4f9adb7c568904834d0dd6cc98d16c390d21ca32fc17ae7a267715269bd5529",
+          "repository": "https://github.com/vercel/ai",
+          "ref": "tag @ai-sdk/provider-utils@5.0.82",
+          "commit": "f35668be8bd5fffafb1461f34c5d4b1ca9a43beb",
+          "path": "LICENSE",
+          "url": "https://raw.githubusercontent.com/vercel/ai/f35668be8bd5fffafb1461f34c5d4b1ca9a43beb/LICENSE"
+        }
+      ],
+      "note": "Monorepo root LICENSE at the package's release tag; packages/provider-utils has no LICENSE of its own. The upstream file is the short Apache-2.0 notice with Vercel's copyright line, not the full licence text."
+    },
+    {
+      "name": "@ast-grep/napi-darwin-arm64",
+      "version": "0.42.3",
+      "declared": "MIT",
+      "status": "resolved",
+      "texts": [
+        {
+          "file": "agent-licence-texts/ast-grep-LICENSE.txt",
+          "sha256": "81471889c77b2161a3e4dcdb1b2e6ca382e485766132d92d5fe1d7497e7dd2d9",
+          "repository": "https://github.com/ast-grep/ast-grep",
+          "ref": "tag 0.42.3 (npm gitHead)",
+          "commit": "263ca17c30521484b5bc1cb1bc56d40a1ab09779",
+          "path": "LICENSE",
+          "url": "https://raw.githubusercontent.com/ast-grep/ast-grep/263ca17c30521484b5bc1cb1bc56d40a1ab09779/LICENSE"
+        },
+        {
+          "file": "agent-licence-texts/ast-grep-crates-napi-LICENSE.txt",
+          "sha256": "02965ed67e29f871a53f7a7afa593a0ddc8020f86ccce0faaf1aa59215b5269e",
+          "repository": "https://github.com/ast-grep/ast-grep",
+          "ref": "tag 0.42.3 (npm gitHead)",
+          "commit": "263ca17c30521484b5bc1cb1bc56d40a1ab09779",
+          "path": "crates/napi/LICENSE",
+          "url": "https://raw.githubusercontent.com/ast-grep/ast-grep/263ca17c30521484b5bc1cb1bc56d40a1ab09779/crates/napi/LICENSE"
+        }
+      ],
+      "note": "The commit is the gitHead npm records for this package. Both the repository LICENSE and the LICENSE in crates/napi (the directory this binding is built from; its copyright line names 'N-API for Rust') are carried. Licences of code compiled into the native binary were not reviewed here."
+    },
+    {
+      "name": "@ast-grep/napi-linux-x64-gnu",
+      "version": "0.42.3",
+      "declared": "MIT",
+      "status": "resolved",
+      "texts": [
+        {
+          "file": "agent-licence-texts/ast-grep-LICENSE.txt",
+          "sha256": "81471889c77b2161a3e4dcdb1b2e6ca382e485766132d92d5fe1d7497e7dd2d9",
+          "repository": "https://github.com/ast-grep/ast-grep",
+          "ref": "tag 0.42.3 (npm gitHead)",
+          "commit": "263ca17c30521484b5bc1cb1bc56d40a1ab09779",
+          "path": "LICENSE",
+          "url": "https://raw.githubusercontent.com/ast-grep/ast-grep/263ca17c30521484b5bc1cb1bc56d40a1ab09779/LICENSE"
+        },
+        {
+          "file": "agent-licence-texts/ast-grep-crates-napi-LICENSE.txt",
+          "sha256": "02965ed67e29f871a53f7a7afa593a0ddc8020f86ccce0faaf1aa59215b5269e",
+          "repository": "https://github.com/ast-grep/ast-grep",
+          "ref": "tag 0.42.3 (npm gitHead)",
+          "commit": "263ca17c30521484b5bc1cb1bc56d40a1ab09779",
+          "path": "crates/napi/LICENSE",
+          "url": "https://raw.githubusercontent.com/ast-grep/ast-grep/263ca17c30521484b5bc1cb1bc56d40a1ab09779/crates/napi/LICENSE"
+        }
+      ],
+      "note": "The commit is the gitHead npm records for this package. Both the repository LICENSE and the LICENSE in crates/napi (the directory this binding is built from; its copyright line names 'N-API for Rust') are carried. Licences of code compiled into the native binary were not reviewed here."
+    },
+    {
+      "name": "@ast-grep/napi-win32-x64-msvc",
+      "version": "0.42.3",
+      "declared": "MIT",
+      "status": "resolved",
+      "texts": [
+        {
+          "file": "agent-licence-texts/ast-grep-LICENSE.txt",
+          "sha256": "81471889c77b2161a3e4dcdb1b2e6ca382e485766132d92d5fe1d7497e7dd2d9",
+          "repository": "https://github.com/ast-grep/ast-grep",
+          "ref": "tag 0.42.3 (npm gitHead)",
+          "commit": "263ca17c30521484b5bc1cb1bc56d40a1ab09779",
+          "path": "LICENSE",
+          "url": "https://raw.githubusercontent.com/ast-grep/ast-grep/263ca17c30521484b5bc1cb1bc56d40a1ab09779/LICENSE"
+        },
+        {
+          "file": "agent-licence-texts/ast-grep-crates-napi-LICENSE.txt",
+          "sha256": "02965ed67e29f871a53f7a7afa593a0ddc8020f86ccce0faaf1aa59215b5269e",
+          "repository": "https://github.com/ast-grep/ast-grep",
+          "ref": "tag 0.42.3 (npm gitHead)",
+          "commit": "263ca17c30521484b5bc1cb1bc56d40a1ab09779",
+          "path": "crates/napi/LICENSE",
+          "url": "https://raw.githubusercontent.com/ast-grep/ast-grep/263ca17c30521484b5bc1cb1bc56d40a1ab09779/crates/napi/LICENSE"
+        }
+      ],
+      "note": "The commit is the gitHead npm records for this package. Both the repository LICENSE and the LICENSE in crates/napi (the directory this binding is built from; its copyright line names 'N-API for Rust') are carried. Licences of code compiled into the native binary were not reviewed here."
+    },
+    {
+      "name": "@aws-sdk/credential-provider-http",
+      "version": "3.972.86",
+      "declared": "Apache-2.0",
+      "status": "resolved",
+      "texts": [
+        {
+          "file": "agent-licence-texts/aws-sdk-js-v3-LICENSE.txt",
+          "sha256": "edea91454b811f127fbdea3d86f378f6719bd372ed440abf82b232f6fca06c3d",
+          "repository": "https://github.com/aws/aws-sdk-js-v3",
+          "ref": "tag v3.1166.0",
+          "commit": "dee2abd898e7d1c69dd5ca5d74ecdce92e47d19d",
+          "path": "LICENSE",
+          "url": "https://raw.githubusercontent.com/aws/aws-sdk-js-v3/dee2abd898e7d1c69dd5ca5d74ecdce92e47d19d/LICENSE"
+        }
+      ],
+      "note": "Monorepo root LICENSE at v3.1166.0, the first release tag whose packages-internal/credential-provider-http/package.json has this version; the package directory has no LICENSE. npm records no gitHead."
+    },
+    {
+      "name": "@aws-sdk/credential-provider-login",
+      "version": "3.972.92",
+      "declared": "Apache-2.0",
+      "status": "resolved",
+      "texts": [
+        {
+          "file": "agent-licence-texts/aws-sdk-js-v3-LICENSE.txt",
+          "sha256": "edea91454b811f127fbdea3d86f378f6719bd372ed440abf82b232f6fca06c3d",
+          "repository": "https://github.com/aws/aws-sdk-js-v3",
+          "ref": "tag v3.1167.0",
+          "commit": "5b4a724f2ac4006ea5a98c2fed6c629f6845b9bd",
+          "path": "LICENSE",
+          "url": "https://raw.githubusercontent.com/aws/aws-sdk-js-v3/5b4a724f2ac4006ea5a98c2fed6c629f6845b9bd/LICENSE"
+        }
+      ],
+      "note": "Monorepo root LICENSE at v3.1167.0, the first release tag whose packages-internal/credential-provider-login/package.json has this version; the package directory has no LICENSE. npm records no gitHead."
+    },
+    {
+      "name": "@aws-sdk/nested-clients",
+      "version": "3.998.3",
+      "declared": "Apache-2.0",
+      "status": "resolved",
+      "texts": [
+        {
+          "file": "agent-licence-texts/aws-sdk-js-v3-LICENSE.txt",
+          "sha256": "edea91454b811f127fbdea3d86f378f6719bd372ed440abf82b232f6fca06c3d",
+          "repository": "https://github.com/aws/aws-sdk-js-v3",
+          "ref": "tag v3.1166.0",
+          "commit": "dee2abd898e7d1c69dd5ca5d74ecdce92e47d19d",
+          "path": "LICENSE",
+          "url": "https://raw.githubusercontent.com/aws/aws-sdk-js-v3/dee2abd898e7d1c69dd5ca5d74ecdce92e47d19d/LICENSE"
+        }
+      ],
+      "note": "Monorepo root LICENSE at v3.1166.0, the first release tag whose packages-internal/nested-clients/package.json has this version; the package directory has no LICENSE. npm records no gitHead."
+    },
+    {
+      "name": "@libsql/client",
+      "version": "0.18.0",
+      "declared": "MIT",
+      "status": "resolved",
+      "texts": [
+        {
+          "file": "agent-licence-texts/libsql-client-ts-LICENSE.txt",
+          "sha256": "f7984723ac416cb45f9eb462c4da22ad4a7d7996bd3f9c7a92288e047cce003f",
+          "repository": "https://github.com/tursodatabase/libsql-client-ts",
+          "ref": "tag v0.18.0 (npm gitHead)",
+          "commit": "9496c782af413f6380235c7f5d0c97b5371f49b7",
+          "path": "LICENSE",
+          "url": "https://raw.githubusercontent.com/tursodatabase/libsql-client-ts/9496c782af413f6380235c7f5d0c97b5371f49b7/LICENSE"
+        }
+      ],
+      "note": "Monorepo root LICENSE at the commit npm records as gitHead, which is tag v0.18.0."
+    },
+    {
+      "name": "@libsql/core",
+      "version": "0.18.0",
+      "declared": "MIT",
+      "status": "resolved",
+      "texts": [
+        {
+          "file": "agent-licence-texts/libsql-client-ts-LICENSE.txt",
+          "sha256": "f7984723ac416cb45f9eb462c4da22ad4a7d7996bd3f9c7a92288e047cce003f",
+          "repository": "https://github.com/tursodatabase/libsql-client-ts",
+          "ref": "tag v0.18.0 (npm gitHead)",
+          "commit": "9496c782af413f6380235c7f5d0c97b5371f49b7",
+          "path": "LICENSE",
+          "url": "https://raw.githubusercontent.com/tursodatabase/libsql-client-ts/9496c782af413f6380235c7f5d0c97b5371f49b7/LICENSE"
+        }
+      ],
+      "note": "Monorepo root LICENSE at the commit npm records as gitHead, which is tag v0.18.0."
+    },
+    {
+      "name": "@libsql/darwin-arm64",
+      "version": "0.5.29",
+      "declared": "MIT",
+      "status": "resolved",
+      "texts": [
+        {
+          "file": "agent-licence-texts/libsql-js-LICENSE.txt",
+          "sha256": "81680d013513cf3003b03b7074948609dfb90dfeca0b8292b3c16e0172a189f4",
+          "repository": "https://github.com/tursodatabase/libsql-js",
+          "ref": "tag v0.5.29",
+          "commit": "55bee86d1c284f1ddf2b9e280e870d2b6cef884a",
+          "path": "LICENSE",
+          "url": "https://raw.githubusercontent.com/tursodatabase/libsql-js/55bee86d1c284f1ddf2b9e280e870d2b6cef884a/LICENSE"
+        }
+      ],
+      "note": "Repository LICENSE at tag v0.5.29, which is also the gitHead npm records for the parent package libsql 0.5.29; npm records no gitHead for this native package. Licences of code compiled into the native binary (libSQL/SQLite and Rust crates) were not reviewed here."
+    },
+    {
+      "name": "@libsql/isomorphic-ws",
+      "version": "0.1.5",
+      "declared": "MIT",
+      "status": "resolved",
+      "texts": [
+        {
+          "file": "agent-licence-texts/libsql-isomorphic-ts-LICENSE.txt",
+          "sha256": "cecf589818a56c2da8a0a6cc82c8a215c9770988c033b6016c2b74bf79f38152",
+          "repository": "https://github.com/libsql/isomorphic-ts",
+          "ref": "npm gitHead (no tag checked)",
+          "commit": "87331abc53d4e77deb2f3d6384438d4804a07e0a",
+          "path": "LICENSE",
+          "url": "https://raw.githubusercontent.com/libsql/isomorphic-ts/87331abc53d4e77deb2f3d6384438d4804a07e0a/LICENSE"
+        }
+      ],
+      "note": "Repository LICENSE at the commit npm records as gitHead."
+    },
+    {
+      "name": "@libsql/linux-x64-gnu",
+      "version": "0.5.29",
+      "declared": "MIT",
+      "status": "resolved",
+      "texts": [
+        {
+          "file": "agent-licence-texts/libsql-js-LICENSE.txt",
+          "sha256": "81680d013513cf3003b03b7074948609dfb90dfeca0b8292b3c16e0172a189f4",
+          "repository": "https://github.com/tursodatabase/libsql-js",
+          "ref": "tag v0.5.29",
+          "commit": "55bee86d1c284f1ddf2b9e280e870d2b6cef884a",
+          "path": "LICENSE",
+          "url": "https://raw.githubusercontent.com/tursodatabase/libsql-js/55bee86d1c284f1ddf2b9e280e870d2b6cef884a/LICENSE"
+        }
+      ],
+      "note": "Repository LICENSE at tag v0.5.29, which is also the gitHead npm records for the parent package libsql 0.5.29; npm records no gitHead for this native package. Licences of code compiled into the native binary (libSQL/SQLite and Rust crates) were not reviewed here."
+    },
+    {
+      "name": "@libsql/win32-x64-msvc",
+      "version": "0.5.29",
+      "declared": "MIT",
+      "status": "resolved",
+      "texts": [
+        {
+          "file": "agent-licence-texts/libsql-js-LICENSE.txt",
+          "sha256": "81680d013513cf3003b03b7074948609dfb90dfeca0b8292b3c16e0172a189f4",
+          "repository": "https://github.com/tursodatabase/libsql-js",
+          "ref": "tag v0.5.29",
+          "commit": "55bee86d1c284f1ddf2b9e280e870d2b6cef884a",
+          "path": "LICENSE",
+          "url": "https://raw.githubusercontent.com/tursodatabase/libsql-js/55bee86d1c284f1ddf2b9e280e870d2b6cef884a/LICENSE"
+        }
+      ],
+      "note": "Repository LICENSE at tag v0.5.29, which is also the gitHead npm records for the parent package libsql 0.5.29; npm records no gitHead for this native package. Licences of code compiled into the native binary (libSQL/SQLite and Rust crates) were not reviewed here."
+    },
+    {
+      "name": "@standard-community/standard-json",
+      "version": "0.4.1",
+      "declared": "MIT",
+      "status": "open",
+      "checked": [
+        "npm package @standard-community/standard-json 0.4.1: README.md, dist/, package.json only; package.json declares MIT; README has no licence text.",
+        "https://github.com/standard-community/standard-json at tag 0.4.1 (commit 43624779c118ddb26f134db3c4006dc38465583b) and at the default branch on 2026-12-14: no LICENSE, COPYING or NOTICE file in the repository root.",
+        "npm records no gitHead for this version."
+      ]
+    },
+    {
+      "name": "@standard-community/standard-openapi",
+      "version": "0.2.12",
+      "declared": "MIT",
+      "status": "open",
+      "checked": [
+        "npm package @standard-community/standard-openapi 0.2.12: README.md, dist/, package.json only; package.json declares MIT; README links a LICENSE badge to a file that does not exist.",
+        "https://github.com/standard-community/standard-openapi at tag 0.2.12 (commit 67e963e312987088e2011d66be3fa63b70b7170c) and at the default branch on 2026-12-14: no LICENSE, COPYING or NOTICE file in the repository root.",
+        "npm records no gitHead for this version."
+      ]
+    },
+    {
+      "name": "agent-base",
+      "version": "6.0.2",
+      "declared": "MIT",
+      "status": "resolved",
+      "texts": [
+        {
+          "file": "agent-licence-texts/agent-base-6.0.2-README-licence.txt",
+          "sha256": "b3681ff73335c04770aa0367aa4ca72e77e5ca55007fc0bcb9d564d00cce20f4",
+          "url": "https://registry.npmjs.org/agent-base/-/agent-base-6.0.2.tgz",
+          "archive_sha256": "bc6da06f2a2e6bc80fa5878bd7227bd0318812976d45f47f17e1aafcec2be831",
+          "path": "package/README.md",
+          "lines": "118-139",
+          "contained_in": "README.md"
+        }
+      ],
+      "note": "The licence text is the 'License' section of the README the package itself ships (verbatim, including its HTML entities); the upstream repository has no LICENSE file at the npm gitHead c4b8ea2e1a11bae023bb09b708050a50418204e9."
+    },
+    {
+      "name": "data-uri-to-buffer",
+      "version": "4.0.1",
+      "declared": "MIT",
+      "status": "resolved",
+      "texts": [
+        {
+          "file": "agent-licence-texts/data-uri-to-buffer-4.0.1-README-licence.txt",
+          "sha256": "3072ef4a004c4f92b37eae61cdc3e27225c0a7d2f5e144700e40b9c5a5a7a9b9",
+          "url": "https://registry.npmjs.org/data-uri-to-buffer/-/data-uri-to-buffer-4.0.1.tgz",
+          "archive_sha256": "a5742b1b775d0b29fb562ff7e12f7ca19874e1c47322087b47a79230791642a1",
+          "path": "package/README.md",
+          "lines": "65-86",
+          "contained_in": "README.md"
+        }
+      ],
+      "note": "The licence text is the 'License' section of the README the package itself ships (verbatim, including its HTML entities); the upstream repository has no LICENSE file at the npm gitHead 85cd8c854aefbf1bb636789d80364cfac8ea1583."
+    },
+    {
+      "name": "https-proxy-agent",
+      "version": "5.0.1",
+      "declared": "MIT",
+      "status": "resolved",
+      "texts": [
+        {
+          "file": "agent-licence-texts/https-proxy-agent-5.0.1-README-licence.txt",
+          "sha256": "b3681ff73335c04770aa0367aa4ca72e77e5ca55007fc0bcb9d564d00cce20f4",
+          "url": "https://registry.npmjs.org/https-proxy-agent/-/https-proxy-agent-5.0.1.tgz",
+          "archive_sha256": "6da16fb44331f2e5d30bd21bf880aa934c1ad4fe7da7187910ef2b2509712019",
+          "path": "package/README.md",
+          "lines": "114-135",
+          "contained_in": "README.md"
+        }
+      ],
+      "note": "The licence text is the 'License' section of the README the package itself ships (verbatim, including its HTML entities); the upstream repository has no LICENSE file at the npm gitHead d0d80cc0482f20495aa8595f802e1a9f3b1b3409."
+    },
+    {
+      "name": "js-tiktoken",
+      "version": "1.0.21",
+      "declared": "MIT",
+      "status": "resolved",
+      "texts": [
+        {
+          "file": "agent-licence-texts/dqbd-tiktoken-LICENSE.txt",
+          "sha256": "418cb499b436128d653d79941333a5437b7be2ea9213dcc2f04d15d5d2c51d86",
+          "repository": "https://github.com/dqbd/tiktoken",
+          "ref": "npm gitHead (js/package.json there is js-tiktoken 1.0.21)",
+          "commit": "4c8b748e07992c00386f3180af5c574b27b65139",
+          "path": "LICENSE",
+          "url": "https://raw.githubusercontent.com/dqbd/tiktoken/4c8b748e07992c00386f3180af5c574b27b65139/LICENSE"
+        }
+      ],
+      "note": "Repository root LICENSE at the commit npm records as gitHead; the js/ directory has no LICENSE. The tokenizer rank data the package embeds was not reviewed here."
+    },
+    {
+      "name": "promise-limit",
+      "version": "2.7.0",
+      "declared": "ISC",
+      "status": "open",
+      "checked": [
+        "npm package promise-limit 2.7.0 (https://registry.npmjs.org/promise-limit/-/promise-limit-2.7.0.tgz, sha256 2013d2b859521592ac7f978084c12b7b6f1f29b40a93130fb96bdb759adb3773): no licence file; README.md and index.js carry no licence text or copyright line; package.json declares ISC.",
+        "https://github.com/featurist/promise-limit at the npm gitHead 5b911ce33253ec0a7ea9cf079d8c0434efbe3244 and at master on 2026-12-14: no LICENSE, COPYING or NOTICE file; GitHub reports no detected licence.",
+        "No copyright holder is named anywhere in the package, so the ISC template cannot be completed from a primary source."
+      ]
+    },
+    {
+      "name": "undici-types",
+      "version": "5.26.5",
+      "declared": "MIT",
+      "status": "resolved",
+      "texts": [
+        {
+          "file": "agent-licence-texts/nodejs-undici-LICENSE.txt",
+          "sha256": "a6db8096b2707bc0102d256917d4d33f298ba36d8c3f25de067a2b5bb379db27",
+          "repository": "https://github.com/nodejs/undici",
+          "ref": "tag v5.26.5 (npm gitHead)",
+          "commit": "9197790ae0d015b40b75fd0c5cdb7420704b5272",
+          "path": "LICENSE",
+          "url": "https://raw.githubusercontent.com/nodejs/undici/9197790ae0d015b40b75fd0c5cdb7420704b5272/LICENSE"
+        }
+      ],
+      "note": "undici-types is published from the types/ directory of nodejs/undici; the repository LICENSE at the commit npm records as gitHead (shared with undici 5.26.5). types/ has no LICENSE of its own."
+    }
+  ]
+}
