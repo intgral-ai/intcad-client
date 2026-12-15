@@ -6,12 +6,36 @@
 // These tests hold the instructions that turn a refusal into plain words.
 
 import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
 
 import { LANGUAGE, hostOf } from "../agent/session.mjs";
 
 /** The instructions of an ordinary chat with no project, as the app opens it. */
 const chat = () => hostOf({ _meta: { intcad: {} } }).instructions;
+
+/**
+ * The labels the route names, as the window shows them: [English, Chinese]. The reply language
+ * can differ from the UI language, so both are named.
+ */
+const LABELS = [
+  ["Tickets", "工单"],
+  ["New goal", "新目标"],
+  ["Hand to the assistant", "交给助手"],
+  ["New chat", "新对话"],
+  ["Open Assistant", "打开助手"],
+];
+
+/** Every locale message the window can show: the catalogs and the pending overlays. */
+function windowLabels() {
+  const locales = new URL("../../../assets/locales/", import.meta.url);
+  const pending = new URL("pending/", locales);
+  return [
+    readFileSync(new URL("en.json", locales), "utf8"),
+    readFileSync(new URL("zh.json", locales), "utf8"),
+    ...readdirSync(pending).map(name => readFileSync(new URL(name, pending), "utf8")),
+  ].join("\n");
+}
 
 test("a refused tool is explained in plain words, never as a tool name or error text", () => {
   const text = chat();
@@ -25,6 +49,32 @@ test("a goal asked for in chat points to Tickets › New goal, then Hand to the 
   const text = chat();
   assert.match(text, /Tickets › New goal/);
   assert.match(text, /Hand to the assistant/);
+});
+
+test("the route names every label in both languages, as the window shows them", () => {
+  const text = chat();
+  const locale = windowLabels();
+  for (const [english, chinese] of LABELS) {
+    assert.ok(text.includes(english), `route does not name ${english}`);
+    assert.ok(text.includes(chinese), `route does not name ${chinese}`);
+    assert.ok(locale.includes(english), `${english} is not a window label`);
+    assert.ok(locale.includes(chinese), `${chinese} is not a window label`);
+  }
+});
+
+test("the route starts a New chat and then opens the saved goal there", () => {
+  // A chat with a person's message cannot open the Assistant for a goal, so New chat comes first.
+  const text = chat();
+  const start = text.indexOf("New chat");
+  const open = text.indexOf("Open Assistant");
+  assert.ok(start !== -1 && open > start, "New chat must come before Open Assistant");
+});
+
+test("a guess of the next step is not told how a refusal is answered", () => {
+  const { project, instructions } = hostOf({ _meta: { intcad: { nextStep: true } } });
+  assert.equal(project, null);
+  assert.doesNotMatch(instructions, /Tickets/);
+  assert.doesNotMatch(instructions, /refused tool/i);
 });
 
 test("a refusal that needs the Intcad account asks the person to sign in to Intcad", () => {
