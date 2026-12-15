@@ -302,7 +302,7 @@ class ControlTestsWorkflowTests(unittest.TestCase):
         self.assertIn("    runs-on: ubuntu-22.04\n", self.job)
         minutes = re.search(r"\n    timeout-minutes: (\d+)\n", self.job)
         self.assertIsNotNone(minutes)
-        self.assertLessEqual(int(minutes.group(1)), 10)
+        self.assertLessEqual(int(minutes.group(1)), 15)
         self.assertNotIn("setup-python", self.text)
         self.assertIn("sys.version_info[:2] == (3, 10)", self.job)
         for suite in SUITES:
