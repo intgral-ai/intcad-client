@@ -1936,6 +1936,7 @@ pub fn install_test_backend(app: &mut SolveApp, backend: Box<dyn ChatBackend>) {
     app.agent_chat.state = Some(State::Ready);
     // The scripted agent stands in for the Assistant this package ships, so the Work Items route
     // is open to it as it is to the packaged agent.
+    #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
     test_as_builtin_running(app);
 }
 
