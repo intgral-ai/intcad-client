@@ -313,6 +313,14 @@ impl Locale {
         if let Some((feature, reference)) = solidcraft_engine::doc::reselect_parts(text) {
             return self.format("diagnostic.reselect_reference", &[("feature", &self.given_name(feature)), ("reference", reference)]);
         }
+        // The engine's folder-scope refusal names the file, every allowed folder and a command-line
+        // flag. The same refusal comes from a read and from a denied write (a theme or shortcut
+        // export), so the sentence shown names no operation; a copied report keeps the refusal.
+        const REFUSED: &str = ": outside the folders this agent may use (";
+        const REFUSED_END: &str = "); allow another folder with `--allow-path DIR`";
+        if text.ends_with(REFUSED_END) && text.contains(REFUSED) {
+            return self.text("diagnostic.outside_folders").to_string();
+        }
         const PREFIX: &str = "there is no body to cut or intersect in component '";
         if let Some((before, detail)) = text.split_once(PREFIX)
             && let Some((component, detail)) = detail.split_once("'; the tool may overlap '")
