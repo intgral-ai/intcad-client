@@ -2920,9 +2920,11 @@ fn a_message_typed_while_the_goal_opens_waits_and_the_handoff_still_opens() {
         "the held message did not make the hand-off refuse: {refusal}");
     assert_eq!(usable.app.agent_chat.input, "Also rename the bracket",
         "the held words wait for the person's next message");
-    // Once the first turn started, the box sends normally again.
+    // Once the first turn started, the box sends normally again: the message joins the turn's
+    // queue (or the conversation) instead of waiting for the hand-off.
     ui::agent_chat::send(&mut usable.app, &usable.ctx, "Thanks".into());
-    assert!(usable.app.agent_chat.items.iter().any(|item| matches!(item,
+    let queued = usable.app.agent_chat.pending.iter().any(|pending| pending.text.contains("Thanks"));
+    assert!(queued || usable.app.agent_chat.items.iter().any(|item| matches!(item,
         ui::agent_chat::Item::User { text, .. } if text.contains("Thanks"))),
         "a message after the first turn is sent: {:?}", usable.app.agent_chat.items.len());
 }
