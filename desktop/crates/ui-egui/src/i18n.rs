@@ -314,15 +314,12 @@ impl Locale {
             return self.format("diagnostic.reselect_reference", &[("feature", &self.given_name(feature)), ("reference", reference)]);
         }
         // The engine's folder-scope refusal names the file, every allowed folder and a command-line
-        // flag: a person reads the sentence, and a copied report keeps the refusal itself.
+        // flag. The same refusal comes from a read and from a denied write (a theme or shortcut
+        // export), so the sentence shown names no operation; a copied report keeps the refusal.
         const REFUSED: &str = ": outside the folders this agent may use (";
         const REFUSED_END: &str = "); allow another folder with `--allow-path DIR`";
         if text.ends_with(REFUSED_END) && text.contains(REFUSED) {
-            let message = self.text("diagnostic.outside_folders");
-            return match text.split_once(": ").map(|(label, _)| label) {
-                Some(label) if !label.contains(['/', '\\', '`']) => format!("{label}: {message}"),
-                _ => message.to_string(),
-            };
+            return self.text("diagnostic.outside_folders").to_string();
         }
         const PREFIX: &str = "there is no body to cut or intersect in component '";
         if let Some((before, detail)) = text.split_once(PREFIX)
