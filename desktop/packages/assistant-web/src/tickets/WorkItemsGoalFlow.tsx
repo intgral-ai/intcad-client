@@ -30,9 +30,19 @@ export function canOpenAcceptance(goal: Goal) {
   return outcome === 'closed' || (goal.scanLayout?.acceptanceReady ?? goal.acceptanceReady) === true;
 }
 
+/// The secondary Review delivery action, decided once for the goal card and the goal page: a
+/// goal the gate would let a person review, or one already closed — never one already delivered,
+/// whose result is what a person opens then.
+export function goalReviewSecond(goal: Goal, words: Words) {
+  return (goal.outcome?.kind ?? goal.scanLayout?.outcome) !== 'delivered' && canOpenAcceptance(goal)
+    ? { kind: 'review' as const, action: words.workItemsGoalReviewWork } : undefined;
+}
+
 export function goalNextStep(goal: Goal, request: Request | undefined, words: Words, stalled?: boolean): NextStep {
   const next = describeGoal(goal, request, words, stalled);
-  return goal.scanLayout ? { ...next, verifying: true } : next;
+  // A stopped hand-off keeps the gate's review beside it as the one secondary action.
+  const second = next.kind === 'openAssistant' ? goalReviewSecond(goal, words) : next.second;
+  return { ...next, ...(second ? { second } : {}), ...(goal.scanLayout ? { verifying: true } : {}) };
 }
 
 function describeGoal(goal: Goal, request: Request | undefined, words: Words, stalled?: boolean): NextStep {
@@ -67,8 +77,7 @@ function describeGoal(goal: Goal, request: Request | undefined, words: Words, st
   // first, even when the gate would let a person review, and keep the gate's review as
   // the secondary action.
   if (!goal.session && goal.designPath && !goal.readOnly && outcome !== 'closed') {
-    return { kind: 'openAssistant', group: 'active', state: words.workItemsGoalStopped, action: words.workItemsHandoffOpen, step: 3,
-      ...(canOpenAcceptance(goal) ? { second: { kind: 'review' as const, action: words.workItemsGoalReviewWork } } : {}) };
+    return { kind: 'openAssistant', group: 'active', state: words.workItemsGoalStopped, action: words.workItemsHandoffOpen, step: 3 };
   }
   if (canOpenAcceptance(goal)) {
     return { kind: 'review', group: 'active', state: words.workItemsGoalReviewReady, action: words.workItemsGoalReviewWork, step: 3 };

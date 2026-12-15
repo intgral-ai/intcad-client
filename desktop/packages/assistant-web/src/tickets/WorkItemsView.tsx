@@ -25,7 +25,7 @@ import { CheckoutNote, Filled } from './parts';
 import { GitIdentity } from './GitIdentity';
 import { ReadOnlyNotice } from './ReadOnlyNotice';
 import { DefinitionNotice } from './WorkItemDefinitionMessages';
-import { GoalHome, WorkItemsGoalFlow, canOpenAcceptance, goalNextStep, goalRequest } from './WorkItemsGoalFlow';
+import { GoalHome, WorkItemsGoalFlow, goalNextStep, goalRequest } from './WorkItemsGoalFlow';
 import { WorkItemsRequestCard, WorkItemsRequestCards } from './WorkItemsRequestCard';
 import type { WorkItemsGoalProgress, WorkItemsInbox } from '../host';
 
@@ -686,9 +686,9 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
         <div className="mt-2 flex flex-wrap gap-2">
           <Button size="sm" variant="primary" disabled={owned || goalBlocks}
             onClick={() => openAssistant(flowGoal)}>{next.action}</Button>
-          {canOpenAcceptance(flowGoal) && reviewEntry('ghost')}
+          {next.second && reviewEntry('ghost')}
         </div>
-        {canOpenAcceptance(flowGoal) && reviewBlocked}
+        {next.second && reviewBlocked}
       </>;
       case 'continue': return canWrite && <Button size="sm" variant="primary" disabled={owned || goalBlocks}
         onClick={() => post({ type: 'ticket_work_items_continue_goal', context, goal: flowGoal.goal })}>{next.action}</Button>;

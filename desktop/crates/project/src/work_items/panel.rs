@@ -2043,20 +2043,21 @@ impl Panel {
 
     /// Feed the ordinary definition form the result of its multi-record create worker.
     pub fn finish_delegated_definition(&mut self, context: &str, request: String, result: DefinitionResult) {
-        let recorded = match &result {
-            DefinitionResult::Recorded { item, .. } => Some(item.clone()),
-            _ => None,
-        };
+        let recorded = matches!(result, DefinitionResult::Recorded { .. });
         if let Some(view) = self.snapshot.as_mut().filter(|view| view.context == context) {
             view.definition_receipt = Some(DefinitionReceipt { request, operation: DefinitionOperation::Create, result });
         }
         // The delegated record was written off this panel's thread, so the list still lacks the
         // new goal: Goal Home shows it from its own scan, but opening it would refuse. Reread the
-        // list as an ordinary create does. A pinned comparison keeps the list it was opened on.
-        if let Some(item) = recorded
-            && self.snapshot.as_ref().is_some_and(|view| view.context == context && view.comparison.is_none())
+        // list as an ordinary create does, keeping the person's selection, which may be none: the
+        // worker finishing adds the goal without moving them to it. A selection the list no
+        // longer has opens nothing. A pinned comparison keeps the list it was opened on.
+        if recorded
+            && let Some(view) = self.snapshot.as_ref().filter(|view| view.context == context && view.comparison.is_none())
         {
-            self.read(Some(&item));
+            let selected = view.detail.as_ref().map(|detail| detail.id.clone())
+                .filter(|id| self.discovered.iter().any(|item| &item.id == id));
+            self.read(selected.as_deref());
         }
     }
 
