@@ -2246,6 +2246,23 @@ pub fn send(app: &mut SolveApp, ctx: &egui::Context, text: String) {
     let _ = send_with(app, ctx, text, None);
 }
 
+/// The name a Work Items commit records for the Assistant: the agent the chat is running, in
+/// the form the actor trailer accepts (one line, no colons, at most 200 bytes). An agent that
+/// has not said its name yet records the built-in Assistant's.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_actor_name(app: &SolveApp) -> String {
+    let mut name = String::new();
+    for c in app.agent_chat.agent.chars() {
+        let c = if c == ':' || c.is_control() { ' ' } else { c };
+        if name.len() + c.len_utf8() > 200 {
+            break;
+        }
+        name.push(c);
+    }
+    let name = name.trim();
+    if name.is_empty() { "Intcad Assistant".to_owned() } else { name.to_owned() }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn can_start_goal_handoff(app: &SolveApp) -> bool {
     !app.work_items_session.session_active()

@@ -531,29 +531,25 @@ pub(crate) fn refresh_readiness(app: &mut SolveApp) {
         return;
     }
     let key = readiness_key(app);
-    if key != app.work_items_key {
-        let id = match &key {
-            None => 0,
-            Some(key) => match app.work_items_admitted.as_ref() {
-                // The same key came back: the window was only transiently unready, so the turn
-                // that pinned this id is still the one running in it.
-                Some((admitted, id)) if admitted == key => *id,
-                _ => NEXT_ADMISSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
-            },
-        };
-        if let Some(key) = key.clone() {
-            app.work_items_admitted = Some((key, id));
-        }
-        app.work_items_key = key;
-        app.work_items_ready.store(id, std::sync::atomic::Ordering::Release);
+    let id = match &key {
+        None => 0,
+        Some(key) => match app.work_items_admitted.as_ref() {
+            // The same key came back: the window was only transiently unready, so the turn that
+            // pinned this id is still the one running in it.
+            Some((admitted, id)) if admitted == key => *id,
+            _ => NEXT_ADMISSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
+        },
+    };
+    if let Some(key) = key {
+        app.work_items_admitted = Some((key, id));
     }
+    app.work_items_ready.store(id, std::sync::atomic::Ordering::Release);
     app.work_items_account.store(account_pin(app), std::sync::atomic::Ordering::Release);
 }
 
 /// Withdraw the admission now: every worker pin and every bridge pin stops matching this frame.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn revoke_readiness(app: &mut SolveApp) {
-    app.work_items_key = None;
     app.work_items_admitted = None;
     app.work_items_ready.store(0, std::sync::atomic::Ordering::Release);
 }
@@ -2145,7 +2141,8 @@ pub const STATE_OPENS: &str =
 pub const STATE_CLOSES: &str = "[The person's message follows. Answer in the language of that message.]";
 /// The most characters the tickets' state takes (about 600 tokens).
 pub const STATE_BUDGET: usize = 2400;
-/// The most characters of the ticket in progress it carries; the rest is a `ticket_get` away.
+/// The most characters of the ticket in progress it carries; a cut line points at the ticket
+/// itself, never at a tool name: a session may have been offered different ones.
 #[cfg(not(target_arch = "wasm32"))]
 const IN_PROGRESS_CHARS: usize = 1200;
 /// The other tickets it names one by one, at most; more are counted by state.
@@ -2218,7 +2215,7 @@ pub(crate) fn state_note(all: &[Ticket], goals: &[tickets::Goal], by: &Who) -> S
             let full = format!("In progress with you: {}", summary(ticket));
             let mut line = cut(&full, IN_PROGRESS_CHARS);
             if full.chars().count() > IN_PROGRESS_CHARS {
-                line += &format!(" (cut: ticket_get {} has the rest)", ticket.id);
+                line += " (cut: open the ticket for the rest)";
             }
             lines.push(line);
         }
@@ -2244,7 +2241,7 @@ pub(crate) fn state_note(all: &[Ticket], goals: &[tickets::Goal], by: &Who) -> S
             }
         }
         let counted: Vec<String> = counts.iter().map(|(state, n)| format!("{n} {state}")).collect();
-        lines.push(format!("Other tickets: {} (ticket_list names them).", counted.join(", ")));
+        lines.push(format!("Other tickets: {}.", counted.join(", ")));
     }
     lines.push(STATE_CLOSES.into());
     let text = lines.join("\n");

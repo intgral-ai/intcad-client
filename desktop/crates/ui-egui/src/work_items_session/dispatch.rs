@@ -653,7 +653,10 @@ pub(crate) fn capture(
         .active
         .clone()
         .ok_or_else(|| WorkFailure::new(Reason::Unavailable))?;
-    let lease = super::admit(app, &binding).map_err(|_| WorkFailure::new(Reason::Changed))?;
+    // Every call here is the Assistant's: its lease names the agent the chat runs, acting for
+    // the signed-in account, never the person.
+    let agent = crate::agent_chat::work_actor_name(app);
+    let lease = super::admit_agent(app, &binding, &agent).map_err(|_| WorkFailure::new(Reason::Changed))?;
     let action = WorkAction::parse(
         control::execute_command(params).unwrap_or_default(),
         params.get("params").unwrap_or(&Value::Null),

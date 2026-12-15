@@ -686,6 +686,25 @@ impl AcpBackend {
             self.proc.send(&acp::reply_error(rpc, -32602, why));
             return;
         }
+        // A Work Items call is judged when it arrives, before it waits behind another: one the
+        // turn could not take now (another window, another account, a window that is not ready)
+        // is answered with the plain refusal and never queues to run after a recovery.
+        let mapped = params["name"].as_str()
+            .is_some_and(|name| crate::work_items_session::dispatch::command_of_agent_tool(name).is_some());
+        if mapped && let Some(turn) = cad.turn.as_ref() {
+            let pin = |pin: &Option<Arc<std::sync::atomic::AtomicU64>>| pin.as_ref().map(|pin| pin.load(Ordering::Acquire)).unwrap_or(0);
+            let (ready, expected) = (pin(&turn.ready), pin(&turn.expected));
+            let (account, expected_account) = (pin(&turn.account), pin(&turn.expected_account));
+            if expected == 0 || ready != expected || account != expected_account {
+                let refusal = crate::work_items_session::dispatch::unavailable_in(locale);
+                self.proc.send(&json!({"jsonrpc":"2.0","id":rpc.clone(),"result":{
+                    "isError": refusal["ok"] != true,
+                    "content": [{"type":"text","text":refusal.to_string()}],
+                    "structuredContent": refusal,
+                }}));
+                return;
+            }
+        }
         // The design the call arrived on goes with it: a Work Items call waiting behind another
         // must never be judged on a revision the agent did not see when it made the call.
         let (Some(turn), Some(name), Some(document)) =

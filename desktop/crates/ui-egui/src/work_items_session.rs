@@ -387,6 +387,12 @@ impl WindowWork {
     /// Admit work for a binding only while the live window is exactly the bound one. Any change
     /// is a typed refusal; an already issued [`WorkLease`] is not affected.
     pub fn admit(&self, binding: &Binding, live: &WindowContext) -> Result<WorkLease, BindError> {
+        self.admit_as(binding, live, None)
+    }
+
+    /// The same, recording `agent` as the actor instead of the window's host identity: the
+    /// in-app Assistant acts as an agent for the signed-in account, never as the person.
+    pub fn admit_as(&self, binding: &Binding, live: &WindowContext, agent: Option<&str>) -> Result<WorkLease, BindError> {
         if binding.window != live.window {
             return Err(BindError::WrongWindow);
         }
@@ -405,7 +411,11 @@ impl WindowWork {
             return Err(BindError::ContextChanged);
         }
         let account = live.identity.account.as_deref().ok_or(BindError::SignedOut)?;
-        let actor = actor_of(account, live.identity.agent.as_deref())?;
+        let actor = match agent {
+            Some(agent) => intcad_project::work_items::Actor::agent(account, agent)
+                .map_err(BindError::InvalidIdentity)?,
+            None => actor_of(account, live.identity.agent.as_deref())?,
+        };
         let project = live.identity.project.clone().ok_or(BindError::ProjectChanged)?;
         let copy = live.identity.copy.clone().ok_or(BindError::CopyChanged)?;
         Ok(WorkLease {
@@ -565,6 +575,13 @@ pub(crate) fn release_conversation(app: &mut SolveApp) {
 pub fn admit(app: &mut SolveApp, binding: &Binding) -> Result<WorkLease, BindError> {
     let live = context(app);
     app.work_items_session.admit(binding, &live)
+}
+
+/// Admit work for the in-app Assistant: the lease's actor is `agent`, acting for the signed-in
+/// account, so the window records the Assistant's own changes as an agent's.
+pub fn admit_agent(app: &mut SolveApp, binding: &Binding, agent: &str) -> Result<WorkLease, BindError> {
+    let live = context(app);
+    app.work_items_session.admit_as(binding, &live, Some(agent))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
