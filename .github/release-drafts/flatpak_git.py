@@ -73,9 +73,13 @@ update-ref, var, version, worktree, write-tree. Built-ins run inside ``git``.
 What they start by name is shipped too. ``fetch`` and ``push``
 (``work_items/transport.rs``) start ``git-upload-pack`` and
 ``git-receive-pack`` for a local remote, and the remote helpers
-``git-remote-http``/``git-remote-https`` for HTTP(S); an SSH remote uses the
-Platform's ``ssh``. ``INSTALLED`` lists these files, and the templates
-``git init`` copies are added (``INSTALLED_PREFIXES``).
+``git-remote-http``/``git-remote-https`` for HTTP(S), which load the
+Platform's libcurl, expat and CA store. ``SHIPPED`` lists these files:
+``git`` in ``bin`` for ``PATH``, and in Git's exec path ``git`` itself (Git
+re-runs it from there) and the two dashed programs, so neither depends on
+``/app/bin`` being on ``PATH``. The templates ``git init`` copies are added
+(``INSTALLED_PREFIXES``). SSH remotes are not expected to work: the Platform
+has ``ssh``, but the sandbox has no ``~/.ssh`` and no agent socket.
 
 ``OMITTED`` lists what ``make install`` writes that is not shipped. That is
 server programs (daemon, http-backend, shell), mail (imap-send,
@@ -89,19 +93,27 @@ WebDAV (dumb HTTP) remote, packfile URIs, FTP remotes and a ``merge`` that a
 repository's ``pull.twohead``/``pull.octopus`` sends to a scripted strategy
 fail. Any other file the build installs is refused as unexpected.
 
-``make install`` hard-links the dashed built-ins to ``git`` and
-``git-remote-https`` to ``git-remote-http``. The Flatpak lane and its
-readback accept single-link regular files only, so ``compose_tree`` copies
-each file. ostree stores equal files once, so the copies do not grow the
-bundle; they grow only the kit's ``extra.tar``.
+``make install`` hard-links ``libexec/git-core/git`` and the dashed
+built-ins (which it puts in ``bin``) to ``git``, and ``git-remote-https`` to
+``git-remote-http``. The Flatpak lane and its readback accept single-link
+regular files only, so ``compose_tree`` copies each file. ostree stores
+equal files once, so the copies do not grow the bundle; they grow only the
+kit's ``extra.tar``.
 
 Notices and environment
 -----------------------
-Git's ``COPYING`` (GPL-2.0), and the licences of code linked into the
-programs: ``LGPL-2.1`` (xdiff and others), ``sha1dc/LICENSE.txt`` (MIT) and
-``reftable/LICENSE`` (BSD-3-Clause). They go in ``share/doc/intcad/``, where
-the package keeps its third-party notices, as ``GIT-*.txt``, with
-``GIT-SOURCE.txt`` (``source_notice``), which also names the version.
+Git's ``COPYING`` (GPL-2.0), and the licences of code compiled into the
+shipped programs: ``LGPL-2.1`` (``xdiff/``, ``compat/obstack``, ``list.h``),
+``sha1dc/LICENSE.txt`` (MIT), ``reftable/LICENSE`` (BSD-3-Clause), and the
+notice headers of ``xdiff/xhistogram.c`` (EDL-1.0, lines 1-41) and
+``khash.h`` (MIT, lines 1-24), whose terms require the notice in a binary
+distribution. A scan of every source and header the build's dependency files
+name for ``git`` and ``git-remote-http`` found no other licence: kwset,
+trace, ewah and the rest are GPL-2.0 or later, ``versioncmp.c`` is
+relicensed by Git to GPL-2.0, and ``cbtree`` derives from public-domain code.
+They go in ``share/doc/intcad/``, where the package keeps its third-party
+notices, as ``GIT-*.txt``, with ``GIT-SOURCE.txt`` (``source_notice``),
+which also names the version.
 ``prefix=/app`` compiles in Git's helper and template folders, and
 ``ENVIRONMENT`` states them in the Flatpak metadata (``--env=``) as well, so
 they stay right if a process clears or keeps a different default.
@@ -163,20 +175,22 @@ ENVIRONMENT = (
     ("GIT_TEMPLATE_DIR", "/app/share/git-core/templates"),
 )
 
-# Installed files (below DESTDIR/app) that the package carries, at the same path.
-INSTALLED = (
-    "bin/git",
-    "bin/git-receive-pack",
-    "bin/git-upload-pack",
-    "libexec/git-core/git-remote-http",
-    "libexec/git-core/git-remote-https",
-)
+# Files the package carries: package path -> installed path (below DESTDIR/app).
+# make install puts the dashed built-ins in bin; they are carried in the exec path.
+SHIPPED = MappingProxyType({
+    "bin/git": "bin/git",
+    "libexec/git-core/git": "libexec/git-core/git",
+    "libexec/git-core/git-receive-pack": "bin/git-receive-pack",
+    "libexec/git-core/git-upload-pack": "bin/git-upload-pack",
+    "libexec/git-core/git-remote-http": "libexec/git-core/git-remote-http",
+    "libexec/git-core/git-remote-https": "libexec/git-core/git-remote-https",
+})
 INSTALLED_PREFIXES = ("share/git-core/templates/",)
 # Installed files that are not carried (see the module text).
 OMITTED = (
     "bin/git-cvsserver", "bin/git-shell", "bin/git-upload-archive", "bin/scalar",
     *(f"libexec/git-core/{name}" for name in (
-        "git", "git-archimport", "git-cvsexportcommit", "git-cvsimport", "git-cvsserver",
+        "git-archimport", "git-cvsexportcommit", "git-cvsimport", "git-cvsserver",
         "git-daemon", "git-difftool--helper", "git-filter-branch", "git-http-backend",
         "git-http-fetch", "git-http-push", "git-imap-send", "git-instaweb",
         "git-merge-octopus", "git-merge-one-file", "git-merge-resolve", "git-mergetool",
@@ -187,12 +201,15 @@ OMITTED = (
 )
 OMITTED_PREFIXES = ("libexec/git-core/mergetools/",)
 DOC = "share/doc/intcad/"
-# Licence notices: package path -> path in the release archive.
+# Licence notices: package path -> (path in the release archive, None for the
+# whole file or the first and last line of the notice in it).
 NOTICES = MappingProxyType({
-    DOC + "GIT-COPYING.txt": "COPYING",
-    DOC + "GIT-LGPL-2.1.txt": "LGPL-2.1",
-    DOC + "GIT-SHA1DC-LICENSE.txt": "sha1dc/LICENSE.txt",
-    DOC + "GIT-REFTABLE-LICENSE.txt": "reftable/LICENSE",
+    DOC + "GIT-COPYING.txt": ("COPYING", None),
+    DOC + "GIT-LGPL-2.1.txt": ("LGPL-2.1", None),
+    DOC + "GIT-SHA1DC-LICENSE.txt": ("sha1dc/LICENSE.txt", None),
+    DOC + "GIT-REFTABLE-LICENSE.txt": ("reftable/LICENSE", None),
+    DOC + "GIT-XHISTOGRAM-LICENSE.txt": ("xdiff/xhistogram.c", (1, 41)),
+    DOC + "GIT-KHASH-LICENSE.txt": ("khash.h", (1, 24)),
 })
 SOURCE_NOTICE = DOC + "GIT-SOURCE.txt"
 MAX_FILE_BYTES = 64 * 1024 * 1024
@@ -204,10 +221,10 @@ GIT_FILES = MappingProxyType({
     "bin/git": {
         "size": 4489384, "mode": "0755",
         "sha256": "sha256:2c8a90cb859a264d4db7896a4f6f651cdca17c96a848fbba2a4980bdd79d649f"},
-    "bin/git-receive-pack": {
+    "libexec/git-core/git": {
         "size": 4489384, "mode": "0755",
         "sha256": "sha256:2c8a90cb859a264d4db7896a4f6f651cdca17c96a848fbba2a4980bdd79d649f"},
-    "bin/git-upload-pack": {
+    "libexec/git-core/git-receive-pack": {
         "size": 4489384, "mode": "0755",
         "sha256": "sha256:2c8a90cb859a264d4db7896a4f6f651cdca17c96a848fbba2a4980bdd79d649f"},
     "libexec/git-core/git-remote-http": {
@@ -216,9 +233,15 @@ GIT_FILES = MappingProxyType({
     "libexec/git-core/git-remote-https": {
         "size": 2645976, "mode": "0755",
         "sha256": "sha256:9b2121b1c581eb8fdacfdf13a82c4659f806b99de87592097817933453506af5"},
+    "libexec/git-core/git-upload-pack": {
+        "size": 4489384, "mode": "0755",
+        "sha256": "sha256:2c8a90cb859a264d4db7896a4f6f651cdca17c96a848fbba2a4980bdd79d649f"},
     "share/doc/intcad/GIT-COPYING.txt": {
         "size": 18765, "mode": "0644",
         "sha256": "sha256:5b2198d1645f767585e8a88ac0499b04472164c0d2da22e75ecf97ef443ab32e"},
+    "share/doc/intcad/GIT-KHASH-LICENSE.txt": {
+        "size": 1175, "mode": "0644",
+        "sha256": "sha256:9369ef8972427b9858425485ce59cf04631dbe25360813e060d61eb95c5d9389"},
     "share/doc/intcad/GIT-LGPL-2.1.txt": {
         "size": 26859, "mode": "0644",
         "sha256": "sha256:1922f45d2c49e390032c9c0ba6d7cac904087f7cec51af30c2b2ad022ce0e76a"},
@@ -229,8 +252,11 @@ GIT_FILES = MappingProxyType({
         "size": 1270, "mode": "0644",
         "sha256": "sha256:9daac99c665ddc38fde6d7c91b9173c112d5e6c6e7e5f7d8bb8747c630efc83d"},
     "share/doc/intcad/GIT-SOURCE.txt": {
-        "size": 1736, "mode": "0644",
-        "sha256": "sha256:49ad73cda915340729e97ef58ec341c6e87c8830d65b276537e59c336d92a391"},
+        "size": 1912, "mode": "0644",
+        "sha256": "sha256:39a8aa122b997444be1ed2256bfefcf33aa6def130f777c6bfc02732123a49bf"},
+    "share/doc/intcad/GIT-XHISTOGRAM-LICENSE.txt": {
+        "size": 1924, "mode": "0644",
+        "sha256": "sha256:12056c5a4c133b784b10fa9b37e007346c2a1b14252da85ff5a0032753bfb4c9"},
     "share/git-core/templates/description": {
         "size": 73, "mode": "0644",
         "sha256": "sha256:85ab6c163d43a17ea9cf7788308bca1466f1b0a8d1cc92e26e9bf63da4062aee"},
@@ -300,7 +326,8 @@ def source_notice(source: package_tools.Tool) -> bytes:
         "",
         "Git is free software under the GNU General Public License, version 2",
         "(GIT-COPYING.txt). Parts of it are under the licences in GIT-LGPL-2.1.txt,",
-        "GIT-SHA1DC-LICENSE.txt and GIT-REFTABLE-LICENSE.txt.",
+        "GIT-SHA1DC-LICENSE.txt, GIT-REFTABLE-LICENSE.txt, GIT-XHISTOGRAM-LICENSE.txt",
+        "and GIT-KHASH-LICENSE.txt.",
         "",
         "Corresponding source: the unmodified official release archive",
         f"  {source.url}",
@@ -316,7 +343,9 @@ def source_notice(source: package_tools.Tool) -> bytes:
         *("  " + line for line in RECIPE.splitlines()),
         "",
         "This package carries these installed files, copied without links:",
-        *("  /app/" + name for name in (*INSTALLED, *(p + "*" for p in INSTALLED_PREFIXES))),
+        *(f"  /app/{name}" + ("" if name == origin else f" (installed as {origin})")
+          for name, origin in SHIPPED.items()),
+        *(f"  /app/{prefix}*" for prefix in INSTALLED_PREFIXES),
         "",
     ]
     return "\n".join(lines).encode()
@@ -337,14 +366,17 @@ def compose_tree(installed: Path, source: Path, destination: Path,
     """Copy the shipped files of one ``make install`` and the notices; return the inventory.
 
     ``installed`` is ``DESTDIR/app`` and ``source`` the unpacked release
-    archive. Every installed file must be listed in ``INSTALLED`` (or below
+    archive. Every installed file must be one ``SHIPPED`` names (or below
     ``INSTALLED_PREFIXES``) or ``OMITTED`` (or below ``OMITTED_PREFIXES``);
     anything else is refused as an unexpected Git file. A shipped file must
     be a regular file (Git's install may hard-link it) and becomes a
-    single-link copy with mode 0755 or 0644 in the new folder ``destination``.
+    single-link copy with mode 0755 or 0644 in the new folder ``destination``,
+    at its ``SHIPPED`` path. The notices are whole files or exact line ranges
+    of the release archive (``NOTICES``).
     """
     intake._require(type(tool) is package_tools.Tool and tool.name == SOURCE_TOOL
                     and tool.measured, "invalid Git source pin")
+    sources = set(SHIPPED.values())
     shipped = []
     try:
         for current, folders, names in os.walk(installed):
@@ -355,7 +387,7 @@ def compose_tree(installed: Path, source: Path, destination: Path,
                 info = path.lstat()
                 if stat.S_ISDIR(info.st_mode):
                     continue
-                if relative in INSTALLED or relative.startswith(INSTALLED_PREFIXES):
+                if relative in sources or relative.startswith(INSTALLED_PREFIXES):
                     intake._require(stat.S_ISREG(info.st_mode),
                                     f"installed Git file {relative} is not a regular file")
                     shipped.append(relative)
@@ -364,13 +396,16 @@ def compose_tree(installed: Path, source: Path, destination: Path,
                                 f"unexpected Git file from the build: {relative}")
     except OSError:
         raise Refused("the Git install cannot be read") from None
-    for name in INSTALLED:
+    for name in sources:
         intake._require(name in shipped, f"the Git build is missing {name}")
     destination.mkdir(mode=0o755)
-    plan = [(name, installed / name, None) for name in shipped]
-    plan += [(name, source / origin, 0o644) for name, origin in NOTICES.items()]
+    plan = [(name, installed / origin, None, None) for name, origin in SHIPPED.items()]
+    plan += [(name, installed / name, None, None) for name in shipped
+             if name.startswith(INSTALLED_PREFIXES)]
+    plan += [(name, source / origin, 0o644, lines)
+             for name, (origin, lines) in NOTICES.items()]
     try:
-        for name, origin, mode in sorted(plan):
+        for name, origin, mode, lines in sorted(plan):
             target = destination / name
             for parent in reversed(PurePosixPath(name).parents[:-1]):
                 folder = destination / parent
@@ -380,7 +415,13 @@ def compose_tree(installed: Path, source: Path, destination: Path,
             with producer._regular(origin) as stream, target.open("xb") as output:
                 info = os.fstat(stream.fileno())
                 intake._require(stat.S_ISREG(info.st_mode), f"Git file {name} is not regular")
-                producer._measure(stream, output, MAX_FILE_BYTES)
+                if lines is None:
+                    producer._measure(stream, output, MAX_FILE_BYTES)
+                else:
+                    text = stream.read(MAX_FILE_BYTES).splitlines(True)
+                    intake._require(len(text) >= lines[1],
+                                    f"Git notice source {origin.name} is too short")
+                    output.write(b"".join(text[lines[0] - 1:lines[1]]))
             if mode is None:
                 mode = 0o755 if info.st_mode & 0o111 else 0o644
             target.chmod(mode)
@@ -388,7 +429,7 @@ def compose_tree(installed: Path, source: Path, destination: Path,
         notice.write_bytes(source_notice(tool))
         notice.chmod(0o644)
         files = {name: _measure_file(destination / name)
-                 for name in sorted([*shipped, *NOTICES, SOURCE_NOTICE])}
+                 for name in sorted([name for name, *_ in plan] + [SOURCE_NOTICE])}
     except Refused:
         raise
     except (OSError, producer.Refused):

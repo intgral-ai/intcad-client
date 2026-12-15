@@ -32,6 +32,9 @@ SOURCE = {
     "LGPL-2.1": b"GNU LESSER GENERAL PUBLIC LICENSE Version 2.1\n",
     "sha1dc/LICENSE.txt": b"MIT License\n",
     "reftable/LICENSE": b"BSD 3-Clause\n",
+    # Notices inside sources: the licence header, then code.
+    "xdiff/xhistogram.c": b"".join(b"EDL line %d\n" % n for n in range(1, 42)) + b"int code;\n",
+    "khash.h": b"".join(b"MIT line %d\n" % n for n in range(1, 25)) + b"#define kh\n",
     "version": b"2.56.1\n",
 }
 
@@ -45,7 +48,7 @@ def installed_tree(root, *, extra=(), linked=True):
     """Write what ``make install`` leaves below ``DESTDIR/app`` for the fixture."""
     program = b"\x7fELF fixture git\n"
     remote = b"\x7fELF fixture remote-http\n"
-    names = [*git.INSTALLED, *git.OMITTED,
+    names = [*set(git.SHIPPED.values()), *git.OMITTED,
              *(prefix + "fixture" for prefix in git.INSTALLED_PREFIXES + git.OMITTED_PREFIXES),
              *extra]
     for name in names:
@@ -63,6 +66,7 @@ def installed_tree(root, *, extra=(), linked=True):
     # Git's install hard-links the dashed built-ins and the remote-curl aliases.
     for alias, target in (("bin/git-upload-pack", "bin/git"),
                           ("bin/git-receive-pack", "bin/git"),
+                          ("libexec/git-core/git", "bin/git"),
                           ("libexec/git-core/git-remote-https",
                            "libexec/git-core/git-remote-http")):
         (root / alias).unlink()
@@ -115,11 +119,16 @@ class ReviewedPinTests(unittest.TestCase):
 
     def test_pinned_tree_is_what_work_items_runs_and_its_notices(self):
         names = set(git.GIT_FILES)
-        programs = {"bin/git", "bin/git-upload-pack", "bin/git-receive-pack",
-                    "libexec/git-core/git-remote-http", "libexec/git-core/git-remote-https"}
+        # git on PATH; in Git's exec path, git itself (re-exec) and the
+        # dashed programs a local fetch or push starts, so neither needs /app/bin.
+        copies = {"bin/git", "libexec/git-core/git", "libexec/git-core/git-upload-pack",
+                  "libexec/git-core/git-receive-pack"}
+        programs = copies | {"libexec/git-core/git-remote-http",
+                             "libexec/git-core/git-remote-https"}
         notices = {"share/doc/intcad/" + name for name in (
             "GIT-COPYING.txt", "GIT-LGPL-2.1.txt", "GIT-SHA1DC-LICENSE.txt",
-            "GIT-REFTABLE-LICENSE.txt", "GIT-SOURCE.txt")}
+            "GIT-REFTABLE-LICENSE.txt", "GIT-XHISTOGRAM-LICENSE.txt",
+            "GIT-KHASH-LICENSE.txt", "GIT-SOURCE.txt")}
         templates = {name for name in names if name.startswith("share/git-core/templates/")}
         self.assertEqual(names, programs | notices | templates)
         self.assertIn("share/git-core/templates/info/exclude", templates)
@@ -127,12 +136,25 @@ class ReviewedPinTests(unittest.TestCase):
         for name in programs:
             self.assertEqual(git.GIT_FILES[name]["mode"], "0755", name)
         # The dashed built-ins are copies of git, https a copy of http.
-        self.assertEqual({git.GIT_FILES[name]["sha256"] for name in (
-            "bin/git", "bin/git-upload-pack", "bin/git-receive-pack")},
-            {git.GIT_FILES["bin/git"]["sha256"]})
+        self.assertEqual({git.GIT_FILES[name]["sha256"] for name in copies},
+                         {git.GIT_FILES["bin/git"]["sha256"]})
         self.assertEqual(git.GIT_FILES["libexec/git-core/git-remote-http"],
                          git.GIT_FILES["libexec/git-core/git-remote-https"])
         formats.check_extra_inventory(dict(git.GIT_FILES))
+
+    def test_notices_cover_the_licences_compiled_into_the_programs(self):
+        # Whole licence files, and the notice headers of two sources whose
+        # licences require the notice in a binary distribution: EDL-1.0
+        # (xdiff/xhistogram.c, always built) and MIT (khash.h, in git).
+        doc = "share/doc/intcad/"
+        self.assertEqual(dict(git.NOTICES), {
+            doc + "GIT-COPYING.txt": ("COPYING", None),
+            doc + "GIT-LGPL-2.1.txt": ("LGPL-2.1", None),
+            doc + "GIT-SHA1DC-LICENSE.txt": ("sha1dc/LICENSE.txt", None),
+            doc + "GIT-REFTABLE-LICENSE.txt": ("reftable/LICENSE", None),
+            doc + "GIT-XHISTOGRAM-LICENSE.txt": ("xdiff/xhistogram.c", (1, 41)),
+            doc + "GIT-KHASH-LICENSE.txt": ("khash.h", (1, 24)),
+        })
 
 
 class TreeTests(unittest.TestCase):
@@ -155,7 +177,7 @@ class TreeTests(unittest.TestCase):
     def test_tree_is_the_selection_copied_without_links_and_the_notices(self):
         files = self.compose()
         tree = self.root / "tree"
-        expected = {*git.INSTALLED, *(prefix + "fixture" for prefix in git.INSTALLED_PREFIXES),
+        expected = {*git.SHIPPED, *(prefix + "fixture" for prefix in git.INSTALLED_PREFIXES),
                     *git.NOTICES, git.SOURCE_NOTICE}
         self.assertEqual(set(files), expected)
         for name, row in files.items():
@@ -165,6 +187,14 @@ class TreeTests(unittest.TestCase):
             self.assertEqual(sha((tree / name).read_bytes()), row["sha256"])
         self.assertEqual((tree / "share/doc/intcad/GIT-COPYING.txt").read_bytes(),
                          SOURCE["COPYING"])
+        # Notice excerpts are the exact header lines of their sources.
+        self.assertEqual((tree / "share/doc/intcad/GIT-XHISTOGRAM-LICENSE.txt").read_bytes(),
+                         b"".join(SOURCE["xdiff/xhistogram.c"].splitlines(True)[:41]))
+        self.assertEqual((tree / "share/doc/intcad/GIT-KHASH-LICENSE.txt").read_bytes(),
+                         b"".join(SOURCE["khash.h"].splitlines(True)[:24]))
+        for name in ("libexec/git-core/git", "libexec/git-core/git-upload-pack",
+                     "libexec/git-core/git-receive-pack"):
+            self.assertEqual((tree / name).read_bytes(), (tree / "bin/git").read_bytes())
         notice = (tree / git.SOURCE_NOTICE).read_text()
         for text in ("Git 2.56.1", self.tool.url, self.tool.sha256.removeprefix("sha256:"),
                      str(self.tool.bytes), git.SDK_REF, git.SDK_COMMIT,
@@ -397,6 +427,10 @@ G remote add origin ../remote.git
 G push -q --porcelain --no-force origin main:refs/heads/task/main >/dev/null
 G fetch -q --prune origin '+refs/heads/task/*:refs/remotes/origin/task/*'
 G rev-parse origin/task/main
+# Re-exec and the local transport from Git's exec path alone, without /app/bin.
+env PATH=/usr/bin /app/libexec/git-core/git push -q --no-force origin main:refs/heads/task/again
+env PATH=/usr/bin /app/libexec/git-core/git fetch -q origin '+refs/heads/task/*:refs/remotes/origin/task/*'
+G rev-parse origin/task/again
 echo WORK-ITEMS-OK
 """
 
@@ -497,6 +531,16 @@ class RealGitTests(unittest.TestCase):
         done = self.flatpak(*run, WORK_ITEMS_SCRIPT, "sh", str(documents))
         self.assertEqual(done.returncode, 0, (done.stdout + done.stderr).decode()[-3000:])
         self.assertEqual(done.stdout.decode().splitlines()[-1], "WORK-ITEMS-OK")
+        # The HTTPS helper loads the Platform's libcurl and expat and its CA store.
+        done = self.flatpak(*run, "ldd /app/bin/git /app/libexec/git-core/git-remote-https")
+        self.assertEqual(done.returncode, 0, done.stderr.decode()[-2000:])
+        libraries = done.stdout.decode()
+        self.assertNotIn("not found", libraries)
+        for name in ("libcurl.so.4", "libexpat.so.1", "libssl.so.3", "libz.so.1"):
+            self.assertIn(f"{name} => /usr/lib/x86_64-linux-gnu/{name}", libraries)
+        done = self.flatpak(*run, "git ls-remote https://github.com/git/git.git HEAD")
+        self.assertEqual(done.returncode, 0, done.stderr.decode()[-2000:])
+        self.assertRegex(done.stdout.decode(), r"\A[0-9a-f]{40}\tHEAD\n\Z")
 
 
 if __name__ == "__main__":
