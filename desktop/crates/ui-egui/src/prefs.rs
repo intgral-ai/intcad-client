@@ -6955,7 +6955,7 @@ mod tests {
                 assert_eq!(h.app.preferences.theme, "paper");
             } else {
                 assert!(
-                    status.as_deref().is_some_and(|s| s.contains("The assistant could not read a file")),
+                    status.as_deref().is_some_and(|s| s.contains("This needs a file outside the folders")),
                     "{status:?}"
                 );
                 assert!(!status.as_deref().unwrap_or_default().contains("--allow-path"), "{status:?}");
@@ -8352,7 +8352,7 @@ mod tests {
                 assert_eq!(file, super::theme_file(&h.app, "dark", true));
             } else {
                 assert!(
-                    status.as_deref().is_some_and(|s| s.contains("The assistant could not read a file")),
+                    status.as_deref().is_some_and(|s| s.contains("This needs a file outside the folders")),
                     "{status:?}"
                 );
                 assert!(!status.as_deref().unwrap_or_default().contains("--allow-path"), "{status:?}");
