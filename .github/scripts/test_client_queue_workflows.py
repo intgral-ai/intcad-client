@@ -58,6 +58,7 @@ class ClientQueueWorkflowTests(unittest.TestCase):
             "python3 -B tests/test_product_attribution.py",
             "python3 -B tests/test_third_party_licences.py",
             "python3 -B tests/test_agent_licences.py",
+            "python3 -B tests/test_msi_licence_page.py",
             "python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'",
         ])
         self.assertNotRegex(workflow, r"(?m)^ +continue-on-error:|^        if:")
