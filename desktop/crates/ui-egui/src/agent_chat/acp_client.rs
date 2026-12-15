@@ -1615,9 +1615,9 @@ awk -v rec="$rec" -v first="$2" -v firstargs="$3" -v second="$4" -v secondargs="
     backend
 }
 
-/// A packaged Assistant whose agent asks for the Work Items list twice in one turn: the first
-/// call when the prompt arrives, the second only after the first has been answered (so a routine
-/// inbox scan has run in between). Every line either side sends is recorded.
+/// A packaged Assistant whose agent records a Work Items ticket, then asks for the list in the
+/// same turn once the write has been answered (so the inbox's own re-read has run in between).
+/// Every line either side sends is recorded.
 #[cfg(all(unix, feature = "test-support"))]
 pub(super) fn test_packaged_chat_reading_twice(
     record: &std::path::Path, tools: Sender<crate::ControlRequest>, wake: Arc<dyn Fn() + Send + Sync>,
@@ -1643,7 +1643,7 @@ awk -v rec="$rec" '
   if ($0 ~ /"method":"session\/prompt"/) {
     match($0, /"sessionId":"[^"]*"/); session = substr($0, RSTART + 13, RLENGTH - 14)
     match($0, /"cadTurn":"[^"]*"/); turn = substr($0, RSTART + 11, RLENGTH - 12)
-    out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":901,\"method\":\"_intcad/cad/tool\",\"params\":{\"sessionId\":\"%s\",\"turn\":\"%s\",\"name\":\"work_item_list\",\"arguments\":{}}}", session, turn)
+    out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":901,\"method\":\"_intcad/cad/tool\",\"params\":{\"sessionId\":\"%s\",\"turn\":\"%s\",\"name\":\"work_item_create\",\"arguments\":{\"kind\":\"ticket\",\"title\":\"From the hand-off\"}}}", session, turn)
     print out; print out >> rec; fflush(); fflush(rec)
     next
   }

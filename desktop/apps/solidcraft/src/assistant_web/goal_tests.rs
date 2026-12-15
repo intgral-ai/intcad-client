@@ -9906,6 +9906,11 @@ fn packaged_callback_reply(lines: &[Value]) -> Option<Value> {
 }
 
 #[cfg(unix)]
+fn packaged_callback_id(lines: &[Value], id: u64) -> Option<Value> {
+    lines.iter().find(|line| line["method"] == "_intcad/cad/tool" && line["id"] == id).cloned()
+}
+
+#[cfg(unix)]
 fn packaged_callback_named<'a>(lines: &'a [Value], name: &str) -> Option<&'a Value> {
     lines.iter().find(|line| line["method"] == "_intcad/cad/tool" && line["params"]["name"] == name)
 }
@@ -10476,11 +10481,14 @@ fn a_natural_handoff_admits_the_first_work_items_calls_in_its_turn() {
     while first.is_none() {
         usable.frame(vec![], false, |_| {});
         usable.app.logic(&usable.ctx);
+        if let Some(handle) = ui::agent_chat::test_pump_in_app_tools(&mut usable.app) {
+            ui::agent_chat::approve(&mut usable.app, handle, true);
+        }
         ui::tickets::poll_background(&mut usable.app, &usable.ctx);
         inbox_goal_row(&mut usable, &goal);
         let lines = chat_lines(&record);
-        if let Some(callback) = packaged_callback_named(&lines, "work_item_list")
-            && let Some(reply) = packaged_reply_for(&lines, callback)
+        if let Some(callback) = packaged_callback_id(&lines, 901)
+            && let Some(reply) = packaged_reply_for(&lines, &callback)
         {
             first = Some(reply);
         }
@@ -10506,9 +10514,8 @@ fn a_natural_handoff_admits_the_first_work_items_calls_in_its_turn() {
         ui::tickets::poll_background(&mut usable.app, &usable.ctx);
         inbox_goal_row(&mut usable, &goal);
         let lines = chat_lines(&record);
-        if let Some(callback) = packaged_callback_named(&lines, "work_item_list")
-            .filter(|callback| callback["id"] == 902)
-            && let Some(reply) = packaged_reply_for(&lines, callback)
+        if let Some(callback) = packaged_callback_id(&lines, 902)
+            && let Some(reply) = packaged_reply_for(&lines, &callback)
         {
             break reply;
         }
@@ -10572,9 +10579,7 @@ fn a_mapped_write_that_arrives_while_the_window_is_unready_never_runs() {
     usable.app.logic(&usable.ctx);
     assert_eq!(ui::tickets::test_readiness_generation(&usable.app), 0, "the window is unready");
     let deadline = Instant::now() + Duration::from_secs(20);
-    while packaged_callback_named(&chat_lines(&record), "work_item_create")
-        .filter(|callback| callback["id"] == 902).is_none()
-    {
+    while packaged_callback_id(&chat_lines(&record), 902).is_none() {
         usable.frame(vec![], false, |_| {});
         usable.app.logic(&usable.ctx);
         assert_eq!(ui::tickets::test_readiness_generation(&usable.app), 0, "the held window stays unready");
@@ -10586,9 +10591,8 @@ fn a_mapped_write_that_arrives_while_the_window_is_unready_never_runs() {
     let arrival = Instant::now() + Duration::from_secs(5);
     let later = loop {
         let lines = chat_lines(&record);
-        if let Some(callback) = packaged_callback_named(&lines, "work_item_create")
-            .filter(|callback| callback["id"] == 902)
-            && let Some(reply) = packaged_reply_for(&lines, callback)
+        if let Some(callback) = packaged_callback_id(&lines, 902)
+            && let Some(reply) = packaged_reply_for(&lines, &callback)
         {
             break reply;
         }
@@ -10623,9 +10627,8 @@ fn a_mapped_write_that_arrives_while_the_window_is_unready_never_runs() {
             panic!("the refused write asked for approval after the window recovered");
         }
         let lines = chat_lines(&record);
-        if let Some(callback) = packaged_callback_named(&lines, "work_item_create")
-            .filter(|callback| callback["id"] == 901)
-            && packaged_reply_for(&lines, callback).is_some()
+        if let Some(callback) = packaged_callback_id(&lines, 901)
+            && packaged_reply_for(&lines, &callback).is_some()
         {
             break;
         }
