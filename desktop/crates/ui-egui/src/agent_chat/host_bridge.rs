@@ -199,6 +199,9 @@ struct ChatBackend {
     helper: Option<String>,
     /// The ACP worker binds each request to the stamp captured by the owning window.
     acp_document: Option<DocumentStamp>,
+    /// The inherited lane's latest window stamp, written each frame by the backend that owns it:
+    /// a Work Items call is pinned to the design the lane had when it forwarded the call.
+    turn_document: Option<Arc<Mutex<Option<DocumentStamp>>>>,
     /// The window's live readiness, account epoch and the pins a turn carried. The catalog is
     /// offered whenever a turn can reach the window, but a call is answered at once with the
     /// window's plain refusal while the pins say it cannot be taken.
@@ -445,6 +448,7 @@ impl Backend for ChatBackend {
 #[cfg(feature = "test-support")]
 pub(super) fn test_in_app_server(
     tools: Sender<ControlRequest>, active: Arc<AtomicBool>, scope: AuthenticatedHostScope,
+    document: Option<Arc<Mutex<Option<DocumentStamp>>>>,
     work_ready: std::sync::Arc<std::sync::atomic::AtomicU64>,
     work_expected: std::sync::Arc<std::sync::atomic::AtomicU64>,
     work_account: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -455,6 +459,7 @@ pub(super) fn test_in_app_server(
     Server::with_forwarded_authority(Box::new(ChatBackend {
         tools, state, events: Arc::default(), next_call: Arc::default(),
         provenance: Some(HostProvenance::new_in(scope, crate::i18n::Locale::for_language(""))), forwarded: None, helper: None, acp_document: None,
+        turn_document: document,
         work_ready, work_expected, work_account, work_expected_account,
     }))
 }
@@ -464,6 +469,7 @@ pub(super) fn test_in_app_server(
 #[cfg(feature = "test-support")]
 pub(super) fn test_in_app_server_without_provenance(
     tools: Sender<ControlRequest>, active: Arc<AtomicBool>,
+    document: Option<Arc<Mutex<Option<DocumentStamp>>>>,
     work_ready: std::sync::Arc<std::sync::atomic::AtomicU64>,
     work_expected: std::sync::Arc<std::sync::atomic::AtomicU64>,
     work_account: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -473,7 +479,7 @@ pub(super) fn test_in_app_server_without_provenance(
     state.begin(active);
     Server::new(Box::new(ChatBackend {
         tools, state, events: Arc::default(), next_call: Arc::default(),
-        provenance: None, forwarded: None, helper: None, acp_document: None,
+        provenance: None, forwarded: None, helper: None, acp_document: None, turn_document: document,
         work_ready, work_expected, work_account, work_expected_account,
     }))
 }
@@ -511,6 +517,7 @@ pub(crate) fn serve_acp_cad(
         forwarded: None,
         helper: None,
         acp_document: Some(document),
+        turn_document: None,
         work_ready: ready,
         work_expected: expected,
         work_account: account,
@@ -549,6 +556,7 @@ pub(crate) fn acp_backend_for_tests(tools: Sender<ControlRequest>, stamp: Docume
         forwarded: None,
         helper: None,
         acp_document: Some(stamp),
+        turn_document: None,
         work_ready: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         work_expected: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         work_account: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -661,6 +669,7 @@ impl HostBridge {
                 forwarded: None,
                 helper: None,
                 acp_document: None,
+                turn_document: None,
                 // Plan 3 supplies the native readiness check and human controls.
                 work_ready: ready,
         work_expected: expected,

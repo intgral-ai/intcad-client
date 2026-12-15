@@ -232,6 +232,11 @@ pub trait ChatBackend {
     fn offered_work_tools(&self) -> Option<bool> {
         None
     }
+    /// Host tests: tool calls of the live turn that wait behind another one.
+    #[cfg(feature = "test-support")]
+    fn queued_calls(&self) -> usize {
+        0
+    }
     /// Whether the sessions of this backend get the Tickets block ([`ChatBackend::set_tickets`]),
     /// so a message may carry the tickets' state: a backend without the rules gets no state.
     fn tickets_rules(&self) -> bool {

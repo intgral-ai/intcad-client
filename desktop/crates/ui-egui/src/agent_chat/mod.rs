@@ -3461,7 +3461,7 @@ pub fn test_in_app_tool_request(
         let expected = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(u64::from(ready)));
         let account = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let expected_account = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let answer = host_bridge::test_in_app_server(tools, active, scope, flag, expected, account, expected_account).handle(request);
+        let answer = host_bridge::test_in_app_server(tools, active, scope, None, flag, expected, account, expected_account).handle(request);
         let _ = send.send(answer.expect("the fixture sends a request with an id"));
     });
     reply
@@ -3482,7 +3482,7 @@ pub fn test_in_app_tool_request_with_expected(
     app.agent_chat.tools_rx = Some(queue);
     let (send, reply) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let answer = host_bridge::test_in_app_server(tools, active, scope, ready, expected, account, expected_account).handle(request);
+        let answer = host_bridge::test_in_app_server(tools, active, scope, None, ready, expected, account, expected_account).handle(request);
         let _ = send.send(answer.expect("the fixture sends a request with an id"));
     });
     reply
@@ -3503,7 +3503,7 @@ pub fn test_in_app_tool_request_at_generation(
     app.agent_chat.tools_rx = Some(queue);
     let (send, reply) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let answer = host_bridge::test_in_app_server(tools, active, scope, ready, expected, account, expected_account).handle(request);
+        let answer = host_bridge::test_in_app_server(tools, active, scope, None, ready, expected, account, expected_account).handle(request);
         let _ = send.send(answer.expect("the fixture sends a request with an id"));
     });
     reply
@@ -3528,7 +3528,7 @@ pub fn test_in_app_tool_request_without_provenance(
         let account = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let expected_account = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let answer = host_bridge::test_in_app_server_without_provenance(
-            tools, active, flag, expected, account, expected_account,
+            tools, active, None, flag, expected, account, expected_account,
         ).handle(request);
         let _ = send.send(answer.expect("the fixture sends a request with an id"));
     });
@@ -3552,10 +3552,44 @@ pub fn test_in_app_tool_request_live(
     app.agent_chat.tools_rx = Some(queue);
     let (send, reply) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let answer = host_bridge::test_in_app_server(tools, active, scope, ready, expected, account, expected_account).handle(request);
+        let answer = host_bridge::test_in_app_server(tools, active, scope, None, ready, expected, account, expected_account).handle(request);
         let _ = send.send(answer.expect("the fixture sends a request with an id"));
     });
     reply
+}
+
+/// The inherited lane as it forwards a call: its document pin is the window stamp the lane last
+/// saw, not the one the window has when it captures the call.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_in_app_tool_request_live_at_document(
+    app: &mut SolveApp, scope: intcad_entitlement::AuthenticatedHostScope,
+    document: solidcraft_engine::DocumentStamp, request: Value,
+) -> std::sync::mpsc::Receiver<Value> {
+    let active = test_work_turn(app);
+    crate::tickets::pin_readiness_generation(app);
+    let ready = app.work_items_ready.clone();
+    let expected = app.work_items_expected.clone();
+    let account = app.work_items_account.clone();
+    let expected_account = app.work_items_expected_account.clone();
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(document)));
+    let (tools, queue) = std::sync::mpsc::channel();
+    app.agent_chat.tools_rx = Some(queue);
+    let (send, reply) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let answer = host_bridge::test_in_app_server(
+            tools, active, scope, Some(slot), ready, expected, account, expected_account,
+        ).handle(request);
+        let _ = send.send(answer.expect("the fixture sends a request with an id"));
+    });
+    reply
+}
+
+/// Host tests: how many Intcad tool calls of the packaged turn wait behind another.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_packaged_queued_calls(app: &SolveApp) -> usize {
+    app.agent_chat.backend.as_ref().map_or(0, |backend| backend.queued_calls())
 }
 
 /// One Work Items call over the packaged Assistant's CAD lane: the MCP server `serve_acp_cad`
@@ -3605,6 +3639,32 @@ pub fn test_packaged_session_new(tickets: Option<&str>, guess: bool, provenance:
 #[cfg(all(unix, feature = "test-support"))]
 #[doc(hidden)]
 pub fn test_install_packaged_chat(app: &mut SolveApp, ctx: &egui::Context) -> std::path::PathBuf {
+    let (record, tools, wake) = packaged_chat_parts(app, ctx);
+    let backend = acp_client::test_packaged_chat(&record, tools, wake);
+    install_test_backend(app, Box::new(backend));
+    record
+}
+
+/// The same, with an agent that sends two callbacks per prompt (see
+/// [`acp_client::test_packaged_chat_pair`]): for a call that waits behind another.
+#[cfg(all(unix, feature = "test-support"))]
+#[doc(hidden)]
+pub fn test_install_packaged_chat_pair(
+    app: &mut SolveApp, ctx: &egui::Context,
+    first: &str, first_arguments: &Value, second: &str, second_arguments: &Value,
+) -> std::path::PathBuf {
+    let (record, tools, wake) = packaged_chat_parts(app, ctx);
+    let backend = acp_client::test_packaged_chat_pair(
+        &record, tools, wake, first, &first_arguments.to_string(), second, &second_arguments.to_string(),
+    );
+    install_test_backend(app, Box::new(backend));
+    record
+}
+
+#[cfg(all(unix, feature = "test-support"))]
+fn packaged_chat_parts(
+    app: &mut SolveApp, ctx: &egui::Context,
+) -> (std::path::PathBuf, std::sync::mpsc::Sender<ControlRequest>, std::sync::Arc<dyn Fn() + Send + Sync>) {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let record = std::env::temp_dir().join(format!(
         "intcad-packaged-chat-{}-{}.jsonl",
@@ -3615,9 +3675,7 @@ pub fn test_install_packaged_chat(app: &mut SolveApp, ctx: &egui::Context) -> st
     app.agent_chat.tools_rx = Some(queue);
     let wake_ctx = ctx.clone();
     let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(move || wake_ctx.request_repaint());
-    let backend = acp_client::test_packaged_chat(&record, tools, wake);
-    install_test_backend(app, Box::new(backend));
-    record
+    (record, tools, wake)
 }
 
 /// Host tests: what the approval card or its notice would show for an agent's permission title.

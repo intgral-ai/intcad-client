@@ -9632,6 +9632,16 @@ fn packaged_callback_reply(lines: &[Value]) -> Option<Value> {
     lines.iter().find(|line| line["id"] == callback["id"] && (line.get("result").is_some() || line.get("error").is_some())).cloned()
 }
 
+#[cfg(unix)]
+fn packaged_callback_named<'a>(lines: &'a [Value], name: &str) -> Option<&'a Value> {
+    lines.iter().find(|line| line["method"] == "_intcad/cad/tool" && line["params"]["name"] == name)
+}
+
+#[cfg(unix)]
+fn packaged_reply_for(lines: &[Value], callback: &Value) -> Option<Value> {
+    lines.iter().find(|line| line["id"] == callback["id"] && (line.get("result").is_some() || line.get("error").is_some())).cloned()
+}
+
 #[test]
 fn an_inherited_lane_does_not_accept_the_packaged_spelling() {
     use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
@@ -9777,4 +9787,198 @@ fn a_packaged_call_bound_to_another_design_revision_writes_nothing() {
     assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_CHANGED", "{refused}");
     assert_eq!(billing.began(), 0, "the stale call opened no billing operation");
     assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the stale call wrote nothing");
+}
+
+/// Drive the packaged turn until the second of the pair's callbacks waits behind the first: both
+/// have then arrived, and the person's edit can follow before either reaches the window.
+#[cfg(unix)]
+fn packaged_second_call_arrived(usable: &mut Goal, record: &std::path::Path) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if ui::agent_chat::test_packaged_queued_calls(&usable.app) > 0 {
+            return;
+        }
+        assert!(Instant::now() < deadline, "the scripted agent's second call never waited: {}", serde_json::to_string(&chat_lines(record)).unwrap_or_default());
+        usable.frame(vec![], false, |_| {});
+        usable.app.logic(&usable.ctx);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Drive the packaged turn to a named callback's reply, approving the one card a Work Items write
+/// asks for (the packaged lane always asks before a change).
+#[cfg(unix)]
+fn settle_packaged_call(usable: &mut Goal, record: &std::path::Path, name: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        usable.frame(vec![], false, |_| {});
+        usable.app.logic(&usable.ctx);
+        if let Some(id) = ui::agent_chat::test_pump_in_app_tools(&mut usable.app) {
+            ui::agent_chat::approve(&mut usable.app, id, true);
+        }
+        let lines = chat_lines(record);
+        if let Some(callback) = packaged_callback_named(&lines, name)
+            && let Some(reply) = packaged_reply_for(&lines, callback)
+        {
+            return reply;
+        }
+        assert!(Instant::now() < deadline, "the packaged call did not answer");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn a_packaged_write_waiting_behind_another_call_is_bound_to_the_revision_it_arrived_on() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    usable.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
+    let (billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    let record = ui::agent_chat::test_install_packaged_chat_pair(
+        &mut usable.app, &usable.ctx,
+        "work_item_list", &json!({}),
+        "work_item_create", &json!({"kind":"ticket","title":"After the person's edit"}),
+    );
+    ui::agent_chat::new_chat(&mut usable.app);
+    drive_packaged_chat(&mut usable, &record, |lines, app| {
+        !packaged_results(lines, "session/new").is_empty() && app.agent_chat.state() == ui::agent_chat::State::Ready
+    });
+    bind_window_goal_on_copy(&mut usable);
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    let before = usable.git.text(&["show-ref"]).unwrap();
+
+    ui::agent_chat::send(&mut usable.app, &usable.ctx, "Add the ticket".into());
+    packaged_second_call_arrived(&mut usable, &record);
+
+    // The person edits the design after the call arrived, while it waits behind the first one.
+    usable.app.session.execute("solid.sphere", &json!({"diameter": 2})).unwrap();
+
+    let reply = settle_packaged_call(&mut usable, &record, "work_item_create");
+    assert_eq!(reply["result"]["structuredContent"]["errorDetails"]["code"], "WORK_CHANGED", "{reply}");
+    assert_eq!(billing.began(), 0, "the stale write opened no billing operation");
+    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the stale write recorded nothing");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_packaged_read_waiting_behind_another_call_is_refused_when_the_revision_changed() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    usable.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
+    let (billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    let record = ui::agent_chat::test_install_packaged_chat_pair(
+        &mut usable.app, &usable.ctx,
+        "work_item_list", &json!({}),
+        "work_item_list", &json!({}),
+    );
+    ui::agent_chat::new_chat(&mut usable.app);
+    drive_packaged_chat(&mut usable, &record, |lines, app| {
+        !packaged_results(lines, "session/new").is_empty() && app.agent_chat.state() == ui::agent_chat::State::Ready
+    });
+    bind_window_goal_on_copy(&mut usable);
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    ui::agent_chat::send(&mut usable.app, &usable.ctx, "Read the list".into());
+    packaged_second_call_arrived(&mut usable, &record);
+
+    usable.app.session.execute("solid.sphere", &json!({"diameter": 2})).unwrap();
+
+    let lines = drive_packaged_chat(&mut usable, &record, |lines, _| {
+        let callbacks: Vec<&Value> = lines.iter()
+            .filter(|line| line["method"] == "_intcad/cad/tool")
+            .collect();
+        callbacks.len() == 2 && callbacks.iter().all(|callback| packaged_reply_for(lines, callback).is_some())
+    });
+    let callbacks: Vec<&Value> = lines.iter().filter(|line| line["method"] == "_intcad/cad/tool").collect();
+    let reply = packaged_reply_for(&lines, callbacks[1]).expect("the second read's reply");
+    // The read is refused, not answered: the records it would return describe a revision the
+    // agent never saw, and a new baseline must not be handed over in its place.
+    assert_eq!(reply["result"]["structuredContent"]["errorDetails"]["code"], "WORK_CHANGED", "{reply}");
+    assert_eq!(billing.began(), 0, "the stale read opened no billing operation");
+}
+
+#[test]
+fn an_inherited_lane_work_item_call_is_bound_to_the_revision_it_was_forwarded_on() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut host = Goal::new();
+    bind_window_goal_on_copy(&mut host);
+    let (billing, scope) = SaveBridgeAccount::install_in(&mut host.app, &host.root, "alice");
+    settle_ready_window(&mut host);
+    ui::tickets::pin_readiness_generation(&mut host.app);
+    let before = host.git.text(&["show-ref"]).unwrap();
+    let forwarded_at = host.app.session.document_stamp();
+    let request = ui::agent_chat::test_in_app_tool_request_live_at_document(&mut host.app, scope, forwarded_at, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
+            "arguments":{"kind":"ticket","title":"Forwarded before the edit"}}
+    }));
+    // The person edits the design after the lane forwarded the call, before the window captures
+    // and admits it: the lane's own stamp is the baseline, not the window's newer one.
+    host.app.session.execute("solid.sphere", &json!({"diameter": 2})).unwrap();
+    let refused = settle_bridge_tool(&mut host.app, &host.ctx, request, Some(true));
+    assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_CHANGED", "{refused}");
+    assert_eq!(billing.began(), 0, "the stale call opened no billing operation");
+    assert_eq!(host.git.text(&["show-ref"]).unwrap(), before, "the stale call wrote nothing");
+}
+
+#[test]
+fn an_approval_after_the_inbox_cleared_its_loaded_snapshot_is_refused_without_billing() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut host = Goal::new();
+    bind_window_goal_on_copy(&mut host);
+    let (billing, scope) = SaveBridgeAccount::install_in(&mut host.app, &host.root, "alice");
+    settle_ready_window(&mut host);
+    ui::tickets::pin_readiness_generation(&mut host.app);
+    let before = host.git.text(&["show-ref"]).unwrap();
+    let request = ui::agent_chat::test_in_app_tool_request_live(&mut host.app, scope, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
+            "arguments":{"kind":"ticket","title":"Approved after the inbox cleared"}}
+    }));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let approval = loop {
+        if let Some(id) = ui::agent_chat::test_pump_in_app_tools(&mut host.app) { break id; }
+        assert!(matches!(request.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+        assert!(Instant::now() < deadline, "the write was not held for approval");
+        std::thread::yield_now();
+    };
+    // The person's inbox response clears `loaded` while the frame's cached readiness id is still
+    // the one this approval was captured under. The approval path itself must see that.
+    ui::tickets::work_items_inbox::test_response_in_flight(&mut host.app);
+    ui::agent_chat::approve(&mut host.app, approval, true);
+    let answered_by = Instant::now() + Duration::from_secs(15);
+    let refused = loop {
+        host.app.logic(&host.ctx);
+        if let Ok(reply) = request.try_recv() { break reply; }
+        assert!(Instant::now() < answered_by, "the approval did not answer");
+        std::thread::yield_now();
+    };
+    assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_NOT_AVAILABLE", "{refused}");
+    assert!(billing.began() == 0, "the stale approval wrote no billing intent or operation");
+    assert_eq!(host.git.text(&["show-ref"]).unwrap(), before, "the stale approval wrote nothing");
+}
+
+#[test]
+fn the_handoff_gives_up_after_sixty_seconds_with_a_plain_notice_and_no_turn() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    ready_assistant(&mut usable);
+    let existing = bind_window_goal(&mut usable);
+    ui::work_items_session::end(&mut usable.app, &existing).unwrap();
+    let (_billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    ui::agent_chat::test_start_goal_handoff(&mut usable.app, &usable.ctx, "goal").unwrap();
+    // The goal never becomes open: the bounded first-turn wait ends after sixty seconds.
+    ui::agent_chat::test_handoff_elapse(&mut usable.app, 60_000);
+    ui::agent_chat::test_poll_goal_handoff(&mut usable.app, &usable.ctx);
+    assert_eq!(ui::agent_chat::test_handoff_pending(&usable.app), None, "the hand-off gave up");
+    assert!(!usable.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })),
+        "no first turn started");
+    let notices: Vec<String> = usable.app.agent_chat.items.iter().filter_map(|item| match item {
+        ui::agent_chat::Item::Notice { text, .. } => Some(text.words()),
+        _ => None,
+    }).collect();
+    assert!(notices.iter().any(|text| text == "The goal could not be opened for the assistant. Retry from Tickets."),
+        "the give-up is the plain notice: {notices:?}");
 }
