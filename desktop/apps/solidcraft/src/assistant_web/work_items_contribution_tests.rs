@@ -362,7 +362,7 @@ fn window_work_contribution_font_warning_reads_plainly_and_keeps_its_details_for
     let root_text = host.root.to_string_lossy().to_string();
     for (language, sentence) in [
         ("en", "The assistant could not read a file because it is outside the folders the assistant may open."),
-        ("zh", "助手无法读取此设计使用的某个文件，因为该文件在助手可打开的文件夹之外。"),
+        ("zh", "助手无法读取某个文件，因为该文件在助手可打开的文件夹之外。"),
     ] {
         let _language = ui::i18n::scope(language);
         let (shown, copied) = ui::timeline::test_feature_texts(&host.app, warned).expect("the font warning is shown");

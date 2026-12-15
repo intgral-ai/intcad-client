@@ -1,5 +1,6 @@
 {
   "en": {
+    "diagnostic.outside_folders": "The assistant could not read a file because it is outside the folders the assistant may open.",
     "ui.work_items_copy_editing_goal": "You’re editing a copy for “{goal}”.",
     "ui.work_items_copy_editing": "You’re viewing a separate copy.",
     "ui.work_items_copy_return_main": "Return to main design",
@@ -15,6 +16,7 @@
     "ui.work_items_contribution_reading": "Reading contributions…"
   },
   "zh": {
+    "diagnostic.outside_folders": "助手无法读取某个文件，因为该文件在助手可打开的文件夹之外。",
     "ui.work_items_copy_editing_goal": "你正在编辑“{goal}”的副本。",
     "ui.work_items_copy_editing": "你正在查看一份单独的副本。",
     "ui.work_items_copy_return_main": "回到主设计",
