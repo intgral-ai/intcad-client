@@ -59,3 +59,33 @@ await fixture(async function composerHoldsWhileTheHandoffPrepares(page, push, la
   assert.equal((await sent()).at(-1).text, 'Thanks',
     'composerHoldsWhileTheHandoffPrepares: Enter posts once the hold ends');
 });
+
+// The page names its attempt only on the auto-open that follows its own recording receipt; a
+// person's Open Assistant press carries no attempt id, so a live hand-off can refuse it.
+await fixture(async function pageSendsTheAttemptOnlyWithItsAutoOpen(page, push, language, strings) {
+  const zh = language === 'zh';
+  const initial = {
+    workItems: { context: '1', items: [], detail: null, error: null, createBase: { reference: 'refs/heads/main', tip: 'private' } },
+    workItemsInbox: { loaded: true, goals: [], requests: [] },
+    workItemsDelegationDesigns: [{ path: 'Box.sc', name: 'Box' }],
+    workItemsHandoffAttempt: 'attempt-1',
+  };
+  await push(initial);
+  await page.evaluate(() => Object.defineProperty(crypto, 'randomUUID', { value: undefined }));
+  await page.getByRole('button', { name: zh ? '新目标' : 'New goal', exact: true }).click();
+  await page.locator('#work-item-title').fill('Improve the bracket');
+  await page.getByRole('button', { name: zh ? '交给助手' : 'Hand to the assistant', exact: true }).click();
+  const sent = await page.evaluate(() => window.messages.find(message => message.type === 'ticket_work_items_delegate_goal'));
+  const goal = { goal: 'goal', seen: 'confirmed', designPath: 'Box.sc', title: 'Improve the bracket', requirements: [], tasks: [] };
+  const inbox = { ...initial.workItemsInbox, generation: 2, goals: [goal] };
+  await push({ ...initial, workItemsInbox: inbox,
+    workItems: { ...initial.workItems, definitionReceipt: { request: sent.request, operation: 'create', status: 'recorded', item: 'goal' } } });
+  const resumes = () => page.evaluate(() => window.messages.filter(message => message.type === 'ticket_work_items_resume_goal'));
+  const auto = (await resumes()).at(-1);
+  assert.equal(auto.autoOpen, true, 'pageSendsTheAttemptOnlyWithItsAutoOpen: the receipt auto-open is named');
+  assert.equal(auto.attempt, 'attempt-1', 'pageSendsTheAttemptOnlyWithItsAutoOpen: it echoes the live attempt');
+  await page.getByRole('button', { name: zh ? '打开助手' : 'Open Assistant', exact: true }).click();
+  const manual = (await resumes()).at(-1);
+  assert.equal(manual.autoOpen, undefined, 'pageSendsTheAttemptOnlyWithItsAutoOpen: a person’s press is not an auto-open');
+  assert.equal(manual.attempt, undefined, 'pageSendsTheAttemptOnlyWithItsAutoOpen: a person’s press carries no attempt id');
+});

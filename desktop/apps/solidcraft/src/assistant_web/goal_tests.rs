@@ -715,13 +715,9 @@ fn open_assistant_action(fixture: &mut Goal, id: &str, title: Option<&str>) -> V
     let inbox = fixture.inbox(|inbox| inbox["goals"].as_array().unwrap().iter()
         .any(|goal| goal["goal"] == id && title.is_none_or(|title| goal["title"] == title)));
     let goal = inbox["goals"].as_array().unwrap().iter().find(|goal| goal["goal"] == id).unwrap();
-    let mut action = json!({"type":"ticket_work_items_resume_goal","context":fixture.state()["workItemsContext"],
-        "generation":inbox["generation"],"goal":id,"seen":goal["seen"]});
-    // The person's press carries the live attempt, as the page's own state does.
-    if let Some(attempt) = ui::tickets::test_handoff_attempt_id(&fixture.app) {
-        action["attempt"] = json!(attempt);
-    }
-    action
+    // A person's press sends no attempt id, exactly as the page does.
+    json!({"type":"ticket_work_items_resume_goal","context":fixture.state()["workItemsContext"],
+        "generation":inbox["generation"],"goal":id,"seen":goal["seen"]})
 }
 
 fn await_preset(fixture: &mut Goal) {
@@ -759,7 +755,7 @@ fn panel_delegate_records_two_requirements_before_chat() {
     }
     assert!(!fixture.app.agent_chat.open);
     ready_assistant(&mut fixture);
-    let action = open_assistant_action(&mut fixture, id, None);
+    let action = auto_open_assistant_action(&mut fixture, id, None);
     fixture.send(action).unwrap();
     await_preset(&mut fixture);
     let prompts: Vec<_> = fixture.app.agent_chat.items.iter().filter_map(|item| match item {
@@ -791,7 +787,7 @@ fn panel_delegate_opens_the_design_from_the_project_inventory() {
         "draft":{"description":"Improve the second design","design":"Other.sc","requirements":[]}})).unwrap();
     let receipt = settle_delegation(&mut fixture);
     assert_eq!(receipt["status"], "recorded", "{receipt}");
-    let action = open_assistant_action(&mut fixture, receipt["item"].as_str().unwrap(), None);
+    let action = auto_open_assistant_action(&mut fixture, receipt["item"].as_str().unwrap(), None);
     fixture.send(action).unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);
     while !fixture.app.agent_chat.open {
@@ -821,7 +817,7 @@ fn panel_delegate_retry_does_not_duplicate_goal() {
     assert!(!fixture.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })));
     ui::work_items_session::end(&mut fixture.app, &unrelated).unwrap();
     ready_assistant(&mut fixture);
-    let action = open_assistant_action(&mut fixture, id, Some(&goal.title));
+    let action = auto_open_assistant_action(&mut fixture, id, Some(&goal.title));
     fixture.send(action.clone()).unwrap();
     await_preset(&mut fixture);
     assert!(fixture.send(action).is_err());
@@ -881,7 +877,7 @@ fn panel_delegate_changed_account_cannot_retry_the_recorded_goal() {
     let first = delegate(&mut fixture);
     assert_eq!(first["status"], "recorded", "{first}");
     ui::work_items_session::end(&mut fixture.app, &unrelated).unwrap();
-    let action = open_assistant_action(&mut fixture, first["item"].as_str().unwrap(), None);
+    let action = auto_open_assistant_action(&mut fixture, first["item"].as_str().unwrap(), None);
     let refs = fixture.git.text(&["show-ref"]).unwrap();
     fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
     assert!(fixture.send(action).is_err());
@@ -978,7 +974,7 @@ fn panel_delegate_explains_existing_conversation_on_both_attempts() {
     let mut fixture = Goal::bare();
     fixture.app.agent_chat.input = "Unsent message".into();
     let receipt = delegate(&mut fixture);
-    let action = open_assistant_action(&mut fixture, receipt["item"].as_str().unwrap(), None);
+    let action = auto_open_assistant_action(&mut fixture, receipt["item"].as_str().unwrap(), None);
     for _ in 0..2 {
         fixture.send(action.clone()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -2931,7 +2927,7 @@ fn a_message_typed_while_the_goal_opens_waits_and_the_handoff_still_opens() {
     let receipt = delegate(&mut usable);
     ready_assistant(&mut usable);
     // The person pressed Open Assistant; the open is under way (Verify → Open → Connect).
-    let action = open_assistant_action(&mut usable, receipt["item"].as_str().unwrap(), None);
+    let action = auto_open_assistant_action(&mut usable, receipt["item"].as_str().unwrap(), None);
     usable.send(action).unwrap();
     ui::agent_chat::send(&mut usable.app, &usable.ctx, "Also rename the bracket".into());
     held_by_the_handoff(&mut usable, "Also rename the bracket");
@@ -3003,6 +2999,15 @@ fn open_assistant_attempt_action(fixture: &mut Goal, id: &str, attempt: Option<&
     action
 }
 
+/// The auto-open the page posts after its own goal's recording receipt.
+fn auto_open_assistant_action(fixture: &mut Goal, id: &str, title: Option<&str>) -> Value {
+    let attempt = live_attempt(fixture);
+    let mut action = open_assistant_action(fixture, id, title);
+    action["attempt"] = json!(attempt);
+    action["autoOpen"] = json!(true);
+    action
+}
+
 /// Whether Tickets now offers Open Assistant for the goal: no live conversation is bound.
 fn goal_offers_open(fixture: &mut Goal, id: &str) -> bool {
     let inbox = fixture.inbox(|inbox| inbox["goals"].as_array().unwrap().iter().any(|goal| goal["goal"] == id));
@@ -3052,7 +3057,7 @@ fn the_hand_off_holds_the_composer_from_the_press_to_the_first_turn() {
     let receipt = settle_delegation(&mut fixture);
     assert_eq!(receipt["status"], "recorded", "{receipt}");
     assert!(handoff_under_way(&mut fixture), "the hold covers the receipt before the page's auto-open");
-    let action = open_assistant_action(&mut fixture, receipt["item"].as_str().unwrap(), None);
+    let action = auto_open_assistant_action(&mut fixture, receipt["item"].as_str().unwrap(), None);
     fixture.send(action).unwrap();
     assert!(handoff_under_way(&mut fixture), "the hold covers the open's stages");
     pump_until(&mut fixture, |fixture| ui::agent_chat::test_handoff_pending(&fixture.app).is_some());
@@ -3068,7 +3073,7 @@ fn the_hand_off_hold_ends_when_the_open_is_refused() {
     let receipt = delegate(&mut fixture);
     assert!(handoff_under_way(&mut fixture), "the recorded goal still holds before its open");
     let _other = ui::work_items_session::bind(&mut fixture.app, "other").unwrap();
-    let action = open_assistant_action(&mut fixture, receipt["item"].as_str().unwrap(), None);
+    let action = auto_open_assistant_action(&mut fixture, receipt["item"].as_str().unwrap(), None);
     assert!(fixture.send(action).is_err(), "a bound conversation refuses the open");
     assert!(!handoff_under_way(&mut fixture), "a refusal ends the hold");
 }
@@ -3101,7 +3106,7 @@ fn the_hand_off_hold_ends_when_the_assistant_asks_for_a_sign_in() {
     let mut fixture = Goal::bare();
     let receipt = delegate(&mut fixture);
     ready_assistant(&mut fixture);
-    let action = open_assistant_action(&mut fixture, receipt["item"].as_str().unwrap(), None);
+    let action = auto_open_assistant_action(&mut fixture, receipt["item"].as_str().unwrap(), None);
     fixture.send(action).unwrap();
     assert!(handoff_under_way(&mut fixture), "the open holds before the sign-in is asked for");
     ui::agent_chat::test_set_chat_state(&mut fixture.app, ui::agent_chat::State::NeedsAuth);
@@ -3113,7 +3118,7 @@ fn the_hand_off_hold_ends_when_the_assistant_cannot_take_it() {
     let mut fixture = Goal::bare();
     let receipt = delegate(&mut fixture);
     ready_assistant(&mut fixture);
-    let action = open_assistant_action(&mut fixture, receipt["item"].as_str().unwrap(), None);
+    let action = auto_open_assistant_action(&mut fixture, receipt["item"].as_str().unwrap(), None);
     fixture.send(action).unwrap();
     assert!(handoff_under_way(&mut fixture), "the open holds before the session is seen busy");
     ui::agent_chat::test_set_chat_state(&mut fixture.app, ui::agent_chat::State::Busy);
@@ -3255,6 +3260,127 @@ fn a_missing_or_unreadable_design_ends_with_the_plain_notice() {
             "the failure is stated plainly: {:?}", chat_notices(&fixture));
         assert!(goal_offers_open(&mut fixture, &id), "the goal is released");
         assert_eq!(ui::agent_chat::test_handoff_pending(&fixture.app), None);
+    }
+}
+
+#[test]
+fn a_manual_open_press_during_the_first_turn_wait_is_busy_and_the_hand_off_starts() {
+    let mut fixture = Goal::bare();
+    ready_assistant(&mut fixture);
+    let receipt = delegate(&mut fixture);
+    let id = receipt["item"].as_str().unwrap().to_owned();
+    let attempt = live_attempt(&mut fixture);
+    let action = auto_open_assistant_action(&mut fixture, &id, None);
+    fixture.send(action).unwrap();
+    pump_until(&mut fixture, |fixture| ui::agent_chat::test_handoff_pending(&fixture.app).is_some());
+    assert!(handoff_under_way(&mut fixture));
+    let press = open_assistant_action(&mut fixture, &id, None);
+    let refusal = fixture.send(press).unwrap_err();
+    assert!(refusal.contains("Another change is in progress"), "the press is refused busy: {refusal}");
+    assert_eq!(live_attempt(&mut fixture), attempt, "the waiting hand-off is not replaced");
+    await_preset(&mut fixture);
+    let sent: Vec<String> = fixture.app.agent_chat.items.iter().filter_map(|item| match item {
+        ui::agent_chat::Item::User { text, .. } => Some(text.clone()),
+        _ => None,
+    }).collect();
+    assert_eq!(sent.len(), 1, "the first hand-off still starts: {sent:?}");
+    assert!(sent[0].contains("contribution copy"), "{sent:?}");
+}
+
+#[test]
+fn a_late_auto_open_without_or_with_an_ended_id_starts_nothing() {
+    let mut fixture = Goal::bare();
+    ready_assistant(&mut fixture);
+    let receipt = delegate(&mut fixture);
+    let id = receipt["item"].as_str().unwrap().to_owned();
+    let attempt = live_attempt(&mut fixture);
+    ui::tickets::test_expire_handoff_attempt(&mut fixture.app);
+    ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+    assert!(!handoff_under_way(&mut fixture));
+    // What the page sends if its auto-open arrives after the attempt ended: no id.
+    let mut no_id = open_assistant_action(&mut fixture, &id, None);
+    no_id["autoOpen"] = json!(true);
+    fixture.send(no_id).expect("a late auto-open without an id is ignored");
+    let ended = open_assistant_attempt_action(&mut fixture, &id, Some(&attempt), true);
+    fixture.send(ended).expect("a late auto-open with an ended id is ignored");
+    fixture.app.logic(&fixture.ctx);
+    ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+    assert!(!fixture.app.agent_chat.open, "nothing opened the Assistant");
+    assert_eq!(ui::agent_chat::test_handoff_pending(&fixture.app), None, "nothing started a turn");
+    assert_eq!(ui::tickets::test_handoff_attempt_id(&fixture.app), None, "no attempt was started");
+    // A person's press still starts a fresh attempt.
+    let fresh = open_assistant_action(&mut fixture, &id, None);
+    fixture.send(fresh).unwrap();
+    assert!(handoff_under_way(&mut fixture));
+}
+
+#[test]
+fn ending_during_recording_still_records_the_goal_and_leaves_no_preparing() {
+    for ending in ["stop", "new chat", "deadline"] {
+        let mut fixture = Goal::bare();
+        let context = fixture.state()["workItemsContext"].clone();
+        fixture.send(json!({"type":"ticket_work_items_delegate_goal","context":context,"request":"hold",
+            "draft":{"description":"Improve the bracket","design":"Box.sc","requirements":[],"extract":false}}))
+            .expect("the native handoff admits a goal");
+        assert!(handoff_under_way(&mut fixture));
+        match ending {
+            "stop" => ui::agent_chat::cancel(&mut fixture.app),
+            "new chat" => ui::agent_chat::new_chat(&mut fixture.app),
+            _ => {
+                ui::tickets::test_expire_handoff_attempt(&mut fixture.app);
+                ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+            }
+        }
+        assert!(!handoff_under_way(&mut fixture), "{ending} ends the attempt");
+        pump_until(&mut fixture, |fixture| fixture.state()["workItems"]["definitionReceipt"]["request"] == "hold");
+        let state = fixture.state();
+        assert_eq!(state["workItems"]["definitionReceipt"]["status"], "recorded",
+            "{ending}: the write still records the goal: {}", state["workItems"]);
+        assert!(state["workItemsDelegatedDefinitionPending"].is_null(),
+            "{ending}: Tickets is not left in Preparing: {state}");
+        assert!(!fixture.app.agent_chat.open, "{ending}: nothing auto-opened");
+        assert!(!fixture.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })));
+        let id = state["workItems"]["definitionReceipt"]["item"].as_str().unwrap().to_owned();
+        assert!(goal_offers_open(&mut fixture, &id), "{ending}: the recorded goal offers Open Assistant");
+    }
+}
+
+#[test]
+fn ending_during_the_design_load_does_not_open_it_for_the_hand_off() {
+    for ending in ["stop", "new chat", "deadline"] {
+        let mut fixture = Goal::bare();
+        let other = add_second_design(&mut fixture);
+        ready_assistant(&mut fixture);
+        let receipt = record_second_design_goal(&mut fixture);
+        let id = receipt["item"].as_str().unwrap().to_owned();
+        let attempt = live_attempt(&mut fixture);
+        let (started, release) = ui::tickets::test_hold_next_file_load(&mut fixture.app);
+        let action = open_assistant_attempt_action(&mut fixture, &id, Some(&attempt), true);
+        fixture.send(action).unwrap();
+        let until = Instant::now() + Duration::from_secs(15);
+        while started.try_recv().is_err() {
+            fixture.app.logic(&fixture.ctx);
+            ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+            ui::tickets::tick(&mut fixture.app);
+            assert!(Instant::now() < until, "the hand-off's design load started");
+            std::thread::yield_now();
+        }
+        match ending {
+            "stop" => ui::agent_chat::cancel(&mut fixture.app),
+            "new chat" => ui::agent_chat::new_chat(&mut fixture.app),
+            _ => {
+                ui::tickets::test_expire_handoff_attempt(&mut fixture.app);
+                ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+            }
+        }
+        release.send(()).unwrap();
+        pump_until(&mut fixture, |fixture| fixture.app.file_load.idle());
+        fixture.app.logic(&fixture.ctx);
+        assert_eq!(fixture.app.session.path.as_deref(), fixture.root.join("Box.sc").to_str(),
+            "{ending}: the ended hand-off's design was not opened");
+        assert!(!fixture.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })));
+        assert_eq!(ui::agent_chat::test_handoff_pending(&fixture.app), None, "{ending}: nothing started");
+        let _ = other;
     }
 }
 
