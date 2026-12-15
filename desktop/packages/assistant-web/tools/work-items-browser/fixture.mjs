@@ -9,7 +9,7 @@ export async function fixture(test) {
   const dist = resolve(process.argv[2]);
   const locales = resolve(dist, '../../../assets/locales');
   const pending = resolve(locales, 'pending');
-  const catalogs = await Promise.all((await readdir(pending)).filter(file => /^work-items-.*\.json$/.test(file))
+  const catalogs = await Promise.all((await readdir(pending)).filter(file => /^(work-items-|issue123-assistant).*\.json$/.test(file))
     .map(async file => JSON.parse(await readFile(resolve(pending, file), 'utf8'))));
   const server = createServer(async (request, response) => {
     try {
@@ -30,6 +30,11 @@ export async function fixture(test) {
         const strings = Object.fromEntries(Object.entries(Object.assign(base, ...catalogs.map(catalog => catalog[language])))
           .filter(([key]) => key.startsWith('ui.'))
           .map(([key, value]) => [key.slice(3).replace(/_plain$/, '').replace(/_([a-z])/g, (_, letter) => letter.toUpperCase()), value]));
+        // The host sends the connections page's words from Mastra's own catalog under connXxx;
+        // the fixture names keys from locale names, so name the same words here too.
+        for (const [key, value] of Object.entries({ ...strings })) {
+          if (key.startsWith('agentChat')) strings[key.slice('agentChat'.length).replace(/^./, letter => letter.toLowerCase())] = value;
+        }
         const page = await browser.newPage();
         const crashes = [];
         page.on('pageerror', error => crashes.push(error));
