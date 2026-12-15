@@ -22,7 +22,7 @@ function counts(goal: Goal) {
 
 type GoalAction = 'new' | 'retry' | 'result' | 'confirm' | 'choose' | 'setTarget' | 'noTarget' | 'review' | 'progress' | 'openAssistant' | 'carry' | 'continue';
 type Group = 'pending' | 'active' | 'completed';
-type NextStep = { kind: GoalAction; group: Group; state: string; action: string; step: number; secondary?: boolean; verifying?: boolean };
+type NextStep = { kind: GoalAction; group: Group; state: string; action: string; step: number; secondary?: boolean; verifying?: boolean; second?: { kind: GoalAction; action: string } };
 
 export function goalNextStep(goal: Goal, request: Request | undefined, words: Words, stalled?: boolean): NextStep {
   const next = describeGoal(goal, request, words, stalled);
@@ -59,6 +59,13 @@ function describeGoal(goal: Goal, request: Request | undefined, words: Words, st
     state: goal.session && goal.assistantAvailable ? words.workItemsGoalUndone : words.workItemsGoalStopped, step: 3 };
   if (outcome === 'returned') return { ...stopped,
     state: goal.session && goal.assistantAvailable ? words.workItemsAcceptFeedbackRecorded : words.workItemsAcceptStopped, step: 3 };
+  // A recorded hand-off whose Assistant turn never started: offer the hand-off again
+  // first, even when the gate would let a person review, and keep the gate's review as
+  // the secondary action.
+  if (!goal.session && goal.designPath && !goal.readOnly && outcome !== 'closed') {
+    return { kind: 'openAssistant', group: 'active', state: words.workItemsGoalStopped, action: words.workItemsHandoffOpen, step: 3,
+      second: { kind: 'review', action: words.workItemsGoalReviewWork } };
+  }
   if (outcome === 'closed' || acceptanceReady) {
     return { kind: 'review', group: 'active', state: words.workItemsGoalReviewReady, action: words.workItemsGoalReviewWork, step: 3 };
   }
@@ -101,6 +108,18 @@ export function GoalHome({ inbox, otherGoals, words, canCreate, canWrite, open, 
     const task = goal.tasks.find(task => task.item === goal.currentTicket);
     const shared = inbox.humanControlsReady && inbox.words && inbox.requests.some(request => request.goal === goal.goal &&
       (request.kind !== 'setTarget' || goal.targetChoices?.length));
+    const shown = (kind: GoalAction) => !['new', 'setTarget', 'openAssistant', 'continue'].includes(kind) || canWrite;
+    const run = (kind: GoalAction) => {
+      if (next.verifying && (kind === 'result' || kind === 'openAssistant')) return;
+      switch (kind) {
+        case 'new': return create(goal);
+        case 'retry': return retry();
+        case 'result': return openResult(goal.goal);
+        case 'openAssistant': return openAssistant(goal);
+        case 'continue': return post({ type: 'ticket_work_items_continue_goal', context, goal: goal.goal });
+        default: return open(goal.goal);
+      }
+    };
     return <article key={goal.goal} data-goal-card="" className="space-y-2 rounded-md border border-border bg-card p-3">
       <h2 className="break-words text-sm font-semibold">
         <button type="button" className="text-start underline-offset-2 hover:underline" onClick={() => open(goal.goal)}>{goal.title}</button>
@@ -114,19 +133,14 @@ export function GoalHome({ inbox, otherGoals, words, canCreate, canWrite, open, 
       {task && <p className="break-words text-xs">{task.title}</p>}
       <p aria-busy={next.verifying} className="text-xs text-muted-foreground">{progressText(goal, words).join(' · ')}</p>
       <WorkItemsRequestCards inbox={inbox} goal={goal} context={context} />
-      {!shared && next.action && (!['new', 'setTarget', 'openAssistant', 'continue'].includes(next.kind) || canWrite) && <Button size="sm" variant={next.secondary ? 'ghost' : 'primary'}
-        disabled={next.kind === 'new' && !canCreate}
-        aria-disabled={next.verifying && next.kind === 'result' ? true : undefined}
-        onClick={() => {
-          switch (next.kind) {
-            case 'new': return create(goal);
-            case 'retry': return retry();
-            case 'result': return next.verifying ? undefined : openResult(goal.goal);
-            case 'openAssistant': return next.verifying ? undefined : openAssistant(goal);
-            case 'continue': return post({ type: 'ticket_work_items_continue_goal', context, goal: goal.goal });
-            default: return open(goal.goal);
-          }
-        }}>{next.action}</Button>}
+      {!shared && <div className="flex flex-wrap gap-2">
+        {next.action && shown(next.kind) && <Button size="sm" variant={next.secondary ? 'ghost' : 'primary'}
+          disabled={next.kind === 'new' && !canCreate}
+          aria-disabled={next.verifying && next.kind === 'result' ? true : undefined}
+          onClick={() => run(next.kind)}>{next.action}</Button>}
+        {next.second && shown(next.second.kind) && <Button size="sm" variant="ghost"
+          onClick={() => run(next.second!.kind)}>{next.second.action}</Button>}
+      </div>}
     </article>;
   };
   return <div className="space-y-3" aria-busy={!inbox.loaded}>
