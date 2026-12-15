@@ -690,8 +690,14 @@ fn settle_delegation(fixture: &mut Goal) -> Value {
 }
 
 fn ready_assistant(fixture: &mut Goal) {
+    ready_assistant_offering(fixture, None);
+}
+
+/// A ready assistant whose open session says whether it was offered the Work Items tools
+/// (`None`: a test backend with no such session).
+fn ready_assistant_offering(fixture: &mut Goal, offered: Option<bool>) {
     use ui::agent_chat::backend::{ChatBackend, Event, PromptPart};
-    struct Ready;
+    struct Ready(Option<bool>);
     impl ChatBackend for Ready {
         fn poll(&mut self) -> Vec<Event> { Vec::new() }
         fn prompt(&mut self, _: &[PromptPart]) {}
@@ -700,8 +706,9 @@ fn ready_assistant(fixture: &mut Goal) {
         fn answer_permission(&mut self, _: u64, _: Option<&str>) {}
         fn authenticate(&mut self, _: &str) {}
         fn shutdown(&mut self, _: bool) {}
+        fn offered_work_tools(&self) -> Option<bool> { self.0 }
     }
-    ui::agent_chat::install_test_backend(&mut fixture.app, Box::new(Ready));
+    ui::agent_chat::install_test_backend(&mut fixture.app, Box::new(Ready(offered)));
 }
 
 fn open_assistant_action(fixture: &mut Goal, id: &str, title: Option<&str>) -> Value {
@@ -2784,6 +2791,97 @@ fn a_chat_created_before_the_handoff_lists_and_later_uses_the_work_items_tools()
     assert_ne!(admitted["result"]["isError"], true, "{admitted}");
     assert!(admitted["result"]["structuredContent"]["item"]["id"].is_string(), "{admitted}");
     assert_ne!(early.git.text(&["show-ref"]).unwrap(), before, "the admitted call recorded");
+}
+
+#[test]
+fn a_message_typed_during_the_handoff_wait_stays_in_the_box_and_is_not_sent() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    ready_assistant(&mut usable);
+    let existing = bind_window_goal(&mut usable);
+    ui::work_items_session::end(&mut usable.app, &existing).unwrap();
+    let (_billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    ui::agent_chat::test_start_goal_handoff(&mut usable.app, &usable.ctx, "goal").unwrap();
+    // The person types while the goal opens: the words stay in the box, unsent.
+    ui::agent_chat::send(&mut usable.app, &usable.ctx, "Also rename the bracket".into());
+    assert!(!usable.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })),
+        "a message typed during the wait is not sent into the old conversation");
+    assert_eq!(usable.app.agent_chat.input, "Also rename the bracket", "the typed text stays in the box");
+    let notices: Vec<String> = usable.app.agent_chat.items.iter().filter_map(|item| match item {
+        ui::agent_chat::Item::Notice { text, .. } => Some(text.words()),
+        _ => None,
+    }).collect();
+    assert!(notices.iter().any(|text| text == "Preparing the goal and Assistant conversation…"),
+        "the wait is stated plainly: {notices:?}");
+    // The hand-off then starts its first turn on the empty conversation, without the words.
+    settle_ready_window(&mut usable);
+    ui::agent_chat::test_poll_goal_handoff(&mut usable.app, &usable.ctx);
+    let sent: Vec<String> = usable.app.agent_chat.items.iter().filter_map(|item| match item {
+        ui::agent_chat::Item::User { text, .. } => Some(text.clone()),
+        _ => None,
+    }).collect();
+    assert_eq!(sent.len(), 1, "only the hand-off's own first turn started: {sent:?}");
+    assert!(sent[0].contains("contribution copy"), "the first turn is the goal preset: {sent:?}");
+    assert!(!sent.iter().any(|text| text.contains("Also rename the bracket")), "{sent:?}");
+}
+
+#[test]
+fn the_handoff_stops_plainly_before_replacing_a_conversation_that_gained_a_message() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    // An old session without the Work Items tools has to be replaced for the hand-off.
+    ready_assistant_offering(&mut usable, Some(false));
+    let existing = bind_window_goal(&mut usable);
+    ui::work_items_session::end(&mut usable.app, &existing).unwrap();
+    let (_billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    ui::agent_chat::test_start_goal_handoff(&mut usable.app, &usable.ctx, "goal").unwrap();
+    // A message that did reach that conversation is visible; replacing it would lose it.
+    usable.app.agent_chat.items.push(ui::agent_chat::Item::User {
+        text: "A message the old conversation already shows".into(),
+        image: false,
+        pictures: Vec::new(),
+        context: Default::default(),
+        files: Vec::new(),
+    });
+    settle_ready_window(&mut usable);
+    assert_eq!(ui::agent_chat::test_handoff_pending(&usable.app), None, "the hand-off stopped");
+    assert_eq!(ui::work_items_session::test_active_binding(&usable.app), None,
+        "the stopped hand-off released its goal binding");
+    let notices: Vec<String> = usable.app.agent_chat.items.iter().filter_map(|item| match item {
+        ui::agent_chat::Item::Notice { text, .. } => Some(text.words()),
+        _ => None,
+    }).collect();
+    assert!(notices.iter().any(|text| text == "The goal could not be opened for the assistant. Retry from Tickets."),
+        "the stop is the plain notice: {notices:?}");
+}
+
+#[test]
+fn signing_out_while_the_handoff_replaces_its_session_releases_the_goal() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    ready_assistant_offering(&mut usable, Some(false));
+    let existing = bind_window_goal(&mut usable);
+    ui::work_items_session::end(&mut usable.app, &existing).unwrap();
+    let (_billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    ui::agent_chat::test_start_goal_handoff(&mut usable.app, &usable.ctx, "goal").unwrap();
+    settle_ready_window(&mut usable);
+    assert_eq!(usable.app.agent_chat.state(), ui::agent_chat::State::Starting,
+        "the replacement session is opening when the person signs out");
+    assert!(ui::agent_chat::test_handoff_waiting(&usable.app));
+    // An explicit sign-out ends the account's session and clears the waiting hand-off.
+    usable.app.account = ui::account::State::with_port(Box::new(Account::lifecycle("", ui::account::LifecycleEvent::SignedOut)));
+    usable.app.drain_account_lifecycle();
+    assert_eq!(ui::agent_chat::test_handoff_pending(&usable.app), None, "the hand-off was cleared");
+    assert_eq!(ui::work_items_session::test_active_binding(&usable.app), None,
+        "signing out released the goal binding through the same release the timeout uses");
+    // After signing in again, Tickets offers Open Assistant for that goal once more.
+    usable.app.account = ui::account::State::with_port(Box::new(Account::signed_in("alice")));
+    let (_billing_again, _scope_again) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    ui::agent_chat::test_start_goal_handoff(&mut usable.app, &usable.ctx, "goal")
+        .expect("Tickets offers Open Assistant again after sign-in");
 }
 
 #[test]
@@ -9973,6 +10071,8 @@ fn the_handoff_gives_up_after_sixty_seconds_with_a_plain_notice_and_no_turn() {
     ui::agent_chat::test_handoff_elapse(&mut usable.app, 60_000);
     ui::agent_chat::test_poll_goal_handoff(&mut usable.app, &usable.ctx);
     assert_eq!(ui::agent_chat::test_handoff_pending(&usable.app), None, "the hand-off gave up");
+    assert_eq!(ui::work_items_session::test_active_binding(&usable.app), None,
+        "the gave-up hand-off released its goal binding");
     assert!(!usable.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })),
         "no first turn started");
     let notices: Vec<String> = usable.app.agent_chat.items.iter().filter_map(|item| match item {
