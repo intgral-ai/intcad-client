@@ -220,6 +220,50 @@ fn changes_settings(event: &egui::Event) -> bool {
     )
 }
 
+/// What a frame's after-UI step does to the two web views, in the order it does it (#207).
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+trait WebViewTurns {
+    /// Takes a pending Tickets reload; whether it took one.
+    fn take_tickets_reload(&mut self) -> bool;
+    fn tick_assistant(&mut self);
+    fn tick_tickets(&mut self);
+}
+
+/// The frame's view step (#207): a pending Tickets reload closes the reused view **before** a
+/// view is ticked. A frame that ticked first made and showed a view, then closed it at the end of
+/// the same frame, and on Linux its GTK window stayed mapped over the app.
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+fn turn_web_views(views: &mut impl WebViewTurns) {
+    views.take_tickets_reload();
+    views.tick_assistant();
+    views.tick_tickets();
+}
+
+/// The app's two web views, turned once by a frame's [`turn_web_views`].
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+struct FrameViews<'a> {
+    solve: &'a mut SolveApp,
+    tickets: &'a mut assistant_web::AssistantWeb,
+    assistant: &'a mut assistant_web::AssistantWeb,
+    ctx: &'a egui::Context,
+    frame: &'a eframe::Frame,
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+impl WebViewTurns for FrameViews<'_> {
+    fn take_tickets_reload(&mut self) -> bool {
+        self.tickets.reload_if_requested(self.solve)
+    }
+
+    fn tick_assistant(&mut self) {
+        self.assistant.tick(self.solve, self.ctx, self.frame);
+    }
+
+    fn tick_tickets(&mut self) {
+        self.tickets.tick(self.solve, self.ctx, self.frame);
+    }
+}
+
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         solidcraft_ui_egui::tickets::poll_background(&mut self.solve, ctx);
@@ -335,17 +379,18 @@ impl eframe::App for App {
     }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         content_ui(&mut self.solve, ui);
-        // After the frame's UI, which says where the Assistant panel is this frame.
+        // After the frame's UI, which says where the Assistant panel is this frame. A reopen (rail
+        // or chat request) reloads the reused page before the views are ticked: only its own ready
+        // handshake makes the new generation usable, and a view made and showed by a tick would be
+        // dropped at the end of the same frame (#207).
         #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-        {
-            self.assistant_web.tick(&mut self.solve, ui.ctx(), frame);
-            self.tickets_web.tick(&mut self.solve, ui.ctx(), frame);
-            // A reopen (rail or chat request) reloads the reused page; only its own ready
-            // handshake makes the new generation usable.
-            if solidcraft_ui_egui::tickets::take_page_reload(&mut self.solve) {
-                self.tickets_web.close();
-            }
-        }
+        turn_web_views(&mut FrameViews {
+            solve: &mut self.solve,
+            tickets: &mut self.tickets_web,
+            assistant: &mut self.assistant_web,
+            ctx: ui.ctx(),
+            frame: &*frame,
+        });
         #[cfg(target_os = "macos")]
         {
             // Cut, Copy, Paste and Select All are in the Edit menu while the page has the keyboard.
@@ -2665,3 +2710,48 @@ mod prefs_tickets_tests;
 #[cfg(test)]
 #[path = "assistant_ticket_writes_tests.rs"]
 mod assistant_ticket_writes_tests;
+
+#[cfg(test)]
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+mod web_view_turn_tests {
+    use super::{turn_web_views, WebViewTurns};
+    use std::cell::{Cell, RefCell};
+
+    /// What a frame did to the views, in order, and whether the reload was still pending as each
+    /// view was ticked.
+    #[derive(Default)]
+    struct Recorder {
+        pending: Cell<bool>,
+        turns: RefCell<Vec<&'static str>>,
+        pending_when_ticked: RefCell<Vec<bool>>,
+    }
+
+    impl WebViewTurns for Recorder {
+        fn take_tickets_reload(&mut self) -> bool {
+            self.turns.borrow_mut().push("reload");
+            self.pending.replace(false)
+        }
+
+        fn tick_assistant(&mut self) {
+            self.turns.borrow_mut().push("assistant");
+            self.pending_when_ticked.borrow_mut().push(self.pending.get());
+        }
+
+        fn tick_tickets(&mut self) {
+            self.turns.borrow_mut().push("tickets");
+            self.pending_when_ticked.borrow_mut().push(self.pending.get());
+        }
+    }
+
+    /// #207: the frame took the Tickets reload after both views were ticked, so a reload made and
+    /// showed a view and dropped it in the same frame, and on Linux its GTK window stayed mapped
+    /// over the app. The reload is taken before either view is ticked.
+    #[test]
+    fn a_tickets_reload_is_taken_before_either_view_is_ticked() {
+        let mut views = Recorder { pending: Cell::new(true), ..Recorder::default() };
+        turn_web_views(&mut views);
+        assert_eq!(*views.turns.borrow(), ["reload", "assistant", "tickets"], "the reload is taken before both ticks");
+        assert_eq!(*views.pending_when_ticked.borrow(), [false, false], "a view ticked before the reload was taken");
+    }
+}
+
