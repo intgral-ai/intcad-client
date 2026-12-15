@@ -95,6 +95,110 @@ def _run_dmg_tool(argv, *, work):
                    timeout=180, check=True)
 
 
+# Ad-hoc sealing of the approved bundle, as v0.1.3's packaging/macos/package.sh
+# did without a signing identity (lines 38-49, 268-294): nested code first (the
+# CLI, the agent's native libraries, the agent's Node), then the bundle, then
+# a strict deep verification. No Developer ID, no hardened runtime, no
+# entitlements (v0.1.3 passes them only with an identity), no timestamp.
+SEAL_BUNDLE = "Intcad.app"
+SEAL_AGENT = "Intcad.app/Contents/Resources/mastra-agent/"
+SEAL_CLI = ("Intcad.app/Contents/MacOS/intcad-cli", "ai.intgral.intcad.cli")
+SEAL_AGENT_NODE = "ai.intgral.intcad.mastra-agent-node"
+SEAL_MAIN = "Intcad.app/Contents/MacOS/Intcad"
+SEAL_SIGNATURE = "Intcad.app/Contents/_CodeSignature/"
+
+
+def seal_plan(inventory):
+    """The ordered (path, identifier) signing steps for an approved bundle.
+
+    The same files v0.1.3 signed: ``intcad-cli``; every ``*.node`` or
+    ``*.dylib`` below the agent's ``node_modules``; every file named ``node``
+    in the agent folder; then the bundle, which also signs the main
+    executable.
+    """
+    plan = [SEAL_CLI] if SEAL_CLI[0] in inventory else []
+    plan += [(name, None) for name in sorted(inventory)
+             if name.startswith(SEAL_AGENT) and "/node_modules/" in name[len(SEAL_AGENT) - 1:]
+             and name.endswith((".node", ".dylib"))]
+    plan += [(name, SEAL_AGENT_NODE) for name in sorted(inventory)
+             if name.startswith(SEAL_AGENT) and PurePosixPath(name).name == "node"]
+    return plan + [(SEAL_BUNDLE, None)]
+
+
+def seal_app_bundle(stage, inventory, codesign, digest):
+    """Seal the approved bundle ad hoc; return its sealed inventory and record.
+
+    Every staged file is first verified against the approved pre-signing
+    inventory. A private copy of the pinned ``codesign`` then signs with fixed
+    arguments and verifies the bundle. Afterwards the tree may differ from the
+    approval only in the files it signed (same mode, any bytes) and in new
+    files below ``Intcad.app/Contents/_CodeSignature/`` (0644); anything else
+    is refused. The returned inventory is what the disk image must hold.
+    """
+    verify_installer_tree(stage, inventory)
+    plan = seal_plan(inventory)
+    _require(all(name in inventory for name, _ in plan[:-1]) and SEAL_MAIN in inventory,
+             "the approved bundle has no executable to seal")
+    signed = {name for name, _ in plan[:-1]} | {SEAL_MAIN}
+    try:
+        with tempfile.TemporaryDirectory(dir=stage.parent) as temporary:
+            work = Path(temporary)
+            tool = copy_pinned_tool(codesign, work / "codesign", digest, executable=True)
+            for name, identifier in plan:
+                _run_dmg_tool([tool, "--force", "--sign", "-", "--timestamp=none",
+                               *(["--identifier", identifier] if identifier else []),
+                               stage / name], work=work)
+            _run_dmg_tool([tool, "--verify", "--strict", "--deep", "--verbose=2",
+                           stage / SEAL_BUNDLE], work=work)
+        sealed = _sealed_inventory(stage, inventory, signed)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise Refused("bundle sealing failed") from error
+    record = {
+        "signed": [{"path": name, "identifier": identifier,
+                    "before": inventory[name]["sha256"], "after": sealed[name]["sha256"]}
+                   for name, identifier in plan[:-1]]
+        + [{"path": SEAL_MAIN, "identifier": None, "before": inventory[SEAL_MAIN]["sha256"],
+            "after": sealed[SEAL_MAIN]["sha256"]}],
+        "added": {name: sealed[name] for name in sorted(set(sealed) - set(inventory))},
+    }
+    return sealed, record
+
+
+def _sealed_inventory(stage, inventory, signed):
+    """Measure the sealed tree; refuse every change sealing may not make."""
+    sealed, folder = {}, SEAL_SIGNATURE.rstrip("/")
+    for current, directories, files in os.walk(stage):
+        current = Path(current)
+        for name in directories:
+            path = current / name
+            key = path.relative_to(stage).as_posix()
+            _require(stat.S_ISDIR(path.lstat().st_mode) and
+                     (key == folder or any(other.startswith(key + "/") for other in inventory)),
+                     "sealing added an unexpected directory")
+        for name in files:
+            path = current / name
+            key = path.relative_to(stage).as_posix()
+            with _regular(path) as stream:
+                info = os.fstat(stream.fileno())
+                size, digest = _measure(stream, byte_limit=MAX_NATIVE_ARCHIVE_BYTES)
+            mode = f"{stat.S_IMODE(info.st_mode):04o}"
+            _require(info.st_nlink == 1, "sealing left a linked file")
+            if key in inventory and key not in signed:
+                _require({"sha256": digest, "size": size, "mode": mode} == inventory[key],
+                         "sealing changed a file it may not change")
+            elif key in inventory:
+                _require(mode == inventory[key]["mode"] and size > 0,
+                         "sealing changed a signed file's mode or emptied it")
+            else:
+                _require(key.startswith(SEAL_SIGNATURE) and mode == "0644" and size > 0,
+                         "sealing added a file it may not add")
+            sealed[key] = {"sha256": digest, "size": size, "mode": mode}
+    _require(set(inventory) <= set(sealed), "sealing removed an approved file")
+    _require(SEAL_SIGNATURE + "CodeResources" in sealed,
+             "sealing wrote no bundle signature (_CodeSignature/CodeResources)")
+    return sealed
+
+
 def produce_dmg(stage, inventory, hdiutil, digest, output):
     """Create an unsigned private disk image, then mount it read-only and verify."""
     _require(output.is_absolute() and not os.path.lexists(output), "need new absolute DMG output")

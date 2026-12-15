@@ -25,6 +25,9 @@ AGENT_PREFIXES = {"msi": "mastra-agent/",
                   "dmg": "Intcad.app/Contents/Resources/mastra-agent/"}
 AGENT_NAME = re.compile(r"[A-Za-z0-9_.@+ $-]+(?:/[A-Za-z0-9_.@+ $-]+)*")
 EMPTY_SHA256 = intake._sha(b"")
+# The DMG kit: Apple's hdiutil builds the image, and codesign seals the
+# approved bundle ad hoc before it (native_package_readback.seal_app_bundle).
+DMG_KIT = {"hdiutil", "codesign"}
 
 
 class ClientArtifactRedirect(HTTPRedirectHandler):
@@ -201,18 +204,32 @@ def stage(kind, env, work, context):
     native.stage_native_payload(kind, work / "payload.zip", env["PAYLOAD_SHA256"], pins, root)
     name = f"intcad-{binding['version']}-{LANES[kind][1]}.{kind}"
     package = work / name
+    outputs = {}
     if kind == "msi":
         native.produce_msi(root, approval["files"], approval["fileIds"],
                            kit, approval["kit"], binding["version"], package)
     else:
         native.verify_installer_tree(kit, approval["kit"])
-        intake._require(set(approval["kit"]) == {"hdiutil"} and not approval["fileIds"],
+        intake._require(set(approval["kit"]) == DMG_KIT and not approval["fileIds"],
                         "invalid DMG tool layout")
-        native.produce_dmg(root, approval["files"], kit / "hdiutil",
+        # The approval pins the bytes before signing. Sealing may change only
+        # the Mach-O files it signs and add _CodeSignature/; the image is read
+        # back against what sealing left, which is recorded here.
+        sealed, signed = native.seal_app_bundle(root, approval["files"], kit / "codesign",
+                                                approval["kit"]["codesign"]["sha256"])
+        record = work / "sealed-inventory.json"
+        record.write_bytes((json.dumps({
+            "schemaVersion": 1, "kind": "intcad-client-dmg-sealed-inventory",
+            "approvalSha256": env["NATIVE_APPROVAL_SHA256"], **signed, "files": sealed,
+        }, sort_keys=True, indent=1) + "\n").encode())
+        outputs = {"sealed_inventory": str(record),
+                   "sealed_inventory_sha256": intake._sha(record.read_bytes())}
+        native.produce_dmg(root, sealed, kit / "hdiutil",
                            approval["kit"]["hdiutil"]["sha256"], package)
     with _regular(package) as disk:
         size, digest = _measure(disk, byte_limit=ZIP_LIMIT)
-    intake._write_output(env, {"package": str(package), "name": name, "bytes": size, "sha256": digest})
+    intake._write_output(env, {"package": str(package), "name": name, "bytes": size,
+                               "sha256": digest, **outputs})
 
 
 def readback(kind, env, work, context):

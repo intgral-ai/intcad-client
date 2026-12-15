@@ -2029,6 +2029,10 @@ jobs:
       archive_sha256: ${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}
       package_sha256: ${{ steps.stage.outputs.sha256 }}
       package_bytes: ${{ steps.stage.outputs.bytes }}
+      # The approval pins the bundle before the lane seals it ad hoc; this is
+      # the digest of the inventory after sealing, which the image was read
+      # back against.
+      sealed_inventory_sha256: ${{ steps.stage.outputs.sealed_inventory_sha256 }}
       binding_sha256: ${{ needs.release_admission.outputs.binding_sha256 }}
     steps:
       - *control
@@ -2039,7 +2043,7 @@ jobs:
           NATIVE_APPROVAL_PIN: ${{ secrets[env.NATIVE_PIN_NAME] }}
           NATIVE_ARTIFACT_TOKEN: ${{ github.token }}
         run: INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" python3 -B control/.github/release-drafts/native_package_workflow.py dmg prepare
-      - name: Package approved bytes and verify the private installer
+      - name: Seal the approved bundle ad hoc, package it and verify the private installer
         id: stage
         shell: bash
         env:
