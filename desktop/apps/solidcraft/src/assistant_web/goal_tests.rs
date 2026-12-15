@@ -5786,6 +5786,34 @@ fn tickets_page_strings_cover_every_key_the_page_declares_in_english_and_chinese
     }
 }
 
+/// A goal that could not be opened, and a review that cannot open yet, read
+/// plainly in the installed window: the host serves both words in either language.
+#[test]
+fn tickets_page_strings_serve_the_goal_open_refusal_and_blocked_review_words() {
+    let mut fixture = Goal::new();
+    for language in ["en", "zh"] {
+        fixture.app.preferences.language = language.into();
+        let strings = fixture.state()["strings"].clone();
+        let word = |key: &str| strings[key].as_str()
+            .unwrap_or_else(|| panic!("{language} page_strings is missing {key}")).to_owned();
+        for key in ["workItemsOpenStale", "workItemsAcceptReviewBlocked"] {
+            assert!(!word(key).trim().is_empty(), "{language} {key} is empty");
+        }
+        let refused = word("workItemsOpenStale");
+        let blocked = word("workItemsAcceptReviewBlocked");
+        let refresh = if language == "zh" { "刷新" } else { "refresh" };
+        assert!(refused.to_lowercase().contains(refresh), "{language} refusal does not say to refresh: {refused}");
+        assert!(blocked.to_lowercase().contains(refresh), "{language} blocked review does not say to refresh: {blocked}");
+        // The list is reread after a hand-off, so a refusal no longer means it is stale.
+        for stale in ["out of date", "stale", "过期"] {
+            assert!(!refused.to_lowercase().contains(stale), "{language} refusal claims the list is {stale}: {refused}");
+        }
+        if language == "zh" {
+            assert!(refused.contains("工单"), "zh refusal does not name the panel as 工单: {refused}");
+        }
+    }
+}
+
 /// The goal components read the Tickets strings; the shared card reads the
 /// inbox's strings in either WebView.
 fn work_items_word_names(request_card: bool) -> std::collections::BTreeSet<String> {

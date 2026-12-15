@@ -37,6 +37,8 @@ await fixture(async function handOffThatNeverStartedOffersTheAssistant(page, pus
   assert.equal(await notice.count(), 1, 'handOffThatNeverStarted: a refused open is stated on the page');
   assert.equal((await notice.innerText()).trim(), words.workItemsOpenStale,
     'handOffThatNeverStarted: the refusal reads in plain words, with no ids or raw errors');
+  assert.doesNotMatch((await notice.innerText()).trim(), /out of date|stale|过期/,
+    'handOffThatNeverStarted: the refusal does not claim the list is out of date');
 
   const pageWorkItems = { ...workItems, items: workItems.items, detail: { id: goal.goal,
     definition: { id: goal.goal, kind: 'goal', title: goal.title }, editTarget: pin, locations: [pin], events: [] } };
