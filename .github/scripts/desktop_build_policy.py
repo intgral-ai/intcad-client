@@ -82,10 +82,15 @@ _ORIGIN = re.compile(r"https://(\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9.-]+)(?::([0-9]{1,5
 _HOST_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
 _EPOCH = re.compile(r"[1-9][0-9]{0,11}")
 _COMMITTER = re.compile(rb"committer [^\n]*> ([0-9]{1,12}) [+-][0-9]{4}")
-# A top-level `env` key in any TOML form ([env], [env.X], env.X =, env = {...},
-# quoted), and `include`, which could pull one in from another file. This
-# over-matches (a nested key named env, a trailing comment) and so fails
-# closed; it never under-matches a key written without escapes.
+# A key named `env` or `include` (bare, "quoted" or 'quoted') at the start of
+# a line, after optional spaces or tabs, or after `[`, `.`, `,` or `{`, and
+# followed by `]`, `.` or `=`: so [env], [[env]], [env.X], env.X =, env = {..}
+# and include = .. anywhere in the text. `include` could pull an [env] table
+# in from another file. It over-matches (nested keys, keys in comments after
+# code, string contents) and so fails closed. It covers only that textual
+# form: escapes are refused separately (_TOML_ESCAPE), a leading byte order
+# mark is removed before the scan and any other one is refused, and the
+# build-info record check of the shipped program is the backstop.
 _CARGO_FORBIDDEN_KEY = re.compile(
     r"""(?:^|[\[.,{])[ \t]*(?:env|"env"|'env'|include|"include"|'include')[ \t]*[\].=]""", re.M)
 # TOML escapes could spell either key inside a quoted key.
@@ -398,9 +403,13 @@ def _cargo_config_text(path):
         raise PolicyError(f"{label} is unreadable") from None
     require(len(raw) <= MAX_CARGO_CONFIG_BYTES, f"{label} exceeds its size bound")
     try:
-        return raw.decode("utf-8")
+        # Cargo accepts a leading byte order mark; drop it so a key on the
+        # first line is scanned at the start of the line.
+        text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
         raise PolicyError(f"{label} is not UTF-8") from None
+    require("\ufeff" not in text, f"{label} has a byte order mark after its start")
+    return text
 
 
 def require_no_cargo_env(root, build_dir):

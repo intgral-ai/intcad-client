@@ -471,6 +471,31 @@ class CargoEnvTableTests(unittest.TestCase):
                         self.assertRaisesRegex(policy.PolicyError, "Cargo config"):
                     policy.require_no_cargo_env(self.tree({place: text}), "desktop")
 
+    def test_a_byte_order_mark_does_not_hide_an_env_key(self):
+        bom = b"\xef\xbb\xbf"
+        for place in ("desktop/.cargo/config.toml", ".cargo/config"):
+            for label, text in {
+                "dotted key": b'env.SOLIDCRAFT_VERSION = { value = "9.9.9", force = true }\n',
+                "inline table": b'env = { SOLIDCRAFT_VERSION = { value = "9.9.9", force = true } }\n',
+                "include": b'include = "elsewhere.toml"\n',
+                "table": b'[env]\nSOLIDCRAFT_VERSION = { value = "9.9.9", force = true }\n',
+            }.items():
+                with self.subTest(place=place, label=label), \
+                        self.assertRaisesRegex(policy.PolicyError, "Cargo config"):
+                    policy.require_no_cargo_env(self.tree({place: bom + text}), "desktop")
+        # A leading mark alone is what Cargo accepts; the rest is still read.
+        policy.require_no_cargo_env(self.tree({"desktop/.cargo/config.toml": bom + b"[net]\noffline = true\n"}),
+                                    "desktop")
+        for label, raw in {
+            "second mark": bom + b"[net]\noffline = true\n" + bom + b"x = 1\n",
+            "mark inside": b"[net]\n\xef\xbb\xbfoffline = true\n",
+            "invalid after a mark": bom + b"[net]\n\xc3\x28 = 1\n",
+            "invalid UTF-8": b"[build]\njobs = \xff\n",
+            "truncated sequence": b"[build]\njobs = 1 # \xe2\x82\n",
+        }.items():
+            with self.subTest(label=label), self.assertRaisesRegex(policy.PolicyError, "Cargo config"):
+                policy.require_no_cargo_env(self.tree({"desktop/.cargo/config.toml": raw}), "desktop")
+
     def test_unreadable_or_linked_configs_are_refused(self):
         root = self.tree({"desktop/.cargo/config.toml": b"\xff\xfe"})
         with self.assertRaisesRegex(policy.PolicyError, "Cargo config"):
