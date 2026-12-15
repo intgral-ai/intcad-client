@@ -2796,6 +2796,38 @@ fn the_handoff_waits_for_readiness_and_starts_a_successor_in_the_copy() {
 }
 
 #[test]
+fn the_inbox_publishes_the_bound_goals_turn_state() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    ready_assistant(&mut usable);
+    let existing = bind_window_goal(&mut usable);
+    ui::work_items_session::end(&mut usable.app, &existing).unwrap();
+    let (_billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    let turn = |usable: &mut Goal| usable.state()["workItemsInbox"]["assistantTurn"].clone();
+    // Binding before the first turn starts is still a working turn.
+    ui::agent_chat::test_start_goal_handoff(&mut usable.app, &usable.ctx, "goal").unwrap();
+    assert_eq!(turn(&mut usable), "running", "a bound goal waiting for its first turn is working");
+    // The first turn starts and runs.
+    settle_ready_window(&mut usable);
+    ui::agent_chat::test_poll_goal_handoff(&mut usable.app, &usable.ctx);
+    assert_eq!(turn(&mut usable), "running", "the running first turn is working");
+    // The agent asks the person to allow a step: the card waits for the person, not working.
+    usable.app.agent_chat.items.push(ui::agent_chat::Item::Permission {
+        key: 1, title: "Run a command".into(), options: Vec::new(), answer: None,
+    });
+    assert_eq!(turn(&mut usable), "waitingForPerson", "an approval prompt waits for the person");
+    // Answering it returns the turn to working.
+    let index = usable.app.agent_chat.items.len() - 1;
+    ui::agent_chat::answer_permission(&mut usable.app, index, None);
+    assert_eq!(turn(&mut usable), "running", "an answered prompt returns to working");
+    // The turn ends with the goal still bound: the conversation is idle, not working.
+    ui::agent_chat::test_stop_turn(&mut usable.app);
+    ready_assistant(&mut usable);
+    assert_eq!(turn(&mut usable), "idle", "a finished turn with the goal bound is idle");
+}
+
+#[test]
 fn a_chat_created_before_the_handoff_lists_and_later_uses_the_work_items_tools() {
     use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
     let work_tools = |reply: &Value| -> Vec<String> {
