@@ -21,6 +21,12 @@ from msi_database_readback import (SUMMARY_COMPRESSED, read_stream, read_summary
                                    read_tables)
 from verify_release_bytes import Blocked, check_zip_members
 
+# The Windows import reader is shared with the native build lane.
+_SCRIPTS = str(Path(__file__).resolve().parent.parent / "scripts")
+if _SCRIPTS not in sys.path:
+    sys.path.insert(0, _SCRIPTS)
+import windows_crt_imports as crt  # noqa: E402
+
 
 BINARY_LAYOUTS = {
     "msi": {"intcad.exe": "intcad.exe", "intcad-cli.exe": "intcad-cli.exe"},
@@ -61,9 +67,26 @@ def stage_native_payload(kind, path, digest, pins, stage):
                     with (archive.open(name) as source, destination.open("xb") as output):
                         size, measured = _measure(source, output, expected[name][1])
                     _require((measured, size) == expected[name], "staged native binary digest mismatch")
+                    if kind == "msi":
+                        _require_static_crt(destination)
                     destination.chmod(0o755)
     except (Blocked, BadZipFile, OSError) as error:
         raise Refused("invalid native packaging payload") from error
+
+
+def _require_static_crt(path):
+    """Refuse an MSI executable that imports or delay-loads a VC runtime DLL.
+
+    The MSI installs no VC++ redistributable, so such an executable fails to
+    start on a clean machine. This reads the staged, pinned bytes in a job
+    that has run no candidate code, so it is the static-runtime check that
+    later jobs rely on; the build job's own check only fails a build early.
+    """
+    try:
+        found = crt.vc_runtime_imports(path)
+    except crt.MalformedImage as error:
+        raise Refused(f"{path.name} is not a readable x64 Windows image: {error}") from None
+    _require(not found, f"{path.name} loads {', '.join(found)}; the static C runtime is required")
 
 
 def verify_installer_tree(root, inventory):

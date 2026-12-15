@@ -38,6 +38,7 @@ from test_package_tools import (
     DLL, JAMMY, SEQUOIA, Opener, entry, lock_bytes, runtime_row, sha, system_row, tar_bytes,
     zip_bytes,
 )
+from windows_pe_fixture import pe_image
 
 HERE = Path(__file__).resolve().parent
 WINDOWS = "x86_64-pc-windows-msvc"
@@ -113,7 +114,9 @@ MACOS_AGENT = {
 AGENTS = {"msi": WINDOWS_AGENT, "dmg": MACOS_AGENT}
 TARGETS = {"msi": WINDOWS, "dmg": MACOS}
 BINARIES = {
-    "msi": {"intcad.exe": b"MZ fixture intcad.exe", "intcad-cli.exe": b"MZ fixture cli"},
+    # The MSI lane reads the executables' import tables, so they are real images.
+    "msi": {"intcad.exe": pe_image(marker=b"fixture intcad.exe"),
+            "intcad-cli.exe": pe_image(marker=b"fixture cli")},
     "dmg": {"intcad": MACHO + b" fixture intcad", "intcad-cli": MACHO + b" fixture cli"},
 }
 WIX_TREE = {
@@ -630,6 +633,17 @@ class MsiTests(NativeCase):
         self.refused("differs from the admitted tree", "msi", rebind=False)
         self.refused("staged", "msi", staged=object())
         self.refused("tarball", "msi", tarball=object())
+
+    def test_an_executable_on_the_dynamic_c_runtime_is_refused(self):
+        binaries = {**BINARIES["msi"], "intcad.exe": pe_image(("KERNEL32.dll", "VCRUNTIME140.dll"))}
+        path = self.root / "native-payload-msi-dynamic-crt.zip"
+        path.write_bytes(zip_bytes([(name, raw, 0o100755) for name, raw in binaries.items()]))
+        release = dataclasses.replace(
+            self.release,
+            native_payloads={**self.release.native_payloads, "msi": path},
+            native_facts={**self.release.native_facts, "msi": {
+                name: {"sha256": sha(raw), "bytes": len(raw)} for name, raw in binaries.items()}})
+        self.refused("intcad.exe loads VCRUNTIME140.dll", "msi", release=release)
 
 
 class DmgTests(NativeCase):
