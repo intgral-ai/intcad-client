@@ -9837,7 +9837,7 @@ fn a_packaged_write_waiting_behind_another_call_is_bound_to_the_revision_it_arri
     let (billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
     let record = ui::agent_chat::test_install_packaged_chat_pair(
         &mut usable.app, &usable.ctx,
-        "work_item_list", &json!({}),
+        "screenshot", &json!({"source":"model"}),
         "work_item_create", &json!({"kind":"ticket","title":"After the person's edit"}),
     );
     ui::agent_chat::new_chat(&mut usable.app);
@@ -9871,7 +9871,7 @@ fn a_packaged_read_waiting_behind_another_call_is_refused_when_the_revision_chan
     let (billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
     let record = ui::agent_chat::test_install_packaged_chat_pair(
         &mut usable.app, &usable.ctx,
-        "work_item_list", &json!({}),
+        "screenshot", &json!({"source":"model"}),
         "work_item_list", &json!({}),
     );
     ui::agent_chat::new_chat(&mut usable.app);
