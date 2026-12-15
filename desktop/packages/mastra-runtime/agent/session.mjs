@@ -112,6 +112,20 @@ export const NO_PROJECT =
   "This chat has no project folder, so you cannot write the project's files. When the user asks to change project files (the Spec: requirements, design intent), tell them to create or open the project, then start a New chat.";
 
 /**
+ * What every session is told about a refused tool. A real window (2026-12-15) answered a refused
+ * goal with tool names and their error text, said its access would work again, and never named
+ * how a Work Items goal starts. The ticket tools this agent carries are held by design, so
+ * "works again" is not true; the person starts the goal and hands it over.
+ */
+export const REFUSALS = [
+  "## When a tool is refused",
+  "- A refused tool: say in plain words what could not be done and what the person can do. Never quote tool names, error codes or error text.",
+  "- A Work Items goal is the person's to start: Tickets › New goal, then Hand to the assistant. Nothing said in this chat creates one. When asked to create or track a goal and none has been handed over, point them there.",
+  "- When a refusal needs the Intcad account, ask the person to sign in to Intcad.",
+  "- Do not say access will work again unless the refusal says it is temporary.",
+].join("\n");
+
+/**
  * Whether the app opened this session to guess the user's next step. Only `true` counts: anything
  * else is an ordinary chat.
  */
@@ -121,16 +135,16 @@ export function isNextStep(request) {
 
 /**
  * What the app hands a session over its own: the note, and the project folder with its brief, or
- * null. The instructions are the note, then `LANGUAGE`, then the brief, or `NO_PROJECT`. A guess of
- * the next step gets the note alone and no project: the note says what to answer, and the lines
- * about the language and New chat are for a chat with a person.
+ * null. The instructions are the note, then `LANGUAGE`, then the brief, or `NO_PROJECT`, then
+ * `REFUSALS`. A guess of the next step gets the note alone and no project: the note says what to
+ * answer, and the lines about the language and New chat are for a chat with a person.
  */
 export function hostOf(request) {
   const note = noteOf(request);
   if (isNextStep(request)) return { project: null, instructions: note };
   const project = projectRoot(request?._meta?.intcad?.project);
   const brief = project ? projectBrief(project) : NO_PROJECT;
-  return { project, instructions: [note, LANGUAGE, brief].filter(Boolean).join("\n\n") };
+  return { project, instructions: [note, LANGUAGE, brief, REFUSALS].filter(Boolean).join("\n\n") };
 }
 
 const noPredictionTools = {
