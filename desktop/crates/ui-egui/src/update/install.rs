@@ -160,10 +160,13 @@ pub fn installer_report_path() -> PathBuf {
     std::env::temp_dir().join(INSTALLER_REPORT)
 }
 
-/// Read and remove the report a Windows installer left for this start. `Some` when the installer
-/// failed; `None` when there is no report, the installer succeeded, or the report can't be read
-/// (it is removed all the same, so it is never reported twice).
-pub fn take_installer_report(path: &Path) -> Option<Error> {
+/// Read and remove the report a Windows installer left for this start, which runs `current`.
+/// `Some` when the installer failed and this copy is still older than the version it tried to
+/// install. `None` when there is no report, the installer succeeded, the report can't be read, or
+/// it is stale: that version was installed since (the full MSI by hand), or this is another copy
+/// already at it or beyond (a portable one, say). The report is removed in every case, so it is
+/// never reported twice.
+pub fn take_installer_report(path: &Path, current: &str) -> Option<Error> {
     let mut text = String::new();
     let read = std::fs::File::open(path).ok()?.take(4096).read_to_string(&mut text);
     let _ = std::fs::remove_file(path);
@@ -171,6 +174,9 @@ pub fn take_installer_report(path: &Path) -> Option<Error> {
     let report: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}').trim()).ok()?;
     let code = report["code"].as_i64()?;
     let version = report["version"].as_str().unwrap_or_default().to_string();
+    if !super::is_newer(&version, current) {
+        return None;
+    }
     (installer_exit(code) == InstallerExit::Failed).then_some(Error::Installer { version, code })
 }
 
@@ -206,8 +212,19 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
 /// version, still in place after a failure, must not look updated. `exe` starts after every code
 /// but 1641, where Windows is already restarting ([`installer_exit`]).
 pub fn relaunch_after(installer: &Path, args: &[String], exe: &Path, version: &str, report: &Path) -> (PathBuf, Vec<String>) {
-    // PowerShell single-quoted string: only `'` needs doubling.
-    let q = |s: &str| format!("'{}'", s.replace('\'', "''"));
+    // PowerShell single-quoted string: a single quote ends it unless doubled, and PowerShell
+    // counts U+2018–U+201B (`‘’‚‛`) as single quotes as well as `'`.
+    let q = |s: &str| {
+        let mut quoted = String::from("'");
+        for c in s.chars() {
+            if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
+                quoted.push(c);
+            }
+            quoted.push(c);
+        }
+        quoted.push('\'');
+        quoted
+    };
     // msiexec splits its command line itself, so an argument with spaces needs its own quotes.
     let list = args.iter().map(|a| if a.contains(' ') { q(&format!("\"{a}\"")) } else { q(a) }).collect::<Vec<_>>().join(",");
     // The report's JSON up to the code, which the script appends with the closing brace.

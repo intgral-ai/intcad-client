@@ -707,7 +707,7 @@ pub fn tick(app: &mut SolveApp, ctx: &egui::Context) {
             install::clean_up_after_update(std::env::current_exe().ok().as_deref());
             // The Windows installer the previous run started failed: say so in the Update
             // window, where Download (not another one-click install) is now the main action.
-            if let Some(failure) = install::take_installer_report(&install::installer_report_path()) {
+            if let Some(failure) = install::take_installer_report(&install::installer_report_path(), current_version()) {
                 log::warn!("update: {failure}");
                 app.updater.installed = Some(Err(failure));
                 app.updater.open = true;

@@ -98,14 +98,15 @@ PP's role confirmation is the record of responsibility. Specific legal acceptanc
   leave `vc-runtime-accepted.json` beside the program, naming the runtime build it installed, so
   the per-machine install does not ask each user again.
 - **MSI upgrades, repair and removal:** the launch condition lets an upgrade over an earlier
-  Intcad through without the page or the property, as well as repairing or removing an installed
-  copy. The in-app updater runs the new MSI with `msiexec /passive`, which shows no licence page,
-  and removing a copy must always work. Such an upgrade leaves no acceptance record: the record of
-  the earlier version is removed with that version, and the new version writes none. Each person
-  who then starts Intcad meets the same startup question as the portable ZIP (next item), unless
-  they already accepted that runtime build there; No stops the start. An upgrade run with the full installer shows the licence page and leaves the record
-  as a new install does. A repair keeps whatever the install decided: it never adds a record
-  without the page, and never removes one.
+  Intcad through without the page or the property, including a rebuild of the same version, as
+  well as repairing or removing an installed copy. The in-app updater runs the new MSI with
+  `msiexec /passive`, which shows no licence page, and removing a copy must always work. Such an
+  upgrade leaves no acceptance record: the record of the earlier version is removed with that
+  version, and the new version writes none. Each person who then starts Intcad meets the same
+  startup question as the portable ZIP (next item), unless they already accepted that runtime
+  build there; No stops the start. An upgrade run with the full installer shows the licence page
+  and leaves the record as a new install does. A repair keeps whatever the install decided: it
+  never adds a record without the page, and never removes one.
 - **Portable ZIP:** the terms and receipt are in `mastra-agent\`. `apps/solidcraft/src/runtime_assent.rs`
   runs before the account runtime and the window: it shows the shipped terms and their location,
   Yes records the receipt's build hash under the app's own data folder, and No, no answer or a
