@@ -19,6 +19,11 @@ import msi_cab_directory as cabinets
 import native_package_readback as native
 import native_package_workflow as workflow
 
+SCRIPTS = str(Path(__file__).resolve().parents[1] / "scripts")
+if SCRIPTS not in sys.path:
+    sys.path.append(SCRIPTS)
+from windows_pe_fixture import pe_image  # noqa: E402
+
 
 EMPTY = {"sha256": "sha256:" + hashlib.sha256(b"").hexdigest(), "size": 0, "mode": "0644"}
 AGENT = {"msi": "mastra-agent/",
@@ -438,7 +443,8 @@ class NativeInstallerReadbackTests(unittest.TestCase):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 payload = root / "build.zip"
-                members = {name: f"staged {name}".encode() for name in names}
+                members = {name: pe_image(marker=name.encode()) if kind == "msi"
+                           else f"staged {name}".encode() for name in names}
                 pins = {name: {"sha256": metadata(raw)["sha256"], "bytes": len(raw)}
                         for name, raw in members.items()}
                 with ZipFile(payload, "w") as archive:
@@ -462,6 +468,46 @@ class NativeInstallerReadbackTests(unittest.TestCase):
                     native.stage_native_payload(kind, payload, "sha256:" + "0" * 64,
                                                 pins, other_stage)
                 self.assertEqual(list(other_stage.iterdir()), [])
+
+    def test_scripts_directory_comes_after_the_drafts_on_the_import_path(self):
+        # A scripts module must never shadow a release-drafts module.
+        drafts = Path(native.__file__).resolve().parent
+        program = (
+            "import json, sys\n"
+            "drafts, scripts = sys.argv[1:3]\n"
+            "sys.path[:] = [drafts] + [p for p in sys.path if p not in (drafts, scripts)]\n"
+            "import native_package_readback\n"
+            "print(json.dumps([sys.path.count(scripts), sys.path.index(scripts) == len(sys.path) - 1,\n"
+            "                  native_package_readback.crt.__file__]))\n"
+        )
+        result = subprocess.run([sys.executable, "-I", "-B", "-c", program, str(drafts), SCRIPTS],
+                                capture_output=True, text=True, cwd=drafts, check=True)
+        count, last, module = json.loads(result.stdout)
+        self.assertEqual((count, last), (1, True))
+        self.assertEqual(Path(module).parent, Path(SCRIPTS))
+
+    def test_msi_payload_refuses_an_executable_that_loads_a_vc_runtime(self):
+        for label, raw, refusal in (
+            ("VC runtime import", pe_image(("KERNEL32.dll", "VCRUNTIME140.dll")), "VCRUNTIME140.dll"),
+            ("UCRT import", pe_image(("KERNEL32.dll", "api-ms-win-crt-runtime-l1-1-0.dll")),
+             "api-ms-win-crt-runtime-l1-1-0.dll"),
+            ("delay-loaded C++ runtime", pe_image(delay_imports=("msvcp140.dll",)), "msvcp140.dll"),
+            ("not an x64 image", b"MZ fixture cli", "intcad-cli.exe"),
+        ):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                members = {"intcad.exe": pe_image(), "intcad-cli.exe": raw}
+                pins = {name: {"sha256": metadata(content)["sha256"], "bytes": len(content)}
+                        for name, content in members.items()}
+                payload = root / "build.zip"
+                with ZipFile(payload, "w") as archive:
+                    for name, content in members.items():
+                        archive.writestr(name, content)
+                stage = root / "stage"
+                stage.mkdir()
+                with self.assertRaisesRegex(native.Refused, refusal):
+                    native.stage_native_payload("msi", payload, metadata(payload.read_bytes())["sha256"],
+                                                pins, stage)
 
 
 class NativeApprovalInventoryTests(unittest.TestCase):
