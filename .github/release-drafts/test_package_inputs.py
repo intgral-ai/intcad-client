@@ -1159,5 +1159,103 @@ class ExportCandidateTests(ReleaseFixture):
             self.export(release, repository=self.directory / "absent")
 
 
+class ReadCandidateTests(ReleaseFixture):
+    """An exported tree is re-hashed to the admitted Git tree at the time of use."""
+
+    export = ExportCandidateTests.export
+    with_source = ExportCandidateTests.with_source
+    commit_and_rebind = ExportCandidateTests.commit_and_rebind
+
+    def exported(self):
+        release = self.load()
+        # Names whose Git order differs from plain path order, an executable
+        # file, an empty file and a nested folder.
+        for name, raw in (("a/x", b"x"), ("a-b", b"dash"), ("a.b", b"dot"),
+                          ("a0", b"zero"), ("desktop/tools/run.sh", b"#!/bin/sh\n"),
+                          ("desktop/empty", b""), ("desktop/deep/er/file", b"deep")):
+            path = self.source / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(raw)
+        (self.source / "desktop/tools/run.sh").chmod(0o755)
+        release = self.commit_and_rebind(release)
+        return release, self.export(release)
+
+    def test_exported_tree_hashes_to_the_admitted_git_tree(self):
+        release, destination = self.exported()
+        candidate = package_inputs.read_candidate(destination, release)
+        self.assertEqual(candidate.tree, release.binding["sourceTree"])
+        self.assertEqual(candidate.tree, git(self.source, "rev-parse", "HEAD^{tree}"))
+        self.assertEqual(candidate.root, destination)
+        self.assertEqual(
+            {path: f"{mode} {oid}" for path, (mode, oid) in candidate.blobs.items()},
+            {line.split("\t")[1]: line.split("\t")[0].replace(" blob", "")
+             for line in git(self.source, "ls-tree", "-r", "HEAD").splitlines()})
+        self.assertEqual(
+            package_inputs.read_candidate_file(candidate, "desktop/deep/er/file", 64),
+            b"deep")
+        self.assertEqual(package_inputs.read_candidate_file(candidate, "desktop/empty", 64), b"")
+
+    def test_a_tree_that_is_not_the_admitted_tree_is_refused(self):
+        release, destination = self.exported()
+
+        def refused(message="differs from the admitted"):
+            with self.assertRaisesRegex(package_inputs.Refused, message):
+                package_inputs.read_candidate(destination, release)
+
+        target = destination / "desktop/deep/er/file"
+        target.write_bytes(b"DEEP")
+        refused()
+        target.write_bytes(b"deep")
+        package_inputs.read_candidate(destination, release)
+        (destination / "desktop/extra").write_bytes(b"extra")
+        refused()
+        (destination / "desktop/extra").unlink()
+        (destination / "a0").unlink()
+        refused()
+        (destination / "a0").write_bytes(b"zero")
+        (destination / "a0").chmod(0o755)
+        refused()
+        (destination / "a0").chmod(0o600)
+        refused("mode")
+        (destination / "a0").chmod(0o644)
+        (destination / "desktop/hollow").mkdir()
+        refused("empty directory")
+        (destination / "desktop/hollow").rmdir()
+        (destination / "link").symlink_to("a0")
+        refused("not a regular file")
+        (destination / "link").unlink()
+        os.link(destination / "a0", destination / "twin")
+        refused("not a regular file")
+        (destination / "twin").unlink()
+        package_inputs.read_candidate(destination, release)
+        with self.assertRaisesRegex(package_inputs.Refused, "differs from the admitted"):
+            package_inputs.read_candidate(destination, replace(
+                release, binding=release.binding | {"sourceTree": "9" * 40}))
+        with self.assertRaisesRegex(package_inputs.Refused, "missing"):
+            package_inputs.read_candidate(self.directory / "absent", release)
+
+    def test_a_file_is_verified_again_when_it_is_read(self):
+        release, destination = self.exported()
+        candidate = package_inputs.read_candidate(destination, release)
+        target = destination / "desktop/deep/er/file"
+        target.write_bytes(b"DEEP")
+        with self.assertRaisesRegex(package_inputs.Refused, "differs from the admitted"):
+            package_inputs.read_candidate_file(candidate, "desktop/deep/er/file", 64)
+        target.write_bytes(b"deep")
+        target.chmod(0o755)
+        with self.assertRaisesRegex(package_inputs.Refused, "differs from the admitted"):
+            package_inputs.read_candidate_file(candidate, "desktop/deep/er/file", 64)
+        target.chmod(0o644)
+        with self.assertRaisesRegex(package_inputs.Refused, "size limit"):
+            package_inputs.read_candidate_file(candidate, "desktop/deep/er/file", 3)
+        with self.assertRaisesRegex(package_inputs.Refused, "not in the admitted"):
+            package_inputs.read_candidate_file(candidate, "desktop/absent", 64)
+        moved = self.directory / "moved"
+        (destination / "desktop/deep").rename(moved)
+        (destination / "desktop/deep").symlink_to(moved)
+        with self.assertRaisesRegex(package_inputs.Refused, "outside"):
+            package_inputs.read_candidate_file(candidate, "desktop/deep/er/file", 64)
+
+
 if __name__ == "__main__":
     unittest.main()
