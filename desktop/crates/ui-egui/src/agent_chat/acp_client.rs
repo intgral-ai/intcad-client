@@ -1615,6 +1615,140 @@ awk -v rec="$rec" -v first="$2" -v firstargs="$3" -v second="$4" -v secondargs="
     backend
 }
 
+/// A packaged Assistant whose agent asks for the Work Items list twice in one turn: the first
+/// call when the prompt arrives, the second only after the first has been answered (so a routine
+/// inbox scan has run in between). Every line either side sends is recorded.
+#[cfg(all(unix, feature = "test-support"))]
+pub(super) fn test_packaged_chat_reading_twice(
+    record: &std::path::Path, tools: Sender<crate::ControlRequest>, wake: Arc<dyn Fn() + Send + Sync>,
+) -> AcpBackend {
+    let script = r#"
+rec="$1"
+: > "$rec"
+awk -v rec="$rec" '
+{ print $0 >> rec; fflush(rec)
+  if ($0 ~ /"method":"initialize"/) {
+    match($0, /"id":[0-9]+/); id = substr($0, RSTART + 5, RLENGTH - 5)
+    out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"agentInfo\":{\"name\":\"fake\"}}}", id)
+    print out; print out >> rec; fflush(); fflush(rec)
+    next
+  }
+  if ($0 ~ /"method":"session\/new"/) {
+    sessions++
+    match($0, /"id":[0-9]+/); id = substr($0, RSTART + 5, RLENGTH - 5)
+    out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"sessionId\":\"s%d\"}}", id, sessions)
+    print out; print out >> rec; fflush(); fflush(rec)
+    next
+  }
+  if ($0 ~ /"method":"session\/prompt"/) {
+    match($0, /"sessionId":"[^"]*"/); session = substr($0, RSTART + 13, RLENGTH - 14)
+    match($0, /"cadTurn":"[^"]*"/); turn = substr($0, RSTART + 11, RLENGTH - 12)
+    out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":901,\"method\":\"_intcad/cad/tool\",\"params\":{\"sessionId\":\"%s\",\"turn\":\"%s\",\"name\":\"work_item_list\",\"arguments\":{}}}", session, turn)
+    print out; print out >> rec; fflush(); fflush(rec)
+    next
+  }
+  if ($0 ~ /"id":901/ && $0 ~ /"result"|"error"/ && !sent) {
+    sent = 1
+    system("sleep 3")
+    out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":902,\"method\":\"_intcad/cad/tool\",\"params\":{\"sessionId\":\"%s\",\"turn\":\"%s\",\"name\":\"work_item_list\",\"arguments\":{}}}", session, turn)
+    print out; print out >> rec; fflush(); fflush(rec)
+    next
+  }
+}'
+"#;
+    let argv = [
+        "sh".to_string(), "-c".to_string(), script.to_string(), "sh".to_string(),
+        record.to_string_lossy().into_owned(),
+    ];
+    let ctx = StartContext { cwd: std::env::temp_dir(), bridge: None, tools: None, wake: Box::new(|| {}) };
+    let mut backend = AcpBackend::spawn(&argv, ctx, &[], ENV_REMOVE, true).expect("the scripted agent starts");
+    backend.cad = Some(PackagedCad {
+        tools,
+        wake,
+        document: None,
+        next_active: None,
+        next_check: None,
+        next_ready: None,
+        next_expected: None,
+        next_account: None,
+        next_expected_account: None,
+        turn: None,
+        reply: None,
+        waiting: Default::default(),
+        stale: Vec::new(),
+        last_effect: false,
+        work_tools_offered: None,
+        pending_work_tools: HashMap::new(),
+    });
+    backend
+}
+
+/// A packaged Assistant whose agent creates one Work Items ticket, then a second one in the same
+/// turn after a pause: for a mapped write that arrives while the window is unready and must not
+/// run later. Every line either side sends is recorded.
+#[cfg(all(unix, feature = "test-support"))]
+pub(super) fn test_packaged_chat_two_writes(
+    record: &std::path::Path, tools: Sender<crate::ControlRequest>, wake: Arc<dyn Fn() + Send + Sync>,
+    first: &str, second: &str,
+) -> AcpBackend {
+    let script = r#"
+rec="$1"
+: > "$rec"
+awk -v rec="$rec" -v first="$2" -v second="$3" '
+{ print $0 >> rec; fflush(rec)
+  if ($0 ~ /"method":"initialize"/) {
+    match($0, /"id":[0-9]+/); id = substr($0, RSTART + 5, RLENGTH - 5)
+    out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"agentInfo\":{\"name\":\"fake\"}}}", id)
+    print out; print out >> rec; fflush(); fflush(rec)
+    next
+  }
+  if ($0 ~ /"method":"session\/new"/) {
+    sessions++
+    match($0, /"id":[0-9]+/); id = substr($0, RSTART + 5, RLENGTH - 5)
+    out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"sessionId\":\"s%d\"}}", id, sessions)
+    print out; print out >> rec; fflush(); fflush(rec)
+    next
+  }
+  if ($0 ~ /"method":"session\/prompt"/) {
+    match($0, /"sessionId":"[^"]*"/); session = substr($0, RSTART + 13, RLENGTH - 14)
+    match($0, /"cadTurn":"[^"]*"/); turn = substr($0, RSTART + 11, RLENGTH - 12)
+    system("sleep 0.3")
+    out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":901,\"method\":\"_intcad/cad/tool\",\"params\":{\"sessionId\":\"%s\",\"turn\":\"%s\",\"name\":\"work_item_create\",\"arguments\":{\"kind\":\"ticket\",\"title\":\"%s\"}}}", session, turn, first)
+    print out; print out >> rec; fflush(); fflush(rec)
+    system("sleep 1.5")
+    out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":902,\"method\":\"_intcad/cad/tool\",\"params\":{\"sessionId\":\"%s\",\"turn\":\"%s\",\"name\":\"work_item_create\",\"arguments\":{\"kind\":\"ticket\",\"title\":\"%s\"}}}", session, turn, second)
+    print out; print out >> rec; fflush(); fflush(rec)
+    next
+  }
+}'
+"#;
+    let argv = [
+        "sh".to_string(), "-c".to_string(), script.to_string(), "sh".to_string(),
+        record.to_string_lossy().into_owned(), first.to_owned(), second.to_owned(),
+    ];
+    let ctx = StartContext { cwd: std::env::temp_dir(), bridge: None, tools: None, wake: Box::new(|| {}) };
+    let mut backend = AcpBackend::spawn(&argv, ctx, &[], ENV_REMOVE, true).expect("the scripted agent starts");
+    backend.cad = Some(PackagedCad {
+        tools,
+        wake,
+        document: None,
+        next_active: None,
+        next_check: None,
+        next_ready: None,
+        next_expected: None,
+        next_account: None,
+        next_expected_account: None,
+        turn: None,
+        reply: None,
+        waiting: Default::default(),
+        stale: Vec::new(),
+        last_effect: false,
+        work_tools_offered: None,
+        pending_work_tools: HashMap::new(),
+    });
+    backend
+}
+
 /// Test connection: start the agent, say hello, open a session without tools, end it. What it
 /// answered (its name and version), or what went wrong (it isn't signed in, it didn't answer).
 pub fn test_agent(argv: &[String], cwd: &std::path::Path) -> Result<String, TestError> {

@@ -10437,3 +10437,201 @@ fn a_packaged_session_offered_the_work_items_tools_lists_no_generic_ticket_tools
     let none = packaged_tool_names(&no_tickets);
     assert!(!none.iter().any(|name| name.starts_with("ticket_") || name.starts_with("goal_")), "{none:?}");
 }
+
+/// The Work Items row for `goal`, asserting the page would not show it read-only or unverified.
+#[cfg(unix)]
+fn inbox_goal_row(usable: &mut Goal, goal: &str) -> Value {
+    let inbox = usable.state()["workItemsInbox"].clone();
+    let row = inbox["goals"].as_array().and_then(|goals| goals.iter().find(|row| row["goal"] == goal)).cloned();
+    let row = row.unwrap_or_else(|| panic!("the goal's flow row is missing from the inbox: {inbox}"));
+    assert_eq!(row["readOnly"], false, "the healthy goal's row is not read-only: {row}");
+    assert_eq!(row["unknown"], false, "the healthy goal's row is verified: {row}");
+    row
+}
+
+#[test]
+#[cfg(unix)]
+fn a_natural_handoff_admits_the_first_work_items_calls_in_its_turn() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::bare();
+    usable.app.preferences.ai_features = true;
+    let (billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    let record = ui::agent_chat::test_install_packaged_chat_reading_twice(&mut usable.app, &usable.ctx);
+    ui::agent_chat::new_chat(&mut usable.app);
+    drive_packaged_chat(&mut usable, &record, |lines, app| {
+        !packaged_results(lines, "session/new").is_empty() && app.agent_chat.state() == ui::agent_chat::State::Ready
+    });
+    // A fresh goal recorded through the page, then the one Open Assistant click.
+    let receipt = delegate(&mut usable);
+    let goal = receipt["item"].as_str().expect("the recorded goal").to_owned();
+    let action = open_assistant_action(&mut usable, &goal, None);
+    usable.send(action).unwrap();
+    await_preset(&mut usable);
+    let prompt = packaged_prompt(&chat_lines(&record), 0);
+    let text = prompt["params"]["prompt"][0]["text"].as_str().unwrap_or_default();
+    assert!(!text.contains("ticket_") && !text.contains("goal_"), "the prompt names no tool the session was not offered: {text}");
+    // Both calls belong to the turn the hand-off started, and the goal's row stays in the inbox.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut first = None;
+    while first.is_none() {
+        usable.frame(vec![], false, |_| {});
+        usable.app.logic(&usable.ctx);
+        ui::tickets::poll_background(&mut usable.app, &usable.ctx);
+        inbox_goal_row(&mut usable, &goal);
+        let lines = chat_lines(&record);
+        if let Some(callback) = packaged_callback_named(&lines, "work_item_list")
+            && let Some(reply) = packaged_reply_for(&lines, callback)
+        {
+            first = Some(reply);
+        }
+        assert!(Instant::now() < deadline, "the first Work Items call never answered: {:?}", usable.app.agent_chat.state());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let first = first.expect("the first reply");
+    assert_ne!(first["result"]["isError"], true, "the first Work Items call of the turn is admitted: {first}");
+    // A routine inbox scan runs before the agent's later call in the same turn.
+    let before = usable.state()["workItemsInbox"]["generation"].clone();
+    let scanned = Instant::now() + Duration::from_secs(15);
+    while usable.state()["workItemsInbox"]["generation"] == before {
+        usable.frame(vec![], false, |_| {});
+        usable.app.logic(&usable.ctx);
+        ui::tickets::poll_background(&mut usable.app, &usable.ctx);
+        assert!(Instant::now() < scanned, "the inbox never re-read after the first call");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let later = Instant::now() + Duration::from_secs(20);
+    let second = loop {
+        usable.frame(vec![], false, |_| {});
+        usable.app.logic(&usable.ctx);
+        ui::tickets::poll_background(&mut usable.app, &usable.ctx);
+        inbox_goal_row(&mut usable, &goal);
+        let lines = chat_lines(&record);
+        if let Some(callback) = packaged_callback_named(&lines, "work_item_list")
+            .filter(|callback| callback["id"] == 902)
+            && let Some(reply) = packaged_reply_for(&lines, callback)
+        {
+            break reply;
+        }
+        assert!(Instant::now() < later, "the later Work Items call never answered");
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    assert_ne!(second["result"]["isError"], true, "the later call of the same turn is admitted: {second}");
+    let lines = chat_lines(&record);
+    let callbacks: Vec<&Value> = lines.iter().filter(|line| line["method"] == "_intcad/cad/tool").collect();
+    assert_eq!(callbacks.len(), 2, "two callbacks in one turn: {lines:?}");
+    assert_eq!(callbacks[0]["params"]["sessionId"], callbacks[1]["params"]["sessionId"], "the same session");
+    assert_eq!(callbacks[0]["params"]["turn"], callbacks[1]["params"]["turn"], "the same ACP turn");
+    assert_eq!(callbacks[0]["params"]["turn"], prompt["params"]["_meta"]["intcad"]["cadTurn"], "the hand-off's turn");
+    assert_eq!(billing.began(), 2, "both admitted reads opened one billing operation each");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_mapped_write_that_arrives_while_the_window_is_unready_never_runs() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::bare();
+    // This test isolates the arrival check from the agent identity (the natural test proves that
+    // separately, with no staging).
+    ui::tickets::set_host_agent(&mut usable.app, Some("fixture-agent"));
+    usable.app.preferences.ai_features = true;
+    let (billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    let record = ui::agent_chat::test_install_packaged_chat_two_writes(
+        &mut usable.app, &usable.ctx, "The admitted one", "Arrived while unready",
+    );
+    ui::agent_chat::new_chat(&mut usable.app);
+    drive_packaged_chat(&mut usable, &record, |lines, app| {
+        !packaged_results(lines, "session/new").is_empty() && app.agent_chat.state() == ui::agent_chat::State::Ready
+    });
+    let receipt = delegate(&mut usable);
+    let goal = receipt["item"].as_str().expect("the recorded goal").to_owned();
+    // Hold the first write's worker after its approval, so the second call waits behind it.
+    let (reached, reached_rx) = std::sync::mpsc::channel();
+    let (release, release_rx) = std::sync::mpsc::channel();
+    ui::work_items_session::dispatch::test_pause_next_worker(&usable.root, reached, release_rx);
+    let action = open_assistant_action(&mut usable, &goal, None);
+    usable.send(action).unwrap();
+    await_preset(&mut usable);
+    let pinned = ui::tickets::test_expected_readiness(&usable.app);
+    assert_ne!(pinned, 0, "the hand-off's turn is pinned on a ready window");
+    // The first write is admitted, and its worker waits before its first durable write.
+    let admitted = Instant::now() + Duration::from_secs(20);
+    let mut approved = false;
+    while reached_rx.try_recv().is_err() {
+        usable.frame(vec![], false, |_| {});
+        usable.app.logic(&usable.ctx);
+        if let Some(handle) = ui::agent_chat::test_pump_in_app_tools(&mut usable.app) {
+            assert!(!approved, "one approval for the first write");
+            ui::agent_chat::approve(&mut usable.app, handle, true);
+            approved = true;
+        }
+        assert!(Instant::now() < admitted, "the first write's worker never started");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // The window is unready while the agent's later write arrives in the same turn.
+    ui::tickets::work_items_inbox::test_response_in_flight(&mut usable.app);
+    usable.app.logic(&usable.ctx);
+    assert_eq!(ui::tickets::test_readiness_generation(&usable.app), 0, "the window is unready");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while packaged_callback_named(&chat_lines(&record), "work_item_create")
+        .filter(|callback| callback["id"] == 902).is_none()
+    {
+        usable.frame(vec![], false, |_| {});
+        usable.app.logic(&usable.ctx);
+        assert_eq!(ui::tickets::test_readiness_generation(&usable.app), 0, "the held window stays unready");
+        assert!(Instant::now() < deadline, "the agent's later write never arrived");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // It is answered at arrival, before it can queue behind the first write and run once the
+    // inbox recovers.
+    let arrival = Instant::now() + Duration::from_secs(5);
+    let later = loop {
+        let lines = chat_lines(&record);
+        if let Some(callback) = packaged_callback_named(&lines, "work_item_create")
+            .filter(|callback| callback["id"] == 902)
+            && let Some(reply) = packaged_reply_for(&lines, callback)
+        {
+            break reply;
+        }
+        assert!(Instant::now() < arrival, "a mapped write that arrived while unready was queued instead of refused");
+        usable.frame(vec![], false, |_| {});
+        usable.app.logic(&usable.ctx);
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    assert_eq!(later["result"]["structuredContent"]["errorDetails"]["code"], "WORK_NOT_AVAILABLE", "{later}");
+    // A witness ref lets the held inbox scan recover, returning the turn's pin.
+    let witness = usable.git.resolve("refs/heads/main").unwrap();
+    usable.git.text(&["update-ref", "refs/heads/witness", &witness]).unwrap();
+    let ready = Instant::now() + Duration::from_secs(15);
+    while ui::tickets::test_readiness_generation(&usable.app) == 0 {
+        usable.frame(vec![], false, |_| {});
+        usable.app.logic(&usable.ctx);
+        ui::tickets::poll_background(&mut usable.app, &usable.ctx);
+        assert!(Instant::now() < ready, "the recovered inbox never returned the turn's pin");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(ui::tickets::test_readiness_generation(&usable.app), pinned, "the recovered window is the turn's");
+    // Release the admitted write; the refused one must never run or ask for approval.
+    let before = billing.began();
+    let goal_tip = usable.git.resolve("refs/heads/task/goal").unwrap();
+    release.send(()).unwrap();
+    let answered = Instant::now() + Duration::from_secs(20);
+    loop {
+        usable.frame(vec![], false, |_| {});
+        usable.app.logic(&usable.ctx);
+        ui::tickets::poll_background(&mut usable.app, &usable.ctx);
+        if let Some(handle) = ui::agent_chat::test_pump_in_app_tools(&mut usable.app) {
+            panic!("the refused write asked for approval after the window recovered");
+        }
+        let lines = chat_lines(&record);
+        if let Some(callback) = packaged_callback_named(&lines, "work_item_create")
+            .filter(|callback| callback["id"] == 901)
+            && packaged_reply_for(&lines, callback).is_some()
+        {
+            break;
+        }
+        assert!(Instant::now() < answered, "the admitted write never answered");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(billing.began(), before, "the refused write opened no billing operation");
+    assert_eq!(usable.git.resolve("refs/heads/task/goal").unwrap(), goal_tip, "the refused write changed no ref");
+}

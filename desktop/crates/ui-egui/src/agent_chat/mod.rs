@@ -3753,6 +3753,30 @@ pub fn test_install_packaged_chat_pair(
     record
 }
 
+/// Install a packaged Assistant whose agent asks for the Work Items list twice in one turn, the
+/// second after the first was answered and a routine inbox scan had run.
+#[cfg(all(unix, feature = "test-support"))]
+#[doc(hidden)]
+pub fn test_install_packaged_chat_reading_twice(app: &mut SolveApp, ctx: &egui::Context) -> std::path::PathBuf {
+    let (record, tools, wake) = packaged_chat_parts(app, ctx);
+    let backend = acp_client::test_packaged_chat_reading_twice(&record, tools, wake);
+    install_test_backend(app, Box::new(backend));
+    record
+}
+
+/// Install a packaged Assistant whose agent creates two Work Items tickets in one turn, the
+/// second after a pause.
+#[cfg(all(unix, feature = "test-support"))]
+#[doc(hidden)]
+pub fn test_install_packaged_chat_two_writes(
+    app: &mut SolveApp, ctx: &egui::Context, first: &str, second: &str,
+) -> std::path::PathBuf {
+    let (record, tools, wake) = packaged_chat_parts(app, ctx);
+    let backend = acp_client::test_packaged_chat_two_writes(&record, tools, wake, first, second);
+    install_test_backend(app, Box::new(backend));
+    record
+}
+
 #[cfg(all(unix, feature = "test-support"))]
 fn packaged_chat_parts(
     app: &mut SolveApp, ctx: &egui::Context,
