@@ -1,0 +1,552 @@
+"""Offline contract for the Linux tar/DEB/RPM/AppImage package inputs.
+
+Every input is synthetic: a fixture source tree, a fixture agent folder, a
+fixture payload archive and a fixture tool lock served by a fake opener. The
+produced document and kit are fed to the real lane code: the intake
+validators, the auxiliary extraction and each lane's producer and readback.
+The tar producer runs for real where ``/usr/bin/tar`` and ``/usr/bin/gzip`` are
+the measured Jammy programs; the DEB, RPM and AppImage producers run with
+stand-ins for the packaging programs, so their staging, tool intake and
+readback are real and the package container is not.
+"""
+
+import dataclasses
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+from zipfile import ZipFile
+
+import linux_appimage_producer as appimage_lane
+import linux_deb_producer as deb_lane
+import linux_tarball_workflow as intake
+import make_linux_tarball as producer
+import package_assemble as assemble_module
+import package_inputs
+import package_tools as tools
+from test_package_tools import (
+    BASE, JAMMY, Opener, deb_bytes, entry, lock_bytes, sha, tar_bytes,
+)
+
+LINUX = "x86_64-unknown-linux-gnu"
+KINDS = ("tar", "deb", "rpm", "appimage")
+APP = "ai.intgral.intcad"
+SIZES = (16, 24, 32, 48, 64, 128, 256, 512)
+SOURCE_FILES = {
+    **{f"desktop/{name}": f"fixture {name}\n".encode() for name in (
+        "ATTRIBUTION.md", "NOTICE-BUNDLE.md", "LICENSE-MIT", "LICENSE-APACHE",
+        "NOTICE", "THIRD-PARTY-LICENSES.txt")},
+    "desktop/packages/assistant-web/THIRD-PARTY-NOTICES.txt": b"assistant\n",
+    "desktop/packaging/notices/WEB-VIEW-PLATFORM-NOTICES.txt": b"web view\n",
+    f"desktop/assets/platforms/linux/{APP}.desktop": b"[Desktop Entry]\n",
+    f"desktop/assets/platforms/linux/{APP}.mime.xml": b"<mime-info/>\n",
+    f"desktop/assets/platforms/linux/{APP}.metainfo.xml.in":
+        b'<release version="@VERSION@" date="@DATE@"/>\n',
+    **{f"desktop/assets/icons/app/linux/exports/hicolor/{size}x{size}/apps/"
+       f"{APP}.png": f"png {size}".encode() for size in SIZES},
+    "desktop/packaging/linux/nfpm.yaml":
+        b"contents:\n  - src: ${STAGE}/usr/bin/intcad\n",
+    "desktop/packaging/linux/postinst.sh": b"#!/bin/sh\nexit 0\n",
+    "desktop/packaging/linux/AppRun": b"#!/bin/sh\nexec intcad\n",
+}
+AGENT_FILES = {
+    "node": (b"\x7fELF fixture node", 0o755),
+    "agent.json": (json.dumps({"target": LINUX}).encode(), 0o644),
+    # The built entry file is executable; the lanes install it as data.
+    "agent/main.mjs": (b"export {}\n", 0o755),
+    "node_modules/@mastra/code-sdk/package.json": (b"{}\n", 0o644),
+    "node_modules/@agentclientprotocol/sdk/package.json": (b"{}\n", 0o644),
+    "node_modules/proto/lib/protocol.$.js": (b"// dollar\n", 0o644),
+    "node_modules/proto/lib/empty.js": (b"", 0o644),
+    "licenses/THIRD-PARTY-LICENSES.txt": (b"agent notices\n", 0o644),
+    "licenses/NODE-LICENSE.txt": (b"node licence\n", 0o644),
+}
+TOOL_BYTES = {name: f"fixture program {name}\n".encode() for name in (
+    "nfpm", "dpkg-deb", "rpm", "rpm2cpio", "unsquashfs")}
+APPIMAGETOOL = b"\x7fELF fixture appimagetool"
+RUNTIME = b"\x7fELF" + bytes(4) + b"AI\x02" + bytes(53)
+
+
+def write_tree(root, files):
+    for name, value in files.items():
+        raw, mode = value if type(value) is tuple else (value, 0o644)
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw)
+        path.chmod(mode)
+
+
+def lock_entries():
+    def package(name, path):
+        archive = deb_bytes(tar_bytes(
+            [(path, "file", TOOL_BYTES[name], 0o755)], "w:xz"))
+        return entry(name, archive, "deb", runner="ubuntu-22.04", executable={
+            "path": path, "sha256": sha(TOOL_BYTES[name])}), archive
+
+    rows, bodies = [], {}
+    for name in ("tar", "gzip"):
+        archive = deb_bytes(tar_bytes([(f"bin/{name}", "file", b"x", 0o755)], "w:xz"))
+        rows.append(entry(name, archive, "deb", runner="ubuntu-22.04", executable={
+            "path": f"bin/{name}", "sha256": producer.JAMMY_TOOLS[name]}))
+    for name in ("dpkg-deb", "rpm", "rpm2cpio", "unsquashfs"):
+        row, archive = package(name, f"usr/bin/{name}")
+        rows.append(row)
+        bodies[row["url"]] = archive
+    archive = tar_bytes([("nfpm", "file", TOOL_BYTES["nfpm"], 0o755),
+                         ("README.md", "file", b"read me", 0o644)], "w:gz")
+    rows.append(entry("nfpm", archive, "tar.gz", runner="ubuntu-22.04", executable={
+        "path": "nfpm", "sha256": sha(TOOL_BYTES["nfpm"])}))
+    bodies[rows[-1]["url"]] = archive
+    rows.append(entry("appimagetool", APPIMAGETOOL, "raw", runner="ubuntu-22.04",
+                      url=BASE + "appimagetool-x86_64.AppImage", executable={
+                          "path": "appimagetool-x86_64.AppImage",
+                          "sha256": sha(APPIMAGETOOL)}))
+    bodies[rows[-1]["url"]] = APPIMAGETOOL
+    rows.append(entry("type2-runtime", RUNTIME, "raw", runner="ubuntu-22.04",
+                      url=BASE + "runtime-x86_64"))
+    bodies[rows[-1]["url"]] = RUNTIME
+    return rows, bodies
+
+
+def tree_digest(root):
+    """Hash every path, kind, mode, mtime and byte below ``root``."""
+    digest = hashlib.sha256()
+    for current, directories, files in os.walk(root):
+        directories.sort()
+        for name in sorted(directories + files):
+            path = Path(current) / name
+            info = path.lstat()
+            digest.update(repr((
+                path.relative_to(root).as_posix(), stat.S_IFMT(info.st_mode),
+                stat.S_IMODE(info.st_mode), int(info.st_mtime),
+            )).encode())
+            if stat.S_ISREG(info.st_mode):
+                digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.source = self.root / "source"
+        write_tree(self.source, SOURCE_FILES)
+        self.agent_root = self.root / "agent" / "mastra-agent"
+        write_tree(self.agent_root, AGENT_FILES)
+        rows, self.bodies = lock_entries()
+        lock_path = self.root / "lock.json"
+        lock_path.write_bytes(lock_bytes(rows))
+        self.lock = tools.load_tool_lock(lock_path)
+        self.binaries = {"intcad": b"\x7fELF fixture intcad\n",
+                         "intcad-cli": b"\x7fELF fixture intcad-cli\n"}
+        inventory = b'{"fixture":"inventory"}\n'
+        buffer = io.BytesIO()
+        with ZipFile(buffer, "w") as archive:
+            for name, raw in {**self.binaries, "inventory.json": inventory}.items():
+                archive.writestr(name, raw)
+        self.payload = self.root / "linux-payload.zip"
+        self.payload.write_bytes(buffer.getvalue())
+        self.binding = {
+            "repositoryId": producer.payload.REPOSITORY_ID, "workflowSha": "1" * 40,
+            "runId": 456, "runAttempt": 1, "version": "99.0.0",
+            "sourceRef": "refs/heads/fixture", "sourceRevision": "2" * 40,
+            "sourceTree": "3" * 40, "lockSha256": sha(b"lock"),
+            "qualificationSha256": sha(b"qualification"),
+            "contractSha256": sha(b"contract"),
+        }
+        self.facts = {
+            "schemaVersion": 1, "kind": producer.payload.PAYLOAD_KIND,
+            "repositoryId": producer.payload.REPOSITORY_ID, "runId": 456,
+            "runAttempt": 1, "workflowSha": "1" * 40,
+            "engineRevision": producer.payload.ENGINE_REVISION, "artifactId": 789,
+            "artifactName": producer.payload.ARTIFACT_NAME,
+            "archiveSha256": sha(buffer.getvalue()),
+            "archiveBytes": len(buffer.getvalue()),
+            "inventorySha256": sha(inventory), "inventoryBytes": len(inventory),
+            "sourceRevision": "2" * 40, "sourceTree": "3" * 40,
+            "lockSha256": self.binding["lockSha256"], "target": LINUX,
+            "binaries": {name: {"sha256": sha(raw), "bytes": len(raw)}
+                         for name, raw in self.binaries.items()},
+        }
+        self.release = package_inputs.ReleaseInputs(
+            run_id=456, run_attempt=1, workflow_sha="1" * 40,
+            created_at="2026-12-14T10:00:00Z", binding=self.binding,
+            binding_sha256=sha(b"binding"),
+            admission={"schemaVersion": 1, "engineRevision": "e" * 40,
+                       "platform": {"runId": 5, "artifactId": 6,
+                                    "archiveSha256": sha(b"platform")}},
+            linux_payload=self.payload, linux_facts=self.facts,
+            native_payloads={}, native_facts={},
+        )
+
+    def agent(self, **changes):
+        raw = (self.agent_root / "agent.json").read_bytes()
+        inventory = tools._inventory(self.agent_root)
+        build = tools.AgentBuild(
+            target=LINUX, root=self.agent_root, agent_json=json.loads(raw),
+            agent_json_sha256=sha(raw), inventory=inventory,
+            file_count=len(inventory),
+            check={"status": "PASS", "report": {"files": len(inventory)},
+                   "log": self.root / "check.log", "logSha256": sha(b"check")},
+            smoke={"status": "PASS", "summary": {"summary": "all passed"},
+                   "log": self.root / "smoke.log", "logSha256": sha(b"smoke")},
+            host_image=JAMMY,
+        )
+        return dataclasses.replace(build, **changes)
+
+    def assemble(self, kind, work="work", **changes):
+        options = {"source": self.source, "opener": Opener(self.bodies),
+                   "image": JAMMY}
+        arguments = {"release": self.release, "agent": None, "tools": self.lock}
+        for key, value in changes.items():
+            (arguments if key in arguments else options)[key] = value
+        if arguments["agent"] is None:
+            arguments["agent"] = self.agent()
+        return assemble_module.assemble(
+            kind, arguments["release"], arguments["agent"], arguments["tools"],
+            self.root / work, **options)
+
+    def refuses(self, message, kind="tar", **changes):
+        work = f"refused-{len(list(self.root.iterdir()))}"
+        with self.assertRaisesRegex(assemble_module.Refused, message):
+            self.assemble(kind, work, **changes)
+
+    def lane(self, artifacts):
+        """Take the document and kit in exactly as the lane's acquire step does."""
+        name = "tar.gz" if artifacts.kind == "tar" else artifacts.kind
+        members = {"approval.json": intake.MAX_APPROVAL_BYTES} | {
+            tool: 256 * 1024 * 1024
+            for tool in producer.FORMAT_TOOLS.get(name, ())}
+        raw = intake._read_zip_entries(artifacts.kit_archive, members)
+        approval = intake._validate_approval(
+            raw["approval.json"], pin=artifacts.approval_sha256,
+            binding=self.binding, facts=self.facts, format_name=name)
+        staging = artifacts.root / "lane"
+        staging.mkdir()
+        for tool in members:
+            if tool != "approval.json":
+                self.assertEqual(sha(raw[tool]), approval["tools"][tool])
+            intake._write_input(staging, tool, raw[tool])
+        intake._check_auxiliary(artifacts.auxiliary_archive, approval)
+        auxiliary = intake._extract_auxiliary(
+            artifacts.auxiliary_archive, approval, staging / "auxiliary")
+        binding, facts = staging / "binding.json", staging / "facts.json"
+        binding.write_text(json.dumps(self.binding))
+        facts.write_text(json.dumps(self.facts))
+        inputs = {"payload_zip": self.payload, "verified_facts": facts,
+                  "expected_binding": binding,
+                  "approval_path": staging / "approval.json",
+                  "approval_sha256": artifacts.approval_sha256,
+                  "auxiliary_snapshot": auxiliary}
+        return approval, staging, inputs
+
+
+class AssembleTests(Case):
+    def test_each_kind_is_accepted_by_its_real_validator(self):
+        for kind in KINDS:
+            with self.subTest(kind):
+                artifacts = self.assemble(kind, f"work-{kind}")
+                approval, staging, _ = self.lane(artifacts)
+                files = approval["files"]
+                self.assertEqual(artifacts.root, self.root / f"work-{kind}" / kind)
+                self.assertEqual(dict(artifacts.files), files)
+                for name, raw in self.binaries.items():
+                    self.assertEqual(files[f"bin/{name}"], {
+                        "size": len(raw), "mode": "0755", "sha256": sha(raw)})
+                prefix = "lib/intcad/mastra-agent/"
+                self.assertEqual(
+                    {name[len(prefix):]: (row["sha256"], row["mode"])
+                     for name, row in files.items() if name.startswith(prefix)},
+                    {name: (sha(raw), "0644" if name == "agent/main.mjs"
+                            else f"{mode:04o}")
+                     for name, (raw, mode) in AGENT_FILES.items()})
+                disposition = json.loads(
+                    artifacts.evidence["agentDisposition"].read_bytes())
+                self.assertEqual(disposition["installedModeChanges"], [
+                    {"path": "agent/main.mjs", "built": "0755",
+                     "installed": "0644"}])
+                self.assertEqual(files[prefix + "node_modules/proto/lib/empty.js"]["size"], 0)
+                doc = "share/doc/intcad/"
+                for target, origin in (
+                    ("THIRD-PARTY-LICENSES.txt", "desktop/THIRD-PARTY-LICENSES.txt"),
+                    ("ASSISTANT-THIRD-PARTY-NOTICES.txt",
+                     "desktop/packages/assistant-web/THIRD-PARTY-NOTICES.txt"),
+                ):
+                    self.assertEqual(files[doc + target]["sha256"],
+                                     sha(SOURCE_FILES[origin]))
+                self.assertEqual(
+                    files[doc + "MASTRA-AGENT-NODE-LICENSE.txt"]["sha256"],
+                    sha(AGENT_FILES["licenses/NODE-LICENSE.txt"][0]))
+                metainfo = artifacts.stage / f"share/metainfo/{APP}.metainfo.xml"
+                self.assertEqual(metainfo.read_bytes(),
+                                 b'<release version="99.0.0" date="2026-12-14"/>\n')
+                # The staged tree is exactly the inventory.
+                seen = {path.relative_to(artifacts.stage).as_posix()
+                        for path in artifacts.stage.rglob("*") if path.is_file()}
+                self.assertEqual(seen, set(files))
+                self.assertEqual(artifacts.file_count, len(files))
+                inventory = json.loads(artifacts.inventory.read_bytes())
+                self.assertEqual({name: {key: row[key] for key in
+                                         ("size", "mode", "sha256")}
+                                  for name, row in inventory["files"].items()}, files)
+                # The document carries the digest of each evidence document.
+                self.assertEqual(set(artifacts.evidence), producer.EVIDENCE)
+                for key, path in artifacts.evidence.items():
+                    self.assertEqual(approval["evidence"][key], sha(path.read_bytes()))
+                    json.loads(path.read_bytes())
+                self.assertEqual(
+                    sorted(path.name for path in artifacts.evidence.values()),
+                    ["agent-disposition.json", "client-validation.json",
+                     "notice-disposition.json", "release-platform.json",
+                     "toolchain.json"])
+                self.assertEqual(
+                    sorted(path.name for path in artifacts.kit.iterdir()),
+                    sorted(["approval.json", *producer.FORMAT_TOOLS.get(kind, ())]))
+                self.assertEqual(sha(artifacts.approval.read_bytes()),
+                                 artifacts.approval_sha256)
+                expected = ("intcad-client-linux-tarball-approval",
+                            "intcad-client-linux-tarball-auxiliary") if kind == "tar" \
+                    else (f"intcad-linux-{kind}-approval",
+                          f"intcad-linux-{kind}-auxiliary")
+                self.assertEqual((artifacts.approval_artifact,
+                                  artifacts.auxiliary_artifact), expected)
+                for archive, digest in (
+                    (artifacts.kit_archive, artifacts.kit_archive_sha256),
+                    (artifacts.auxiliary_archive, artifacts.auxiliary_archive_sha256),
+                ):
+                    self.assertEqual(sha(archive.read_bytes()), digest)
+
+    def test_kit_members_are_the_pinned_tool_bytes_and_candidate_recipes(self):
+        deb = self.assemble("deb", "w-deb")
+        self.assertEqual((deb.kit / "nfpm").read_bytes(), TOOL_BYTES["nfpm"])
+        self.assertEqual((deb.kit / "dpkg-deb").read_bytes(), TOOL_BYTES["dpkg-deb"])
+        self.assertEqual((deb.kit / "nfpm.yaml").read_bytes(),
+                         SOURCE_FILES["desktop/packaging/linux/nfpm.yaml"])
+        self.assertEqual(stat.S_IMODE((deb.kit / "nfpm").stat().st_mode), 0o755)
+        self.assertEqual(stat.S_IMODE((deb.kit / "postinst.sh").stat().st_mode), 0o644)
+        image = self.assemble("appimage", "w-appimage")
+        self.assertEqual((image.kit / "appimagetool").read_bytes(), APPIMAGETOOL)
+        self.assertEqual((image.kit / "runtime").read_bytes(), RUNTIME)
+        self.assertEqual((image.kit / "AppRun").read_bytes(),
+                         SOURCE_FILES["desktop/packaging/linux/AppRun"])
+        toolchain = json.loads(image.evidence["toolchain"].read_bytes())
+        self.assertEqual(toolchain["lockSha256"], self.lock.sha256)
+        self.assertEqual({row["member"] for row in toolchain["members"]},
+                         producer.FORMAT_TOOLS["appimage"])
+
+    def test_output_is_byte_identical_across_runs(self):
+        for kind in KINDS:
+            with self.subTest(kind):
+                first = self.assemble(kind, f"one-{kind}")
+                # Modes must not follow the caller's umask.
+                previous = os.umask(0o077)
+                try:
+                    second = self.assemble(kind, f"two-{kind}")
+                finally:
+                    os.umask(previous)
+                for name in ("stage", "kit", "evidence"):
+                    self.assertEqual(tree_digest(first.root / name),
+                                     tree_digest(second.root / name), name)
+                for name in ("kit_archive", "auxiliary_archive", "inventory",
+                             "approval"):
+                    self.assertEqual(getattr(first, name).read_bytes(),
+                                     getattr(second, name).read_bytes(), name)
+                for path in first.stage.rglob("*"):
+                    self.assertEqual(int(path.lstat().st_mtime), 0, path)
+
+    def test_refuses_an_agent_that_is_not_linux_x86_64(self):
+        self.refuses("agent target", agent=self.agent(target="aarch64-apple-darwin"))
+        (self.agent_root / "agent.json").write_bytes(
+            json.dumps({"target": "aarch64-apple-darwin"}).encode())
+        self.refuses("agent target")
+
+    def test_refuses_an_agent_tree_that_differs_from_its_build(self):
+        build = self.agent()
+        (self.agent_root / "agent/main.mjs").write_bytes(b"changed\n")
+        self.refuses("differs from its build", agent=build)
+        build = self.agent()
+        (self.agent_root / "extra.js").write_bytes(b"extra\n")
+        self.refuses("differs from its build", agent=build)
+        build = self.agent()
+        self.refuses("differs from its build",
+                     agent=dataclasses.replace(build, file_count=build.file_count + 1))
+        os.unlink(self.agent_root / "extra.js")
+        os.unlink(self.agent_root / "licenses/NODE-LICENSE.txt")
+        self.refuses("required agent file")
+        (self.agent_root / "licenses/NODE-LICENSE.txt").write_bytes(b"licence\n")
+        (self.agent_root / "node").chmod(0o644)
+        self.refuses("not executable")
+
+    def test_refuses_colliding_paths(self):
+        # An agent file may never land on a payload or documentation path.
+        (self.agent_root / "intcad").write_bytes(b"agent file\n")
+        with patch.object(assemble_module, "AGENT", "bin/"):
+            self.refuses("collides")
+        os.unlink(self.agent_root / "intcad")
+        (self.agent_root / "Node").write_bytes(b"case twin\n")
+        self.refuses("collides")
+
+    def test_refuses_anything_outside_the_staged_root(self):
+        build = self.agent()
+        row = dict(build.inventory[0], path="../escape")
+        self.refuses("unsafe", agent=dataclasses.replace(
+            build, inventory=(row, *build.inventory[1:])))
+        outside = self.root / "outside.txt"
+        outside.write_bytes(b"outside\n")
+        notice = self.source / "desktop/NOTICE"
+        notice.unlink()
+        notice.symlink_to(outside)
+        self.refuses("not a regular file")
+        notice.unlink()
+        notice.write_bytes(SOURCE_FILES["desktop/NOTICE"])
+        shutil.move(self.source / "desktop/packaging", self.root / "moved")
+        (self.source / "desktop/packaging").symlink_to(self.root / "moved")
+        self.refuses("outside the candidate")
+
+    def test_refuses_missing_licence_files(self):
+        for name in ("desktop/LICENSE-MIT", "desktop/LICENSE-APACHE",
+                     "desktop/NOTICE", "desktop/THIRD-PARTY-LICENSES.txt",
+                     "desktop/packaging/notices/WEB-VIEW-PLATFORM-NOTICES.txt"):
+            with self.subTest(name):
+                path = self.source / name
+                raw = path.read_bytes()
+                path.unlink()
+                self.refuses("is missing")
+                path.write_bytes(b"")
+                self.refuses("is empty")
+                path.write_bytes(raw)
+
+    def test_refuses_inconsistent_release_inputs_and_bad_arguments(self):
+        self.refuses("unknown package kind", kind="flatpak")
+        self.refuses("verified payload", release=dataclasses.replace(
+            self.release, linux_facts={**self.facts, "runId": 457}))
+        self.refuses("binding", release=dataclasses.replace(
+            self.release, binding={**self.binding, "version": "1.0"}))
+        self.refuses("creation time", release=dataclasses.replace(
+            self.release, created_at="today"))
+        self.payload.write_bytes(self.payload.read_bytes() + b"\0")
+        self.refuses("verified payload archive")
+
+    def test_refuses_tools_that_differ_from_the_lane(self):
+        rows, _ = lock_entries()
+        rows[0]["executable"]["sha256"] = sha(b"another tar")
+        path = self.root / "other-lock.json"
+        path.write_bytes(lock_bytes(rows))
+        self.refuses("Jammy", tools=tools.load_tool_lock(path))
+        template = self.source / "desktop/packaging/linux/nfpm.yaml"
+        template.write_bytes(b"contents: []\n")
+        self.refuses("layout", kind="deb")
+        self.refuses("layout", kind="rpm")
+
+    def test_work_directory_must_be_new(self):
+        self.assemble("tar", "again")
+        with self.assertRaises(assemble_module.Refused):
+            self.assemble("tar", "again")
+
+
+def data_tar(root):
+    """Stand in for ``dpkg-deb --fsys-tarfile``: the data tar of ``root/usr``."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        archive.add(root / "usr", arcname="./usr")
+    return buffer.getvalue()
+
+
+def newc(root):
+    """Stand in for ``rpm2cpio``: a newc stream of ``root/usr``."""
+    out = io.BytesIO()
+
+    def member(name, mode, raw):
+        path = name.encode() + b"\0"
+        fields = (0, mode, 0, 0, 1, 0, len(raw), 0, 0, 0, 0, len(path), 0)
+        out.write(b"070701" + b"".join(b"%08X" % field for field in fields) + path)
+        out.write(bytes(-(110 + len(path)) % 4) + raw + bytes(-len(raw) % 4))
+
+    for path in sorted((root / "usr").rglob("*")):
+        info = path.lstat()
+        member("./" + path.relative_to(root).as_posix(), info.st_mode,
+               b"" if path.is_dir() else path.read_bytes())
+    member("TRAILER!!!", 0, b"")
+    return out.getvalue()
+
+
+class LaneTests(Case):
+    """The lanes' own staging, tool intake and readback on the assembled inputs."""
+
+    def test_deb_and_rpm_producers_read_the_staged_tree_back(self):
+        for kind, magic in (("deb", b"!<arch>\n"), ("rpm", b"\xed\xab\xee\xdb")):
+            with self.subTest(kind):
+                artifacts = self.assemble(kind, f"lane-{kind}")
+                _, staging, inputs = self.lane(artifacts)
+
+                def run(argv, *, cwd, env, stdout, kind=kind, magic=magic):
+                    name = Path(argv[0]).name
+                    self.assertEqual(Path(argv[0]).read_bytes(), TOOL_BYTES[name])
+                    if name == "nfpm":
+                        self.assertEqual(env["VERSION"], "99.0.0")
+                        Path(argv[-1]).write_bytes(magic + b"fixture")
+                    elif name == "rpm":
+                        stdout.write(b"intcad 99.0.0 x86_64")
+                    else:
+                        stdout.write(data_tar(cwd) if kind == "deb" else newc(cwd))
+
+                with patch.object(deb_lane, "_run", side_effect=run):
+                    package = deb_lane.produce(
+                        assets={name: staging / name
+                                for name in producer.FORMAT_TOOLS[kind]},
+                        output=artifacts.root / "out", inputs=inputs,
+                        format_name=kind)
+                self.assertEqual(package.name, f"intcad-99.0.0-linux-x86_64.{kind}")
+
+    def test_appimage_producer_reads_the_staged_tree_back(self):
+        artifacts = self.assemble("appimage", "lane-appimage")
+        _, staging, inputs = self.lane(artifacts)
+
+        def run(argv, *, cwd, env, stdout):
+            name = Path(argv[0]).name
+            if name == "appimagetool":
+                self.assertEqual(Path(argv[0]).read_bytes(), APPIMAGETOOL)
+                Path(argv[-1]).write_bytes(RUNTIME + b"hsqs")
+            else:
+                self.assertEqual(Path(argv[0]).read_bytes(), TOOL_BYTES["unsquashfs"])
+                shutil.copytree(cwd / "Intcad.AppDir", argv[argv.index("-d") + 1],
+                                symlinks=True)
+
+        with patch.object(appimage_lane, "_run", side_effect=run):
+            package = appimage_lane.produce(
+                assets={name: staging / name
+                        for name in producer.FORMAT_TOOLS["appimage"]},
+                output=artifacts.root / "out", inputs=inputs)
+        self.assertEqual(package.name, "intcad-99.0.0-linux-x86_64.AppImage")
+
+    def test_tar_producer_runs_for_real_on_the_measured_jammy_image(self):
+        artifacts = self.assemble("tar", "lane-tar")
+        _, _, inputs = self.lane(artifacts)
+        if not all(Path(f"/usr/bin/{tool}").is_file()
+                   and sha(Path(f"/usr/bin/{tool}").read_bytes()) == digest
+                   for tool, digest in producer.JAMMY_TOOLS.items()):
+            self.skipTest("requires the previously measured Jammy image")
+        digests = set()
+        for name in ("first", "second"):
+            tarball, handoff = producer.produce_from_verified_payload(
+                output=artifacts.root / name, **inputs)
+            self.assertEqual(json.loads(handoff.read_bytes())["tarball"]["sha256"],
+                             sha(tarball.read_bytes()))
+            digests.add(sha(tarball.read_bytes()))
+            with tarfile.open(tarball) as archive:
+                names = archive.getnames()
+        self.assertEqual(len(digests), 1)
+        self.assertIn("intcad-99.0.0-linux-x86_64/lib/intcad/mastra-agent/agent.json",
+                      names)
+
+
+if __name__ == "__main__":
+    unittest.main()

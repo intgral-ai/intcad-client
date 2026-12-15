@@ -170,6 +170,7 @@ class ReleaseInputs:
     run_id: int
     run_attempt: int
     workflow_sha: str
+    created_at: str
     binding: dict[str, object]
     binding_sha256: str
     admission: dict[str, object]
@@ -312,6 +313,7 @@ def load_release(
         run_id=run_id,
         run_attempt=1,
         workflow_sha=state["workflow_sha"],
+        created_at=state["created_at"],
         binding=binding,
         binding_sha256=binding_sha256,
         admission=admission,
@@ -428,7 +430,14 @@ def _validate_run(run, run_id):
                     "invalid release workflow SHA")
     _validate_referenced_workflows(run.get("referenced_workflows"),
                                    workflow_sha)
-    return {"workflow_sha": workflow_sha, "status": run["status"]}
+    # GitHub's creation time of the run: the release date packages record, so
+    # no producer clock reaches a package.
+    created_at = run.get("created_at")
+    intake._require(type(created_at) is str
+                    and _TIMESTAMP.fullmatch(created_at) is not None,
+                    "invalid release run creation time")
+    return {"workflow_sha": workflow_sha, "status": run["status"],
+            "created_at": created_at}
 
 
 def _validate_referenced_workflows(value, workflow_sha):
