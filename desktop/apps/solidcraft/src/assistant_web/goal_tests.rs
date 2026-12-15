@@ -10638,3 +10638,142 @@ fn a_mapped_write_that_arrives_while_the_window_is_unready_never_runs() {
     assert_eq!(billing.began(), before, "the refused write opened no billing operation");
     assert_eq!(usable.git.resolve("refs/heads/task/goal").unwrap(), goal_tip, "the refused write changed no ref");
 }
+
+#[test]
+#[cfg(unix)]
+fn a_chat_that_is_not_the_builtin_assistant_gets_no_work_items_route() {
+    use ui::agent_chat::backend::{ChatBackend, Event, PromptPart};
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    struct Other;
+    impl ChatBackend for Other {
+        fn poll(&mut self) -> Vec<Event> { Vec::new() }
+        fn prompt(&mut self, _: &[PromptPart]) {}
+        fn cancel(&mut self) {}
+        fn new_session(&mut self) {}
+        fn answer_permission(&mut self, _: u64, _: Option<&str>) {}
+        fn authenticate(&mut self, _: &str) {}
+        fn shutdown(&mut self, _: bool) {}
+    }
+    let mut usable = Goal::bare();
+    usable.app.preferences.ai_features = true;
+    ui::agent_chat::install_test_backend_other(&mut usable.app, Box::new(Other));
+    // The page's Open Assistant cannot bind a chat that is not this package's Assistant.
+    let receipt = delegate(&mut usable);
+    let goal = receipt["item"].as_str().expect("the recorded goal").to_owned();
+    let action = open_assistant_action(&mut usable, &goal, None);
+    let _ = usable.send(action);
+    for _ in 0..20 {
+        usable.frame(vec![], false, |_| {});
+        usable.app.logic(&usable.ctx);
+    }
+    assert!(ui::agent_chat::test_handoff_pending(&usable.app).is_none(),
+        "a chat that is not the built-in Assistant gets no hand-off");
+    assert!(ui::work_items_session::test_active_binding(&usable.app).is_none(),
+        "and no goal is bound to it");
+    // Nor does a Work Items call from it reach the window.
+    bind_window_goal_on_copy(&mut usable);
+    let (billing, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    let document = usable.app.session.document_stamp();
+    let request = ui::agent_chat::test_packaged_cad_tool(
+        &mut usable.app, scope, document, "work_item_create", json!({"kind":"ticket","title":"From another chat"}),
+    );
+    let refused = super::work_items_record_tests::settle_bridge_tool(&mut usable.app, &usable.ctx, request, Some(true));
+    assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_NOT_AVAILABLE", "{refused}");
+    assert_eq!(billing.began(), 0, "the refused call opened no billing operation");
+    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the refused call wrote nothing");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_person_edit_before_the_assistants_save_arrives_is_not_recorded_for_it() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    let (billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    let record = ui::agent_chat::test_install_packaged_chat_save_after_a_pause(&mut usable.app, &usable.ctx);
+    ui::agent_chat::new_chat(&mut usable.app);
+    drive_packaged_chat(&mut usable, &record, |lines, app| {
+        !packaged_results(lines, "session/new").is_empty() && app.agent_chat.state() == ui::agent_chat::State::Ready
+    });
+    bind_window_goal_on_copy(&mut usable);
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    ui::agent_chat::send(&mut usable.app, &usable.ctx, "Save where it is".into());
+    // The person edits the design after the turn started, before the save the agent asks for.
+    usable.app.session.execute("solid.sphere", &json!({"diameter": 2})).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let lines = loop {
+        usable.frame(vec![], false, |_| {});
+        usable.app.logic(&usable.ctx);
+        if let Some(handle) = ui::agent_chat::test_pump_in_app_tools(&mut usable.app) {
+            ui::agent_chat::approve(&mut usable.app, handle, true);
+        }
+        let lines = chat_lines(&record);
+        if let Some(callback) = packaged_callback_named(&lines, "work_item_save")
+            && packaged_reply_for(&lines, callback).is_some()
+        {
+            break lines;
+        }
+        assert!(Instant::now() < deadline, "the save the agent asked for never answered");
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    let save = packaged_callback_named(&lines, "work_item_save").expect("the save callback");
+    let refused = packaged_reply_for(&lines, save).expect("the save's reply");
+    assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_CHANGED",
+        "a save that would carry the person's edit is refused as changed: {refused}");
+    assert_eq!(billing.began(), 0, "the refused save opened no billing operation");
+    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the refused save wrote nothing");
+    let _ = lines;
+}
+
+#[test]
+#[cfg(unix)]
+fn the_assistants_own_edit_then_its_save_are_recorded_as_the_agent() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    let (billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    let record = ui::agent_chat::test_install_packaged_chat_pair(
+        &mut usable.app, &usable.ctx,
+        "execute", &json!({"command":"solid.sphere","params":{"diameter":2}}),
+        "work_item_save", &json!({}),
+    );
+    ui::agent_chat::new_chat(&mut usable.app);
+    drive_packaged_chat(&mut usable, &record, |lines, app| {
+        !packaged_results(lines, "session/new").is_empty() && app.agent_chat.state() == ui::agent_chat::State::Ready
+    });
+    bind_window_goal_on_copy(&mut usable);
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    let before = usable.git.resolve("refs/heads/task/goal").unwrap();
+    ui::agent_chat::send(&mut usable.app, &usable.ctx, "Make a sphere and save it".into());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let lines = loop {
+        usable.frame(vec![], false, |_| {});
+        usable.app.logic(&usable.ctx);
+        if let Some(handle) = ui::agent_chat::test_pump_in_app_tools(&mut usable.app) {
+            ui::agent_chat::approve(&mut usable.app, handle, true);
+        }
+        let lines = chat_lines(&record);
+        let callbacks: Vec<&Value> = lines.iter().filter(|line| line["method"] == "_intcad/cad/tool").collect();
+        if callbacks.len() == 2 && callbacks.iter().all(|callback| packaged_reply_for(&lines, callback).is_some()) {
+            break lines;
+        }
+        assert!(Instant::now() < deadline, "the turn's calls never finished");
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    let save = packaged_callback_named(&lines, "work_item_save").expect("the save callback");
+    let saved = packaged_reply_for(&lines, save).expect("the save's reply");
+    assert_ne!(saved["result"]["isError"], true, "the agent's own save is admitted: {saved}");
+    assert_eq!(saved["result"]["structuredContent"]["result"]["status"], "recorded", "{saved}");
+    assert_ne!(usable.git.resolve("refs/heads/task/goal").unwrap(), before, "the save recorded the agent's design");
+    assert_eq!(billing.began(), 1, "the admitted save opened one billing operation");
+    let tip = usable.git.resolve("refs/heads/task/goal").unwrap();
+    let message = usable.git.text(&["show", "-s", "--format=%B", &tip]).unwrap();
+    let actor = intcad_project::work_items::actor::actor_of_commit(&message).unwrap();
+    assert_eq!(actor.agent.as_deref(), Some("fake"), "the save is recorded as the running agent: {message}");
+}

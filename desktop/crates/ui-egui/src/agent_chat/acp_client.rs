@@ -1768,6 +1768,67 @@ awk -v rec="$rec" -v first="$2" -v second="$3" '
     backend
 }
 
+/// A packaged Assistant whose agent asks to save the Work Items design after a pause, so a
+/// person's edit can land after the turn started and before the save arrives.
+#[cfg(all(unix, feature = "test-support"))]
+pub(super) fn test_packaged_chat_save_after_a_pause(
+    record: &std::path::Path, tools: Sender<crate::ControlRequest>, wake: Arc<dyn Fn() + Send + Sync>,
+) -> AcpBackend {
+    let script = r#"
+rec="$1"
+: > "$rec"
+awk -v rec="$rec" '
+{ print $0 >> rec; fflush(rec)
+  if ($0 ~ /"method":"initialize"/) {
+    match($0, /"id":[0-9]+/); id = substr($0, RSTART + 5, RLENGTH - 5)
+    out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"agentInfo\":{\"name\":\"fake\"}}}", id)
+    print out; print out >> rec; fflush(); fflush(rec)
+    next
+  }
+  if ($0 ~ /"method":"session\/new"/) {
+    sessions++
+    match($0, /"id":[0-9]+/); id = substr($0, RSTART + 5, RLENGTH - 5)
+    out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"sessionId\":\"s%d\"}}", id, sessions)
+    print out; print out >> rec; fflush(); fflush(rec)
+    next
+  }
+  if ($0 ~ /"method":"session\/prompt"/) {
+    match($0, /"sessionId":"[^"]*"/); session = substr($0, RSTART + 13, RLENGTH - 14)
+    match($0, /"cadTurn":"[^"]*"/); turn = substr($0, RSTART + 11, RLENGTH - 12)
+    system("sleep 1.2")
+    out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":901,\"method\":\"_intcad/cad/tool\",\"params\":{\"sessionId\":\"%s\",\"turn\":\"%s\",\"name\":\"work_item_save\",\"arguments\":{}}}", session, turn)
+    print out; print out >> rec; fflush(); fflush(rec)
+    next
+  }
+}'
+"#;
+    let argv = [
+        "sh".to_string(), "-c".to_string(), script.to_string(), "sh".to_string(),
+        record.to_string_lossy().into_owned(),
+    ];
+    let ctx = StartContext { cwd: std::env::temp_dir(), bridge: None, tools: None, wake: Box::new(|| {}) };
+    let mut backend = AcpBackend::spawn(&argv, ctx, &[], ENV_REMOVE, true).expect("the scripted agent starts");
+    backend.cad = Some(PackagedCad {
+        tools,
+        wake,
+        document: None,
+        next_active: None,
+        next_check: None,
+        next_ready: None,
+        next_expected: None,
+        next_account: None,
+        next_expected_account: None,
+        turn: None,
+        reply: None,
+        waiting: Default::default(),
+        stale: Vec::new(),
+        last_effect: false,
+        work_tools_offered: None,
+        pending_work_tools: HashMap::new(),
+    });
+    backend
+}
+
 /// Test connection: start the agent, say hello, open a session without tools, end it. What it
 /// answered (its name and version), or what went wrong (it isn't signed in, it didn't answer).
 pub fn test_agent(argv: &[String], cwd: &std::path::Path) -> Result<String, TestError> {

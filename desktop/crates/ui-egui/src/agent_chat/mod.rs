@@ -1934,6 +1934,32 @@ pub(crate) fn dfm_state() -> DfmState {
 pub fn install_test_backend(app: &mut SolveApp, backend: Box<dyn ChatBackend>) {
     app.agent_chat.backend = Some(backend);
     app.agent_chat.state = Some(State::Ready);
+    // The scripted agent stands in for the Assistant this package ships, so the Work Items route
+    // is open to it as it is to the packaged agent.
+    test_as_builtin_running(app);
+}
+
+/// Host tests: make the running conversation the built-in Assistant this package ships.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_as_builtin_running(app: &mut SolveApp) {
+    app.builtin_agent = Some(agents::Builtin {
+        packaged: true,
+        program: std::path::PathBuf::from("/test/intcad-agent"),
+        args: Vec::new(),
+        data: None,
+    });
+    app.agent_chat.running_id = connections::AGENT_ID.to_owned();
+}
+
+/// Host tests: install a ready chat that is not this package's built-in Assistant (a chat on an
+/// agent found on the computer, or a Mastra connection): the Work Items route stays closed to it.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn install_test_backend_other(app: &mut SolveApp, backend: Box<dyn ChatBackend>) {
+    app.agent_chat.backend = Some(backend);
+    app.agent_chat.state = Some(State::Ready);
+    app.agent_chat.running_id = "mastra-connection".to_owned();
 }
 
 /// The scripted agent's tool port (other areas' tests): requests sent here are judged by the gate
@@ -3769,6 +3795,16 @@ pub fn test_install_packaged_chat_pair(
     let backend = acp_client::test_packaged_chat_pair(
         &record, tools, wake, first, &first_arguments.to_string(), second, &second_arguments.to_string(),
     );
+    install_test_backend(app, Box::new(backend));
+    record
+}
+
+/// Install a packaged Assistant whose agent asks to save the Work Items design after a pause.
+#[cfg(all(unix, feature = "test-support"))]
+#[doc(hidden)]
+pub fn test_install_packaged_chat_save_after_a_pause(app: &mut SolveApp, ctx: &egui::Context) -> std::path::PathBuf {
+    let (record, tools, wake) = packaged_chat_parts(app, ctx);
+    let backend = acp_client::test_packaged_chat_save_after_a_pause(&record, tools, wake);
     install_test_backend(app, Box::new(backend));
     record
 }
