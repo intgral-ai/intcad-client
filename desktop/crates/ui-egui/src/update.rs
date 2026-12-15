@@ -130,13 +130,14 @@ pub fn is_newer(latest: &str, current: &str) -> bool {
 /// This build's version: the release workflow's `SOLIDCRAFT_VERSION` (with any nightly suffix)
 /// when it built this binary, else the crate version.
 pub fn current_version() -> &'static str {
-    option_env!("SOLIDCRAFT_VERSION").filter(|v| !v.is_empty()).unwrap_or(env!("CARGO_PKG_VERSION"))
+    crate::build_info::SOLIDCRAFT_VERSION.filter(|v| !v.is_empty()).unwrap_or(env!("CARGO_PKG_VERSION"))
 }
 
 /// The release workflow built this binary (`SOLIDCRAFT_VERSION` is set there). Anything else is a
-/// development build, which never checks for updates.
+/// development build, which never checks for updates. The build-info record's `release` field is
+/// this same constant (`build_info.rs`).
 pub fn release_build() -> bool {
-    option_env!("SOLIDCRAFT_VERSION").is_some_and(|v| !v.is_empty()) && !cfg!(debug_assertions)
+    crate::build_info::RELEASE_BUILD
 }
 
 // ---- installations ----------------------------------------------------------------------------
