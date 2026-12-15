@@ -795,10 +795,14 @@ class DmgTests(NativeCase):
             self.assertEqual(row["trust"]["platformIdentifier"], 15)
 
     def test_dmg_kit_without_apples_signature_is_refused(self):
-        system, lock, _ = self.apple_system()
+        system, lock, shown = self.apple_system()
+        unsigned = lambda argv: (1, "") if "--verify" in argv else shown(argv)
         with patch.object(tools, "_APPLE_ROOT", system), \
-                patch.object(tools, "_codesign", Codesign(verify=1)):
+                patch.object(tools, "_codesign", unsigned):
             self.refused("Apple platform signature", "dmg", tools=lock)
+        with patch.object(tools, "_APPLE_ROOT", system), \
+                patch.object(tools, "_codesign", Codesign(identifier="com.apple.ditto")):
+            self.refused("is signed as 'com.apple.ditto', expected", "dmg", tools=lock)
 
     def test_dmg_refusals(self):
         unmeasured = {**system_row("hdiutil", b"x", "/usr/bin/hdiutil"), "measured": False,

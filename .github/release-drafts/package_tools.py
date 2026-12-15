@@ -25,14 +25,28 @@ download address: its entry names ``"origin": {"kind": "system", "path":
 from that path on its own runner image and accepts the copy at the pinned size
 and digest.
 
+``minisign`` is upstream's static Linux build of 0.12 from its GitHub
+release, not Jammy's package: Jammy has 0.10, which needs ``libsodium23``, and
+only the one pinned member of a Debian package is unpacked here. The archive's
+``.minisig`` was verified under the key in upstream's README when the entry
+was measured, and 0.12 signs in the prehashed ``ED`` form by default. The 2.0
+line appeared in December 2026 and was not evaluated.
+
 Apple's own programs of the macOS image (``hdiutil``, ``codesign``) cannot be
 pinned by bytes: GitHub replaces the hosted image about weekly, and a byte pin
 would refuse every release after the next image. Their entries name
 ``"origin": {"kind": "apple-platform", "path": ..., "identifier": ...}`` and
 state no version, length or digest. ``take_apple_tool`` trusts such a program
-by rule, on its own runner image only:
+by rule, on its own runner image only. The lock accepts the kind for exactly
+those two names, each at ``/usr/bin/<name>``, and only as ``"measured":
+true``: nothing about such an entry is left to measure, so an unmeasured one
+would only be an unusable entry.
 
 * it is a regular file at its fixed path, opened without following a link;
+* ``codesign --display --verbose=4`` reports the entry's identifier, checked
+  first so that another identifier is named in the refusal, and a
+  ``Platform identifier``, which Apple sets only in the operating system's
+  own binaries;
 * ``/usr/bin/codesign --verify --strict -R '=anchor apple and identifier
   "<identifier>"'`` passes for the program and for the private copy that will
   be run. ``anchor apple`` is satisfied only by Apple's own software-signing
@@ -40,9 +54,6 @@ by rule, on its own runner image only:
   Store signer, so it is not used. Verification checks every page of the file
   against the signed code directory, so the digest recorded below is the
   digest of bytes Apple signed;
-* ``codesign --display --verbose=4`` reports that identifier and a
-  ``Platform identifier``, which Apple sets only in the operating system's
-  own binaries;
 * the file has the same SHA-256 before and after the checks, and the copy has
   it too. That digest, the length and what ``codesign`` reported are returned
   as evidence, and the DMG lane is bound to the digest.
@@ -184,6 +195,8 @@ APPLE_PLATFORM = "apple-platform"
 APPLE_REQUIREMENT = 'anchor apple and identifier "{identifier}"'
 APPLE_CODESIGN = "/usr/bin/codesign"
 APPLE_RUNNERS = ("macos-15",)
+# The only programs the rule may be used for, each at /usr/bin/<name>.
+APPLE_TOOLS = ("hdiutil", "codesign")
 _APPLE_IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,127}")
 _CDHASH = re.compile(r"[0-9a-f]{40}")
 CODESIGN_TIMEOUT = 120
@@ -493,7 +506,10 @@ def _require_origin(origin, row, label):
     keys = {"kind", "path"}
     if origin["kind"] == APPLE_PLATFORM:
         keys = keys | {"identifier"}
-        intake._require(intake._matches(_APPLE_IDENTIFIER, origin.get("identifier"))
+        intake._require(row["name"] in APPLE_TOOLS
+                        and path == "/usr/bin/" + row["name"]
+                        and row["measured"] is True
+                        and intake._matches(_APPLE_IDENTIFIER, origin.get("identifier"))
                         and row["runner"] in APPLE_RUNNERS,
                         f"{label} has an invalid Apple platform origin")
     intake._require(
@@ -702,7 +718,7 @@ def take_apple_tool(lock: ToolLock, name: str, work: Path, *,
     The entry pins no bytes. The program at its fixed path, and the private
     copy returned here, must satisfy ``apple_requirement`` under Apple's
     ``codesign``, and the program must be a platform binary with the entry's
-    identifier. The SHA-256 measured here is the same before and after the
+    identifier; the identifier is read first, so another one is named. The SHA-256 measured here is the same before and after the
     checks; it and what ``codesign`` reported are returned as evidence. A
     host that is not the tool's own runner image, a local machine included,
     is refused.
@@ -741,6 +757,17 @@ def take_apple_tool(lock: ToolLock, name: str, work: Path, *,
         except OSError:
             raise Refused(f"{label} is missing or not a regular file") from None
         copy.chmod(0o755)
+        code, text = _codesign([verifier, "--display", "--verbose=4", path])
+        intake._require(code == 0, f"{label}: its signature cannot be read")
+        facts, authorities = _signature_facts(text, label)
+        intake._require(
+            facts["Identifier"] == tool.origin["identifier"],
+            f"{label} is signed as {facts['Identifier']!r}, expected "
+            f"{tool.origin['identifier']!r}")
+        platform_identifier = facts.get("Platform identifier", "")
+        intake._require(
+            re.fullmatch(r"[1-9][0-9]{0,5}", platform_identifier) is not None,
+            f"{label} is not an Apple platform binary")
         for target in (path, copy):
             code, _ = _codesign([verifier, "--verify", "--strict", "-R",
                                  "=" + requirement, target])
@@ -748,17 +775,6 @@ def take_apple_tool(lock: ToolLock, name: str, work: Path, *,
                 code == 0,
                 f"{label} does not carry the Apple platform signature "
                 f"({requirement})")
-        code, text = _codesign([verifier, "--display", "--verbose=4", path])
-        intake._require(code == 0, f"{label}: its signature cannot be read")
-        facts, authorities = _signature_facts(text, label)
-        intake._require(
-            facts["Identifier"] == tool.origin["identifier"],
-            f"{label} is signed as {facts['Identifier']!r}, not "
-            f"{tool.origin['identifier']!r}")
-        platform_identifier = facts.get("Platform identifier", "")
-        intake._require(
-            re.fullmatch(r"[1-9][0-9]{0,5}", platform_identifier) is not None,
-            f"{label} is not an Apple platform binary")
         try:
             unchanged = (_file_digest(path, MAX_TOOL_BYTES) == (size, digest)
                          and _file_digest(copy, MAX_TOOL_BYTES) == (size, digest))
