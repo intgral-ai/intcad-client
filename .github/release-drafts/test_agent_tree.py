@@ -15,6 +15,7 @@ import struct
 import tempfile
 import unittest
 import warnings
+import zlib
 from unittest.mock import patch
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 
@@ -378,7 +379,7 @@ class LoadTests(Case):
         document["archive"] = {"name": agent_tree.ARCHIVE_NAME, "sha256": sha(bytes(raw)),
                                "bytes": len(raw)}
         (folder / "r.json").write_bytes(json.dumps(document).encode())
-        self.refused("size|digest|cannot be read", archive=folder / "a.zip",
+        self.refused("local header", archive=folder / "a.zip",
                      record=folder / "r.json", tree_sha256=sha(bytes(raw)),
                      record_sha256=sha((folder / "r.json").read_bytes()))
 
@@ -691,6 +692,219 @@ class SmokeTests(Case):
             agent_tree.accept_smoke(agent, json.dumps(document).encode(),
                                     tree_sha256=handoff.tree_sha256,
                                     record_sha256=handoff.record_sha256)
+
+
+def deflate(raw):
+    packer = zlib.compressobj(zlib.Z_DEFAULT_COMPRESSION, zlib.DEFLATED, -15)
+    return packer.compress(raw) + packer.flush()
+
+
+def raw_zip(members, *, prefix=b"", trailing=b"", comment=b"", count=None,
+            tail=None, between=b""):
+    """Write a ZIP byte by byte, as the packer does unless a member says otherwise.
+
+    A member is a dict: ``name``, ``data``, ``mode`` and optional overrides:
+    ``stream`` (the stored bytes), ``local`` and ``central`` (header fields by
+    name), ``gap`` (bytes before its local header), ``descriptor`` (bytes
+    after its data). ``between`` goes between the last member and the central
+    directory; ``tail`` replaces the end record.
+    """
+    body, central = bytearray(prefix), bytearray()
+    for item in members:
+        name = item["name"].encode()
+        stream = item.get("stream", deflate(item["data"]))
+        fields = {"version": 20, "flags": 0, "method": 8, "time": 0, "date": 33,
+                  "crc": zlib.crc32(item["data"]), "csize": len(stream),
+                  "usize": len(item["data"]), "name": name, "extra": b""}
+        body += item.get("gap", b"")
+        offset = len(body)
+        local = {**fields, **item.get("local", {})}
+        body += struct.pack("<4s5H3L2H", b"PK\x03\x04", local["version"], local["flags"],
+                            local["method"], local["time"], local["date"], local["crc"],
+                            local["csize"], local["usize"], len(local["name"]),
+                            len(local["extra"])) + local["name"] + local["extra"]
+        body += stream + item.get("descriptor", b"")
+        entry = {**fields, "made": 788, "comment": b"", "disk": 0, "internal": 0,
+                 "external": (stat.S_IFREG | item["mode"]) << 16, "offset": offset,
+                 **item.get("central", {})}
+        central += struct.pack(
+            "<4s6H3L5H2L", b"PK\x01\x02", entry["made"], entry["version"], entry["flags"],
+            entry["method"], entry["time"], entry["date"], entry["crc"], entry["csize"],
+            entry["usize"], len(entry["name"]), len(entry["extra"]), len(entry["comment"]),
+            entry["disk"], entry["internal"], entry["external"], entry["offset"]) \
+            + entry["name"] + entry["extra"] + entry["comment"]
+    body += between
+    count = len(members) if count is None else count
+    end = struct.pack("<4s4H2LH", b"PK\x05\x06", 0, 0, count, count, len(central),
+                      len(body), len(comment)) + comment
+    return bytes(body) + bytes(central) + (end if tail is None else tail(
+        len(members), len(central), len(body))) + trailing
+
+
+class StrictArchiveTests(Case):
+    """The archive must be, byte for byte, the kind of ZIP the packer writes."""
+
+    def setUp(self):
+        super().setUp()
+        self.built, self.handoff = self.pack()
+        self.plain = [{"name": row["path"], "mode": int(row["mode"], 8),
+                       "data": (self.built.root / row["path"]).read_bytes()}
+                      for row in self.built.inventory]
+
+    def members(self, name="agent/main.mjs", **change):
+        return [{**item, **change} if item["name"] == name else dict(item)
+                for item in self.plain]
+
+    def hostile(self, raw, record=None):
+        folder = self.root / f"hostile-{len(list(self.root.iterdir()))}"
+        folder.mkdir()
+        (folder / "a.zip").write_bytes(raw)
+        document = json.loads(self.handoff.record.read_bytes())
+        document["archive"] = {"name": agent_tree.ARCHIVE_NAME, "sha256": sha(raw),
+                               "bytes": len(raw)}
+        if record is not None:
+            record(document)
+        (folder / "r.json").write_bytes(json.dumps(document).encode())
+        return dataclasses.replace(
+            self.handoff, archive=folder / "a.zip", record=folder / "r.json",
+            tree_sha256=sha(raw), record_sha256=sha((folder / "r.json").read_bytes()))
+
+    def refused(self, message, raw, record=None):
+        name = f"case-{len(list(self.root.iterdir()))}"
+        with self.assertRaisesRegex(tools.Refused, message):
+            self.load(self.hostile(raw, record), name)
+        self.assertFalse((self.root / name / "mastra-agent").exists())
+
+    def test_the_test_writer_writes_what_the_packer_writes(self):
+        # The control: every hostile case below differs from this in one way.
+        raw = raw_zip(self.plain)
+        self.assertEqual(raw, self.handoff.archive.read_bytes())
+        loaded = self.load(self.hostile(raw), "control")
+        self.assertEqual(loaded.inventory, self.built.inventory)
+
+    def test_refuses_bytes_before_between_or_after_the_members(self):
+        raw = raw_zip(self.plain)
+        self.refused("end record", raw + b"trailing")
+        self.refused("end record", raw_zip(self.plain, comment=b"note"))
+        self.refused("contiguous", raw_zip(self.plain, prefix=b"#!/bin/sh\n"))
+        self.refused("contiguous", raw_zip(self.members(gap=b"hidden")))
+        self.refused("contiguous", raw_zip(self.plain, between=b"hidden"))
+        # Prefixed data with the offsets left as the packer wrote them: zipfile
+        # would find the members by adjusting for the prefix.
+        self.refused("end record|central directory", b"prefix" + raw)
+
+    def test_refuses_zip64_and_split_archives(self):
+        def zip64(count, size, offset):
+            record = struct.pack("<4sQ2H2L4Q", b"PK\x06\x06", 44, 45, 45, 0, 0, count,
+                                 count, size, offset)
+            locator = struct.pack("<4sLQL", b"PK\x06\x07", 0, offset + size, 1)
+            return record + locator + struct.pack(
+                "<4s4H2LH", b"PK\x05\x06", 0, 0, 0xFFFF, 0xFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0)
+
+        self.refused("end record|central directory", raw_zip(self.plain, tail=zip64))
+        self.refused("end record", raw_zip(self.plain, tail=lambda count, size, offset:
+                                           struct.pack("<4s4H2LH", b"PK\x05\x06", 1, 1, count,
+                                                       count, size, offset, 0)))
+        extra = struct.pack("<2H2Q", 1, 16, 4, 6)
+        self.refused("central header", raw_zip(self.members(central={"extra": extra})))
+        self.refused("local header|contiguous",
+                     raw_zip(self.members(local={"extra": extra})))
+        self.refused("central header", raw_zip(self.members(central={"disk": 1})))
+
+    def test_refuses_a_central_directory_outside_its_bounds(self):
+        self.refused("central directory", raw_zip(self.plain, count=len(self.plain) - 1))
+        self.refused("central directory", raw_zip(self.plain, count=len(self.plain) + 1))
+        with patch.object(tools, "MAX_AGENT_FILES", len(self.plain) - 1):
+            with self.assertRaisesRegex(tools.Refused, "file count"):
+                self.load(self.hostile(raw_zip(self.plain)), "count")
+        with patch.object(agent_tree, "MAX_CENTRAL_BYTES", 64):
+            self.refused("central directory", raw_zip(self.plain))
+        self.refused("central header",
+                     raw_zip(self.members(central={"comment": b"x" * 9})))
+        self.refused("order", raw_zip(list(reversed(self.plain))))
+
+    def test_refuses_a_local_header_that_differs_from_the_central_one(self):
+        data = b"main"
+        for label, local in {
+                "size": {"usize": 5}, "compressed size": {"csize": 1},
+                "crc": {"crc": zlib.crc32(b"other")}, "method": {"method": 0},
+                "flags": {"flags": 0x800}, "version": {"version": 45},
+                "time": {"time": 1}, "date": {"date": 34},
+                "name": {"name": b"agent/MAIN.mjs"},
+                "longer name": {"name": b"agent/main.mjs.x"}}.items():
+            with self.subTest(label):
+                self.refused("local header|contiguous",
+                             raw_zip(self.members(local=local)))
+        self.assertEqual(self.members()[1]["data"], data)
+
+    def test_refuses_descriptors_encryption_and_other_methods(self):
+        descriptor = struct.pack("<4s3L", b"PK\x07\x08", zlib.crc32(b"main"),
+                                 len(deflate(b"main")), 4)
+        for label, change in {
+                "data descriptor": {"local": {"flags": 8, "crc": 0, "csize": 0, "usize": 0},
+                                    "central": {"flags": 8}, "descriptor": descriptor},
+                "descriptor flag only": {"local": {"flags": 8}, "central": {"flags": 8}},
+                "encrypted": {"local": {"flags": 1}, "central": {"flags": 1}},
+                "strong encryption": {"local": {"flags": 0x41}, "central": {"flags": 0x41}},
+                "masked headers": {"local": {"flags": 0x2000}, "central": {"flags": 0x2000}},
+                "utf-8 flag": {"local": {"flags": 0x800}, "central": {"flags": 0x800}},
+                "stored": {"stream": b"main", "local": {"method": 0},
+                           "central": {"method": 0}},
+                "bzip2": {"local": {"method": 12}, "central": {"method": 12}},
+                "another date": {"local": {"date": 34}, "central": {"date": 34}},
+                "made on another system": {"central": {"made": 20}},
+                "internal attributes": {"central": {"internal": 1}},
+                "dos attributes": {"central": {"external": ((stat.S_IFREG | 0o644) << 16) | 1}},
+        }.items():
+            with self.subTest(label):
+                self.refused("regular file|central header", raw_zip(self.members(**change)))
+
+    def test_refuses_a_stream_that_is_not_exactly_its_declared_sizes(self):
+        bomb = deflate(b"main" + bytes(4 * 1024 * 1024))
+        cases = {
+            # Declared four bytes in both headers; the stream inflates to 4 MiB.
+            "longer than declared": {"stream": bomb},
+            # A complete stream, then bytes the decompressor never reads.
+            "unused input": {"stream": deflate(b"main") + b"hidden"},
+            # A second complete stream after the first.
+            "two streams": {"stream": deflate(b"main") + deflate(b"more")},
+            "truncated": {"stream": deflate(b"main")[:-1]},
+            "shorter than declared": {"stream": deflate(b"mai")},
+            "not deflate": {"stream": b"\xff\xff\xff\xff"},
+            "wrong checksum": {"local": {"crc": 1}, "central": {"crc": 1}},
+        }
+        for label, change in cases.items():
+            with self.subTest(label):
+                self.refused("stream|size|digest|cannot be read|checksum",
+                             raw_zip(self.members(**change)))
+        # The bomb is refused before it is written out in full.
+        name = f"case-{len(list(self.root.iterdir()))}"
+        written = []
+        real = agent_tree._inflate
+
+        def spy(stream, entry, fact, output=None):
+            try:
+                return real(stream, entry, fact, output)
+            finally:
+                if output is not None and entry["name"] == "agent/main.mjs":
+                    written.append(output.tell())
+
+        with patch.object(agent_tree, "_inflate", spy), self.assertRaises(tools.Refused):
+            self.load(self.hostile(raw_zip(self.members(stream=bomb))), name)
+        self.assertTrue(written and written[0] <= 2 * agent_tree.BLOCK, written)
+
+    def test_pack_reads_its_own_archive_back_strictly(self):
+        import package_assemble
+        real = package_assemble._zip
+
+        def loose(path, members):
+            real(path, members)
+            with open(path, "ab") as output:
+                output.write(b"trailing")
+
+        with patch.object(package_assemble, "_zip", loose), \
+                self.assertRaisesRegex(tools.Refused, "end record"):
+            self.pack(self.built, "loose")
 
 
 class RuntimePinTests(Case):

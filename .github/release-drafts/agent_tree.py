@@ -63,14 +63,17 @@ Nothing here uploads, approves or accepts a package.
 
 import argparse
 from dataclasses import dataclass, replace
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import stat
+import struct
 import sys
 from zipfile import BadZipFile, ZIP_DEFLATED, ZIP_STORED, ZipFile
+import zlib
 
 import linux_tarball_workflow as intake
 import make_linux_tarball as producer
@@ -92,6 +95,15 @@ PLATFORMS = {
 }
 MAX_ARCHIVE_BYTES = native.MAX_NATIVE_ARCHIVE_BYTES
 MAX_RECORD_BYTES = 16 * 1024 * 1024
+# 20,000 entries at 46 bytes and a path each stay well below this.
+MAX_CENTRAL_BYTES = 8 * 1024 * 1024
+BLOCK = 1024 * 1024
+# What package_assemble._zip writes for every member, in both headers: made
+# on Unix, version 2.0, no flag, deflate, 1980-01-01 00:00:00, no extra field.
+ZIP_UNIX, ZIP_VERSION, ZIP_TIME, ZIP_DATE = 3, 20, 0, 33
+_END = struct.Struct("<4s4H2LH")
+_CENTRAL = struct.Struct("<4s6H3L5H2L")
+_LOCAL = struct.Struct("<4s5H3L2H")
 MAX_SMOKE_RECORD_BYTES = 1024 * 1024
 TOOL_LOCK = Path(__file__).resolve().parent / "package_tools.lock.json"
 
@@ -257,53 +269,182 @@ def _require_arguments(target, tools):
 
 
 # ---- The archive ----
+#
+# The archive is read here byte by byte, not through ``zipfile``: that module
+# is lenient by design. It finds an end record anywhere near the end, adjusts
+# for data before the first member, reads sizes and names from the central
+# directory alone, follows ZIP64 records and stops inflating at the declared
+# size whatever else the stream holds. An unpacker that reads the local
+# headers instead (most do) would then see another tree than the one checked.
+# So only the one form the packer writes is accepted:
+#
+# * the file ends with a 22-byte end record: one disk, no comment, no ZIP64
+#   marker, a bounded entry count and central directory that ends exactly
+#   where the end record starts;
+# * every central header is the packer's: made on Unix, version 2.0, no flag
+#   (so no encryption, no data descriptor, no UTF-8 name), deflate, the 1980
+#   timestamp, no extra field (so no ZIP64 sizes), no comment, a regular file
+#   with the listed mode and nothing else in the attributes, in sorted order;
+# * the first member starts at byte 0 and each next one where the one before
+#   ended, the last ending where the central directory starts, so there is
+#   no byte the checks do not cover;
+# * every local header repeats its central header field by field;
+# * every member is one raw deflate stream that ends exactly at its
+#   compressed size, with no input left over, and inflates to exactly its
+#   declared size, CRC-32 and the record's SHA-256. Inflation is bounded by
+#   the declared size, so nothing beyond it is ever produced or written.
+#
+# Re-packing the unpacked tree and comparing bytes would be a simpler rule,
+# but deflate output is not a format guarantee: it differs between zlib
+# versions and implementations (CPython for Windows ships zlib-ng from 3.14),
+# and the tree is built on Jammy and verified on Windows and macOS runners.
 
-def _members(archive, files):
-    """Require the ZIP to hold exactly the listed files as plain regular members."""
-    entries = archive.infolist()
-    names = [entry.filename for entry in entries]
+def _read_exact(stream, offset, size):
+    stream.seek(offset)
+    raw = stream.read(size)
+    intake._require(len(raw) == size, "agent tree archive is truncated")
+    return raw
+
+
+def _central(stream, size, files):
+    """Read the end record and the central directory; return the entries."""
+    intake._require(size >= _END.size, "agent tree archive has no end record")
+    (mark, disk, start_disk, here, total, central_size, central_offset,
+     comment) = _END.unpack(_read_exact(stream, size - _END.size, _END.size))
+    intake._require(
+        mark == b"PK\x05\x06" and disk == 0 and start_disk == 0 and comment == 0
+        and here == total and total != 0xFFFF
+        and central_size != 0xFFFFFFFF and central_offset != 0xFFFFFFFF,
+        "agent tree archive end record is not at the end of the file, or names "
+        "a comment, another disk or ZIP64")
+    intake._require(
+        0 < total <= package_tools.MAX_AGENT_FILES
+        and 0 < central_size <= MAX_CENTRAL_BYTES
+        and central_offset + central_size + _END.size == size,
+        "agent tree archive central directory is out of bounds")
+    raw = _read_exact(stream, central_offset, central_size)
+    entries, at = [], 0
+    while at < len(raw):
+        intake._require(len(entries) < total and at + _CENTRAL.size <= len(raw),
+                        "agent tree archive central directory is out of bounds")
+        (mark, made, version, flags, method, time, date, crc, csize, usize, name_size,
+         extra_size, comment_size, disk, internal, external, offset) = _CENTRAL.unpack_from(
+             raw, at)
+        end = at + _CENTRAL.size + name_size + extra_size + comment_size
+        intake._require(mark == b"PK\x01\x02" and end <= len(raw),
+                        "agent tree archive central directory is out of bounds")
+        try:
+            name = raw[at + _CENTRAL.size:at + _CENTRAL.size + name_size].decode("ascii")
+        except UnicodeDecodeError:
+            name = None
+        entries.append({
+            "name": name, "made": made, "version": version, "flags": flags,
+            "method": method, "time": time, "date": date, "crc": crc, "csize": csize,
+            "usize": usize, "extra": extra_size, "comment": comment_size, "disk": disk,
+            "internal": internal, "external": external, "offset": offset})
+        at = end
+    names = [entry["name"] for entry in entries]
+    intake._require(len(entries) == total,
+                    "agent tree archive central directory is out of bounds")
     intake._require(len(names) == len(files) and set(names) == set(files),
                     "agent tree archive member set mismatch")
-    for entry in entries:
-        fact = files[entry.filename]
-        attributes = entry.external_attr >> 16
+    expected = 0
+    for entry, wanted in zip(entries, sorted(files)):
+        name, fact = entry["name"], files[entry["name"]]
+        attributes = entry["external"] >> 16
         intake._require(
-            entry.orig_filename == entry.filename and not entry.is_dir()
-            and entry.create_system == 3 and not (entry.flag_bits & 0x2041)
-            and entry.compress_type in (ZIP_STORED, ZIP_DEFLATED)
-            and stat.S_IFMT(attributes) == stat.S_IFREG
-            and not (entry.external_attr & 0x18),
-            f"agent tree archive member is not a regular file: {entry.filename!r}")
+            stat.S_IFMT(attributes) == stat.S_IFREG and entry["made"] >> 8 == ZIP_UNIX
+            and not (entry["flags"] & 0x2041) and entry["method"] in (ZIP_STORED, ZIP_DEFLATED)
+            and not (entry["external"] & 0x18),
+            f"agent tree archive member is not a regular file: {name!r}")
         intake._require(attributes & 0o7777 == int(fact["mode"], 8),
-                        f"agent tree archive member mode mismatch: {entry.filename!r}")
-        intake._require(entry.file_size == fact["size"],
-                        f"agent tree archive member size mismatch: {entry.filename!r}")
+                        f"agent tree archive member mode mismatch: {name!r}")
+        intake._require(entry["usize"] == fact["size"],
+                        f"agent tree archive member size mismatch: {name!r}")
+        intake._require(
+            entry["version"] == ZIP_VERSION and entry["made"] & 0xFF == ZIP_VERSION
+            and entry["flags"] == 0 and entry["method"] == ZIP_DEFLATED
+            and (entry["time"], entry["date"]) == (ZIP_TIME, ZIP_DATE)
+            and entry["extra"] == 0 and entry["comment"] == 0 and entry["disk"] == 0
+            and entry["internal"] == 0
+            and entry["external"] == (stat.S_IFREG | int(fact["mode"], 8)) << 16
+            and entry["csize"] != 0xFFFFFFFF and entry["usize"] != 0xFFFFFFFF,
+            f"agent tree archive central header is not the packer's: {name!r}")
+        intake._require(name == wanted,
+                        f"agent tree archive members are not in order: {name!r}")
+        intake._require(entry["offset"] == expected,
+                        f"agent tree archive members are not contiguous: {name!r}")
+        entry["data"] = expected + _LOCAL.size + len(name)
+        expected = entry["data"] + entry["csize"]
+    intake._require(expected == central_offset,
+                    "agent tree archive members are not contiguous with the "
+                    "central directory")
     return entries
 
 
-def _measure_member(archive, entry, fact, output=None):
-    """Read one member up to its listed size; require that size and digest."""
-    try:
-        with archive.open(entry) as incoming:
-            measured = producer._measure(incoming, output, fact["size"])
-    except producer.Refused:
-        raise Refused(f"agent tree archive member size mismatch: "
-                      f"{entry.filename!r}") from None
-    intake._require(measured[0] == fact["size"],
-                    f"agent tree archive member size mismatch: {entry.filename!r}")
-    intake._require(measured[1] == fact["sha256"],
-                    f"agent tree archive member digest mismatch: {entry.filename!r}")
+def _local(stream, entry):
+    """Require a member's local header to repeat its central header exactly."""
+    name = entry["name"].encode("ascii")
+    raw = _read_exact(stream, entry["offset"], _LOCAL.size + len(name))
+    fields = _LOCAL.unpack_from(raw)
+    intake._require(
+        fields == (b"PK\x03\x04", entry["version"], entry["flags"], entry["method"],
+                   entry["time"], entry["date"], entry["crc"], entry["csize"],
+                   entry["usize"], len(name), 0)
+        and raw[_LOCAL.size:] == name,
+        f"agent tree archive local header differs from its central header: "
+        f"{entry['name']!r}")
+
+
+def _inflate(stream, entry, fact, output=None):
+    """Inflate one member; require exactly its declared sizes, CRC and digest.
+
+    At most the declared size is ever produced. The stream must end exactly
+    at the compressed size: no input left over, none missing.
+    """
+    name = entry["name"]
+    problem = f"agent tree archive member stream does not end at its declared sizes: {name!r}"
+    stream.seek(entry["data"])
+    inflater = zlib.decompressobj(-15)
+    digest, crc, total, remaining = hashlib.sha256(), 0, 0, entry["csize"]
+    while remaining and not inflater.eof:
+        chunk = stream.read(min(BLOCK, remaining))
+        intake._require(bool(chunk), "agent tree archive is truncated")
+        remaining -= len(chunk)
+        while chunk and not inflater.eof:
+            # One more byte than is still allowed: enough to see an overrun,
+            # and never more than a block.
+            block = inflater.decompress(chunk, min(BLOCK, fact["size"] - total + 1))
+            total += len(block)
+            intake._require(total <= fact["size"],
+                            f"agent tree archive member size mismatch: {name!r}")
+            digest.update(block)
+            crc = zlib.crc32(block, crc)
+            if output is not None:
+                output.write(block)
+            chunk = inflater.unconsumed_tail
+            intake._require(bool(block) or not chunk or inflater.eof, problem)
+    intake._require(inflater.eof and remaining == 0 and not inflater.unused_data
+                    and not inflater.unconsumed_tail, problem)
+    intake._require(total == fact["size"],
+                    f"agent tree archive member size mismatch: {name!r}")
+    intake._require(crc == entry["crc"],
+                    f"agent tree archive member checksum mismatch: {name!r}")
+    intake._require("sha256:" + digest.hexdigest() == fact["sha256"],
+                    f"agent tree archive member digest mismatch: {name!r}")
 
 
 def _apply_mode(path, mode):
     path.chmod(mode)
 
 
-def _open_archive(path, sha256, size, files, visit):
-    """Open the ZIP whose bytes are ``sha256``; call ``visit`` for each member.
+def _open_archive(path, sha256, size, files, visit=None):
+    """Check the archive whose bytes are ``sha256``; inflate every member.
 
-    The digest is measured on the descriptor the ZIP is then read from, so
-    the checked bytes are the read bytes.
+    The digest is measured on the descriptor the members are then read from,
+    so the checked bytes are the read bytes. Every header is checked before
+    the first member is inflated; ``visit(entry, fact)`` returns where a
+    member's bytes go (None: they are only measured).
     """
     try:
         with producer._regular(path) as stream:
@@ -313,18 +454,19 @@ def _open_archive(path, sha256, size, files, visit):
                 raise Refused("agent tree archive size is out of bounds") from None
             intake._require(measured == (size, sha256),
                             "agent tree archive digest mismatch")
-            stream.seek(0)
-            with ZipFile(stream) as archive:
-                for entry in _members(archive, files):
-                    visit(archive, entry, files[entry.filename])
+            entries = _central(stream, size, files)
+            for entry in entries:
+                _local(stream, entry)
+            for entry in entries:
+                fact = files[entry["name"]]
+                if visit is None:
+                    _inflate(stream, entry, fact)
+                else:
+                    visit(stream, entry, fact)
     except Refused:
         raise
-    except (BadZipFile, OSError, EOFError, ValueError, NotImplementedError,
-            RuntimeError, producer.Refused):
+    except (OSError, EOFError, ValueError, struct.error, zlib.error, producer.Refused):
         raise Refused("agent tree archive cannot be read") from None
-    except Exception as error:  # zlib raises its own class.
-        raise Refused("agent tree archive cannot be read") from error
-
 
 
 # ---- The Visual C++ runtime of a Windows tree ----
@@ -412,8 +554,7 @@ def pack_tree(agent, out: Path, *, tools, source=None, source_revision=None,
         size, digest = package_tools._file_digest(archive, MAX_ARCHIVE_BYTES)
     except (OSError, ValueError):
         raise Refused("agent tree archive cannot be written") from None
-    _open_archive(archive, digest, size, files,
-                  lambda zipped, entry, fact: _measure_member(zipped, entry, fact))
+    _open_archive(archive, digest, size, files)
     raw = _encode({
         "schemaVersion": 1, "kind": RECORD_KIND, "selfAttested": True,
         "target": agent.target,
@@ -515,11 +656,11 @@ def load_tree(archive: Path, record: Path, work: Path, *, tree_sha256: str,
     package_tools._new_directory(work)
     root = work / "mastra-agent"
 
-    def unpack(zipped, entry, fact):
-        destination = root.joinpath(*entry.filename.split("/"))
+    def unpack(stream, entry, fact):
+        destination = root.joinpath(*entry["name"].split("/"))
         destination.parent.mkdir(parents=True, exist_ok=True)
         with destination.open("xb") as output:
-            _measure_member(zipped, entry, fact, output)
+            _inflate(stream, entry, fact, output)
         _apply_mode(destination, int(fact["mode"], 8))
 
     try:
