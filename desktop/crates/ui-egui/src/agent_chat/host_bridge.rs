@@ -195,15 +195,12 @@ struct ChatBackend {
     helper: Option<String>,
     /// The ACP worker binds each request to the stamp captured by the owning window.
     acp_document: Option<DocumentStamp>,
-    /// The window's live readiness, account epoch and the pins a turn carried. The catalog no
-    /// longer reads them (the session lists once, before the hand-off binds); the pin still
-    /// travels on each request and the window judges it on the call.
-    #[allow(dead_code)]
+    /// The window's live readiness, account epoch and the pins a turn carried. The catalog is
+    /// offered whenever a turn can reach the window, but a call is answered at once with the
+    /// window's plain refusal while the pins say it cannot be taken.
     work_ready: std::sync::Arc<std::sync::atomic::AtomicU64>,
     work_expected: std::sync::Arc<std::sync::atomic::AtomicU64>,
-    #[allow(dead_code)]
     work_account: std::sync::Arc<std::sync::atomic::AtomicU64>,
-    #[allow(dead_code)]
     work_expected_account: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
@@ -211,7 +208,11 @@ impl ChatBackend {
     fn raw_call(&mut self, method: &str, mut params: Value, work_label: Option<&str>) -> Result<Value, String> {
         let turn = self.state.current()?;
         let mut stamped = false;
-        if let Some(stamp) = self.acp_document.as_ref()
+        // A Work Items call carries its own capture and document pin; it does not take the
+        // generic guarded `expectedDocument` precondition, whose allowlist would refuse it.
+        let work = work_label.is_some();
+        if !work
+            && let Some(stamp) = self.acp_document.as_ref()
             && let Some(envelope) = params.as_object_mut()
         {
             // The caller's own precondition stays first: advancing it here would let a request
@@ -266,6 +267,11 @@ impl ChatBackend {
         request.chat_turn = Some(turn.active);
         // The pin belongs to the turn that queued this call, not to the window at approval.
         request.work_admission = Some(self.work_expected.load(std::sync::atomic::Ordering::Acquire));
+        // The design the packaged call was made on goes with it, so the Work Items capture
+        // cannot take it on a revision the agent never saw.
+        if work {
+            request.work_document = self.acp_document.clone();
+        }
         if self.tools.send(request).is_err() {
             push_event(&self.events, bridge_result(&id, &title, false, work_label.is_none().then_some("the agent chat bridge is closed")));
             return Err("not run: the agent chat bridge is closed".into());
@@ -382,7 +388,8 @@ impl Backend for ChatBackend {
     fn host_tools(&self) -> Vec<Value> {
         // One MCP session lists its tools once, when the chat opens. The hand-off later binds the
         // goal in that same session without starting a new one, so a bridge with host provenance
-        // offers the catalog up front; every call is admitted by the window when it arrives.
+        // offers the catalog up front. A call is judged when it arrives: one the window cannot
+        // take is answered with its plain refusal, never captured or billed.
         if self.provenance.is_some() {
             crate::work_items_session::dispatch::tool_catalog().collect()
         } else {
@@ -391,13 +398,25 @@ impl Backend for ChatBackend {
     }
 
     fn call_host_tool(&mut self, name: &str, args: &Value) -> Option<Value> {
-        // Only a bridge with host provenance carries the desktop's authority. A call that arrives
-        // before the goal is bound or the window is ready travels to the window like any other and
-        // gets its existing plain refusal there; this side never decides the admission.
+        // Only a bridge with host provenance carries the desktop's authority. A call from a lane
+        // without it is not this tool at all: the generic path refuses the unknown name.
         if self.provenance.is_none() {
             return None;
         }
+        // The packaged agent is offered `work_item_list`, its names allow no dot; from here it is
+        // the exact command, so it takes this host path and not the generic command route.
+        let name = crate::work_items_session::dispatch::command_of_agent_tool(name).unwrap_or(name);
         let label = crate::work_items_session::dispatch::tool_label(name)?;
+        // The window judges the call, but one it plainly cannot take now (no goal bound, the
+        // window not ready, another account epoch) is answered here at once: no capture, no
+        // admission and no billing row for it. The pins belong to the turn, not the window.
+        let ready = self.work_ready.load(std::sync::atomic::Ordering::Acquire);
+        let expected = self.work_expected.load(std::sync::atomic::Ordering::Acquire);
+        let account = self.work_account.load(std::sync::atomic::Ordering::Acquire);
+        let expected_account = self.work_expected_account.load(std::sync::atomic::Ordering::Acquire);
+        if expected == 0 || ready != expected || account != expected_account {
+            return Some(crate::work_items_session::dispatch::unavailable_default());
+        }
         let context = self.tool_context(name);
         self.begin_tool_call(context.as_ref(), None);
         let result = self.raw_call("engine.execute", json!({"command":name,"params":args}), Some(label));
@@ -550,6 +569,9 @@ fn before_work(details: &Value) -> bool {
                 | "UNSAFE_TO_START"
                 | "OPERATION_CONFLICT"
                 | "CAPABILITY_DENIED"
+                // The Work Items refusal for a window that cannot take the call now: it was
+                // decided before anything was captured, so the design cannot have changed.
+                | "WORK_NOT_AVAILABLE"
         )
     })
 }

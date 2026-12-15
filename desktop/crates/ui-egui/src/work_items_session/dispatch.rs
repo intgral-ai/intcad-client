@@ -183,6 +183,41 @@ pub(crate) fn tool_label(command: &str) -> Option<&'static str> {
         .map(Kind::label)
 }
 
+/// The packaged Assistant's own spelling of a Work Items tool: its names allow only
+/// `^[a-z][a-z0-9_]{0,63}$`, so `work_item.list` loses its dot (`work_item_list`). `None` for
+/// anything that is not exactly one of these commands.
+pub(crate) fn agent_tool_name(command: &str) -> Option<String> {
+    Kind::from_command(command)
+        .filter(|kind| kind.command() == command)
+        .map(|kind| kind.command().replace('.', "_"))
+}
+
+/// The exact command a mapped name names ([`agent_tool_name`]); any other name is none of these.
+pub(crate) fn command_of_agent_tool(name: &str) -> Option<&'static str> {
+    Kind::ALL.iter().copied().find(|kind| kind.command().replace('.', "_") == name).map(Kind::command)
+}
+
+/// [`tool_catalog`] under the names the packaged agent accepts ([`agent_tool_name`]).
+pub(crate) fn agent_tool_catalog() -> impl Iterator<Item = Value> {
+    tool_catalog().filter_map(|mut tool| {
+        let name = agent_tool_name(tool["name"].as_str()?)?;
+        tool["name"] = json!(name);
+        Some(tool)
+    })
+}
+
+/// The plain refusal for a Work Items action the window cannot take now: [`Reason::Unavailable`]
+/// in the app's own language.
+pub(crate) fn unavailable(app: &SolveApp) -> Value {
+    WorkFailure::new(Reason::Unavailable).response(app)
+}
+
+/// The same refusal where no window is at hand (the bridge, before it captures or submits
+/// anything): the default language's words, the ones the window would give for this reason.
+pub(crate) fn unavailable_default() -> Value {
+    WorkFailure::new(Reason::Unavailable).response_in(crate::i18n::Locale::for_language(""))
+}
+
 pub(crate) fn approval_title(app: &SolveApp, command: &str) -> String {
     let key = Kind::from_command(command)
         .map(|kind| kind.command().trim_start_matches("work_item."))
@@ -258,6 +293,10 @@ impl WorkFailure {
     }
 
     fn response(self, app: &SolveApp) -> Value {
+        self.response_in(crate::i18n::Locale::for_language(&app.preferences.language))
+    }
+
+    fn response_in(self, locale: crate::i18n::Locale) -> Value {
         let (code, message) = match self.reason {
             Reason::Unavailable => ("WORK_NOT_AVAILABLE", "ui.window_work_action_unavailable"),
             Reason::OwnedByAnotherConversation => (
@@ -293,7 +332,6 @@ impl WorkFailure {
             Reason::Dirty => ("SAVE_OR_DISCARD", "ui.window_work_action_save_or_discard"),
             Reason::Unverified => ("RESULT_UNVERIFIED", "ui.window_work_action_unverified"),
         };
-        let locale = crate::i18n::Locale::for_language(&app.preferences.language);
         let mut message = locale.format(message, &[]);
         if self.reason == Reason::WaitForDecision && !self.unintegrated_tickets.is_empty() {
             message.push(' ');
@@ -588,7 +626,12 @@ fn check_conversation(app: &SolveApp) -> Result<(), WorkFailure> {
     Ok(())
 }
 
-pub(crate) fn capture(app: &mut SolveApp, params: &Value, admission: Option<u64>) -> Result<Pending, WorkFailure> {
+pub(crate) fn capture(
+    app: &mut SolveApp,
+    params: &Value,
+    admission: Option<u64>,
+    document: Option<solidcraft_engine::DocumentStamp>,
+) -> Result<Pending, WorkFailure> {
     check_conversation(app)?;
     let binding = app
         .work_items_session
@@ -616,7 +659,9 @@ pub(crate) fn capture(app: &mut SolveApp, params: &Value, admission: Option<u64>
         pin: selection_pin(app, &lease, kind),
         action,
         lease,
-        document: app.session.document_stamp(),
+        // The packaged Assistant's call is pinned to the design it was made on, so the pump
+        // cannot take it on another revision; the host bridge lane pins at capture.
+        document: document.unwrap_or_else(|| app.session.document_stamp()),
         readiness: admission.unwrap_or(0),
     })
 }

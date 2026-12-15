@@ -3607,10 +3607,10 @@ fn pump_tools(app: &mut SolveApp) {
         // engine runs are the registered one, whatever `command`/`id` and casing arrived.
         gate::canonicalize(&req.method, &mut req.params);
         #[cfg(not(target_arch = "wasm32"))]
-        // A work tool the bridge forwarded for a bound goal. The bridge offers these tools when
-        // the chat opens, before the hand-off binds; `project_command` is the same command only
-        // once the window is ready, so an early call takes the plain refusal below instead of
-        // the generic route.
+        // A work tool the bridge forwarded: a bound goal, or a chat the hand-off has not bound
+        // yet. The bridge offers these tools when the chat opens, before the hand-off binds;
+        // `project_command` is the same command only once the window is ready, so an early call
+        // takes the plain refusal below instead of the generic route.
         let window_command = (req.dedicated_window_work && req.method == "engine.execute")
             .then(|| gate::command_of(&req.params))
             .flatten()
@@ -3643,16 +3643,17 @@ fn pump_tools(app: &mut SolveApp) {
             req.chat_turn = Some(Arc::clone(&turn.active));
         }
         // The bridge offers the Work Items tools as soon as the chat opens. A call that arrives
-        // before the hand-off binds the goal, or before the window is ready for it, is the
-        // window's existing plain refusal: it never takes the generic command route.
+        // before the hand-off binds the goal, or while the window cannot take it, is answered
+        // here at once with the window's plain refusal: nothing is captured, submitted or
+        // billed, and it never takes the generic command route. The bridge answers its own
+        // not-ready case the same way.
         #[cfg(not(target_arch = "wasm32"))]
         if window_command.is_some() && project_command.is_none() {
             if previewing {
                 let _ = req.reply.send(review::refusal());
                 continue;
             }
-            req.window_work = Some(crate::work_items_session::dispatch::capture(app, &req.params, req.work_admission));
-            crate::work_items_session::dispatch::submit(app, req);
+            let _ = req.reply.send(crate::work_items_session::dispatch::unavailable(app));
             continue;
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -3685,6 +3686,10 @@ fn pump_tools(app: &mut SolveApp) {
             let _ = req.reply.send(review::refusal());
             continue;
         }
+        // A Work Items write is pinned to the design the packaged call was made on; a read
+        // concerns the project's records, so it pins the design the window takes it on.
+        #[cfg(not(target_arch = "wasm32"))]
+        let work_document = if project_command == Some(true) { req.work_document.clone() } else { None };
         let verdict = match raw {
             gate::Verdict::Run { change: true }
                 if project_command == Some(true) && req.entry == intcad_entitlement::EntryCategory::GuiBridgeMcp => {
@@ -3712,14 +3717,18 @@ fn pump_tools(app: &mut SolveApp) {
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 if project_command.is_some() {
-                    req.window_work = Some(crate::work_items_session::dispatch::capture(app, &req.params, req.work_admission));
+                    req.window_work = Some(crate::work_items_session::dispatch::capture(
+                        app, &req.params, req.work_admission, work_document.clone(),
+                    ));
                 }
                 hand_over(app, req);
             }
             gate::Verdict::Ask(title) => {
                 #[cfg(not(target_arch = "wasm32"))]
                 let title = if project_command.is_some() {
-                    req.window_work = Some(crate::work_items_session::dispatch::capture(app, &req.params, req.work_admission));
+                    req.window_work = Some(crate::work_items_session::dispatch::capture(
+                        app, &req.params, req.work_admission, work_document.clone(),
+                    ));
                     crate::work_items_session::dispatch::approval_title(app, &tool)
                 } else { title };
                 let chat = &mut app.agent_chat;

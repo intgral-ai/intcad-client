@@ -1991,7 +1991,8 @@ fn a_stale_page_generation_refuses_a_bridged_write() {
         "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
             "arguments":{"kind":"ticket","title":"Stale page"}}
     }));
-    let refused = settle_bridge_tool(&mut usable.app, &usable.ctx, request, Some(true));
+    // The bridge answers a call its turn's stale pin names at once, with the plain refusal.
+    let refused = settle_bridge_tool(&mut usable.app, &usable.ctx, request, None);
     assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_NOT_AVAILABLE",
         "a stale generation is refused in plain words: {refused}");
     assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the stale write changed no ref");
@@ -2615,7 +2616,7 @@ fn closing_and_reopening_the_rail_restores_readiness_in_a_new_generation() {
             "arguments":{"kind":"ticket","title":"Old turn after reopen"}}
     }));
     let refused = super::work_items_record_tests::settle_bridge_tool(
-        &mut usable.app, &usable.ctx, request, Some(true),
+        &mut usable.app, &usable.ctx, request, None,
     );
     assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_NOT_AVAILABLE",
         "the old turn is not revived: {refused}");
@@ -9452,7 +9453,7 @@ fn a_packaged_work_item_read_and_write_stay_on_the_goal_copy() {
     assert!(WorkItems::open(&usable.root).unwrap().load(ticket).is_ok(), "the ticket is in the goal's project");
     assert_eq!(usable.git.resolve("refs/heads/main").unwrap(), destination, "the destination was not written");
     assert_ne!(usable.git.text(&["show-ref"]).unwrap(), before, "the goal's copy recorded the ticket");
-    assert_eq!(billing.began(), 1, "only the admitted write was billed");
+    assert_eq!(billing.began(), 2, "the admitted read and write were each billed once");
 }
 
 #[test]
@@ -9466,6 +9467,7 @@ fn a_packaged_work_item_call_after_sign_out_writes_nothing() {
     let before = usable.git.text(&["show-ref"]).unwrap();
     // The person signs out while the turn's pins still name the ready, signed-in window.
     usable.app.account = ui::account::State::default();
+    ui::tickets::test_account_changed(&mut usable.app);
     usable.app.logic(&usable.ctx);
     let document = usable.app.session.document_stamp();
     let request = ui::agent_chat::test_packaged_cad_tool(
@@ -9529,7 +9531,7 @@ fn a_packaged_call_bound_to_another_design_revision_writes_nothing() {
     let request = ui::agent_chat::test_packaged_cad_tool(
         &mut usable.app, scope, at_call, "work_item_create", json!({"kind":"ticket","title":"On another revision"}),
     );
-    let refused = settle_bridge_tool(&mut usable.app, &usable.ctx, request, None);
+    let refused = settle_bridge_tool(&mut usable.app, &usable.ctx, request, Some(true));
     assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_CHANGED", "{refused}");
     assert_eq!(billing.began(), 0, "the stale call opened no billing operation");
     assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the stale call wrote nothing");

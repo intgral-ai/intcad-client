@@ -579,8 +579,9 @@ impl AcpBackend {
         });
         // A guessing session is never handed the design's tools.
         if self.cad.is_some() && !guesses {
-            // The part tickets' tools go only with the Tickets block (part tickets on).
-            params["_meta"]["intcad"]["cadBridge"] = json!({"version":1,"tools":acp::bridge_tools(self.tickets.is_some())});
+            // The part tickets' tools go only with the Tickets block (part tickets on); the Work
+            // Items catalog goes with it too, under the packaged agent's safe names.
+            params["_meta"]["intcad"]["cadBridge"] = json!({"version":1,"tools":self.cad_bridge_tools()});
         }
         // INT-1533: the tools whose calls the app never runs here are not offered: a save, which
         // is the person's (the guard refuses `file.save`), and `check_parameters`, whose later
@@ -598,6 +599,30 @@ impl AcpBackend {
         if let Some(cad) = &mut self.cad {
             cad.retire();
         }
+    }
+
+    /// The design's tools this session is handed (`_meta.intcad.cadBridge`): `acp::bridge_tools`
+    /// and, with the Tickets block, the Work Items catalog under the packaged agent's own names
+    /// (`work_item.list` → `work_item_list`: its tool names allow no dot). That agent accepts at
+    /// most 128 tools; a mapped name that would collide with a design tool is not offered.
+    fn cad_bridge_tools(&self) -> Vec<Value> {
+        let tickets = self.tickets.is_some();
+        let mut tools = acp::bridge_tools(tickets);
+        if tickets {
+            let mut names: std::collections::BTreeSet<String> =
+                tools.iter().filter_map(|tool| tool["name"].as_str().map(str::to_owned)).collect();
+            for tool in crate::work_items_session::dispatch::agent_tool_catalog() {
+                if tools.len() >= 128 {
+                    break;
+                }
+                if let Some(name) = tool["name"].as_str().map(str::to_owned)
+                    && names.insert(name)
+                {
+                    tools.push(tool);
+                }
+            }
+        }
+        tools
     }
 
     fn end_cad_prompt(&mut self, id: u64) {
