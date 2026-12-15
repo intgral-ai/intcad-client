@@ -68,7 +68,8 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Protocol
+from types import MappingProxyType
+from typing import Mapping, Protocol
 from urllib.request import ProxyHandler, Request, build_opener
 
 import linux_build_payload as payload
@@ -170,6 +171,7 @@ class ReleaseInputs:
     run_id: int
     run_attempt: int
     workflow_sha: str
+    created_at: str
     binding: dict[str, object]
     binding_sha256: str
     admission: dict[str, object]
@@ -312,6 +314,7 @@ def load_release(
         run_id=run_id,
         run_attempt=1,
         workflow_sha=state["workflow_sha"],
+        created_at=state["created_at"],
         binding=binding,
         binding_sha256=binding_sha256,
         admission=admission,
@@ -364,6 +367,120 @@ def export_candidate(repository: Path, release: ReleaseInputs,
     intake._require(intake._sha(raw) == binding["lockSha256"],
                     "exported Desktop lock differs from the approved lock")
     return destination
+
+
+@dataclass(frozen=True)
+class CandidateTree:
+    """An exported candidate tree that hashed to the admitted Git tree."""
+
+    root: Path
+    tree: str
+    blobs: Mapping[str, tuple[str, str]]
+
+
+def read_candidate(source: Path, release: ReleaseInputs) -> CandidateTree:
+    """Re-hash an exported tree and require the admitted Git tree identity.
+
+    Every file below ``source`` is read and hashed as a Git blob, the Git tree
+    objects are rebuilt from those blobs and the file modes, and the root tree
+    id must equal the binding's ``sourceTree``. So the directory is exactly
+    the admitted tree at the moment it is read: no file changed, added or
+    removed, no mode changed. Links, multiply linked files, modes other than
+    0644 and 0755 and empty directories, none of which an export holds, are
+    refused. ``blobs`` maps every path to its Git mode and blob id;
+    ``read_candidate_file`` uses it to verify a file again when it is read.
+    """
+    _require_posix()
+    intake._require(type(release) is ReleaseInputs, "invalid release inputs")
+    intake._require(isinstance(source, Path) and source.is_absolute(),
+                    "candidate source tree must be absolute")
+    admitted = release.binding.get("sourceTree")
+    intake._require(intake._matches(intake.COMMIT, admitted),
+                    "invalid admitted source tree")
+    blobs = {}
+    try:
+        info = source.lstat()
+    except OSError:
+        raise Refused("candidate source tree is missing") from None
+    intake._require(stat.S_ISDIR(info.st_mode),
+                    "candidate source tree is missing")
+    tree = _hash_directory(source, PurePosixPath(""), blobs)
+    intake._require(tree is not None and tree == admitted,
+                    "candidate source tree differs from the admitted tree")
+    return CandidateTree(root=source, tree=tree, blobs=MappingProxyType(blobs))
+
+
+def read_candidate_file(candidate: CandidateTree, relative: str,
+                        limit: int) -> bytes:
+    """Return one file of a read candidate tree, verified again as it is read.
+
+    The bytes returned are the bytes hashed: they and the file's mode must
+    still be the blob and mode the admitted tree lists for ``relative``, and
+    the file must lie in the tree itself, not behind a link.
+    """
+    intake._require(type(candidate) is CandidateTree, "invalid candidate tree")
+    entry = candidate.blobs.get(relative) if type(relative) is str else None
+    intake._require(entry is not None,
+                    f"candidate file {relative} is not in the admitted tree")
+    mode, oid = entry
+    path = candidate.root.joinpath(*relative.split("/"))
+    label = f"candidate file {relative}"
+    intake._require(
+        os.path.realpath(path)
+        == os.path.join(os.path.realpath(candidate.root), *relative.split("/")),
+        f"{label} is outside the candidate tree")
+    try:
+        with producer._regular(path) as stream:
+            info = os.fstat(stream.fileno())
+            intake._require(info.st_size <= limit,
+                            f"{label} exceeds its size limit")
+            raw = stream.read(limit + 1)
+    except (OSError, producer.Refused):
+        raise Refused(f"{label} differs from the admitted tree") from None
+    digest = hashlib.sha1(b"blob %d\0" % len(raw) + raw).hexdigest()
+    intake._require(
+        len(raw) == info.st_size and info.st_nlink == 1 and digest == oid
+        and stat.S_IMODE(info.st_mode) == (0o755 if mode == "100755" else 0o644),
+        f"{label} differs from the admitted tree")
+    return raw
+
+
+def _hash_directory(directory, relative, blobs):
+    """Return the Git tree id of one directory, recording its blobs."""
+    entries = []
+    try:
+        names = sorted(os.listdir(directory))
+        intake._require(len(blobs) + len(names) <= MAX_EXPORT_ENTRIES,
+                        "candidate source tree has too many entries")
+        for name in names:
+            path, inner = directory / name, relative / name
+            info = path.lstat()
+            if stat.S_ISDIR(info.st_mode):
+                oid = _hash_directory(path, inner, blobs)
+                intake._require(oid is not None,
+                                f"candidate source tree has an empty directory: {inner}")
+                entries.append((os.fsencode(name) + b"/", b"40000", oid))
+                continue
+            intake._require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1,
+                            f"candidate source entry is not a regular file: {inner}")
+            mode = {0o644: "100644", 0o755: "100755"}.get(stat.S_IMODE(info.st_mode))
+            intake._require(mode is not None,
+                            f"candidate source file has an unexpected mode: {inner}")
+            intake._require(info.st_size <= MAX_EXPORT_FILE_BYTES,
+                            "candidate source file is out of bounds")
+            with producer._regular(path) as stream:
+                oid = _blob_digest(stream, info.st_size, 40)
+            blobs[inner.as_posix()] = (mode, oid)
+            entries.append((os.fsencode(name), mode.encode("ascii"), oid))
+    except (OSError, producer.Refused):
+        raise Refused("candidate source tree cannot be read") from None
+    if not entries:
+        return None
+    # Git orders tree entries by name, a directory as if its name ended in "/".
+    body = b"".join(
+        mode + b" " + key.rstrip(b"/") + b"\0" + bytes.fromhex(oid)
+        for key, mode, oid in sorted(entries))
+    return hashlib.sha1(b"tree %d\0" % len(body) + body).hexdigest()
 
 
 def _require_posix():
@@ -428,7 +545,14 @@ def _validate_run(run, run_id):
                     "invalid release workflow SHA")
     _validate_referenced_workflows(run.get("referenced_workflows"),
                                    workflow_sha)
-    return {"workflow_sha": workflow_sha, "status": run["status"]}
+    # GitHub's creation time of the run: the release date packages record, so
+    # no producer clock reaches a package.
+    created_at = run.get("created_at")
+    intake._require(type(created_at) is str
+                    and _TIMESTAMP.fullmatch(created_at) is not None,
+                    "invalid release run creation time")
+    return {"workflow_sha": workflow_sha, "status": run["status"],
+            "created_at": created_at}
 
 
 def _validate_referenced_workflows(value, workflow_sha):
