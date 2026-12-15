@@ -7,8 +7,8 @@ await fixture(async function reviewDeliveryWaitsForTheGateOnBothSurfaces(page, p
   const show = async (goal, page1) => {
     const pin = { reference: `refs/heads/task/${goal.goal}`, tip: goal.seen };
     await push({ workItems: { context: '1', items: [{ id: goal.goal, title: goal.title, kind: 'goal', locations: [pin] }],
-      detail: { id: goal.goal, definition: { id: goal.goal, kind: 'goal', title: goal.title }, editTarget: pin,
-        locations: [pin], events: [] }, createBase: { reference: 'refs/heads/main', tip: 'head' }, error: null },
+      detail: page1 ? { id: goal.goal, definition: { id: goal.goal, kind: 'goal', title: goal.title }, editTarget: pin,
+        locations: [pin], events: [] } : null, createBase: { reference: 'refs/heads/main', tip: 'head' }, error: null },
       workItemsInbox: { loaded: true, generation: 7, goals: [goal], requests: [] },
       ...(page1 ? { workItemsGoalPage: 'page' } : {}) });
   };
