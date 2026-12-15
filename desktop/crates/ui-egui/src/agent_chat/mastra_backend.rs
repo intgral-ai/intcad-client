@@ -2324,6 +2324,13 @@ impl ChatBackend for MastraBackend {
 
     fn set_document(&mut self, document_id: &str, revision: u64) {
         self.document = document_stamp_from_native(document_id, revision).ok();
+        // The lane's own bridge pins a Work Items call to the stamp it had when it forwarded it.
+        if let Some(bridge) = &self.host_bridge {
+            bridge.set_document(self.document.as_ref().map(|stamp| solidcraft_engine::DocumentStamp {
+                document_id: stamp.document_id.as_str().to_owned(),
+                revision: stamp.revision.as_u64(),
+            }));
+        }
     }
 
     fn set_turn_control(&mut self, active: Arc<AtomicBool>) {

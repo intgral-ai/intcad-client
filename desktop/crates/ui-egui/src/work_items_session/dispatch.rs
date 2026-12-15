@@ -560,6 +560,12 @@ impl Pending {
     }
 
     fn check(&self, app: &mut SolveApp, resuming: bool) -> Result<(), WorkFailure> {
+        // The live readiness is recomputed here, not taken from the id the last frame cached: a
+        // person's inbox response can clear `loaded` after this call was captured and before it
+        // is approved. The approval must then refuse in plain words, without starting a billing
+        // intent for a window that can no longer take the call.
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::tickets::refresh_readiness(app);
         check_conversation(app)?;
         if app.quit_requested || (!resuming && app.docs.quitting.is_some()) {
             return Err(WorkFailure::new(Reason::Busy));

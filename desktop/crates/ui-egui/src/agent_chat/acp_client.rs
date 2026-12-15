@@ -142,13 +142,16 @@ struct CadReply {
     result: Receiver<(Result<Value, String>, bool)>,
 }
 
-/// A call of the turn that waits while an earlier one runs (INT-1530). It starts on the design
-/// as it is when its turn comes, not as it was when it arrived.
+/// A call of the turn that waits while an earlier one runs (INT-1530). A design tool starts on
+/// the design as it is when its turn comes; a Work Items call is judged on the design it arrived
+/// on, so a person's edit while it waited is not taken as its baseline.
 struct QueuedCad {
     turn: u64,
     rpc: Value,
     name: String,
     arguments: Value,
+    /// The design the call was made on, read when it arrived.
+    document: DocumentStamp,
 }
 
 /// Calls of one turn that may wait at once: the agent sends the calls of a step together.
@@ -676,8 +679,20 @@ impl AcpBackend {
             self.proc.send(&acp::reply_error(rpc, -32602, why));
             return;
         }
-        let (Some(turn), Some(name)) = (cad.turn.as_ref(), params["name"].as_str()) else { return };
-        let call = QueuedCad { turn: turn.prompt, rpc, name: name.to_string(), arguments: params["arguments"].clone() };
+        // The design the call arrived on goes with it: a Work Items call waiting behind another
+        // must never be judged on a revision the agent did not see when it made the call.
+        let (Some(turn), Some(name), Some(document)) =
+            (cad.turn.as_ref(), params["name"].as_str(), cad.document.clone())
+        else {
+            return;
+        };
+        let call = QueuedCad {
+            turn: turn.prompt,
+            rpc,
+            name: name.to_string(),
+            arguments: params["arguments"].clone(),
+            document,
+        };
         // INT-1530: calls sent together run one after another, in the order they came. The app
         // takes one request at a time from a turn anyway, and each call starts on the design its
         // predecessor left.
@@ -698,11 +713,16 @@ impl AcpBackend {
             self.proc.send(&acp::reply_error(call.rpc, -32603, ENDED_BEFORE));
             return;
         };
+        // A Work Items call keeps the stamp it arrived with: the window judges it against the
+        // design the agent saw, not one a person edited while it waited. Every other design tool
+        // still starts on the design its predecessor left (INT-1530).
+        let work = crate::work_items_session::dispatch::tool_label(&call.name).is_some()
+            || crate::work_items_session::dispatch::command_of_agent_tool(&call.name).is_some();
         let tools = cad.tools.clone();
         let active = Arc::clone(&turn.active);
-        let document = stamp.clone();
+        let document = if work && call.document.document_id == turn.document_id { call.document.clone() } else { stamp.clone() };
         let working_dir = self.cwd.clone();
-        let QueuedCad { turn: prompt, rpc, name, arguments } = call;
+        let QueuedCad { turn: prompt, rpc, name, arguments, .. } = call;
         let wake = Arc::clone(&cad.wake);
         let (tx, result) = std::sync::mpsc::sync_channel(1);
         // This check remains reusable within one active turn and is run only off the window.
@@ -1736,7 +1756,10 @@ mod tests {
         for running in [true, false] {
             let (tools, _requests) = std::sync::mpsc::channel();
             let (_tx, result) = std::sync::mpsc::sync_channel(1);
-            let waiting = |id: u64| QueuedCad { turn: 3, rpc: json!(id), name: "measure".into(), arguments: json!({}) };
+            let waiting = |id: u64| QueuedCad {
+                turn: 3, rpc: json!(id), name: "measure".into(), arguments: json!({}),
+                document: DocumentStamp { document_id: "d1".into(), revision: 7 },
+            };
             let mut cad = PackagedCad {
                 tools,
                 wake: Arc::new(|| {}),

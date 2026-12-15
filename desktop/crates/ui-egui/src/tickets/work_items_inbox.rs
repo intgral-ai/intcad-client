@@ -1017,7 +1017,8 @@ fn recorded_outcome(
 
 /// Accept a response from a trusted native panel. Success means the response was
 /// queued; the owner publishes its recorded outcome only after the worker returns.
-pub fn apply_human(app: &mut SolveApp, response: HumanResponse) -> Result<(), ResponseError> {    apply_human_with_submission(app, response, None, Vec::new())
+pub fn apply_human(app: &mut SolveApp, response: HumanResponse) -> Result<(), ResponseError> {
+    apply_human_with_submission(app, response, None, Vec::new())
 }
 
 fn apply_human_with_submission(

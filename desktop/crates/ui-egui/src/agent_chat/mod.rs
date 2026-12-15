@@ -3825,10 +3825,10 @@ fn pump_tools(app: &mut SolveApp) {
             let _ = req.reply.send(review::refusal());
             continue;
         }
-        // A Work Items write is pinned to the design the packaged call was made on; a read
-        // concerns the project's records, so it pins the design the window takes it on.
+        // Every Work Items call is pinned to the design it was made on, a read too: one answered
+        // against a revision the agent never saw would be a new baseline handed over unasked.
         #[cfg(not(target_arch = "wasm32"))]
-        let work_document = if project_command == Some(true) { req.work_document.clone() } else { None };
+        let work_document = if project_command.is_some() { req.work_document.clone() } else { None };
         let verdict = match raw {
             gate::Verdict::Run { change: true }
                 if project_command == Some(true) && req.entry == intcad_entitlement::EntryCategory::GuiBridgeMcp => {

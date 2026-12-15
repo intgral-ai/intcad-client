@@ -274,10 +274,13 @@ impl ChatBackend {
         request.chat_turn = Some(turn.active);
         // The pin belongs to the turn that queued this call, not to the window at approval.
         request.work_admission = Some(self.work_expected.load(std::sync::atomic::Ordering::Acquire));
-        // The design the packaged call was made on goes with it, so the Work Items capture
-        // cannot take it on a revision the agent never saw.
+        // The design the call was made on goes with it, so the Work Items capture cannot take it
+        // on a revision the agent never saw: the packaged lane's own arrival stamp, or the last
+        // window stamp the inherited lane saw when it forwarded the call.
         if work {
-            request.work_document = self.acp_document.clone();
+            request.work_document = self.acp_document.clone().or_else(|| {
+                self.turn_document.as_ref().and_then(|slot| slot.lock().ok().and_then(|stamp| stamp.clone()))
+            });
         }
         if self.tools.send(request).is_err() {
             push_event(&self.events, bridge_result(&id, &title, false, work_label.is_none().then_some("the agent chat bridge is closed")));
@@ -610,6 +613,9 @@ pub(crate) struct HostBridge {
     error: Arc<Mutex<Option<String>>>,
     events: Arc<Mutex<VecDeque<Event>>>,
     provenance: Arc<OnceLock<HostProvenance>>,
+    /// The window stamp this lane last saw, written each frame by its backend. A Work Items call
+    /// is pinned to the design it was forwarded on, not the one the window captures it on.
+    document: Arc<Mutex<Option<DocumentStamp>>>,
 }
 
 impl HostBridge {
@@ -660,6 +666,7 @@ impl HostBridge {
             let reader = host.try_clone().map_err(|error| format!("the Mastra bridge lane could not be cloned: {error}"))?;
             let writer = host.try_clone().map_err(|error| format!("the Mastra bridge lane could not be cloned: {error}"))?;
             let events = Arc::new(Mutex::new(VecDeque::new()));
+            let document = Arc::new(Mutex::new(None));
             let mut backend = ChatBackend {
                 tools,
                 state: Arc::clone(&state),
@@ -669,7 +676,7 @@ impl HostBridge {
                 forwarded: None,
                 helper: None,
                 acp_document: None,
-                turn_document: None,
+                turn_document: Some(Arc::clone(&document)),
                 // Plan 3 supplies the native readiness check and human controls.
                 work_ready: ready,
         work_expected: expected,
@@ -703,7 +710,14 @@ impl HostBridge {
                     }
                 })
                 .map_err(|error| format!("the Mastra bridge server could not start: {error}"))?;
-            Ok(Self { host, child: Some(child), state, error, events, provenance })
+            Ok(Self { host, child: Some(child), state, error, events, provenance, document })
+        }
+    }
+
+    /// The window stamp the lane last saw: a Work Items call it forwards is pinned to this design.
+    pub(crate) fn set_document(&self, document: Option<DocumentStamp>) {
+        if let Ok(mut slot) = self.document.lock() {
+            *slot = document;
         }
     }
 
