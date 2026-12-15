@@ -10305,3 +10305,135 @@ fn the_handoff_gives_up_after_sixty_seconds_with_a_plain_notice_and_no_turn() {
     assert!(notices.iter().any(|text| text == "The goal could not be opened for the assistant. Retry from Tickets."),
         "the give-up is the plain notice: {notices:?}");
 }
+
+/// The window's inbox re-read while the turn runs: the snapshot is not loaded (a person's
+/// response is in flight, as the real window showed while it said read-only), and the next
+/// read brings the same readiness key back.
+#[cfg(unix)]
+fn settle_inbox_re_read(usable: &mut Goal) {
+    ui::tickets::work_items_inbox::test_response_in_flight(&mut usable.app);
+    usable.app.logic(&usable.ctx);
+    assert_eq!(ui::tickets::test_readiness_generation(&usable.app), 0,
+        "the window publishes 0 while the inbox is re-reading");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while usable.state()["workItemsInbox"]["loaded"] != true {
+        usable.frame(vec![], false, |_| {});
+        usable.app.logic(&usable.ctx);
+        ui::tickets::poll_background(&mut usable.app, &usable.ctx);
+        assert!(Instant::now() < deadline, "the inbox re-read did not settle: {}", usable.state()["workItemsInbox"]);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // The frame after the read publishes the admission that read's key earns.
+    usable.app.logic(&usable.ctx);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_packaged_write_and_the_inbox_re_read_keep_the_turns_admission() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut usable = Goal::new();
+    bind_window_goal_on_copy(&mut usable);
+    let (billing, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    let pinned = ui::tickets::pin_readiness_generation(&mut usable.app);
+    assert_ne!(pinned, 0, "the turn starts on a ready window");
+    // The turn's first mapped call writes; the window records it and re-reads its inbox.
+    let document = usable.app.session.document_stamp();
+    let created = ui::agent_chat::test_packaged_cad_tool(
+        &mut usable.app, scope.clone(), document.clone(), "work_item_create",
+        json!({"kind":"ticket","title":"From the hand-off"}),
+    );
+    let created = settle_bridge_tool(&mut usable.app, &usable.ctx, created, Some(true));
+    assert_ne!(created["result"]["isError"], true, "the turn's write is admitted: {created}");
+    settle_inbox_re_read(&mut usable);
+    assert_eq!(ui::tickets::test_readiness_generation(&usable.app), pinned,
+        "the settled re-read returns the admission the turn pinned");
+    // The same turn's next mapped call is admitted, not revoked by the re-read.
+    let listed = ui::agent_chat::test_packaged_cad_tool(
+        &mut usable.app, scope, document, "work_item_list", json!({}),
+    );
+    let listed = settle_bridge_tool(&mut usable.app, &usable.ctx, listed, None);
+    assert_ne!(listed["result"]["isError"], true, "the same turn's later call is admitted: {listed}");
+    assert_eq!(billing.began(), 2, "the admitted write and read were each billed once");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_call_while_the_inbox_re_reads_is_refused_plainly_and_writes_nothing() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    bind_window_goal_on_copy(&mut usable);
+    let (billing, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    ui::tickets::work_items_inbox::test_response_in_flight(&mut usable.app);
+    usable.app.logic(&usable.ctx);
+    let document = usable.app.session.document_stamp();
+    let request = ui::agent_chat::test_packaged_cad_tool(
+        &mut usable.app, scope, document, "work_item_create",
+        json!({"kind":"ticket","title":"While the inbox reads"}),
+    );
+    let refused = super::work_items_record_tests::settle_bridge_tool(
+        &mut usable.app, &usable.ctx, request, None,
+    );
+    assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_NOT_AVAILABLE", "{refused}");
+    assert_eq!(refused["result"]["structuredContent"]["error"], "This Work Items action is not available in this window.");
+    assert_eq!(billing.began(), 0, "a call the window cannot take opened no billing operation");
+    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the refused call wrote nothing");
+}
+
+#[test]
+#[cfg(unix)]
+fn an_account_change_still_revokes_a_turn_that_survived_an_inbox_re_read() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut usable = Goal::new();
+    bind_window_goal_on_copy(&mut usable);
+    let (_billing, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    let pinned = ui::tickets::pin_readiness_generation(&mut usable.app);
+    // The turn writes first, so the re-read brings changed refs and restores the snapshot.
+    let document = usable.app.session.document_stamp();
+    let created = ui::agent_chat::test_packaged_cad_tool(
+        &mut usable.app, scope.clone(), document.clone(), "work_item_create",
+        json!({"kind":"ticket","title":"From the hand-off"}),
+    );
+    let created = settle_bridge_tool(&mut usable.app, &usable.ctx, created, Some(true));
+    assert_ne!(created["result"]["isError"], true, "the turn's write is admitted: {created}");
+    settle_inbox_re_read(&mut usable);
+    assert_eq!(ui::tickets::test_readiness_generation(&usable.app), pinned,
+        "the settled re-read returns the admission the turn pinned");
+    // A different account is a different readiness key: the pinned turn is revoked.
+    usable.app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
+    ui::tickets::test_account_changed(&mut usable.app);
+    ui::tickets::pass_host(&mut usable.app);
+    settle_ready_window(&mut usable);
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    let request = ui::agent_chat::test_packaged_cad_tool(
+        &mut usable.app, scope, document, "work_item_create",
+        json!({"kind":"ticket","title":"After the account change"}),
+    );
+    let refused = settle_bridge_tool(&mut usable.app, &usable.ctx, request, None);
+    assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_NOT_AVAILABLE",
+        "a key change still revokes the turn: {refused}");
+    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the revoked turn wrote nothing");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_packaged_session_offered_the_work_items_tools_lists_no_generic_ticket_tools() {
+    let offered = ui::agent_chat::test_packaged_session_new(Some("Part tickets are on."), false, true);
+    let names = packaged_tool_names(&offered);
+    assert!(names.iter().any(|name| name == "work_item_list"), "the Work Items tools are offered: {names:?}");
+    assert!(!names.iter().any(|name| name.starts_with("ticket_") || name.starts_with("goal_")),
+        "the generic ticket tools are not offered beside them: {names:?}");
+    // A session offered no Work Items tools (signed out) keeps today's ticket tools.
+    let signed_out = ui::agent_chat::test_packaged_session_new(Some("Part tickets are on."), false, false);
+    let plain = packaged_tool_names(&signed_out);
+    assert!(plain.iter().any(|name| name.starts_with("ticket_")),
+        "a session without the Work Items tools keeps the generic ticket tools: {plain:?}");
+    // A session without the Tickets block keeps getting none of them.
+    let no_tickets = ui::agent_chat::test_packaged_session_new(None, false, true);
+    let none = packaged_tool_names(&no_tickets);
+    assert!(!none.iter().any(|name| name.starts_with("ticket_") || name.starts_with("goal_")), "{none:?}");
+}
