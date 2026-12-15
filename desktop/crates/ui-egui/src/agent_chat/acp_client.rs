@@ -635,6 +635,10 @@ impl AcpBackend {
         let offer = tickets && provenance;
         let mut tools = acp::bridge_tools(tickets);
         if offer {
+            // The packaged lane offers the Work Items catalog under its own names; the generic
+            // ticket tools beside it would only be refused (`gate::request` never runs them for
+            // an agent), so the session that is offered the catalog is not offered them at all.
+            tools.retain(|tool| !tool["name"].as_str().is_some_and(acp::ticket_tool));
             let mut names: std::collections::BTreeSet<String> =
                 tools.iter().filter_map(|tool| tool["name"].as_str().map(str::to_owned)).collect();
             for tool in crate::work_items_session::dispatch::agent_tool_catalog() {

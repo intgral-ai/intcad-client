@@ -577,6 +577,10 @@ pub struct SolveApp {
     /// The last readiness key, so a change mints a new admission id.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) work_items_key: Option<crate::tickets::ReadinessKey>,
+    /// The readiness key that last earned an admission id, and that id: an identical key coming
+    /// back after a transient unready frame keeps the id a running turn pinned.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) work_items_admitted: Option<(crate::tickets::ReadinessKey, u64)>,
     /// The signed-in account epoch, refreshed each frame and pinned at the turn start.
     pub(crate) work_items_account: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub(crate) work_items_expected_account: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -928,6 +932,8 @@ impl SolveApp {
         let work_items_expected = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         #[cfg(not(target_arch = "wasm32"))]
         let work_items_key = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        let work_items_admitted = None;
         let work_items_account = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let work_items_expected_account = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         #[cfg(test)]
@@ -947,6 +953,8 @@ impl SolveApp {
             work_items_expected,
             #[cfg(not(target_arch = "wasm32"))]
             work_items_key,
+            #[cfg(not(target_arch = "wasm32"))]
+            work_items_admitted,
             work_items_account,
             work_items_expected_account,
             work_item_editor: None,

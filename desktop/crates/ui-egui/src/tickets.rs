@@ -517,7 +517,9 @@ pub(crate) fn work_items_ready(app: &SolveApp) -> bool {
 }
 
 /// Recompute the live admission id once a frame (or before a pin). The id is 0 while the window
-/// cannot admit, and changes whenever any readiness input changes.
+/// cannot admit, and changes whenever any readiness input changes. A transient unready frame
+/// that leaves every input as it was (an inbox re-read, a briefly absent account writer) keeps
+/// the id the running turn pinned: 0 is published meanwhile, and the same key mints no new id.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn refresh_readiness(app: &mut SolveApp) {
     #[cfg(feature = "test-support")]
@@ -530,12 +532,19 @@ pub(crate) fn refresh_readiness(app: &mut SolveApp) {
     }
     let key = readiness_key(app);
     if key != app.work_items_key {
-        app.work_items_key = key;
-        let id = if app.work_items_key.is_some() {
-            NEXT_ADMISSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
-        } else {
-            0
+        let id = match &key {
+            None => 0,
+            Some(key) => match app.work_items_admitted.as_ref() {
+                // The same key came back: the window was only transiently unready, so the turn
+                // that pinned this id is still the one running in it.
+                Some((admitted, id)) if admitted == key => *id,
+                _ => NEXT_ADMISSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
+            },
         };
+        if let Some(key) = key.clone() {
+            app.work_items_admitted = Some((key, id));
+        }
+        app.work_items_key = key;
         app.work_items_ready.store(id, std::sync::atomic::Ordering::Release);
     }
     app.work_items_account.store(account_pin(app), std::sync::atomic::Ordering::Release);
@@ -545,6 +554,7 @@ pub(crate) fn refresh_readiness(app: &mut SolveApp) {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn revoke_readiness(app: &mut SolveApp) {
     app.work_items_key = None;
+    app.work_items_admitted = None;
     app.work_items_ready.store(0, std::sync::atomic::Ordering::Release);
 }
 
