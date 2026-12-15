@@ -9548,7 +9548,7 @@ fn goal_delivery_preview_reply_is_a_read_for_the_saved_changes_banner() {
 #[test]
 #[cfg(unix)]
 fn a_packaged_session_offers_the_work_items_tools_under_agent_safe_names() {
-    let chat = ui::agent_chat::test_packaged_session_new(Some("Part tickets are on."), false, true);
+    let chat = ui::agent_chat::test_packaged_session_new(Some(ui::tickets::TICKETS_BLOCK), false, true);
     let bridge = &chat["params"]["_meta"]["intcad"]["cadBridge"];
     assert_eq!(bridge["version"], 1, "{chat}");
     let tools = bridge["tools"].as_array().expect("the packaged session is handed a catalog");
@@ -10477,8 +10477,9 @@ fn a_natural_handoff_admits_the_first_work_items_calls_in_its_turn() {
     assert!(!text.contains("ticket_") && !text.contains("goal_"), "the prompt names no tool the session was not offered: {text}");
     // Both calls belong to the turn the hand-off started, and the goal's row stays in the inbox.
     let deadline = Instant::now() + Duration::from_secs(30);
-    let mut first = None;
-    while first.is_none() {
+    // The turn's one write: a ticket under the bound goal, recorded as the agent.
+    let mut write = None;
+    while write.is_none() {
         usable.frame(vec![], false, |_| {});
         usable.app.logic(&usable.ctx);
         if let Some(handle) = ui::agent_chat::test_pump_in_app_tools(&mut usable.app) {
@@ -10490,13 +10491,20 @@ fn a_natural_handoff_admits_the_first_work_items_calls_in_its_turn() {
         if let Some(callback) = packaged_callback_id(&lines, 901)
             && let Some(reply) = packaged_reply_for(&lines, &callback)
         {
-            first = Some(reply);
+            write = Some(reply);
         }
         assert!(Instant::now() < deadline, "the first Work Items call never answered: {:?}", usable.app.agent_chat.state());
         std::thread::sleep(Duration::from_millis(2));
     }
-    let first = first.expect("the first reply");
-    assert_ne!(first["result"]["isError"], true, "the first Work Items call of the turn is admitted: {first}");
+    let write = write.expect("the write's reply");
+    assert_ne!(write["result"]["isError"], true, "the write of the turn is admitted: {write}");
+    let created = &write["result"]["structuredContent"]["item"];
+    assert!(created["links"].as_array().is_some_and(|links| links.iter().any(|link| link["rel"] == "parent" && link["id"] == goal)),
+        "the ticket hangs under the bound goal: {write}");
+    let version = write["result"]["structuredContent"]["version"].as_str().expect("the ticket's version");
+    let message = usable.git.text(&["show", "-s", "--format=%B", version]).unwrap();
+    let actor = intcad_project::work_items::actor::actor_of_commit(&message).unwrap();
+    assert_eq!(actor.agent.as_deref(), Some("fake"), "the ticket is recorded as the running agent: {message}");
     // A routine inbox scan runs before the agent's later call in the same turn.
     let before = usable.state()["workItemsInbox"]["generation"].clone();
     let scanned = Instant::now() + Duration::from_secs(15);
@@ -10508,7 +10516,8 @@ fn a_natural_handoff_admits_the_first_work_items_calls_in_its_turn() {
         std::thread::sleep(Duration::from_millis(5));
     }
     let later = Instant::now() + Duration::from_secs(20);
-    let second = loop {
+    // The turn's one read, after the inbox's own re-read.
+    let read = loop {
         usable.frame(vec![], false, |_| {});
         usable.app.logic(&usable.ctx);
         ui::tickets::poll_background(&mut usable.app, &usable.ctx);
@@ -10522,7 +10531,7 @@ fn a_natural_handoff_admits_the_first_work_items_calls_in_its_turn() {
         assert!(Instant::now() < later, "the later Work Items call never answered");
         std::thread::sleep(Duration::from_millis(2));
     };
-    assert_ne!(second["result"]["isError"], true, "the later call of the same turn is admitted: {second}");
+    assert_ne!(read["result"]["isError"], true, "the later read of the same turn is admitted: {read}");
     let lines = chat_lines(&record);
     let callbacks: Vec<&Value> = lines.iter().filter(|line| line["method"] == "_intcad/cad/tool").collect();
     assert_eq!(callbacks.len(), 2, "two callbacks in one turn: {lines:?}");
@@ -10777,4 +10786,76 @@ fn the_assistants_own_edit_then_its_save_are_recorded_as_the_agent() {
     let actor = intcad_project::work_items::actor::actor_of_commit(&message).unwrap();
     assert_eq!(actor.agent.as_deref(), Some("fixture-agent"),
         "the save is recorded as the agent the window names for the Assistant: {message}");
+}
+
+#[test]
+#[cfg(unix)]
+fn the_handoff_names_the_bound_goal_to_the_model_only() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::bare();
+    usable.app.preferences.ai_features = true;
+    let (_billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    let record = ui::agent_chat::test_install_packaged_chat_reading_twice(&mut usable.app, &usable.ctx);
+    ui::agent_chat::new_chat(&mut usable.app);
+    drive_packaged_chat(&mut usable, &record, |lines, app| {
+        !packaged_results(lines, "session/new").is_empty() && app.agent_chat.state() == ui::agent_chat::State::Ready
+    });
+    let receipt = delegate(&mut usable);
+    let goal = receipt["item"].as_str().expect("the recorded goal").to_owned();
+    let action = open_assistant_action(&mut usable, &goal, None);
+    usable.send(action).unwrap();
+    await_preset(&mut usable);
+    let prompt = packaged_prompt(&chat_lines(&record), 0);
+    let text = prompt["params"]["prompt"][0]["text"].as_str().unwrap_or_default();
+    assert!(text.contains("Work Items goal"), "the first turn is told which goal it is on: {text}");
+    assert!(text.contains(&goal), "the context names the id the Work Items tools take: {text}");
+    assert!(text.contains("G01"), "and the goal's key: {text}");
+    let words: Vec<String> = usable.app.agent_chat.items.iter().filter_map(|item| match item {
+        ui::agent_chat::Item::User { text, .. } => Some(text.clone()),
+        _ => None,
+    }).collect();
+    assert!(words.iter().all(|words| !words.contains(&goal) && !words.contains("Work Items goal")),
+        "the person's own bubble stays plain: {words:?}");
+}
+
+#[test]
+#[cfg(unix)]
+fn the_bound_goal_is_marked_in_the_list() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut usable = Goal::new();
+    bind_window_goal_on_copy(&mut usable);
+    let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    let document = usable.app.session.document_stamp();
+    let listed = ui::agent_chat::test_packaged_cad_tool(&mut usable.app, scope, document, "work_item_list", json!({}));
+    let listed = settle_bridge_tool(&mut usable.app, &usable.ctx, listed, None);
+    assert_ne!(listed["result"]["isError"], true, "{listed}");
+    let items = listed["result"]["structuredContent"]["items"].as_array().expect("the list");
+    let bound = items.iter().find(|item| item["id"] == "goal").expect("the bound goal is listed");
+    assert_eq!(bound["bound"], true, "the list marks the goal the chat is bound to: {listed}");
+}
+
+#[test]
+#[cfg(unix)]
+fn the_packaged_prompt_names_only_offered_tools() {
+    // The real Tickets block, as the packaged session's system note carries it.
+    let note = ui::agent_chat::acp::session_note("", Some(ui::tickets::TICKETS_BLOCK));
+    for name in ["ticket_get", "ticket_list", "ticket_save", "ticket_move", "ticket_comment", "goal_close", "goal_round"] {
+        assert!(!note.contains(name), "the system note names `{name}`, which the packaged session is not offered: {note}");
+    }
+    // And the turn's model-only state names none either.
+    assert!(!ui::tickets::STATE_OPENS.contains("ticket_") && !ui::tickets::STATE_CLOSES.contains("ticket_"));
+}
+
+#[test]
+#[cfg(unix)]
+fn a_long_assistant_label_is_cut_to_a_valid_one() {
+    let mut usable = Goal::new();
+    let long = "A very long Assistant display name that goes on and on: it must not break the copy label";
+    ui::tickets::set_host_agent(&mut usable.app, Some(long));
+    let label = ui::agent_chat::test_work_actor_name(&usable.app);
+    assert!(label.chars().count() <= 64, "the contribution label takes at most 64 characters: {label:?}");
+    assert!(!label.contains(':') && !label.chars().any(char::is_control), "{label:?}");
+    assert!(!label.trim().is_empty());
 }

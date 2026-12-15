@@ -2273,6 +2273,13 @@ pub fn send(app: &mut SolveApp, ctx: &egui::Context, text: String) {
     let _ = send_with(app, ctx, text, None);
 }
 
+/// Host tests: the label the Work Items route would record for the Assistant.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_work_actor_name(app: &SolveApp) -> String {
+    work_actor_name(app)
+}
+
 /// The name a Work Items commit records for the Assistant: the agent the chat is running, in
 /// the form the actor trailer accepts (one line, no colons, at most 200 bytes). An agent that
 /// has not said its name yet records the built-in Assistant's.
