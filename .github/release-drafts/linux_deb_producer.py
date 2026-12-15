@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -15,6 +16,40 @@ ASSETS = FORMAT_TOOLS["deb"]
 def _run(argv, *, cwd, env, stdout):
     subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=stdout,
                    stderr=subprocess.DEVNULL, timeout=180, check=True)
+
+
+def _run_status(argv, *, cwd, env, stdout):
+    """Run one command to its end and return its exit status."""
+    return subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=stdout,
+                          stderr=subprocess.DEVNULL, timeout=180).returncode
+
+
+def _decode_rpm(tools, package, data, *, cwd, env):
+    """Write the package's cpio payload to ``data`` with the pinned rpm2cpio.
+
+    rpm2cpio 4.17 copies the whole decompressed payload and then exits 0 only
+    if the number of bytes it copied equals the package's recorded archive size
+    (rpm2cpio.c: ``ufdCopy(gzdi, fdo) == payload_size``); it prints nothing. The
+    pinned nfpm 2.47 (rpmpack 0.7.1) records the sum of the file sizes there,
+    not the size of the cpio archive, whatever compression the recipe names, so
+    rpm2cpio exits 1 on every package nfpm writes. The exit status is therefore
+    judged against the recorded size, read with the pinned rpm: 0 with that
+    many bytes written, or 1 with another number. Anything else is a decoder
+    failure. A short or damaged stream also gives 1 with another number; the
+    caller's complete readback (every member and digest, the trailer, nothing
+    after it) is what accepts the bytes.
+    """
+    with tempfile.TemporaryFile(dir=cwd) as header:
+        _run([tools / "rpm", "-qp", "--qf", "%{LONGARCHIVESIZE}", package],
+             cwd=cwd, env=env, stdout=header)
+        header.seek(0)
+        recorded = header.read(32)
+    _require(re.fullmatch(rb"[1-9][0-9]{0,18}", recorded) is not None,
+             "RPM records no archive size")
+    status = _run_status([tools / "rpm2cpio", package], cwd=cwd, env=env, stdout=data)
+    written = os.fstat(data.fileno()).st_size
+    _require(status in (0, 1) and (status == 0) == (written == int(recorded)),
+             "RPM payload decoder failed")
 
 
 def produce(*, assets, output, inputs, format_name="deb"):
@@ -65,9 +100,12 @@ def produce(*, assets, output, inputs, format_name="deb"):
                         header.seek(0)
                         _require(header.read(256) == f"intcad {version} x86_64".encode(),
                                  "RPM identity or architecture mismatch")
-                    decoder, verify = [tools / "rpm2cpio"], verify_rpm_data
+                    decoder, verify = None, verify_rpm_data
                 with tempfile.TemporaryFile(dir=work) as data:
-                    _run([*decoder, package], cwd=work, env=env, stdout=data)
+                    if decoder is None:
+                        _decode_rpm(tools, package, data, cwd=work, env=env)
+                    else:
+                        _run([*decoder, package], cwd=work, env=env, stdout=data)
                     data.seek(0)
                     verify(data, approval["files"])
                 _publish(result, output)

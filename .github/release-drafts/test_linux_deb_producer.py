@@ -8,7 +8,7 @@ from zipfile import ZipFile
 
 import linux_deb_producer as deb
 import linux_deb_workflow as workflow
-from test_linux_format_readback import pin
+from test_linux_format_readback import TRAILER, newc, pin
 
 
 class DebProducerTests(unittest.TestCase):
@@ -89,3 +89,67 @@ class DebProducerTests(unittest.TestCase):
                     result = deb.produce(assets=assets, output=output, inputs={})
                     self.assertEqual(result.name, "intcad-0.1.4-linux-x86_64.deb")
                     self.assertTrue(result.is_file())
+
+    def test_rpm_decoder_status_is_judged_against_the_recorded_archive_size(self):
+        # nfpm 2.47 records the sum of the file sizes as the archive size, and
+        # rpm2cpio 4.17 exits 1 whenever it copied another number of bytes.
+        raw = b"verified"
+        files = {"bin/intcad": {"sha256": pin(raw), "size": len(raw), "mode": "0755"}}
+        cpio = newc("/usr/bin/intcad", raw, 0o100755) + TRAILER
+        cases = {
+            "nfpm size, complete stream": (1, cpio, str(len(raw)), None),
+            "true size, clean exit": (0, cpio, str(len(cpio)), None),
+            "true size, failed exit": (1, cpio, str(len(cpio)), "decoder failed"),
+            "clean exit, other size": (0, cpio, str(len(raw)), "decoder failed"),
+            "other failure": (2, cpio, str(len(raw)), "decoder failed"),
+            "killed": (-9, cpio, str(len(raw)), "decoder failed"),
+            "truncated stream": (1, cpio[:-8], str(len(raw)), "truncated"),
+            "missing members": (1, TRAILER, str(len(raw)), "missing package members"),
+            "no recorded size": (1, cpio, "(none)", "archive size"),
+            "zero recorded size": (1, cpio, "0", "archive size"),
+        }
+        for label, (status, stream, recorded, error) in cases.items():
+            with self.subTest(label), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                assets = {}
+                for name in ("nfpm", "rpm", "rpm2cpio", "nfpm.yaml", "postinst.sh"):
+                    assets[name] = root / name
+                    assets[name].write_text(
+                        "layout: ${STAGE}/usr/bin/intcad" if name == "nfpm.yaml" else name)
+                approval = {"binding": {"version": "0.1.4"}, "files": files,
+                            "tools": {name: pin(path.read_bytes())
+                                      for name, path in assets.items()}}
+
+                @contextmanager
+                def stage(*args, **kwargs):
+                    tree = Path(kwargs["workspace"]) / "input-tree"
+                    (tree / "bin").mkdir(parents=True)
+                    yield tree, approval
+
+                def command(argv, *, cwd, env, stdout):
+                    if Path(argv[0]).name == "nfpm":
+                        Path(argv[-1]).write_bytes(b"\xed\xab\xee\xdbfixture")
+                    elif "%{LONGARCHIVESIZE}" in argv:
+                        stdout.write(recorded.encode())
+                    else:
+                        stdout.write(b"intcad 0.1.4 x86_64")
+
+                def decode(argv, *, cwd, env, stdout):
+                    self.assertEqual(Path(argv[0]).name, "rpm2cpio")
+                    stdout.write(stream)
+                    stdout.flush()
+                    return status
+
+                output = root / "published"
+                with patch.object(deb, "verified_format_stage", side_effect=stage), \
+                        patch.object(deb, "_run", side_effect=command), \
+                        patch.object(deb, "_run_status", side_effect=decode, create=True):
+                    if error is None:
+                        package = deb.produce(assets=assets, output=output,
+                                              inputs={}, format_name="rpm")
+                        self.assertEqual(package.name, "intcad-0.1.4-linux-x86_64.rpm")
+                    else:
+                        with self.assertRaisesRegex(deb.Refused, error):
+                            deb.produce(assets=assets, output=output,
+                                        inputs={}, format_name="rpm")
+                        self.assertFalse(output.exists())

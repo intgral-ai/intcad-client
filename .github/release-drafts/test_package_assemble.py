@@ -500,7 +500,7 @@ def data_tar(root):
 
 
 def newc(root):
-    """Stand in for ``rpm2cpio``: a newc stream of ``root/usr``."""
+    """Stand in for ``rpm2cpio`` on an nfpm package: absolute member names."""
     out = io.BytesIO()
 
     def member(name, mode, raw):
@@ -511,7 +511,7 @@ def newc(root):
 
     for path in sorted((root / "usr").rglob("*")):
         info = path.lstat()
-        member("./" + path.relative_to(root).as_posix(), info.st_mode,
+        member("/" + path.relative_to(root).as_posix(), info.st_mode,
                b"" if path.is_dir() else path.read_bytes())
     member("TRAILER!!!", 0, b"")
     return out.getvalue()
@@ -533,11 +533,22 @@ class LaneTests(Case):
                         self.assertEqual(env["VERSION"], "99.0.0")
                         Path(argv[-1]).write_bytes(magic + b"fixture")
                     elif name == "rpm":
-                        stdout.write(b"intcad 99.0.0 x86_64")
+                        # As nfpm: the recorded archive size is the file bytes.
+                        stdout.write(b"%d" % artifacts.total_bytes
+                                     if "%{LONGARCHIVESIZE}" in argv
+                                     else b"intcad 99.0.0 x86_64")
                     else:
-                        stdout.write(data_tar(cwd) if kind == "deb" else newc(cwd))
+                        stdout.write(data_tar(cwd))
 
-                with patch.object(deb_lane, "_run", side_effect=run):
+                def decode(argv, *, cwd, env, stdout):
+                    self.assertEqual(Path(argv[0]).read_bytes(),
+                                     TOOL_BYTES["rpm2cpio"])
+                    stdout.write(newc(cwd))
+                    stdout.flush()
+                    return 1
+
+                with patch.object(deb_lane, "_run", side_effect=run), \
+                        patch.object(deb_lane, "_run_status", side_effect=decode):
                     package = deb_lane.produce(
                         assets={name: staging / name
                                 for name in producer.FORMAT_TOOLS[kind]},
