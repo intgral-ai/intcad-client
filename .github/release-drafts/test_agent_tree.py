@@ -978,6 +978,105 @@ class RuntimePinTests(Case):
             self.pack(self.agent(WINDOWS, "b", files=files), "h")
 
 
+class FetchTests(Case):
+    """A smoke job takes the artifact by ID and digest before it reads a member."""
+
+    CONTEXT = {"run_id": 17, "attempt": 1, "workflow_sha": "a" * 40}
+
+    def artifact(self, handoff, extra=()):
+        buffer = io.BytesIO()
+        with ZipFile(buffer, "w", ZIP_STORED) as outer:
+            outer.writestr(agent_tree.RECORD_NAME, handoff.record.read_bytes())
+            outer.writestr(agent_tree.ARCHIVE_NAME, handoff.archive.read_bytes())
+            for name, raw in extra:
+                outer.writestr(name, raw)
+        return buffer.getvalue()
+
+    def reader(self, raw, **change):
+        case = self
+        record = {"id": 5, "name": "intcad-agent-tree-linux-x64", "expired": False,
+                  "size_in_bytes": len(raw), "digest": sha(raw),
+                  "workflow_run": {"id": 17, "repository_id": 1472230509,
+                                   "head_repository_id": 1472230509, "head_branch": "main",
+                                   "head_sha": "a" * 40}, **change}
+
+        class Reader:
+            routes = []
+
+            def fetch(self, path, limit):
+                self.routes.append(path)
+                return json.dumps(record).encode()
+
+            def download(self, path, limit, sink):
+                self.routes.append(path)
+                case.assertLessEqual(limit, agent_tree.MAX_ARTIFACT_BYTES)
+                sink.write(raw)
+
+        return Reader()
+
+    def fetch(self, reader, digest, name="in", artifact_id=5, platform="linux-x64"):
+        return agent_tree.fetch_handoff(reader, artifact_id, digest, platform,
+                                        self.root / name, self.CONTEXT)
+
+    def test_fetches_by_id_and_digest_then_takes_the_two_files(self):
+        _, handoff = self.pack()
+        raw = self.artifact(handoff)
+        reader = self.reader(raw)
+        archive, record = self.fetch(reader, sha(raw))
+        self.assertEqual(reader.routes, [
+            "repos/intgral-ai/intcad-client/actions/artifacts/5",
+            "repos/intgral-ai/intcad-client/actions/artifacts/5/zip"])
+        self.assertEqual((archive.read_bytes(), record.read_bytes()),
+                         (handoff.archive.read_bytes(), handoff.record.read_bytes()))
+        self.assertEqual({path.name for path in archive.parent.iterdir()},
+                         {agent_tree.ARCHIVE_NAME, agent_tree.RECORD_NAME})
+
+    def refused(self, message, reader, digest, name, **more):
+        with self.assertRaisesRegex(tools.Refused, message):
+            self.fetch(reader, digest, name, **more)
+        # Nothing of a refused artifact is left where the smoke looks.
+        self.assertFalse((self.root / name / agent_tree.ARCHIVE_NAME).exists())
+        self.assertFalse((self.root / name / agent_tree.RECORD_NAME).exists())
+
+    def test_refuses_an_artifact_that_is_not_the_uploaded_one(self):
+        _, handoff = self.pack()
+        raw = self.artifact(handoff)
+        # The bytes served differ from the upload's digest: refused before any
+        # member is read.
+        other = self.artifact(handoff, [("run-me.sh", b"#!/bin/sh\n")])
+        with patch.object(agent_tree, "read_handoff") as read:
+            self.refused("digest", self.reader(other, digest=sha(raw)), sha(raw), "served")
+            self.refused("digest", self.reader(raw), sha(other), "pinned")
+            self.refused("name", self.reader(raw, name="intcad-agent-tree-windows-x64"),
+                         sha(raw), "named")
+            self.refused("run", self.reader(raw, workflow_run={
+                "id": 18, "repository_id": 1472230509, "head_repository_id": 1472230509,
+                "head_branch": "main", "head_sha": "a" * 40}), sha(raw), "run")
+            self.refused("expired", self.reader(raw, expired=True), sha(raw), "expired")
+            with patch.object(agent_tree, "MAX_ARTIFACT_BYTES", 64):
+                self.refused("size", self.reader(raw), sha(raw), "big")
+            read.assert_not_called()
+        for bad in ("sha256:XYZ", "", None):
+            with self.assertRaises(tools.Refused):
+                self.fetch(self.reader(raw), bad, "malformed")
+        for bad in (0, -1, "5", True):
+            with self.assertRaises(tools.Refused):
+                self.fetch(self.reader(raw), sha(raw), "id", artifact_id=bad)
+
+    def test_refuses_an_outer_member_beyond_the_two_files(self):
+        # The digest is the uploader's own: a hostile build job can upload a
+        # third file with a matching digest. It must not reach the runner's disk.
+        _, handoff = self.pack()
+        for index, extra in enumerate(([("run-me.sh", b"#!/bin/sh\n")],
+                                       [("../escape", b"x")],
+                                       [("nested/" + agent_tree.ARCHIVE_NAME, b"x")])):
+            raw = self.artifact(handoff, extra)
+            with self.subTest(extra[0][0]):
+                self.refused("member set", self.reader(raw), sha(raw), f"extra-{index}")
+                self.assertFalse((self.root / f"extra-{index}").exists()
+                                 and any((self.root / f"extra-{index}").rglob("*.sh")))
+
+
 class BinaryReadTests(Case):
     def test_file_digest_opens_in_binary_mode(self):
         # Windows' C runtime opens a descriptor in text mode unless O_BINARY

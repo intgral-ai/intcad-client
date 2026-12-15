@@ -1118,7 +1118,11 @@ jobs:
       needs.agent_windows.outputs.record_sha256 != ''
     runs-on: windows-2025
     timeout-minutes: 30
+    # The workflow's own read token, for the one artifact route of this run
+    # (the packaging lanes' pattern). No secret and no write scope; rule R's
+    # residual read risk covers it.
     permissions:
+      actions: read
       contents: read
     outputs: &agent_smoke_outputs
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
@@ -1130,15 +1134,17 @@ jobs:
     steps:
       - *control
       - *native-source
-      # Same-run artifact by ID; needs no token permission. The next step
-      # checks the ZIP and its record against the build job's digests, and
-      # every member against the record, before anything in it runs.
-      - name: Download the agent tree by ID
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          artifact-ids: ${{ needs.agent_windows.outputs.artifact_id }}
-          merge-multiple: true
-          path: ${{ runner.temp }}/intcad-agent-handoff
+      # The upload's own digest is required before the ZIP is opened, and
+      # only the two expected members are written. This step runs the
+      # repository's control code; the download action would extract first
+      # and only warn on a mismatch.
+      - name: Fetch the agent tree by ID and digest
+        env:
+          INTCAD_AGENT_SOURCE_COMMIT: ${{ needs.admit.outputs.source_commit }}
+          INTCAD_AGENT_ARTIFACT_ID: ${{ needs.agent_windows.outputs.artifact_id }}
+          INTCAD_AGENT_ARTIFACT_SHA256: ${{ needs.agent_windows.outputs.artifact_digest }}
+          INTCAD_AGENT_ARTIFACT_TOKEN: ${{ github.token }}
+        run: python3 -B control/.github/release-drafts/agent_tree.py fetch --platform "$INTCAD_AGENT_PLATFORM"
       - name: Verify the tree, then smoke it and probe the runtime
         id: smoke
         env:
@@ -1181,6 +1187,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 20
     permissions:
+      actions: read
       contents: read
     outputs: *agent_smoke_outputs
     env:
@@ -1188,12 +1195,17 @@ jobs:
     steps:
       - *control
       - *native-source
-      - name: Download the agent tree by ID
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          artifact-ids: ${{ needs.agent_macos.outputs.artifact_id }}
-          merge-multiple: true
-          path: ${{ runner.temp }}/intcad-agent-handoff
+      # The upload's own digest is required before the ZIP is opened, and
+      # only the two expected members are written. This step runs the
+      # repository's control code; the download action would extract first
+      # and only warn on a mismatch.
+      - name: Fetch the agent tree by ID and digest
+        env:
+          INTCAD_AGENT_SOURCE_COMMIT: ${{ needs.admit.outputs.source_commit }}
+          INTCAD_AGENT_ARTIFACT_ID: ${{ needs.agent_macos.outputs.artifact_id }}
+          INTCAD_AGENT_ARTIFACT_SHA256: ${{ needs.agent_macos.outputs.artifact_digest }}
+          INTCAD_AGENT_ARTIFACT_TOKEN: ${{ github.token }}
+        run: python3 -B control/.github/release-drafts/agent_tree.py fetch --platform "$INTCAD_AGENT_PLATFORM"
       - name: Verify the tree, then smoke it
         id: smoke
         env:

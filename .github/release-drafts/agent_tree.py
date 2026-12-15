@@ -78,6 +78,7 @@ import zlib
 import linux_tarball_workflow as intake
 import make_linux_tarball as producer
 import native_package_readback as native
+import native_package_workflow as native_workflow
 import package_tools
 
 
@@ -95,8 +96,11 @@ PLATFORMS = {
 }
 MAX_ARCHIVE_BYTES = native.MAX_NATIVE_ARCHIVE_BYTES
 MAX_RECORD_BYTES = 16 * 1024 * 1024
+# GitHub's ZIP of the two files, stored: their bytes and a little framing.
+MAX_ARTIFACT_BYTES = MAX_ARCHIVE_BYTES + MAX_RECORD_BYTES + 64 * 1024
 # 20,000 entries at 46 bytes and a path each stay well below this.
 MAX_CENTRAL_BYTES = 8 * 1024 * 1024
+ARTIFACT_PREFIX = "intcad-agent-tree-"
 BLOCK = 1024 * 1024
 # What package_assemble._zip writes for every member, in both headers: made
 # on Unix, version 2.0, no flag, deflate, 1980-01-01 00:00:00, no extra field.
@@ -692,8 +696,12 @@ def read_handoff(artifact: Path, work: Path):
     """Take the two files out of a downloaded tree artifact; return their paths.
 
     ``artifact`` is GitHub's ZIP of the artifact, already checked against its
-    digest by the caller. It must hold exactly the archive and the record, as
-    regular members within their size limits; ``load_tree`` verifies them.
+    digest by the caller (``fetch_handoff``). It must hold exactly the archive
+    and the record, as regular members within their size limits, and nothing
+    else is written. GitHub's upload action writes this ZIP, not the packer,
+    so its layout cannot be held to the packer's byte rules; what comes out
+    of it is trusted only after ``load_tree`` has checked both files against
+    their digests and the archive against those rules.
     """
     limits = {ARCHIVE_NAME: MAX_ARCHIVE_BYTES, RECORD_NAME: MAX_RECORD_BYTES}
     package_tools._new_directory(work)
@@ -725,6 +733,48 @@ def read_handoff(artifact: Path, work: Path):
         shutil.rmtree(work, ignore_errors=True)
         raise Refused("agent tree artifact cannot be read") from None
     return work / ARCHIVE_NAME, work / RECORD_NAME
+
+
+def fetch_handoff(reader, artifact_id, digest, platform, work: Path, context):
+    """Download one tree artifact by ID and digest; return its two files.
+
+    ``reader`` reads this repository's artifact routes
+    (``native_package_workflow.Reader``), as the packaging lanes do. The
+    artifact must be this run's, unexpired, named for ``platform``, and its
+    metadata and its downloaded bytes must both carry ``digest``, the upload
+    step's own, before the ZIP is opened. Then it must hold exactly the two
+    files (``read_handoff``). The raw ZIP is removed; a refused artifact
+    leaves nothing in ``work``.
+    """
+    intake._require(platform in PLATFORMS, "unknown agent platform")
+    intake._require(intake._positive(artifact_id), "invalid agent tree artifact ID")
+    intake._require(intake._matches(intake.SHA, digest),
+                    "malformed agent tree artifact digest")
+    intake._require(isinstance(work, Path) and work.is_absolute(),
+                    "agent handoff directory must be absolute")
+    package_tools._new_directory(work)
+    raw = work.with_name(work.name + ".download")
+    package_tools._new_directory(raw)
+    try:
+        record = intake._artifact_record(reader, artifact_id, ARTIFACT_PREFIX + platform,
+                                         digest, MAX_ARTIFACT_BYTES, same_run=context)
+        with (raw / "artifact.zip").open("xb") as sink:
+            reader.download(intake.transport._zip_path(artifact_id),
+                            record["size_in_bytes"], sink)
+        with producer._regular(raw / "artifact.zip") as stream:
+            intake._require(
+                producer._measure(stream, byte_limit=MAX_ARTIFACT_BYTES)
+                == (record["size_in_bytes"], digest),
+                "agent tree artifact digest mismatch")
+        return read_handoff(raw / "artifact.zip", work)
+    except Refused:
+        raise
+    except producer.Refused as error:
+        raise Refused(f"agent tree artifact cannot be read: {error}") from None
+    except Exception:
+        raise Refused("agent tree artifact is unavailable") from None
+    finally:
+        shutil.rmtree(raw, ignore_errors=True)
 
 
 # ---- The smoke of a handed-over tree ----
@@ -878,6 +928,20 @@ def _build(platform, environ):
                      sort_keys=True))
 
 
+def _fetch(platform, environ):
+    """Control code only: no candidate code has run in the job before this."""
+    temp, _, _, _ = _job_paths(environ)
+    context = intake._current_context(environ)
+    identifier = environ.get("INTCAD_AGENT_ARTIFACT_ID", "")
+    intake._require(intake._matches(intake.POSITIVE, identifier),
+                    "invalid INTCAD_AGENT_ARTIFACT_ID")
+    reader = native_workflow.Reader(environ.get("INTCAD_AGENT_ARTIFACT_TOKEN"))
+    archive, record = fetch_handoff(
+        reader, int(identifier), environ.get("INTCAD_AGENT_ARTIFACT_SHA256"), platform,
+        temp / "intcad-agent-handoff", context)
+    print(json.dumps({"artifactId": int(identifier), "files": [archive.name, record.name]}))
+
+
 def _smoke(platform, environ):
     target = PLATFORMS[platform]
     temp, source, _, lock = _job_paths(environ)
@@ -928,15 +992,20 @@ def _log_tails(environ, limit=6000):
 
 
 def main(argv=None, environ=None):
-    parser = argparse.ArgumentParser(description="Build or smoke one agent tree.")
-    parser.add_argument("phase", choices=("build", "smoke"))
+    parser = argparse.ArgumentParser(description="Build, fetch or smoke one agent tree.")
+    parser.add_argument("phase", choices=("build", "fetch", "smoke"))
     parser.add_argument("--platform", choices=sorted(PLATFORMS), required=True)
     args = parser.parse_args(argv)
     environ = os.environ if environ is None else environ
     try:
-        {"build": _build, "smoke": _smoke}[args.phase](args.platform, environ)
+        {"build": _build, "fetch": _fetch, "smoke": _smoke}[args.phase](
+            args.platform, environ)
     except (Refused, producer.Refused) as error:
         print(f"Agent {args.phase} refused: {error}", file=sys.stderr)
+        _log_tails(environ)
+        return 1
+    except Exception:
+        print(f"Agent {args.phase} failed unexpectedly", file=sys.stderr)
         _log_tails(environ)
         return 1
     return 0

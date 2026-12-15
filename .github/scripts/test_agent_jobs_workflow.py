@@ -27,7 +27,6 @@ SMOKES = {"agent_windows_smoke": ("agent_windows", "windows-2025", "windows-x64"
 JOBS = (*BUILDS, *SMOKES)
 CHECKOUT = "actions/checkout@11d5960a326750d5838078e36cf38b85af677262"
 UPLOAD = "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"
-DOWNLOAD = "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093"
 PINNED = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}")
 SCRIPT = "control/.github/release-drafts/agent_tree.py"
 # The one alternative in a gate: a called run reports its caller's event name.
@@ -75,15 +74,19 @@ class AgentJobTests(unittest.TestCase):
     def test_each_job_holds_only_a_read_of_the_repository(self):
         for job in JOBS:
             with self.subTest(job=job):
-                self.assertEqual(self.doc.children(("jobs", job, "permissions")), ["contents"])
-                self.assertEqual(self.scalar(job, "permissions", "contents"), "read")
+                # The smoke jobs add the workflow's read token for the one
+                # artifact route of this run; no job holds anything else.
+                expected = (["actions", "contents"] if job in SMOKES else ["contents"])
+                self.assertEqual(self.doc.children(("jobs", job, "permissions")), expected)
+                for scope in expected:
+                    self.assertEqual(self.scalar(job, "permissions", scope), "read")
                 self.assertIsNone(self.doc.get(("jobs", job, "environment")))
                 for key in ("secrets", "uses", "container", "services", "strategy",
                             "continue-on-error", "concurrency"):
                     self.assertIsNone(self.doc.get(("jobs", job, key)), key)
                 block = self.blocks[job]
-                for forbidden in ("secrets.", "github.token", "GH_TOKEN", "GITHUB_TOKEN",
-                                  "id-token", "actions: read", "vars.", "AWS_",
+                for forbidden in ("secrets.", "GH_TOKEN", "GITHUB_TOKEN",
+                                  "id-token", "vars.", "AWS_",
                                   "PLATFORM_EVIDENCE_TOKEN", "sccache", "desktop_build_cache",
                                   "continue-on-error", "ENVIRONMENT_PIN", "inputs."):
                     self.assertNotIn(forbidden, block, forbidden)
@@ -94,7 +97,7 @@ class AgentJobTests(unittest.TestCase):
         cached = rules.cache_jobs({NAME: self.doc})
         self.assertFalse({job for _, job in cached} & set(JOBS))
         allowed = {job: {CHECKOUT, UPLOAD} for job in BUILDS}
-        allowed.update({job: {CHECKOUT, UPLOAD, DOWNLOAD} for job in SMOKES})
+        allowed.update({job: {CHECKOUT, UPLOAD} for job in SMOKES})
         for job in JOBS:
             used = [step["uses"].text for step in self.steps(job) if "uses" in step]
             with self.subTest(job=job):
@@ -239,13 +242,24 @@ class AgentJobTests(unittest.TestCase):
                 self.assertTrue(gate.startswith(EVENTS + " && "))
                 steps = self.steps(job)
                 kinds = [step["uses"].text if "uses" in step else "run" for step in steps]
-                self.assertEqual(kinds, [CHECKOUT, CHECKOUT, DOWNLOAD, "run", UPLOAD])
-                download = {key: self.doc.get(steps[2]["with"].path + (key,)).text
-                            for key in self.doc.children(steps[2]["with"].path)}
-                self.assertEqual(download, {
-                    "artifact-ids": f"${{{{ needs.{build}.outputs.artifact_id }}}}",
-                    "merge-multiple": "true",
-                    "path": "${{ runner.temp }}/intcad-agent-handoff"})
+                self.assertEqual(kinds, [CHECKOUT, CHECKOUT, "run", "run", UPLOAD])
+                # The tree arrives by ID and the upload's digest, through the
+                # lanes' own artifact reader: the download action would extract
+                # first and only warn on a mismatch.
+                fetch = steps[2]
+                self.assertNotIn("uses", fetch)
+                self.assertEqual(
+                    fetch["run"].text,
+                    'python3 -B control/.github/release-drafts/agent_tree.py fetch '
+                    '--platform "$INTCAD_AGENT_PLATFORM"')
+                fetched = {key: self.doc.get(fetch["env"].path + (key,)).text
+                           for key in self.doc.children(fetch["env"].path)}
+                self.assertEqual(fetched, {
+                    "INTCAD_AGENT_SOURCE_COMMIT": "${{ needs.admit.outputs.source_commit }}",
+                    "INTCAD_AGENT_ARTIFACT_ID": f"${{{{ needs.{build}.outputs.artifact_id }}}}",
+                    "INTCAD_AGENT_ARTIFACT_SHA256":
+                        f"${{{{ needs.{build}.outputs.artifact_digest }}}}",
+                    "INTCAD_AGENT_ARTIFACT_TOKEN": "${{ github.token }}"})
                 run = steps[3]
                 self.assertEqual(
                     run["run"].text,
