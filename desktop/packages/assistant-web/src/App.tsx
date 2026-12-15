@@ -2051,7 +2051,6 @@ function CustomForm({
   }
   return (
     <div className="flex min-w-0 flex-col gap-3 rounded-lg border border-border p-3">
-      {missing && <Wrong>{missing}</Wrong>}
       <Field className="gap-1">
         <FieldLabel>{strings.connCustomName}</FieldLabel>
         <Input autoFocus size="sm" maxLength={40} value={draft.name} onChange={event => setDraft({ ...draft, name: event.target.value })} />
@@ -2075,6 +2074,8 @@ function CustomForm({
         <FieldLabel>{strings.connCustomModels}</FieldLabel>
         <Input size="sm" value={draft.models} onChange={event => setDraft({ ...draft, models: event.target.value })} />
       </Field>
+      {/* Said at the button that answers it: in a short panel the form's head is scrolled away. */}
+      {missing && <Wrong>{missing}</Wrong>}
       <div className="flex flex-wrap items-center gap-2">
         <Button type="button" size="sm" variant="primary" disabled={waiting !== null} onClick={add}>
           {strings.connAdd}
