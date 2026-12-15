@@ -705,6 +705,13 @@ pub fn tick(app: &mut SolveApp, ctx: &egui::Context) {
         #[cfg(not(target_arch = "wasm32"))]
         {
             install::clean_up_after_update(std::env::current_exe().ok().as_deref());
+            // The Windows installer the previous run started failed: say so in the Update
+            // window, where Download (not another one-click install) is now the main action.
+            if let Some(failure) = install::take_installer_report(&install::installer_report_path(), current_version()) {
+                log::warn!("update: {failure}");
+                app.updater.installed = Some(Err(failure));
+                app.updater.open = true;
+            }
             if std::env::var("SOLIDCRAFT_UPDATE_CHECK").is_ok_and(|v| v == "0") {
                 app.updater.off = true;
                 return;
@@ -917,10 +924,13 @@ fn poll_install(app: &mut SolveApp) {
     match &result {
         Ok(install::Outcome::Installer(program, args)) => {
             // The installer replaces this program: start it once SolidCraft has closed. On
-            // Windows the installer is followed by the new version (see install::relaunch_after).
+            // Windows the installer is followed by the new version, or by this one when it
+            // failed, and that start reads its exit code (see install::relaunch_after).
+            #[cfg(windows)]
+            let version = app.updater.release.as_ref().map(|r| r.version().to_string()).unwrap_or_default();
             app.updater.launch = Some(match std::env::current_exe() {
                 #[cfg(windows)]
-                Ok(exe) => install::relaunch_after(program, args, &exe),
+                Ok(exe) => install::relaunch_after(program, args, &exe, &version, &install::installer_report_path()),
                 _ => (program.clone(), args.clone()),
             });
             crate::documents::request_quit(app);
@@ -1136,7 +1146,11 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
 
 /// Manual checks also have a visible result when no update can be offered.
 fn show_check_status(app: &mut SolveApp, ctx: &egui::Context) {
-    let (message, warning) = if !available(app) {
+    // A failed installer reported at this start stays visible until a release can be shown
+    // beside it (while the check runs, or when it can't run).
+    let (message, warning) = if let Some(Err(failure @ install::Error::Installer { .. })) = &app.updater.installed {
+        (crate::i18n::format("update.install_failed", &[("error", &failure.to_string())]), true)
+    } else if !available(app) {
         (crate::i18n::tr("update.check_unavailable").to_string(), false)
     } else {
         match &app.updater.status {

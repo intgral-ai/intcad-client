@@ -80,7 +80,12 @@
           Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
     </UI>
     <?if $(var.HasMastraAgent) = 1 ?>
-    <Launch Condition="UILevel = 5 OR INTCAD_RUNTIME_TERMS = 1"
+    <!-- A new install needs the licence page (full UI) or INTCAD_RUNTIME_TERMS=1. Not refused: an
+         installed copy (Installed: repair, removal, and its removal by a later version's upgrade)
+         and a major upgrade (WIX_UPGRADE_DETECTED, set by FindRelatedProducts before this check in
+         both sequences), which the in-app updater runs with /passive. Without the page or the
+         property no acceptance record is installed (RuntimeAssent), so the app asks at first start. -->
+    <Launch Condition="Installed OR UILevel = 5 OR INTCAD_RUNTIME_TERMS = 1 OR WIX_UPGRADE_DETECTED"
         Message="This package includes the Microsoft Visual C++ Runtime. Read VC-RUNTIME-TERMS.txt and accept the terms in the installer, or pass INTCAD_RUNTIME_TERMS=1 for a silent install." />
     <?endif?>
 
@@ -170,8 +175,11 @@
       <!-- The installer's own assent to the Microsoft runtime terms: the licence page, or the
            explicit INTCAD_RUNTIME_TERMS=1 of a silent install. It names the runtime build it was
            given for, so a newly installed runtime asks again. The portable ZIP has no such record
-           and asks the person on first start. -->
-      <Component Id="RuntimeAssent" Guid="3A170071-4C70-44F6-AF8E-279F42D818C2">
+           and asks the person on first start, as does an install or upgrade made without the page
+           or the property. Not Transitive: the condition is evaluated when this version is first
+           installed (a new install or a major upgrade), and a repair keeps that result. A full-UI
+           repair shows no licence page, and a silent one must not remove an accepted record. -->
+      <Component Id="RuntimeAssent" Guid="3A170071-4C70-44F6-AF8E-279F42D818C2" Condition="UILevel = 5 OR INTCAD_RUNTIME_TERMS = 1">
         <File Id="RuntimeAssentFile" Source="$(var.AssentPath)" KeyPath="yes" />
       </Component>
       <?endif?>
