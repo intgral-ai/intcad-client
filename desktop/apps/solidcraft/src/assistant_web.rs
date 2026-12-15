@@ -436,6 +436,29 @@ impl AssistantWeb {
         }
     }
 
+    /// The panel's Retry: the view goes, and the next frame makes it again from the conversation
+    /// the app kept.
+    fn retry(&mut self) {
+        self.view = None;
+        self.placed = None;
+        self.shown = false;
+        #[cfg(target_os = "linux")]
+        {
+            self.gtk_shape = None;
+            self.applied_shape = None;
+        }
+    }
+
+    /// A pending reload (a rail or chat reopen) closes the reused view; only the page's own
+    /// `ready` handshake makes the new generation usable. Returns whether it took one.
+    pub fn reload_if_requested(&mut self, solve: &mut SolveApp) -> bool {
+        if self.page != Page::Tickets || !solidcraft_ui_egui::tickets::take_page_reload(solve) {
+            return false;
+        }
+        self.close();
+        true
+    }
+
     /// GTK's turns (Linux): what the page drew, sent and was told moves in them, and the app's
     /// own event loop gives it none.
     #[cfg(target_os = "linux")]
@@ -539,14 +562,7 @@ impl AssistantWeb {
         // The panel's Retry: the conversation is the app's state, so a new view picks it up
         // whole; only the view and its place are made again.
         if self.page == Page::Assistant && web::take_retry(solve) {
-            self.view = None;
-            self.placed = None;
-            self.shown = false;
-            #[cfg(target_os = "linux")]
-            {
-                self.gtk_shape = None;
-                self.applied_shape = None;
-            }
+            self.retry();
             web::set_host(solve, true);
             ctx.request_repaint();
         }
@@ -1614,5 +1630,86 @@ mod tests {
         assert_eq!(new_window(&[3, 4], &[3, 4]), None, "the view's window is not there");
         assert_eq!(new_window(&[3], &[3, 8, 9]), None, "which of two is the view's is not known");
         assert_eq!(new_window(&[3, 4], &[]), None);
+    }
+
+    /// GTK is not thread-safe: the tests that make real windows take turns.
+    #[cfg(target_os = "linux")]
+    static GTK_WINDOW_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// A GTK window of the shape the page's is, shown so that a test can see it put away. `None`
+    /// when GTK cannot start here: a machine with no display skips these assertions, it does not
+    /// fail them.
+    #[cfg(target_os = "linux")]
+    fn shown_gtk_window() -> Option<gtk::Window> {
+        use gtk::prelude::{GtkWindowExt, WidgetExt};
+        if !super::start_gtk() {
+            eprintln!("GTK cannot start here (no display): the GTK window assertions are skipped");
+            return None;
+        }
+        let window = gtk::Window::new(gtk::WindowType::Toplevel);
+        window.set_decorated(false);
+        window.set_type_hint(gtk::gdk::WindowTypeHint::Utility);
+        window.set_default_size(2, 2);
+        window.show_all();
+        Some(window)
+    }
+
+    /// #207: a closed view's GTK window was only dropped, and the timers that correct its place
+    /// kept it alive and mapped over the app.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn closing_the_view_hides_and_destroys_its_gtk_window() {
+        use gtk::prelude::WidgetExt;
+        let _turn = GTK_WINDOW_TESTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(window) = shown_gtk_window() else { return };
+        let destroyed = Rc::new(Cell::new(false));
+        let flag = destroyed.clone();
+        window.connect_destroy(move |_| flag.set(true));
+        assert!(window.get_visible(), "the window is shown before the view is closed");
+        let mut web = AssistantWeb::default();
+        web.gtk_window = Some(window.clone());
+        web.shown = true;
+        web.close();
+        assert!(destroyed.get(), "close destroys the GTK window, it does not only drop it");
+        assert!(!window.get_visible(), "the closed window is no longer visible");
+        assert!(web.gtk_window.is_none(), "the host forgets it");
+    }
+
+    /// #207: a retry kept `gtk_window` while dropping the view, so a retry whose new view then
+    /// failed left the old window over the panel.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_retry_hides_and_destroys_the_old_window_before_the_next_view() {
+        use gtk::prelude::WidgetExt;
+        let _turn = GTK_WINDOW_TESTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(window) = shown_gtk_window() else { return };
+        let destroyed = Rc::new(Cell::new(false));
+        let flag = destroyed.clone();
+        window.connect_destroy(move |_| flag.set(true));
+        let mut web = AssistantWeb::default();
+        web.gtk_window = Some(window.clone());
+        web.shown = true;
+        web.retry();
+        assert!(destroyed.get(), "a retry destroys the old window, not only the view in it");
+        assert!(!window.get_visible(), "nothing of the retried view stays over the panel");
+        assert!(web.gtk_window.is_none());
+        assert!(!web.shown);
+    }
+
+    /// #207: the frame ticked the views and closed the Tickets view after them, so a reload made
+    /// and showed a view and dropped it in the same frame. The reload is taken before the ticks.
+    #[test]
+    fn a_tickets_reload_is_taken_before_the_views_are_ticked() {
+        let mut solve = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+        let mut tickets = AssistantWeb::tickets();
+        let mut assistant = AssistantWeb::default();
+        assert!(!tickets.reload_if_requested(&mut solve), "a fresh app has no reload pending");
+        solidcraft_ui_egui::tickets::page_reopened(&mut solve);
+        assert!(!assistant.reload_if_requested(&mut solve), "the Assistant's view takes no Tickets reload");
+        assert!(solidcraft_ui_egui::tickets::take_page_reload(&mut solve), "the Tickets view still takes it");
+        solidcraft_ui_egui::tickets::page_reopened(&mut solve);
+        assert!(tickets.reload_if_requested(&mut solve), "the pending reload closes the reused view before the ticks");
+        assert!(!solidcraft_ui_egui::tickets::take_page_reload(&mut solve), "nothing is left for the frame's end");
+        assert!(!tickets.reload_if_requested(&mut solve), "a reload is taken once");
     }
 }
