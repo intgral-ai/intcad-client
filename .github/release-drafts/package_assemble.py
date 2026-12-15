@@ -242,12 +242,10 @@ def assemble(kind: str, release: package_inputs.ReleaseInputs,
     omitted) and ``zstd`` the host zstd program, both as
     ``package_tools.fetch_tool`` takes them. The tar kind downloads nothing.
 
-    The agent must have passed its check, and its smoke must have passed. A
-    smoke that did not run is accepted, with its reason, only where it cannot
-    run: on a host that does not run the Linux x86-64 agent.
-    ``local_reference=True`` is for a local reference assembly only, never a
-    release: it accepts a smoke that did not run on a host that could have run
-    it. The agent evidence then says ``"localReference": true`` and that it is
+    The agent must have passed its check, and its smoke must have passed,
+    on whatever host this runs. ``local_reference=True`` is for a local
+    reference assembly only, never a release: it accepts a smoke that did not
+    run and says why. The agent evidence then says ``"localReference": true`` and that it is
     not a release build, and a staged tree made with one setting is refused
     with the other.
     """
@@ -495,12 +493,12 @@ def _release(release):
 
 
 LOCAL_REFERENCE_NOTICE = (
-    "local reference assembly: the agent smoke did not run on a host that "
-    "could have run it; not a release build")
+    "local reference assembly: the agent smoke may not have run; not a "
+    "release build")
 
 
 def _agent_outcomes(agent, local_reference):
-    """Refuse an agent that was not checked, or not smoked where it could be."""
+    """Refuse an agent that was not checked or not smoked."""
     intake._require(type(local_reference) is bool,
                     "local_reference must be True or False")
     check, smoke = agent.check, agent.smoke
@@ -512,11 +510,12 @@ def _agent_outcomes(agent, local_reference):
         status == "PASS"
         or (status == "NOT_RUN" and type(reason) is str and bool(reason.strip())),
         "agent smoke neither passed nor says why it did not run")
+    # Whatever host assembles them, these are the inputs of a Linux x86-64
+    # package, and the release job runs where that agent's smoke runs.
     intake._require(
-        status == "PASS" or local_reference
-        or package_tools.host_target() != TARGET,
-        "agent smoke did not run on a host that runs the agent; only a "
-        "local reference assembly (local_reference=True) may accept that")
+        status == "PASS" or local_reference,
+        "agent smoke did not run; only a local reference assembly "
+        "(local_reference=True) may accept that")
 
 
 def _agent(agent, local_reference=False):
