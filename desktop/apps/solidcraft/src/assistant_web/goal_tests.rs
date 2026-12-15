@@ -818,6 +818,51 @@ fn panel_delegate_retry_does_not_duplicate_goal() {
 }
 
 #[test]
+fn panel_delegate_goal_opens_from_goal_home_without_a_refresh() {
+    let mut fixture = Goal::bare();
+    let receipt = delegate(&mut fixture);
+    assert_eq!(receipt["status"], "recorded", "{receipt}");
+    let id = receipt["item"].as_str().unwrap().to_owned();
+    // Goal Home renders its own inbox scan, so the recorded goal is listed there. Its card and
+    // "Review work" post this open, with no manual Refresh first.
+    fixture.inbox(|inbox| inbox["goals"].as_array().unwrap().iter().any(|goal| goal["goal"] == id));
+    let context = fixture.state()["workItemsContext"].clone();
+    fixture.send(json!({"type":"ticket_work_items_open","context":context,"id":id}))
+        .expect("the goal the hand-off recorded answers this open, from Goal Home without a manual Refresh");
+    fixture.settle_read();
+    let state = fixture.state();
+    assert_eq!(state["workItems"]["detail"]["id"], id,
+        "the goal the hand-off recorded opens from Goal Home without a manual Refresh: {state}");
+}
+
+#[test]
+fn panel_delegate_worker_keeps_the_persons_selection() {
+    let mut fixture = Goal::bare();
+    // The person leaves the goal form to read the goal already listed while the worker writes.
+    let context = fixture.state()["workItemsContext"].clone();
+    fixture.send(json!({"type":"ticket_work_items_open","context":context,"id":"goal"}))
+        .expect("the goal already listed opens before the worker finishes");
+    fixture.settle_read();
+    assert_eq!(fixture.state()["workItems"]["detail"]["id"], "goal");
+    let receipt = delegate(&mut fixture);
+    assert_eq!(receipt["status"], "recorded", "{receipt}");
+    let id = receipt["item"].as_str().unwrap().to_owned();
+    assert_ne!(id, "goal");
+    let state = fixture.state();
+    assert_eq!(state["workItems"]["detail"]["id"], "goal",
+        "the worker finishing does not move the person off the item they were reading: {state}");
+    assert!(state["workItems"]["items"].as_array().unwrap().iter().any(|row| row["id"] == id),
+        "the list gains the goal the worker recorded without moving the person: {state}");
+    // The goal still opens when the person chooses it.
+    let context = state["workItemsContext"].clone();
+    fixture.send(json!({"type":"ticket_work_items_open","context":context,"id":id}))
+        .expect("the recorded goal answers this open when the person chooses it");
+    fixture.settle_read();
+    assert_eq!(fixture.state()["workItems"]["detail"]["id"], id,
+        "the recorded goal opens when the person chooses it: {}", fixture.state());
+}
+
+#[test]
 fn panel_delegate_changed_account_cannot_retry_the_recorded_goal() {
     let mut fixture = Goal::bare();
     let unrelated = ui::work_items_session::bind(&mut fixture.app, "unrelated").unwrap();
@@ -5766,6 +5811,34 @@ fn tickets_page_strings_cover_every_key_the_page_declares_in_english_and_chinese
         let strings = fixture.state()["strings"].clone();
         let missing: Vec<_> = keys.iter().filter(|key| strings.get(*key).is_none()).collect();
         assert!(missing.is_empty(), "{language} page_strings is missing {missing:?}");
+    }
+}
+
+/// A goal that could not be opened, and a review that cannot open yet, read
+/// plainly in the installed window: the host serves both words in either language.
+#[test]
+fn tickets_page_strings_serve_the_goal_open_refusal_and_blocked_review_words() {
+    let mut fixture = Goal::new();
+    for language in ["en", "zh"] {
+        fixture.app.preferences.language = language.into();
+        let strings = fixture.state()["strings"].clone();
+        let word = |key: &str| strings[key].as_str()
+            .unwrap_or_else(|| panic!("{language} page_strings is missing {key}")).to_owned();
+        for key in ["workItemsOpenStale", "workItemsAcceptReviewBlocked"] {
+            assert!(!word(key).trim().is_empty(), "{language} {key} is empty");
+        }
+        let refused = word("workItemsOpenStale");
+        let blocked = word("workItemsAcceptReviewBlocked");
+        let refresh = if language == "zh" { "刷新" } else { "refresh" };
+        assert!(refused.to_lowercase().contains(refresh), "{language} refusal does not say to refresh: {refused}");
+        assert!(blocked.to_lowercase().contains(refresh), "{language} blocked review does not say to refresh: {blocked}");
+        // The list is reread after a hand-off, so a refusal no longer means it is stale.
+        for stale in ["out of date", "stale", "过期"] {
+            assert!(!refused.to_lowercase().contains(stale), "{language} refusal claims the list is {stale}: {refused}");
+        }
+        if language == "zh" {
+            assert!(refused.contains("工单"), "zh refusal does not name the panel as 工单: {refused}");
+        }
     }
 }
 
