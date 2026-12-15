@@ -25,6 +25,33 @@ download address: its entry names ``"origin": {"kind": "system", "path":
 from that path on its own runner image and accepts the copy at the pinned size
 and digest.
 
+Apple's own programs of the macOS image (``hdiutil``, ``codesign``) cannot be
+pinned by bytes: GitHub replaces the hosted image about weekly, and a byte pin
+would refuse every release after the next image. Their entries name
+``"origin": {"kind": "apple-platform", "path": ..., "identifier": ...}`` and
+state no version, length or digest. ``take_apple_tool`` trusts such a program
+by rule, on its own runner image only:
+
+* it is a regular file at its fixed path, opened without following a link;
+* ``/usr/bin/codesign --verify --strict -R '=anchor apple and identifier
+  "<identifier>"'`` passes for the program and for the private copy that will
+  be run. ``anchor apple`` is satisfied only by Apple's own software-signing
+  chain; ``anchor apple generic`` would also accept any Developer ID or App
+  Store signer, so it is not used. Verification checks every page of the file
+  against the signed code directory, so the digest recorded below is the
+  digest of bytes Apple signed;
+* ``codesign --display --verbose=4`` reports that identifier and a
+  ``Platform identifier``, which Apple sets only in the operating system's
+  own binaries;
+* the file has the same SHA-256 before and after the checks, and the copy has
+  it too. That digest, the length and what ``codesign`` reported are returned
+  as evidence, and the DMG lane is bound to the digest.
+
+``codesign`` is itself the verifier, so the rule rests on the runner's
+``/usr/bin/codesign`` being Apple's; its digest is recorded. None of this has
+run on a Mac from this repository: the unit tests use a stand-in for
+``codesign``, and the DMG rehearsal has to confirm it.
+
 ``build_agent`` builds the ``mastra-agent`` folder for one target from the tree
 ``package_inputs.export_candidate`` wrote. It runs the candidate's own
 ``agent-package.mjs build`` and ``check`` with the pinned Node and npm, a fixed
@@ -150,7 +177,19 @@ _ENTRY_KEYS = frozenset({
 })
 # An entry without a download address names where its bytes come from: only
 # a program of the runner image itself.
-ORIGIN_KINDS = ("system",)
+ORIGIN_KINDS = ("system", "apple-platform")
+APPLE_PLATFORM = "apple-platform"
+# Apple's own software only. "anchor apple generic" would admit every
+# Developer ID and App Store signer.
+APPLE_REQUIREMENT = 'anchor apple and identifier "{identifier}"'
+APPLE_CODESIGN = "/usr/bin/codesign"
+APPLE_RUNNERS = ("macos-15",)
+_APPLE_IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,127}")
+_CDHASH = re.compile(r"[0-9a-f]{40}")
+CODESIGN_TIMEOUT = 120
+MAX_CODESIGN_OUTPUT = 64 * 1024
+# The system volume; a test points it at a stand-in tree.
+_APPLE_ROOT = Path("/")
 
 TARGETS = {
     "x86_64-unknown-linux-gnu": ("node-linux-x64", "node"),
@@ -211,6 +250,17 @@ class Tool:
     origin: Mapping | None = None
     # The byte length of the pinned member, where the lock records it.
     executable_bytes: int | None = None
+
+
+@dataclass(frozen=True)
+class AppleTool:
+    """One Apple program of the runner image, verified and privately copied."""
+
+    root: Path
+    program: Path
+    sha256: str
+    bytes: int
+    evidence: Mapping
 
 
 @dataclass(frozen=True)
@@ -376,10 +426,15 @@ def _tool(row):
     intake._require(measured or (type(reason) is str and bool(reason.strip())),
                     f"{label} is unmeasured without a reason")
 
+    by_signature = type(origin) is dict and origin.get("kind") == APPLE_PLATFORM
+
     def given(key):
         # A measured entry states every value; an unmeasured one may leave the
-        # values it could not measure as null.
-        intake._require(row[key] is not None or not measured,
+        # values it could not measure as null. An Apple platform program is
+        # trusted by signature and states none: its bytes change with the image.
+        intake._require(not by_signature or row[key] is None,
+                        f"{label} is trusted by signature and pins no {key}")
+        intake._require(row[key] is not None or not measured or by_signature,
                         f"{label} has no {key}")
         return row[key] is not None
 
@@ -435,8 +490,14 @@ def _require_origin(origin, row, label):
                     f"{label}: a tool without a download address is one raw file")
     path = origin.get("path")
     parts = _member_parts(path[1:]) if type(path) is str and path.startswith("/") else None
+    keys = {"kind", "path"}
+    if origin["kind"] == APPLE_PLATFORM:
+        keys = keys | {"identifier"}
+        intake._require(intake._matches(_APPLE_IDENTIFIER, origin.get("identifier"))
+                        and row["runner"] in APPLE_RUNNERS,
+                        f"{label} has an invalid Apple platform origin")
     intake._require(
-        set(origin) == {"kind", "path"} and bool(parts)
+        set(origin) == keys and bool(parts)
         and path == "/" + "/".join(parts) and row["runner"] is not None,
         f"{label} has an invalid system origin")
 
@@ -593,6 +654,132 @@ def take_system_tool(lock: ToolLock, name: str, work: Path, *,
         raise
     (root / path.name).chmod(0o755)
     return root
+
+
+def apple_requirement(identifier: str) -> str:
+    """Return the code requirement an Apple platform program must satisfy."""
+    intake._require(intake._matches(_APPLE_IDENTIFIER, identifier),
+                    "invalid Apple code identifier")
+    return APPLE_REQUIREMENT.format(identifier=identifier)
+
+
+def _codesign(argv):
+    """Run Apple's codesign; return (exit code or None, its bounded output).
+
+    Nothing of the caller's environment reaches it, so no ``DYLD_*`` variable
+    can change what the verifier loads.
+    """
+    try:
+        done = subprocess.run(
+            [str(part) for part in argv], stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=CODESIGN_TIMEOUT,
+            env={"PATH": SYSTEM_PATH, "LC_ALL": "C"}, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None, ""
+    return done.returncode, done.stdout[:MAX_CODESIGN_OUTPUT].decode("utf-8", "replace")
+
+
+def _signature_facts(text, label):
+    """Read the ``key=value`` lines ``codesign --display --verbose=4`` wrote."""
+    facts, authorities = {}, []
+    for line in text.splitlines():
+        key, mark, value = line.partition("=")
+        if not mark:
+            continue
+        if key == "Authority":
+            authorities.append(value)
+        elif key in ("Identifier", "Platform identifier", "TeamIdentifier", "CDHash"):
+            intake._require(key not in facts, f"{label}: its signature cannot be read")
+            facts[key] = value
+    intake._require("Identifier" in facts, f"{label}: its signature cannot be read")
+    return facts, authorities
+
+
+def take_apple_tool(lock: ToolLock, name: str, work: Path, *,
+                    image: HostImage | None = None) -> AppleTool:
+    """Verify and copy one Apple program of this macOS runner image.
+
+    The entry pins no bytes. The program at its fixed path, and the private
+    copy returned here, must satisfy ``apple_requirement`` under Apple's
+    ``codesign``, and the program must be a platform binary with the entry's
+    identifier. The SHA-256 measured here is the same before and after the
+    checks; it and what ``codesign`` reported are returned as evidence. A
+    host that is not the tool's own runner image, a local machine included,
+    is refused.
+    """
+    intake._require(type(lock) is ToolLock, "invalid tool lock")
+    tool = lock.tool(name)
+    intake._require(tool.origin is not None and tool.origin["kind"] == APPLE_PLATFORM,
+                    f"tool {name!r} is not an Apple platform program")
+    image = host_image(lock) if image is None else image
+    intake._require(type(image) is HostImage and image.label == tool.runner,
+                    f"tool {name!r} is trusted only on runner {tool.runner!r}, "
+                    "not this host")
+    fixed = tool.origin["path"]
+    label = f"runner program {fixed}"
+    path = _APPLE_ROOT / fixed[1:]
+    verifier = _APPLE_ROOT / APPLE_CODESIGN[1:]
+    requirement = apple_requirement(tool.origin["identifier"])
+    try:
+        verifier_sha256 = _file_digest(verifier, MAX_TOOL_BYTES)[1]
+    except OSError:
+        raise Refused(f"{APPLE_CODESIGN} is missing or not a regular file; "
+                      f"{label} cannot be verified") from None
+    home = _tool_home(work, tool)
+    root = home / "root"
+    root.mkdir()
+    copy = root / PurePosixPath(fixed).name
+    try:
+        try:
+            size, digest = _file_digest(path, MAX_TOOL_BYTES)
+            descriptor = os.open(str(path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            with os.fdopen(descriptor, "rb") as stream:
+                intake._require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode),
+                                f"{label} is not a regular file")
+                _copy_pinned(stream, copy, replace(tool, bytes=size, sha256=digest),
+                             label)
+        except OSError:
+            raise Refused(f"{label} is missing or not a regular file") from None
+        copy.chmod(0o755)
+        for target in (path, copy):
+            code, _ = _codesign([verifier, "--verify", "--strict", "-R",
+                                 "=" + requirement, target])
+            intake._require(
+                code == 0,
+                f"{label} does not carry the Apple platform signature "
+                f"({requirement})")
+        code, text = _codesign([verifier, "--display", "--verbose=4", path])
+        intake._require(code == 0, f"{label}: its signature cannot be read")
+        facts, authorities = _signature_facts(text, label)
+        intake._require(
+            facts["Identifier"] == tool.origin["identifier"],
+            f"{label} is signed as {facts['Identifier']!r}, not "
+            f"{tool.origin['identifier']!r}")
+        platform_identifier = facts.get("Platform identifier", "")
+        intake._require(
+            re.fullmatch(r"[1-9][0-9]{0,5}", platform_identifier) is not None,
+            f"{label} is not an Apple platform binary")
+        try:
+            unchanged = (_file_digest(path, MAX_TOOL_BYTES) == (size, digest)
+                         and _file_digest(copy, MAX_TOOL_BYTES) == (size, digest))
+        except OSError:
+            unchanged = False
+        intake._require(unchanged, f"{label} changed while it was checked")
+    except BaseException:
+        shutil.rmtree(home, ignore_errors=True)
+        raise
+    cdhash = facts.get("CDHash")
+    evidence = {
+        "rule": APPLE_PLATFORM, "path": fixed, "requirement": requirement,
+        "sha256": digest, "bytes": size, "identifier": facts["Identifier"],
+        "platformIdentifier": int(platform_identifier),
+        "cdhash": cdhash if intake._matches(_CDHASH, cdhash) else None,
+        "teamIdentifier": facts.get("TeamIdentifier"),
+        "authorities": authorities[:8],
+        "verifier": {"path": APPLE_CODESIGN, "sha256": verifier_sha256},
+    }
+    return AppleTool(root=root, program=copy, sha256=digest, bytes=size,
+                     evidence=MappingProxyType(evidence))
 
 
 def tool_executable(lock: ToolLock, name: str, root: Path) -> Path:
