@@ -4789,6 +4789,9 @@ pub(super) mod save_bridge_fixture {
         }
 
         pub(super) fn store(&self) -> FileOperationStore { FileOperationStore::open(&self.root).unwrap() }
+
+        /// How many bridge operations the window started (`begin_covered_bridge`).
+        pub(crate) fn began(&self) -> usize { self.begun.lock().unwrap().len() }
     }
 
     struct Clock;
@@ -4829,6 +4832,14 @@ pub(super) mod save_bridge_fixture {
         }
         fn bridge_generation_matches(&self, scope: &AuthenticatedHostScope) -> bool {
             scope == &self.scope && self.live.load(Ordering::Acquire)
+        }
+        fn bridge_scope_check(&self, scope: &AuthenticatedHostScope) -> Option<BridgeScopeCheck> {
+            if scope != &self.scope {
+                return None;
+            }
+            let scope = self.scope.clone();
+            let live = Arc::clone(&self.live);
+            Some(Box::new(move || live.load(Ordering::Acquire).then(|| scope.clone())))
         }
         fn bridge_worker_account(&self) -> Option<Box<dyn AccountService + Send>> { Some(Box::new(self.clone())) }
         fn bridge_journal(&self) -> Option<BridgeJournal> {
@@ -4892,13 +4903,17 @@ fn window_work_tool_matrix() {
         }).collect()
     };
     assert!(work_tools(Server::new(Box::new(Headless::default())).handle(list.clone()).unwrap()).is_empty());
-    let disabled = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope.clone(), false, list.clone());
-    assert!(work_tools(disabled.recv_timeout(Duration::from_secs(5)).unwrap()).is_empty());
+    // The session lists once, when the chat opens, before any goal is handed over. A bridge with
+    // host provenance offers the Work Items tools then; readiness is judged on each call.
+    let bound_not_ready = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope.clone(), false, list.clone());
+    assert_eq!(work_tools(bound_not_ready.recv_timeout(Duration::from_secs(5)).unwrap()), offered);
     let refused = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope.clone(), false, json!({
         "jsonrpc":"2.0","id":2,"method":"tools/call",
         "params":{"name":"work_item.comment","arguments":{"id":goal,"text":"No human controls yet"}}
     }));
-    assert_eq!(refused.recv_timeout(Duration::from_secs(5)).unwrap()["error"]["code"], -32602);
+    let refused = settle_matrix_tool(&mut host, refused, None);
+    assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_NOT_AVAILABLE",
+        "a call before the window is ready is the plain refusal: {refused}");
     let ready = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope.clone(), true, list);
     assert_eq!(work_tools(ready.recv_timeout(Duration::from_secs(5)).unwrap()), offered);
 
@@ -4973,6 +4988,21 @@ fn window_work_tool_matrix() {
 
 fn settle_matrix_tool(host: &mut Host, reply: std::sync::mpsc::Receiver<Value>, approval: Option<bool>) -> Value {
     settle_bridge_tool(&mut host.app, &host.ctx, reply, approval)
+}
+
+#[test]
+fn a_bridge_without_provenance_lists_no_work_items_tools() {
+    let mut host = Host::new("unprovenanced-tools");
+    let goal = inbox_goal(&host, "No provenance");
+    ui::work_items_session::bind(&mut host.app, &goal).unwrap();
+    // Even a ready window offers nothing to a lane that cannot prove the desktop account.
+    let listed = ui::agent_chat::test_in_app_tool_request_without_provenance(&mut host.app, true, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/list"
+    }));
+    let listed = listed.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(listed["result"]["tools"].as_array().unwrap().iter()
+        .all(|tool| !tool["name"].as_str().unwrap_or_default().starts_with("work_item.")),
+        "a lane with no host provenance gets no Work Items tools: {listed}");
 }
 
 pub(super) fn settle_bridge_tool(

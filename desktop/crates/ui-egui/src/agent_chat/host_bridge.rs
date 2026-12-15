@@ -40,15 +40,19 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(3_600);
 #[derive(Clone)]
 pub(crate) struct HostProvenance {
     scope: AuthenticatedHostScope,
+    /// The window's language, so a refusal the bridge makes before the window is at hand is in
+    /// the words the person would see.
+    locale: crate::i18n::Locale,
     deadline: Option<ConservativeDeadline>,
     now: Option<MonotonicInstant>,
     minted: Arc<AtomicUsize>,
 }
 
 impl HostProvenance {
-    /// Bind a bridge to the host's authenticated account, installation and session.
-    pub(crate) fn new(scope: AuthenticatedHostScope) -> Self {
-        Self { scope, deadline: None, now: None, minted: Arc::new(AtomicUsize::new(0)) }
+    /// Bind a bridge to the host's authenticated account, installation and session, for a
+    /// window in `locale`.
+    pub(crate) fn new_in(scope: AuthenticatedHostScope, locale: crate::i18n::Locale) -> Self {
+        Self { scope, locale, deadline: None, now: None, minted: Arc::new(AtomicUsize::new(0)) }
     }
 
     /// The host's conservative authorization window, when the composition root has one. A
@@ -195,6 +199,14 @@ struct ChatBackend {
     helper: Option<String>,
     /// The ACP worker binds each request to the stamp captured by the owning window.
     acp_document: Option<DocumentStamp>,
+    /// The inherited lane's latest window stamp, written each frame by the backend that owns it.
+    turn_document: Option<Arc<Mutex<Option<DocumentStamp>>>>,
+    /// The design revision the lane actually gave the agent for its current turn. A Work Items
+    /// call is judged against this, never the stamp UI polling refreshes while the model thinks.
+    turn_pin: Option<Arc<Mutex<Option<DocumentStamp>>>>,
+    /// The window's live readiness, account epoch and the pins a turn carried. The catalog is
+    /// offered whenever a turn can reach the window, but a call is answered at once with the
+    /// window's plain refusal while the pins say it cannot be taken.
     work_ready: std::sync::Arc<std::sync::atomic::AtomicU64>,
     work_expected: std::sync::Arc<std::sync::atomic::AtomicU64>,
     work_account: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -205,7 +217,11 @@ impl ChatBackend {
     fn raw_call(&mut self, method: &str, mut params: Value, work_label: Option<&str>) -> Result<Value, String> {
         let turn = self.state.current()?;
         let mut stamped = false;
-        if let Some(stamp) = self.acp_document.as_ref()
+        // A Work Items call carries its own capture and document pin; it does not take the
+        // generic guarded `expectedDocument` precondition, whose allowlist would refuse it.
+        let work = work_label.is_some();
+        if !work
+            && let Some(stamp) = self.acp_document.as_ref()
             && let Some(envelope) = params.as_object_mut()
         {
             // The caller's own precondition stays first: advancing it here would let a request
@@ -260,6 +276,17 @@ impl ChatBackend {
         request.chat_turn = Some(turn.active);
         // The pin belongs to the turn that queued this call, not to the window at approval.
         request.work_admission = Some(self.work_expected.load(std::sync::atomic::Ordering::Acquire));
+        // The design the call was made on goes with it, so the Work Items capture cannot take it
+        // on a revision the agent never saw: the packaged lane's own arrival stamp, the inherited
+        // lane's stamp for the turn the agent was given, or its last window stamp when it has no
+        // turn pin.
+        if work {
+            request.work_document = self.acp_document.clone()
+                .or_else(|| self.turn_pin.as_ref().and_then(|slot| slot.lock().ok().and_then(|stamp| stamp.clone())))
+                .or_else(|| {
+                    self.turn_document.as_ref().and_then(|slot| slot.lock().ok().and_then(|stamp| stamp.clone()))
+                });
+        }
         if self.tools.send(request).is_err() {
             push_event(&self.events, bridge_result(&id, &title, false, work_label.is_none().then_some("the agent chat bridge is closed")));
             return Err("not run: the agent chat bridge is closed".into());
@@ -374,11 +401,11 @@ impl Backend for ChatBackend {
     }
 
     fn host_tools(&self) -> Vec<Value> {
-        let live = self.work_ready.load(std::sync::atomic::Ordering::Acquire);
-        let expected = self.work_expected.load(std::sync::atomic::Ordering::Acquire);
-        let account = self.work_account.load(std::sync::atomic::Ordering::Acquire);
-        let expected_account = self.work_expected_account.load(std::sync::atomic::Ordering::Acquire);
-        if expected != 0 && live == expected && account == expected_account && self.provenance.is_some() {
+        // One MCP session lists its tools once, when the chat opens. The hand-off later binds the
+        // goal in that same session without starting a new one, so a bridge with host provenance
+        // offers the catalog up front. A call is judged when it arrives: one the window cannot
+        // take is answered with its plain refusal, never captured or billed.
+        if self.provenance.is_some() {
             crate::work_items_session::dispatch::tool_catalog().collect()
         } else {
             Vec::new()
@@ -386,14 +413,35 @@ impl Backend for ChatBackend {
     }
 
     fn call_host_tool(&mut self, name: &str, args: &Value) -> Option<Value> {
-        let live = self.work_ready.load(std::sync::atomic::Ordering::Acquire);
+        // Only a bridge with host provenance carries the desktop's authority. A call from a lane
+        // without it is not this tool at all: the generic path refuses the unknown name.
+        if self.provenance.is_none() {
+            return None;
+        }
+        // The packaged agent is offered `work_item_list`, its names allow no dot; from here it is
+        // the exact command, so it takes this host path and not the generic command route. The
+        // inherited lane offers only the dotted names, so an agent-safe spelling there is not a
+        // tool it was given.
+        let name = if self.acp_document.is_some() {
+            crate::work_items_session::dispatch::command_of_agent_tool(name).unwrap_or(name)
+        } else {
+            if crate::work_items_session::dispatch::command_of_agent_tool(name).is_some() {
+                return None;
+            }
+            name
+        };
+        let label = crate::work_items_session::dispatch::tool_label(name)?;
+        // The window judges the call, but one it plainly cannot take now (no goal bound, the
+        // window not ready, another account epoch) is answered here at once: no capture, no
+        // admission and no billing row for it. The pins belong to the turn, not the window.
+        let ready = self.work_ready.load(std::sync::atomic::Ordering::Acquire);
         let expected = self.work_expected.load(std::sync::atomic::Ordering::Acquire);
         let account = self.work_account.load(std::sync::atomic::Ordering::Acquire);
         let expected_account = self.work_expected_account.load(std::sync::atomic::Ordering::Acquire);
-        if expected == 0 || live != expected || account != expected_account {
-            return None;
+        if expected == 0 || ready != expected || account != expected_account {
+            let locale = self.provenance.as_ref().map_or(crate::i18n::Locale::for_language(""), |p| p.locale);
+            return Some(crate::work_items_session::dispatch::unavailable_in(locale));
         }
-        let label = crate::work_items_session::dispatch::tool_label(name)?;
         let context = self.tool_context(name);
         self.begin_tool_call(context.as_ref(), None);
         let result = self.raw_call("engine.execute", json!({"command":name,"params":args}), Some(label));
@@ -408,6 +456,7 @@ impl Backend for ChatBackend {
 #[cfg(feature = "test-support")]
 pub(super) fn test_in_app_server(
     tools: Sender<ControlRequest>, active: Arc<AtomicBool>, scope: AuthenticatedHostScope,
+    document: Option<Arc<Mutex<Option<DocumentStamp>>>>,
     work_ready: std::sync::Arc<std::sync::atomic::AtomicU64>,
     work_expected: std::sync::Arc<std::sync::atomic::AtomicU64>,
     work_account: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -417,7 +466,53 @@ pub(super) fn test_in_app_server(
     state.begin(active);
     Server::with_forwarded_authority(Box::new(ChatBackend {
         tools, state, events: Arc::default(), next_call: Arc::default(),
-        provenance: Some(HostProvenance::new(scope)), forwarded: None, helper: None, acp_document: None,
+        provenance: Some(HostProvenance::new_in(scope, crate::i18n::Locale::for_language(""))), forwarded: None, helper: None, acp_document: None,
+        turn_document: document,
+        turn_pin: None,
+        work_ready, work_expected, work_account, work_expected_account,
+    }))
+}
+
+/// A host test whose turn was given `turn_document` for its current turn, while the window's
+/// stamp (the `document` slot) keeps advancing as UI polling writes it.
+#[cfg(feature = "test-support")]
+pub(super) fn test_in_app_server_at_turn(
+    tools: Sender<ControlRequest>, active: Arc<AtomicBool>, scope: AuthenticatedHostScope,
+    turn_document: Option<DocumentStamp>,
+    document: Option<Arc<Mutex<Option<DocumentStamp>>>>,
+    work_ready: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    work_expected: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    work_account: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    work_expected_account: std::sync::Arc<std::sync::atomic::AtomicU64>,
+) -> Server {
+    let state = Arc::new(BridgeState { turn: Mutex::new(None), generation: AtomicU64::new(0) });
+    state.begin(active);
+    Server::with_forwarded_authority(Box::new(ChatBackend {
+        tools, state, events: Arc::default(), next_call: Arc::default(),
+        provenance: Some(HostProvenance::new_in(scope, crate::i18n::Locale::for_language(""))), forwarded: None, helper: None, acp_document: None,
+        turn_document: document,
+        turn_pin: Some(Arc::new(Mutex::new(turn_document))),
+        work_ready, work_expected, work_account, work_expected_account,
+    }))
+}
+
+/// Host tests: an in-app bridge with no host provenance, as a lane that cannot prove the
+/// desktop's account gets it.
+#[cfg(feature = "test-support")]
+pub(super) fn test_in_app_server_without_provenance(
+    tools: Sender<ControlRequest>, active: Arc<AtomicBool>,
+    document: Option<Arc<Mutex<Option<DocumentStamp>>>>,
+    work_ready: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    work_expected: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    work_account: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    work_expected_account: std::sync::Arc<std::sync::atomic::AtomicU64>,
+) -> Server {
+    let state = Arc::new(BridgeState { turn: Mutex::new(None), generation: AtomicU64::new(0) });
+    state.begin(active);
+    Server::new(Box::new(ChatBackend {
+        tools, state, events: Arc::default(), next_call: Arc::default(),
+        provenance: None, forwarded: None, helper: None, acp_document: None, turn_document: document,
+        turn_pin: None,
         work_ready, work_expected, work_account, work_expected_account,
     }))
 }
@@ -437,11 +532,13 @@ pub(crate) fn serve_acp_cad(
     active: Arc<AtomicBool>,
     document: DocumentStamp,
     working_dir: std::path::PathBuf,
+    locale: crate::i18n::Locale,
     name: String,
     arguments: Value,
 ) -> (Result<Value, String>, bool) {
     let free = solidcraft_mcp::tool_is_free(&name);
-    let provenance = check.and_then(|check| check()).filter(AuthenticatedHostScope::is_provable).map(HostProvenance::new);
+    let provenance = check.and_then(|check| check()).filter(AuthenticatedHostScope::is_provable)
+        .map(|scope| HostProvenance::new_in(scope, locale));
     let state = Arc::new(BridgeState { turn: Mutex::new(None), generation: AtomicU64::new(0) });
     state.begin(active);
     let backend = ChatBackend {
@@ -453,6 +550,8 @@ pub(crate) fn serve_acp_cad(
         forwarded: None,
         helper: None,
         acp_document: Some(document),
+        turn_document: None,
+        turn_pin: None,
         work_ready: ready,
         work_expected: expected,
         work_account: account,
@@ -491,6 +590,8 @@ pub(crate) fn acp_backend_for_tests(tools: Sender<ControlRequest>, stamp: Docume
         forwarded: None,
         helper: None,
         acp_document: Some(stamp),
+        turn_document: None,
+        turn_pin: None,
         work_ready: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         work_expected: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         work_account: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -527,6 +628,9 @@ fn before_work(details: &Value) -> bool {
                 | "UNSAFE_TO_START"
                 | "OPERATION_CONFLICT"
                 | "CAPABILITY_DENIED"
+                // The Work Items refusal for a window that cannot take the call now: it was
+                // decided before anything was captured, so the design cannot have changed.
+                | "WORK_NOT_AVAILABLE"
         )
     })
 }
@@ -541,6 +645,12 @@ pub(crate) struct HostBridge {
     error: Arc<Mutex<Option<String>>>,
     events: Arc<Mutex<VecDeque<Event>>>,
     provenance: Arc<OnceLock<HostProvenance>>,
+    /// The window stamp this lane last saw, written each frame by its backend. It is the fallback
+    /// for a Work Items call when the turn has no pin; UI polling must not advance the turn's.
+    document: Arc<Mutex<Option<DocumentStamp>>>,
+    /// The design revision given to the agent for its current turn, written when the turn starts
+    /// and never by UI polling. A Work Items call is judged against this revision.
+    turn_pin: Arc<Mutex<Option<DocumentStamp>>>,
 }
 
 impl HostBridge {
@@ -555,23 +665,26 @@ impl HostBridge {
         Self::open_lane(tools, slot, None, Arc::new(std::sync::atomic::AtomicU64::new(0)),
             Arc::new(std::sync::atomic::AtomicU64::new(0)),
             Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            Arc::new(std::sync::atomic::AtomicU64::new(0)))
+            Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            crate::i18n::Locale::for_language(""))
     }
 
     /// Run the host's live credential check on the MCP worker immediately before choosing the
     /// server's authority. A missing or failed check preserves the default closed server.
     pub(crate) fn open_checked(tools: Sender<ControlRequest>, check: Option<BridgeScopeCheck>,
         ready: Arc<std::sync::atomic::AtomicU64>, expected: Arc<std::sync::atomic::AtomicU64>,
-        account: Arc<std::sync::atomic::AtomicU64>, expected_account: Arc<std::sync::atomic::AtomicU64>) -> Result<Self, String> {
-        Self::open_lane(tools, Arc::new(OnceLock::new()), check, ready, expected, account, expected_account)
+        account: Arc<std::sync::atomic::AtomicU64>, expected_account: Arc<std::sync::atomic::AtomicU64>,
+        locale: crate::i18n::Locale) -> Result<Self, String> {
+        Self::open_lane(tools, Arc::new(OnceLock::new()), check, ready, expected, account, expected_account, locale)
     }
 
     fn open_lane(tools: Sender<ControlRequest>, provenance: Arc<OnceLock<HostProvenance>>, check: Option<BridgeScopeCheck>,
         ready: Arc<std::sync::atomic::AtomicU64>, expected: Arc<std::sync::atomic::AtomicU64>,
-        account: Arc<std::sync::atomic::AtomicU64>, expected_account: Arc<std::sync::atomic::AtomicU64>) -> Result<Self, String> {
+        account: Arc<std::sync::atomic::AtomicU64>, expected_account: Arc<std::sync::atomic::AtomicU64>,
+        locale: crate::i18n::Locale) -> Result<Self, String> {
         #[cfg(not(unix))]
         {
-            let _ = (tools, provenance, check, ready, expected, account, expected_account);
+            let _ = (tools, provenance, check, ready, expected, account, expected_account, locale);
             return Err("the Mastra bridge lane is unavailable on this platform".into());
         }
         #[cfg(unix)]
@@ -588,6 +701,8 @@ impl HostBridge {
             let reader = host.try_clone().map_err(|error| format!("the Mastra bridge lane could not be cloned: {error}"))?;
             let writer = host.try_clone().map_err(|error| format!("the Mastra bridge lane could not be cloned: {error}"))?;
             let events = Arc::new(Mutex::new(VecDeque::new()));
+            let document = Arc::new(Mutex::new(None));
+            let turn_pin = Arc::new(Mutex::new(None));
             let mut backend = ChatBackend {
                 tools,
                 state: Arc::clone(&state),
@@ -597,6 +712,8 @@ impl HostBridge {
                 forwarded: None,
                 helper: None,
                 acp_document: None,
+                turn_document: Some(Arc::clone(&document)),
+                turn_pin: Some(Arc::clone(&turn_pin)),
                 // Plan 3 supplies the native readiness check and human controls.
                 work_ready: ready,
         work_expected: expected,
@@ -610,7 +727,7 @@ impl HostBridge {
                 .name("mastra-bridge".into())
                 .spawn(move || {
                     if let Some(scope) = check.and_then(|check| check()).filter(AuthenticatedHostScope::is_provable) {
-                        let _ = lane_provenance.set(HostProvenance::new(scope));
+                        let _ = lane_provenance.set(HostProvenance::new_in(scope, locale));
                     }
                     backend.provenance = lane_provenance.get().cloned();
                     let mut server = match lane_provenance.get() {
@@ -630,7 +747,22 @@ impl HostBridge {
                     }
                 })
                 .map_err(|error| format!("the Mastra bridge server could not start: {error}"))?;
-            Ok(Self { host, child: Some(child), state, error, events, provenance })
+            Ok(Self { host, child: Some(child), state, error, events, provenance, document, turn_pin })
+        }
+    }
+
+    /// The window stamp the lane last saw: a Work Items call it forwards is pinned to this design.
+    pub(crate) fn set_document(&self, document: Option<DocumentStamp>) {
+        if let Ok(mut slot) = self.document.lock() {
+            *slot = document;
+        }
+    }
+
+    /// The design revision the lane gave the agent for its current turn: the only stamp a Work
+    /// Items call from that turn may be judged against.
+    pub(crate) fn set_turn_document(&self, document: Option<DocumentStamp>) {
+        if let Ok(mut slot) = self.turn_pin.lock() {
+            *slot = document;
         }
     }
 
