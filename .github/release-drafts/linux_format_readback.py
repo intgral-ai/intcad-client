@@ -442,8 +442,8 @@ def verify_deb_control(stream, approved_files, *, version, recipe, script, maint
     and exactly the recipe's Depends and Recommends. ``md5sums`` must list the
     approved files and no other. Every member's time must be ``epoch``.
     Returns the checksum list, approved path to MD5, for ``verify_deb_data`` to
-    compare with the data archive's bytes. ``Installed-Size`` is not compared:
-    the pinned nfpm writes 0 for this recipe.
+    compare with the data archive's bytes. ``Installed-Size`` must be the
+    approved file total in whole KiB, which is what the pinned nfpm writes.
     """
     def check(condition, detail):
         _require(condition, f"DEB control differs from the approval: {detail}")
@@ -482,6 +482,8 @@ def verify_deb_control(stream, approved_files, *, version, recipe, script, maint
     relations = recipe["deb"]
     wanted = {"Package": recipe["name"], "Version": f"{version}-{recipe['release']}",
               "Architecture": "amd64", "Maintainer": maintainer,
+              "Installed-Size": str(
+                  sum(facts["size"] for facts in approved_files.values()) // 1024),
               "Depends": ", ".join(relations["depends"]) or None,
               "Recommends": ", ".join(relations["recommends"]) or None}
     check(all(fields.get(key) == value for key, value in wanted.items()),
