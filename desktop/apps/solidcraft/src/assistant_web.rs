@@ -1163,6 +1163,17 @@ fn retire_gtk_window(slot: &mut Option<gtk::Window>) {
     unsafe { window.destroy() };
 }
 
+/// The app's own X11 window, which a view's GTK window is a child of (Linux).
+#[cfg(target_os = "linux")]
+fn embedded_gtk_parent(frame: &eframe::Frame) -> Result<u32, String> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match frame.window_handle().map_err(|error| error.to_string())?.as_raw() {
+        RawWindowHandle::Xlib(handle) => u32::try_from(handle.window).map_err(|_| "the app's window id is too large".to_string()),
+        RawWindowHandle::Xcb(handle) => Ok(handle.window.get()),
+        _ => Err("the app's window is not an X11 one".into()),
+    }
+}
+
 /// The page in a GTK window of its own, reparented into the app's X11 window (Linux). wry's
 /// `build_as_child` wraps a foreign GdkWindow that GDK selects no focus events on, so GTK never
 /// marks the window active and the page's input method never starts. A GtkWindow owns its
@@ -1176,15 +1187,24 @@ fn build_embedded_gtk(
     latest: Rc<Cell<Option<Placed>>>,
     slot: &mut Option<gtk::Window>,
 ) -> Result<wry::WebView, String> {
+    use wry::WebViewBuilderExtUnix;
+    let parent = embedded_gtk_parent(frame)?;
+    build_in_gtk_window(parent, at, latest, slot, |bx| builder.build_gtk(bx).map_err(|error| format!("could not be created: {error}")))
+}
+
+/// The view `make` builds in a GTK window of its own, a child of the app's X11 window `parent`
+/// (Linux). The window itself is handed to the host's `slot`, so that a window a build leaves
+/// behind can be retired whatever the build did (#207).
+#[cfg(target_os = "linux")]
+fn build_in_gtk_window<T>(
+    parent: u32,
+    at: Placed,
+    latest: Rc<Cell<Option<Placed>>>,
+    slot: &mut Option<gtk::Window>,
+    make: impl FnOnce(&gtk::Box) -> Result<T, String>,
+) -> Result<T, String> {
     use gtk::glib::Cast as _;
     use gtk::prelude::{ContainerExt, GtkWindowExt, ObjectExt, WidgetExt, WidgetExtManual};
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use wry::WebViewBuilderExtUnix;
-    let parent = match frame.window_handle().map_err(|error| error.to_string())?.as_raw() {
-        RawWindowHandle::Xlib(handle) => u32::try_from(handle.window).map_err(|_| "the app's window id is too large".to_string())?,
-        RawWindowHandle::Xcb(handle) => handle.window.get(),
-        _ => return Err("the app's window is not an X11 one".into()),
-    };
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
     window.set_decorated(false);
     window.set_skip_taskbar_hint(true);
@@ -1194,7 +1214,7 @@ fn build_embedded_gtk(
     window.set_default_size(wanted.width.max(1), wanted.height.max(1));
     let bx = gtk::Box::new(gtk::Orientation::Vertical, 0);
     window.add(&bx);
-    let view = builder.build_gtk(&bx).map_err(|error| format!("could not be created: {error}"))?;
+    let view = make(&bx)?;
     window.realize();
     let child = window
         .window()
@@ -1698,40 +1718,102 @@ mod tests {
         Some(window)
     }
 
+    /// The hide and destroy signals of a GTK window, in the order GTK sends them: a test sees a
+    /// window put away through them, not by asking a window it already destroyed.
+    #[cfg(target_os = "linux")]
+    fn watching(window: &gtk::Window) -> Rc<RefCell<Vec<&'static str>>> {
+        use gtk::prelude::WidgetExt;
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let hidden = seen.clone();
+        window.connect_hide(move |_| hidden.borrow_mut().push("hide"));
+        let destroyed = seen.clone();
+        window.connect_destroy(move |_| destroyed.borrow_mut().push("destroy"));
+        seen
+    }
+
     /// #207: a closed view's GTK window was only dropped, and the timers that correct its place
     /// kept it alive and mapped over the app; a retry kept the window while dropping the view, so
-    /// a retry whose new view then failed left the old window over the panel.
+    /// a retry whose new view then failed left the old window over the panel. The signals GTK
+    /// sends are what a test sees: after `destroy()` the window must not be asked anything.
     #[cfg(target_os = "linux")]
     #[test]
     fn closing_or_retrying_a_view_hides_and_destroys_its_gtk_window() {
         use gtk::prelude::WidgetExt;
         let _turn = GTK_WINDOW_TESTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let Some(window) = shown_gtk_window() else { return };
-        let destroyed = Rc::new(Cell::new(false));
-        let flag = destroyed.clone();
-        window.connect_destroy(move |_| flag.set(true));
         assert!(window.get_visible(), "the window is shown before the view is closed");
+        let seen = watching(&window);
         let mut web = AssistantWeb::default();
-        web.gtk_window = Some(window.clone());
+        web.gtk_window = Some(window);
         web.shown = true;
         web.close();
-        assert!(destroyed.get(), "close destroys the GTK window, it does not only drop it");
-        assert!(!window.get_visible(), "the closed window is no longer visible");
+        assert_eq!(
+            *seen.borrow(),
+            ["hide", "destroy"],
+            "close hides the GTK window and then destroys it: it does not only drop it"
+        );
         assert!(web.gtk_window.is_none(), "the host forgets it");
 
         // A retry does the same before the next view is made: should that one fail, nothing of
         // the retried one may stay over the panel.
         let Some(window) = shown_gtk_window() else { return };
-        let destroyed = Rc::new(Cell::new(false));
-        let flag = destroyed.clone();
-        window.connect_destroy(move |_| flag.set(true));
+        let seen = watching(&window);
         let mut web = AssistantWeb::default();
-        web.gtk_window = Some(window.clone());
+        web.gtk_window = Some(window);
         web.shown = true;
         web.retry();
-        assert!(destroyed.get(), "a retry destroys the old window, not only the view in it");
-        assert!(!window.get_visible(), "nothing of the retried view stays over the panel");
+        assert_eq!(
+            *seen.borrow(),
+            ["hide", "destroy"],
+            "a retry hides and destroys the old window, not only the view in it: nothing of the retried view stays over the panel"
+        );
         assert!(web.gtk_window.is_none());
+        assert!(!web.shown);
+    }
+
+    /// #207: a build that fails after its GTK window was made leaves that window to the host,
+    /// which hides it and then destroys it. An ordinary create error otherwise left its
+    /// GTK-owned toplevel undestroyed, and a caught panic after `show_all()` could strand it
+    /// mapped over the app.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_gtk_build_leaves_the_window_it_made_to_be_retired() {
+        use gtk::prelude::WidgetExt;
+        let _turn = GTK_WINDOW_TESTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !super::start_gtk() || !gtk::is_initialized_main_thread() {
+            eprintln!("GTK cannot be used on this thread (no display, or another test started it): the failed-build window assertions are skipped");
+            return;
+        }
+        let at = Placed {
+            rect: egui::Rect::from_min_max(egui::pos2(20.0, 20.0), egui::pos2(120.0, 220.0)),
+            zoom: 1.0,
+            pixels_per_point: 1.0,
+            reveal: None,
+        };
+        let mut slot = None;
+        let built: Result<(), String> =
+            build_in_gtk_window(0, at, Rc::new(Cell::new(None)), &mut slot, |_| Err("could not be created in this window".to_string()));
+        assert!(built.is_err(), "the build failed");
+        let window = slot.take().expect("a failed build leaves the window it made for the host to retire (#207)");
+        // GTK may have mapped it before the failure; the host puts it away all the same.
+        window.show_all();
+        let seen = watching(&window);
+        slot = Some(window);
+        retire_gtk_window(&mut slot);
+        assert_eq!(*seen.borrow(), ["hide", "destroy"], "the host hides the window a failed build left and then destroys it");
+        assert!(slot.is_none(), "the host forgets it");
+    }
+
+    /// #207: a closed view keeps no keyboard. macOS's Edit menu asks a view whether the page has
+    /// the keyboard in the same frame the view was closed and made again, so a stale yes must not
+    /// outlive the page it came from.
+    #[test]
+    fn closing_a_view_gives_up_the_keyboard() {
+        let mut web = AssistantWeb::default();
+        web.shown = true;
+        web.focused = true;
+        web.close();
+        assert!(!web.focused, "the closed view still claims the keyboard");
         assert!(!web.shown);
     }
 
