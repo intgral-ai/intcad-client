@@ -1,0 +1,38 @@
+# Unit suites of the release control code: the release drafts and the CI
+# scripts. Runs on the runner's system Python, as the release jobs do. Reads
+# the repository only: no secret, no environment, no cache, no artifact.
+name: Release control tests
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  control_tests:
+    name: Control unit suites (Jammy, Python 3.10)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Check the system Python
+        run: python3 -c 'import sys; assert sys.version_info[:2] == (3, 10), sys.version; print(sys.version)'
+
+      - name: Release drafts suite
+        run: python3 -B -m unittest discover -s .github/release-drafts -p 'test_*.py'
+
+      - name: CI scripts suite
+        if: ${{ !cancelled() }}
+        run: python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
