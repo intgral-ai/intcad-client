@@ -295,10 +295,11 @@ The 19 import-time derived files are:
    the approved `solidcraft-mcp` crate is declared under the native target.
    No default feature or replacement production dependency was invented.
 
-As of 2026-12-14 the inventory records 288 of the 350 frozen `crates/ui-egui` paths as
-`verbatim` and 62 as `derived`. The files beyond the original 19 were changed after import
-by Work Items and account work, and `build.rs` and `src/update.rs` by the build-info record
-(#204). The per-file truth is the `disposition` column of
+As of 2026-12-15 the inventory records 287 of the 350 frozen `crates/ui-egui` paths as
+`verbatim` and 63 as `derived`. The files beyond the original 19 were changed after import
+by Work Items and account work, `build.rs` and `src/update.rs` by the build-info record
+(#204), and `src/update/install.rs` by the Windows installer's exit-code report (#204). The
+per-file truth is the `disposition` column of
 `SOURCES.tsv`; the list above remains the history of what the import itself adapted.
 `tests/test_product_attribution.py`'s
 `test_every_row_matches_its_file_and_disposition` checks every row's working hash, requires
