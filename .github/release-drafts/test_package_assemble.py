@@ -39,10 +39,12 @@ LINUX = "x86_64-unknown-linux-gnu"
 KINDS = ("tar", "deb", "rpm", "appimage")
 APP = "ai.intgral.intcad"
 SIZES = (16, 24, 32, 48, 64, 128, 256, 512)
+NOTICES = "desktop/assets/render/notices/"
 SOURCE_FILES = {
     **{f"desktop/{name}": f"fixture {name}\n".encode() for name in (
-        "ATTRIBUTION.md", "NOTICE-BUNDLE.md", "LICENSE-MIT", "LICENSE-APACHE",
-        "NOTICE", "THIRD-PARTY-LICENSES.txt")},
+        "ATTRIBUTION.md", "NOTICE-BUNDLE.md", "THIRD-PARTY-LICENSES.txt")},
+    **{f"{NOTICES}{name}": f"fixture product {name}\n".encode()
+       for name in ("LICENSE-MIT", "LICENSE-APACHE", "NOTICE")},
     "desktop/packages/assistant-web/THIRD-PARTY-NOTICES.txt": b"assistant\n",
     "desktop/packaging/notices/WEB-VIEW-PLATFORM-NOTICES.txt": b"web view\n",
     f"desktop/assets/platforms/linux/{APP}.desktop": b"[Desktop Entry]\n",
@@ -137,6 +139,12 @@ class Case(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
+        # The reviewed pins are of the real product notices; fixtures use their own.
+        pins = patch.object(assemble_module, "PRODUCT_NOTICES", {
+            name: sha(SOURCE_FILES[NOTICES + name])
+            for name in ("LICENSE-MIT", "LICENSE-APACHE", "NOTICE")})
+        pins.start()
+        self.addCleanup(pins.stop)
         self.source = self.root / "source"
         write_tree(self.source, SOURCE_FILES)
         self.agent_root = self.root / "agent" / "mastra-agent"
@@ -249,6 +257,20 @@ class Case(unittest.TestCase):
         return approval, staging, inputs
 
 
+class ReviewedPinTests(unittest.TestCase):
+    def test_reviewed_product_notice_pins(self):
+        # The product's own licence and notice files, byte-identical to the
+        # files at the root of the published v0.1.3 source.
+        self.assertEqual(dict(assemble_module.PRODUCT_NOTICES), {
+            "LICENSE-MIT": "sha256:1a26c1e94401d5d221896c74dd1c58d227edc645"
+                           "16da95aaac6f675567c8af63",
+            "LICENSE-APACHE": "sha256:0d542e0c8804e39aa7f37eb00da5a762149dc6"
+                              "82d7829451287e11b938e94594",
+            "NOTICE": "sha256:5d30e1a5739a5f75f58f97e99735b51527e6eb3f621c25"
+                      "956b5694a081516d22",
+        })
+
+
 class AssembleTests(Case):
     def test_each_kind_is_accepted_by_its_real_validator(self):
         for kind in KINDS:
@@ -279,6 +301,9 @@ class AssembleTests(Case):
                     ("THIRD-PARTY-LICENSES.txt", "desktop/THIRD-PARTY-LICENSES.txt"),
                     ("ASSISTANT-THIRD-PARTY-NOTICES.txt",
                      "desktop/packages/assistant-web/THIRD-PARTY-NOTICES.txt"),
+                    ("LICENSE-MIT", NOTICES + "LICENSE-MIT"),
+                    ("LICENSE-APACHE", NOTICES + "LICENSE-APACHE"),
+                    ("NOTICE", NOTICES + "NOTICE"),
                 ):
                     self.assertEqual(files[doc + target]["sha256"],
                                      sha(SOURCE_FILES[origin]))
@@ -401,19 +426,19 @@ class AssembleTests(Case):
             build, inventory=(row, *build.inventory[1:])))
         outside = self.root / "outside.txt"
         outside.write_bytes(b"outside\n")
-        notice = self.source / "desktop/NOTICE"
+        notice = self.source / NOTICES / "NOTICE"
         notice.unlink()
         notice.symlink_to(outside)
         self.refuses("not a regular file")
         notice.unlink()
-        notice.write_bytes(SOURCE_FILES["desktop/NOTICE"])
+        notice.write_bytes(SOURCE_FILES[NOTICES + "NOTICE"])
         shutil.move(self.source / "desktop/packaging", self.root / "moved")
         (self.source / "desktop/packaging").symlink_to(self.root / "moved")
         self.refuses("outside the candidate")
 
     def test_refuses_missing_licence_files(self):
-        for name in ("desktop/LICENSE-MIT", "desktop/LICENSE-APACHE",
-                     "desktop/NOTICE", "desktop/THIRD-PARTY-LICENSES.txt",
+        for name in (NOTICES + "LICENSE-MIT", NOTICES + "LICENSE-APACHE",
+                     NOTICES + "NOTICE", "desktop/THIRD-PARTY-LICENSES.txt",
                      "desktop/packaging/notices/WEB-VIEW-PLATFORM-NOTICES.txt"):
             with self.subTest(name):
                 path = self.source / name
@@ -423,6 +448,20 @@ class AssembleTests(Case):
                 path.write_bytes(b"")
                 self.refuses("is empty")
                 path.write_bytes(raw)
+
+    def test_product_notices_are_the_reviewed_bytes(self):
+        for name in ("LICENSE-MIT", "LICENSE-APACHE", "NOTICE"):
+            with self.subTest(name):
+                path = self.source / NOTICES / name
+                raw = path.read_bytes()
+                path.write_bytes(raw + b"changed\n")
+                self.refuses("reviewed product notice")
+                path.write_bytes(raw)
+                # A file at the old root location is not what is installed.
+                (self.source / "desktop" / name).write_bytes(b"other\n")
+        artifacts = self.assemble("tar", "root-copies")
+        self.assertEqual(artifacts.files["share/doc/intcad/NOTICE"]["sha256"],
+                         sha(SOURCE_FILES[NOTICES + "NOTICE"]))
 
     def test_refuses_inconsistent_release_inputs_and_bad_arguments(self):
         self.refuses("unknown package kind", kind="flatpak")

@@ -43,7 +43,8 @@ Refused: an agent that is not for Linux x86-64, an agent folder that differs
 from its ``AgentBuild``, a staged path that collides with another (also by
 case, or a file where a directory is needed), a source file reached through a
 link or outside the admitted tree, a missing or empty licence, notice or
-recipe, and tools that differ from the lane's pins.
+recipe, a product licence or notice that is not the reviewed bytes
+(``PRODUCT_NOTICES``), and tools that differ from the lane's pins.
 
 This module downloads the pinned kit tools, and nothing else. It does not run
 a packager, upload, approve or accept anything.
@@ -93,11 +94,24 @@ MAX_SOURCE_FILE_BYTES = 64 * 1024 * 1024
 ZIP_EPOCH = (1980, 1, 1, 0, 0, 0)
 BLOCK = 1024 * 1024
 
+# The product's own licence and notice files, as reviewed: byte-identical to
+# the files at the root of the published v0.1.3 source. The admitted tree
+# carries them in PRODUCT_NOTICE_DIRECTORY; any other bytes are refused.
+PRODUCT_NOTICE_DIRECTORY = DESKTOP + "assets/render/notices/"
+PRODUCT_NOTICES = MappingProxyType({
+    "LICENSE-MIT":
+        "sha256:1a26c1e94401d5d221896c74dd1c58d227edc64516da95aaac6f675567c8af63",
+    "LICENSE-APACHE":
+        "sha256:0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+    "NOTICE":
+        "sha256:5d30e1a5739a5f75f58f97e99735b51527e6eb3f621c25956b5694a081516d22",
+})
 # Installed documentation taken from the admitted tree: destination -> source.
 SOURCE_DOCS = MappingProxyType({
     **{name: DESKTOP + name for name in (
-        "ATTRIBUTION.md", "NOTICE-BUNDLE.md", "LICENSE-MIT", "LICENSE-APACHE",
-        "NOTICE", "THIRD-PARTY-LICENSES.txt")},
+        "ATTRIBUTION.md", "NOTICE-BUNDLE.md", "THIRD-PARTY-LICENSES.txt")},
+    **{name: PRODUCT_NOTICE_DIRECTORY + name
+       for name in ("LICENSE-MIT", "LICENSE-APACHE", "NOTICE")},
     "ASSISTANT-THIRD-PARTY-NOTICES.txt":
         DESKTOP + "packages/assistant-web/THIRD-PARTY-NOTICES.txt",
     "WEB-VIEW-PLATFORM-NOTICES.txt":
@@ -197,6 +211,10 @@ def assemble(kind: str, release: package_inputs.ReleaseInputs,
                  int(_installed_mode(row), 8), f"agent:{row['path']}")
     for name, origin in SOURCE_DOCS.items():
         plan.source(source, DOC + name, origin)
+        intake._require(
+            name not in PRODUCT_NOTICES
+            or intake._sha(plan.entries[DOC + name][1]) == PRODUCT_NOTICES[name],
+            f"candidate file {origin} is not the reviewed product notice")
     for name, origin in AGENT_DOCS.items():
         row = next(row for row in rows if row["path"] == origin)
         plan.add(DOC + name, "agent", row, 0o644, f"agent:{origin}")
