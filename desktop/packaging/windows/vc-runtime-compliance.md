@@ -112,10 +112,15 @@ confirmation covers the text, not an account record: PP keeps the actual Communi
 reference privately. No per-hash approval loop is added; the receipt is checked mechanically on
 every build and every installed/portable verification.
 
-The acceptance surfaces are being corrected before the final text is presented: an automatic
-start must not be able to pass the terms gate, and the agreement must name the shipped text
-rather than a shorter summary. The confirmation above applies to the text; PP is re-asked only
-if that final text changes materially.
+The acceptance surfaces were corrected so that an automatic start cannot pass the terms gate and
+the agreement shows the shipped text rather than a shorter summary. The MSI licence page
+`packaging/windows/INTCAD-LICENSE.rtf` now carries two paragraphs about Intcad's own licences
+followed by the complete text of `packaging/windows/VC-RUNTIME-TERMS.txt`; it no longer carries a
+summary, and both `mastra-agent\` paths on it render with single backslashes. In this repository
+`desktop/tools/msi_licence_page.py` writes the page from the terms file and refuses any terms
+bytes other than the confirmed ones, and `tests/test_msi_licence_page.py` checks the rendered
+text. The page has not been rendered in WiX or in the Windows installer yet. The confirmation
+above applies to the text; PP is re-asked only if that final text changes materially.
 ## Open items for PP (concentrated)
 
 PP has confirmed the runtime terms text and the payload table. Two records stay outside the
