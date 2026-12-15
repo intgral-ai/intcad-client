@@ -463,7 +463,10 @@ class NativeApprovalInventoryTests(unittest.TestCase):
     """The built-in agent folder is the only place empty and '$' names may exist."""
 
     def extract(self, kind, files, kit=None, content=None):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        # addCleanup rather than enterContext (Python 3.11+): the release jobs run Jammy's 3.10.
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
         path, digest, binding = approval_archive(root, kind, files, kit, content=content)
         stage, tools = root / "stage", root / "kit"
         stage.mkdir()
