@@ -420,6 +420,9 @@ impl AssistantWeb {
     /// window could stay mapped over the app's content (#207).
     pub fn close(&mut self) {
         self.view = None;
+        // The closed page has no keyboard. A view made in the same frame must not be told it has
+        // the old page's: macOS's Edit menu asks this in the frame the view was made again (#207).
+        self.focused = false;
         #[cfg(target_os = "macos")]
         {
             self.clip = None;
@@ -917,11 +920,12 @@ impl AssistantWeb {
         let builder = if cfg!(target_os = "windows") { builder.with_visible(false).with_focused(false) } else { builder };
         // The builder panics on a window it cannot take; the app goes on without the web view.
         #[cfg(target_os = "linux")]
-        let mut gtk_window = None;
-        #[cfg(target_os = "linux")]
         let built: Result<wry::WebView, String> = {
             let latest = self.latest.clone();
-            let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| build_embedded_gtk(builder, frame, at, latest, &mut gtk_window)));
+            // The window of a build in progress is in the host's own slot from its construction,
+            // so the cleanup below has it whatever the build did (#207).
+            let slot = &mut self.gtk_window;
+            let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| build_embedded_gtk(builder, frame, at, latest, slot)));
             match built {
                 Ok(result) => result,
                 Err(_) => Err("could not be created in this window".into()),
@@ -941,7 +945,7 @@ impl AssistantWeb {
                 #[cfg(target_os = "linux")]
                 {
                     use gtk::prelude::{WidgetExt, WidgetExtManual};
-                    if let Some(window) = gtk_window.as_ref() {
+                    if let Some(window) = self.gtk_window.as_ref() {
                         let dirty = self.gtk_shape_dirty.clone();
                         let repaint = ctx.clone();
                         window.connect_map_event(move |_, _| {
@@ -957,7 +961,6 @@ impl AssistantWeb {
                             false
                         });
                     }
-                    self.gtk_window = gtk_window;
                 }
                 // The tickets view always shows whole: it needs no frame of its own.
                 #[cfg(target_os = "macos")]
@@ -1041,10 +1044,11 @@ impl AssistantWeb {
                 true
             }
             Err(error) => {
-                // A window half-made by a failed build is put away too (#207): it may have been
-                // realized or even mapped before the failure, and the timers above hold it.
+                // The window of the failed build is put away too (#207), after the view the build
+                // made in it (its child) dropped: GTK's timers that correct its place hold it, and
+                // a caught panic after `show_all()` would otherwise leave it mapped over the app.
                 #[cfg(target_os = "linux")]
-                retire_gtk_window(&mut gtk_window);
+                retire_gtk_window(&mut self.gtk_window);
                 note(&format!("could not be created: {error}"));
                 false
             }
@@ -1193,8 +1197,9 @@ fn build_embedded_gtk(
 }
 
 /// The view `make` builds in a GTK window of its own, a child of the app's X11 window `parent`
-/// (Linux). The window itself is handed to the host's `slot`, so that a window a build leaves
-/// behind can be retired whatever the build did (#207).
+/// (Linux). The window itself is in the host's `slot` from its construction, so that a build that
+/// fails at any step leaves it to be retired: the view made in it is its child, and drops first
+/// (#207).
 #[cfg(target_os = "linux")]
 fn build_in_gtk_window<T>(
     parent: u32,
@@ -1210,6 +1215,10 @@ fn build_in_gtk_window<T>(
     window.set_skip_taskbar_hint(true);
     window.set_skip_pager_hint(true);
     window.set_type_hint(gtk::gdk::WindowTypeHint::Utility);
+    // In the host's slot before anything in it can fail: an ordinary error, or a panic the host
+    // catches, leaves the window where the host retires it. The view made in it is its child and
+    // is dropped first (#207).
+    *slot = Some(window.clone());
     let wanted = bounds_in_pixels(at.rect, at.pixels_per_point).size.to_logical::<i32>(f64::from(window.scale_factor().max(1)));
     window.set_default_size(wanted.width.max(1), wanted.height.max(1));
     let bx = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -1264,7 +1273,6 @@ fn build_in_gtk_window<T>(
         }
         gtk::glib::ControlFlow::Break
     });
-    *slot = Some(window);
     Ok(view)
 }
 

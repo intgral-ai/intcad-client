@@ -234,9 +234,9 @@ trait WebViewTurns {
 /// the same frame, and on Linux its GTK window stayed mapped over the app.
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 fn turn_web_views(views: &mut impl WebViewTurns) {
+    views.take_tickets_reload();
     views.tick_assistant();
     views.tick_tickets();
-    views.take_tickets_reload();
 }
 
 /// The app's two web views, turned once by a frame's [`turn_web_views`].
