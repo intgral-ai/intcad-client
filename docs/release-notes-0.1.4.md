@@ -82,6 +82,11 @@ Updating keeps your designs and preferences. If Intcad can't restore your
 
 - **Apple silicon Mac:** 0.1.3 looks for the universal DMG, so download the
   0.1.4 DMG from the release page and install it by hand.
+- **Windows x64 MSI:** the in-app update from 0.1.3 doesn't install. Download
+  the 0.1.4 MSI from the release page, open it, and accept the license terms.
+  To deploy silently, first remove 0.1.3 with
+  `msiexec /x <0.1.3 MSI> INTCAD_RUNTIME_TERMS=1`, then install 0.1.4 with
+  `INTCAD_RUNTIME_TERMS=1`.
 - **Flatpak:** Intcad doesn't check for updates in the app. Update through
   Flatpak, or install the 0.1.4 bundle.
 - **Platforms not in this release:** 0.1.3 offers the update, but can't
