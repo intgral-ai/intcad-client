@@ -17,6 +17,7 @@ import io
 import json
 from pathlib import Path
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -456,7 +457,7 @@ class ReleaseFixture(unittest.TestCase):
                 "image_os": "fixture", "image_version": "fixture",
             },
             "build": {"profile": "release", "target": NATIVE_TARGETS[kind],
-                      "rust": "1.99.1"},
+                      "rust": "1.99.1", "cache": "none"},
             "checks": ["release-build-link"],
             "durations_ms": {},
             "excluded": ["platform-qualification"],
@@ -958,6 +959,23 @@ class LoadReleaseTests(ReleaseFixture):
         }))
         with self.assertRaisesRegex(package_inputs.Refused, "candidate"):
             self.load()
+
+    def test_native_receipt_of_a_cached_build_is_refused(self):
+        for label, change in (("offered snapshot", {"cache": "sccache"}),
+                              ("restored", {"cache": "restored"}),
+                              ("missing", None)):
+            with self.subTest(label=label):
+                receipt = self.native_receipt("msi")
+                if change is None:
+                    receipt["build"].pop("cache")
+                else:
+                    receipt["build"].update(change)
+                self.replace(MSI_RECEIPT_NAME, MSI_RECEIPT_ARTIFACT, archive({
+                    "receipt.json": encode(receipt),
+                }))
+                with self.assertRaisesRegex(package_inputs.Refused, "compiler cache"):
+                    self.load()
+                shutil.rmtree(self.work, ignore_errors=True)
 
     def test_reader_refuses_routes_outside_the_fixed_release_endpoints(self):
         reader = package_inputs.GitHubReader("synthetic-token")

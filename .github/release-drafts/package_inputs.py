@@ -1251,6 +1251,11 @@ def _validate_native_receipt(receipt, kind, binding, *, run_id, workflow_sha):
     build = receipt.get("build")
     intake._require(type(build) is dict and build.get("profile") == "release",
                     "native build receipt is not a release build")
+    # Self-attested, like the rest of this receipt (rule R): the controller
+    # refuses a cache before any candidate code runs and records "none".
+    intake._require(build.get("cache") == "none",
+                    "native build receipt shows a compiler cache; a release payload "
+                    "is built cold")
     runner = receipt.get("runner")
     intake._require(type(runner) is dict
                     and runner.get("label") == NATIVE_LABELS[kind]
