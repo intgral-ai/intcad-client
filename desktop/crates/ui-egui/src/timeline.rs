@@ -441,6 +441,17 @@ pub(crate) fn status_text(name: &str, ty: &str, error: Option<&str>, warning: Op
     text
 }
 
+/// A feature's shown status and its copied message, for the host's integration tests.
+#[cfg(feature = "test-support")]
+pub fn test_feature_texts(app: &SolveApp, id: u64) -> Option<(String, String)> {
+    let result = app.session.model.result(id)?;
+    let feature = app.session.doc.features.iter().find(|f| f.id == id)?;
+    Some((
+        feature_status_text(&feature.name, feature.kind.type_name(), Some(result)),
+        technical_message(app, id)?,
+    ))
+}
+
 /// A feature's mark: an error, else a warning; none while it is suppressed or rolled back, as
 /// it isn't built then.
 pub(crate) fn feature_status(app: &SolveApp, id: u64) -> Option<Status> {
@@ -574,9 +585,30 @@ pub(crate) fn import_summary(report: &ImportReport) -> String {
     out.join(" ")
 }
 
+/// A feature's message for a bug report: its shown text, then any error or warning the
+/// translation replaced, so the engine's own words are copied and not shown in the tip.
+fn technical_message(app: &SolveApp, id: u64) -> Option<String> {
+    let mut text = feature_message(app, id)?;
+    let result = app.session.model.result(id)?;
+    let raw: Vec<&str> = [result.error.as_deref(), result.warning.as_deref()]
+        .into_iter()
+        .flatten()
+        .filter(|raw| crate::i18n::tr_diagnostic(raw) != *raw)
+        .collect();
+    if !raw.is_empty() {
+        text.push_str("\n\n");
+        text.push_str(crate::i18n::tr("ui.work_items_technical_details"));
+        for raw in raw {
+            text.push('\n');
+            text.push_str(raw);
+        }
+    }
+    Some(text)
+}
+
 /// Copy Error Message (or Copy Warning Message) in the menu of a feature that has one.
 pub(crate) fn message_button(app: &SolveApp, ui: &mut egui::Ui, id: u64) {
-    let Some(text) = feature_message(app, id) else { return };
+    let Some(text) = technical_message(app, id) else { return };
     let failed = app.session.model.result(id).is_some_and(|r| r.error.is_some());
     let label = if failed { "Copy Error Message" } else { "Copy Warning Message" };
     if crate::context_menu::button(ui, crate::i18n::tr_label(label), "copy").clicked() {
