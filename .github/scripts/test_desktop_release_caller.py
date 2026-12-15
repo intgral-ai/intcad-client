@@ -449,9 +449,18 @@ class ProtectedBuildGateTests(unittest.TestCase):
     def test_cold_build_timeouts(self):
         # Design W, section 4: estimated cold builds (Linux about 60, Windows
         # about 100, macOS about 70 minutes), to be measured by the rehearsal.
-        for builder, minutes in (("build", "150"), ("windows", "180"), ("macos", "150")):
+        for builder, minutes in (("build", "180"), ("windows", "180"), ("macos", "150")):
             with self.subTest(builder=builder):
                 self.assertEqual(field(self.jobs[builder], "timeout-minutes"), minutes)
+
+    def test_the_linux_job_outlasts_its_sandbox_phases(self):
+        # The dependency fetch, cargo metadata and cargo build limits alone
+        # take 138 minutes; setup, smoke tests and uploads need the rest.
+        import desktop_build_run as run
+
+        sandbox = run.FETCH_TIMEOUT_SECONDS + run.METADATA_TIMEOUT_SECONDS + run.BUILD_TIMEOUT_SECONDS
+        job = int(field(self.jobs["build"], "timeout-minutes")) * 60
+        self.assertGreaterEqual(job - sandbox, 30 * 60)
 
     def test_cache_helper_jobs_run_on_linux(self):
         for suffix, platform in PLATFORMS.items():

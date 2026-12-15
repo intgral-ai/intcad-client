@@ -2629,6 +2629,10 @@ class SandboxBuildCacheTests(unittest.TestCase):
         self.assertEqual(build.BUILD_TIMEOUT_SECONDS, 7200)
         calls = {phase: kwargs for phase, _, kwargs in self.run_build(cached=False).calls}
         self.assertEqual(calls["desktop build"]["timeout"], 7200)
+        # The other sandbox phases the Linux job timeout must also cover.
+        self.assertEqual(calls["dependency fetch"]["timeout"], build.FETCH_TIMEOUT_SECONDS)
+        self.assertEqual(calls["cargo metadata"]["timeout"], build.METADATA_TIMEOUT_SECONDS)
+        self.assertEqual((build.FETCH_TIMEOUT_SECONDS, build.METADATA_TIMEOUT_SECONDS), (900, 180))
         self.assertFalse(set(calls["desktop build"]["env"]) & CLIENT_KEYS)
         self.assertNotIn("sccache wrapper probe", calls)
         calls = {phase: kwargs for phase, _, kwargs in self.run_build().calls}

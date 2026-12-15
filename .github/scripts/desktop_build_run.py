@@ -40,9 +40,13 @@ CARGO_ENV = {
 }
 # The sandboxed `cargo build --release` limit, sized for a cold release build:
 # design W, section 4 estimates about 60 minutes (a local cold build took
-# 469 s of cargo build on 16 cores); the rehearsal (T12) measures it. The
-# build job's 150-minute timeout covers it and the other phases.
+# 469 s of cargo build on 16 cores); the rehearsal (T12) measures it.
 BUILD_TIMEOUT_SECONDS = 7200
+# The two other sandbox phases. With the build they take up to 138 minutes;
+# the build job's 180-minute timeout leaves the rest for setup, the smoke
+# tests and the uploads.
+FETCH_TIMEOUT_SECONDS = 900
+METADATA_TIMEOUT_SECONDS = 180
 TIMING_PREFIX = "INTCAD_BUILD_TIMING "
 CACHE_BINARY_MOUNT = "/sccache-bin/sccache"
 CACHE_DIRECTORY_MOUNT = "/sccache-data"
@@ -398,7 +402,8 @@ def build_and_test(sandbox, candidate, toolchain, scratch, out, *, release_runne
     with dependency_proxy(proxy_socket):
         with timed_phase("dependency-fetch"):
             sandbox.run(
-                "dependency fetch", ["/usr/bin/python3", "-I", "-B", "/fetch.py"], cwd="/tmp/home", timeout=900,
+                "dependency fetch", ["/usr/bin/python3", "-I", "-B", "/fetch.py"], cwd="/tmp/home",
+                timeout=FETCH_TIMEOUT_SECONDS,
                 readonly=public | {fetch_script: "/fetch.py", proxy_socket: "/fetch.sock"},
                 writable={cache: "/cargo"}, env=CARGO_ENV | {"CARGO_TARGET_DIR": "/tmp/target"},
             )
@@ -411,7 +416,7 @@ def build_and_test(sandbox, candidate, toolchain, scratch, out, *, release_runne
         metadata = sandbox.run(
             "cargo metadata", ["/tools/bin/cargo", "metadata", "--format-version", "1",
                               "--filter-platform", TARGET, "--locked", "--offline"],
-            limit=32 * 1024 * 1024, timeout=180, **offline,
+            limit=32 * 1024 * 1024, timeout=METADATA_TIMEOUT_SECONDS, **offline,
         )
     engine = policy.resolved_engine(json.loads(metadata))
     sandbox_cache = prepare_sandbox_cache(scratch, receipt=cache_receipt)

@@ -328,10 +328,12 @@ jobs:
          needs.release_admission.outputs.source_revision == needs.admit.outputs.source_commit)
       )
     runs-on: ubuntu-22.04
-    # Sized for a cold release build: design W, section 4 estimates about 60
-    # minutes (desktop_build_run.BUILD_TIMEOUT_SECONDS caps cargo at 7,200 s);
-    # the rehearsal (T12) measures it.
-    timeout-minutes: 150
+    # Sized for a cold release build. The sandbox limits alone take up to
+    # 138 minutes: dependency fetch 900 s, cargo metadata 180 s and cargo
+    # build 7,200 s (desktop_build_run); setup, the smoke tests and the
+    # uploads need the rest. Design W, section 4 estimates the cold build at
+    # about 60 minutes; the rehearsal (T12) measures it.
+    timeout-minutes: 180
     permissions:
       contents: read
     # No OIDC identity, AWS variable, or cloud step is exposed here: candidate
