@@ -531,25 +531,29 @@ pub(crate) fn refresh_readiness(app: &mut SolveApp) {
         return;
     }
     let key = readiness_key(app);
-    let id = match &key {
-        None => 0,
-        Some(key) => match app.work_items_admitted.as_ref() {
-            // The same key came back: the window was only transiently unready, so the turn that
-            // pinned this id is still the one running in it.
-            Some((admitted, id)) if admitted == key => *id,
-            _ => NEXT_ADMISSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
-        },
-    };
-    if let Some(key) = key {
-        app.work_items_admitted = Some((key, id));
+    if key != app.work_items_key {
+        let id = match &key {
+            None => 0,
+            Some(key) => match app.work_items_admitted.as_ref() {
+                // The same key came back: the window was only transiently unready, so the turn
+                // that pinned this id is still the one running in it.
+                Some((admitted, id)) if admitted == key => *id,
+                _ => NEXT_ADMISSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
+            },
+        };
+        if let Some(key) = key.clone() {
+            app.work_items_admitted = Some((key, id));
+        }
+        app.work_items_key = key;
+        app.work_items_ready.store(id, std::sync::atomic::Ordering::Release);
     }
-    app.work_items_ready.store(id, std::sync::atomic::Ordering::Release);
     app.work_items_account.store(account_pin(app), std::sync::atomic::Ordering::Release);
 }
 
 /// Withdraw the admission now: every worker pin and every bridge pin stops matching this frame.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn revoke_readiness(app: &mut SolveApp) {
+    app.work_items_key = None;
     app.work_items_admitted = None;
     app.work_items_ready.store(0, std::sync::atomic::Ordering::Release);
 }

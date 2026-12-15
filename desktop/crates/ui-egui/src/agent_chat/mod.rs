@@ -2251,8 +2251,11 @@ pub fn send(app: &mut SolveApp, ctx: &egui::Context, text: String) {
 /// has not said its name yet records the built-in Assistant's.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn work_actor_name(app: &SolveApp) -> String {
+    // A host that composed its own agent name keeps it; otherwise the agent the chat is running
+    // is the one the window records.
+    let composed = app.tickets.host.agent.as_deref().map(str::trim).filter(|name| !name.is_empty());
     let mut name = String::new();
-    for c in app.agent_chat.agent.chars() {
+    for c in composed.unwrap_or(&app.agent_chat.agent).chars() {
         let c = if c == ':' || c.is_control() { ' ' } else { c };
         if name.len() + c.len_utf8() > 200 {
             break;
