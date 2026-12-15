@@ -818,6 +818,23 @@ fn panel_delegate_retry_does_not_duplicate_goal() {
 }
 
 #[test]
+fn panel_delegate_goal_opens_from_goal_home_without_a_refresh() {
+    let mut fixture = Goal::bare();
+    let receipt = delegate(&mut fixture);
+    assert_eq!(receipt["status"], "recorded", "{receipt}");
+    let id = receipt["item"].as_str().unwrap().to_owned();
+    // Goal Home renders its own inbox scan, so the recorded goal is listed there. Its card and
+    // "Review work" post this open, with no manual Refresh first.
+    fixture.inbox(|inbox| inbox["goals"].as_array().unwrap().iter().any(|goal| goal["goal"] == id));
+    let context = fixture.state()["workItemsContext"].clone();
+    fixture.post(json!({"type":"ticket_work_items_open","context":context,"id":id}));
+    fixture.settle_read();
+    let state = fixture.state();
+    assert_eq!(state["workItems"]["detail"]["id"], id,
+        "the goal the hand-off recorded opens from Goal Home without a manual Refresh: {state}");
+}
+
+#[test]
 fn panel_delegate_changed_account_cannot_retry_the_recorded_goal() {
     let mut fixture = Goal::bare();
     let unrelated = ui::work_items_session::bind(&mut fixture.app, "unrelated").unwrap();
