@@ -554,9 +554,13 @@ def _arch_dependencies(candidate):
         intake._require(entry in DEB_RECOMMENDS_TO_ARCH,
                         f"DEB recommendation {entry!r} has no Arch package in "
                         "DEB_RECOMMENDS_TO_ARCH")
+    # Two DEB entries can share one Arch package (libx11-6, libx11-xcb1), so the
+    # DEB list itself must be the mapped list: dropping or repeating one entry
+    # would otherwise leave the Arch set unchanged.
     mirrored = {DEB_TO_ARCH[entry] for entry in declared["depends"]} | set(ARCH_EXTRA)
     intake._require(
-        mirrored == set(ARCH_DEPENDENCIES) and len(set(ARCH_DEPENDENCIES)) == len(ARCH_DEPENDENCIES),
+        sorted(declared["depends"]) == sorted(DEB_TO_ARCH)
+        and mirrored == set(ARCH_DEPENDENCIES) and len(set(ARCH_DEPENDENCIES)) == len(ARCH_DEPENDENCIES),
         "Arch dependencies differ from the admitted recipe's DEB dependencies: "
         f"{sorted(mirrored ^ set(ARCH_DEPENDENCIES))}")
     return [DEB_RECOMMENDS_TO_ARCH[entry] for entry in DEB_RECOMMENDS_TO_ARCH

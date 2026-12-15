@@ -192,15 +192,21 @@ class FanoutTests(FanoutCase):
                 "no Arch package", {"depends": [*DEB_DEPENDS[:-1], "libwebkit2gtk-4.1-0 | x"]}),
             "a dropped DEB dependency": (
                 "differ from the admitted recipe", {"depends": DEB_DEPENDS[:-4] + DEB_DEPENDS[-3:]}),
+            # libx11-6 and libx11-xcb1 both map to libx11: dropping one leaves the
+            # Arch set unchanged, so the DEB list itself must be compared.
+            "a dropped DEB dependency that shares its Arch package": (
+                "differ from the admitted recipe",
+                {"depends": [entry for entry in DEB_DEPENDS if entry != "libx11-xcb1"]}),
+            "a repeated DEB dependency": (
+                "differ from the admitted recipe", {"depends": [*DEB_DEPENDS, "libx11-6"]}),
             "a new recommendation": (
                 "no Arch package", {"recommends": [*DEB_RECOMMENDS, "fonts-foo"]}),
         }
-        for label, (message, options) in cases.items():
+        for index, (label, (message, options)) in enumerate(cases.items()):
             with self.subTest(label):
                 self.refuses(message, **changed(**options))
                 # Flatpak declares no package dependencies.
-                self.fanout("flatpak", f"flatpak-{label[:8].replace(' ', '-')}",
-                            **changed(**options))
+                self.fanout("flatpak", f"flatpak-case-{index}", **changed(**options))
         # The same list in another order, or without recommendations, is the same.
         self.fanout("arch", "reordered", **changed(depends=DEB_DEPENDS[::-1], recommends=[]))
 
