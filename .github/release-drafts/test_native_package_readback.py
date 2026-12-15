@@ -21,7 +21,7 @@ import native_package_workflow as workflow
 
 SCRIPTS = str(Path(__file__).resolve().parents[1] / "scripts")
 if SCRIPTS not in sys.path:
-    sys.path.insert(0, SCRIPTS)
+    sys.path.append(SCRIPTS)
 from windows_pe_fixture import pe_image  # noqa: E402
 
 
@@ -468,6 +468,23 @@ class NativeInstallerReadbackTests(unittest.TestCase):
                     native.stage_native_payload(kind, payload, "sha256:" + "0" * 64,
                                                 pins, other_stage)
                 self.assertEqual(list(other_stage.iterdir()), [])
+
+    def test_scripts_directory_comes_after_the_drafts_on_the_import_path(self):
+        # A scripts module must never shadow a release-drafts module.
+        drafts = Path(native.__file__).resolve().parent
+        program = (
+            "import json, sys\n"
+            "drafts, scripts = sys.argv[1:3]\n"
+            "sys.path[:] = [drafts] + [p for p in sys.path if p not in (drafts, scripts)]\n"
+            "import native_package_readback\n"
+            "print(json.dumps([sys.path.count(scripts), sys.path.index(scripts) == len(sys.path) - 1,\n"
+            "                  native_package_readback.crt.__file__]))\n"
+        )
+        result = subprocess.run([sys.executable, "-I", "-B", "-c", program, str(drafts), SCRIPTS],
+                                capture_output=True, text=True, cwd=drafts, check=True)
+        count, last, module = json.loads(result.stdout)
+        self.assertEqual((count, last), (1, True))
+        self.assertEqual(Path(module).parent, Path(SCRIPTS))
 
     def test_msi_payload_refuses_an_executable_that_loads_a_vc_runtime(self):
         for label, raw, refusal in (

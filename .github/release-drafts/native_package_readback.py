@@ -21,10 +21,11 @@ from msi_database_readback import (SUMMARY_COMPRESSED, read_stream, read_summary
                                    read_tables)
 from verify_release_bytes import Blocked, check_zip_members
 
-# The Windows import reader is shared with the native build lane.
+# The Windows import reader is shared with the native build lane. Append the
+# scripts directory so none of its modules can shadow a release-drafts one.
 _SCRIPTS = str(Path(__file__).resolve().parent.parent / "scripts")
 if _SCRIPTS not in sys.path:
-    sys.path.insert(0, _SCRIPTS)
+    sys.path.append(_SCRIPTS)
 import windows_crt_imports as crt  # noqa: E402
 
 

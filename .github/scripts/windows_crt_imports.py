@@ -7,6 +7,7 @@ rely on the result even though a candidate build produced them.
 """
 from __future__ import annotations
 
+import re
 import struct
 
 
@@ -20,14 +21,30 @@ import struct
 # Any of these in an executable means +crt-static did not take effect; the
 # Rust reference says to inspect the binary for that reason
 # (https://doc.rust-lang.org/reference/linkage.html#static-and-dynamic-c-runtimes).
+# The rest of the VC++ redistributable is refused too, since a clean machine
+# lacks it just the same: vccorlib, concrt, vcamp and vcomp, MFC (mfc, mfcm)
+# and the pre-2015 CRT msvcr<version>
+# (https://learn.microsoft.com/en-us/cpp/windows/determining-which-dlls-to-redistribute).
+# Windows ships msvcrt.dll, msvcp_win.dll and the VC 6 msvcp60.dll and
+# mfc42*.dll itself, so msvcp and mfc match only from version 70 (VS .NET).
 # The api-ms-win-core-* sets are Windows itself; Rust std imports them either
 # way. Names match by prefix, so a name without the .dll extension matches too.
-VC_RUNTIME_PREFIXES = ("vcruntime", "msvcp", "ucrtbase", "api-ms-win-crt-")
+VC_RUNTIME_PREFIXES = ("vcruntime", "ucrtbase", "api-ms-win-crt-",
+                       "vccorlib", "concrt", "vcamp", "vcomp")
+VC_RUNTIME_PATTERN = re.compile(r"msvcr[0-9]")
+VERSIONED_PATTERN = re.compile(r"(?:msvcp|mfcm?)([0-9]+)")
+FIRST_VERSIONED_RELEASE = 70
 
 AMD64 = 0x8664
 PE32_PLUS = 0x20B
 IMPORT_DIRECTORY = 1
+LOAD_CONFIG_DIRECTORY = 10
 DELAY_IMPORT_DIRECTORY = 13
+RAW_DATA_ALIGNMENT = 0x200
+# IMAGE_LOAD_CONFIG_DIRECTORY64.CHPEMetadataPointer follows DynamicValueRelocTable,
+# which follows GuardLongJumpTargetCount at 184 (PE format, Load Configuration
+# Layout; https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-image_load_config_directory64).
+CHPE_METADATA_AT = 200
 MAX_PE_OFFSET = 64 * 1024
 MAX_SECTIONS = 96  # The Windows loader's limit (PE format, COFF File Header).
 MAX_DIRECTORIES = 16
@@ -39,7 +56,7 @@ DELAY_RVA_BASED = 1
 
 
 class MalformedImage(ValueError):
-    """The bytes are not a PE32+ AMD64 image whose imports can be read."""
+    """The bytes are not a plain PE32+ AMD64 image whose imports can be read."""
 
 
 def _require(condition, message):
@@ -71,6 +88,9 @@ class _Image:
         self.spans, end = [], 0
         for index in range(sections):
             virtual_size, address, raw_size, raw_at = struct.unpack_from("<IIII", table, 40 * index + 8)
+            # The loader reads a section from PointerToRawData rounded down to
+            # a 0x200 boundary (https://github.com/corkami/docs/blob/master/PE/PE.md#pointertorawdata).
+            raw_at &= ~(RAW_DATA_ALIGNMENT - 1)
             extent = virtual_size or raw_size
             _require(address >= end, "sections overlap or are out of order")
             end = address + extent
@@ -105,11 +125,31 @@ class _Image:
         _require(all(0x20 <= byte < 0x7F for byte in data[:end]), "DLL name is not printable ASCII")
         return data[:end].decode("ascii")
 
+    def directory(self, index):
+        """Return a data directory's RVA, or 0 where the image has none."""
+        return self.directories[index][0] if index < len(self.directories) else 0
+
+    def require_plain_x64(self):
+        """Refuse an ARM64EC image, or any other with CHPE hybrid metadata.
+
+        ARM64EC code links into an image whose Machine is AMD64; only a
+        non-zero CHPEMetadataPointer in its load configuration tells it apart
+        (https://lief.re/blog/2025-02-16-arm64ec-pe-support/). Its code is
+        ARM64, which x64 Windows cannot run.
+        """
+        rva = self.directory(LOAD_CONFIG_DIRECTORY)
+        if not rva:
+            return
+        size = struct.unpack("<I", self.at(rva, 4))[0]
+        if size >= CHPE_METADATA_AT + 8:
+            pointer = struct.unpack("<Q", self.at(rva + CHPE_METADATA_AT, 8))[0]
+            _require(not pointer, "ARM64EC or other hybrid image")
+
     def table(self, directory, size, name_at):
         """Yield each descriptor up to the empty one that ends the table."""
-        if directory >= len(self.directories) or not self.directories[directory][0]:
+        rva = self.directory(directory)
+        if not rva:
             return
-        rva = self.directories[directory][0]
         for index in range(MAX_DESCRIPTORS):
             entry = self.at(rva + size * index, size)
             if not struct.unpack_from("<I", entry, name_at)[0]:
@@ -122,6 +162,7 @@ class _Image:
 def dll_imports(stream):
     """Return (imports, delay_imports): the DLL names an image loads, in table order."""
     image = _Image(stream)
+    image.require_plain_x64()
     imports = tuple(image.name(struct.unpack_from("<I", entry, IMPORT_NAME_AT)[0])
                     for entry in image.table(IMPORT_DIRECTORY, IMPORT_DESCRIPTOR_BYTES,
                                              IMPORT_NAME_AT))
@@ -137,8 +178,11 @@ def dll_imports(stream):
 
 
 def is_vc_runtime(name):
-    """Report whether a DLL name belongs to the dynamic C or C++ runtime."""
-    return name.replace("/", "\\").rsplit("\\", 1)[-1].lower().startswith(VC_RUNTIME_PREFIXES)
+    """Report whether a DLL name belongs to the VC++ redistributable."""
+    base = name.replace("/", "\\").rsplit("\\", 1)[-1].lower()
+    versioned = VERSIONED_PATTERN.match(base)
+    return (base.startswith(VC_RUNTIME_PREFIXES) or bool(VC_RUNTIME_PATTERN.match(base))
+            or bool(versioned and int(versioned.group(1)) >= FIRST_VERSIONED_RELEASE))
 
 
 def vc_runtime_imports(path):

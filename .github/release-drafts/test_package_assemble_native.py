@@ -20,6 +20,7 @@ import plistlib
 import re
 import shutil
 import stat
+import sys
 import time
 import unittest
 from unittest.mock import patch
@@ -38,7 +39,11 @@ from test_package_tools import (
     DLL, JAMMY, SEQUOIA, Opener, entry, lock_bytes, runtime_row, sha, system_row, tar_bytes,
     zip_bytes,
 )
-from windows_pe_fixture import pe_image
+
+SCRIPTS = str(Path(__file__).resolve().parents[1] / "scripts")
+if SCRIPTS not in sys.path:
+    sys.path.append(SCRIPTS)
+from windows_pe_fixture import pe_image  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 WINDOWS = "x86_64-pc-windows-msvc"

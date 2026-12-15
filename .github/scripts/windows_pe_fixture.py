@@ -18,14 +18,20 @@ STATIC_CRT_IMPORTS = ("KERNEL32.dll", "ntdll.dll", "api-ms-win-core-synch-l1-2-0
                       "bcryptprimitives.dll")
 
 
-def pe_image(imports=STATIC_CRT_IMPORTS, delay_imports=(), *, marker=b""):
+LOAD_CONFIG_BYTES = 0x140
+CHPE_METADATA_AT = 200
+
+
+def pe_image(imports=STATIC_CRT_IMPORTS, delay_imports=(), *, marker=b"", chpe_metadata=None):
     """Return a structurally valid PE32+ AMD64 image with one .rdata section.
 
     Each DLL in ``imports`` gets an import descriptor with one by-name import;
     each in ``delay_imports`` gets an RVA-based delay-load descriptor. Both
-    tables end with an empty entry, as a linker writes them. ``marker`` is
-    appended to the section so two images can differ only in content. The
-    image is not runnable: its entry point is not code.
+    tables end with an empty entry, as a linker writes them. With
+    ``chpe_metadata`` the image gets a 64-bit load configuration whose
+    CHPEMetadataPointer is that value; a non-zero one marks an ARM64EC image.
+    ``marker`` is appended to the section so two images can differ only in
+    content. The image is not runnable: its entry point is not code.
     """
     body = bytearray()
 
@@ -42,6 +48,11 @@ def pe_image(imports=STATIC_CRT_IMPORTS, delay_imports=(), *, marker=b""):
 
     import_table = reserve(20 * (len(imports) + 1)) if imports else None
     delay_table = reserve(32 * (len(delay_imports) + 1)) if delay_imports else None
+    load_config = None
+    if chpe_metadata is not None:
+        load_config = reserve(LOAD_CONFIG_BYTES)
+        struct.pack_into("<I", body, load_config, LOAD_CONFIG_BYTES)
+        struct.pack_into("<Q", body, load_config + CHPE_METADATA_AT, chpe_metadata)
     hint_name = put(struct.pack("<H", 0) + b"Function\0")
     for index, name in enumerate(imports):
         lookup = put(struct.pack("<QQ", hint_name, 0))
@@ -72,6 +83,8 @@ def pe_image(imports=STATIC_CRT_IMPORTS, delay_imports=(), *, marker=b""):
     if delay_imports:
         struct.pack_into("<II", optional, 112 + 8 * 13,
                          SECTION_RVA + delay_table, 32 * (len(delay_imports) + 1))
+    if load_config is not None:
+        struct.pack_into("<II", optional, 112 + 8 * 10, SECTION_RVA + load_config, LOAD_CONFIG_BYTES)
     headers = (b"MZ" + bytes(PE_OFFSET - 6) + struct.pack("<I", PE_OFFSET) + b"PE\0\0"
                + struct.pack("<HHIIIHH", 0x8664, 1, 0, 0, 0, OPTIONAL_SIZE, 0x22)
                + bytes(optional)

@@ -60,6 +60,7 @@ class DllImportsTest(unittest.TestCase):
     def test_refusal_list_is_the_dynamic_runtime_families_in_any_case(self):
         for name in ("VCRUNTIME140.dll", "vcruntime140_1.dll", "VCRUNTIME140D.DLL",
                      "MSVCP140.dll", "msvcp140_2.dll", "msvcp140_atomic_wait.dll",
+                     "msvcp70.dll", "MSVCP120D.DLL",
                      "ucrtbase.dll", "UCRTBASED.DLL", "api-ms-win-crt-heap-l1-1-0.dll",
                      "API-MS-WIN-CRT-RUNTIME-L1-1-0.DLL", "vcruntime140"):
             with self.subTest(name=name):
@@ -69,6 +70,47 @@ class DllImportsTest(unittest.TestCase):
                      "WS2_32.dll"):
             with self.subTest(name=name):
                 self.assertFalse(crt.is_vc_runtime(name))
+
+    def test_refusal_list_covers_every_vc_redistributable_family(self):
+        for family, names in {
+            "OpenMP": ("vcomp140.dll", "VCOMP140D.DLL", "vcomp120.dll"),
+            "Concurrency Runtime": ("concrt140.dll", "CONCRT140D.dll"),
+            "C++/CX runtime": ("vccorlib140.dll", "VCCORLIB140D.DLL"),
+            "pre-2015 C runtime": ("msvcr120.dll", "MSVCR100.dll", "msvcr80.dll", "msvcr70.dll"),
+            "MFC": ("mfc140.dll", "mfc140u.dll", "MFC140CHS.DLL", "mfc120ud.dll", "mfcm140u.dll"),
+            "C++ AMP": ("vcamp140.dll", "VCAMP140D.dll"),
+        }.items():
+            for name in names:
+                with self.subTest(family=family, name=name):
+                    self.assertTrue(crt.is_vc_runtime(name))
+
+    def test_dlls_that_ship_with_windows_stay_allowed(self):
+        # Windows' own C and C++ runtimes and its legacy VC 6 copies are in
+        # System32 on every supported release, so they are not refused.
+        for name in ("msvcp_win.dll", "msvcp60.dll", "msvcrt.dll", "MSVCRT.DLL",
+                     "mfc42.dll", "mfc42u.dll"):
+            with self.subTest(name=name):
+                self.assertFalse(crt.is_vc_runtime(name))
+
+    def test_section_data_is_read_where_the_loader_maps_it(self):
+        # The loader rounds PointerToRawData down to a 0x200 boundary, so a
+        # section declared at 0x201 or 0x3FF is still read from 0x200.
+        for pointer in (0x201, 0x3FF):
+            with self.subTest(pointer=hex(pointer)):
+                image = patched(pe_image(delay_imports=("USER32.dll",)), SECTION_TABLE + 20, "<I", pointer)
+                self.assertEqual(self.imports(image), (STATIC_CRT_IMPORTS, ("USER32.dll",)))
+
+    def test_refuses_an_arm64ec_image(self):
+        self.assertEqual(self.imports(pe_image(chpe_metadata=0)), (STATIC_CRT_IMPORTS, ()))
+        hybrid = pe_image(chpe_metadata=0x140003000)
+        with self.assertRaisesRegex(crt.MalformedImage, "ARM64EC"):
+            self.imports(hybrid)
+        # A load configuration too short to hold the pointer has no CHPE metadata.
+        directory = OPTIONAL_OFFSET + 112 + 8 * 10
+        config = 0x200 + struct.unpack_from("<I", hybrid, directory)[0] - SECTION_RVA
+        self.assertEqual(self.imports(patched(hybrid, config, "<I", 0x40)), (STATIC_CRT_IMPORTS, ()))
+        with self.assertRaises(crt.MalformedImage):
+            self.imports(patched(hybrid, directory, "<I", 0x9000))
 
     def test_reads_only_headers_and_import_tables(self):
         stream = CountingReader(pe_image(marker=bytes(8 * 1024 * 1024)))
