@@ -1726,15 +1726,18 @@ def _disposable(root, scratch, name="mastra-agent"):
 
 
 def windows_smoke(agent: AgentBuild, source: Path, work: Path, *,
-                  runner=subprocess_runner, host: str | None = None,
-                  environ=None) -> AgentBuild:
+                  tools: ToolLock, runner=subprocess_runner,
+                  host: str | None = None, environ=None) -> AgentBuild:
     """Smoke the Windows agent on a Windows x64 runner; return it with the result.
 
     Runs the candidate's ``agent-smoke.mjs`` with the agent's own Node on a
     disposable copy, then ``VC_RUNTIME_PROBE`` on a second copy, and requires
     ``check_vc_runtime_loaded`` to pass for it. The agent tree must be its
-    build before and after, and its receipt the candidate's. Everything is
-    written to the new directory ``work``.
+    build before and after, and its receipt the candidate's. Every runtime
+    file the probe loaded is then measured where it was loaded from and must
+    be the bytes ``tools`` pins (``_vc_plan``): the recorded digest is that
+    measurement, not the receipt's statement. Everything is written to the
+    new directory ``work``.
     """
     host = host_target() if host is None else host
     intake._require(host == WINDOWS_TARGET,
@@ -1746,9 +1749,11 @@ def windows_smoke(agent: AgentBuild, source: Path, work: Path, *,
                     "candidate source tree is missing")
     intake._require(isinstance(work, Path) and work.is_absolute(),
                     "smoke work directory must be absolute")
+    intake._require(type(tools) is ToolLock, "invalid tool lock")
     script = _source_file(source, SCRIPTS / "agent-smoke.mjs")
-    raw = intake._read_regular(_source_file(source, VC_DIRECTORY / VC_RECEIPT),
-                               MAX_SOURCE_FILE_BYTES, "Visual C++ runtime receipt")
+    plan = _vc_plan(source, tools)
+    raw = plan["receipt"]
+    pins = {within: file for file in plan["files"] for within in file["targets"]}
     _same_files(agent.root, agent.inventory)
     rows = {row["path"]: row for row in agent.inventory}
     intake._require(rows.get("vc-runtime-receipt.json", {}).get("sha256")
@@ -1783,8 +1788,20 @@ def windows_smoke(agent: AgentBuild, source: Path, work: Path, *,
     report = _last_json(probe_log)
     intake._require(code == 0 and report is not None, "the runtime probe failed")
     loaded = check_vc_runtime_loaded(report, str(copy), receipt)
+    # The bytes Windows loaded, measured where it loaded them from.
+    digests = set()
+    for within in loaded["loaded"]:
+        pin = pins.get(within)
+        try:
+            size, digest = _file_digest(copy.joinpath(*within.split("/")), MAX_TOOL_BYTES)
+        except (OSError, Refused):
+            size = digest = None
+        intake._require(
+            pin is not None and digest == pin["sha256"] and pin["bytes"] in (None, size),
+            f"the Visual C++ runtime loaded from {within!r} is not the tool lock's")
+        digests.add(digest)
+    intake._require(len(digests) == 1, "the agent loaded different Visual C++ runtimes")
     _same_files(agent.root, agent.inventory)
     return replace(agent, smoke={
         "status": "PASS", "summary": summary, **_log_record(log),
-        "vcRuntime": {**loaded, "sha256": "sha256:" + receipt["files"][0]["sha256"],
-                      **_log_record(probe_log)}})
+        "vcRuntime": {**loaded, "sha256": digests.pop(), **_log_record(probe_log)}})

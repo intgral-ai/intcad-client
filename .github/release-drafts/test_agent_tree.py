@@ -32,6 +32,10 @@ NODES = {LINUX: ("node-linux-x64", "node", "ubuntu-22.04"),
 RUN = {"runId": 17, "runAttempt": 1, "workflowSha": "a" * 40}
 REVISION = "c" * 40
 sha = fixtures.sha
+DLL = fixtures.DLL
+RUNTIMES = tuple(target[len("mastra-agent/"):]
+                 for target in fixtures.RECEIPT["files"][0]["targets"])
+RECEIPT_BYTES = json.dumps(fixtures.RECEIPT, indent=2).encode() + b"\n"
 
 
 def node_bytes(target):
@@ -41,7 +45,15 @@ def node_bytes(target):
 def tree_files(target):
     """path -> (bytes, mode): every rule the agent folder is allowed to use."""
     program = NODES[target][1]
+    runtime = {} if target != WINDOWS else {
+        **{path: (DLL, 0o644) for path in RUNTIMES},
+        "node_modules/@libsql/win32-x64-msvc/index.node": (b"MZ libsql", 0o644),
+        "vc-runtime-receipt.json": (RECEIPT_BYTES, 0o644),
+        "VC-RUNTIME-TERMS.txt": (b"terms", 0o644),
+        "licenses/VC-RUNTIME-NOTICE.txt": (b"notice", 0o644),
+    }
     return {
+        **runtime,
         program: (node_bytes(target), 0o644 if program.endswith(".exe") else 0o755),
         "agent.json": (json.dumps({"target": target, "node": "v22.0.0"}).encode(), 0o644),
         "agent/main.mjs": (b"main", 0o644),
@@ -68,9 +80,20 @@ class Case(unittest.TestCase):
             raw = fixtures.tar_bytes([(program, "file", node_bytes(target), 0o755)])
             rows.append(fixtures.entry(name, raw, "tar.xz", runner=runner, executable={
                 "path": program, "sha256": sha(node_bytes(target))}))
+        rows.append(fixtures.runtime_row()[0])
         path = self.root / "lock.json"
         path.write_bytes(fixtures.lock_bytes(rows))
         self.lock = tools.load_tool_lock(path)
+        # The admitted source: the smoke script and the runtime receipt.
+        self.source = self.root / "source"
+        scripts = self.source / "desktop/packages/mastra-runtime/scripts"
+        scripts.mkdir(parents=True)
+        (scripts / "agent-smoke.mjs").write_text("// smoke\n")
+        windows = self.source / "desktop/packaging/windows"
+        windows.mkdir(parents=True)
+        (windows / "vc-runtime-files.json").write_bytes(RECEIPT_BYTES)
+        (windows / "VC-RUNTIME-NOTICE.txt").write_bytes(b"notice")
+        (windows / "VC-RUNTIME-TERMS.txt").write_bytes(b"terms")
 
     def agent(self, target=LINUX, name="built", files=None, smoke=None):
         root = self.root / name / "mastra-agent"
@@ -95,13 +118,14 @@ class Case(unittest.TestCase):
 
     def pack(self, agent=None, name="handoff", **more):
         agent = agent or self.agent()
-        options = {"tools": self.lock, "source_revision": REVISION, "run": RUN, **more}
+        options = {"tools": self.lock, "source": self.source,
+                   "source_revision": REVISION, "run": RUN, **more}
         return agent, agent_tree.pack_tree(agent, self.root / name, **options)
 
     def load(self, handoff, name="loaded", target=LINUX, **change):
         options = {"tree_sha256": handoff.tree_sha256,
                    "record_sha256": handoff.record_sha256, "target": target,
-                   "tools": self.lock, **change}
+                   "tools": self.lock, "source": self.source, **change}
         archive = options.pop("archive", handoff.archive)
         record = options.pop("record", handoff.record)
         return agent_tree.load_tree(archive, record, self.root / name, **options)
@@ -517,7 +541,8 @@ class ArtifactTests(Case):
         self.assertEqual(record.read_bytes(), handoff.record.read_bytes())
         loaded = agent_tree.load_tree(
             archive, record, self.root / "tree", tree_sha256=handoff.tree_sha256,
-            record_sha256=handoff.record_sha256, target=LINUX, tools=self.lock)
+            record_sha256=handoff.record_sha256, target=LINUX, tools=self.lock,
+            source=self.source)
         self.assertEqual(tools._inventory(loaded.root), loaded.inventory)
 
     def test_refuses_any_other_member_set(self):
@@ -535,10 +560,6 @@ class ArtifactTests(Case):
 class SmokeTests(Case):
     def setUp(self):
         super().setUp()
-        self.source = self.root / "source"
-        scripts = self.source / "desktop/packages/mastra-runtime/scripts"
-        scripts.mkdir(parents=True)
-        (scripts / "agent-smoke.mjs").write_text("// smoke\n")
         self.calls, self.code = [], 0
         self.summary = {"summary": "all passed", "cases": 28}
 
@@ -649,7 +670,7 @@ class SmokeTests(Case):
         log = self.root / "smoke.log"
         log.write_bytes(b"s")
         runtime = {"status": "PASS", "loaded": ["node_modules/a/VCRUNTIME140.dll"],
-                   "sha256": sha(b"dll"), "log": log, "logSha256": sha(b"s")}
+                   "sha256": sha(DLL), "log": log, "logSha256": sha(b"s")}
         passed = {"status": "PASS", "summary": {"summary": "all passed", "cases": 28},
                   "log": log, "logSha256": sha(b"s")}
         with self.assertRaisesRegex(tools.Refused, "VCRUNTIME140"):
@@ -670,6 +691,77 @@ class SmokeTests(Case):
             agent_tree.accept_smoke(agent, json.dumps(document).encode(),
                                     tree_sha256=handoff.tree_sha256,
                                     record_sha256=handoff.record_sha256)
+
+
+class RuntimePinTests(Case):
+    """A Windows tree must carry the lock's VCRUNTIME140.dll, exactly where placed."""
+
+    def hostile(self, change, name):
+        files = tree_files(WINDOWS)
+        change(files)
+        return self.agent(WINDOWS, name, files=files)
+
+    def cases(self):
+        other = fixtures.pe_bytes(payload=b"another runtime")
+        return {
+            "another DLL at a placement": (
+                lambda files: files.__setitem__(RUNTIMES[0], (other, 0o644)), "differs"),
+            "a truncated DLL": (
+                lambda files: files.__setitem__(RUNTIMES[1], (DLL[:-1], 0o644)), "differs"),
+            "a missing placement": (lambda files: files.pop(RUNTIMES[1]), "missing"),
+            "an extra copy beside node.exe": (
+                lambda files: files.__setitem__("VCRUNTIME140.dll", (DLL, 0o644)), "outside"),
+            "an extra copy by another case": (
+                lambda files: files.__setitem__("node_modules/evil/vcruntime140.DLL",
+                                                (other, 0o644)), "outside"),
+            "another receipt": (
+                lambda files: files.__setitem__("vc-runtime-receipt.json", (b"{}", 0o644)),
+                "receipt"),
+        }
+
+    def test_pack_refuses_a_tree_without_exactly_the_pinned_runtime(self):
+        for index, (label, (change, message)) in enumerate(self.cases().items()):
+            with self.subTest(label), self.assertRaisesRegex(
+                    tools.Refused, "Visual C\\+\\+ runtime.*" + message):
+                self.pack(self.hostile(change, f"b{index}"), f"h{index}")
+
+    def test_load_refuses_a_hostile_builders_tree(self):
+        # The builder is candidate-controlled: it can pack whatever it likes
+        # with a record that matches. Only the lock and the source decide.
+        for index, (label, (change, message)) in enumerate(self.cases().items()):
+            agent = self.hostile(change, f"b{index}")
+            with patch.object(agent_tree, "_require_runtime_files", lambda *a, **k: None):
+                _, handoff = self.pack(agent, f"h{index}")
+            with self.subTest(label), self.assertRaisesRegex(
+                    tools.Refused, "Visual C\\+\\+ runtime.*" + message):
+                self.load(handoff, f"l{index}", target=WINDOWS)
+            self.assertFalse((self.root / f"l{index}" / "mastra-agent").exists())
+
+    def test_a_windows_tree_needs_the_admitted_source(self):
+        agent = self.agent(WINDOWS, "b")
+        with self.assertRaisesRegex(tools.Refused, "source"):
+            self.pack(agent, "h", source=None)
+        _, handoff = self.pack(agent, "h2")
+        with self.assertRaisesRegex(tools.Refused, "source"):
+            self.load(handoff, "l", target=WINDOWS, source=None)
+        self.assertEqual(self.load(handoff, "l2", target=WINDOWS).inventory, agent.inventory)
+        # Other targets need none, and may not carry the runtime at all.
+        _, linux = self.pack(self.agent(LINUX, "bl"), "hl", source=None)
+        self.assertEqual(self.load(linux, "ll", source=None).target, LINUX)
+
+    def test_the_lock_decides_not_the_candidates_receipt(self):
+        # A source whose receipt names other bytes than the lock is refused.
+        other = fixtures.pe_bytes(payload=b"another runtime")
+        receipt = json.loads(RECEIPT_BYTES)
+        receipt["files"][0]["sha256"] = sha(other)[len("sha256:"):]
+        (self.source / "desktop/packaging/windows/vc-runtime-files.json").write_bytes(
+            json.dumps(receipt).encode())
+        files = tree_files(WINDOWS)
+        for path in RUNTIMES:
+            files[path] = (other, 0o644)
+        files["vc-runtime-receipt.json"] = (json.dumps(receipt).encode(), 0o644)
+        with self.assertRaisesRegex(tools.Refused, "different VCRUNTIME140.dll bytes"):
+            self.pack(self.agent(WINDOWS, "b", files=files), "h")
 
 
 class BinaryReadTests(Case):

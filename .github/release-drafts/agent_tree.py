@@ -326,12 +326,57 @@ def _open_archive(path, sha256, size, files, visit):
         raise Refused("agent tree archive cannot be read") from error
 
 
-def pack_tree(agent, out: Path, *, tools, source_revision=None, run=None) -> Handoff:
+
+# ---- The Visual C++ runtime of a Windows tree ----
+
+def _require_runtime_files(rows, target, tools, source):
+    """Require a Windows tree to carry the lock's runtime, exactly where placed.
+
+    The builder is candidate code, and it runs after ``build_agent`` placed
+    the runtime. So this decides from the tool lock and the admitted source
+    alone (``package_tools._vc_plan``: the receipt's placements, with the
+    lock's digest and length, which must be the receipt's): every placement
+    must hold those bytes, the tree's receipt must be the source's, and no
+    other file named as a runtime file, in any case, may exist in the tree.
+    """
+    if target != package_tools.WINDOWS_TARGET:
+        return
+    intake._require(isinstance(source, Path) and source.is_absolute()
+                    and source.is_dir() and not source.is_symlink(),
+                    "a Windows agent tree needs the admitted source tree for its "
+                    "Visual C++ runtime plan")
+    plan = package_tools._vc_plan(source, tools)
+    by_path = {row["path"]: row for row in rows}
+    placed, names = set(), set()
+    for file in plan["files"]:
+        names.add(file["name"].casefold())
+        for within in file["targets"]:
+            row = by_path.get(within)
+            intake._require(row is not None,
+                            f"Visual C++ runtime file is missing at {within!r}")
+            intake._require(
+                row["sha256"] == file["sha256"]
+                and file["bytes"] in (None, row["size"]),
+                f"Visual C++ runtime file at {within!r} differs from the tool lock")
+            placed.add(within)
+    for path in by_path:
+        intake._require(
+            path in placed or path.rsplit("/", 1)[-1].casefold() not in names,
+            f"Visual C++ runtime file outside its placements: {path!r}")
+    intake._require(
+        by_path.get("vc-runtime-receipt.json", {}).get("sha256")
+        == intake._sha(plan["receipt"]),
+        "Visual C++ runtime receipt of the tree is not the admitted source's")
+
+
+def pack_tree(agent, out: Path, *, tools, source=None, source_revision=None,
+              run=None) -> Handoff:
     """Write ``agent-tree.zip`` and ``agent-record.json`` into the new ``out``.
 
     ``agent`` is a ``package_tools.AgentBuild`` whose folder is still exactly
-    its inventory. The ZIP is read back against the record before it is
-    returned.
+    its inventory. ``source`` is the admitted source tree; a Windows tree
+    needs it for the runtime plan. The ZIP is read back against the record,
+    under the verifier's own rules, before it is returned.
     """
     intake._require(type(agent) is package_tools.AgentBuild, "invalid agent build")
     _require_arguments(agent.target, tools)
@@ -352,6 +397,7 @@ def pack_tree(agent, out: Path, *, tools, source_revision=None, run=None) -> Han
         raise Refused(f"agent tree differs from its build: {error}") from None
     intake._require(current == rows, "agent tree differs from its build")
     _require_rules(rows, agent.target, tools, agent.agent_json_sha256)
+    _require_runtime_files(rows, agent.target, tools, source)
     intake._require(type(agent.agent_json) is dict
                     and agent.agent_json.get("target") == agent.target,
                     "agent.json names another target")
@@ -443,10 +489,12 @@ def _document(raw, target, tools):
 
 
 def load_tree(archive: Path, record: Path, work: Path, *, tree_sha256: str,
-              record_sha256: str, target: str, tools) -> package_tools.AgentBuild:
+              record_sha256: str, target: str, tools,
+              source=None) -> package_tools.AgentBuild:
     """Verify a handed-over tree and unpack it to ``work/mastra-agent``.
 
-    ``work`` is new or empty. Nothing is unpacked until the record, the
+    ``work`` is new or empty. ``source`` is the admitted source tree; a
+    Windows tree needs it for the runtime plan. Nothing is unpacked until the record, the
     archive digest and every member's listing have passed; a tree that is
     refused afterwards is removed. The returned check and smoke outcomes are
     the builder's own statements (``"selfAttested": True``).
@@ -460,6 +508,7 @@ def load_tree(archive: Path, record: Path, work: Path, *, tree_sha256: str,
                     "agent tree paths must be absolute")
     raw = _read_record(record, record_sha256, MAX_RECORD_BYTES, "agent tree record")
     document, rows = _document(raw, target, tools)
+    _require_runtime_files(rows, target, tools, source)
     intake._require(document["archive"]["sha256"] == tree_sha256,
                     "agent tree archive digest mismatch")
     files = document["files"]
@@ -675,7 +724,7 @@ def _build(platform, environ):
     agent = package_tools.build_agent(target, source, lock, temp / "intcad-agent-build")
     intake._require(platform != "linux-x64" or agent.smoke.get("status") == "PASS",
                     "the Linux agent must pass its smoke where it is built")
-    handoff = pack_tree(agent, temp / "intcad-agent-tree", tools=lock,
+    handoff = pack_tree(agent, temp / "intcad-agent-tree", tools=lock, source=source,
                         source_revision=revision, run=run)
     _write_outputs(environ, {
         "tree_sha256": handoff.tree_sha256, "record_sha256": handoff.record_sha256,
@@ -704,9 +753,9 @@ def _smoke(platform, environ):
     agent = load_tree(handoff / ARCHIVE_NAME, handoff / RECORD_NAME, work / "t",
                       tree_sha256=pins["INTCAD_AGENT_TREE_SHA256"],
                       record_sha256=pins["INTCAD_AGENT_RECORD_SHA256"],
-                      target=target, tools=lock)
+                      target=target, tools=lock, source=source)
     if target == package_tools.WINDOWS_TARGET:
-        smoked = package_tools.windows_smoke(agent, source, work / "s")
+        smoked = package_tools.windows_smoke(agent, source, work / "s", tools=lock)
     else:
         smoked = posix_smoke(agent, source, work / "s")
     raw = smoke_record(smoked, tree_sha256=pins["INTCAD_AGENT_TREE_SHA256"],
