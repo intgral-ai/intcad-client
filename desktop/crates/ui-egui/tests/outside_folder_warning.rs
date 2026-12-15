@@ -6,7 +6,7 @@
 //! fragment in front of it, and keeps the engine's own words only in the copied report.
 
 use serde_json::json;
-use solidcraft_ui_egui::{self as ui, scenario};
+use solidcraft_ui_egui::scenario;
 
 #[test]
 fn a_refused_theme_export_reads_plainly() {
@@ -37,8 +37,9 @@ fn a_refused_theme_export_reads_plainly() {
         ("en", "This needs a file outside the folders the assistant may use."),
         ("zh", "这需要用到助手可使用的文件夹之外的文件。"),
     ] {
-        let _language = ui::i18n::scope(language);
+        h.app.preferences.language = language.to_string();
         h.app.status = None;
+        h.frames(2);
         solidcraft_engine::io::vfs::scoped(Some(solidcraft_engine::io::vfs::PathScope::new([root.clone()])), || {
             h.step(&json!({"click": {"handle": "prefs:theme_tile:dark"}, "button": "right"})).unwrap();
             h.step(&json!({"click": {"handle": "menu:theme_export"}})).unwrap();
