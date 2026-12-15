@@ -1248,6 +1248,58 @@ impl ChatBackend for AcpBackend {
     }
 }
 
+/// The `session/new` a packaged CAD chat sends, recorded from its own agent process: the agent
+/// only accepts `^[a-z][a-z0-9_]{0,63}$` tool names, so this records exactly what it is offered.
+/// `tickets` is the session's Tickets block; `guess` is a next-step guessing session.
+#[cfg(all(unix, feature = "test-support"))]
+pub(super) fn test_packaged_session_new(tickets: Option<&str>, guess: bool) -> Value {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let file = std::env::temp_dir().join(format!(
+        "intcad-packaged-session-{}-{}.jsonl",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_file(&file);
+    let script = r#"cat >> "$1""#;
+    let argv = ["sh".to_string(), "-c".to_string(), script.to_string(), "sh".to_string(), file.to_string_lossy().into_owned()];
+    let ctx = StartContext { cwd: std::env::temp_dir(), bridge: None, tools: None, wake: Box::new(|| {}) };
+    let mut backend = AcpBackend::spawn(&argv, ctx, &[], ENV_REMOVE, true).expect("the recording agent starts");
+    backend.handle(Incoming::Reply { id: 1, result: Ok(json!({"agentInfo":{"name":"fake"}})) }, &mut Vec::new());
+    let (tools, _queue) = std::sync::mpsc::channel();
+    backend.cad = Some(PackagedCad {
+        tools,
+        wake: Arc::new(|| {}),
+        document: None,
+        next_active: None,
+        next_check: None,
+        next_ready: None,
+        next_expected: None,
+        next_account: None,
+        next_expected_account: None,
+        turn: None,
+        reply: None,
+        waiting: Default::default(),
+        stale: Vec::new(),
+        last_effect: false,
+    });
+    backend.set_tickets(tickets);
+    if guess {
+        backend.lean_sessions("A guess.");
+    }
+    backend.new_session();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(recorded) = std::fs::read_to_string(&file)
+            && let Some(line) = recorded.lines().rev().find(|line| line.contains("\"session/new\""))
+        {
+            let _ = std::fs::remove_file(&file);
+            return serde_json::from_str(line).expect("the recorded session/new is JSON");
+        }
+        assert!(Instant::now() < deadline, "the agent child recorded no session/new");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// Test connection: start the agent, say hello, open a session without tools, end it. What it
 /// answered (its name and version), or what went wrong (it isn't signed in, it didn't answer).
 pub fn test_agent(argv: &[String], cwd: &std::path::Path) -> Result<String, TestError> {

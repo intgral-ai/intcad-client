@@ -4789,6 +4789,9 @@ pub(super) mod save_bridge_fixture {
         }
 
         pub(super) fn store(&self) -> FileOperationStore { FileOperationStore::open(&self.root).unwrap() }
+
+        /// How many bridge operations the window started (`begin_covered_bridge`).
+        pub(crate) fn began(&self) -> usize { self.begun.lock().unwrap().len() }
     }
 
     struct Clock;

@@ -345,6 +345,14 @@ pub fn test_stalled_inbox_read(app: &mut SolveApp) {
     state.reading = Some((state.snapshot.generation, read));
 }
 
+/// Host tests: a person's inbox response is in flight, so the snapshot is no longer loaded
+/// while the frame's readiness atomics still name the generation it held (`apply_human`).
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn test_response_in_flight(app: &mut SolveApp) {
+    app.tickets.work_items_inbox.snapshot.loaded = false;
+}
+
 /// Feed the owner the error returned by a timed-out final ref probe.
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
@@ -1009,8 +1017,7 @@ fn recorded_outcome(
 
 /// Accept a response from a trusted native panel. Success means the response was
 /// queued; the owner publishes its recorded outcome only after the worker returns.
-pub fn apply_human(app: &mut SolveApp, response: HumanResponse) -> Result<(), ResponseError> {
-    apply_human_with_submission(app, response, None, Vec::new())
+pub fn apply_human(app: &mut SolveApp, response: HumanResponse) -> Result<(), ResponseError> {    apply_human_with_submission(app, response, None, Vec::new())
 }
 
 fn apply_human_with_submission(

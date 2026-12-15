@@ -9372,3 +9372,165 @@ fn goal_delivery_preview_reply_is_a_read_for_the_saved_changes_banner() {
         goal.settle();
     });
 }
+
+#[test]
+#[cfg(unix)]
+fn a_packaged_session_offers_the_work_items_tools_under_agent_safe_names() {
+    let chat = ui::agent_chat::test_packaged_session_new(Some("Part tickets are on."), false);
+    let bridge = &chat["params"]["_meta"]["intcad"]["cadBridge"];
+    assert_eq!(bridge["version"], 1, "{chat}");
+    let tools = bridge["tools"].as_array().expect("the packaged session is handed a catalog");
+    let names: Vec<&str> = tools.iter().filter_map(|tool| tool["name"].as_str()).collect();
+    let agent_safe = |name: &str| {
+        name.char_indices().all(|(index, c)| if index == 0 { c.is_ascii_lowercase() } else { c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' })
+            && name.len() <= 64
+    };
+    assert!(names.iter().all(|name| agent_safe(name)), "the agent accepts every offered name: {names:?}");
+    for wanted in ["work_item_list", "work_item_inspect", "work_item_create", "work_item_comment"] {
+        assert!(names.contains(&wanted), "{wanted} is offered: {names:?}");
+    }
+    assert!(!names.iter().any(|name| name.starts_with("work_item.")), "no dotted name reaches the agent: {names:?}");
+    assert_eq!(names.len(), names.iter().collect::<std::collections::BTreeSet<_>>().len(), "no duplicate name: {names:?}");
+    assert!(names.len() <= 128, "the agent's catalog limit: {}", names.len());
+    let create = tools.iter().find(|tool| tool["name"] == "work_item_create").expect("the create tool");
+    assert_eq!(create["inputSchema"]["required"], json!(["kind", "title"]), "{create}");
+    assert_eq!(create["inputSchema"]["properties"]["kind"]["enum"], json!(["goal", "ticket", "requirement", "decision"]));
+    assert_eq!(create["annotations"]["readOnlyHint"], false);
+
+    // Without the Tickets block the session gets the design's tools and no Work Items ones.
+    let plain = ui::agent_chat::test_packaged_session_new(None, false);
+    let plain_tools = plain["params"]["_meta"]["intcad"]["cadBridge"]["tools"].as_array().unwrap();
+    assert!(plain_tools.iter().all(|tool| !tool["name"].as_str().unwrap_or_default().starts_with("work_item_")));
+
+    // A next-step guessing session has no design tools at all.
+    let guess = ui::agent_chat::test_packaged_session_new(Some("Part tickets are on."), true);
+    assert!(guess["params"]["_meta"]["intcad"].get("cadBridge").is_none(), "a guess gets no design tools: {guess}");
+}
+
+#[test]
+fn a_packaged_work_item_call_before_the_handoff_is_the_plain_refusal() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut early = Goal::new();
+    let (billing, scope) = SaveBridgeAccount::install_in(&mut early.app, &early.root, "alice");
+    let document = early.app.session.document_stamp();
+    let before = early.git.text(&["show-ref"]).unwrap();
+    let request = ui::agent_chat::test_packaged_cad_tool(
+        &mut early.app, scope, document, "work_item_create", json!({"kind":"ticket","title":"Before the hand-off"}),
+    );
+    let refused = settle_bridge_tool(&mut early.app, &early.ctx, request, None);
+    let structured = &refused["result"]["structuredContent"];
+    assert_eq!(structured["errorDetails"]["code"], "WORK_NOT_AVAILABLE", "{refused}");
+    assert_eq!(structured["error"], "This Work Items action is not available in this window.");
+    assert_eq!(billing.began(), 0, "no goal is bound: nothing was billed");
+    assert_eq!(early.git.text(&["show-ref"]).unwrap(), before, "the refused call wrote nothing");
+}
+
+#[test]
+fn a_packaged_work_item_read_and_write_stay_on_the_goal_copy() {
+    use intcad_project::work_items::WorkItems;
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut usable = Goal::new();
+    bind_window_goal_on_copy(&mut usable);
+    let (billing, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    let destination = usable.git.resolve("refs/heads/main").unwrap();
+    let before = usable.git.text(&["show-ref"]).unwrap();
+
+    let document = usable.app.session.document_stamp();
+    let listed = ui::agent_chat::test_packaged_cad_tool(&mut usable.app, scope.clone(), document.clone(), "work_item_list", json!({}));
+    let listed = settle_bridge_tool(&mut usable.app, &usable.ctx, listed, None);
+    assert_ne!(listed["result"]["isError"], true, "the mapped read is admitted in the same session: {listed}");
+    assert!(listed["result"]["structuredContent"]["items"].is_array(), "{listed}");
+
+    let created = ui::agent_chat::test_packaged_cad_tool(
+        &mut usable.app, scope, document, "work_item_create", json!({"kind":"ticket","title":"From the packaged assistant"}),
+    );
+    let created = settle_bridge_tool(&mut usable.app, &usable.ctx, created, Some(true));
+    assert_ne!(created["result"]["isError"], true, "the mapped write is admitted on the goal's copy: {created}");
+    let ticket = created["result"]["structuredContent"]["item"]["id"].as_str().expect("a created ticket");
+    assert!(WorkItems::open(&usable.root).unwrap().load(ticket).is_ok(), "the ticket is in the goal's project");
+    assert_eq!(usable.git.resolve("refs/heads/main").unwrap(), destination, "the destination was not written");
+    assert_ne!(usable.git.text(&["show-ref"]).unwrap(), before, "the goal's copy recorded the ticket");
+    assert_eq!(billing.began(), 1, "only the admitted write was billed");
+}
+
+#[test]
+fn a_packaged_work_item_call_after_sign_out_writes_nothing() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut usable = Goal::new();
+    bind_window_goal_on_copy(&mut usable);
+    let (billing, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    // The person signs out while the turn's pins still name the ready, signed-in window.
+    usable.app.account = ui::account::State::default();
+    usable.app.logic(&usable.ctx);
+    let document = usable.app.session.document_stamp();
+    let request = ui::agent_chat::test_packaged_cad_tool(
+        &mut usable.app, scope, document, "work_item_create", json!({"kind":"ticket","title":"After sign-out"}),
+    );
+    let refused = settle_bridge_tool(&mut usable.app, &usable.ctx, request, None);
+    assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_NOT_AVAILABLE", "{refused}");
+    assert_eq!(billing.began(), 0, "a signed-out call opened no billing operation");
+    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "a signed-out call wrote nothing");
+}
+
+#[test]
+fn a_not_ready_window_refuses_a_bridged_work_call_before_any_billing() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    bind_window_goal(&mut usable);
+    let (billing, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    // A person's inbox response is in flight: the snapshot is no longer loaded, while the
+    // frame that cached the readiness id has not run again. The call is answered at once
+    // with the plain refusal, before any capture, admission or billing row.
+    ui::tickets::work_items_inbox::test_response_in_flight(&mut usable.app);
+    let request = ui::agent_chat::test_in_app_tool_request_with_expected(&mut usable.app, scope, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
+            "arguments":{"kind":"ticket","title":"During the response"}}
+    }));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let refused = loop {
+        if billing.began() > 0 {
+            panic!("a call the window cannot take opened a billing operation");
+        }
+        if let Ok(refused) = request.try_recv() {
+            break refused;
+        }
+        assert!(ui::agent_chat::test_pump_in_app_tools(&mut usable.app).is_none(),
+            "a call the window cannot take asked for approval");
+        assert!(Instant::now() < deadline, "the not-ready call was not answered at once");
+        std::thread::yield_now();
+    };
+    assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_NOT_AVAILABLE", "{refused}");
+    assert!(!ui::agent_chat::test_bridge_admission_pending(&usable.app), "no admission was started");
+    assert_eq!(billing.began(), 0, "no billing operation");
+    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the not-ready call wrote nothing");
+}
+
+#[test]
+fn a_packaged_call_bound_to_another_design_revision_writes_nothing() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut usable = Goal::new();
+    bind_window_goal_on_copy(&mut usable);
+    let (billing, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    let at_call = usable.app.session.document_stamp();
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    // The person changes the design after the call left the assistant, before the window
+    // takes it: its document pin names the design the call was made on.
+    usable.app.session.execute("solid.sphere", &json!({"diameter": 2})).unwrap();
+    let request = ui::agent_chat::test_packaged_cad_tool(
+        &mut usable.app, scope, at_call, "work_item_create", json!({"kind":"ticket","title":"On another revision"}),
+    );
+    let refused = settle_bridge_tool(&mut usable.app, &usable.ctx, request, None);
+    assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_CHANGED", "{refused}");
+    assert_eq!(billing.began(), 0, "the stale call opened no billing operation");
+    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the stale call wrote nothing");
+}

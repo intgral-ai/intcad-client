@@ -3510,11 +3510,59 @@ pub fn test_in_app_tool_request_live(
     reply
 }
 
+/// One Work Items call over the packaged Assistant's CAD lane: the MCP server `serve_acp_cad`
+/// runs on a worker for one `_intcad/cad/tool`, with the turn's pins and document. `name` is the
+/// agent's own tool name, a mapped Work Items name (`work_item_list`) included.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_packaged_cad_tool(
+    app: &mut SolveApp, scope: intcad_entitlement::AuthenticatedHostScope,
+    document: solidcraft_engine::DocumentStamp, name: &str, arguments: Value,
+) -> std::sync::mpsc::Receiver<Value> {
+    let active = test_work_turn(app);
+    let ready = app.work_items_ready.clone();
+    let expected = app.work_items_expected.clone();
+    let account = app.work_items_account.clone();
+    let expected_account = app.work_items_expected_account.clone();
+    let working_dir = app.agent_chat.work_dir.clone().unwrap_or_else(std::env::temp_dir);
+    let (tools, queue) = std::sync::mpsc::channel();
+    app.agent_chat.tools_rx = Some(queue);
+    let (send, reply) = std::sync::mpsc::channel();
+    let name = name.to_owned();
+    std::thread::spawn(move || {
+        let check: intcad_entitlement::BridgeScopeCheck = Box::new(move || Some(scope.clone()));
+        let (result, _) = host_bridge::serve_acp_cad(
+            tools, Some(check), ready, expected, account, expected_account, active, document, working_dir, name, arguments,
+        );
+        let answer = match result {
+            Ok(value) => json!({"jsonrpc":"2.0","id":1,"result":value}),
+            Err(error) => json!({"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":error}}),
+        };
+        let _ = send.send(answer);
+    });
+    reply
+}
+
+/// The `session/new` a packaged CAD chat sends, recorded from its own agent process: the agent
+/// only accepts `^[a-z][a-z0-9_]{0,63}$` tool names, so this is what it is really offered.
+#[cfg(all(unix, feature = "test-support"))]
+#[doc(hidden)]
+pub fn test_packaged_session_new(tickets: Option<&str>, guess: bool) -> Value {
+    acp_client::test_packaged_session_new(tickets, guess)
+}
+
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 #[doc(hidden)]
 pub fn test_pump_in_app_tools(app: &mut SolveApp) -> Option<u64> {
     pump_tools(app);
     app.agent_chat.held.first().map(|held| held.id)
+}
+
+/// Host tests: whether a bridge admission worker is still pending for the window.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_bridge_admission_pending(app: &SolveApp) -> bool {
+    app.agent_chat.bridge_admission.is_some()
 }
 
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
