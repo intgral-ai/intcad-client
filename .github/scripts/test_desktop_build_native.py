@@ -1,5 +1,7 @@
+from contextlib import redirect_stdout
 import hashlib
 import importlib
+import io
 import json
 import os
 import re
@@ -842,15 +844,88 @@ class DesktopBuildNativeTest(unittest.TestCase):
                 self.assertEqual(binaries, tuple(Path("target", target, "release", name + suffix)
                                                 for name in ("intcad", "intcad-cli")))
                 receipt = self.native.receipt({"run_attempt": 1}, {"label": label}, target,
-                                              {"cargo-release-build": 12}, release_values())
+                                              {"cargo-release-build": 12}, release_values(), "none")
                 self.assertEqual(receipt["schema"], "intcad-desktop-native-smoke/1")
                 self.assertEqual(receipt["scope"], "private-release-build-link-smoke")
                 self.assertEqual(receipt["durations_ms"], {"cargo-release-build": 12})
-                self.assertEqual(receipt["build"], {"profile": "release", "target": target, "rust": "1.99.1"})
+                self.assertEqual(receipt["build"], {"profile": "release", "target": target, "rust": "1.99.1",
+                                                    "cache": "none"})
                 self.assertIn("platform-qualification", receipt["excluded"])
                 self.assertIn("binary-publication", receipt["excluded"])
                 self.assertEqual("windows-static-crt" in receipt["checks"], label == "windows-2025")
                 self.assertEqual(receipt["release"], policy.release_evidence(release_values()))
+
+
+DIRECT = {"GITHUB_WORKFLOW_REF": policy.WORKFLOW_REF, "GITHUB_EVENT_NAME": "workflow_dispatch"}
+RELEASE = {"GITHUB_WORKFLOW_REF": policy.CALLER_WORKFLOW_REF, "GITHUB_EVENT_NAME": "workflow_dispatch"}
+CACHE_ENV = {"RUSTC_WRAPPER": "/runner/sccache", "SCCACHE_DIR": "/runner/cache",
+             "SCCACHE_CACHE_SIZE": "2G", "SCCACHE_IGNORE_SERVER_IO_ERROR": "1"}
+
+
+class NativeColdBuildTest(unittest.TestCase):
+    """A release run's native build uses no compiler cache and records that."""
+
+    def setUp(self):
+        self.native = importlib.import_module("desktop_build_native")
+
+    def run_main(self, environ, receipt=None, *, approved=False, packaging=False):
+        native = self.native
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            tool = root / "tool"
+            tool.write_text("")
+
+            def run(*args, cwd, env, capture=False):
+                if args[1:3] == ("which", "--toolchain"):
+                    return str(tool)
+                return "release: 1.99.1\nhost: aarch64-apple-darwin\n" if args[-1] == "-vV" else ""
+
+            variables = {"INTCAD_ADMITTED_SOURCE": policy.SOURCE_COMMIT, "INTCAD_NATIVE_LABEL": "macos-15",
+                         "RUNNER_TEMP": str(root),
+                         "INTCAD_NATIVE_PACKAGE_PAYLOAD": "true" if packaging else "false"} | environ
+            with patch.dict(os.environ, variables), \
+                    patch.object(policy, "run_facts", return_value={"workflow_sha": "b" * 40}), \
+                    patch.object(policy, "git", return_value="b" * 40), \
+                    patch.object(policy, "release_env", return_value=release_values()), \
+                    patch.object(native, "verify_source"), \
+                    patch.object(native.desktop_cache, "approved_local_cache",
+                                 return_value=(dict(CACHE_ENV), b"") if approved else None), \
+                    patch.object(native, "runner_facts", return_value={"label": "macos-15"}), \
+                    patch.object(native.shutil, "which", return_value="/runner/rustup"), \
+                    patch.object(native, "run", side_effect=run), \
+                    patch.object(native, "build_release") as self.build_release, \
+                    patch.object(native, "smoke_binaries"), \
+                    patch.object(native, "stop_compiler_cache"), \
+                    redirect_stdout(io.StringIO()):
+                native.main(receipt)
+            return json.loads((root / "intcad-desktop-native/receipt.json").read_text())
+
+    def test_a_release_build_records_that_it_used_no_compiler_cache(self):
+        for environ in (RELEASE, DIRECT):
+            with self.subTest(environ=environ):
+                self.assertEqual(self.run_main(environ)["build"]["cache"], "none")
+                self.build_release.assert_called_once()
+                self.assertNotIn("RUSTC_WRAPPER", self.build_release.call_args.args[0])
+
+    def test_a_direct_build_records_the_cache_it_used(self):
+        receipt = self.run_main(DIRECT, '{"platform":"macos-arm64"}', approved=True)
+        self.assertEqual(receipt["build"]["cache"], "sccache")
+        self.assertEqual(self.build_release.call_args.args[0]["RUSTC_WRAPPER"], "/runner/sccache")
+
+    def test_a_release_run_refuses_a_cache_before_any_candidate_code(self):
+        for label, environ, receipt in (
+            ("receipt", RELEASE, '{"platform":"macos-arm64"}'),
+            ("wrapper variable", RELEASE | {"RUSTC_WRAPPER": "/runner/sccache"}, None),
+        ):
+            with self.subTest(case=label):
+                with self.assertRaises(self.native.desktop_cache.ColdBuildRequired):
+                    self.run_main(environ, receipt, approved=True)
+                self.build_release.assert_not_called()
+
+    def test_a_release_payload_is_never_built_with_a_cache(self):
+        with self.assertRaisesRegex(policy.PolicyError, "release payload"):
+            self.run_main(DIRECT, '{"platform":"macos-arm64"}', approved=True, packaging=True)
+        self.build_release.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -1,6 +1,21 @@
-"""Bounded sccache snapshots for the protected Client build.
+"""Bounded sccache snapshots for direct protected Client builds.
 
-The protected ``desktop-build.yml`` runs two kinds of jobs:
+Only a direct dispatch of the protected ``desktop-build.yml`` uses a compiler
+cache. A release run (``desktop-release.yml``, which calls that workflow)
+restores none, saves none and builds cold on every platform (design W,
+section 4):
+
+* its ``cache_restore_*`` and ``cache_save_*`` jobs and the build jobs' cache
+  steps are skipped;
+* every command here refuses to act outside a direct dispatch
+  (``cache_permitted``), and the OIDC claims must name ``desktop-build.yml``
+  as the root, so the cache role cannot be used from a release run;
+* the build controllers refuse a cache they are handed in any other run,
+  before candidate code runs (``compiler_cache``), and record ``none`` in their
+  evidence, which ``linux_build_payload`` and the native receipt check require
+  of a release payload.
+
+A direct build runs two kinds of jobs:
 
 * Fresh trusted jobs (``cache_restore_*`` and ``cache_save_*``) check out only
   the pinned ``control`` revision, hold the Client OIDC identity, and speak to
@@ -12,12 +27,23 @@ The protected ``desktop-build.yml`` runs two kinds of jobs:
   snapshot as a one-day private run artifact, materialize it on local disk,
   build, and package the local cache for the trusted save job.
 
+Each snapshot has one exact key (``snapshot_key``): the platform, the admitted
+source commit, the SHA-256 of ``desktop/Cargo.lock`` and the Rust toolchain,
+all taken from control data. A build restores only the key of its own inputs.
+A save replaces the object only after the same run restored that same key (a
+verified hit); otherwise it creates the object only if none exists.
+
 The snapshot crosses jobs only as a run-scoped GitHub artifact in the private
 repository. Repository artifact access requires repository read access, which
-is the same boundary as the private source the cache derives from. A dependency
-that runs during the build can still poison the local cache and the saved
-snapshot; writes are limited to protected-main release builds and the owner can
-rotate the per-platform prefix. This module does not claim poisoning is solved.
+is the same boundary as the private source the cache derives from.
+
+Threat model: a dependency or build script that runs during a build can still
+poison the local cache and so the saved snapshot. The exact key confines that
+snapshot to later direct builds of the same candidate, which run the same code
+anyway, and no release build reads any snapshot. So one candidate cannot
+poison another candidate's build or a signed release. A poisoned snapshot does
+persist for its own candidate, across control revisions, until the owner
+rotates ``SNAPSHOT_ROOT``.
 
 Snapshot extraction and creation are bounded by byte budgets, member counts,
 and wall-clock limits. The build itself uses only local disk: on Linux the
@@ -97,12 +123,12 @@ STS_ENDPOINT = "https://sts.eu-west-2.amazonaws.com/"
 AUDIENCE = "sts.amazonaws.com"
 REPOSITORY = "intgral-ai/intcad-client"
 SUBJECT = "repo:intgral-ai@317688259/intcad-client@1472230509:ref:refs/heads/main"
+# The one root that may use a compiler cache: a direct dispatch of the
+# protected build. A called run reports its caller's workflow_ref instead.
 WORKFLOW_REF = "intgral-ai/intcad-client/.github/workflows/desktop-build.yml@refs/heads/main"
-CALLER_WORKFLOW_REF = "intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main"
-ALLOWED_WORKFLOW_REFS = (WORKFLOW_REF, CALLER_WORKFLOW_REF)
+EVENT = "workflow_dispatch"
 REPOSITORY_ID = "1472230509"
 MAIN_REF = "refs/heads/main"
-EVENTS = ("workflow_dispatch", "workflow_call")
 FALLBACK_LINE = (
     "::warning::INTCAD_SCCACHE_FALLBACK sccache 0.18.0 cache unavailable; "
     "building without compiler cache"
@@ -180,10 +206,14 @@ ASSETS = {
         "tar.gz",
     ),
 }
-SNAPSHOT_ROOT = "client-private/d2/sccache/release-v1/"
-SNAPSHOTS = {
-    platform: f"{SNAPSHOT_ROOT}{platform}/snapshot.tar.gz" for platform in ASSETS
-}
+# Every snapshot key lives under this root; the owner rotates it to drop them
+# all. It is apart from the diagnostic pilot's prefix (client_cache_pilot_policy).
+SNAPSHOT_ROOT = "client-private/d2/sccache/candidate-v1/"
+_TOOLCHAIN = re.compile(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}")
+_SNAPSHOT_KEY = re.compile(
+    re.escape(SNAPSHOT_ROOT) + "(?:" + "|".join(re.escape(name) for name in ASSETS) + ")"
+    r"/[0-9a-f]{40}/cargo-lock-[0-9a-f]{64}/rust-[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}/snapshot\.tar\.gz"
+)
 LINUX_SANDBOX_TEMP = Path("/tmp")
 LINUX_SANDBOX_CACHE_PARENT = re.compile(r"intcad-sccache-cache-linux-x64-[a-z0-9_]{8}")
 LINUX_SNAPSHOT_LAUNCHER = ("/usr/bin/sudo", "-n", "-u", "nobody", "--")
@@ -201,9 +231,78 @@ class OidcRequestRefused(CacheError):
     """Local validation refused the OIDC request before any network call."""
 
 
+class ColdBuildRequired(ValueError):
+    """A run that must build cold was handed a compiler cache.
+
+    Not a ``CacheError``: no helper falls back on it; it stops the build.
+    """
+
+
 def _require(condition, message="sccache cache unavailable"):
     if not condition:
         raise CacheError(message)
+
+
+def snapshot_key(platform, source_commit, lock_sha256, toolchain):
+    """Return the one object key of a snapshot built from exactly these inputs.
+
+    ``source_commit`` is the admitted 40-hex commit, ``lock_sha256`` the bare
+    SHA-256 of its ``desktop/Cargo.lock``, ``toolchain`` the Rust release.
+    """
+    _require(type(platform) is str and platform in ASSETS, "invalid snapshot platform")
+    _require(type(source_commit) is str and _SHA40.fullmatch(source_commit) is not None,
+             "invalid snapshot source commit")
+    _require(type(lock_sha256) is str and _SHA256.fullmatch(lock_sha256) is not None,
+             "invalid snapshot lock digest")
+    _require(type(toolchain) is str and _TOOLCHAIN.fullmatch(toolchain) is not None,
+             "invalid snapshot toolchain")
+    key = (f"{SNAPSHOT_ROOT}{platform}/{source_commit}/cargo-lock-{lock_sha256}/"
+           f"rust-{toolchain}/snapshot.tar.gz")
+    _require(_SNAPSHOT_KEY.fullmatch(key) is not None, "invalid snapshot key")
+    return key
+
+
+def admitted_snapshot_key(environ, platform):
+    """Return the key of this run's admitted candidate, from control data only.
+
+    The workflow passes the commit that ``admit`` resolved; it must equal the
+    policy pin. The lock digest and the toolchain come from the policy.
+    """
+    # Imported here, not at the top: the unprivileged Linux snapshot worker
+    # runs a lone copy of this file and never derives a key.
+    import desktop_build_policy as policy
+
+    commit = environ.get("INTCAD_CACHE_SOURCE_COMMIT")
+    _require(type(commit) is str and commit == policy.SOURCE_COMMIT,
+             "the snapshot key names another candidate")
+    return snapshot_key(platform, commit, policy.LOCK_SHA256, policy.RUST_TOOLCHAIN)
+
+
+def cache_permitted(environ):
+    """True only in a direct ``workflow_dispatch`` of ``desktop-build.yml``.
+
+    A called run, such as a release run of ``desktop-release.yml``, reports the
+    caller's ``GITHUB_WORKFLOW_REF`` and is refused, as is any other root.
+    """
+    return (environ.get("GITHUB_WORKFLOW_REF") == WORKFLOW_REF
+            and environ.get("GITHUB_EVENT_NAME") == EVENT)
+
+
+def compiler_cache(environ, receipt):
+    """Name the compiler cache a protected build is offered: ``none`` or ``sccache``.
+
+    The build controllers call this before any candidate code runs. Outside a
+    direct dispatch the build must arrive with no materialization receipt and
+    no cache client variable; otherwise this raises ``ColdBuildRequired``.
+    ``sccache`` means a materialized cache was offered; the build may still
+    fall back to none.
+    """
+    if cache_permitted(environ):
+        return "sccache" if receipt else "none"
+    if receipt or any(environ.get(key) for key in CLIENT_KEYS):
+        raise ColdBuildRequired(
+            "this run builds without a compiler cache, but a cache reached the build")
+    return "none"
 
 
 def _approved_download_url(url):
@@ -992,15 +1091,15 @@ def _snapshot_length(response):
     return int(length)
 
 
-def download_snapshot(platform, destination, credentials, check=None):
+def download_snapshot(key, destination, credentials, check=None):
     """Download exactly one bounded snapshot object with a signed range GET."""
-    _require(platform in SNAPSHOTS)
+    _require(type(key) is str and _SNAPSHOT_KEY.fullmatch(key) is not None, "invalid snapshot key")
     _require(set(credentials) == set(_CREDENTIAL_KEYS))
     destination = Path(destination)
     _require(destination.is_absolute() and destination.parent.is_dir()
              and not os.path.lexists(destination))
     uri, headers = _signed_request(
-        "GET", SNAPSHOTS[platform], credentials, _EMPTY_SHA256,
+        "GET", key, credentials, _EMPTY_SHA256,
         extra_headers={"range": f"bytes=0-{MAX_SNAPSHOT_BYTES - 1}"},
     )
     check = _phase_check(TRANSFER_TIMEOUT_SECONDS, check)
@@ -1060,15 +1159,15 @@ def download_snapshot(platform, destination, credentials, check=None):
                 pass
 
 
-def upload_snapshot(snapshot, platform, credentials, check=None, *, create_only=False):
+def upload_snapshot(snapshot, key, credentials, check=None, *, create_only=False):
     """Upload one bounded snapshot object with a single signed PutObject."""
-    _require(platform in SNAPSHOTS)
+    _require(type(key) is str and _SNAPSHOT_KEY.fullmatch(key) is not None, "invalid snapshot key")
     _require(set(credentials) == set(_CREDENTIAL_KEYS))
     snapshot = Path(snapshot)
     check = _phase_check(TRANSFER_TIMEOUT_SECONDS, check)
     payload_hash, size = _file_fingerprint(snapshot, check)
     uri, headers = _signed_request(
-        "PUT", SNAPSHOTS[platform], credentials, payload_hash,
+        "PUT", key, credentials, payload_hash,
         extra_headers={"x-amz-server-side-encryption": "AES256",
                        **({"if-none-match": "*"} if create_only else {})},
     )
@@ -1165,13 +1264,15 @@ def _validate_claims(claims, environ):
              and _SHA40.fullmatch(sha or "") is not None
              and _DECIMAL.fullmatch(actor or "") is not None
              and attempt == "1")
+    # Only a direct dispatch of the protected build holds the cache role: a
+    # release run's claims name desktop-release.yml as the root and are refused.
     workflow_ref = claims.get("workflow_ref")
-    _require(workflow_ref in ALLOWED_WORKFLOW_REFS, "unexpected workflow_ref claim")
+    _require(workflow_ref == WORKFLOW_REF, "unexpected workflow_ref claim")
     # A direct workflow_dispatch may omit job_workflow_ref; the reviewed pilot
     # treats an absent claim as the workflow_ref. The role itself trusts the
     # protected main branch, not one workflow file.
     job_workflow_ref = claims.get("job_workflow_ref", workflow_ref)
-    _require(job_workflow_ref in ALLOWED_WORKFLOW_REFS, "unexpected job_workflow_ref claim")
+    _require(job_workflow_ref == WORKFLOW_REF, "unexpected job_workflow_ref claim")
     expected = {
         "iss": "https://token.actions.githubusercontent.com",
         "aud": AUDIENCE,
@@ -1190,7 +1291,7 @@ def _validate_claims(claims, environ):
         and all(claims.get(name) == value for name, value in expected.items())
         # GitHub's JWT may serialize this flag as a string, unlike the Actions context.
         and (protected is True or protected == "true")
-        and claims.get("event_name") in EVENTS,
+        and claims.get("event_name") == EVENT,
         "GitHub OIDC claims do not match the protected Client run",
     )
 
@@ -1509,6 +1610,9 @@ def restore_from_environment(environ=None, platform=None):
         check = _helper_deadline()
         runner_temp = _absolute_directory(environ.get("RUNNER_TEMP"), "RUNNER_TEMP")
         output_path = _absolute_output(environ.get("GITHUB_OUTPUT"), "GITHUB_OUTPUT")
+        # A release run restores nothing: refuse before any credential or network.
+        _require(cache_permitted(environ), "only a direct desktop build restores a snapshot")
+        key = admitted_snapshot_key(environ, platform)
         directory = Path(tempfile.mkdtemp(
             prefix=f"intcad-sccache-restore-{platform}-", dir=runner_temp,
         ))
@@ -1518,7 +1622,7 @@ def restore_from_environment(environ=None, platform=None):
         credentials = _exchange_session(environ, platform, check, mark_stage=mark_stage)
         stage = "s3-read"
         try:
-            download_snapshot(platform, destination, credentials, check)
+            download_snapshot(key, destination, credentials, check)
         except SnapshotNotReadable:
             shutil.rmtree(directory)
             _append_line(output_path, "available=cold")
@@ -1564,6 +1668,8 @@ def materialize_from_environment(environ=None, platform=None, *, sandbox_cache=F
         env_file = _absolute_output(environ.get("GITHUB_ENV"), "GITHUB_ENV")
         output_path = _absolute_output(environ.get("GITHUB_OUTPUT"), "GITHUB_OUTPUT")
         env_size = env_file.stat().st_size if env_file.exists() else 0
+        # A release run builds cold: no wrapper or cache directory, not even an empty one.
+        _require(cache_permitted(environ), "only a direct desktop build uses a compiler cache")
         _require(not environ.get("SCCACHE_DIR") and not environ.get("RUSTC_WRAPPER"),
                  "cache is not fresh")
         cold = environ.get("INTCAD_CACHE_RESTORE_STATE") == "cold"
@@ -1634,6 +1740,7 @@ def package_from_environment(environ=None, platform=None):
         if not _switch_enabled(environ, platform):
             return False
         output_path = _absolute_output(environ.get("GITHUB_OUTPUT"), "GITHUB_OUTPUT")
+        _require(cache_permitted(environ), "only a direct desktop build packages a snapshot")
         cache, runner_temp = _valid_cache(environ, platform)
         if platform == "linux-x64":
             _require(approved_local_cache(environ, platform, environ.get("INTCAD_CACHE_RECEIPT")) is not None,
@@ -1664,14 +1771,17 @@ def save_from_environment(environ=None, platform=None):
         if not _switch_enabled(environ, platform):
             return False
         check = _helper_deadline()
+        _require(cache_permitted(environ), "only a direct desktop build saves a snapshot")
+        key = admitted_snapshot_key(environ, platform)
         artifact = _absolute_file(
             environ.get("INTCAD_CACHE_ARTIFACT"), "INTCAD_CACHE_ARTIFACT",
         )
         validate_snapshot_file(artifact, check)
         credentials = _exchange_session(environ, platform, check)
-        # Only a verified restore hit permits replacement. On a cold start
-        # (including ambiguous 403), a concurrent/existing object must win.
-        upload_snapshot(artifact, platform, credentials, check,
+        # Only a verified restore hit of this same key, in this run, permits
+        # replacement. On a cold start (including an ambiguous 403), a
+        # concurrent or existing object must win.
+        upload_snapshot(artifact, key, credentials, check,
                         create_only=environ.get("INTCAD_CACHE_RESTORE_STATE") != "true")
         del credentials
         return True

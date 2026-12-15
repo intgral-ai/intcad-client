@@ -19,7 +19,7 @@ import desktop_build_policy as policy
 import windows_crt_imports as crt
 
 
-RUST = "1.99.1"
+RUST = policy.RUST_TOOLCHAIN
 NATIVE = {
     "windows-2025": ("Windows", "X64", "AMD64", "x86_64-pc-windows-msvc", ".exe"),
     "macos-15": ("macOS", "ARM64", "arm64", "aarch64-apple-darwin", ""),
@@ -338,7 +338,7 @@ def stop_compiler_cache(env):
         pass
 
 
-def receipt(facts, runner, target, durations, release):
+def receipt(facts, runner, target, durations, release, cache):
     return {
         "schema": "intcad-desktop-native-smoke/1",
         "scope": "private-release-build-link-smoke",
@@ -346,7 +346,9 @@ def receipt(facts, runner, target, durations, release):
         "candidate": {"ref": policy.SOURCE_REF, "commit": policy.SOURCE_COMMIT,
                       "tree": policy.SOURCE_TREE, "lock_sha256": policy.LOCK_SHA256},
         "runner": runner,
-        "build": {"profile": "release", "target": target, "rust": RUST},
+        # cache: "none" or "sccache", the compiler cache this build used. The
+        # release inputs check (package_inputs) requires "none".
+        "build": {"profile": "release", "target": target, "rust": RUST, "cache": cache},
         "checks": ["release-build-link", "desktop-version", "cli-version"]
         + (["windows-static-crt", "windows-embedded-app-icon"]
            if runner["label"] == "windows-2025" else []),
@@ -360,6 +362,10 @@ def receipt(facts, runner, target, durations, release):
 
 def main(cache_receipt=None):
     facts = policy.run_facts()
+    # Before anything else: only a direct desktop-build.yml dispatch may build
+    # with a compiler cache. A release run that was handed one stops here.
+    if desktop_cache.compiler_cache(os.environ, cache_receipt) == "none":
+        cache_receipt = None
     control = Path(__file__).resolve().parents[2]
     policy.require(policy.git(control, "rev-parse", "HEAD") == facts["workflow_sha"], "wrong control checkout")
     candidate = control.parent / "candidate"
@@ -375,6 +381,11 @@ def main(cache_receipt=None):
     scratch.mkdir()
     lane = "windows-x64" if suffix else "macos-arm64"
     env = child_environment(scratch, platform=lane, receipt=cache_receipt, release=release)
+    cache = "sccache" if "RUSTC_WRAPPER" in env else "none"
+    packaging = os.environ.get("INTCAD_NATIVE_PACKAGE_PAYLOAD") == "true"
+    # A release payload is built cold; refuse before any candidate code runs.
+    policy.require(not packaging or cache == "none",
+                   "a release payload is built without a compiler cache")
     durations = {}
 
     def timed(phase, operation):
@@ -402,7 +413,6 @@ def main(cache_receipt=None):
     timed("toolchain", install_rust)
     target_dir = scratch / "target"
     binaries = release_binaries(target_dir, target, suffix)
-    packaging = os.environ.get("INTCAD_NATIVE_PACKAGE_PAYLOAD") == "true"
 
     # Build scripts and the linked binaries are candidate code. Do not
     # interpret their stdout or stderr as runner workflow commands.
@@ -420,7 +430,7 @@ def main(cache_receipt=None):
 
     verify_source(candidate, admitted)
     with (scratch / "receipt.json").open("x", encoding="utf-8") as output:
-        json.dump(receipt(facts, runner, target, durations, release), output, indent=2, sort_keys=True)
+        json.dump(receipt(facts, runner, target, durations, release, cache), output, indent=2, sort_keys=True)
         output.write("\n")
     if packaging:
         staged = stage_packaging_binaries(binaries, scratch / "package-payload")

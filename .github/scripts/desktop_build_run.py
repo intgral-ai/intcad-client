@@ -19,7 +19,7 @@ from desktop_build_fetch import dependency_proxy
 from desktop_build_isolation import Sandbox, copy_regular, read_regular, write_seccomp
 
 TARGET = policy.DESKTOP_TARGET
-RUST = "1.99.1"
+RUST = policy.RUST_TOOLCHAIN
 GLIBC = "glibc 2.35"
 PRODUCT_VERSION = policy.PRODUCT_VERSION
 INTERPRETER = policy.INTERPRETER
@@ -478,7 +478,7 @@ def build_and_test(sandbox, candidate, toolchain, scratch, out, *, release_runne
 
 
 def build_inventory(*, run, runner, toolchain, native_dependencies, qualification, build_result,
-                    release=None):
+                    release=None, cache=None):
     engine, metadata_hash, binaries, tests = build_result
     build = {"runner": runner, "toolchain": toolchain, "apt_packages": native_dependencies,
              "profile": "release", "features": "default", "engine_source": engine,
@@ -487,6 +487,10 @@ def build_inventory(*, run, runner, toolchain, native_dependencies, qualificatio
         # The release values and the account file digest; linux_build_payload
         # requires this record and checks it against control data.
         build["release"] = policy.release_evidence(release)
+    if cache is not None:
+        # desktop_build_cache.compiler_cache: "none" or "sccache".
+        # linux_build_payload requires "none" of a release payload.
+        build["cache"] = cache
     return {
         "schema": "intcad-desktop-build/1", "run": run,
         "candidate": {"ref": policy.SOURCE_REF, "commit": policy.SOURCE_COMMIT,
@@ -564,6 +568,10 @@ def write_outputs(path, values):
 
 def main(cache_receipt=None):
     run = policy.run_facts()
+    # Before anything else: only a direct desktop-build.yml dispatch may build
+    # with a compiler cache. A release run that was handed one stops here.
+    cache = desktop_cache.compiler_cache(os.environ, cache_receipt)
+    cache_receipt = cache_receipt if cache == "sccache" else None
     candidate = Path(os.environ["GITHUB_WORKSPACE"]) / "candidate"
     policy.verify_checkout(candidate)
     # Before any candidate code runs: the release values, from control data
@@ -593,7 +601,8 @@ def main(cache_receipt=None):
                                   release_env=release)
     policy.verify_checkout(candidate)
     inventory = build_inventory(run=run, runner=runner, toolchain=toolchain, native_dependencies=native_dependencies,
-                                qualification=qualification, build_result=build_result, release=release)
+                                qualification=qualification, build_result=build_result, release=release,
+                                cache=cache)
     with (out / "inventory.json").open("x", encoding="utf-8") as file:
         json.dump(inventory, file, indent=2, sort_keys=True)
         file.write("\n")

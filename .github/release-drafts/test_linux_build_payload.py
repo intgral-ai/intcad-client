@@ -119,6 +119,7 @@ def base_inventory(*, run_id=RUN, run_attempt=1, workflow_sha=CONTROL, engine=EN
             "engine_source": f"git+https://github.com/{payload.PLATFORM}?rev={engine}#{engine}",
             "cargo_metadata_sha256": "f" * 64,
             "release": release_evidence(source),
+            "cache": "none",
         },
         "binaries": {
             name: {
@@ -619,6 +620,31 @@ class ReleaseEvidenceTests(PayloadFixture):
                     changed["build"].pop("release")
                 else:
                     changed["build"]["release"] = value
+                self.assert_refused(reason, **self.bundle_document(changed))
+
+
+class ColdBuildTests(PayloadFixture):
+    """A release payload is built cold: its inventory records no compiler cache."""
+
+    def test_accepts_a_payload_built_without_a_compiler_cache(self):
+        self.assertEqual(self.inventory["build"]["cache"], "none")
+        self.verify()
+
+    def test_refuses_a_payload_whose_evidence_shows_a_cache(self):
+        for label, value, reason in (
+            ("missing", None, "inventory build"),
+            ("offered snapshot", "sccache", "compiler cache"),
+            ("restored", "restored", "compiler cache"),
+            ("capitalised", "None", "compiler cache"),
+            ("not a string", False, "compiler cache"),
+            ("object", {"kind": "none"}, "compiler cache"),
+        ):
+            with self.subTest(label=label):
+                changed = deepcopy(self.inventory)
+                if value is None:
+                    changed["build"].pop("cache")
+                else:
+                    changed["build"]["cache"] = value
                 self.assert_refused(reason, **self.bundle_document(changed))
 
 

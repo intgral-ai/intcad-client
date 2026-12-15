@@ -25,12 +25,22 @@ import unittest
 from unittest.mock import Mock, patch
 import zipfile
 
+import client_cache_pilot_policy as pilot
 import desktop_build_cache as cache
 import desktop_build_native as native
+import desktop_build_policy as policy
 import desktop_build_run as build
 from test_desktop_build_native import release_values
 
 PLATFORMS = ("linux-x64", "windows-x64", "macos-arm64")
+CALLER_REF = "intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main"
+KEY_ROOT = "client-private/d2/sccache/candidate-v1/"
+
+
+def admitted_key(platform="linux-x64"):
+    """The one key of the pinned candidate: commit, Cargo.lock digest and toolchain."""
+    return (f"{KEY_ROOT}{platform}/{policy.SOURCE_COMMIT}/cargo-lock-{policy.LOCK_SHA256}/"
+            "rust-1.99.1/snapshot.tar.gz")
 CLIENT_KEYS = {
     "RUSTC_WRAPPER", "SCCACHE_DIR", "SCCACHE_CACHE_SIZE", "SCCACHE_IGNORE_SERVER_IO_ERROR",
 }
@@ -297,10 +307,15 @@ def get_response(raw, *, status=206, **overrides):
 
 
 def snapshot_environ(runner_temp, output=None, env_file=None, platform="linux-x64", **overrides):
+    # A direct desktop-build.yml dispatch of the admitted candidate: the only
+    # run that may restore, use or save a snapshot.
     values = {
         "RUNNER_TEMP": str(runner_temp),
         "INTCAD_CACHE_PLATFORM": platform,
         cache.SWITCHES[platform]: "true",
+        "GITHUB_WORKFLOW_REF": cache.WORKFLOW_REF,
+        "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "INTCAD_CACHE_SOURCE_COMMIT": policy.SOURCE_COMMIT,
     }
     if output is not None:
         values["GITHUB_OUTPUT"] = str(output)
@@ -319,14 +334,10 @@ def fake_wrapper(root):
 
 
 class ProvisioningTests(unittest.TestCase):
-    def test_platform_assets_snapshots_and_client_keys_are_exact(self):
+    def test_platform_assets_snapshot_root_and_client_keys_are_exact(self):
         self.assertEqual(set(cache.ASSETS), set(PLATFORMS))
-        self.assertEqual(set(cache.SNAPSHOTS), set(PLATFORMS))
-        for platform in PLATFORMS:
-            self.assertEqual(
-                cache.SNAPSHOTS[platform],
-                f"client-private/d2/sccache/release-v1/{platform}/snapshot.tar.gz",
-            )
+        self.assertEqual(cache.SNAPSHOT_ROOT, KEY_ROOT)
+        self.assertFalse(hasattr(cache, "SNAPSHOTS"), "no rolling per-platform key remains")
         self.assertEqual(tuple(cache.CLIENT_KEYS), (
             "RUSTC_WRAPPER", "SCCACHE_DIR", "SCCACHE_CACHE_SIZE",
             "SCCACHE_IGNORE_SERVER_IO_ERROR",
@@ -554,6 +565,84 @@ class ProvisioningTests(unittest.TestCase):
                 self.assertFalse(cache._approved_download_url(url))
 
 
+class SnapshotKeyTests(unittest.TestCase):
+    """One exact key per platform, candidate commit, Cargo.lock and Rust toolchain."""
+
+    def test_key_names_the_platform_commit_lock_and_toolchain(self):
+        for platform in PLATFORMS:
+            with self.subTest(platform=platform):
+                self.assertEqual(
+                    cache.snapshot_key(platform, "1" * 40, "2" * 64, "1.99.1"),
+                    f"{KEY_ROOT}{platform}/{'1' * 40}/cargo-lock-{'2' * 64}/rust-1.99.1/snapshot.tar.gz",
+                )
+
+    def test_each_input_selects_another_key(self):
+        base = ("linux-x64", "1" * 40, "2" * 64, "1.99.1")
+        keys = {cache.snapshot_key(*base)}
+        for index, other in ((0, "windows-x64"), (1, "3" * 40), (2, "4" * 64), (3, "1.99.2")):
+            changed = list(base)
+            changed[index] = other
+            keys.add(cache.snapshot_key(*changed))
+        self.assertEqual(len(keys), 5)
+
+    def test_malformed_inputs_are_refused(self):
+        good = {"platform": "linux-x64", "source_commit": "1" * 40,
+                "lock_sha256": "2" * 64, "toolchain": "1.99.1"}
+        for name, value in (
+            ("platform", "linux-arm64"), ("platform", None),
+            ("source_commit", "A" * 40), ("source_commit", "1" * 39), ("source_commit", "../" + "1" * 37),
+            ("source_commit", None),
+            ("lock_sha256", "sha256:" + "2" * 64), ("lock_sha256", "2" * 63), ("lock_sha256", "F" * 64),
+            ("toolchain", "1.99"), ("toolchain", "stable"), ("toolchain", "1.99.1/.."), ("toolchain", 1),
+        ):
+            with self.subTest(name=name, value=value), self.assertRaises(cache.CacheError):
+                cache.snapshot_key(**(good | {name: value}))
+
+    def test_the_admitted_key_comes_from_control_data(self):
+        env = {"INTCAD_CACHE_SOURCE_COMMIT": policy.SOURCE_COMMIT}
+        self.assertEqual(cache.admitted_snapshot_key(env, "linux-x64"), admitted_key())
+        self.assertEqual(cache.admitted_snapshot_key(env, "macos-arm64"), admitted_key("macos-arm64"))
+        # The toolchain in the key is the one both build controllers install.
+        self.assertEqual(policy.RUST_TOOLCHAIN, "1.99.1")
+        self.assertEqual(build.RUST, policy.RUST_TOOLCHAIN)
+        self.assertEqual(native.RUST, policy.RUST_TOOLCHAIN)
+        for commit in (None, "", "9" * 40, policy.SOURCE_COMMIT.upper()):
+            with self.subTest(commit=commit), self.assertRaises(cache.CacheError):
+                cache.admitted_snapshot_key({"INTCAD_CACHE_SOURCE_COMMIT": commit}, "linux-x64")
+
+    def test_another_candidate_reads_and_writes_another_key(self):
+        pinned = admitted_key()
+        other = {"SOURCE_COMMIT": "9" * 40, "LOCK_SHA256": "8" * 64, "RUST_TOOLCHAIN": "1.98.0"}
+        for name, value in other.items():
+            with self.subTest(changed=name), patch.object(policy, name, value):
+                commit = policy.SOURCE_COMMIT
+                key = cache.admitted_snapshot_key({"INTCAD_CACHE_SOURCE_COMMIT": commit}, "linux-x64")
+                self.assertNotEqual(key, pinned)
+                self.assertIn(value, key)
+
+    def test_no_rolling_key_remains_and_the_pilot_key_space_is_apart(self):
+        source = Path(cache.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("release-v1", source)
+        self.assertFalse(pilot._PREFIX.startswith(KEY_ROOT))
+        self.assertFalse(KEY_ROOT.startswith(pilot._PREFIX))
+
+    def test_transfers_refuse_any_key_but_an_exact_snapshot_key(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            artifact = write_snapshot(root, cache.create_snapshot(make_cache(root), root).read_bytes())
+            for key in ("client-private/d2/sccache/release-v1/linux-x64/snapshot.tar.gz",
+                        f"{KEY_ROOT}linux-x64/snapshot.tar.gz",
+                        admitted_key().replace("/snapshot.tar.gz", "/other.tar.gz"),
+                        "linux-x64", None):
+                with self.subTest(key=key), \
+                        patch.object(cache, "_s3_connection",
+                                     side_effect=AssertionError("must not connect")):
+                    with self.assertRaises(cache.CacheError):
+                        cache.download_snapshot(key, root / "download.tar.gz", CREDENTIALS)
+                    with self.assertRaises(cache.CacheError):
+                        cache.upload_snapshot(artifact, key, CREDENTIALS)
+
+
 class SignatureTests(unittest.TestCase):
     """The literal worked examples from the Amazon S3 API reference."""
 
@@ -678,14 +767,12 @@ class SignatureTests(unittest.TestCase):
             "AWS_SESSION_TOKEN": DOC_SESSION_TOKEN,
         }
         uri, headers = cache._signed_request(
-            "GET", "client-private/d2/sccache/release-v1/linux-x64/snapshot.tar.gz",
+            "GET", admitted_key(),
             credentials, EMPTY_SHA256,
             extra_headers={"range": f"bytes=0-{cache.MAX_SNAPSHOT_BYTES - 1}"},
             amz_date="20130524T000000Z",
         )
-        self.assertEqual(
-            uri, "/client-private/d2/sccache/release-v1/linux-x64/snapshot.tar.gz",
-        )
+        self.assertEqual(uri, "/" + admitted_key())
         self.assertEqual(headers["x-amz-security-token"], DOC_SESSION_TOKEN)
         self.assertIn(
             "SignedHeaders=host;range;x-amz-content-sha256;x-amz-date;x-amz-security-token",
@@ -694,7 +781,7 @@ class SignatureTests(unittest.TestCase):
         without = dict(credentials)
         without.pop("AWS_SESSION_TOKEN")
         _, plain = cache._signed_request(
-            "GET", "client-private/d2/sccache/release-v1/linux-x64/snapshot.tar.gz",
+            "GET", admitted_key(),
             without, EMPTY_SHA256,
             extra_headers={"range": f"bytes=0-{cache.MAX_SNAPSHOT_BYTES - 1}"},
             amz_date="20130524T000000Z",
@@ -868,6 +955,12 @@ class SessionProtocolTests(unittest.TestCase):
                                  if key != "workflow_ref"},
             "environment": oidc_claims(environment="release"),
             "wrong-event": oidc_claims(event_name="push"),
+            # A release run calls desktop-build.yml: it never holds the cache role.
+            "release-root": oidc_claims(workflow_ref=CALLER_REF),
+            "release-root-called-job": oidc_claims(workflow_ref=CALLER_REF,
+                                                   job_workflow_ref=cache.WORKFLOW_REF),
+            "release-job": oidc_claims(job_workflow_ref=CALLER_REF),
+            "called-event": oidc_claims(event_name="workflow_call"),
             "wrong-audience": oidc_claims(aud="other"),
             "wrong-sha": oidc_claims(sha="b" * 40),
             "wrong-run": oidc_claims(run_id="43"),
@@ -1070,6 +1163,7 @@ class ColdStartTests(unittest.TestCase):
                     with patch.object(cache, "_s3_connection", return_value=put):
                         self.assertTrue(cache.save_from_environment(save_env))
                     request, = put.requests
+                    self.assertEqual(request["path"], "/" + admitted_key(platform))
                     self.assertEqual(request["headers"]["if-none-match"], "*")
                     self.assertIn("if-none-match", request["headers"]["Authorization"])
                     # Another build (or an inaccessible existing key) wins.
@@ -1096,6 +1190,87 @@ class ColdStartTests(unittest.TestCase):
                             "INTCAD_CACHE_SNAPSHOT_SHA256": hit["sha256"]}))
                     restored = Path(read_environment(next_job/"env")["SCCACHE_DIR"])
                     self.assertEqual((restored/"compiler-entry").read_bytes(), b"first-build-output")
+                    # Only after that verified hit of the same key may a save replace it.
+                    replace = FakeConnection(FakeResponse(200, b"", {}))
+                    with patch.object(cache, "_s3_connection", return_value=replace):
+                        self.assertTrue(cache.save_from_environment(env | {
+                            "INTCAD_CACHE_ARTIFACT": save_env["INTCAD_CACHE_ARTIFACT"],
+                            "INTCAD_CACHE_RESTORE_STATE": hit["available"]}))
+                    self.assertEqual(replace.requests[0]["path"], request["path"])
+                    self.assertNotIn("if-none-match", replace.requests[0]["headers"])
+
+
+class ReleaseRunTests(unittest.TestCase):
+    """A release run restores, materializes, packages and saves nothing."""
+
+    RUNS = {
+        "release root": {"GITHUB_WORKFLOW_REF": CALLER_REF},
+        "called event": {"GITHUB_EVENT_NAME": "workflow_call"},
+        "other root": {"GITHUB_WORKFLOW_REF": "intgral-ai/intcad-client/.github/workflows/other.yml@refs/heads/main"},
+        "no workflow ref": {"GITHUB_WORKFLOW_REF": None},
+        "no event": {"GITHUB_EVENT_NAME": None},
+    }
+
+    @staticmethod
+    def changed(values, change):
+        values = values | change
+        return {key: value for key, value in values.items() if value is not None}
+
+    def environ(self, root, platform, change, **extra):
+        for path in (root / "output", root / "env"):
+            path.write_text("", encoding="utf-8")
+        return self.changed(snapshot_environ(root, root / "output", root / "env", platform, **extra), change)
+
+    def test_only_a_direct_desktop_build_dispatch_may_use_a_cache(self):
+        direct = snapshot_environ(Path("/tmp"))
+        self.assertTrue(cache.cache_permitted(direct))
+        for label, change in self.RUNS.items():
+            with self.subTest(run=label):
+                self.assertFalse(cache.cache_permitted(self.changed(direct, change)))
+
+    def test_each_helper_refuses_before_any_credential_network_or_cache_write(self):
+        for platform in PLATFORMS:
+            for label, change in self.RUNS.items():
+                with self.subTest(platform=platform, run=label), tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    env = self.environ(root, platform, change, INTCAD_CACHE_RESTORE_STATE="cold")
+                    cache_dir = make_cache(root)
+                    artifact = write_snapshot(root, cache.create_snapshot(cache_dir, root).read_bytes())
+                    with patch.object(cache, "_exchange_session", side_effect=AssertionError("oidc")), \
+                            patch.object(cache, "_s3_connection", side_effect=AssertionError("network")), \
+                            patch.object(cache, "provision", side_effect=AssertionError("wrapper")), \
+                            redirect_stdout(io.StringIO()):
+                        self.assertFalse(cache.restore_from_environment(env, platform))
+                        self.assertEqual(read_output(root / "output"), {"available": "false"})
+                        (root / "output").write_text("", encoding="utf-8")
+                        self.assertFalse(cache.materialize_from_environment(env, platform))
+                        self.assertEqual(read_output(root / "output"), {"enabled": "false"})
+                        self.assertEqual((root / "env").read_text(encoding="utf-8"), "")
+                        (root / "output").write_text("", encoding="utf-8")
+                        local = {"SCCACHE_DIR": str(cache_dir), "SCCACHE_CACHE_SIZE": cache.CACHE_SIZE,
+                                 "SCCACHE_IGNORE_SERVER_IO_ERROR": "1"}
+                        self.assertFalse(cache.package_from_environment(env | local, platform))
+                        self.assertEqual(read_output(root / "output"), {"packed": "false"})
+                        self.assertFalse(cache.save_from_environment(
+                            env | {"INTCAD_CACHE_ARTIFACT": str(artifact)}, platform))
+
+    def test_build_controllers_name_the_cache_and_refuse_one_in_a_release_run(self):
+        direct = snapshot_environ(Path("/tmp"))
+        self.assertEqual(cache.compiler_cache(direct, None), "none")
+        self.assertEqual(cache.compiler_cache(direct, ""), "none")
+        self.assertEqual(cache.compiler_cache(direct, '{"platform":"linux-x64"}'), "sccache")
+        release = direct | {"GITHUB_WORKFLOW_REF": CALLER_REF}
+        self.assertEqual(cache.compiler_cache(release, None), "none")
+        self.assertEqual(cache.compiler_cache(release, ""), "none")
+        for label, environ, receipt in (
+            ("receipt", release, '{"platform":"linux-x64"}'),
+            *((f"variable {key}", release | {key: "/x"}, None) for key in CLIENT_KEYS),
+            ("unknown root", direct | {"GITHUB_WORKFLOW_REF": "x"}, "{}"),
+        ):
+            with self.subTest(case=label), self.assertRaises(cache.ColdBuildRequired):
+                cache.compiler_cache(environ, receipt)
+        # A refusal must stop the build, never fall back like a cache error.
+        self.assertFalse(issubclass(cache.ColdBuildRequired, cache.CacheError))
 
 
 class RestoreTests(unittest.TestCase):
@@ -1214,7 +1389,7 @@ class RestoreTests(unittest.TestCase):
             self.assertEqual(request["method"], "GET")
             self.assertEqual(
                 request["path"],
-                "/client-private/d2/sccache/release-v1/linux-x64/snapshot.tar.gz",
+                "/" + admitted_key(),
             )
             self.assertEqual(
                 request["headers"]["range"], f"bytes=0-{cache.MAX_SNAPSHOT_BYTES - 1}",
@@ -1679,6 +1854,8 @@ class PackageTests(unittest.TestCase):
             "SCCACHE_CACHE_SIZE": cache.CACHE_SIZE,
             "SCCACHE_IGNORE_SERVER_IO_ERROR": "1",
             "INTCAD_DESKTOP_CACHE_LINUX": "true",
+            "GITHUB_WORKFLOW_REF": cache.WORKFLOW_REF,
+            "GITHUB_EVENT_NAME": "workflow_dispatch",
         }
         if cache_dir.is_relative_to(root):
             wrapper = fake_wrapper(root)
@@ -1772,6 +1949,8 @@ class PackageTests(unittest.TestCase):
                 "RUNNER_TEMP": str(root),
                 "GITHUB_OUTPUT": str(output),
                 "INTCAD_DESKTOP_CACHE_LINUX": "true",
+                "GITHUB_WORKFLOW_REF": cache.WORKFLOW_REF,
+                "GITHUB_EVENT_NAME": "workflow_dispatch",
             }
             with patch.dict(os.environ, environ, clear=True), \
                     redirect_stdout(io.StringIO()) as stdout:
@@ -1811,7 +1990,7 @@ class SaveTests(unittest.TestCase):
             self.assertEqual(request["method"], "PUT")
             self.assertEqual(
                 request["path"],
-                "/client-private/d2/sccache/release-v1/linux-x64/snapshot.tar.gz",
+                "/" + admitted_key(),
             )
             self.assertEqual(request["body"], raw)
             self.assertEqual(request["headers"]["content-length"], str(len(raw)))

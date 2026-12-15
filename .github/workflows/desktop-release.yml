@@ -23,7 +23,9 @@ jobs:
       github.ref == 'refs/heads/main' && github.ref_protected &&
       github.actor_id == '61653609' && github.run_attempt == '1'
     # The step-free caller grants read-only Actions evidence access for payload
-    # and tar verification, plus OIDC for the trusted cache jobs. No write scope.
+    # and tar verification. id-token stays only because the nested cache job
+    # definitions declare it: in this run every cache job is skipped, and the
+    # cache helper refuses this root, so the release builds cold. No write scope.
     permissions:
       actions: read
       contents: read

@@ -32,6 +32,9 @@ SOURCE_REF = "refs/heads/int1501/desktop-test-0.1.4"
 SOURCE_COMMIT = "acfca17121591acb2c7096188ce6679698c72783"
 SOURCE_TREE = "25a3fefd1be320602141a02a2ab0597013385756"
 LOCK_SHA256 = "a9e9ef08ee106f0095ed8923d48e1f21b386dd779ee715f3dd2e39462c8b5dcd"
+# The Rust toolchain both build controllers install. It is part of the
+# compiler cache key (desktop_build_cache.snapshot_key).
+RUST_TOOLCHAIN = "1.99.1"
 PLATFORM = "intgral-ai/intcad-platform"
 ENGINE_REV = "e8c576e144d40e69d2875eac7c4b4da5d28adede"
 ENGINE_SOURCE = f"git+https://github.com/{PLATFORM}?rev={ENGINE_REV}#{ENGINE_REV}"

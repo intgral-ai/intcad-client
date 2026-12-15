@@ -38,6 +38,11 @@ the pinned candidate's values. It is producer evidence: the shipped program's
 build-info record, checked by ``verify_linux_build_info``, is what proves which
 values the compiler saw.
 
+The inventory's ``build.cache`` names the compiler cache the controller offered
+the build (``desktop_build_cache.compiler_cache``). A release payload must
+record ``none``: a release run restores no snapshot and builds cold, and its
+controller refuses a cache before any candidate code runs.
+
 ``verify_linux_build_info`` reads the pinned ``intcad`` member and requires
 exactly one build-info record (``build_info_record``), equal to the release
 record the caller expects from control data: ``release=1``, the binding's
@@ -389,8 +394,10 @@ def _validate_platform_record(record, pins):
 
 def _validate_build(build, pins):
     _require(_fields(build, {"runner", "toolchain", "apt_packages", "profile", "features",
-                             "engine_source", "cargo_metadata_sha256", "release"}),
+                             "engine_source", "cargo_metadata_sha256", "release", "cache"}),
              "invalid Linux build inventory build")
+    _require(type(build["cache"]) is str and build["cache"] == "none",
+             "inventory build used a compiler cache; a release payload is built cold")
     try:
         _POLICY.validate_release_evidence(build["release"], commit=pins.source_revision)
     except _POLICY.PolicyError as error:
