@@ -22,7 +22,9 @@ jobs:
   control_tests:
     name: Control unit suites (Jammy, Python 3.10)
     runs-on: ubuntu-22.04
-    timeout-minutes: 8
+    # Two runs took 6 and 8 minutes, mostly runner start-up and the SDK
+    # install; 8 cut one off just after both suites passed.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
