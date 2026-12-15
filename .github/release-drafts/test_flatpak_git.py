@@ -4,9 +4,10 @@ The stand-in tests build the tree from a fixture ``make install`` output, so
 they test the classification, copying, archive and refusals, not the real
 file lists. ``RealGitTests`` builds Git in the pinned Sdk twice, puts it in a
 Flatpak twice and runs the commands Work Items runs inside the installed
-bundle; it is skipped unless the pinned flatpak, ostree, a sandbox and
-``INTCAD_FLATPAK_RUNTIME_HOME`` (where the runtime and Sdk are, or will be,
-installed) are there.
+bundle. It is skipped without ``INTCAD_FLATPAK_RUNTIME_HOME`` (where the
+runtime and Sdk are, or will be, installed). Without the pinned flatpak and
+ostree, the Jammy icon validator or a sandbox it skips too, through
+``real_tools``, so ``INTCAD_REQUIRE_REAL_TOOLS=1`` turns that into a failure.
 """
 
 import os
@@ -22,6 +23,7 @@ import flatpak_git as git
 import linux_tar_formats as formats
 import package_assemble_fanout as fanout
 import package_tools
+import real_tools
 from test_package_tools import Opener, entry, lock_bytes, sha, tar_bytes
 
 HERE = Path(__file__).resolve().parent
@@ -444,13 +446,13 @@ class RealGitTests(unittest.TestCase):
         for name in ("flatpak", "ostree"):
             path = Path("/usr/bin") / name
             if not path.is_file() or sha(path.read_bytes()) != LOCK.tool(name).executable_sha256:
-                self.skipTest(f"needs the pinned {name} at {path}")
+                real_tools.missing(f"needs the pinned {name} at {path}")
         if not Path("/usr/libexec/flatpak-validate-icon").is_file() or subprocess.run(
                 ["bwrap", "--unshare-ipc", "--unshare-net", "--unshare-pid", "--ro-bind", "/",
                  "/", "--tmpfs", "/tmp", "--proc", "/proc", "--dev", "/dev", "true"],
                 capture_output=True).returncode:
-            self.skipTest("needs the Jammy flatpak package and a host where bwrap may "
-                          "create its sandbox")
+            real_tools.missing("needs the Jammy flatpak package and a host where bwrap may "
+                               "create its sandbox")
         temporary = tempfile.TemporaryDirectory(dir=os.environ.get("INTCAD_REAL_WORK"))
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
@@ -469,7 +471,7 @@ class RealGitTests(unittest.TestCase):
             if line.startswith("XDG_DOCUMENTS_DIR="):
                 value = line.split("=", 1)[1].strip('"')
                 return Path(value.replace("$HOME", str(self.home)))
-        self.skipTest(f"{dirs} names no documents folder")
+        self.fail(f"{dirs} names no documents folder: add XDG_DOCUMENTS_DIR")
 
     def flatpak(self, *argv, cwd=None):
         env = {"HOME": str(self.home), "XDG_RUNTIME_DIR": str(self.home / "run"),
