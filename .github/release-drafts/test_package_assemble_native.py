@@ -44,6 +44,7 @@ SCRIPTS = str(Path(__file__).resolve().parents[1] / "scripts")
 if SCRIPTS not in sys.path:
     sys.path.append(SCRIPTS)
 from windows_pe_fixture import pe_image  # noqa: E402
+import build_info_fixture as info  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 WINDOWS = "x86_64-pc-windows-msvc"
@@ -118,11 +119,13 @@ MACOS_AGENT = {
 }
 AGENTS = {"msi": WINDOWS_AGENT, "dmg": MACOS_AGENT}
 TARGETS = {"msi": WINDOWS, "dmg": MACOS}
+# The desktop program records a release of the fixture binding (test_package_assemble).
+RECORD = info.record(version="99.0.0", commit="2" * 40)
 BINARIES = {
     # The MSI lane reads the executables' import tables, so they are real images.
-    "msi": {"intcad.exe": pe_image(marker=b"fixture intcad.exe"),
+    "msi": {"intcad.exe": pe_image(marker=b"fixture intcad.exe" + RECORD),
             "intcad-cli.exe": pe_image(marker=b"fixture cli")},
-    "dmg": {"intcad": MACHO + b" fixture intcad", "intcad-cli": MACHO + b" fixture cli"},
+    "dmg": {"intcad": MACHO + b" fixture intcad" + RECORD, "intcad-cli": MACHO + b" fixture cli"},
 }
 WIX_TREE = {
     "wix.exe": b"MZ wix apphost", "wix.dll": b"MZ wix", "wix.runtimeconfig.json": b"{}",
@@ -289,6 +292,7 @@ class NativeCase(Case):
                                            native_facts=facts)
         self.rebind()
         self.counter = 0
+        self.lane_environment = {}
 
     def lock_with(self, **changes):
         rows = [changes.get(row["name"], row) for row in self.lock_rows]
@@ -366,7 +370,9 @@ class NativeCase(Case):
                "NATIVE_APPROVAL_SHA256": artifacts.approval_sha256,
                "PAYLOAD_SHA256": sha(payload.read_bytes()),
                "PAYLOAD_BINARY_PINS": json.dumps(self.release.native_facts[kind]),
+               "RELEASE_SOURCE_DATE_EPOCH": str(info.SOURCE_DATE_EPOCH),
                "INTCAD_LINUX_TAR_OUTPUT": str(output)}
+        env.update(self.lane_environment)
         approval = json.loads(artifacts.approval.read_bytes())
         if kind == "msi":
             tables, directories = msi_tables(approval["fileIds"], approval["files"], "99.0.0")
@@ -481,6 +487,23 @@ class MsiTests(NativeCase):
         self.assertIn("HasMastraAgent=1", argv)
         self.assertIn("HasMastra=0", argv)
         self.assertEqual(Path(argv[2]).name, "package.wxs")
+
+    def test_the_lane_refuses_a_program_without_the_admitted_release_record(self):
+        for kind in ("msi", "dmg"):
+            artifacts = self.native(kind)
+            for label, epoch, reason in (
+                ("next day", str(info.SOURCE_DATE_EPOCH + 86_400), "field date"),
+                ("no date", "", "source date"),
+                ("malformed date", "1.5", "source date"),
+            ):
+                with self.subTest(kind=kind, label=label):
+                    self.lane_environment = {"RELEASE_SOURCE_DATE_EPOCH": epoch}
+                    self.counter += 1
+                    with patch.object(native, "_run_wix", side_effect=AssertionError("no WiX")), \
+                            patch.object(native, "_run_dmg_tool", side_effect=AssertionError("no hdiutil")), \
+                            self.assertRaisesRegex(Exception, reason):
+                        self.lane_stage(artifacts)
+        self.lane_environment = {}
 
     def test_generated_recipe_differs_from_the_admitted_one_only_in_the_harvest(self):
         artifacts = self.native("msi")

@@ -138,13 +138,19 @@ def verify_source(candidate, admitted):
     policy.require(admitted == policy.SOURCE_COMMIT, "wrong admitted source commit")
     policy.verify_checkout(candidate)
     verify_raw_tree(candidate)
+    # Cargo runs in desktop/: no committed config on its search path may set
+    # the environment. The raw tree check above makes these the HEAD bytes.
+    policy.require_no_cargo_env(candidate, "desktop")
 
 
-def child_environment(scratch, environ=None, *, platform=None, receipt=None):
+def child_environment(scratch, environ=None, *, platform=None, receipt=None, release):
     # Fresh local Cargo/Rustup state only; no runner tokens, workflow command
     # paths, inherited wrappers or credentials from the normal home directory.
     # The cache allowlist names only credential-free local-disk client values.
+    # ``release`` is policy.release_env(): control data merged last, which may
+    # neither override an allowlisted value nor be overridden by one.
     environ = os.environ if environ is None else environ
+    policy.validate_release_env(release)
     home = scratch / "home"
     temporary = scratch / "tmp"
     home.mkdir()
@@ -180,7 +186,7 @@ def child_environment(scratch, environ=None, *, platform=None, receipt=None):
         "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "https",
     } | cache_env | NATIVE_RUSTFLAGS.get(platform, {})
     require_rustflags(env, platform)
-    return env
+    return policy.merge_release_env(env, release)
 
 
 def require_rustflags(env, platform):
@@ -332,7 +338,7 @@ def stop_compiler_cache(env):
         pass
 
 
-def receipt(facts, runner, target, durations):
+def receipt(facts, runner, target, durations, release):
     return {
         "schema": "intcad-desktop-native-smoke/1",
         "scope": "private-release-build-link-smoke",
@@ -345,6 +351,8 @@ def receipt(facts, runner, target, durations):
         + (["windows-static-crt", "windows-embedded-app-icon"]
            if runner["label"] == "windows-2025" else []),
         "durations_ms": durations,
+        # The release values this build compiled with, and the account file's digest.
+        "release": policy.release_evidence(release),
         "excluded": ["platform-qualification", "gui", "cli-save-reopen", "installer",
                      "signing-notarization", "updates", "binary-publication", "public-release"],
     }
@@ -357,13 +365,16 @@ def main(cache_receipt=None):
     candidate = control.parent / "candidate"
     admitted = os.environ["INTCAD_ADMITTED_SOURCE"]
     verify_source(candidate, admitted)
+    # Before any candidate code runs: the release values, from control data
+    # and the admitted commit's Git object.
+    release = policy.release_env(candidate)
     desktop = candidate / "desktop"
     label = os.environ["INTCAD_NATIVE_LABEL"]
     _, _, _, target, suffix = NATIVE[label]
     scratch = Path(os.environ["RUNNER_TEMP"]) / "intcad-desktop-native"
     scratch.mkdir()
     lane = "windows-x64" if suffix else "macos-arm64"
-    env = child_environment(scratch, platform=lane, receipt=cache_receipt)
+    env = child_environment(scratch, platform=lane, receipt=cache_receipt, release=release)
     durations = {}
 
     def timed(phase, operation):
@@ -409,7 +420,7 @@ def main(cache_receipt=None):
 
     verify_source(candidate, admitted)
     with (scratch / "receipt.json").open("x", encoding="utf-8") as output:
-        json.dump(receipt(facts, runner, target, durations), output, indent=2, sort_keys=True)
+        json.dump(receipt(facts, runner, target, durations, release), output, indent=2, sort_keys=True)
         output.write("\n")
     if packaging:
         staged = stage_packaging_binaries(binaries, scratch / "package-payload")

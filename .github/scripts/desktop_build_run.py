@@ -364,12 +364,26 @@ def publish_binaries(tested, out, expected):
     policy.require(binary_hashes(out) == expected, "upload binaries differ from tested bytes")
 
 
-def build_and_test(sandbox, candidate, toolchain, scratch, out, *, release_runner=None, cache_receipt=None):
+def build_and_test(sandbox, candidate, toolchain, scratch, out, *, release_runner=None, cache_receipt=None,
+                   release_env=None):
+    # ``release_env`` is policy.release_env(), merged into the offline Cargo
+    # environment as control data; it may not override an allowlisted value.
+    # Only main(), the protected build whose payload is verified and packaged,
+    # passes it. The two other callers, the cache qualification controller
+    # (desktop_cache_desktop_controller) and the read-only cache rehearsal
+    # (desktop_cache_readonly_rehearsal), pass out=None and a release_runner:
+    # they publish no binary, and they compare traced compiler invocations with
+    # recipes pinned for exactly CARGO_ENV plus CARGO_NET_OFFLINE
+    # (desktop_cache_release_launch.release_mounts), so release values would
+    # only change what they measure.
     # Copy only source bytes into an explicit, read-only mount. The `.git`
     # checkout (including configuration), runner home and control are absent.
     source = scratch / "src"
     shutil.copytree(candidate, source, symlinks=True, ignore=shutil.ignore_patterns(".git"))
     source.chmod(0o755)
+    # Cargo runs in /src/desktop: no candidate config on its search path may
+    # set the environment. Checked on the exact bytes the sandbox mounts.
+    policy.require_no_cargo_env(source, "desktop")
     fetch_script = scratch / "fetch.py"
     shutil.copyfile(Path(__file__).with_name("desktop_build_fetch.py"), fetch_script)
     public = {source: "/src", toolchain: "/tools"}
@@ -383,8 +397,11 @@ def build_and_test(sandbox, candidate, toolchain, scratch, out, *, release_runne
                 readonly=public | {fetch_script: "/fetch.py", proxy_socket: "/fetch.sock"},
                 writable={cache: "/cargo"}, env=CARGO_ENV | {"CARGO_TARGET_DIR": "/tmp/target"},
             )
+    offline_env = CARGO_ENV | {"CARGO_NET_OFFLINE": "true"}
+    if release_env is not None:
+        offline_env = policy.merge_release_env(offline_env, release_env)
     offline = {"cwd": "/src/desktop", "readonly": public, "writable": {cache: "/cargo", target: "/target"},
-               "env": CARGO_ENV | {"CARGO_NET_OFFLINE": "true"}}
+               "env": offline_env}
     with timed_phase("cargo-metadata"):
         metadata = sandbox.run(
             "cargo metadata", ["/tools/bin/cargo", "metadata", "--format-version", "1",
@@ -404,7 +421,8 @@ def build_and_test(sandbox, candidate, toolchain, scratch, out, *, release_runne
                 cached = offline | {
                     "readonly": public | sandbox_cache["readonly"],
                     "writable": offline["writable"] | sandbox_cache["writable"],
-                    "env": offline["env"] | sandbox_cache["env"],
+                    "env": policy.merge_disjoint(offline["env"], sandbox_cache["env"],
+                                                 "sandbox cache values"),
                 }
                 try:
                     probe = sandbox.run(
@@ -459,16 +477,22 @@ def build_and_test(sandbox, candidate, toolchain, scratch, out, *, release_runne
     return engine, hashlib.sha256(metadata).hexdigest(), binaries, tests
 
 
-def build_inventory(*, run, runner, toolchain, native_dependencies, qualification, build_result):
+def build_inventory(*, run, runner, toolchain, native_dependencies, qualification, build_result,
+                    release=None):
     engine, metadata_hash, binaries, tests = build_result
+    build = {"runner": runner, "toolchain": toolchain, "apt_packages": native_dependencies,
+             "profile": "release", "features": "default", "engine_source": engine,
+             "cargo_metadata_sha256": metadata_hash}
+    if release is not None:
+        # The release values and the account file digest; linux_build_payload
+        # requires this record and checks it against control data.
+        build["release"] = policy.release_evidence(release)
     return {
         "schema": "intcad-desktop-build/1", "run": run,
         "candidate": {"ref": policy.SOURCE_REF, "commit": policy.SOURCE_COMMIT,
                       "tree": policy.SOURCE_TREE, "lock_sha256": policy.LOCK_SHA256},
         "qualification": qualification,
-        "build": {"runner": runner, "toolchain": toolchain, "apt_packages": native_dependencies,
-                  "profile": "release", "features": "default", "engine_source": engine,
-                  "cargo_metadata_sha256": metadata_hash},
+        "build": build,
         "binaries": binaries, "tests": tests,
         "artifact": {"name": policy.ARTIFACT_NAME, "members": list(policy.MEMBERS)},
     }
@@ -542,6 +566,9 @@ def main(cache_receipt=None):
     run = policy.run_facts()
     candidate = Path(os.environ["GITHUB_WORKSPACE"]) / "candidate"
     policy.verify_checkout(candidate)
+    # Before any candidate code runs: the release values, from control data
+    # and the admitted commit's Git object (the sandbox gets no .git).
+    release = policy.release_env(candidate)
     runner = runner_facts()
     private = Path(os.environ["RUNNER_TEMP"]) / "intcad-desktop-control"
     private.mkdir(mode=0o700)
@@ -562,10 +589,11 @@ def main(cache_receipt=None):
         env, toolchain_dir, toolchain = install_toolchain(rust)
     with timed_phase("platform-verification"):
         qualification = verify_platform(candidate / "desktop", env)
-    build_result = build_and_test(sandbox, candidate, toolchain_dir, scratch, out, cache_receipt=cache_receipt)
+    build_result = build_and_test(sandbox, candidate, toolchain_dir, scratch, out, cache_receipt=cache_receipt,
+                                  release_env=release)
     policy.verify_checkout(candidate)
     inventory = build_inventory(run=run, runner=runner, toolchain=toolchain, native_dependencies=native_dependencies,
-                                qualification=qualification, build_result=build_result)
+                                qualification=qualification, build_result=build_result, release=release)
     with (out / "inventory.json").open("x", encoding="utf-8") as file:
         json.dump(inventory, file, indent=2, sort_keys=True)
         file.write("\n")

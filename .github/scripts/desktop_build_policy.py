@@ -1,15 +1,24 @@
-"""Admission and evidence policy for the one pinned private desktop build."""
+"""Admission and evidence policy for the one pinned private desktop build.
+
+``release_env()`` derives the release build variables from this policy, the
+admitted commit's Git object and the reviewed production account file. Both
+build paths (``desktop_build_run`` and ``desktop_build_native``) merge exactly
+these values into their allowlisted environments, on every protected build;
+they are control data, never read from the candidate or the runner.
+"""
 from __future__ import annotations
 
 import hashlib
 import http.client
+import ipaddress
 import json
 import os
 import re
 import stat
 import subprocess
 import sys
-from pathlib import Path
+import tempfile
+from pathlib import Path, PurePosixPath
 
 REPOSITORY = "intgral-ai/intcad-client"
 REPOSITORY_ID = 1472230509
@@ -46,6 +55,46 @@ CLI_VOLUMES = {
     "cli-native-update-reopen": (6000, 24),
     "cli-native-backup-exact-reopen": (6000,),
 }
+# The reviewed public production account values (owner, 2026-12-15), as the
+# legacy INTCAD_PRODUCTION_ACCOUNT_CONFIG held them. A change needs a
+# reviewed merge and is bound to the workflow SHA.
+ACCOUNT_CONFIG_PATH = Path(__file__).resolve().parents[1] / "release-drafts" / "production_account_config.json"
+ACCOUNT_KEYS = (
+    "INTCAD_WORKOS_PUBLIC_CLIENT_ID", "INTCAD_AUTHKIT_VERIFICATION_ORIGIN", "INTCAD_PRODUCT_HTTPS_ORIGIN",
+)
+MAX_ACCOUNT_CONFIG_BYTES = 4096
+MAX_COMMIT_OBJECT_BYTES = 1024 * 1024
+GIT_TIMEOUT = 30
+MAX_CARGO_CONFIG_BYTES = 256 * 1024
+# The files Cargo reads in each `.cargo` directory it searches.
+CARGO_CONFIG_NAMES = ("config.toml", "config")
+# develop's build_stamps accepts SOURCE_DATE_EPOCH up to 9999-12-31T23:59:59Z.
+LAST_FOUR_DIGIT_YEAR = 253_402_300_799
+# Exactly the variables develop's build scripts read for a release
+# (design W, section 4): crates/ui-egui/build.rs, src/build_info.rs and the
+# account values of apps/solidcraft and apps/solidcraft-cli.
+RELEASE_ENV_KEYS = (
+    "SOLIDCRAFT_RELEASE", "SOLIDCRAFT_VERSION", "SOLIDCRAFT_GIT_REVISION_OVERRIDE",
+    "SOLIDCRAFT_WITH_MASTRA", "SOURCE_DATE_EPOCH", *ACCOUNT_KEYS,
+)
+_CLIENT_ID = re.compile(r"client_[A-Za-z0-9]+")
+_ORIGIN = re.compile(r"https://(\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9.-]+)(?::([0-9]{1,5}))?")
+_HOST_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
+_EPOCH = re.compile(r"[1-9][0-9]{0,11}")
+_COMMITTER = re.compile(rb"committer [^\n]*> ([0-9]{1,12}) [+-][0-9]{4}")
+# A key named `env` or `include` (bare, "quoted" or 'quoted') at the start of
+# a line, after optional spaces or tabs, or after `[`, `.`, `,` or `{`, and
+# followed by `]`, `.` or `=`: so [env], [[env]], [env.X], env.X =, env = {..}
+# and include = .. anywhere in the text. `include` could pull an [env] table
+# in from another file. It over-matches (nested keys, keys in comments after
+# code, string contents) and so fails closed. It covers only that textual
+# form: escapes are refused separately (_TOML_ESCAPE), a leading byte order
+# mark is removed before the scan and any other one is refused, and the
+# build-info record check of the shipped program is the backstop.
+_CARGO_FORBIDDEN_KEY = re.compile(
+    r"""(?:^|[\[.,{])[ \t]*(?:env|"env"|'env'|include|"include"|'include')[ \t]*[\].=]""", re.M)
+# TOML escapes could spell either key inside a quoted key.
+_TOML_ESCAPE = re.compile(r"\\[uUx]")
 
 
 class PolicyError(ValueError):
@@ -147,6 +196,279 @@ def verify_checkout(candidate):
         git(candidate, "rev-parse", "HEAD"), git(candidate, "rev-parse", "HEAD^{tree}"),
         sha256(candidate / "desktop/Cargo.lock"),
     )
+
+
+def _unique_object(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("duplicate key")
+    return value
+
+
+def _reject_constant(_):
+    raise ValueError("non-JSON constant")
+
+
+def _https_origin(value):
+    """An https origin and nothing else: no path, query, fragment or userinfo."""
+    match = _ORIGIN.fullmatch(value)
+    if match is None:
+        return False
+    host, port = match.groups()
+    if port is not None and not 1 <= int(port) <= 65535:
+        return False
+    if host.startswith("["):
+        try:
+            ipaddress.IPv6Address(host[1:-1])
+        except ValueError:
+            return False
+        return True
+    host = host.removesuffix(".")
+    return len(host) <= 253 and all(_HOST_LABEL.fullmatch(label) for label in host.split("."))
+
+
+def validate_account_config(values):
+    """The legacy rules (intcad v0.1.3 scripts/ci/staging_account_config.py, validate_config).
+
+    All three values are required: a client ID of the WorkOS shape and two
+    https origins. Any missing, malformed or extra key fails closed.
+    """
+    require(type(values) is dict, "production account config must be an object")
+    invalid = [key for key in ACCOUNT_KEYS if not (type(values.get(key)) is str and (
+        _CLIENT_ID.fullmatch(values[key]) if key == ACCOUNT_KEYS[0] else _https_origin(values[key])))]
+    require(not invalid, "missing or invalid production account values: " + ", ".join(invalid))
+    require(set(values) == set(ACCOUNT_KEYS), "unexpected production account keys")
+    return {key: values[key] for key in ACCOUNT_KEYS}
+
+
+def parse_account_config(raw):
+    require(type(raw) is bytes and 0 < len(raw) <= MAX_ACCOUNT_CONFIG_BYTES,
+            "invalid production account config size")
+    try:
+        values = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object,
+                            parse_constant=_reject_constant)
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        raise PolicyError("invalid production account config JSON") from None
+    return validate_account_config(values)
+
+
+def account_config(path=None):
+    """Return the validated production account values and the file's ``sha256:`` digest."""
+    path = ACCOUNT_CONFIG_PATH if path is None else Path(path)
+    try:
+        info = os.lstat(path)
+        require(stat.S_ISREG(info.st_mode), "production account config is not a regular file")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        descriptor = os.open(path, flags)
+        with os.fdopen(descriptor, "rb") as file:
+            raw = file.read(MAX_ACCOUNT_CONFIG_BYTES + 1)
+    except OSError:
+        raise PolicyError("cannot read the production account config") from None
+    return parse_account_config(raw), "sha256:" + hashlib.sha256(raw).hexdigest()
+
+
+def commit_time(raw, commit):
+    """The committer time of the commit object ``raw``, whose Git ID must be ``commit``."""
+    require(type(raw) is bytes and 0 < len(raw) <= MAX_COMMIT_OBJECT_BYTES, "invalid commit object")
+    require(type(commit) is str and re.fullmatch(r"[0-9a-f]{40}", commit) is not None,
+            "invalid commit ID")
+    require(hashlib.sha1(b"commit %d\0" % len(raw) + raw).hexdigest() == commit,
+            "the commit object is not the admitted commit")
+    header, separator, _ = raw.partition(b"\n\n")
+    require(separator == b"\n\n", "the commit object has no header end")
+    lines = [line for line in header.split(b"\n") if line.startswith(b"committer ")]
+    require(len(lines) == 1, "the commit object must have exactly one committer")
+    match = _COMMITTER.fullmatch(lines[0])
+    require(match is not None, "malformed committer in the commit object")
+    seconds = int(match[1])
+    require(0 < seconds <= LAST_FOUR_DIGIT_YEAR, "committer time out of range")
+    return seconds
+
+
+def _git_environment(home):
+    """The hardened Git environment of ``package_inputs``: no runner configuration."""
+    return dict(os.environ) | {
+        "GIT_NO_REPLACE_OBJECTS": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_ATTR_NOSYSTEM": "1",
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(home),
+    }
+
+
+def read_commit(candidate, commit):
+    """The raw commit object from the candidate checkout's object store.
+
+    Git runs with no system, global or XDG configuration, no replacement
+    objects, an empty home and a 30-second timeout. ``commit_time`` checks the
+    returned bytes against the commit ID in any case.
+    """
+    with tempfile.TemporaryDirectory(prefix="intcad-git-home-") as home:
+        try:
+            result = subprocess.run(
+                ["git", "--no-replace-objects", "-C", str(candidate), "-c", "core.fsmonitor=false",
+                 "cat-file", "commit", commit],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                env=_git_environment(home), timeout=GIT_TIMEOUT,
+            )
+        except (OSError, subprocess.SubprocessError):
+            raise PolicyError("cannot read the admitted commit object") from None
+    require(result.returncode == 0, "cannot read the admitted commit object")
+    return result.stdout
+
+
+def source_date_epoch(candidate, commit=None):
+    """``SOURCE_DATE_EPOCH``: the committer time of the admitted commit, from its Git object."""
+    commit = SOURCE_COMMIT if commit is None else commit
+    return commit_time(read_commit(candidate, commit), commit)
+
+
+def validate_release_env(env, *, commit=None, version=None):
+    """Require exactly the release values of ``commit``; return its ``SOURCE_DATE_EPOCH``."""
+    commit = SOURCE_COMMIT if commit is None else commit
+    version = PRODUCT_VERSION if version is None else version
+    require(type(env) is dict and sorted(env) == sorted(RELEASE_ENV_KEYS)
+            and all(type(value) is str for value in env.values()),
+            "the release environment must hold exactly the release variables")
+    require(env["SOLIDCRAFT_RELEASE"] == "1" and env["SOLIDCRAFT_WITH_MASTRA"] == "0",
+            "the release environment is not a release build")
+    require(env["SOLIDCRAFT_VERSION"] == version, "the release environment names another version")
+    require(env["SOLIDCRAFT_GIT_REVISION_OVERRIDE"] == commit,
+            "the release environment names another commit")
+    epoch = env["SOURCE_DATE_EPOCH"]
+    require(_EPOCH.fullmatch(epoch) is not None and int(epoch) <= LAST_FOUR_DIGIT_YEAR,
+            "the release environment has an invalid SOURCE_DATE_EPOCH")
+    account, _ = account_config()
+    require({key: env[key] for key in ACCOUNT_KEYS} == account,
+            "the release environment names other account values")
+    return int(epoch)
+
+
+def release_env(candidate):
+    """The release build variables, computed once per build job from control data only.
+
+    ``SOURCE_DATE_EPOCH`` is the committer time of ``SOURCE_COMMIT``, read from
+    its Git object in the candidate checkout and checked against the commit ID,
+    so no candidate file or runner variable can choose it.
+    """
+    commit = SOURCE_COMMIT
+    epoch = commit_time(read_commit(candidate, commit), commit)
+    account, _ = account_config()
+    env = {
+        "SOLIDCRAFT_RELEASE": "1",
+        "SOLIDCRAFT_VERSION": PRODUCT_VERSION,
+        "SOLIDCRAFT_GIT_REVISION_OVERRIDE": commit,
+        # The legacy Mastra workflow runtime stays out of every package.
+        "SOLIDCRAFT_WITH_MASTRA": "0",
+        "SOURCE_DATE_EPOCH": str(epoch),
+        **account,
+    }
+    validate_release_env(env, commit=commit)
+    return env
+
+
+def merge_disjoint(base, extra, label):
+    """``base`` plus ``extra``; neither may override the other."""
+    require(type(base) is dict and type(extra) is dict, "invalid build environment")
+    # Windows variable names ignore case.
+    overlap = {key.upper() for key in base} & {key.upper() for key in extra}
+    require(not overlap, f"{label} may not override the build environment: " + ", ".join(sorted(overlap)))
+    return base | extra
+
+
+def merge_release_env(base, release):
+    """``base`` plus the release values; neither may override the other."""
+    merged = merge_disjoint(base, release, "release values")
+    validate_release_env(release)
+    return merged
+
+
+def _cargo_config_text(path):
+    label = f"Cargo config {path}"
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise PolicyError(f"{label} is unreadable") from None
+    require(stat.S_ISREG(info.st_mode), f"{label} is not a regular file")
+    require(info.st_size <= MAX_CARGO_CONFIG_BYTES, f"{label} exceeds its size bound")
+    try:
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+        with os.fdopen(descriptor, "rb") as file:
+            raw = file.read(MAX_CARGO_CONFIG_BYTES + 1)
+    except OSError:
+        raise PolicyError(f"{label} is unreadable") from None
+    require(len(raw) <= MAX_CARGO_CONFIG_BYTES, f"{label} exceeds its size bound")
+    try:
+        # Cargo accepts a leading byte order mark; drop it so a key on the
+        # first line is scanned at the start of the line.
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise PolicyError(f"{label} is not UTF-8") from None
+    require("\ufeff" not in text, f"{label} has a byte order mark after its start")
+    return text
+
+
+def require_no_cargo_env(root, build_dir):
+    """Refuse a candidate whose Cargo configuration could set the build's environment.
+
+    Cargo reads ``.cargo/config.toml`` and ``.cargo/config`` in the directory
+    it runs in and in every parent. Of those, ``build_dir`` up to the checkout
+    ``root`` are candidate data; an ``[env]`` table there could set or force
+    the release variables. Python 3.10 has no TOML reader, so the scan is
+    textual and fails closed (see ``_CARGO_FORBIDDEN_KEY``). This is defence in
+    depth: the build-info record check of the shipped program is the backstop.
+    """
+    root = Path(root)
+    relative = PurePosixPath(build_dir)
+    require(not relative.is_absolute() and ".." not in relative.parts, "invalid Cargo build directory")
+    for directory in (root.joinpath(*part.parts) for part in (relative, *relative.parents)):
+        cargo = directory / ".cargo"
+        try:
+            info = os.lstat(cargo)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            raise PolicyError(f"Cargo config directory {cargo} is unreadable") from None
+        require(stat.S_ISDIR(info.st_mode), f"Cargo config directory {cargo} is not a directory")
+        for name in CARGO_CONFIG_NAMES:
+            text = _cargo_config_text(cargo / name)
+            if text is None:
+                continue
+            code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+            require(_TOML_ESCAPE.search(code) is None,
+                    f"Cargo config {cargo / name} uses a TOML escape; it may not name an [env] table")
+            require(_CARGO_FORBIDDEN_KEY.search(code) is None,
+                    f"Cargo config {cargo / name} sets an [env] table or an include; "
+                    "the release environment is control data")
+
+
+def _environment_sha256(env):
+    canonical = json.dumps(env, sort_keys=True, separators=(",", ":")).encode()
+    return "sha256:" + hashlib.sha256(canonical).hexdigest()
+
+
+def release_evidence(env, *, commit=None):
+    """The build evidence of the release values and of the account file they came from."""
+    validate_release_env(env, commit=commit)
+    return {"environment": dict(env), "environmentSha256": _environment_sha256(env),
+            "accountConfigSha256": account_config()[1]}
+
+
+def validate_release_evidence(evidence, *, commit):
+    """Require recorded release evidence to be ``release_evidence`` of ``commit``'s values."""
+    require(type(evidence) is dict
+            and set(evidence) == {"environment", "environmentSha256", "accountConfigSha256"},
+            "invalid release evidence")
+    epoch = validate_release_env(evidence["environment"], commit=commit)
+    require(evidence["environmentSha256"] == _environment_sha256(evidence["environment"]),
+            "the release evidence digest differs from its values")
+    require(evidence["accountConfigSha256"] == account_config()[1],
+            "the release evidence names another account file")
+    return epoch
 
 
 def resolved_engine(metadata):

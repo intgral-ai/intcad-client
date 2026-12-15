@@ -202,6 +202,9 @@ def stage(kind, env, work, context):
                                  binding, kind, root, kit)
     pins = intake._json(env["PAYLOAD_BINARY_PINS"].encode(), "native binary pins")
     native.stage_native_payload(kind, work / "payload.zip", env["PAYLOAD_SHA256"], pins, root)
+    # The staged desktop program must carry this release's build-info record.
+    native.check_build_info(kind, root, native.release_build_info(
+        binding, env.get("RELEASE_SOURCE_DATE_EPOCH")))
     name = f"intcad-{binding['version']}-{LANES[kind][1]}.{kind}"
     package = work / name
     outputs = {}

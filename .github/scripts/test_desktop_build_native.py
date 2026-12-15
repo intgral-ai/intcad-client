@@ -20,6 +20,16 @@ STATIC_CRT_KEY = "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS"
 STATIC_CRT_FLAG = "-C target-feature=+crt-static"
 
 CACHE_LANES = {"build": "linux_x64", "windows": "windows_x64", "macos": "macos_arm64"}
+
+
+def release_values(commit=None):
+    """A valid release_env() result for the policy's candidate commit."""
+    account, _ = policy.account_config()
+    return {
+        "SOLIDCRAFT_RELEASE": "1", "SOLIDCRAFT_VERSION": policy.PRODUCT_VERSION,
+        "SOLIDCRAFT_GIT_REVISION_OVERRIDE": commit or policy.SOURCE_COMMIT,
+        "SOLIDCRAFT_WITH_MASTRA": "0", "SOURCE_DATE_EPOCH": "1797316305", **account,
+    }
 WORKFLOW = Path(__file__).resolve().parents[1] / "workflows/desktop-build.yml"
 
 
@@ -392,6 +402,35 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
             with self.subTest(output=output):
                 self.assertIn(f"      {output}: ${{{{ {source} }}}}", verifier)
 
+    def test_record_checks_take_their_expectations_from_the_control_only_admission(self):
+        text = WORKFLOW.read_text()
+        _, jobs = text.split("\njobs:\n", 1)
+        parts = re.split(r"^  ([a-z][a-z0-9_-]*):\n", jobs, flags=re.M)
+        lanes = dict(zip(parts[1::2], parts[2::2]))
+        admission = lanes["release_admission"]
+        for output in ("version", "source_date_epoch"):
+            with self.subTest(output=output):
+                self.assertIn(f"      {output}: ${{{{ steps.admission.outputs.{output} }}}}\n", admission)
+        verifier = lanes["linux_build_payload"]
+        self.assertIn("needs.release_admission.outputs.source_date_epoch != ''", verifier)
+        verify = verifier.split("        id: verify\n", 1)[1]
+        for name, output in (("RELEASE_VERSION", "version"),
+                             ("RELEASE_SOURCE_DATE_EPOCH", "source_date_epoch")):
+            with self.subTest(env=name):
+                self.assertIn(f"          {name}: ${{{{ needs.release_admission.outputs.{output} }}}}\n",
+                              verify)
+        for lane in ("windows_msi", "macos_dmg"):
+            with self.subTest(lane=lane):
+                body = lanes[lane]
+                self.assertIn("      RELEASE_SOURCE_DATE_EPOCH: "
+                              "${{ needs.release_admission.outputs.source_date_epoch }}\n", body)
+                self.assertIn("needs.release_admission.outputs.source_date_epoch != ''", body)
+        # The builders compute the values themselves; no job passes them in.
+        for job in ("build", "windows", "macos"):
+            with self.subTest(builder=job):
+                for name in policy.RELEASE_ENV_KEYS:
+                    self.assertNotIn(name, lanes[job])
+
     def test_linux_payload_verifier_uses_upload_ids_and_staged_measurements(self):
         text = WORKFLOW.read_text()
         _, jobs = text.split("\njobs:\n", 1)
@@ -636,6 +675,18 @@ class DesktopBuildNativeTest(unittest.TestCase):
                 with self.assertRaisesRegex(policy.PolicyError, "untracked"):
                     self.native.verify_source(repo, policy.SOURCE_COMMIT)
 
+    def test_source_gate_rejects_a_committed_cargo_env_table(self):
+        for place in ("desktop/.cargo/config.toml", ".cargo/config.toml"):
+            with self.subTest(place=place), tempfile.TemporaryDirectory() as temporary:
+                repo, _ = source_repository(temporary)
+                config = repo / place
+                config.parent.mkdir(parents=True)
+                config.write_text('[env]\nSOURCE_DATE_EPOCH = { value = "315532800", force = true }\n')
+                git(repo, "add", ".")
+                git(repo, "commit", "-qm", "cargo env")
+                with pinned_source(repo), self.assertRaisesRegex(policy.PolicyError, "Cargo config"):
+                    self.native.verify_source(repo, policy.SOURCE_COMMIT)
+
     def test_source_gate_rejects_tracked_symlink(self):
         with tempfile.TemporaryDirectory() as temporary:
             repo, _ = source_repository(temporary)
@@ -655,11 +706,35 @@ class DesktopBuildNativeTest(unittest.TestCase):
             "ACTIONS_RUNTIME_TOKEN": "private", "CARGO_TARGET_DIR": "/foreign",
             "RUSTC_WRAPPER": "/foreign", "GIT_CONFIG_COUNT": "1",
         }):
-            env = self.native.child_environment(Path(temporary))
+            env = self.native.child_environment(Path(temporary), release=release_values())
             self.assertTrue({"GH_TOKEN", "GITHUB_TOKEN", "GITHUB_OUTPUT", "GIT_CONFIG_COUNT",
                              "ACTIONS_RUNTIME_TOKEN", "CARGO_TARGET_DIR", "RUSTC_WRAPPER"}.isdisjoint(env))
             self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
             self.assertEqual(Path(env["CARGO_HOME"]).parent, Path(temporary))
+
+    def test_child_environment_merges_the_release_values_as_control_data(self):
+        ambient = {"SOLIDCRAFT_RELEASE": "0", "SOLIDCRAFT_VERSION": "9.9.9",
+                   "SOURCE_DATE_EPOCH": "315532800", "SOLIDCRAFT_WITH_MASTRA": "1",
+                   "INTCAD_PRODUCT_HTTPS_ORIGIN": "https://attacker.example.test",
+                   "PATH": "/runner/bin", "SYSTEMROOT": "C:\\Windows"}
+        for platform in ("windows-x64", "macos-arm64"):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temporary:
+                env = self.native.child_environment(Path(temporary), ambient, platform=platform,
+                                                   release=release_values())
+                self.assertEqual({key: env[key] for key in policy.RELEASE_ENV_KEYS}, release_values())
+                self.assertEqual((env["PATH"], env["SYSTEMROOT"]), ("/runner/bin", "C:\\Windows"))
+        with tempfile.TemporaryDirectory() as temporary:
+            for label, release in (
+                ("overrides PATH", release_values() | {"PATH": "/candidate"}),
+                ("overrides CARGO_HOME", release_values() | {"CARGO_HOME": "/candidate"}),
+                ("not a release", release_values() | {"SOLIDCRAFT_RELEASE": "0"}),
+                ("another commit", release_values("0" * 40)),
+                ("missing", {}),
+            ):
+                scratch = Path(temporary) / label.replace(" ", "-")
+                scratch.mkdir()
+                with self.subTest(label=label), self.assertRaises(policy.PolicyError):
+                    self.native.child_environment(scratch, {}, platform="macos-arm64", release=release)
 
     def test_windows_environment_links_the_static_crt_for_the_target_only(self):
         inherited = {key: "-C target-feature=-crt-static" for key in (
@@ -669,14 +744,15 @@ class DesktopBuildNativeTest(unittest.TestCase):
                                    ("macos-arm64", {}), (None, {})):
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temporary:
                 env = self.native.child_environment(Path(temporary), dict(os.environ) | inherited,
-                                                    platform=platform)
+                                                    platform=platform, release=release_values())
                 self.assertEqual({key: value for key, value in env.items()
                                   if "RUSTFLAGS" in key.upper()}, expected)
                 self.native.require_rustflags(env, platform)
 
     def test_rustflags_that_would_replace_the_target_flag_are_refused(self):
         with tempfile.TemporaryDirectory() as temporary:
-            windows = self.native.child_environment(Path(temporary), {}, platform="windows-x64")
+            windows = self.native.child_environment(Path(temporary), {}, platform="windows-x64",
+                                                    release=release_values())
         without = {key: value for key, value in windows.items() if key != STATIC_CRT_KEY}
         for label, env, platform in (
             ("RUSTFLAGS", windows | {"RUSTFLAGS": ""}, "windows-x64"),
@@ -693,7 +769,8 @@ class DesktopBuildNativeTest(unittest.TestCase):
 
     def test_release_build_checks_the_rustflags_before_cargo_runs(self):
         with tempfile.TemporaryDirectory() as temporary:
-            env = self.native.child_environment(Path(temporary), {}, platform="windows-x64")
+            env = self.native.child_environment(Path(temporary), {}, platform="windows-x64",
+                                                release=release_values())
         env["CARGO"] = "cargo"
         with patch.object(self.native, "run") as run:
             self.native.build_release(env, "windows-x64", "x86_64-pc-windows-msvc",
@@ -764,7 +841,8 @@ class DesktopBuildNativeTest(unittest.TestCase):
                 binaries = self.native.release_binaries(Path("target"), target, suffix)
                 self.assertEqual(binaries, tuple(Path("target", target, "release", name + suffix)
                                                 for name in ("intcad", "intcad-cli")))
-                receipt = self.native.receipt({"run_attempt": 1}, {"label": label}, target, {"cargo-release-build": 12})
+                receipt = self.native.receipt({"run_attempt": 1}, {"label": label}, target,
+                                              {"cargo-release-build": 12}, release_values())
                 self.assertEqual(receipt["schema"], "intcad-desktop-native-smoke/1")
                 self.assertEqual(receipt["scope"], "private-release-build-link-smoke")
                 self.assertEqual(receipt["durations_ms"], {"cargo-release-build": 12})
@@ -772,6 +850,7 @@ class DesktopBuildNativeTest(unittest.TestCase):
                 self.assertIn("platform-qualification", receipt["excluded"])
                 self.assertIn("binary-publication", receipt["excluded"])
                 self.assertEqual("windows-static-crt" in receipt["checks"], label == "windows-2025")
+                self.assertEqual(receipt["release"], policy.release_evidence(release_values()))
 
 
 if __name__ == "__main__":

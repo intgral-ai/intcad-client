@@ -23,6 +23,8 @@ SCRIPTS = str(Path(__file__).resolve().parents[1] / "scripts")
 if SCRIPTS not in sys.path:
     sys.path.append(SCRIPTS)
 from windows_pe_fixture import pe_image  # noqa: E402
+import build_info_fixture as info  # noqa: E402
+import build_info_record as reader  # noqa: E402
 
 
 EMPTY = {"sha256": "sha256:" + hashlib.sha256(b"").hexdigest(), "size": 0, "mode": "0644"}
@@ -508,6 +510,62 @@ class NativeInstallerReadbackTests(unittest.TestCase):
                 with self.assertRaisesRegex(native.Refused, refusal):
                     native.stage_native_payload("msi", payload, metadata(payload.read_bytes())["sha256"],
                                                 pins, stage)
+
+
+class NativeBuildInfoTests(unittest.TestCase):
+    """The staged desktop program of each native lane carries the release record."""
+
+    EXPECTED = reader.expected(version=info.VERSION, commit=info.COMMIT,
+                               source_date_epoch=info.SOURCE_DATE_EPOCH,
+                               account_values=info.PRODUCTION_ACCOUNT)
+
+    def stage(self, kind, program):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        stage = Path(temporary.name)
+        for name, relative in native.BINARY_LAYOUTS[kind].items():
+            path = stage / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(program if name in ("intcad.exe", "intcad") else b"cli without a record")
+        return stage
+
+    def test_each_lane_reads_its_own_desktop_program(self):
+        for kind, program, slices in (
+            ("msi", info.pe(info.record()), ["pe"]),
+            ("dmg", info.macho(info.record()), ["macho"]),
+            ("dmg", info.fat((info.CPU_X86_64, info.macho(info.record(), cputype=info.CPU_X86_64)),
+                             (info.CPU_ARM64, info.macho(info.record()))), ["x86_64", "arm64"]),
+        ):
+            with self.subTest(kind=kind, slices=slices):
+                facts = native.check_build_info(kind, self.stage(kind, program), self.EXPECTED)
+                self.assertEqual([fact["slice"] for fact in facts], slices)
+
+    def test_a_missing_or_wrong_record_is_a_lane_refusal(self):
+        for kind, program, reason in (
+            ("msi", info.pe(), "no build-info record"),
+            ("msi", info.pe(info.record(release="0")), "field release"),
+            ("msi", info.pe(info.record() + info.record()), "2 build-info records"),
+            ("msi", info.macho(info.record()), "PE"),
+            ("dmg", info.macho(info.record(commit="0" * 40)), "field commit"),
+            ("dmg", info.macho(info.record(date="2026-12-14")), "field date"),
+            ("dmg", info.fat((info.CPU_X86_64, info.macho(cputype=info.CPU_X86_64)),
+                             (info.CPU_ARM64, info.macho(info.record()))), "x86_64"),
+            ("dmg", info.pe(info.record()), "Mach-O"),
+        ):
+            with self.subTest(kind=kind, reason=reason), self.assertRaisesRegex(native.Refused, reason):
+                native.check_build_info(kind, self.stage(kind, program), self.EXPECTED)
+
+    def test_the_program_must_be_a_regular_staged_file(self):
+        stage = self.stage("dmg", info.macho(info.record()))
+        program = stage / native.BINARY_LAYOUTS["dmg"]["intcad"]
+        program.unlink()
+        with self.assertRaises(native.Refused):
+            native.check_build_info("dmg", stage, self.EXPECTED)
+        program.symlink_to(stage / native.BINARY_LAYOUTS["dmg"]["intcad-cli"])
+        with self.assertRaises(native.Refused):
+            native.check_build_info("dmg", stage, self.EXPECTED)
+        with self.assertRaises(native.Refused):
+            native.check_build_info("tar", stage, self.EXPECTED)
 
 
 class NativeApprovalInventoryTests(unittest.TestCase):

@@ -28,6 +28,7 @@ import zipfile
 import desktop_build_cache as cache
 import desktop_build_native as native
 import desktop_build_run as build
+from test_desktop_build_native import release_values
 
 PLATFORMS = ("linux-x64", "windows-x64", "macos-arm64")
 CLIENT_KEYS = {
@@ -2187,7 +2188,8 @@ class ControllerAllowlistTests(unittest.TestCase):
             for name, pin in (("approved", receipt), ("unapproved", None)):
                 scratch = root / name
                 scratch.mkdir()
-                child = native.child_environment(scratch, env | local | ambient, platform="windows-x64", receipt=pin)
+                child = native.child_environment(scratch, env | local | ambient, platform="windows-x64", receipt=pin,
+                                                 release=release_values())
                 if pin is None:
                     self.assertFalse(set(child) & {"SCCACHE_CONF", "SCCACHE_CACHED_CONF", "RUSTC_WRAPPER"})
                     continue
@@ -2223,7 +2225,8 @@ class ControllerAllowlistTests(unittest.TestCase):
                 scratch = root / str(i)
                 scratch.mkdir()
                 child = native.child_environment(scratch, parent | overrides,
-                                                 platform="macos-arm64", receipt=pin)
+                                                 platform="macos-arm64", receipt=pin,
+                                                 release=release_values())
                 self.assertEqual({k: child[k] for k in CLIENT_KEYS if k in child},
                                  local if allowed else {})
                 self.assertFalse(set(child) & AWS_KEYS)

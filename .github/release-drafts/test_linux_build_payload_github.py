@@ -156,6 +156,8 @@ class GitHubPayloadTests(fixture.PayloadFixture):
             "GITHUB_WORKFLOW_SHA": fixture.CONTROL,
             "GITHUB_REPOSITORY": payload.REPOSITORY,
             "GITHUB_REPOSITORY_ID": str(payload.REPOSITORY_ID),
+            "RELEASE_VERSION": payload.PRODUCT_VERSION,
+            "RELEASE_SOURCE_DATE_EPOCH": str(fixture.EPOCH),
         }
         environment.update(changes)
         return environment
@@ -652,12 +654,62 @@ class TransportInputRefusalTests(GitHubPayloadTests):
             "INTCAD_LINUX_BUILD_RECEIPT_ARTIFACT_ID", "INTCAD_LINUX_BUILD_GH_PATH",
             "INTCAD_LINUX_BUILD_GH_TOKEN", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT",
             "GITHUB_WORKFLOW_SHA", "GITHUB_REPOSITORY", "GITHUB_REPOSITORY_ID",
+            "RELEASE_VERSION", "RELEASE_SOURCE_DATE_EPOCH",
         ):
             with self.subTest(field=name):
                 environment = self.environment()
                 environment.pop(name)
                 self.assert_refused(environment=environment)
                 self.assertEqual(self.requests, [])
+
+    def test_malformed_release_expectations_are_refused_before_read(self):
+        for name, value in (
+            ("RELEASE_VERSION", "9.9.9"),
+            ("RELEASE_VERSION", ""),
+            ("RELEASE_SOURCE_DATE_EPOCH", "1.5"),
+            ("RELEASE_SOURCE_DATE_EPOCH", "-1"),
+            ("RELEASE_SOURCE_DATE_EPOCH", "0" + str(fixture.EPOCH)),
+            ("RELEASE_SOURCE_DATE_EPOCH", ""),
+        ):
+            with self.subTest(name=name, value=value):
+                self.assert_refused(environment=self.environment(**{name: value}))
+                self.assertEqual(self.requests, [])
+
+
+class TransportBuildInfoTests(GitHubPayloadTests):
+    def test_the_admitted_source_date_must_be_the_record_date(self):
+        # 86,400 seconds later is the next UTC day: the program records another date.
+        self.assert_refused(environment=self.environment(
+            RELEASE_SOURCE_DATE_EPOCH=str(fixture.EPOCH + 86_400)))
+        self.assertEqual(self.requests[-1], bridge._zip_path(RECEIPT_ARTIFACT))
+
+    def test_a_program_without_the_release_record_is_refused_after_read(self):
+        binaries = dict(fixture.BINARIES) | {"intcad": b"\x7fELF without a record"}
+        inventory = fixture.base_inventory()
+        inventory["binaries"]["intcad"] |= {
+            "sha256": digest(binaries["intcad"]).removeprefix("sha256:"),
+            "bytes": len(binaries["intcad"]),
+        }
+        self.inventory_raw = encode(inventory)
+        archive = self.make_archive(self.inventory_raw, binaries)
+        self.pins = self.make_pins(archive, self.inventory_raw, binaries=binaries)
+        self.archive = archive
+        self.artifact = self.make_artifact(archive)
+        self.producer = self.make_producer(archive)
+        self.receipt_raw = encode(self.producer)
+        self.receipt_path.write_bytes(self.receipt_raw)
+        self.receipt_zip = self.make_zip([("receipt.json", self.receipt_raw)])
+        self.receipt_artifact = self.make_artifact_record(
+            RECEIPT_ARTIFACT, RECEIPT_NAME, self.receipt_zip,
+        )
+        self.write_pins()
+        self.install(self.responses())
+        # The verified payload is otherwise acceptable.
+        payload.verify_linux_build_payload(
+            artifact=self.artifact, producer=self.producer, raw_archive=archive,
+            inventory_raw=self.inventory_raw, pins=self.pins,
+        )
+        self.assert_refused()
 
 
 class TransportRouteTests(GitHubPayloadTests):

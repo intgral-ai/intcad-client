@@ -34,6 +34,13 @@ Inputs (environment only; no arguments, headers, paths or tokens in argv):
 ``GITHUB_REPOSITORY``, ``GITHUB_REPOSITORY_ID``
     The current protected job context. The repository must be the fixed
     Client repository and the attempt must be the first attempt.
+``RELEASE_VERSION``, ``RELEASE_SOURCE_DATE_EPOCH``
+    The release admission's ``version`` and ``source_date_epoch`` outputs: the
+    binding's version, which must be the policy's product version, and the
+    admitted commit's committer time as decimal seconds. With the pinned
+    candidate commit and the reviewed production account file they are the
+    build-info record the shipped ``intcad`` must carry
+    (``linux_build_payload.verify_linux_build_info``).
 
 ``prepare_from_environment(environ)``
     Release-only wiring used by the trusted verifier job. It reads the exact
@@ -82,6 +89,7 @@ from zipfile import BadZipFile, ZipFile
 import zlib
 
 import linux_build_payload as payload
+from linux_build_payload import build_info_record
 from verify_release_bytes import Blocked, check_zip_members
 
 
@@ -519,11 +527,26 @@ def _read_cli(executable, path, limit, home, environment, sink):
             child.stdout.close()
 
 
+_EPOCH = re.compile(r"[1-9][0-9]{0,11}")
+
+
+def _expected_build_info(environ, pins):
+    version = environ.get("RELEASE_VERSION")
+    epoch = environ.get("RELEASE_SOURCE_DATE_EPOCH")
+    _require(type(version) is str and version == payload.PRODUCT_VERSION)
+    _require(_matches(_EPOCH, epoch))
+    return build_info_record.expected(
+        version=version, commit=pins.source_revision, source_date_epoch=int(epoch),
+        account_values=payload._POLICY.account_config()[0],
+    )
+
+
 def _verify_from_environment(environ):
     pins = _load_pins(environ)
     receipt_raw, receipt = _load_receipt(environ)
     _validate_receipt(receipt, pins)
     _validate_current_context(environ, pins)
+    expected = _expected_build_info(environ, pins)
     receipt_artifact_id = _receipt_artifact_id(environ)
     _require(receipt_artifact_id != pins.artifact_id)
     reader = make_reader(
@@ -554,6 +577,7 @@ def _verify_from_environment(environ):
         artifact=payload_metadata, producer=receipt,
         raw_archive=raw_archive, inventory_raw=inventory_raw, pins=pins,
     )
+    payload.verify_linux_build_info(raw_archive=raw_archive, pins=pins, expected=expected)
     output_path = environ.get("INTCAD_LINUX_BUILD_FACTS_OUTPUT")
     if output_path:
         _require(type(output_path) is str and os.path.isabs(output_path))

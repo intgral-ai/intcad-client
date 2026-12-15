@@ -27,6 +27,8 @@ _SCRIPTS = str(Path(__file__).resolve().parent.parent / "scripts")
 if _SCRIPTS not in sys.path:
     sys.path.append(_SCRIPTS)
 import windows_crt_imports as crt  # noqa: E402
+import build_info_record  # noqa: E402
+import desktop_build_policy  # noqa: E402
 
 
 BINARY_LAYOUTS = {
@@ -88,6 +90,47 @@ def _require_static_crt(path):
     except crt.MalformedImage as error:
         raise Refused(f"{path.name} is not a readable x64 Windows image: {error}") from None
     _require(not found, f"{path.name} loads {', '.join(found)}; the static C runtime is required")
+
+
+# The desktop program of each lane and its executable format. intcad-cli
+# links no build-info record (develop desktop/crates/ui-egui/src/build_info.rs).
+DESKTOP_PROGRAMS = {"msi": ("intcad.exe", "pe"), "dmg": ("intcad", "macho")}
+_EPOCH = re.compile(r"[1-9][0-9]{0,11}")
+
+
+def release_build_info(binding, source_date_epoch):
+    """The record a release of ``binding`` carries, from control data only.
+
+    ``source_date_epoch`` is the release admission's ``source_date_epoch``
+    output: the admitted commit's committer time, read from its Git object in
+    that control-only job. The account digest is of the reviewed production
+    account file at this workflow revision.
+    """
+    _require(type(source_date_epoch) is str and _EPOCH.fullmatch(source_date_epoch) is not None,
+             "invalid admitted source date (RELEASE_SOURCE_DATE_EPOCH)")
+    try:
+        account, _ = desktop_build_policy.account_config()
+        return build_info_record.expected(
+            version=binding["version"], commit=binding["sourceRevision"],
+            source_date_epoch=int(source_date_epoch), account_values=account)
+    except (build_info_record.BuildInfoError, desktop_build_policy.PolicyError) as error:
+        raise Refused(f"invalid build-info expectation: {error}") from None
+
+
+def check_build_info(kind, stage, expected):
+    """Require the staged desktop program to carry one ``expected`` record per slice.
+
+    This reads the staged, pinned bytes in a job that has run no candidate
+    code, so it is the build-info check later jobs rely on (design W,
+    section 4). The current candidate pin (``acfca171``) predates develop #232
+    and carries no record: it fails here by design until the pin moves.
+    """
+    _require(kind in DESKTOP_PROGRAMS, "invalid native package kind")
+    name, executable = DESKTOP_PROGRAMS[kind]
+    try:
+        return build_info_record.check_file(stage / BINARY_LAYOUTS[kind][name], executable, expected)
+    except build_info_record.BuildInfoError as error:
+        raise Refused(f"{name} build-info: {error}") from None
 
 
 def verify_installer_tree(root, inventory):

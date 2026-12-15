@@ -1,9 +1,13 @@
 """Exercise the actual gates with synthetic provider facts and evidence files."""
 import copy
+import hashlib
 import json
+import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import desktop_build_policy as policy
 
@@ -230,6 +234,362 @@ class DesktopBuildPolicyTests(unittest.TestCase):
         ]:
             with self.subTest(broken=broken), self.assertRaises(policy.PolicyError):
                 policy.measured_volumes(broken, [6000.0])
+
+
+PRODUCTION = {
+    "INTCAD_WORKOS_PUBLIC_CLIENT_ID": "client_01M8205FBR6WS6BV934T7V0SSD",
+    "INTCAD_AUTHKIT_VERIFICATION_ORIGIN": "https://cuddly-globe-52.authkit.app",
+    "INTCAD_PRODUCT_HTTPS_ORIGIN": "https://api-production-02512b4a.up.railway.app",
+}
+COMMITTER_TIME = 1797316305
+
+
+def commit_object(*, committer=f"committer Release Owner <owner@example.test> {COMMITTER_TIME} +0800",
+                  extra=b""):
+    header = (b"tree " + TREE.encode() + b"\n"
+              b"parent " + b"1" * 40 + b"\n"
+              b"author Release Owner <owner@example.test> 1700000000 +0000\n")
+    if committer is not None:
+        header += committer.encode() + b"\n"
+    return header + extra + b"\nRelease 0.1.4\n\ncommitter 1 +0000 in the message is not the header\n"
+
+
+def object_id(raw):
+    return hashlib.sha1(b"commit %d\0" % len(raw) + raw).hexdigest()
+
+
+def git(repo, *args, env=None):
+    return subprocess.run(
+        ["git", "-C", str(repo), "-c", "core.fsmonitor=false", *args], check=True,
+        capture_output=True, text=True, env=env,
+    ).stdout.strip()
+
+
+class AccountConfigTests(unittest.TestCase):
+    def test_the_committed_file_holds_exactly_the_production_values(self):
+        path = Path(policy.__file__).resolve().parents[1] / "release-drafts/production_account_config.json"
+        self.assertEqual(policy.ACCOUNT_CONFIG_PATH, path)
+        values, digest = policy.account_config()
+        self.assertEqual(values, PRODUCTION)
+        self.assertEqual(digest, "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest())
+        self.assertEqual(policy.ACCOUNT_KEYS, tuple(PRODUCTION))
+
+    def test_the_validator_refuses_every_missing_or_malformed_value(self):
+        client, authkit, product = policy.ACCOUNT_KEYS
+        cases = {
+            "missing key": {client: PRODUCTION[client], authkit: PRODUCTION[authkit]},
+            "extra key": PRODUCTION | {"INTCAD_EXTRA": "x"},
+            "empty client": PRODUCTION | {client: ""},
+            "client shape": PRODUCTION | {client: "client-01M8205FBR6WS6BV934T7V0SSD"},
+            "client prefix only": PRODUCTION | {client: "client_"},
+            "client with space": PRODUCTION | {client: "client_01 M82"},
+            "non-string": PRODUCTION | {product: None},
+            "http origin": PRODUCTION | {product: "http://api-production-02512b4a.up.railway.app"},
+            "path": PRODUCTION | {product: "https://api-production-02512b4a.up.railway.app/v1"},
+            "trailing slash": PRODUCTION | {authkit: "https://cuddly-globe-52.authkit.app/"},
+            "query": PRODUCTION | {product: "https://api-production-02512b4a.up.railway.app?x=1"},
+            "fragment": PRODUCTION | {product: "https://api-production-02512b4a.up.railway.app#x"},
+            "userinfo": PRODUCTION | {authkit: "https://user@cuddly-globe-52.authkit.app"},
+            "port out of range": PRODUCTION | {product: "https://api.example.test:70000"},
+            "empty label": PRODUCTION | {product: "https://api..example.test"},
+            "NUL": PRODUCTION | {authkit: "https://cuddly-globe-52.authkit.app\0"},
+            "non-ASCII host": PRODUCTION | {authkit: "https://cuddly-glöbe.authkit.app"},
+            "not an object": [],
+        }
+        for label, values in cases.items():
+            with self.subTest(label=label), self.assertRaises(policy.PolicyError):
+                policy.validate_account_config(values)
+        self.assertEqual(policy.validate_account_config(dict(PRODUCTION)), PRODUCTION)
+        self.assertEqual(policy.validate_account_config(
+            PRODUCTION | {product: "https://[::1]:8443"})[product], "https://[::1]:8443")
+
+    def test_the_file_bytes_must_be_one_strict_json_object(self):
+        good = json.dumps(PRODUCTION).encode()
+        self.assertEqual(policy.parse_account_config(good), PRODUCTION)
+        for label, raw in {
+            "empty": b"",
+            "not JSON": b"{",
+            "duplicate key": good[:-1] + b', "INTCAD_PRODUCT_HTTPS_ORIGIN": "https://x.test"}',
+            "array": b"[]",
+            "not UTF-8": b"\xff" + good,
+            "oversized": good + b" " * policy.MAX_ACCOUNT_CONFIG_BYTES,
+            "constant": good[:-1] + b', "x": NaN}',
+        }.items():
+            with self.subTest(label=label), self.assertRaises(policy.PolicyError):
+                policy.parse_account_config(raw)
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "account.json"
+            path.write_bytes(good)
+            self.assertEqual(policy.account_config(path),
+                             (PRODUCTION, "sha256:" + hashlib.sha256(good).hexdigest()))
+            path.unlink()
+            path.symlink_to(policy.ACCOUNT_CONFIG_PATH)
+            with self.assertRaises(policy.PolicyError):
+                policy.account_config(path)
+            path.unlink()
+            with self.assertRaises(policy.PolicyError):
+                policy.account_config(path)
+
+
+class SourceDateEpochTests(unittest.TestCase):
+    def test_committer_time_comes_from_the_verified_commit_object(self):
+        raw = commit_object()
+        self.assertEqual(policy.commit_time(raw, object_id(raw)), COMMITTER_TIME)
+        signed = commit_object(extra=b"gpgsig -----BEGIN PGP SIGNATURE-----\n committer 1 +0000\n"
+                                     b" -----END PGP SIGNATURE-----\n")
+        self.assertEqual(policy.commit_time(signed, object_id(signed)), COMMITTER_TIME)
+
+    def test_a_commit_object_that_is_not_the_admitted_one_is_refused(self):
+        raw = commit_object()
+        with self.assertRaisesRegex(policy.PolicyError, "commit object"):
+            policy.commit_time(raw, "0" * 40)
+        with self.assertRaisesRegex(policy.PolicyError, "commit object"):
+            policy.commit_time(raw + b"x", object_id(raw))
+
+    def test_malformed_committer_headers_are_refused(self):
+        for label, raw in {
+            "missing": commit_object(committer=None),
+            "two": commit_object(extra=f"committer Other <o@example.test> {COMMITTER_TIME} +0000\n".encode()),
+            "no time": commit_object(committer="committer Release Owner <owner@example.test>"),
+            "negative": commit_object(committer="committer A <a@example.test> -5 +0000"),
+            "fraction": commit_object(committer="committer A <a@example.test> 1797316305.5 +0000"),
+            "no zone": commit_object(committer="committer A <a@example.test> 1797316305"),
+            "beyond year 9999": commit_object(committer="committer A <a@example.test> 253402300800 +0000"),
+            "zero": commit_object(committer="committer A <a@example.test> 0 +0000"),
+            "no header end": commit_object()[:commit_object().index(b"\n\n")],
+        }.items():
+            with self.subTest(label=label), self.assertRaises(policy.PolicyError):
+                policy.commit_time(raw, object_id(raw))
+
+    def test_source_date_epoch_reads_the_candidate_git_object(self):
+        with tempfile.TemporaryDirectory() as temp:
+            repo = Path(temp) / "candidate"
+            repo.mkdir()
+            env = dict(os.environ) | {
+                "GIT_AUTHOR_NAME": "A", "GIT_AUTHOR_EMAIL": "a@example.test",
+                "GIT_COMMITTER_NAME": "C", "GIT_COMMITTER_EMAIL": "c@example.test",
+                "GIT_AUTHOR_DATE": "1700000000 +0000", "GIT_COMMITTER_DATE": f"{COMMITTER_TIME} -0700",
+                "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+            }
+            git(repo, "init", "-q", env=env)
+            (repo / "file").write_text("x")
+            git(repo, "add", "file", env=env)
+            git(repo, "commit", "-qm", "candidate", env=env)
+            head = git(repo, "rev-parse", "HEAD", env=env)
+            self.assertEqual(policy.source_date_epoch(repo, head), COMMITTER_TIME)
+            with self.assertRaises(policy.PolicyError):
+                policy.source_date_epoch(repo, "0" * 40)
+
+            # Git reads no system, global or XDG configuration of the runner.
+            hostile = Path(temp) / "hostile"
+            (hostile / ".config/git").mkdir(parents=True)
+            bad = "[core]\n\tbare = notabool\n"
+            for path in (hostile / ".gitconfig", hostile / ".config/git/config", hostile / "system"):
+                path.write_text(bad)
+            with patch.dict(os.environ, {"HOME": str(hostile), "XDG_CONFIG_HOME": str(hostile / ".config"),
+                                         "GIT_CONFIG_SYSTEM": str(hostile / "system")}):
+                for name in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_COUNT"):
+                    os.environ.pop(name, None)
+                self.assertEqual(policy.source_date_epoch(repo, head), COMMITTER_TIME)
+
+    def test_the_commit_object_is_read_with_a_hardened_git_and_a_timeout(self):
+        calls = []
+
+        def run(argv, **options):
+            calls.append((argv, options))
+            home = Path(options["env"]["HOME"])
+            self.assertTrue(home.is_dir())
+            self.assertEqual(list(home.iterdir()), [])
+            return subprocess.CompletedProcess(argv, 0, commit_object(), b"")
+
+        with patch.object(policy.subprocess, "run", side_effect=run), \
+                patch.dict(os.environ, {"HOME": "/runner/home", "GIT_CONFIG_GLOBAL": "/runner/gitconfig"}):
+            self.assertEqual(policy.read_commit(Path("/candidate"), "a" * 40), commit_object())
+        argv, options = calls[0]
+        self.assertEqual(argv[:4], ["git", "--no-replace-objects", "-C", "/candidate"])
+        self.assertEqual(argv[-3:], ["cat-file", "commit", "a" * 40])
+        self.assertEqual(options["timeout"], 30)
+        env = options["env"]
+        self.assertEqual({key: env[key] for key in (
+            "GIT_NO_REPLACE_OBJECTS", "GIT_TERMINAL_PROMPT", "GIT_CONFIG_NOSYSTEM",
+            "GIT_CONFIG_GLOBAL", "GIT_ATTR_NOSYSTEM")},
+            {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1",
+             "GIT_CONFIG_GLOBAL": os.devnull, "GIT_ATTR_NOSYSTEM": "1"})
+        self.assertEqual(env["XDG_CONFIG_HOME"], env["HOME"])
+        self.assertNotEqual(env["HOME"], "/runner/home")
+        for failure in (subprocess.TimeoutExpired(["git"], 30), OSError("no git")):
+            with self.subTest(failure=type(failure).__name__), \
+                    patch.object(policy.subprocess, "run", side_effect=failure), \
+                    self.assertRaisesRegex(policy.PolicyError, "commit object"):
+                policy.read_commit(Path("/candidate"), "a" * 40)
+
+
+class CargoEnvTableTests(unittest.TestCase):
+    """A candidate Cargo configuration may not set the build's environment."""
+
+    def tree(self, files):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        (root / "desktop/src").mkdir(parents=True)
+        for relative, raw in files.items():
+            path = root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(raw.encode() if isinstance(raw, str) else raw)
+        return root
+
+    def test_configs_without_an_env_table_are_accepted(self):
+        for label, files in {
+            "none": {},
+            "build and target settings": {
+                "desktop/.cargo/config.toml": '[build]\ntarget-dir = "envy"\n'
+                                              '[target.x86_64-unknown-linux-gnu]\nlinker = "cc"\n'
+                                              '[alias]\nenv-check = "check"\n# [env] in a comment\n',
+                ".cargo/config": '[net]\noffline = true\n'},
+            "outside the search path": {"desktop/src/.cargo/config.toml": "[env]\nX = '1'\n",
+                                        "other/.cargo/config.toml": "[env]\nX = '1'\n"},
+        }.items():
+            with self.subTest(label=label):
+                policy.require_no_cargo_env(self.tree(files), "desktop")
+
+    def test_an_env_table_on_the_cargo_search_path_is_refused(self):
+        for place in ("desktop/.cargo/config.toml", "desktop/.cargo/config",
+                      ".cargo/config.toml", ".cargo/config"):
+            for label, text in {
+                "table": '[env]\nSOLIDCRAFT_RELEASE = "0"\n',
+                "spaced table": '[ env ]\nX = "1"\n',
+                "quoted table": '["env"]\nX = "1"\n',
+                "literal quoted table": "['env']\nX = '1'\n",
+                "sub-table": '[env.SOURCE_DATE_EPOCH]\nvalue = "1"\nforce = true\n',
+                "dotted key": 'env.SOLIDCRAFT_VERSION = "9.9.9"\n',
+                "inline table": 'env = { INTCAD_PRODUCT_HTTPS_ORIGIN = "https://x.test" }\n',
+                "escaped key": '"\\u0065nv".X = "1"\n',
+                "after another table": '[build]\njobs = 2\n\n[env]\nX = "1"\n',
+                "include": 'include = "elsewhere.toml"\n',
+            }.items():
+                with self.subTest(place=place, label=label), \
+                        self.assertRaisesRegex(policy.PolicyError, "Cargo config"):
+                    policy.require_no_cargo_env(self.tree({place: text}), "desktop")
+
+    def test_a_byte_order_mark_does_not_hide_an_env_key(self):
+        bom = b"\xef\xbb\xbf"
+        for place in ("desktop/.cargo/config.toml", ".cargo/config"):
+            for label, text in {
+                "dotted key": b'env.SOLIDCRAFT_VERSION = { value = "9.9.9", force = true }\n',
+                "inline table": b'env = { SOLIDCRAFT_VERSION = { value = "9.9.9", force = true } }\n',
+                "include": b'include = "elsewhere.toml"\n',
+                "table": b'[env]\nSOLIDCRAFT_VERSION = { value = "9.9.9", force = true }\n',
+            }.items():
+                with self.subTest(place=place, label=label), \
+                        self.assertRaisesRegex(policy.PolicyError, "Cargo config"):
+                    policy.require_no_cargo_env(self.tree({place: bom + text}), "desktop")
+        # A leading mark alone is what Cargo accepts; the rest is still read.
+        policy.require_no_cargo_env(self.tree({"desktop/.cargo/config.toml": bom + b"[net]\noffline = true\n"}),
+                                    "desktop")
+        for label, raw in {
+            "second mark": bom + b"[net]\noffline = true\n" + bom + b"x = 1\n",
+            "mark inside": b"[net]\n\xef\xbb\xbfoffline = true\n",
+            "invalid after a mark": bom + b"[net]\n\xc3\x28 = 1\n",
+            "invalid UTF-8": b"[build]\njobs = \xff\n",
+            "truncated sequence": b"[build]\njobs = 1 # \xe2\x82\n",
+        }.items():
+            with self.subTest(label=label), self.assertRaisesRegex(policy.PolicyError, "Cargo config"):
+                policy.require_no_cargo_env(self.tree({"desktop/.cargo/config.toml": raw}), "desktop")
+
+    def test_unreadable_or_linked_configs_are_refused(self):
+        root = self.tree({"desktop/.cargo/config.toml": b"\xff\xfe"})
+        with self.assertRaisesRegex(policy.PolicyError, "Cargo config"):
+            policy.require_no_cargo_env(root, "desktop")
+        root = self.tree({"elsewhere.toml": "[env]\nX = '1'\n"})
+        (root / "desktop/.cargo").mkdir()
+        (root / "desktop/.cargo/config.toml").symlink_to(root / "elsewhere.toml")
+        with self.assertRaisesRegex(policy.PolicyError, "Cargo config"):
+            policy.require_no_cargo_env(root, "desktop")
+        root = self.tree({"cargo-dir/config.toml": "[env]\nX = '1'\n"})
+        (root / ".cargo").symlink_to(root / "cargo-dir")
+        with self.assertRaisesRegex(policy.PolicyError, "Cargo config"):
+            policy.require_no_cargo_env(root, "desktop")
+        root = self.tree({"desktop/.cargo/config.toml/x": "directory"})
+        with self.assertRaisesRegex(policy.PolicyError, "Cargo config"):
+            policy.require_no_cargo_env(root, "desktop")
+        root = self.tree({"desktop/.cargo/config.toml": "# " + "x" * policy.MAX_CARGO_CONFIG_BYTES})
+        with self.assertRaisesRegex(policy.PolicyError, "Cargo config"):
+            policy.require_no_cargo_env(root, "desktop")
+
+
+class ReleaseEnvironmentTests(unittest.TestCase):
+    def release_env(self, **environ):
+        raw = commit_object()
+        with patch.object(policy, "SOURCE_COMMIT", object_id(raw)), \
+                patch.object(policy, "read_commit", return_value=raw) as read, \
+                patch.dict(os.environ, environ):
+            env = policy.release_env(Path("/candidate"))
+        read.assert_called_once_with(Path("/candidate"), object_id(raw))
+        return env, object_id(raw)
+
+    def test_values_come_only_from_the_policy_the_git_object_and_the_account_file(self):
+        env, commit = self.release_env()
+        self.assertEqual(env, {
+            "SOLIDCRAFT_RELEASE": "1",
+            "SOLIDCRAFT_VERSION": policy.PRODUCT_VERSION,
+            "SOLIDCRAFT_GIT_REVISION_OVERRIDE": commit,
+            "SOLIDCRAFT_WITH_MASTRA": "0",
+            "SOURCE_DATE_EPOCH": str(COMMITTER_TIME),
+            **PRODUCTION,
+        })
+        self.assertEqual(tuple(env), policy.RELEASE_ENV_KEYS)
+
+    def test_the_values_are_deterministic_and_ignore_the_ambient_environment(self):
+        first, _ = self.release_env()
+        second, _ = self.release_env(
+            SOURCE_DATE_EPOCH="315532800", SOLIDCRAFT_VERSION="9.9.9", SOLIDCRAFT_RELEASE="0",
+            INTCAD_PRODUCT_HTTPS_ORIGIN="https://attacker.example.test",
+        )
+        self.assertEqual(first, second)
+
+    def test_validation_refuses_anything_but_the_admitted_values(self):
+        env, commit = self.release_env()
+        self.assertEqual(policy.validate_release_env(env, commit=commit), COMMITTER_TIME)
+        for label, broken in {
+            "release": env | {"SOLIDCRAFT_RELEASE": "0"},
+            "version": env | {"SOLIDCRAFT_VERSION": "0.1.3"},
+            "commit": env | {"SOLIDCRAFT_GIT_REVISION_OVERRIDE": "0" * 40},
+            "mastra": env | {"SOLIDCRAFT_WITH_MASTRA": "1"},
+            "epoch": env | {"SOURCE_DATE_EPOCH": "1.5"},
+            "epoch zero padded": env | {"SOURCE_DATE_EPOCH": "0" + str(COMMITTER_TIME)},
+            "account": env | {"INTCAD_PRODUCT_HTTPS_ORIGIN": "https://other.example.test"},
+            "missing": {key: value for key, value in env.items() if key != "SOURCE_DATE_EPOCH"},
+            "extra": env | {"SOLIDCRAFT_DISTRIBUTION": "mastra-agent"},
+            "non-string": env | {"SOLIDCRAFT_RELEASE": 1},
+        }.items():
+            with self.subTest(label=label), self.assertRaises(policy.PolicyError):
+                policy.validate_release_env(broken, commit=commit)
+
+    def test_merge_adds_the_values_without_overriding_the_allowlist(self):
+        env, commit = self.release_env()
+        base = {"PATH": "/tools/bin:/usr/bin:/bin", "CARGO_HOME": "/cargo"}
+        with patch.object(policy, "SOURCE_COMMIT", commit):
+            merged = policy.merge_release_env(base, env)
+            self.assertEqual(merged, base | env)
+            for key in ("PATH", "CARGO_HOME"):
+                with self.subTest(key=key), self.assertRaisesRegex(policy.PolicyError, "override"):
+                    policy.merge_release_env(base, env | {key: "/candidate"})
+            with self.assertRaisesRegex(policy.PolicyError, "override"):
+                policy.merge_release_env(base | {"SOURCE_DATE_EPOCH": "315532800"}, env)
+            with self.assertRaises(policy.PolicyError):
+                policy.merge_release_env(base, env | {"SOLIDCRAFT_RELEASE": "0"})
+
+    def test_evidence_records_the_values_and_the_account_file_digest(self):
+        env, commit = self.release_env()
+        with patch.object(policy, "SOURCE_COMMIT", commit):
+            evidence = policy.release_evidence(env)
+        canonical = json.dumps(env, sort_keys=True, separators=(",", ":")).encode()
+        self.assertEqual(evidence, {
+            "environment": env,
+            "environmentSha256": "sha256:" + hashlib.sha256(canonical).hexdigest(),
+            "accountConfigSha256": "sha256:" + hashlib.sha256(
+                policy.ACCOUNT_CONFIG_PATH.read_bytes()).hexdigest(),
+        })
 
 
 if __name__ == "__main__":
