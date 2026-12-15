@@ -11,7 +11,9 @@ from zipfile import BadZipFile, ZipFile
 
 from make_linux_tarball import Refused, SHA, _matches, _measure, _regular, _require
 from linux_format_readback import copy_pinned_tool
-from msi_database_readback import read_tables
+import msi_cab_directory as cabinet
+from msi_database_readback import (SUMMARY_COMPRESSED, read_stream, read_summary_word_count,
+                                   read_tables)
 from verify_release_bytes import Blocked, check_zip_members
 
 
@@ -21,7 +23,10 @@ BINARY_LAYOUTS = {
             "intcad-cli": "Intcad.app/Contents/MacOS/intcad-cli"},
 }
 MAX_NATIVE_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024
+MAX_NATIVE_CABINET_BYTES = 1024 * 1024 * 1024
 MSI_UPGRADE_CODE = "984E28EB-86EB-46BE-908D-738A48FE6432"
+MSIDB_FILE_COMPRESSED = 0x4000
+MSIDB_FILE_NONCOMPRESSED = 0x2000
 MSI_RECIPE_INPUTS = {
     "WixToolset.UI.wixext.dll", "WixToolset.Util.wixext.dll",
     "solidcraft.en-us.wxl", "solidcraft.ico", "INTCAD-LICENSE.rtf",
@@ -119,14 +124,105 @@ def produce_dmg(stage, inventory, hdiutil, digest, output):
         raise Refused("DMG production or readback failed") from error
 
 
-def verify_msi_cabinet(extracted, inventory, file_ids):
-    """Bind WiX's extracted cabinet file IDs to the approved install paths."""
+def msi_media_plan(media, rows, compressed):
+    """Validate the Media table and bind every File row to its embedded cabinet.
+
+    ``compressed`` is the package default from the Summary Information Word
+    Count; per-file Attributes may override it. Returns the embedded cabinet
+    names in Media order, a File ID to cabinet mapping, and each cabinet's
+    File IDs in File.Sequence order.
+    """
+    _require(type(compressed) is bool, "invalid MSI package compression")
+    _require(type(media) is list and bool(media) and
+             all(type(row) is tuple and len(row) == 3 and
+                 all(type(value) is str for value in row) for row in media),
+             "invalid MSI media table")
+    _require(all(re.fullmatch(r"#[A-Za-z0-9_.-]{1,64}", row[2]) for row in media),
+             "MSI media is not an embedded cabinet")
+    disks = [row[0] for row in media]
+    lasts = [row[1] for row in media]
+    _require(all(value.isdecimal() for value in (*disks, *lasts)) and
+             all(int(a) < int(b) for a, b in zip(disks, disks[1:])) and
+             all(int(a) < int(b) for a, b in zip(lasts, lasts[1:])),
+             "invalid MSI media order")
+    _require(type(rows) is list and bool(rows) and
+             all(type(row) is tuple and len(row) == 5 and
+                 type(row[3]) is str and row[3].isdecimal() and int(row[3]) > 0 and
+                 type(row[4]) is str and row[4].isdecimal() for row in rows),
+             "invalid MSI file sequence and attributes")
+    _require(len({int(row[3]) for row in rows}) == len(rows), "duplicate MSI file sequence")
+    conflict = MSIDB_FILE_COMPRESSED | MSIDB_FILE_NONCOMPRESSED
+    lasts = [int(value) for value in lasts]
+    placement, ordered = {}, [[] for _ in media]
+    for row in sorted(rows, key=lambda row: int(row[3])):
+        name, sequence, attributes = row[0], int(row[3]), int(row[4])
+        _require(attributes & conflict != conflict, "MSI file compression attributes conflict")
+        _require(bool(attributes & MSIDB_FILE_COMPRESSED) or
+                 (not attributes & MSIDB_FILE_NONCOMPRESSED and compressed),
+                 "MSI file source is not compressed into a cabinet")
+        index = next((index for index, last in enumerate(lasts) if sequence <= last), None)
+        _require(index is not None, "MSI file sequence is not covered by the media table")
+        placement[name] = index
+        ordered[index].append(name)
+    _require(max(int(row[3]) for row in rows) <= lasts[-1],
+             "MSI media does not cover the last file")
+    return [row[2][1:] for row in media], placement, ordered
+
+
+def verify_msi_cabinet(extracted, inventory, file_ids, rows, plan, directories):
+    """Bind WiX's extracted cabinet file IDs to the approved install paths.
+
+    The extracted tree is compared member by member, including empty files.
+    The parsed cabinet directories must then carry exactly the approved File
+    IDs in the cabinet the Media table assigns each File.Sequence to.
+    """
     _require(type(file_ids) is dict and len(file_ids) == len(inventory) and
              set(file_ids.values()) == set(inventory) and
              len({name.casefold() for name in file_ids}) == len(file_ids) and
              all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]{0,71}", name) for name in file_ids),
              "invalid MSI member mapping")
-    verify_installer_tree(extracted, {key: inventory[name] for key, name in file_ids.items()})
+    _require(type(rows) is list and len(rows) == len(file_ids) and
+             all(type(row) is tuple and len(row) == 5 for row in rows),
+             "invalid MSI file table")
+    ids = [row[0] for row in rows]
+    _require(len(set(ids)) == len(ids) and set(ids) == set(file_ids),
+             "MSI file table differs from the approval")
+    sizes = {row[0]: row[2] for row in rows}
+    expected = {key: inventory[name] for key, name in file_ids.items()}
+    for key, facts in expected.items():
+        recorded = sizes[key]
+        _require(type(recorded) is str and recorded.isdecimal() and
+                 int(recorded) == facts["size"], "MSI file size mismatch")
+    verify_installer_tree(extracted, expected)
+    names, placement, ordered = plan
+    _require(len(names) == len(directories), "MSI cabinet set differs from the media table")
+    members, folded = {}, set()
+    for directory in directories:
+        for key, (size, _) in directory.items():
+            _require(key.casefold() not in folded, "duplicate MSI cabinet member")
+            folded.add(key.casefold())
+            members[key] = size
+    _require(set(members) == set(expected) and
+             all(members[key] == facts["size"] for key, facts in expected.items()),
+             "MSI cabinet members differ from the approval")
+    _require(set(placement) == set(expected) and
+             all(0 <= index < len(directories) and key in directories[index]
+                 for key, index in placement.items()),
+             "MSI cabinet placement differs from the media table")
+    _require([list(directory) for directory in directories] == ordered,
+             "MSI cabinet member order differs from the File table")
+
+
+def embedded_cabinet_directories(path, names):
+    """Parse the directory of every embedded cabinet the media table names."""
+    directories = []
+    for name in names:
+        try:
+            directories.append(cabinet.parse(
+                read_stream(path, name, MAX_NATIVE_CABINET_BYTES)))
+        except cabinet.CabinetError as error:
+            raise Refused("invalid MSI cabinet directory") from error
+    return directories
 
 
 def msi_recipe_arguments(tools, stage, inventory, version):
@@ -210,7 +306,7 @@ def verify_msi_tables(tables, version):
              0 < sequence.get("AppSearch", 0) < sequence.get("CostFinalize", 0) <
              sequence.get("InstallValidate", 0),
              "MSI upgrade or install-directory search is not scheduled")
-    files = dict(tables["File"])
+    files = {name: component for name, component, _, _, _ in tables["File"]}
     _require(("Main", "1") in tables["Feature"] and all(
              name in files and ("Main", files[name]) in tables["FeatureComponents"]
              for name in ("SolidcraftExe", "SolidcraftCliExe")), "MSI main feature omits an executable")
@@ -261,7 +357,11 @@ def produce_msi(stage, inventory, file_ids, kit, kit_inventory, version, output)
                       *msi_recipe_arguments(tools, stage, inventory, version), "-o", msi], work=work)
             with _regular(msi) as stream:
                 _require(stream.read(8) == bytes.fromhex("d0cf11e0a1b11ae1"), "invalid MSI database header")
-            verify_msi_tables(read_tables(msi), version)
+            tables = read_tables(msi)
+            verify_msi_tables(tables, version)
+            plan = msi_media_plan(tables["Media"], tables["File"],
+                                  bool(read_summary_word_count(msi) & SUMMARY_COMPRESSED))
+            directories = embedded_cabinet_directories(msi, plan[0])
             decompiled = work / "readback.wxs"
             _run_wix([wix, "msi", "decompile", "-x", extracted, "-o", decompiled, msi],
                      work=work)
@@ -269,7 +369,8 @@ def produce_msi(stage, inventory, file_ids, kit, kit_inventory, version, output)
                 raw = stream.read(16 * 1024 * 1024 + 1)
             _require(len(raw) <= 16 * 1024 * 1024, "MSI metadata exceeds byte limit")
             verify_msi_identity(raw, file_ids)
-            verify_msi_cabinet(extracted / "File", inventory, file_ids)
+            verify_msi_cabinet(extracted / "File", inventory, file_ids, tables["File"],
+                               plan, directories)
             os.link(msi, output)
         return output
     except (OSError, subprocess.SubprocessError) as error:
