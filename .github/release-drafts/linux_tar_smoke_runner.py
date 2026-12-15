@@ -26,9 +26,11 @@ covers those phases.
 
 This launcher's control pins the launcher bytes, not the Python interpreter or
 Bubblewrap provenance. ``/usr/bin/python3`` and the minimum Bubblewrap version
-are compatibility checks, not runtime pins. Production smoke registration must
-use a reviewed, digest-pinned runtime image; this launcher does not add a second
-authorization or configuration system.
+are compatibility checks, not runtime pins. The production smoke runs on the
+GitHub-hosted ``ubuntu-22.04`` runner, where the controller refuses to start
+this launcher unless ``linux_tar_smoke_host.py`` has measured the runner image,
+the digest-pinned Bubblewrap bytes and working unprivileged user namespaces.
+This launcher does not add a second authorization or configuration system.
 """
 
 import os

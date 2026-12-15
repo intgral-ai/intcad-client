@@ -1,3 +1,0 @@
-self-hosted-runner:
-  labels:
-    - intcad-tar-smoke-jammy-v1
