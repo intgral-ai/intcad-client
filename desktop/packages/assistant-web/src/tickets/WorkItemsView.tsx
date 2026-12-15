@@ -258,10 +258,10 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   const canWrite = canComment && !view.definitionAdmissionError;
   const openAssistant = (goal: WorkItemsGoalProgress, autoOpen = false) => {
     if (!canWrite || owned || inbox?.generation == null || !goal.seen) return;
-    // An auto-open names the attempt its recorded goal started; a person's Open Assistant starts
-    // one when none is running. An ended attempt's late auto-open is ignored by the host.
+    // Only the auto-open that follows this page's own recording receipt names the attempt it
+    // belongs to; a person's Open Assistant carries no attempt id, so a live hand-off refuses it.
     ask({ type: 'ticket_work_items_resume_goal', context, generation: inbox.generation, goal: goal.goal, seen: goal.seen,
-      ...(autoOpen ? { autoOpen: true, attempt: handoffAttempt ?? undefined } : handoffAttempt ? { attempt: handoffAttempt } : {}) });
+      ...(autoOpen ? { autoOpen: true, attempt: handoffAttempt ?? undefined } : {}) });
   };
   const continueUndone = () => {
     if (!canWrite || owned || inbox?.generation == null || !flowGoal?.seen || flowGoal.outcome?.kind !== 'undone'

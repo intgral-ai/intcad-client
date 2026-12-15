@@ -157,12 +157,12 @@ impl State {
         self.attempt.as_ref().is_some_and(|attempt| Instant::now() >= attempt.deadline)
     }
 
-    /// End the attempt and drop its recording and open, so a late result cannot act.
+    /// End the attempt and drop its open so a late design load cannot act. A definition write
+    /// keeps running: its receipt still updates Tickets, it just does not auto-open.
     /// Returns whether one was running.
     pub(super) fn end_attempt_work(&mut self) -> bool {
         let had = self.attempt.take().is_some();
         if had {
-            self.writing = None;
             self.opening = None;
         }
         had
@@ -346,14 +346,20 @@ fn open_goal(app: &mut SolveApp, ctx: &egui::Context, owner: Owner, action: &Val
     let asked_attempt = action["attempt"].as_str();
     let auto_open = action["autoOpen"].as_bool() == Some(true);
     let live = app.tickets.work_items_delegation.attempt_id().map(str::to_owned);
-    let attempt = match (asked_attempt, live) {
-        (Some(asked), Some(live)) if asked == live => asked.to_owned(),
-        (Some(_), _) if auto_open => return Ok(()),
-        // A press while an attempt is recording or opening changes nothing: the running one
-        // continues, and a second press gets the existing busy refusal instead of replacing it.
-        (_, Some(_)) => return Err(crate::i18n::tr_reading("ui.work_items_inbox_busy").into()),
-        // A person's Open Assistant starts the one attempt for this goal.
-        (_, None) => app.tickets.work_items_delegation.begin_attempt(),
+    let attempt = if auto_open {
+        // Only the page's auto-open for its own recorded goal may take over an attempt, and
+        // only while that attempt is live; no id, an ended id or another id is ignored.
+        match (asked_attempt, live) {
+            (Some(asked), Some(live)) if asked == live => asked.to_owned(),
+            _ => return Ok(()),
+        }
+    } else {
+        // A person's press during a recording, open or first-turn wait changes nothing: the
+        // running one continues and the press gets the existing busy refusal.
+        if app.tickets.work_items_delegation.attempt_alive() {
+            return Err(crate::i18n::tr_reading("ui.work_items_inbox_busy").into());
+        }
+        app.tickets.work_items_delegation.begin_attempt()
     };
     if app.work_items_session.session_active() {
         handoff_notice(app, &owner, "ui.work_items_handoff_conversation");
@@ -383,12 +389,6 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
     }
     let pipeline = &mut app.tickets.work_items_delegation;
     if let Some(writing) = &pipeline.writing {
-        // A result that arrives after its attempt ended is ignored: nothing auto-opens.
-        let stale = writing.attempt.as_ref().is_some_and(|id| !pipeline.attempt_matches(id));
-        if stale {
-            pipeline.writing = None;
-            return;
-        }
         let outcome = match writing.reply.try_recv() {
             Ok(outcome) => outcome,
             Err(mpsc::TryRecvError::Empty) => {
@@ -494,6 +494,8 @@ fn advance_opening(app: &mut SolveApp, ctx: &egui::Context, opening: &mut Openin
                 let mut request = file_load::Request::new(text, file_load::Kind::Open);
                 request.reply = Some(send);
                 request.design = app.session.path.clone();
+                // Its adoption is the hand-off's: an ended attempt must not open the design.
+                request.handoff = Some(opening.attempt.clone());
                 if file_load::begin_request(app, request).is_err() { return false }
                 opening.stage = OpenStage::Open { path, extract, reply };
                 true
