@@ -79,10 +79,20 @@ function describeGoal(goal: Goal, request: Request | undefined, words: Words, st
   if (!goal.session && goal.designPath && !goal.readOnly && outcome !== 'closed') {
     return { kind: 'openAssistant', group: 'active', state: words.workItemsGoalStopped, action: words.workItemsHandoffOpen, step: 3 };
   }
+  const step = !integrated ? 1 : goal.requirements.length ? 2 : 0;
+  // The page receives no turn state, so a bound Assistant conversation with nothing produced yet
+  // stands for the working turn: pending checks alone are not work to review. Once work exists,
+  // the gate below may call the goal ready for review even though the conversation stays bound.
+  const worked = outcome != null || goal.tasks.length > 0 || goal.requirements.some(row => row.confirmed === true
+    && (row.verdict === 'pass' || row.verdict === 'waived'));
+  if (goal.session && !worked) {
+    const review = goalReviewSecond(goal, words);
+    return { kind: 'progress', group: 'active', state: goal.assistantAvailable === false ? words.workItemsHandoffBound : words.workItemsGoalWorking,
+      action: words.workItemsGoalProgress, step, secondary: true, ...(review ? { second: review } : {}) };
+  }
   if (canOpenAcceptance(goal)) {
     return { kind: 'review', group: 'active', state: words.workItemsGoalReviewReady, action: words.workItemsGoalReviewWork, step: 3 };
   }
-  const step = !integrated ? 1 : goal.requirements.length ? 2 : 0;
   return goal.session
     ? { kind: 'progress', group: 'active', state: goal.assistantAvailable === false ? words.workItemsHandoffBound : words.workItemsGoalWorking,
       action: words.workItemsGoalProgress, step, secondary: true }
